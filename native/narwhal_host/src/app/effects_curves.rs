@@ -1680,6 +1680,48 @@ impl App {
         Ok((changed.to_string(), true))
     }
 
+    /// InsertLineIntoCrv: the curve `id` replaced, as the same object, by `parts` joined
+    /// end to end the way Join does it, in ONE record.
+    pub(super) fn replace_curve_with_chain(
+        &mut self,
+        label: &str,
+        id: hd::Id,
+        parts: &[NurbsCurve],
+        tolerance: f64,
+    ) -> Result<(), String> {
+        let members: Vec<Member> = parts
+            .iter()
+            .map(|c| Member {
+                segments: vec![nc_of(c)],
+                reverse: false,
+            })
+            .collect();
+        let object = assemble(&members, tolerance).ok_or("the pieces could not be joined")?;
+        let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
+        let archive = joined(&parts)?.archive;
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let old = a.doc.object(id).ok_or("the curve vanished")?.clone();
+        let mut o = a
+            .doc
+            .new_object(archive, old.attributes.layer)
+            .map_err(|e| e.message().to_string())?;
+        o.id = old.id;
+        o.attributes = old.attributes;
+        let mut tx = a.doc.begin(label);
+        if let Err(e) = tx.replace_object(o) {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(())
+    }
+
     /// DeleteSubCrv: the curve `id` replaced by `pieces` in ONE record. The first piece
     /// keeps the curve's id and attributes; any further piece is a new object with the same
     /// attributes and a new name. Returns the names in order.

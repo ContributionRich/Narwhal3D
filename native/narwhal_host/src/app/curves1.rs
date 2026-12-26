@@ -1,6 +1,6 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91), MergeCrv (#1211), JoinCopy and
+//! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91), MergeCrv (#1211), JoinCopy and
 //! Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
@@ -37,6 +37,7 @@ pub(super) enum Kind {
     RemoveKnot,
     ExtractSubCrv,
     DeleteSubCrv,
+    InsertLineIntoCrv,
     CrvSeam,
     JoinCopy,
     FillMeshHoles,
@@ -51,7 +52,7 @@ pub(super) enum Kind {
     Align,
 }
 
-const NAMES: [(&str, Kind); 23] = [
+const NAMES: [(&str, Kind); 24] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -63,6 +64,7 @@ const NAMES: [(&str, Kind); 23] = [
     ("RemoveKnot", Kind::RemoveKnot),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
+    ("InsertLineIntoCrv", Kind::InsertLineIntoCrv),
     ("CrvSeam", Kind::CrvSeam),
     ("JoinCopy", Kind::JoinCopy),
     ("FillMeshHoles", Kind::FillMeshHoles),
@@ -645,6 +647,14 @@ impl Kind {
                 "Start of the deletion. Pick a point on the curve:"
             }
             Kind::DeleteSubCrv => "Select curve to delete a part from:",
+            // NEW (OURS prompts, #1368).
+            Kind::InsertLineIntoCrv if r.from.is_some() => {
+                "End of the line. Pick a point on the curve or type a parameter:"
+            }
+            Kind::InsertLineIntoCrv if r.first.is_some() => {
+                "Start of the line. Pick a point on the curve or type a parameter:"
+            }
+            Kind::InsertLineIntoCrv => "Select curve to insert a line into:",
             // NEW (OURS prompts, #91).
             Kind::CrvSeam if !r.seams.is_empty() => {
                 "New seam point. Pick a point on a curve. Press Enter when done:"
@@ -690,7 +700,8 @@ impl Kind {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
-                || self == Kind::DeleteSubCrv)
+                || self == Kind::DeleteSubCrv
+                || self == Kind::InsertLineIntoCrv)
                 && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
@@ -808,7 +819,9 @@ impl App {
             }
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
-            Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
+            Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
+                if !ids.is_empty() =>
+            {
                 self.crv_tool = Some(r);
                 return Some(self.extract_from(ids[0]));
             }
@@ -957,6 +970,7 @@ impl App {
         let single = r.kind.picks_on_curve()
             || r.kind == Kind::ExtractSubCrv
             || r.kind == Kind::DeleteSubCrv
+            || r.kind == Kind::InsertLineIntoCrv
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -1055,7 +1069,7 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_kink_at(id, q)
             }
-            Kind::ExtractSubCrv | Kind::DeleteSubCrv => {
+            Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv => {
                 let id = r.first.expect("curve chosen");
                 match self.whole_curve(id) {
                     Ok((_, c)) => {
@@ -1140,7 +1154,9 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
-            Kind::ExtractSubCrv | Kind::DeleteSubCrv => self.extract_from(ids[0]),
+            Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv => {
+                self.extract_from(ids[0])
+            }
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::Align => {
                 r.first = Some(ids[0]);
@@ -1208,7 +1224,9 @@ impl App {
             if let Some(q) = typed_point(point) {
                 return self.curve_tool_point(q);
             }
-            if let (Kind::ExtractSubCrv, Some(id), Ok(t)) = (kind, r.first, text.parse()) {
+            if let (Kind::ExtractSubCrv | Kind::InsertLineIntoCrv, Some(id), Ok(t)) =
+                (kind, r.first, text.parse())
+            {
                 return self.extract_at(id, t);
             }
             if let (Kind::DeleteSubCrv, Some(id), Some(from), Ok(length)) =
@@ -2160,6 +2178,9 @@ impl App {
         if self.crv_tool.as_ref().expect("running").kind == Kind::DeleteSubCrv {
             return self.delete_part(id, name, c, from, t);
         }
+        if self.crv_tool.as_ref().expect("running").kind == Kind::InsertLineIntoCrv {
+            return self.insert_line_between(id, name, c, from, t);
+        }
         let (knots, cvs) = match extract(c.order, c.rational, &c.knots, &c.cvs, closed, from, t) {
             Ok(part) => part,
             Err(SubCrvError::Coincident) => {
@@ -2258,6 +2279,57 @@ impl App {
                 true,
             ),
             Err(e) => self.curve_tool_end(format!("DeleteSubCrv: {e}"), false),
+        }
+    }
+
+    /// InsertLineIntoCrv (#1368): the part from `from` to `to` becomes a straight line and
+    /// the curve is replaced, keeping its id and attributes, by ONE curve of the exact kept
+    /// pieces and the line (`narwhal_pure_core::insert_line`), as ONE Undo record.
+    fn insert_line_between(
+        &mut self,
+        id: hd::Id,
+        name: String,
+        c: NurbsCurve,
+        from: f64,
+        to: f64,
+    ) -> Changed {
+        use narwhal_pure_core::insert_line::insert_line;
+        use narwhal_pure_core::subcrv::SubCrvError;
+        let tol = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(0.001, |a| a.doc.units().1);
+        let closed = is_closed(&c);
+        let got = insert_line(c.order, c.rational, &c.knots, &c.cvs, closed, from, to, tol);
+        let got = match got {
+            Ok(v) => v,
+            Err(SubCrvError::Coincident) => {
+                return self.curve_tool_say(
+                    format!("{name}: the start and the end are the same point; nothing changed"),
+                    false,
+                )
+            }
+            Err(_) => {
+                return self.curve_tool_end(
+                    format!("InsertLineIntoCrv: '{name}' could not be cut; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let piece = |(knots, cvs)| NurbsCurve {
+            knots,
+            cvs,
+            ..c.clone()
+        };
+        let mut parts: Vec<NurbsCurve> = got.before.map(piece).into_iter().collect();
+        parts.push(crate::edit::line_curve(got.line[0], got.line[1]));
+        parts.extend(got.after.map(piece));
+        match self.replace_curve_with_chain("InsertLineIntoCrv", id, &parts, tol) {
+            Ok(()) => self.curve_tool_end(format!("{name}: inserted a line"), true),
+            Err(e) => {
+                self.curve_tool_end(format!("InsertLineIntoCrv: {e}; nothing changed"), false)
+            }
         }
     }
 
@@ -3782,6 +3854,108 @@ mod tests {
             assert!(a.crv_tool.is_none());
         }
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// InsertLineIntoCrv (#1368): the arch of a curve between two picks becomes its chord.
+    /// The result is ONE object with the source's id and layer; the kept parts lie on the
+    /// source, the middle is on the chord, and one Undo restores the curve.
+    #[test]
+    fn insert_line_into_crv_keeps_the_ends_and_one_undo_restores() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n0,6,0\n6,6,0\n6,0,0\n\n");
+        let whole = curve(&a, 0);
+        let n = nurbs(&whole).unwrap();
+        let (t0, t1) = n.domain();
+        let (low, high) = (t0 + 0.25 * (t1 - t0), t0 + 0.75 * (t1 - t0));
+        let (p, q) = (n.point(low), n.point(high));
+        let id = a.scene.doc.objects[0].id_string();
+        // The later pick first: the order does not matter on an open curve.
+        typed(&mut a, &format!("InsertLineIntoCrv\n{id}\n{high}\n{low}\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(a.crv_tool.is_none(), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{t}");
+        assert_eq!(a.scene.doc.objects[0].id_string(), id);
+        let out = curve(&a, 0);
+        let m = nurbs(&out).unwrap();
+        let (u0, u1) = m.domain();
+        let samples: Vec<P3> = (0..=4000)
+            .map(|i| m.point(u0 + (u1 - u0) * f64::from(i) / 4000.0))
+            .collect();
+        for s in &samples {
+            let on_source = narwhal_pure_core::nearest::search(&n, *s, false);
+            let along =
+                (0..3).map(|k| (s[k] - p[k]) * (q[k] - p[k])).sum::<f64>() / dist(p, q).powi(2);
+            let foot: P3 = std::array::from_fn(|k| p[k] + along * (q[k] - p[k]));
+            let on_chord = (0.0..=1.0).contains(&along) && dist(*s, foot) < 1e-9;
+            let kept =
+                on_source.distance < 1e-9 && !(low + 1e-6..high - 1e-6).contains(&on_source.t);
+            assert!(kept || on_chord, "{s:?}");
+        }
+        for want in [n.point(t0), p, q, n.point(t1)] {
+            assert!(
+                nurbs(&out).map(|c| narwhal_pure_core::nearest::search(&c, want, false).distance)
+                    < Some(1e-9),
+                "{want:?} is missing"
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(curve(&a, 0), whole);
+    }
+
+    /// On a circle the picked part becomes a chord and the result stays closed. The same
+    /// point twice and a point object change nothing.
+    #[test]
+    fn insert_line_into_crv_on_a_circle_and_its_refusals() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let whole = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("InsertLineIntoCrv\n{id}\n0,9,0\n0,9,0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains(": the start and the end are the same point"),
+            "{t}"
+        );
+        assert_eq!(curve(&a, 0), whole);
+        assert!(said(&a, "End of the line."), "asked again");
+        // From the top to the left side, a quarter turn in the circle's direction.
+        typed(&mut a, "-9,0,0\n");
+        assert!(a.crv_tool.is_none());
+        let out = curve(&a, 0);
+        assert!(is_closed(&out));
+        let m = nurbs(&out).unwrap();
+        let (u0, u1) = m.domain();
+        let mut on_chord = 0;
+        for i in 0..=2000 {
+            let s = m.point(u0 + (u1 - u0) * f64::from(i) / 2000.0);
+            if (dist(s, [0.; 3]) - 5.0).abs() < 1e-9 {
+                assert!(
+                    !(s[0] < -1e-6 && s[1] > 1e-6),
+                    "the arc is still there {s:?}"
+                );
+            } else {
+                assert!((s[1] - s[0] - 5.0).abs() < 1e-9, "off the chord {s:?}");
+                on_chord += 1;
+            }
+        }
+        assert!(on_chord > 100, "{on_chord}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), whole);
+        typed(&mut a, "Point\n1,2,0\n");
+        a.scene.selected = vec![1];
+        typed(&mut a, "insertlineintocrv\t");
+        let t = a.hud.cmd.transcript();
+        assert!(t.last().unwrap().contains("InsertLineIntoCrv: "), "{t:?}");
+        assert!(
+            t.last()
+                .unwrap()
+                .contains("is not a curve; nothing changed"),
+            "{t:?}"
+        );
+        assert!(a.crv_tool.is_none());
     }
 
     #[test]

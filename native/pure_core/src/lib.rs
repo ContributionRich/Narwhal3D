@@ -97,6 +97,7 @@ pub mod handlecurve_spec;
 pub mod hatch;
 pub mod hydrostatics;
 pub mod incremental_save;
+pub mod insert_line;
 pub mod interpolate;
 pub mod joinchain;
 pub mod leader;
