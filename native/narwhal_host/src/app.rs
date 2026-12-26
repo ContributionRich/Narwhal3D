@@ -54,6 +54,7 @@ mod boolean_bg_tests;
 mod exact_bg_tests;
 mod exactcmds;
 mod fillholes;
+mod fit_crv;
 mod frame_boxes;
 mod help_options;
 #[cfg(all(test, feature = "exact"))]
@@ -963,6 +964,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "FilletSrf",
     "ChamferSrf",
     "ShowDirOff",
+    "FitCrv",
     "Help",
     "Text",
     "Leader",
@@ -1230,6 +1232,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "copyhole",
     "showdir",
     "showdiroff",
+    "fitcrv",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these

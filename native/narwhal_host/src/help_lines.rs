@@ -90,6 +90,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MergeEdge", "Join two adjacent edges of a face that form one smooth edge."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet."),
     ("FilletSrf", "Round the corner between two planar surfaces with an exact constant-radius fillet surface; the surfaces are trimmed (Trim)."),
+    ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
     ("Flip", "Reverse the direction of curves, or the normal direction of open surfaces."),
     ("GetDocumentUserText", "Read user text from the current document."),
     ("GetUserText", "Read user text from one selected object."),
