@@ -93,7 +93,7 @@ pub const SELECT_ALL_DUPLICATES: u32 = 40;
 /// SelControls (#1395): visible, unlocked cage control objects (the cages CageEdit made,
 /// flagged [`OBJECT_CAGE_CONTROL`] by the host), applied as the type filters are.
 /// Only the native host runs it.
-pub const SELECT_CONTROLS: u32 = 40;
+pub const SELECT_CONTROLS: u32 = 41;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[

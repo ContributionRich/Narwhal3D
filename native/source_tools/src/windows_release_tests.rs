@@ -1403,6 +1403,21 @@ fn observer_staging_is_platform_bound_and_relocation_safe() {
     )
     .is_err());
     assert!(!wrong.join("narwhal3d/native/document-observer").exists());
+    // A receipt qualified on the other platform's SDK host is refused by the host pair
+    // itself (the only difference from the admitted Windows fixture).
+    let (s2, n2, o2, c2) = observer_fixture(&dir.0.join("linux-pair"), OBSERVER_HOSTS[0].1);
+    let refused = stage_observer(
+        &s2,
+        &n2,
+        &dir.0.join("app4"),
+        PLATFORM,
+        Some(&o2),
+        Some(&c2),
+    );
+    assert!(
+        refused.unwrap_err().contains("dependency/host pair"),
+        "a Linux-host receipt staged for Windows"
+    );
     put(&core, b"other core");
     assert!(stage_observer(
         &source,
