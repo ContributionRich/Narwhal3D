@@ -193,8 +193,9 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<P3>) -> Result<Vec<P3>, String> {
             if f == 0.0 {
                 continue;
             }
-            for k in c..n {
-                a[r][k] -= f * a[c][k];
+            let (top, rest) = a.split_at_mut(r);
+            for (x, y) in rest[0][c..n].iter_mut().zip(&top[c][c..n]) {
+                *x -= f * y;
             }
             b[r] = sub(b[r], mul(b[c], f));
         }
@@ -783,7 +784,8 @@ pub(super) mod pure_tests {
         net[2].1 = net[2].1.reversed();
         net[5].1 = net[5].1.reversed();
         let b = network(&net, 1e-6).unwrap().surface;
-        let maps: [fn(f64, f64) -> (f64, f64); 8] = [
+        type UvMap = fn(f64, f64) -> (f64, f64);
+        let maps: [UvMap; 8] = [
             |u, v| (u, v),
             |u, v| (1.0 - u, v),
             |u, v| (u, 1.0 - v),
