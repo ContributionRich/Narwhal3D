@@ -347,6 +347,58 @@ extern "C" uint8_t* nhd_build_extrusion(const uint8_t* curves, size_t n, double 
     return r;
 }
 
+// ShrinkTrimmedSrf: every face's surface that reaches past its trims cut back to just outside
+// them (openNURBS: exactly at the trims where these are isocurves, else 1% of their size
+// further out). Trims, edges and vertices stay. Writes [u32 faces shrunk][archive]; the
+// archive is left out when nothing shrank or the object is not a brep.
+extern "C" uint8_t* nhd_brep_shrink_surfaces_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_Brep* b = ON_Brep::Cast(g.get());
+        Out o;
+        uint32_t shrunk = 0;
+        if (b) {
+            const bool solid = b->IsSolid();
+            for (int fi = 0; fi < b->m_F.Count(); ++fi) if (b->ShrinkSurface(b->m_F[fi])) ++shrunk;
+            if (shrunk > 0) {
+                b->Compact();
+                b->DestroyMesh(ON::any_mesh);
+                if (!b->IsValid() || b->IsSolid() != solid) throw std::runtime_error("its surfaces cannot be shrunk without changing it");
+            }
+        }
+        o.u32(shrunk);
+        if (shrunk > 0) { const Bytes a = archive_of(*b); o.bytes(a.data(), a.size()); }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// Test support: every face's surface made longer on its four sides by `by` times its size
+// (exact; a side that cannot grow stays), with the trims where they were.
+extern "C" uint8_t* nhd_testing_extend_surfaces(const uint8_t* bytes, size_t n, double by, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        std::unique_ptr<ON_Brep> b(g->BrepForm(nullptr));
+        if (!b) throw std::runtime_error("not a brep");
+        for (int fi = 0; fi < b->m_F.Count(); ++fi) {
+            ON_BrepFace& face = b->m_F[fi];
+            ON_Surface* s = b->m_S[face.m_si];
+            for (int dir = 0; dir < 2; ++dir) {
+                const ON_Interval d = s->Domain(dir);
+                s->Extend(dir, ON_Interval(d[0] - by * d.Length(), d[1] + by * d.Length()));
+            }
+            face.SetProxySurface(s);
+        }
+        b->SetTrimIsoFlags();
+        b->DestroyMesh(ON::any_mesh);
+        if (!b->IsValid()) throw std::runtime_error("the extended brep is not valid");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
 // Test support: a capped cylinder (radius r, height h, axis +Z) on an ON_RevSurface whose
 // angle parameter runs over [t0, t1] instead of [0, 2pi] and, optionally, is transposed:
 // the revolution parameterisations the OCCT import must map exactly.

@@ -1788,6 +1788,46 @@ impl Document {
         Ok(out)
     }
 
+    /// ShrinkTrimmedSrf: object `id` with the surface of every trimmed face cut back exactly
+    /// to just outside its trims, and how many faces that changed; `None` when no surface
+    /// reaches past its trims. Trims, edges and face order stay, and the object keeps its id
+    /// and attributes. A master is measured again from the new exact form, and the recipe is
+    /// dropped: it would rebuild the old surfaces. An object that has display triangles only
+    /// is refused. Commit with `Transaction::replace_object` for one Undo.
+    pub fn object_with_shrunk_surfaces(&self, id: Id) -> Result<Option<(Object, u32)>> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if source.geometry.user_string(DOCUMENT_FORM_KEY) == Some("triangulated") {
+            return Err(Error::new(
+                "not implemented yet: shrinking a solid that has no exact openNURBS form",
+            ));
+        }
+        let out = ffi::brep_shrink_surfaces(&self.geometry_archive(id)?)?;
+        let (count, archive) = out
+            .split_first_chunk()
+            .ok_or_else(|| Error::new("the shrunk object cannot be read"))?;
+        let count = u32::from_le_bytes(*count);
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut bytes: Arc<[u8]> = archive.into();
+        if source.geometry.recipe().is_some() {
+            bytes = ffi::set_user_string(&bytes, RECIPE_KEY, None)?.into();
+        }
+        let mut object = source.clone();
+        if source.master.is_some() {
+            let nhf = ffi::nhf_topology(&bytes)?;
+            let shape = occt::exact_shape_from_nhf2(&nhf, self.units().1)?;
+            object.master = Some(Master::measure(shape.into())?);
+            let key = Id::new_random().to_uuid_string();
+            bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+        }
+        object.geometry = geometry_from(bytes)?;
+        Ok(Some((object, count)))
+    }
+
     /// MergeEdge (OURS) input: object `id`'s exact master and the document's BinTools
     /// format. An object without a master is refused by name.
     pub fn merge_edges_source(&self, id: Id) -> Result<(Arc<[u8]>, u32)> {
@@ -2666,6 +2706,11 @@ pub mod testing {
         transposed: bool,
     ) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_cylinder(radius, height, t, transposed)?.into())
+    }
+    /// A brep whose surfaces reach further than its trims: each made longer exactly by `by`
+    /// times its size on all four sides, where it can.
+    pub fn extended_surfaces(brep: &[u8], by: f64) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_extend_surfaces(brep, by)?.into())
     }
     /// What a mesh archive stores besides its vertices and faces.
     #[derive(Clone, Debug, PartialEq)]
