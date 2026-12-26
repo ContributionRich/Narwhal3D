@@ -59,6 +59,7 @@ pub(super) enum HostCmd {
     CopyHole,
     FilletSrf,
     ChamferSrf,
+    NetworkSrf,
 }
 
 impl HostCmd {
@@ -70,6 +71,7 @@ impl HostCmd {
             HostCmd::CopyHole => "CopyHole",
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::ChamferSrf => "ChamferSrf",
+            HostCmd::NetworkSrf => "NetworkSrf",
         }
     }
 }
@@ -514,7 +516,8 @@ impl App {
             | HostCmd::MoveHole
             | HostCmd::CopyHole
             | HostCmd::FilletSrf
-            | HostCmd::ChamferSrf => self.shapec_finish(msg),
+            | HostCmd::ChamferSrf
+            | HostCmd::NetworkSrf => self.shapec_finish(msg),
             HostCmd::Contour => self.exc_finish(msg),
         }
     }
@@ -528,7 +531,8 @@ impl App {
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole
                 | HostCmd::FilletSrf
-                | HostCmd::ChamferSrf,
+                | HostCmd::ChamferSrf
+                | HostCmd::NetworkSrf,
                 Ok(Outcome::Effect((built, prepared, display))),
             ) => self.shapec_hole_publish(Ok(built), prepared, Some(display)),
             (
@@ -536,7 +540,8 @@ impl App {
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole
                 | HostCmd::FilletSrf
-                | HostCmd::ChamferSrf,
+                | HostCmd::ChamferSrf
+                | HostCmd::NetworkSrf,
                 Err(e),
             ) => self.shapec_hole_publish(Err(e), Vec::new(), None),
             (HostCmd::Contour, Ok(Outcome::Contour(m))) => self.contour_publish(Ok(m)),

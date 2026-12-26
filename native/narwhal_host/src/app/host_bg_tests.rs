@@ -303,3 +303,27 @@ fn esc_cancels_a_running_fillet_srf() {
         "FilletSrf cancelled: nothing changed",
     );
 }
+
+fn network_srf(a: &mut App, k: f64) {
+    super::netsrf::app_tests::grid(a, k);
+}
+
+#[test]
+fn a_live_network_srf_runs_on_its_worker() {
+    same_as_synchronous(
+        network_srf,
+        "\n",
+        2.875,
+        "NetworkSrf: 1 surface created from",
+    );
+}
+
+#[test]
+fn esc_cancels_a_running_network_srf() {
+    esc_cancels(
+        network_srf,
+        "\n",
+        3.125,
+        "NetworkSrf cancelled: nothing changed",
+    );
+}
