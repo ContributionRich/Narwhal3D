@@ -2668,7 +2668,40 @@ impl SceneCache {
         target: &wgpu::Texture,
         view_format: Option<wgpu::TextureFormat>,
     ) {
-        let (w, h, format) = (target.width(), target.height(), target.format());
+        let size = (target.width(), target.height(), target.format());
+        // Drawn already when the frame prepared it first (then only copied here).
+        self.prepare(scene, gpu, renderer, depth, size, view_format);
+        let (tex, ..) = self.texture.as_ref().expect("cache texture");
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene cache copy"),
+            });
+        enc.copy_texture_to_texture(
+            tex.as_image_copy(),
+            target.as_image_copy(),
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([enc.finish()]);
+    }
+
+    /// Draws `scene` into the cache for a target of `size` (width, height, format) when
+    /// its key changed. It needs no target, so a frame draws its views before it waits
+    /// for a window image (the wait then overlaps the drawing; OURS).
+    pub fn prepare(
+        &mut self,
+        scene: &Scene,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        depth: &wgpu::TextureView,
+        size: (u32, u32, wgpu::TextureFormat),
+        view_format: Option<wgpu::TextureFormat>,
+    ) {
+        let (w, h, format) = size;
         let key = scene.draw_key(self.generation, w, h);
         let fits =
             matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
@@ -2701,21 +2734,6 @@ impl SceneCache {
             self.key = Some(key);
             self.scene_draws += 1;
         }
-        let mut enc = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("scene cache copy"),
-            });
-        enc.copy_texture_to_texture(
-            tex.as_image_copy(),
-            target.as_image_copy(),
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        gpu.queue.submit([enc.finish()]);
     }
 }
 

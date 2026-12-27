@@ -996,6 +996,13 @@ mod tests {
         a.wheel(x, y, 1.0, 0);
         cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
         assert_eq!(cache.scene_draws, 2, "a zoom must redraw the viewports");
+        // A frame draws the views before it has a window image (the wait for one then
+        // overlaps the drawing); presenting that frame only copies them.
+        a.wheel(x, y, 1.0, 0);
+        cache.prepare(&a.scene, &gpu, &renderer, &depth, (w, h, format), None);
+        assert_eq!(cache.scene_draws, 3, "preparing did not draw the changed views");
+        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        assert_eq!(cache.scene_draws, 3, "the prepared views were drawn again");
     }
 
     /// Mouse QA: today's app keeps drawing the Gumball on the selection while Rotate and
