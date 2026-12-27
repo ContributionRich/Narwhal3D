@@ -342,7 +342,7 @@ extern "C" {
     ) -> i32;
 }
 
-/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=14, see
+/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=16, see
 /// `cpp/face_edit.inc`). Returns the byte count (with `capacity == 0`: the size needed) or
 /// a negative core error.
 /// # Safety
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 14 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 16 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
@@ -1004,6 +1004,50 @@ mod tests {
             edit(&square, OP_UNTRIM_LOOP, &[99], 0.0),
             Err(ERROR_POLICY_REFUSED)
         );
+    }
+
+    /// Untrim on a face of a POLYSURFACE: a hole whose edges belong to that face alone is
+    /// dropped and the neighbour kept untouched (the shared edge stays shared); the outer
+    /// loop of a face sharing an edge is refused; an isolated face of a compound grows to
+    /// its natural bounds with the other face kept.
+    #[test]
+    fn untrim_loop_on_a_polysurface_face_replaces_that_face_alone() {
+        let joined = fixture(15);
+        let n = curves(&joined).len() as u32;
+        let s0 = summary(&joined);
+        assert_eq!((s0[FACES], s0[PLANE]), (2.0, 2.0));
+        let hole = loop_edge(&joined, n, |c| c.len() == 1 && c[0].0 == 2);
+        let full = edit(&joined, OP_UNTRIM_LOOP, &[hole], 0.0).unwrap();
+        let s = summary(&full);
+        assert_eq!((s[FACES], s[PLANE]), (2.0, 2.0), "both faces kept");
+        assert_eq!(&s[15..21], &[-2.0, -2.0, 0.0, 6.0, 2.0, 0.0]);
+        assert!((area(&full) - 32.0).abs() < 1e-9, "{}", area(&full));
+        assert_eq!(
+            curves(&full).len(),
+            7,
+            "the hole gone, the shared edge once"
+        );
+        // Every other edge sits on an outer loop that shares the x = 2 edge: refused.
+        for e in (0..n).filter(|&e| e != hole) {
+            assert_eq!(
+                edit(&joined, OP_UNTRIM_LOOP, &[e], 0.0),
+                Err(ERROR_POLICY_REFUSED),
+                "edge {e}"
+            );
+        }
+        let apart = fixture(16);
+        let m = curves(&apart).len() as u32;
+        let rim = (0..m)
+            .find(|&e| {
+                edit(&apart, OP_LOOP_EDGES, &[e], 0.0)
+                    .is_ok_and(|l| ends(&l).iter().all(|c| (radius(c.1) - 1.0).abs() < 1e-9))
+            })
+            .expect("the rim");
+        let grown = edit(&apart, OP_UNTRIM_LOOP, &[rim], 0.0).unwrap();
+        let s = summary(&grown);
+        assert_eq!((s[FACES], s[PLANE]), (2.0, 2.0));
+        let want = 4.0 - std::f64::consts::PI * 0.0625 + 1.0;
+        assert!((area(&grown) - want).abs() < 1e-9, "{}", area(&grown));
     }
 
     fn area(b: &[u8]) -> f64 {

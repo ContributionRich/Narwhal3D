@@ -35,7 +35,7 @@ mod srf_seam;
 mod srf_pt_grid;
 // MeshPlane, MeshCylinder, MeshCone (#1451-#1453): a child module sharing the running-tool state.
 #[path = "mesh_prims.rs"]
-mod mesh_prims;
+pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
 mod points_uv;

@@ -11,7 +11,9 @@
 //   and vertex of a non-planar face is kept, so curved faces never merge. Refused when
 //   nothing merged, a curved face changed, or the result is invalid or less closed.
 // * op 5 UNTRIM_LOOP: the loop of the picked EDGE (0-based edge order) removed from its one
-//   face; op 6 LOOP_EDGES: that loop as a compound of edges (see below).
+//   face (on a polysurface: only a loop no other face shares an edge or, for the outer loop,
+//   a vertex of; that face is replaced in place); op 6 LOOP_EDGES: that loop as a compound
+//   of edges (see below).
 // * op 4 REMOVE_HOLES: the holes (inner wires) of the picked faces -- all faces when none
 //   are picked -- whose loop length is at most `limit` (`limit <= 0`: every hole). A hole
 //   with no wall is dropped from its face; a hole with walls (a drilled or blind hole in a
@@ -453,7 +455,36 @@ TopoDS_Shape face_edit_untrim_loop(const TopoDS_Shape& source, const std::uint32
   const double before = face_edit_area(face), after = face_edit_area(out);
   if (after <= before + 1e-9 * std::max(1.0, std::abs(before))) throw FaceEditRefusal{};
   if (!BRepCheck_Analyzer(out, true).IsValid()) throw FaceEditRefusal{};
-  return out;
+  TopTools_IndexedMapOfShape all_faces;
+  TopExp::MapShapes(source, TopAbs_FACE, all_faces);
+  if (all_faces.Extent() == 1) return out;
+  // A face of a polysurface: every edge of the removed loop (and, for the outer loop, every
+  // vertex of it) must belong to this face alone, so no neighbour loses an edge or a
+  // vertex; the face is then replaced in place, all other faces untouched.
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces, vertex_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_VERTEX, TopAbs_FACE, vertex_faces);
+  for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next())
+    if (edge_faces.FindFromKey(ex.Current()).Extent() != 1) throw FaceEditRefusal{};
+  if (wire.IsSame(outer))
+    for (TopExp_Explorer ex(wire, TopAbs_VERTEX); ex.More(); ex.Next())
+      if (vertex_faces.FindFromKey(ex.Current()).Extent() != 1) throw FaceEditRefusal{};
+  Handle(BRepTools_ReShape) reshape = new BRepTools_ReShape();
+  reshape->Replace(face, out);
+  const TopoDS_Shape result = reshape->Apply(source);
+  // No neighbour may lose a shared edge (the picked face may gain free edges of its own:
+  // a disk grown to its square bounds).
+  auto shared = [](const TopoDS_Shape& s) {
+    TopTools_IndexedDataMapOfShapeListOfShape m;
+    TopExp::MapShapesAndUniqueAncestors(s, TopAbs_EDGE, TopAbs_FACE, m);
+    int n = 0;
+    for (int i = 1; i <= m.Extent(); ++i) n += m(i).Extent() > 1;
+    return n;
+  };
+  if (result.IsNull() || !BRepCheck_Analyzer(result, true).IsValid() ||
+      shared(result) < shared(source))
+    throw FaceEditRefusal{};
+  return result;
 }
 
 // op 6 LOOP_EDGES: the picked edge's whole loop as a compound of the source's own edges
@@ -1001,6 +1032,32 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
                           BRepPrimAPI_MakeBox(gp_Pnt(1.0, -1.0, 0.5), 1.0, 3.0, 1.0).Shape()),
                       TopAbs_SOLID);
         break;
+      case 15: {  // a polysurface: the holed square of fixture 1 joined to a plain square
+        const TopoDS_Face square =
+            BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), -2.0, 2.0, -2.0, 2.0).Face();
+        const TopoDS_Shape holed = first(cut(square, drill(0.0, 0.0, 1.0, -1.0, 2.0)), TopAbs_FACE);
+        BRepBuilderAPI_Sewing sew(1e-7);
+        sew.Add(holed);
+        sew.Add(BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), 2.0, 6.0, -2.0, 2.0).Face());
+        sew.Perform();
+        shape = sew.SewedShape();
+        break;
+      }
+      case 16: {  // two separate faces: the holed disk of fixture 12 and a far square
+        const TopoDS_Face disk = BRepBuilderAPI_MakeFace(
+            gp_Pln(gp::XOY()),
+            BRepBuilderAPI_MakeWire(
+                BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 1.0)).Edge())
+                .Wire())
+                                     .Face();
+        BRep_Builder b;
+        TopoDS_Compound c;
+        b.MakeCompound(c);
+        b.Add(c, first(cut(disk, drill(0.0, 0.0, 0.25, -1.0, 2.0)), TopAbs_FACE));
+        b.Add(c, BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), 5.0, 6.0, 0.0, 1.0).Face());
+        shape = c;
+        break;
+      }
       default: return kInvalidArgument;
     }
     std::ostringstream stream(std::ios::out | std::ios::binary);

@@ -229,6 +229,21 @@ mod tests {
         // sphere or spline corner patch).
         assert_eq!(types(&made), [(0, 6), (1, 4)]);
         assert!(airtight(&made));
+        // DERIVED (the default radius 1): below z = 9 the 10 x 10 x 9 block; above it each
+        // horizontal section is the square shrunk by d = 1 - sqrt(1 - t^2) on every side
+        // (mitred corners), so V = 900 + int_0^1 (8 + 2 sqrt(1 - t^2))^2 dt = 2900/3 + 8 pi.
+        {
+            let auth = a.history.authority.as_ref().unwrap();
+            let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+            let m = narwhal_host_document::Master::measure(auth.doc.exact_shape_of(id).unwrap())
+                .unwrap();
+            let v = m.summary["volume"].as_f64().unwrap();
+            let want = 2900.0 / 3.0 + 8.0 * std::f64::consts::PI;
+            assert!(
+                (v - want).abs() < 1e-6 * want,
+                "filleted box volume {v}, want {want}"
+            );
+        }
 
         typed(&mut a, "Undo\n");
         assert_eq!(recipe_of(&a), BOX, "{}", said(&a));

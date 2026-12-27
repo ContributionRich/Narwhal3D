@@ -270,26 +270,14 @@ impl App {
     }
 
     /// The display holds triangles only, so the quads go to the document as the object's
-    /// own archive, with its vertex normals.
+    /// own archive, with its vertex normals (the shared mesh add path).
     fn mesh_torus_add(&mut self, vertices: Vec<P3>, faces: &[[u32; 4]]) -> Result<(), String> {
         self.ensure_authority()?;
-        let archive = hd::build::mesh_with_vertex_normals(&vertices, faces)
-            .map_err(|e| e.message().trim().to_string())?;
-        let triangles = (faces.iter())
-            .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
-            .collect();
-        let shown = Geometry::Mesh {
+        let m = super::mesh_prims::Mesh {
             vertices,
-            triangles,
+            faces: faces.to_vec(),
         };
-        if let Some(a) = self.history.authority.as_mut() {
-            a.pending_archives = vec![archive].into();
-        }
-        let added = self.add_named(NAME, vec![shown], vec![None]);
-        if let Some(a) = self.history.authority.as_mut() {
-            a.pending_archives.clear();
-        }
-        added.map(|_| ())
+        self.mesh_add(NAME, m)
     }
 }
 
