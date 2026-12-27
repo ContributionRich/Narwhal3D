@@ -981,7 +981,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 235] = [
+pub const HOST_RUN_COMMANDS: [&str; 238] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -992,6 +992,10 @@ pub const HOST_RUN_COMMANDS: [&str; 235] = [
     "Untrim",
     "Silhouette",
     "Connect",
+    "GCon",
+    "DeleteFaces",
+    // The preselected-faces route (`parts`), typed exactly: never completed to DeleteFaces.
+    "DeleteFace",
     "Smash",
     "UnrollSrf",
     "Options",
@@ -1273,7 +1277,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 238] = [
+pub const HOST_DISPATCH_KEYS: [&str; 240] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1302,6 +1306,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 238] = [
     "untrim",
     "silhouette",
     "connect",
+    "gcon",
+    "deletefaces",
     "smash",
     "unrollsrf",
     "explode",
@@ -4751,6 +4757,43 @@ impl App {
                     doc,
                     "MeshSphere",
                 )
+            }
+            e @ (Effect::MeshEllipsoid(_) | Effect::MeshTruncatedCone(_)) => {
+                // #1486, #1487: the exact closed mesh, quads kept as quads in the
+                // document's own archive (as MeshBox).
+                let (mesh, base) = match e {
+                    Effect::MeshEllipsoid(r) => (r.mesh()?, "MeshEllipsoid"),
+                    Effect::MeshTruncatedCone(r) => (r.mesh()?, "MeshTruncatedCone"),
+                    _ => unreachable!("matched above"),
+                };
+                use narwhal_pure_core::mesh_sphere::MeshSphereFace as F;
+                let faces: Vec<[u32; 4]> = mesh
+                    .faces
+                    .iter()
+                    .map(|f| match *f {
+                        F::Triangle([a, b, c]) => [a, b, c, c],
+                        F::Quad(q) => q,
+                    })
+                    .collect();
+                let archive = narwhal_host_document::build::mesh(&mesh.vertices, &faces)
+                    .map_err(|e| e.message().to_string())?;
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_archives = vec![archive].into();
+                }
+                let triangles = mesh.triangles();
+                let made = label(
+                    Geometry::Mesh {
+                        vertices: mesh.vertices,
+                        triangles,
+                    },
+                    h,
+                    doc,
+                    base,
+                );
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_archives.clear();
+                }
+                made
             }
         }
     }
@@ -9637,6 +9680,85 @@ pub(crate) mod tests {
         typed(&mut a, "MeshSphere\n0,0,0\n0\n4\n8\n");
         assert_eq!(a.scene.doc.objects.len(), 1, "radius 0 creates nothing");
         assert!(last(&a).contains("radius must be positive"), "{}", last(&a));
+    }
+
+    /// MeshEllipsoid (#1486): typed centre and axes create ONE closed mesh whose every
+    /// vertex is on the ellipsoid, its quads kept as quads; a zero axis creates nothing.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn mesh_ellipsoid_typed_flow_creates_a_closed_mesh() {
+        let mut a = app();
+        let n = a
+            .history
+            .authority
+            .as_ref()
+            .map_or(0, |h| h.doc.undo_count());
+        typed(&mut a, "MeshEllipsoid\n1,2,3\n4,2,3\n1,4,3\n1\n4\n8\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert_eq!(last(&a), "Created MeshEllipsoid1");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(doc.undo_count(), n + 1, "ONE Undo record");
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        assert_eq!(doc.mesh_face_counts(id).unwrap(), (16, 16));
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Mesh { vertices, .. } => {
+                assert_eq!(vertices.len(), 26);
+                for v in vertices {
+                    let e = ((v[0] - 1.0) / 3.0).powi(2)
+                        + ((v[1] - 2.0) / 2.0).powi(2)
+                        + (v[2] - 3.0).powi(2);
+                    assert!((e - 1.0).abs() <= 1e-12, "vertex {v:?} at {e}");
+                }
+            }
+            other => panic!("expected a mesh object, got {other:?}"),
+        }
+        typed(&mut a, "MeshEllipsoid\n0,0,0\n3,0,0\n6,0,0\n1\n4\n8\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "a parallel axis creates nothing"
+        );
+        assert!(
+            last(&a).contains("must not run along the first"),
+            "{}",
+            last(&a)
+        );
+    }
+
+    /// MeshTruncatedCone (#1487): rings from radius 3 to 1, closed with fans.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn mesh_truncated_cone_typed_flow_creates_a_closed_mesh() {
+        let mut a = app();
+        typed(&mut a, "MeshTruncatedCone\n0,0,0\n3\n0,0,4\n1\n2\n6\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert_eq!(last(&a), "Created MeshTruncatedCone1");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        assert_eq!(doc.mesh_face_counts(id).unwrap(), (12, 12));
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Mesh { vertices, .. } => {
+                assert_eq!(vertices.len(), 20);
+                for (k, (r, z)) in [(3.0, 0.0), (2.0, 2.0), (1.0, 4.0)].into_iter().enumerate() {
+                    for v in &vertices[k * 6..k * 6 + 6] {
+                        assert!((v[0].hypot(v[1]) - r).abs() <= 1e-12, "{v:?}");
+                        assert!((v[2] - z).abs() <= 1e-12, "{v:?}");
+                    }
+                }
+            }
+            other => panic!("expected a mesh object, got {other:?}"),
+        }
+        typed(&mut a, "MeshTruncatedCone\n0,0,0\n3\n0,0,0\n1\n2\n6\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "a zero height creates nothing"
+        );
+        assert!(
+            last(&a).contains("the height must not be zero"),
+            "{}",
+            last(&a)
+        );
     }
 
     #[test]

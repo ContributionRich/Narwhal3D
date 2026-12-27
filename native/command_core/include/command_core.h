@@ -119,6 +119,8 @@ extern "C" {
 #define NC_COMMAND_EVALUATE_UV_PT 91u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
 #define NC_COMMAND_CONVERT_TO_SINGLE_SPANS 93u /* #1287: select multi-span curves (DeleteInput option, default No); each curve's exact NURBS form is fed with nc_session_feed_curve and split exactly at its interior knots into single-span Beziers; CREATE_CONVERT_TO_SINGLE_SPANS */
 #define NC_COMMAND_MESH_SPHERE 94u /* #1223: mesh sphere from centre and radius, vertical/around counts */
+#define NC_COMMAND_MESH_ELLIPSOID 305u /* #1486: mesh ellipsoid from centre and three axes, vertical/around counts */
+#define NC_COMMAND_MESH_TRUNCATED_CONE 306u /* #1487: mesh truncated cone from base and top circles, vertical/around counts */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -556,6 +558,14 @@ extern "C" {
  * point[] = corner.
  * APPLIED: revision > effect_revision, text = created display name. */
 #define NC_EFFECT_CREATE_MESH_BOX 93u
+/* MeshEllipsoid (#1486): nc_session_effect_points gives {center, first, second,
+ * {third, vertical_count, around_count}}; point[] = center.
+ * APPLIED: revision > effect_revision, text = created display name. */
+#define NC_EFFECT_CREATE_MESH_ELLIPSOID 305u
+/* MeshTruncatedCone (#1487): nc_session_effect_points gives {base, top, x,
+ * {base_radius, top_radius, 0}, {vertical_count, around_count, 0}}; point[] = base.
+ * APPLIED: revision > effect_revision, text = created display name. */
+#define NC_EFFECT_CREATE_MESH_TRUNCATED_CONE 306u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u

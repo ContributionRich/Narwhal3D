@@ -171,6 +171,10 @@ pub enum CommandId {
     MakePeriodic = 96,
     /// #1222: a quad mesh box with typed face counts.
     MeshBox = 97,
+    /// #1486: a closed mesh ellipsoid from its centre and three axes.
+    MeshEllipsoid = 305,
+    /// #1487: a closed mesh truncated cone from its base and top circles.
+    MeshTruncatedCone = 306,
     /// #91: a curve with uniform knots and the same control points.
     MakeUniform = 98,
     /// OURS: the exact pieces of solids split by cutters (their difference and their
@@ -297,6 +301,8 @@ impl CommandId {
             92 => Some(Self::Extrude),
             94 => Some(Self::MeshSphere),
             97 => Some(Self::MeshBox),
+            305 => Some(Self::MeshEllipsoid),
+            306 => Some(Self::MeshTruncatedCone),
             95 => Some(Self::MakeNonPeriodic),
             98 => Some(Self::MakeUniform),
             96 => Some(Self::MakePeriodic),
@@ -1296,6 +1302,8 @@ impl CommandId {
             Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
             Self::MeshSphere => crate::mesh_sphere::descriptor(),
             Self::MeshBox => crate::mesh_box::descriptor(),
+            Self::MeshEllipsoid => crate::mesh_quadrics::ellipsoid_descriptor(),
+            Self::MeshTruncatedCone => crate::mesh_quadrics::truncated_cone_descriptor(),
         }
     }
 }
@@ -1462,6 +1470,93 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (212, "parallel command worker range"),
     (213, "parallel command worker range"),
     (214, "parallel command worker range"),
+    (218, "parallel command worker range"),
+    (219, "parallel command worker range"),
+    (220, "parallel command worker range"),
+    (221, "parallel command worker range"),
+    (222, "parallel command worker range"),
+    (223, "parallel command worker range"),
+    (224, "parallel command worker range"),
+    (225, "parallel command worker range"),
+    (226, "parallel command worker range"),
+    (227, "parallel command worker range"),
+    (228, "parallel command worker range"),
+    (229, "parallel command worker range"),
+    (230, "parallel command worker range"),
+    (231, "parallel command worker range"),
+    (232, "parallel command worker range"),
+    (233, "parallel command worker range"),
+    (234, "parallel command worker range"),
+    (235, "parallel command worker range"),
+    (236, "parallel command worker range"),
+    (237, "parallel command worker range"),
+    (238, "parallel command worker range"),
+    (239, "parallel command worker range"),
+    (240, "parallel command worker range"),
+    (241, "parallel command worker range"),
+    (242, "parallel command worker range"),
+    (243, "parallel command worker range"),
+    (244, "parallel command worker range"),
+    (245, "parallel command worker range"),
+    (246, "parallel command worker range"),
+    (247, "parallel command worker range"),
+    (248, "parallel command worker range"),
+    (249, "parallel command worker range"),
+    (250, "parallel command worker range"),
+    (251, "parallel command worker range"),
+    (252, "parallel command worker range"),
+    (253, "parallel command worker range"),
+    (254, "parallel command worker range"),
+    (255, "parallel command worker range"),
+    (256, "parallel command worker range"),
+    (257, "parallel command worker range"),
+    (258, "parallel command worker range"),
+    (259, "parallel command worker range"),
+    (260, "parallel command worker range"),
+    (261, "parallel command worker range"),
+    (262, "parallel command worker range"),
+    (263, "parallel command worker range"),
+    (264, "parallel command worker range"),
+    (265, "parallel command worker range"),
+    (266, "parallel command worker range"),
+    (267, "parallel command worker range"),
+    (268, "parallel command worker range"),
+    (269, "parallel command worker range"),
+    (270, "parallel command worker range"),
+    (271, "parallel command worker range"),
+    (272, "parallel command worker range"),
+    (273, "parallel command worker range"),
+    (274, "parallel command worker range"),
+    (275, "parallel command worker range"),
+    (276, "parallel command worker range"),
+    (277, "parallel command worker range"),
+    (278, "parallel command worker range"),
+    (279, "parallel command worker range"),
+    (280, "parallel command worker range"),
+    (281, "parallel command worker range"),
+    (282, "parallel command worker range"),
+    (283, "parallel command worker range"),
+    (284, "parallel command worker range"),
+    (285, "parallel command worker range"),
+    (286, "parallel command worker range"),
+    (287, "parallel command worker range"),
+    (288, "parallel command worker range"),
+    (289, "parallel command worker range"),
+    (290, "parallel command worker range"),
+    (291, "parallel command worker range"),
+    (292, "parallel command worker range"),
+    (293, "parallel command worker range"),
+    (294, "parallel command worker range"),
+    (295, "parallel command worker range"),
+    (296, "parallel command worker range"),
+    (297, "parallel command worker range"),
+    (298, "parallel command worker range"),
+    (299, "parallel command worker range"),
+    (300, "parallel command worker range"),
+    (301, "parallel command worker range"),
+    (302, "parallel command worker range"),
+    (303, "parallel command worker range"),
+    (304, "parallel command worker range"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1588,6 +1683,93 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (212, "parallel command worker range"),
     (213, "parallel command worker range"),
     (214, "parallel command worker range"),
+    (218, "parallel command worker range"),
+    (219, "parallel command worker range"),
+    (220, "parallel command worker range"),
+    (221, "parallel command worker range"),
+    (222, "parallel command worker range"),
+    (223, "parallel command worker range"),
+    (224, "parallel command worker range"),
+    (225, "parallel command worker range"),
+    (226, "parallel command worker range"),
+    (227, "parallel command worker range"),
+    (228, "parallel command worker range"),
+    (229, "parallel command worker range"),
+    (230, "parallel command worker range"),
+    (231, "parallel command worker range"),
+    (232, "parallel command worker range"),
+    (233, "parallel command worker range"),
+    (234, "parallel command worker range"),
+    (235, "parallel command worker range"),
+    (236, "parallel command worker range"),
+    (237, "parallel command worker range"),
+    (238, "parallel command worker range"),
+    (239, "parallel command worker range"),
+    (240, "parallel command worker range"),
+    (241, "parallel command worker range"),
+    (242, "parallel command worker range"),
+    (243, "parallel command worker range"),
+    (244, "parallel command worker range"),
+    (245, "parallel command worker range"),
+    (246, "parallel command worker range"),
+    (247, "parallel command worker range"),
+    (248, "parallel command worker range"),
+    (249, "parallel command worker range"),
+    (250, "parallel command worker range"),
+    (251, "parallel command worker range"),
+    (252, "parallel command worker range"),
+    (253, "parallel command worker range"),
+    (254, "parallel command worker range"),
+    (255, "parallel command worker range"),
+    (256, "parallel command worker range"),
+    (257, "parallel command worker range"),
+    (258, "parallel command worker range"),
+    (259, "parallel command worker range"),
+    (260, "parallel command worker range"),
+    (261, "parallel command worker range"),
+    (262, "parallel command worker range"),
+    (263, "parallel command worker range"),
+    (264, "parallel command worker range"),
+    (265, "parallel command worker range"),
+    (266, "parallel command worker range"),
+    (267, "parallel command worker range"),
+    (268, "parallel command worker range"),
+    (269, "parallel command worker range"),
+    (270, "parallel command worker range"),
+    (271, "parallel command worker range"),
+    (272, "parallel command worker range"),
+    (273, "parallel command worker range"),
+    (274, "parallel command worker range"),
+    (275, "parallel command worker range"),
+    (276, "parallel command worker range"),
+    (277, "parallel command worker range"),
+    (278, "parallel command worker range"),
+    (279, "parallel command worker range"),
+    (280, "parallel command worker range"),
+    (281, "parallel command worker range"),
+    (282, "parallel command worker range"),
+    (283, "parallel command worker range"),
+    (284, "parallel command worker range"),
+    (285, "parallel command worker range"),
+    (286, "parallel command worker range"),
+    (287, "parallel command worker range"),
+    (288, "parallel command worker range"),
+    (289, "parallel command worker range"),
+    (290, "parallel command worker range"),
+    (291, "parallel command worker range"),
+    (292, "parallel command worker range"),
+    (293, "parallel command worker range"),
+    (294, "parallel command worker range"),
+    (295, "parallel command worker range"),
+    (296, "parallel command worker range"),
+    (297, "parallel command worker range"),
+    (298, "parallel command worker range"),
+    (299, "parallel command worker range"),
+    (300, "parallel command worker range"),
+    (301, "parallel command worker range"),
+    (302, "parallel command worker range"),
+    (303, "parallel command worker range"),
+    (304, "parallel command worker range"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1809,6 +1991,14 @@ pub enum EffectKind {
     /// A mesh box (#1222): `nc_session_effect_points` gives
     /// `{corner, x, y, z, size, counts}`; reply/claim `point` is the corner.
     CreateMeshBox = 93,
+    /// A mesh ellipsoid (#1486): `nc_session_effect_points` gives
+    /// `{center, first, second, {third, vertical_count, around_count}}`; reply/claim
+    /// `point` is the center.
+    CreateMeshEllipsoid = 305,
+    /// A mesh truncated cone (#1487): `nc_session_effect_points` gives `{base, top, x,
+    /// {base_radius, top_radius, 0}, {vertical_count, around_count, 0}}`; reply/claim
+    /// `point` is the base centre.
+    CreateMeshTruncatedCone = 306,
     /// MakeUniform (#91): `nc_session_effect_names` gives the replaced curves and
     /// `nc_session_effect_curve` the uniform curve for each; the one point is
     /// `[changed, unchanged, 0]`. APPLIED text = how many curves were replaced.
@@ -2071,6 +2261,10 @@ pub enum Payload {
     CreateMeshSphere(crate::mesh_sphere::MeshSphereRequest),
     /// One mesh box (#1222): frame, size and face counts.
     CreateMeshBox(crate::mesh_box::MeshBoxRequest),
+    /// One mesh ellipsoid (#1486).
+    CreateMeshEllipsoid(crate::mesh_quadrics::MeshEllipsoidRequest),
+    /// One mesh truncated cone (#1487).
+    CreateMeshTruncatedCone(crate::mesh_quadrics::MeshTruncatedConeRequest),
     Execute(Vec<Arg>),
 }
 
@@ -2154,6 +2348,8 @@ impl Effect {
             Payload::Extrude(_) => EffectKind::Extrude,
             Payload::CreateMeshSphere(_) => EffectKind::CreateMeshSphere,
             Payload::CreateMeshBox(_) => EffectKind::CreateMeshBox,
+            Payload::CreateMeshEllipsoid(_) => EffectKind::CreateMeshEllipsoid,
+            Payload::CreateMeshTruncatedCone(_) => EffectKind::CreateMeshTruncatedCone,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -3730,6 +3926,39 @@ impl Session {
                     Some(CommandId::MeshBox) => {
                         match crate::mesh_box::build_request(&self.protocol, &self.cplane) {
                             Ok(req) => Payload::CreateMeshBox(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::MeshEllipsoid) => {
+                        match crate::mesh_quadrics::build_ellipsoid_request(&self.protocol) {
+                            Ok(req) => Payload::CreateMeshEllipsoid(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::MeshTruncatedCone) => {
+                        match crate::mesh_quadrics::build_truncated_cone_request(
+                            &self.protocol,
+                            &self.cplane,
+                        ) {
+                            Ok(req) => Payload::CreateMeshTruncatedCone(req),
                             Err(reason) => {
                                 self.state = State::Finished;
                                 let reply = self.reply(
@@ -7416,6 +7645,8 @@ impl Session {
             Payload::ConvertToSingleSpans(ref request) => request.rows(),
             Payload::CreateMeshSphere(ref request) => request.rows(),
             Payload::CreateMeshBox(ref request) => request.rows(),
+            Payload::CreateMeshEllipsoid(ref request) => request.rows(),
+            Payload::CreateMeshTruncatedCone(ref request) => request.rows(),
             Payload::MakeNonPeriodic(ref request) => vec![request.row()],
             Payload::MakeUniform(ref request) => vec![request.row()],
             Payload::MakePeriodic(ref request) => request.rows(),
@@ -8162,6 +8393,8 @@ impl Session {
                 | EffectKind::MarkCurvature
                 | EffectKind::CreateMeshSphere
                 | EffectKind::CreateMeshBox
+                | EffectKind::CreateMeshEllipsoid
+                | EffectKind::CreateMeshTruncatedCone
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
