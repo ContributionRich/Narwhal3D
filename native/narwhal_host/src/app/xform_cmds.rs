@@ -24,6 +24,9 @@ use narwhal_pure_core::xform_affine as xa;
 mod flow;
 #[path = "reparam.rs"]
 mod reparam;
+// OrientOnCrv (#1458): a child module sharing the session.
+#[path = "orient_crv.rs"]
+mod orient_crv;
 
 /// Flow options not implemented yet (each says so by name).
 const FLOW_LATER: [&str; 6] = [
@@ -63,6 +66,10 @@ enum Step {
     /// Reparameterize: the domain in direction 0 (U, or a curve's) or 1 (V); the start
     /// is asked first (`domain_start` None), then the end.
     Domain(usize),
+    /// OrientOnCrv: the base point, the orientation curve, then the new base point on it.
+    OrientBase,
+    OrientCurve,
+    OrientTarget,
 }
 
 #[derive(Debug)]
@@ -90,6 +97,8 @@ pub(super) struct Session {
     domains: Vec<(f64, f64)>,
     current: [(f64, f64); 2],
     surfaces: bool,
+    /// OrientOnCrv: Flip (the curve's direction reversed).
+    flip: bool,
 }
 
 impl Session {
@@ -114,6 +123,8 @@ impl Session {
             domains: Vec::new(),
             current: [(0.0, 1.0); 2],
             surfaces: false,
+            // OURS: Flip=No.
+            flip: false,
         }
     }
 
@@ -123,6 +134,7 @@ impl Session {
             Kind::ArrayCrv => Step::Path,
             Kind::Flow => Step::FlowBase,
             Kind::Reparameterize => Step::Domain(0),
+            Kind::OrientOnCrv => Step::OrientBase,
             _ => Step::Origin,
         };
     }
@@ -137,12 +149,16 @@ impl Session {
                 | Step::FlowBase
                 | Step::FlowTarget
                 | Step::Domain(_)
+                | Step::OrientCurve
         )
     }
 
     /// A click picks the path curve.
     pub(super) fn picks_path(&self) -> bool {
-        matches!(self.step, Step::Path | Step::FlowBase | Step::FlowTarget)
+        matches!(
+            self.step,
+            Step::Path | Step::FlowBase | Step::FlowTarget | Step::OrientCurve
+        )
     }
 
     /// A click adds to the object set.
@@ -157,6 +173,9 @@ impl Session {
                 (Step::Domain(0), None) => vec!["Automatic".into()],
                 _ => Vec::new(),
             };
+        }
+        if kind == Kind::OrientOnCrv {
+            return orient_crv::options(self);
         }
         if kind == Kind::Flow {
             if self.step == Step::Objects {
@@ -202,7 +221,11 @@ impl Session {
             Step::Objects if kind == Kind::Reparameterize => {
                 "Select curves or surfaces to reparameterize:".into()
             }
+            Step::Objects if kind == Kind::OrientOnCrv => "Select objects to orient:".into(),
             Step::FlowBase => "Select base curve near the end:".into(),
+            Step::OrientBase => "Base point:".into(),
+            Step::OrientCurve => "Orientation curve:".into(),
+            Step::OrientTarget => "New base point on curve:".into(),
             Step::FlowTarget => "Select target curve near the matching end:".into(),
             Step::Domain(d) => {
                 let dir = match (self.surfaces, d) {
@@ -282,7 +305,15 @@ impl App {
             | Step::Distance
             | Step::FlowBase
             | Step::FlowTarget
+            | Step::OrientCurve
             | Step::Domain(_) => quiet(),
+            Step::OrientBase => {
+                s.base = Some(q);
+                s.step = Step::OrientCurve;
+                self.sync();
+                quiet()
+            }
+            Step::OrientTarget => self.orient_apply(q),
             Step::Base => {
                 s.base = Some(q);
                 s.step = Step::Path;
@@ -400,6 +431,15 @@ impl App {
         if let Step::Domain(d) = step {
             return self.reparam_typed(d, text);
         }
+        if step == Step::OrientCurve {
+            if text.is_empty() {
+                return self.curve_tool_cancel();
+            }
+            return match self.object_named(text) {
+                Some((_, id)) => self.orient_curve(id),
+                None => self.curve_tool_say(format!("No object named '{text}'"), false),
+            };
+        }
         if matches!(step, Step::FlowBase | Step::FlowTarget) {
             if text.is_empty() {
                 return self.curve_tool_cancel();
@@ -495,6 +535,9 @@ impl App {
         if opt == "Automatic" {
             return self.reparam_automatic();
         }
+        if orient_crv::LATER.contains(&opt) {
+            return self.curve_tool_say(format!("{name} {opt} is not implemented yet"), false);
+        }
         if FLOW_LATER.contains(&opt) {
             return self.curve_tool_say(format!("Flow {opt} is not implemented yet"), false);
         }
@@ -507,6 +550,7 @@ impl App {
             "Rigid" => &mut s.rigid,
             "WorldCoordinates" => &mut s.world,
             "Stretch" => &mut s.stretch,
+            "Flip" => &mut s.flip,
             _ => return quiet(),
         };
         match yes(value.clone(), *slot) {
@@ -558,6 +602,9 @@ impl App {
     pub(super) fn xf_path_click(&mut self, k: u32, x: f64, y: f64) -> Changed {
         let id = hd::Id(self.scene.doc.objects[k as usize].id);
         let s = self.xf();
+        if s.step == Step::OrientCurve {
+            return self.orient_curve(id);
+        }
         let (flow, name) = (s.kind == Kind::Flow, s.kind.name());
         let not_curve = format!("{name}: pick a curve");
         let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
