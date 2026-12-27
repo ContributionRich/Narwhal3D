@@ -489,7 +489,6 @@ mod tests {
             knots: knots(&[0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 5., 5.]),
             cvs: cvs.concat(),
             rational: true,
-            ..crate::edit::line_curve([0.; 3], [1., 0., 0.])
         };
         let leaf = |a: f64, b: f64, degree: u32| PolycurveLeaf {
             domain: [a, b],

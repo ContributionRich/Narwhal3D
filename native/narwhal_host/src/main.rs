@@ -1057,7 +1057,7 @@ mod window {
                     return;
                 }
             };
-            let gpu = match Gpu::new(Some(&surface), instance) {
+            let dev = match Gpu::new(Some(&surface), instance) {
                 Ok(g) => g,
                 Err(e) => {
                     self.error = Some(e);
@@ -1066,7 +1066,7 @@ mod window {
                 }
             };
             let size = window.inner_size();
-            let caps = surface.get_capabilities(gpu.adapter());
+            let caps = surface.get_capabilities(dev.adapter());
             let format = caps
                 .formats
                 .iter()
@@ -1075,7 +1075,7 @@ mod window {
                 .unwrap_or(caps.formats[0]);
             let srgb_view = Some(format.add_srgb_suffix()).filter(|s| {
                 *s != format
-                    && gpu
+                    && dev
                         .adapter()
                         .get_downlevel_capabilities()
                         .flags
@@ -1101,7 +1101,7 @@ mod window {
                 view_formats: srgb_view.into_iter().collect(),
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
-            surface.configure(&gpu.device, &config);
+            surface.configure(&dev.device, &config);
             // Composed text (CJK, dead keys) arrives as Ime::Commit.
             window.set_ime_allowed(true);
             // System file choosers are parented to this window (X11 or Wayland), so the
@@ -1124,7 +1124,7 @@ mod window {
             // line widths (and the chrome layout); `WindowEvent::ScaleFactorChanged` keeps it current.
             self.app.hud.chrome_state.scale = window.scale_factor();
             self.app.resize(config.width, config.height);
-            let mut overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
+            let mut overlay = match narwhal_host::ui::Overlay::new(&dev, format) {
                 Ok(o) => o,
                 Err(e) => {
                     self.error = Some(e);
@@ -1132,18 +1132,18 @@ mod window {
                     return;
                 }
             };
-            overlay.register_icons(&gpu, &mut self.app.hud);
+            overlay.register_icons(&dev, &mut self.app.hud);
             // Scripted events (smoke checks) after the first layout, like the headless path.
             let _ = overlay.list(&mut self.app.hud, config.width, config.height);
             for e in std::mem::take(&mut self.events) {
                 replay(&mut self.app, std::slice::from_ref(&e));
                 let _ = overlay.list(&mut self.app.hud, config.width, config.height);
             }
-            let mut renderer = Renderer::new(&gpu, srgb_view.unwrap_or(format));
+            let mut renderer = Renderer::new(&dev, srgb_view.unwrap_or(format));
             renderer.mode = self.app.mode;
-            self.app.scene.upload(&gpu, &mut renderer);
+            self.app.scene.upload(&dev, &mut renderer);
             let builder = if self.app.scene.background_builds {
-                match narwhal_host::render::BuildWorker::spawn(&gpu) {
+                match narwhal_host::render::BuildWorker::spawn(&dev) {
                     Ok(w) => Some(w),
                     Err(e) => {
                         // Never silently: built on this thread instead.
@@ -1155,12 +1155,12 @@ mod window {
             } else {
                 None
             };
-            let depth = depth_view(&gpu, config.width, config.height);
+            let depth = depth_view(&dev, config.width, config.height);
             self.live = Some(Live {
                 window,
                 surface,
                 config,
-                gpu,
+                gpu: dev,
                 renderer,
                 overlay,
                 depth,

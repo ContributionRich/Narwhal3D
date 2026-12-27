@@ -1597,7 +1597,7 @@ impl Renderer {
     }
 
     /// Takes a scene built off the renderer ([`scene_part`]): only GPU buffers are made.
-    fn commit_scene(&mut self, gpu: &Gpu, mut p: ScenePart) {
+    fn commit_scene(&mut self, dev: &Gpu, mut p: ScenePart) {
         self.origin = p.origin;
         if p.shadow_changed || self.shadow_origin != p.origin {
             self.shadow_origin = p.origin;
@@ -1607,7 +1607,7 @@ impl Renderer {
         let b = p
             .buffers
             .take()
-            .unwrap_or_else(|| scene_buffers(&gpu.device, &p, outline_len));
+            .unwrap_or_else(|| scene_buffers(&dev.device, &p, outline_len));
         self.shaded_split = p.split;
         self.shaded = b.shaded;
         self.opaque_tris = p.opaque_tris;
@@ -1775,11 +1775,11 @@ impl Renderer {
         self.commit_wires(gpu, p);
     }
 
-    fn commit_wires(&mut self, gpu: &Gpu, mut p: WiresPart) {
+    fn commit_wires(&mut self, dev: &Gpu, mut p: WiresPart) {
         let b = p
             .buffers
             .take()
-            .unwrap_or_else(|| wire_buffers(&gpu.device, &p));
+            .unwrap_or_else(|| wire_buffers(&dev.device, &p));
         self.wires_ink = b.ink;
         self.wires_wireframe = b.wireframe;
         self.wires_rendered = None;
@@ -3088,7 +3088,7 @@ pub enum WorkerDone {
 }
 
 impl BuildWorker {
-    pub fn spawn(gpu: &Gpu) -> Result<Self, String> {
+    pub fn spawn(dev: &Gpu) -> Result<Self, String> {
         let (jobs, rx) = std::sync::mpsc::channel::<WorkerJob>();
         let (tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -3102,7 +3102,7 @@ impl BuildWorker {
             })
             .map_err(|e| format!("display worker: {e}"))?;
         Ok(Self {
-            device: gpu.device.clone(),
+            device: dev.device.clone(),
             jobs,
             done,
             in_flight: 0,
@@ -3602,7 +3602,7 @@ impl Renderer {
     /// (grid_render.py `grid_parameters` returned None), else (multiply, vertex count).
     fn write_grid(
         &self,
-        gpu: &Gpu,
+        dev: &Gpu,
         cam: &Camera,
         view_proj: [f32; 16],
         settings: GridSettings,
@@ -3634,10 +3634,10 @@ impl Renderer {
                 flag(self.format.is_srgb()),
             ],
         };
-        gpu.queue
+        dev.queue
             .write_buffer(&self.grid_uniforms, 0, bytemuck::bytes_of(&u));
         let quad = grid_quad(cam, p.spacing * p.line_count, self.origin);
-        gpu.queue
+        dev.queue
             .write_buffer(&self.grid_quad, 0, bytemuck::cast_slice(&quad));
         Some((multiply, 6))
     }
@@ -3661,10 +3661,10 @@ impl Renderer {
     /// Semantics: SAMPLE 0 of the 4x-multisampled depth buffer (depth is not
     /// resolved; the colour is), wgpu NDC depth 0 = near plane .. 1 = far plane, and
     /// 1.0 where nothing was drawn (the clear value). None before the first frame.
-    pub fn read_depth(&self, gpu: &Gpu) -> Option<Vec<f32>> {
+    pub fn read_depth(&self, dev: &Gpu) -> Option<Vec<f32>> {
         let msaa = self.msaa.borrow();
         let (size, _, depth) = msaa.as_ref()?;
-        let device = &gpu.device;
+        let device = &dev.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("depth copy"),
             source: wgpu::ShaderSource::Wgsl(DEPTH_COPY.into()),
@@ -3775,7 +3775,7 @@ impl Renderer {
             },
             *size,
         );
-        gpu.queue.submit([enc.finish()]);
+        dev.queue.submit([enc.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -3825,8 +3825,8 @@ pub fn depth_view(gpu: &Gpu, width: u32, height: u32) -> wgpu::TextureView {
 }
 
 impl Offscreen {
-    pub fn new(gpu: &Gpu, width: u32, height: u32) -> Self {
-        let color = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    pub fn new(dev: &Gpu, width: u32, height: u32) -> Self {
+        let color = dev.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame"),
             size: wgpu::Extent3d {
                 width,
@@ -3838,7 +3838,7 @@ impl Offscreen {
             dimension: wgpu::TextureDimension::D2,
             format: UI_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: if viewport_format(gpu) == FORMAT {
+            view_formats: if viewport_format(dev) == FORMAT {
                 &[FORMAT]
             } else {
                 &[]
@@ -3853,24 +3853,24 @@ impl Offscreen {
         Self {
             width,
             height,
-            color_view: view(viewport_format(gpu)),
+            color_view: view(viewport_format(dev)),
             ui_view: view(UI_FORMAT),
             color,
-            depth_view: depth_view(gpu, width, height),
+            depth_view: depth_view(dev, width, height),
         }
     }
 
     /// RGBA8 rows, top to bottom.
-    pub fn read(&self, gpu: &Gpu) -> Vec<u8> {
+    pub fn read(&self, dev: &Gpu) -> Vec<u8> {
         let row = self.width * 4;
         let padded = row.div_ceil(256) * 256;
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = dev.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (padded * self.height) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let mut enc = dev.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
             self.color.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -3883,10 +3883,10 @@ impl Offscreen {
             },
             self.color.size(),
         );
-        gpu.queue.submit([enc.finish()]);
+        dev.queue.submit([enc.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = dev.device.poll(wgpu::PollType::wait_indefinitely());
         let data = slice.get_mapped_range().expect("mapped frame");
         let mut out = Vec::with_capacity((row * self.height) as usize);
         for y in 0..self.height {
@@ -3926,15 +3926,15 @@ mod gpu_error_tests {
     /// host. An uncaptured GPU error is logged and counted; the host keeps running.
     #[test]
     fn an_uncaptured_gpu_error_does_not_panic() {
-        let gpu = match Gpu::new(None, Gpu::instance()) {
+        let dev = match Gpu::new(None, Gpu::instance()) {
             Ok(g) => g,
             Err(e) => {
                 eprintln!("{e}: skipped");
                 return;
             }
         };
-        let too_big = gpu.device.limits().max_texture_dimension_2d + 1;
-        let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let too_big = dev.device.limits().max_texture_dimension_2d + 1;
+        let _bad = dev.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("deliberately invalid"),
             size: wgpu::Extent3d {
                 width: too_big,
@@ -3948,10 +3948,10 @@ mod gpu_error_tests {
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-        assert_eq!(gpu.errors().count(), 1, "the error was recorded");
+        let _ = dev.device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(dev.errors().count(), 1, "the error was recorded");
         assert!(
-            !gpu.take_out_of_memory(),
+            !dev.take_out_of_memory(),
             "a validation error is not out-of-memory"
         );
     }
@@ -4073,6 +4073,7 @@ mod outline_tests;
 #[path = "render_perf_tests.rs"]
 mod perf_tests;
 
-#[cfg(test)]
+// Boxes, cylinders and spheres need the exact build.
+#[cfg(all(test, feature = "exact"))]
 #[path = "render_worker_tests.rs"]
 mod worker_tests;

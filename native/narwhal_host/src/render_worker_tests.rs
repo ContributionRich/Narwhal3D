@@ -8,7 +8,7 @@ use super::*;
 use crate::app::tests::{app, typed};
 use crate::app::App;
 
-fn gpu() -> Option<Gpu> {
+fn test_device() -> Option<Gpu> {
     Gpu::new(None, Gpu::instance())
         .map_err(|e| eprintln!("{e}: skipped"))
         .ok()
@@ -33,30 +33,30 @@ fn scene(n: usize, circles_only: bool) -> App {
     a
 }
 
-fn draw(gpu: &Gpu, r: &Renderer, cam: &Camera, mode: Mode) -> Vec<u8> {
+fn draw(dev: &Gpu, r: &Renderer, cam: &Camera, mode: Mode) -> Vec<u8> {
     let mut cam = *cam;
     cam.x0 = 0.0;
     cam.y0 = 0.0;
-    let t = Offscreen::new(gpu, cam.width as u32, cam.height as u32);
-    r.draw_view(gpu, &cam, mode, &t.color_view, &t.depth_view, true);
-    t.read(gpu)
+    let t = Offscreen::new(dev, cam.width as u32, cam.height as u32);
+    r.draw_view(dev, &cam, mode, &t.color_view, &t.depth_view, true);
+    t.read(dev)
 }
 
 /// [`draw`] without the grid. The old hidden-upload path drew the hidden selection's
 /// wires at alpha 0, which still wrote depth and so cut the grid along them; the drawn
 /// move leaves them out (the grid shows there, as with nothing hidden).
-fn draw_gridless(gpu: &Gpu, r: &Renderer, cam: &Camera, mode: Mode) -> Vec<u8> {
+fn draw_gridless(dev: &Gpu, r: &Renderer, cam: &Camera, mode: Mode) -> Vec<u8> {
     let mut cam = *cam;
     cam.x0 = 0.0;
     cam.y0 = 0.0;
-    let t = Offscreen::new(gpu, cam.width as u32, cam.height as u32);
+    let t = Offscreen::new(dev, cam.width as u32, cam.height as u32);
     let none = narwhal_ui_core::grid_render::GridSettings {
         show_grid: false,
         show_axes: false,
         ..Default::default()
     };
-    r.draw_view_grid(gpu, &cam, mode, none, &t.color_view, &t.depth_view, true);
-    t.read(gpu)
+    r.draw_view_grid(dev, &cam, mode, none, &t.color_view, &t.depth_view, true);
+    t.read(dev)
 }
 
 /// Pixels whose channels differ by more than `tol` levels.
@@ -98,24 +98,24 @@ const MODES: [Mode; 7] = [
 /// event loop, in every display mode -- and builds nothing on the calling thread.
 #[test]
 fn a_worker_build_draws_the_upload_s_pixels() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let mut a = scene(24, false);
     a.scene.selected = (0..24).step_by(3).collect();
     let cam = *a.scene.camera();
-    let mut here = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut here);
+    let mut here = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut here);
     assert_eq!(here.ui_builds, 1);
-    let mut there = Renderer::new(&gpu, viewport_format(&gpu));
-    let mut w = BuildWorker::spawn(&gpu).unwrap();
+    let mut there = Renderer::new(&dev, viewport_format(&dev));
+    let mut w = BuildWorker::spawn(&dev).unwrap();
     let job = there.begin_build(a.scene.upload_input(there.mode));
     assert!(there.building());
     w.send_upload(job);
     let Some(WorkerDone::Upload(b)) = w.take() else {
         panic!("no build came back")
     };
-    there.commit(&gpu, *b);
-    a.scene.upload_pictures(&gpu, &mut there);
-    a.scene.upload_previews(&gpu, &mut there);
+    there.commit(&dev, *b);
+    a.scene.upload_pictures(&dev, &mut there);
+    a.scene.upload_previews(&dev, &mut there);
     assert_eq!(
         there.ui_builds, 0,
         "the worker's build ran on the event loop"
@@ -124,8 +124,8 @@ fn a_worker_build_draws_the_upload_s_pixels() {
     assert_eq!(there.uploaded_selection(), &a.scene.selected[..]);
     for mode in MODES {
         let (p, q) = (
-            draw(&gpu, &here, &cam, mode),
-            draw(&gpu, &there, &cam, mode),
+            draw(&dev, &here, &cam, mode),
+            draw(&dev, &there, &cam, mode),
         );
         assert_eq!(differing(&p, &q, 0), 0, "{mode:?}: worker pixels differ");
     }
@@ -136,7 +136,7 @@ fn a_worker_build_draws_the_upload_s_pixels() {
         panic!("no second build")
     };
     let work = there.outline_cache.edge_work;
-    there.commit(&gpu, *b);
+    there.commit(&dev, *b);
     assert_eq!(
         there.outline_cache.edge_work, work,
         "the returned outline cache rebuilt unchanged owners"
@@ -149,34 +149,34 @@ fn a_worker_build_draws_the_upload_s_pixels() {
 /// matrix. No upload happens at its start.
 #[test]
 fn the_drawn_move_shows_the_hidden_upload_s_pixels() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let mut a = scene(24, false);
     a.scene.selected = (0..24).filter(|k| k % 3 != 1).collect();
     let cam = *a.scene.camera();
     let sel = a.scene.selected.clone();
     let colors = a.scene.colors(Mode::Shaded, false);
     // The old path: the selection hidden by an upload, its triangles moved by the preview.
-    let mut old = Renderer::new(&gpu, viewport_format(&gpu));
+    let mut old = Renderer::new(&dev, viewport_format(&dev));
     a.scene.drag_hidden = sel.clone();
-    a.scene.upload(&gpu, &mut old);
+    a.scene.upload(&dev, &mut old);
     old.set_preview(
-        &gpu,
+        &dev,
         &crate::preview::transformed(&a.scene.shaded, &sel, &IDENTITY),
         Some(&colors),
     );
     old.set_preview_matrix(Some(DRAG));
     a.scene.drag_hidden.clear();
     // The new path: one ordinary upload; the drag only sets the matrix.
-    let mut new = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut new);
-    let still = draw(&gpu, &new, &cam, Mode::Shaded);
+    let mut new = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut new);
+    let still = draw(&dev, &new, &cam, Mode::Shaded);
     new.draw_moved_wires = false;
     new.set_moving(Some(DRAG));
     let px = cam.width as usize * cam.height as usize;
     for mode in [Mode::Shaded, Mode::Rendered, Mode::Ghosted, Mode::XRay] {
         let (p, q) = (
-            draw_gridless(&gpu, &old, &cam, mode),
-            draw_gridless(&gpu, &new, &cam, mode),
+            draw_gridless(&dev, &old, &cam, mode),
+            draw_gridless(&dev, &new, &cam, mode),
         );
         let off = differing(&p, &q, 3);
         assert!(
@@ -184,14 +184,14 @@ fn the_drawn_move_shows_the_hidden_upload_s_pixels() {
             "{mode:?}: the drawn move differs from the hidden upload at {off} of {px} pixels"
         );
     }
-    let moved = draw(&gpu, &new, &cam, Mode::Shaded);
+    let moved = draw(&dev, &new, &cam, Mode::Shaded);
     assert!(
         differing(&still, &moved, 8) * 50 > px,
         "fixture: the move must show"
     );
     new.set_moving(None);
     assert_eq!(
-        differing(&still, &draw(&gpu, &new, &cam, Mode::Shaded), 0),
+        differing(&still, &draw(&dev, &new, &cam, Mode::Shaded), 0),
         0,
         "the drag's end restores the display without an upload"
     );
@@ -201,14 +201,14 @@ fn the_drawn_move_shows_the_hidden_upload_s_pixels() {
 /// pixels of the wires moved on the CPU and drawn the same way.
 #[test]
 fn the_moved_wires_are_the_selection_s_wires_moved() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let a = scene(16, true);
     let cam = *a.scene.camera();
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut r);
-    let none = draw(&gpu, &r, &cam, Mode::Shaded);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let none = draw(&dev, &r, &cam, Mode::Shaded);
     r.set_moving(Some(DRAG));
-    let gpu_moved = draw(&gpu, &r, &cam, Mode::Shaded);
+    let gpu_moved = draw(&dev, &r, &cam, Mode::Shaded);
     // The same wires moved on the CPU (about the same display origin), drawn unmoved.
     let mut input = a.scene.upload_input(r.mode);
     let mut wires = (*input.wires).clone();
@@ -216,10 +216,10 @@ fn the_moved_wires_are_the_selection_s_wires_moved() {
         *p = narwhal_host_gumball::apply(&DRAG, *p);
     }
     input.wires = std::sync::Arc::new(wires);
-    let mut cpu = Renderer::new(&gpu, viewport_format(&gpu));
-    cpu.upload_now(&gpu, input);
+    let mut cpu = Renderer::new(&dev, viewport_format(&dev));
+    cpu.upload_now(&dev, input);
     cpu.set_moving(Some(IDENTITY));
-    let cpu_moved = draw(&gpu, &cpu, &cam, Mode::Shaded);
+    let cpu_moved = draw(&dev, &cpu, &cam, Mode::Shaded);
     let px = cam.width as usize * cam.height as usize;
     let shown = differing(&none, &gpu_moved, 8);
     assert!(
@@ -321,16 +321,16 @@ fn a_line_mode_pane_keeps_the_upload_path() {
 /// result), never snapping back at the release; a build begun before does not end it.
 #[test]
 fn an_applied_move_draws_moved_until_its_upload_lands() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let a = scene(4, false);
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut r);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
     r.set_moving(Some(DRAG));
     let early = r.begin_build(a.scene.upload_input(r.mode));
     r.end_moving_after_next_build();
     assert_eq!(r.moving(), Some(DRAG), "ended before its upload");
-    r.commit(&gpu, build(early));
+    r.commit(&dev, build(early));
     assert_eq!(r.moving(), Some(DRAG), "an older build ended it");
-    a.scene.upload(&gpu, &mut r);
+    a.scene.upload(&dev, &mut r);
     assert_eq!(r.moving(), None, "its upload did not end it");
 }

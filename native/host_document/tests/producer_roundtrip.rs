@@ -862,6 +862,19 @@ fn archives() -> Vec<(&'static str, Arc<[u8]>)> {
             .unwrap(),
         ),
         (
+            "mesh_with_vertex_normals",
+            build::mesh_with_vertex_normals(
+                &[
+                    [0.0, 0.0, 0.0],
+                    [1.5, 0.0, 0.0],
+                    [1.5, 1.25, 0.5],
+                    [0.0, 1.25, 0.0],
+                ],
+                &[[0, 1, 2, 2], [0, 2, 3, 3]],
+            )
+            .unwrap(),
+        ),
+        (
             "transformed",
             build::transformed(&surface, &placement()).unwrap(),
         ),
