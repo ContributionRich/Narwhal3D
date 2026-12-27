@@ -125,6 +125,7 @@ pub mod mesh_orient;
 pub mod mesh_pieces;
 pub mod mesh_quads;
 pub mod mesh_sphere;
+pub mod mesh_torus;
 mod metadata_ffi;
 pub mod nearest;
 pub mod nearest_primitive;
