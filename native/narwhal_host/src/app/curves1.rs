@@ -54,6 +54,10 @@ mod fair;
 // Bend (#1437): a child module, so it shares this module's running-tool state.
 #[path = "bend.rs"]
 mod bend;
+// InsertControlPoint with ChangeShape=Yes (#1436): a child module, so it shares this
+// module's running-tool state.
+#[path = "insert_moved.rs"]
+mod insert_moved;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -237,6 +241,8 @@ pub(super) struct Running {
     fair: fair::Session,
     /// Bend's options.
     bend: bend::Session,
+    /// InsertControlPoint's options (#1436).
+    moved: insert_moved::Session,
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
@@ -698,6 +704,7 @@ impl Kind {
             Kind::SetPt if r.first.is_some() => r.set_pt.options(),
             Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
+            Kind::InsertControlPoint => r.moved.options(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -755,6 +762,12 @@ impl Kind {
             }
             Kind::InsertKnot => "Select curve or surface for knot insertion:",
             // NEW (OURS prompts, #1290 and #1209).
+            Kind::InsertControlPoint if r.first.is_some() && r.moved.change => {
+                "Location of the new control point or row. Press Enter when done:"
+            }
+            Kind::InsertControlPoint if r.moved.change => {
+                "Select curve or surface for control point insertion:"
+            }
             Kind::InsertControlPoint if r.first.is_some() => {
                 "Point on curve to add control point. Press Enter when done:"
             }
@@ -1026,6 +1039,7 @@ impl App {
             set_pt: Default::default(),
             fair: Default::default(),
             bend: Default::default(),
+            moved: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
             extend_srf: Default::default(),
@@ -1265,7 +1279,7 @@ impl App {
             }
             return self.extend_srf_click(r.first, x, y);
         }
-        if let (Kind::InsertControlPoint, Some(id)) = (r.kind, r.first) {
+        if let (Kind::InsertControlPoint, Some(id), false) = (r.kind, r.first, r.moved.change) {
             return self.insert_control_point_click(id, x, y);
         }
         if r.kind == Kind::Weight {
@@ -1430,6 +1444,9 @@ impl App {
             }
             Kind::InsertControlPoint => {
                 let id = r.first.expect("curve chosen");
+                if r.moved.change {
+                    return self.insert_moved_at(id, q);
+                }
                 self.insert_control_point_near(id, q)
             }
             Kind::InsertKink => {
@@ -1932,6 +1949,8 @@ impl App {
                 if let Err(e) = r.fair.set(value) {
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
+            (Kind::InsertControlPoint, _) => {
+                if let Err(e) = r.moved.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
@@ -3712,11 +3731,14 @@ mod tests {
         assert_eq!((before.order, before.cvs.len() / 4), (4, 4));
         let id = a.scene.doc.objects[0].id_string();
         typed(&mut a, "InsertControlPoint\n");
-        assert!(said(&a, "Select curve for control point insertion:"));
+        assert!(said(
+            &a,
+            "Select curve for control point insertion ( ChangeShape=No ):"
+        ));
         typed(&mut a, &format!("{id}\n"));
         assert!(said(
             &a,
-            "Point on curve to add control point. Press Enter when done:"
+            "Point on curve to add control point. Press Enter when done ( ChangeShape=No ):"
         ));
         typed(&mut a, "3,4.5,0\n");
         let t = a.hud.cmd.transcript().join("\n");
