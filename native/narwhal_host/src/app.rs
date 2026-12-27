@@ -7898,7 +7898,6 @@ impl App {
             },
             Click::Viewport if self.picking_move_part().is_some() => self.move_part_click(x, y),
             Click::Viewport if self.picking_cut_part() => self.cut_part_click(x, y),
-||||||| d731b84e
             Click::Viewport if self.picking_bevel_face() => self.bevel_face_click(x, y),
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
