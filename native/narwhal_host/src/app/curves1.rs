@@ -79,6 +79,9 @@ mod mesh_polyline;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
+// ExtractMeshEdges (#1517): a child module, so it shares this module's running-tool state.
+#[path = "extract_mesh_edges.rs"]
+mod extract_mesh_edges;
 // Ribbon (#1459): a child module, so it shares this module's running-tool state.
 #[path = "ribbon.rs"]
 mod ribbon;
@@ -141,6 +144,7 @@ pub(super) enum Kind {
     ExtendSrf,
     CenterMark,
     PolygonCount,
+    ExtractMeshEdges,
     TiltView,
     ShowEnds,
     MeshPolyline,
@@ -163,7 +167,7 @@ pub(super) enum Kind {
     Face3D,
 }
 
-const NAMES: [(&str, Kind); 63] = [
+const NAMES: [(&str, Kind); 64] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -207,6 +211,7 @@ const NAMES: [(&str, Kind); 63] = [
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
     ("PolygonCount", Kind::PolygonCount),
+    ("ExtractMeshEdges", Kind::ExtractMeshEdges),
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
@@ -312,6 +317,8 @@ pub(super) struct Running {
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
+    /// ExtractMeshEdges' options.
+    mesh_edges: extract_mesh_edges::Session,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
     /// ShowEnds' curves and what is shown of them.
@@ -779,6 +786,7 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
+            Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
@@ -924,6 +932,7 @@ impl Kind {
             Kind::CenterMark => "Select circles or arcs for center marks:",
             // OURS prompt (#1456).
             Kind::PolygonCount => "Select objects to count polygons of:",
+            Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
             // OURS prompts (#1457).
@@ -1170,6 +1179,7 @@ impl App {
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
+            mesh_edges: Default::default(),
             show_ends: Default::default(),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
@@ -1229,6 +1239,9 @@ impl App {
                 return Some(self.extend_srf_object(&ids));
             }
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
+            Kind::ExtractMeshEdges if !ids.is_empty() => {
+                return Some(self.extract_mesh_edges(&ids))
+            }
             Kind::ShowEnds if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.show_ends_objects(&ids));
@@ -1738,6 +1751,7 @@ impl App {
                 self.merge_curves(&ids, delete_input)
             }
             Kind::PolygonCount => self.polygon_count(&ids),
+            Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::MeshFromLines => {
@@ -2015,6 +2029,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {

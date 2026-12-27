@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Face and edge edits of a polygon mesh for the native host's mesh commands:
-//! CullDegenerateMeshFaces, DupMeshEdge, ExtractMeshFaces and SwapMeshEdge.
+//! CullDegenerateMeshFaces, DupMeshEdge, ExtractMeshEdges, ExtractMeshFaces and SwapMeshEdge.
 //!
 //! Faces are four vertex indices, a triangle repeating its last (`[a, b, c, c]`), as
 //! openNURBS stores them. Edges are read by vertex index: an unwelded seam (two vertices at
@@ -138,6 +138,66 @@ pub fn naked_edges(faces: &[Face]) -> Vec<[u32; 2]> {
         .into_iter()
         .filter(|(_, f)| f.len() == 1)
         .map(|(e, _)| e)
+        .collect()
+}
+
+/// Which edges [`extract_edges`] copies out (ExtractMeshEdges, #1517).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExtractBy {
+    /// Edges two faces share whose normals differ by more than the first angle and at
+    /// most the second, in degrees.
+    Angle(f64, f64),
+    /// Edges used by one face whose ends sit at the same places as another face's edge
+    /// with other vertex indices: the two sides of an unwelded seam (each side is listed).
+    Unwelded,
+}
+
+/// The edges `[low, high]` of the mesh chosen by `by`, plus (with `naked`) the edges one
+/// face uses that have no coincident twin, in edge order. Positions compare exactly (an
+/// unwelded seam repeats the same coordinates). A face with no area has no normal and
+/// gives no angle.
+pub fn extract_edges(v: &[P3], faces: &[Face], by: ExtractBy, naked: bool) -> Vec<[u32; 2]> {
+    let all = edges(faces);
+    let key = |e: &[u32; 2]| {
+        let (a, b) = (
+            v[e[0] as usize].map(f64::to_bits),
+            v[e[1] as usize].map(f64::to_bits),
+        );
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    };
+    let mut at_place: BTreeMap<_, usize> = BTreeMap::new();
+    for (e, f) in &all {
+        if f.len() == 1 {
+            *at_place.entry(key(e)).or_default() += 1;
+        }
+    }
+    let normal = |k: usize| {
+        let n = vector_area(v, corners(&faces[k]));
+        let l = len(n);
+        (l > 0.0).then(|| [n[0] / l, n[1] / l, n[2] / l])
+    };
+    all.iter()
+        .filter(|(e, f)| {
+            let twin = f.len() == 1 && at_place.get(&key(e)).copied().unwrap_or(0) > 1;
+            let chosen = match by {
+                ExtractBy::Unwelded => twin,
+                ExtractBy::Angle(lo, hi) => {
+                    match (f.len(), normal(f[0]), f.get(1).and_then(|&k| normal(k))) {
+                        (2, Some(a), Some(b)) => {
+                            let deg = dot(a, b).clamp(-1.0, 1.0).dacos().to_degrees();
+                            deg > lo && deg <= hi
+                        }
+                        _ => false,
+                    }
+                }
+            };
+            chosen || (naked && f.len() == 1 && !twin)
+        })
+        .map(|(e, _)| *e)
         .collect()
 }
 
@@ -461,5 +521,81 @@ mod tests {
         let e = [[0, 1], [0, 3], [1, 2]];
         assert_eq!(nearest_edge(&screen, &e, [5., 1.]), Some((0, 1.0)));
         assert_eq!(nearest_edge(&screen, &e, [1., 7.]), Some((1, 1.0)));
+    }
+
+    /// A unit cube: 8 welded corners, 6 quads, outward.
+    fn cube() -> (Vec<P3>, Vec<Face>) {
+        let v = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [1., 1., 1.],
+            [0., 1., 1.],
+        ];
+        let f = vec![
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        (v, f)
+    }
+
+    #[test]
+    fn extract_edges_by_angle_finds_the_creases_only() {
+        let (v, mut f) = cube();
+        let all = extract_edges(&v, &f, ExtractBy::Angle(45.0, 180.0), false);
+        assert_eq!(all.len(), 12);
+        // Above the 90-degree creases: none; a window that holds 90: all.
+        assert!(extract_edges(&v, &f, ExtractBy::Angle(90.0, 180.0), false).is_empty());
+        assert_eq!(
+            extract_edges(&v, &f, ExtractBy::Angle(89.0, 90.0), false).len(),
+            12
+        );
+        // Below the creases: none (MaxAngle bounds the window).
+        assert!(extract_edges(&v, &f, ExtractBy::Angle(10.0, 45.0), false).is_empty());
+        // The top split into two triangles: its diagonal is flat and not taken.
+        f[1] = [4, 5, 6, 6];
+        f.push([4, 6, 7, 7]);
+        let split = extract_edges(&v, &f, ExtractBy::Angle(45.0, 180.0), false);
+        assert_eq!(split.len(), 12);
+        assert!(!split.contains(&[4, 6]));
+        assert_eq!(
+            extract_edges(&v, &f, ExtractBy::Angle(-1.0, 180.0), false).len(),
+            13
+        );
+        assert!(extract_edges(&v, &f, ExtractBy::Unwelded, true).is_empty());
+    }
+
+    #[test]
+    fn extract_edges_unwelded_and_naked() {
+        // Two quads side by side, the middle side unwelded (vertices 1,2 and 4,5 coincide).
+        let v = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [2., 0., 0.],
+            [2., 1., 0.],
+        ];
+        let f = vec![[0, 1, 2, 3], [4, 6, 7, 5]];
+        assert_eq!(
+            extract_edges(&v, &f, ExtractBy::Unwelded, false),
+            vec![[1, 2], [4, 5]]
+        );
+        // Flat: no angle crease anywhere.
+        assert!(extract_edges(&v, &f, ExtractBy::Angle(1.0, 180.0), false).is_empty());
+        // Naked: the outer rim (6 edges), the seam sides are not naked.
+        let n = extract_edges(&v, &f, ExtractBy::Angle(1.0, 180.0), true);
+        assert_eq!(n.len(), 6);
+        assert!(!n.contains(&[1, 2]) && !n.contains(&[4, 5]));
+        assert_eq!(extract_edges(&v, &f, ExtractBy::Unwelded, true).len(), 8);
     }
 }
