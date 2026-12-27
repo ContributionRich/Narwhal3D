@@ -5,6 +5,8 @@
 //! JoinCopy and Align (#94, in `align.rs`), Connect (#1435) and Smash (#1432, in
 //! `connect_smash.rs`).
 //! Weight (#1441), SetPt (#1431) and Fair (#1434).
+//! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
+//! SrfSeam (#1372), Bend (#1437), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -49,6 +51,9 @@ mod set_pt;
 // Fair (#1434): a child module, so it shares this module's running-tool state.
 #[path = "fair.rs"]
 mod fair;
+// Bend (#1437): a child module, so it shares this module's running-tool state.
+#[path = "bend.rs"]
+mod bend;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -91,6 +96,7 @@ pub(super) enum Kind {
     Weight,
     SetPt,
     Fair,
+    Bend,
     SelChain,
     Symmetry,
     ExtendSrf,
@@ -142,6 +148,7 @@ const NAMES: [(&str, Kind); 45] = [
     ("Weight", Kind::Weight),
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
+    ("Bend", Kind::Bend),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
@@ -228,6 +235,8 @@ pub(super) struct Running {
     set_pt: set_pt::Session,
     /// Fair's tolerance and option.
     fair: fair::Session,
+    /// Bend's options.
+    bend: bend::Session,
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
@@ -688,6 +697,7 @@ impl Kind {
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::SetPt if r.first.is_some() => r.set_pt.options(),
             Kind::Fair if r.first.is_some() => r.fair.options(),
+            Kind::Bend if r.first.is_some() => r.bend.options(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -835,6 +845,9 @@ impl Kind {
             Kind::SetPt => "Select objects to set:",
             // NEW (OURS prompts, #1434): the tolerance step has a number in it.
             Kind::Fair => "Select curves to fair:",
+            // NEW (OURS prompts, #1437).
+            Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
+            Kind::Bend => "Select objects to bend:",
             Kind::Align => align::prompt(r.first.is_some(), r.align_mode),
             Kind::Dir => r
                 .dir
@@ -904,6 +917,7 @@ impl Kind {
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
             || (self == Kind::SetPt && r.first.is_some())
+            || (self == Kind::Bend && r.first.is_some())
             || (self == Kind::SrfPtGrid && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
             || (matches!(self, Kind::Radius | Kind::Diameter)
@@ -1011,6 +1025,7 @@ impl App {
             grid: Default::default(),
             set_pt: Default::default(),
             fair: Default::default(),
+            bend: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
             extend_srf: Default::default(),
@@ -1088,7 +1103,7 @@ impl App {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
-            Kind::Align if !ids.is_empty() => {
+            Kind::Align | Kind::Bend if !ids.is_empty() => {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
@@ -1486,6 +1501,7 @@ impl App {
             }
             Kind::Align => self.align_run(Some(q)),
             Kind::SetPt => self.set_pt_run(q),
+            Kind::Bend => self.bend_point(q),
             _ => quiet(),
         }
     }
@@ -1561,6 +1577,7 @@ impl App {
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
             Kind::Align | Kind::SetPt => {
+            Kind::Align | Kind::Bend => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -1644,6 +1661,9 @@ impl App {
             }
             if let Some(q) = typed_point(point) {
                 return self.curve_tool_point(q);
+            }
+            if let (Kind::Bend, 2, Ok(degrees)) = (kind, r.points.len(), text.parse::<f64>()) {
+                return self.bend_angle(degrees);
             }
             if let (Kind::ExtractSubCrv | Kind::InsertLineIntoCrv, Some(id), Ok(t)) =
                 (kind, r.first, text.parse())
@@ -1910,6 +1930,8 @@ impl App {
             }
             (Kind::Fair, _) => {
                 if let Err(e) = r.fair.set(value) {
+            (Kind::Bend, _) => {
+                if let Err(e) = r.bend.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
