@@ -985,7 +985,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 242] = [
+pub const HOST_RUN_COMMANDS: [&str; 243] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1130,6 +1130,7 @@ pub const HOST_RUN_COMMANDS: [&str; 242] = [
     "InsertKink",
     "ExtractSubCrv",
     "RemoveKnot",
+    "RemoveMultiKnot",
     "RemoveControlPoint",
     "Weight",
     "SetPt",
@@ -1285,7 +1286,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 244] = [
+pub const HOST_DISPATCH_KEYS: [&str; 245] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1522,6 +1523,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 244] = [
     "projecttocplane",
     "removecontrolpoint",
     "removeknot",
+    "removemultiknot",
     "rename",
     "selchain",
     "centermark",

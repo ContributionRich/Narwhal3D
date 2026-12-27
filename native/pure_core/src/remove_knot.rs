@@ -1,6 +1,7 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! One knot taken out of a NURBS curve when the shape allows it (`RemoveKnot`, #1208).
+//! One knot taken out of a NURBS curve when the shape allows it (`RemoveKnot`, #1208), or
+//! the repeats of all of them ([`remove_repeats`], `RemoveMultiKnot`, #91).
 //!
 //! Removal is the inverse of Boehm insertion. With `p` the degree and `s` the multiplicity
 //! left at the knot, insertion makes `p - s` control points
@@ -141,6 +142,59 @@ pub fn remove_knot(
     })
 }
 
+/// A curve with its interior knots repeated no more than its shape needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemovedRepeats {
+    pub knots: Vec<f64>,
+    pub cvs: Vec<f64>,
+    /// How many repeats came out.
+    pub removed: usize,
+    /// No point of the new curve is farther than this from the old one at the same
+    /// parameter: the sum over the removals.
+    pub deviation: f64,
+    /// How many repeats are still there.
+    pub kept: usize,
+}
+
+/// Takes the repeats of every interior knot out, so that each is there once, as long as the
+/// curve stays within `tolerance` of where it was before the first. Repeats that
+/// move it little go first: one that moves it much does not use up their room. A knot
+/// that is there once stays. `None` for a malformed curve.
+pub fn remove_repeats(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+    tolerance: f64,
+) -> Option<RemovedRepeats> {
+    let at = interior_knots(order, knots, cvs, rational)?;
+    let repeats = |knots: &[f64], t: f64| knots.iter().filter(|k| **k == t).count() - 1;
+    let mut out = RemovedRepeats {
+        knots: knots.to_vec(),
+        cvs: cvs.to_vec(),
+        removed: 0,
+        deviation: 0.0,
+        kept: 0,
+    };
+    for limit in [1e-3, 0.1, 1.0].map(|part| part * tolerance) {
+        for &t in &at {
+            while repeats(&out.knots, t) > 0 {
+                let Some(r) = remove_knot(order, &out.knots, &out.cvs, rational, t) else {
+                    break;
+                };
+                let total = out.deviation + r.deviation;
+                if !(r.deviation <= limit && total <= tolerance) {
+                    break;
+                }
+                (out.knots, out.cvs, out.deviation) = (r.knots, r.cvs, total);
+                out.removed += 1;
+            }
+        }
+    }
+    out.kept = at.iter().map(|&t| repeats(&out.knots, t)).sum();
+    Some(out)
+}
+
 /// Bounds the distance of the curves with control points `q` and `q` with `moved` in place
 /// from `first` on, on equal knots, where each moved point differs by `move_by` or its
 /// negative. With `C'` the moved curve, `C - C' = (dA - dw * C') / w`, and every term is
@@ -260,6 +314,121 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every knot `t` of [`KNOTS`]' curve three times, exactly.
+    fn repeated(cvs: &[f64], rational: bool, at: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let (mut k, mut v) = (KNOTS.to_vec(), cvs.to_vec());
+        for &t in at {
+            let Some(InsertedKink::Inserted { knots, cvs, .. }) =
+                insert_kink(4, &k, &v, rational, t)
+            else {
+                panic!("nothing inserted at {t}")
+            };
+            (k, v) = (knots, cvs);
+        }
+        (k, v)
+    }
+
+    /// Repeats that the shape does not need all come out and leave each knot once, also with
+    /// weights; the single knots are not touched.
+    #[test]
+    fn repeats_come_out_and_every_knot_stays_once() {
+        for weights in [[1.; 6], [1., 2., 0.5, 3., 1., 1.]] {
+            let rational = weights != [1.; 6];
+            let cvs = h(&POINTS, &weights);
+            let (k, v) = repeated(&cvs, rational, &[1.0, 2.2, 3.0]);
+            let r = remove_repeats(4, &k, &v, rational, 1e-6).unwrap();
+            assert_eq!(r.knots, [0., 0., 0., 1., 2.2, 3., 4., 4., 4.]);
+            assert_eq!((r.removed, r.kept), (6, 0));
+            assert!(r.deviation < 1e-10, "{}", r.deviation);
+            assert!(apart(4, (&k, &v), (&r.knots, &r.cvs), rational) < 1e-9);
+            let again = remove_repeats(4, &r.knots, &r.cvs, rational, 1e-6).unwrap();
+            assert_eq!((again.removed, &again.cvs), (0, &r.cvs));
+        }
+    }
+
+    /// Repeats that hold the shape: the curve never moves by more than the tolerance in all,
+    /// although every single removal would be inside it, and those that cost nothing come
+    /// out also after one that does.
+    /// Four repeats of one knot in a curve of degree 5, a straight line at even speed.
+    #[test]
+    fn many_repeats_of_one_knot_come_out() {
+        let k = [[0.0; 5], [1.0; 5], [2.0; 5]].concat();
+        let greville = k.windows(5).map(|w| w.iter().sum::<f64>() / 5.0);
+        let v: Vec<f64> = greville.flat_map(|g| [g, 2.0 * g, 0.0, 1.0]).collect();
+        let r = remove_repeats(6, &k, &v, false, 1e-6).unwrap();
+        assert_eq!(r.knots, [&[0.0; 5][..], &[1.0], &[2.0; 5]].concat());
+        assert_eq!((r.removed, r.kept), (4, 0));
+    }
+
+    /// The first knot's kink takes nearly all of the tolerance; the later ones, which move
+    /// the curve less, come out all the same.
+    #[test]
+    fn repeats_that_move_the_curve_little_go_first() {
+        let cvs = h(&POINTS, &[1.; 6]);
+        let (k, v) = repeated(&cvs, false, &[1.0, 2.2, 3.0]);
+        let kink = |v: &mut Vec<f64>, t: f64, size: f64| {
+            let first = k.iter().position(|x| *x == t).unwrap();
+            v[first * 4 + 2] += size;
+        };
+        let mut big = v;
+        kink(&mut big, 1.0, 0.1);
+        let alone = remove_repeats(4, &k, &big, false, 1.0).unwrap();
+        let mut both = big;
+        kink(&mut both, 2.2, 0.005);
+        let r = remove_repeats(4, &k, &both, false, alone.deviation * 1.02).unwrap();
+        let count = |t: f64| r.knots.iter().filter(|x| **x == t).count();
+        assert_eq!((count(2.2), count(3.0)), (1, 1));
+        assert!(count(1.0) > 1 && r.kept == count(1.0) - 1);
+    }
+
+    #[test]
+    fn repeats_together_stay_within_the_tolerance() {
+        let cvs = h(&POINTS, &[1.; 6]);
+        let (k, mut v) = repeated(&cvs, false, &[1.0, 2.2, 3.0]);
+        // The first two knots get a small kink of their own, the third none.
+        for t in [1.0, 2.2] {
+            let first = k.iter().position(|x| *x == t).unwrap();
+            v[first * 4 + 2] += 0.01;
+        }
+        let all = remove_repeats(4, &k, &v, false, 1.0).unwrap();
+        assert_eq!((all.removed, all.kept), (6, 0));
+        let mut least = usize::MAX;
+        for part in [0.9, 0.6, 0.3, 0.1] {
+            let tolerance = all.deviation * part;
+            let r = remove_repeats(4, &k, &v, false, tolerance).unwrap();
+            assert!(r.deviation <= tolerance, "{part}: {}", r.deviation);
+            let real = apart(4, (&k, &v), (&r.knots, &r.cvs), false);
+            assert!(real <= r.deviation + 1e-12, "{part}: {real}");
+            assert_eq!(r.removed + r.kept, 6);
+            assert!(r.removed >= 2, "{part}: the free ones come out");
+            assert_eq!(r.knots.iter().filter(|x| **x == 3.0).count(), 1);
+            assert!(r.removed < 6 && r.removed <= least, "{part}: {}", r.removed);
+            least = r.removed;
+        }
+    }
+
+    /// A real corner stays, whatever the order the knots come in.
+    #[test]
+    fn a_corner_keeps_its_repeats() {
+        let p = [
+            [0., 0., 0.],
+            [1., 2., 0.],
+            [2., 3., 0.],
+            [3., 3., 0.],
+            [3., 2., 0.],
+            [3., 1., 0.],
+            [3., 0., 0.],
+        ];
+        let knots = [0., 0., 0., 1., 1., 1., 2., 2., 2.];
+        let r = remove_repeats(4, &knots, &h(&p, &[1.; 7]), false, 0.01).unwrap();
+        assert_eq!((r.removed, r.kept), (0, 2));
+        assert_eq!(r.knots, knots);
+        assert_eq!(
+            remove_repeats(4, &knots[1..], &h(&p, &[1.; 7]), false, 1.0),
+            None
+        );
     }
 
     /// By hand: the corner of a polyline goes to the chord, whose middle (1.5, 2) is
