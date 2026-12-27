@@ -722,7 +722,13 @@ impl Conversation {
             let mut tools: Vec<_> = catalog::definitions()
                 .into_iter()
                 .filter(|tool| {
-                    catalog::canonical(&tool.name).is_some()
+                    // The change feed (#1262) is not used by these fixtures; leaving it
+                    // out keeps the subset under the provider's 24-tool ceiling.
+                    (catalog::canonical(&tool.name).is_some()
+                        && !matches!(
+                            tool.name.as_str(),
+                            "narwhal_events_since" | "narwhal_events_wait"
+                        ))
                         || matches!(
                             tool.name.as_str(),
                             "narwhal_create_box" | "narwhal_verify" | "narwhal_plan"

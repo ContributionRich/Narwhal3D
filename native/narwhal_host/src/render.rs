@@ -1552,7 +1552,7 @@ impl Renderer {
 
     /// The selected objects' non-crease outline edges with their colours, in selection
     /// order (none while a Gumball move drag draws the selection moved).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "exact"))]
     fn selected_edges(&self) -> impl Iterator<Item = (&OutlineEdge, [f32; 4])> {
         self.silhouette_groups(false)
             .into_iter()
