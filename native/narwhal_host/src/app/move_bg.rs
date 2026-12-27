@@ -157,6 +157,23 @@ impl App {
             a.prepared_moves = made.moves;
         }
         let geometry = made.geometry;
+        // A pure translation carries each moved solid's display along (no re-tessellation
+        // after the move: [`crate::exact::Cache::carry_translated`]).
+        let translation = (0..3)
+            .all(|r| (0..3).all(|c| m[4 * r + c] == if r == c { 1.0 } else { 0.0 }))
+            .then_some(())
+            .filter(|_| m[12..] == [0.0, 0.0, 0.0, 1.0])
+            .map(|_| [m[3], m[7], m[11]]);
+        if let Some(v) = translation {
+            for (id, g) in &geometry {
+                let Geometry::Solid(to) = g else { continue };
+                let from = self.scene.doc.objects.iter().find(|o| &o.id == id);
+                if let Some(Geometry::Solid(from)) = from.map(|o| &o.geometry) {
+                    let from = from.clone();
+                    self.scene.exact.carry_translated(*id, &from, to, v);
+                }
+            }
+        }
         let done = h.modify_each(&mut self.scene.doc, names, |id, g| {
             *g = geometry
                 .iter()

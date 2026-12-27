@@ -228,6 +228,72 @@ fn gumball_moved(background: bool) -> Moved {
     (objects, d.undo_count(), a.scene.selected.clone(), tail)
 }
 
+/// A live Gumball move carries every moved solid's display and facts along: nothing is
+/// re-tessellated after the commit, and what is shown is the moved solid's own display
+/// (a fresh tessellation of the moved source at the same scale) and facts.
+#[test]
+fn a_live_gumball_move_carries_the_displays() {
+    let mut a = live();
+    select_all(&mut a);
+    let end = gumball_drag(&mut a);
+    a.release(end.0, end.1);
+    super::boolean_bg_tests::wait(&mut a);
+    assert!(a.scene.drag_hidden.is_empty(), "the move committed");
+    assert!(
+        !a.scene.exact.busy(),
+        "a moved solid was re-tessellated after a pure translation"
+    );
+    let scale = a.scene.exact.units_per_pixel();
+    let mut solids = 0;
+    for o in &a.scene.doc.objects {
+        let Geometry::Solid(s) = &o.geometry else {
+            continue;
+        };
+        solids += 1;
+        let shown = a.scene.exact.get(&o.id).expect("a display").clone();
+        let fresh = exact::tessellate(&o.id_string(), s, scale).unwrap();
+        let close = |p: &[f64; 3], q: &[f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6);
+        let bounds = |ps: &mut dyn Iterator<Item = [f64; 3]>| {
+            ps.fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+                (
+                    [0, 1, 2].map(|k| lo[k].min(p[k])),
+                    [0, 1, 2].map(|k| hi[k].max(p[k])),
+                )
+            })
+        };
+        let all = |d: &exact::Display| {
+            bounds(&mut d.faces.iter().flat_map(|f| f.vertices.iter().copied()))
+        };
+        let (b0, b1) = (all(&shown), all(&fresh));
+        assert!(
+            close(&b0.0, &b1.0) && close(&b0.1, &b1.1),
+            "{b0:?} vs {b1:?}"
+        );
+        assert_eq!(shown.faces.len(), fresh.faces.len());
+        assert_eq!(shown.edge_ids, fresh.edge_ids);
+        assert_eq!(shown.vertices.len(), fresh.vertices.len());
+        for (p, q) in shown.vertices.iter().zip(&fresh.vertices) {
+            assert!(close(p, q), "vertex {p:?} vs {q:?}");
+        }
+        let facts = a.scene.exact.facts(&o.id, s).expect("facts").clone();
+        let want = exact::solid_facts(s);
+        let (Some(fb), Some(wb)) = (facts.bounds, want.bounds) else {
+            panic!("bounds")
+        };
+        assert!(
+            close(&fb.0, &wb.0) && close(&fb.1, &wb.1),
+            "{fb:?} vs {wb:?}"
+        );
+        assert_eq!(facts.topology, want.topology);
+        assert_eq!(facts.curves.len(), want.curves.len());
+        for (c, w) in facts.curves.iter().zip(&want.curves) {
+            assert_eq!(c.cvs.len(), w.cvs.len());
+            assert!(c.cvs.iter().zip(&w.cvs).all(|(x, y)| (x - y).abs() < 1e-6));
+        }
+    }
+    assert_eq!(solids, 3);
+}
+
 /// The worker's move is the synchronous move, bit for bit, as ONE Undo step.
 #[test]
 fn a_live_gumball_move_is_the_synchronous_move() {
