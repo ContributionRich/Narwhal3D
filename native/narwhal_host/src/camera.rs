@@ -557,6 +557,24 @@ impl Camera {
         self.rotation = q.map(|x| x / n);
     }
 
+    /// Turns the view about the world `axis` through the eye (RotateCamera, #1519): the
+    /// eye and distance stay and the target swings around the eye, right-handed.
+    pub fn turn_about_eye(&mut self, axis: P3, degrees: f64) {
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if n == 0.0 || !degrees.is_finite() {
+            return;
+        }
+        let eye = self.eye();
+        let q = qmul(
+            axis_angle(axis.map(|c| c / n), degrees.to_radians()),
+            self.rotation,
+        );
+        let m = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        self.rotation = q.map(|x| x / m);
+        let back = rotate(self.rotation, [0.0, 0.0, self.distance]);
+        self.target = [eye[0] - back[0], eye[1] - back[1], eye[2] - back[2]];
+    }
+
     pub fn pan(&mut self, dx: f64, dy: f64) {
         let s = 1.0 / self.pixels_per_unit();
         let x = rotate(self.rotation, [1.0, 0.0, 0.0]);

@@ -15,10 +15,22 @@
 //!   viewport's shorter side, in degrees (0 < angle < 90); eye and target stay and
 //!   `UndoView` takes it back. A parallel view is refused by name.
 //!
+//! * `Isometric` (#1515) -- the active viewport becomes a parallel view looking from
+//!   the NE (+X+Y+Z), NW, SE or SW (-X-Y+Z) quadrant toward the origin, world Z up on
+//!   screen; target and distance stay, the CPlane is world Top. `ZoomExtents=Yes`
+//!   frames every object afterwards. OURS: Enter means SW; ZoomExtents starts No.
+//! * `SynchronizeCPlanes` (#1516) -- click (or name; Enter = active) a source viewport;
+//!   with its CPlane `(o, x, y, z)` Top gets it, Front `(o, x, z, -y)`, Right
+//!   `(o, y, z, x)` and Perspective it again. `SetView=Yes` (OURS default) turns each
+//!   parallel one of them to look straight down its plane and Perspective to the usual
+//!   oblique angle relative to the plane; target and distance stay. Other views are left
+//!   alone and counted (OURS). A view is matched by pane name, then title.
+//!
 //! OURS: a name matches a pane's name first, then its title (Top, Front, Right,
 //! Perspective, Custom), case-insensitively; Enter at a name prompt keeps the current
 //! viewport; the prompts and report lines.
 use super::{App, Changed};
+use crate::tess::P3;
 use narwhal_command_core::text::format_num;
 
 /// The command waiting for its input.
@@ -29,6 +41,116 @@ pub(super) enum Running {
     /// SwapView: the viewport whose view is exchanged.
     Swap(usize),
     Angle,
+    /// Isometric: whether ZoomExtents runs afterwards.
+    Iso(bool),
+    /// SynchronizeCPlanes: whether SetView turns the cameras.
+    SyncCp(bool),
+    /// RotateCamera: the view, its target and rotation at the start and whether it
+    /// has turned.
+    RotCam(usize, Pose, bool),
+}
+
+/// A camera's target and rotation (RotateCamera's start, for Esc).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Pose {
+    target: P3,
+    rotation: [f64; 4],
+}
+
+/// RotateCamera's step: MEASURED (view options: a keyboard rotation step is a sixtieth
+/// of a circle, six degrees).
+pub(super) const ROTATE_STEP: f64 = 6.0;
+
+/// Isometric's quadrants: name and the eye direction's X and Y signs (Z is +).
+const QUADRANTS: [(&str, f64, f64); 4] = [
+    ("NE", 1.0, 1.0),
+    ("NW", -1.0, 1.0),
+    ("SE", 1.0, -1.0),
+    ("SW", -1.0, -1.0),
+];
+
+fn yes_no(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "yes" | "y" | "true" => Some(true),
+        "no" | "n" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn shown(b: bool) -> &'static str {
+    if b {
+        "Yes"
+    } else {
+        "No"
+    }
+}
+
+fn unit(v: P3) -> P3 {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    [v[0] / n, v[1] / n, v[2] / n]
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The camera rotation whose screen right, up and toward-the-eye axes are these.
+fn frame_rotation(right: P3, up: P3, back: P3) -> [f64; 4] {
+    narwhal_ui_core::view_cube::quat_from_columns(right, up, back).unwrap_or([1.0, 0.0, 0.0, 0.0])
+}
+
+/// The isometric rotation looking from the quadrant with these X and Y signs.
+pub(super) fn iso_rotation(sx: f64, sy: f64) -> [f64; 4] {
+    let back = unit([sx, sy, 1.0]);
+    let right = unit(cross([0.0, 0.0, 1.0], back));
+    frame_rotation(right, cross(back, right), back)
+}
+
+/// The world-to-plane rotation of a CPlane `[o, x, y, z]`, as a quaternion.
+fn plane_rotation(c: &[P3; 4]) -> [f64; 4] {
+    frame_rotation(c[1], c[2], c[3])
+}
+
+fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+/// The four standard views SynchronizeCPlanes sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Standard {
+    Top,
+    Front,
+    Right,
+    Perspective,
+}
+
+fn standard(name: &str) -> Option<Standard> {
+    match name.to_ascii_lowercase().as_str() {
+        "top" => Some(Standard::Top),
+        "front" => Some(Standard::Front),
+        "right" => Some(Standard::Right),
+        "perspective" => Some(Standard::Perspective),
+        _ => None,
+    }
+}
+
+/// The CPlane a standard view takes from the source plane `c`.
+fn synced_plane(c: &[P3; 4], which: Standard) -> [P3; 4] {
+    let neg = |v: P3| [-v[0], -v[1], -v[2]];
+    match which {
+        Standard::Top | Standard::Perspective => *c,
+        Standard::Front => [c[0], c[1], c[3], neg(c[2])],
+        Standard::Right => [c[0], c[2], c[3], c[1]],
+    }
 }
 
 impl Running {
@@ -38,16 +160,22 @@ impl Running {
             Running::Maximize => "SetMaximizedViewport",
             Running::Swap(_) => "SwapView",
             Running::Angle => "PerspectiveAngle",
+            Running::Iso(_) => "Isometric",
+            Running::SyncCp(_) => "SynchronizeCPlanes",
+            Running::RotCam(..) => "RotateCamera",
         }
     }
 }
 
-pub(super) fn names() -> [&'static str; 4] {
+pub(super) fn names() -> [&'static str; 7] {
     [
         "SetActiveViewport",
         "SetMaximizedViewport",
         "SwapView",
         "PerspectiveAngle",
+        "Isometric",
+        "SynchronizeCPlanes",
+        "RotateCamera",
     ]
 }
 
@@ -68,6 +196,17 @@ impl App {
         let run = match name {
             "SetActiveViewport" => Running::Active,
             "SetMaximizedViewport" => Running::Maximize,
+            "Isometric" => Running::Iso(false),
+            "SynchronizeCPlanes" => Running::SyncCp(true),
+            "RotateCamera" => {
+                let k = self.scene.active;
+                let c = &self.scene.views[k].camera;
+                let start = Pose {
+                    target: c.target,
+                    rotation: c.rotation,
+                };
+                Running::RotCam(k, start, false)
+            }
             "PerspectiveAngle" => {
                 if self.scene.camera().parallel {
                     let msg = "PerspectiveAngle: the active view is a parallel view; \
@@ -106,6 +245,18 @@ impl App {
             Some(Running::Swap(_)) => {
                 "Click in the viewport to swap views with, or type its name:".to_string()
             }
+            Some(Running::Iso(z)) => format!(
+                "Isometric view <SW> ( NE NW SE SW ZoomExtents={} ):",
+                shown(z)
+            ),
+            Some(Running::SyncCp(v)) => format!(
+                "Click in the viewport whose construction plane to use, or type its name \
+                 <{active}> ( SetView={} ):",
+                shown(v)
+            ),
+            Some(Running::RotCam(..)) => {
+                "Rotate the camera ( Down Left Right Up ). Press Enter when done:".to_string()
+            }
             Some(Running::Angle) => format!(
                 "Perspective angle in degrees <{}>:",
                 format_num(round6(self.scene.camera().half_angle_deg()))
@@ -117,6 +268,12 @@ impl App {
     }
 
     pub(super) fn vpc_cancel(&mut self) -> Changed {
+        if let Some(Running::RotCam(k, start, _)) = self.vpc {
+            if let Some(v) = self.scene.views.get_mut(k) {
+                v.camera.target = start.target;
+                v.camera.rotation = start.rotation;
+            }
+        }
         if let Some(r) = self.vpc.take() {
             self.hud.cmd.message(format!("{} cancelled", r.name()));
         }
@@ -147,6 +304,30 @@ impl App {
         if run == Running::Angle {
             return self.vpc_angle(text);
         }
+        if let Running::RotCam(k, start, turned) = run {
+            return self.vpc_rotate_camera(k, start, turned, text);
+        }
+        if let Running::Iso(zoom) = run {
+            return self.vpc_iso(zoom, text);
+        }
+        if let Running::SyncCp(set_view) = run {
+            let (option, value) = text.split_once('=').unwrap_or((text, ""));
+            if option.trim().eq_ignore_ascii_case("SetView") {
+                let v = match value.trim() {
+                    "" => Some(!set_view),
+                    v => yes_no(v),
+                };
+                match v {
+                    Some(v) => self.vpc = Some(Running::SyncCp(v)),
+                    None => self
+                        .hud
+                        .cmd
+                        .message("SynchronizeCPlanes: SetView must be Yes or No"),
+                }
+                self.vpc_ask();
+                return view_changed();
+            }
+        }
         let k = if text.is_empty() {
             self.scene.active
         } else {
@@ -172,6 +353,7 @@ impl App {
                 view_changed()
             }
             Running::Swap(first) => self.vpc_swap(first, k),
+            Running::SyncCp(set_view) => self.vpc_sync_cplanes(k, set_view),
             _ => {
                 self.vpc = None;
                 self.scene.active = k;
@@ -196,12 +378,184 @@ impl App {
     /// SwapView: a press in a viewport while it waits for one. Runs after the press
     /// made that viewport active.
     pub(super) fn vpc_press(&mut self, x: f64, y: f64) -> Option<Changed> {
-        let Some(Running::Swap(first)) = self.vpc else {
-            return None;
-        };
+        let run = self.vpc?;
         let k = self.scene.view_at(x, y)?;
-        self.hud.cmd.clear();
-        Some(self.vpc_swap(first, k))
+        match run {
+            Running::Swap(first) => {
+                self.hud.cmd.clear();
+                Some(self.vpc_swap(first, k))
+            }
+            Running::SyncCp(set_view) => {
+                self.hud.cmd.clear();
+                Some(self.vpc_sync_cplanes(k, set_view))
+            }
+            _ => None,
+        }
+    }
+
+    /// Isometric: options and a quadrant, in order; a quadrant (or Enter: SW) ends it.
+    fn vpc_iso(&mut self, mut zoom: bool, text: &str) -> Changed {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut chosen = None;
+        for w in &words {
+            let (option, value) = w.split_once('=').unwrap_or((w, ""));
+            if option.eq_ignore_ascii_case("ZoomExtents") {
+                match value {
+                    "" => zoom = !zoom,
+                    v => match yes_no(v) {
+                        Some(v) => zoom = v,
+                        None => {
+                            self.vpc = Some(Running::Iso(zoom));
+                            self.hud
+                                .cmd
+                                .message("Isometric: ZoomExtents must be Yes or No");
+                            self.vpc_ask();
+                            return view_changed();
+                        }
+                    },
+                }
+                continue;
+            }
+            match QUADRANTS.iter().find(|q| q.0.eq_ignore_ascii_case(w)) {
+                Some(q) => {
+                    chosen = Some(*q);
+                    break;
+                }
+                None => {
+                    self.vpc = Some(Running::Iso(zoom));
+                    self.hud.cmd.message(format!(
+                        "Isometric: unknown option {}; type NE, NW, SE or SW",
+                        narwhal_command_core::text::repr(w)
+                    ));
+                    self.vpc_ask();
+                    return view_changed();
+                }
+            }
+        }
+        let quadrant = match chosen {
+            Some(q) => q,
+            None if words.is_empty() => QUADRANTS[3],
+            None => {
+                self.vpc = Some(Running::Iso(zoom));
+                self.vpc_ask();
+                return view_changed();
+            }
+        };
+        self.vpc = None;
+        let (name, sx, sy) = quadrant;
+        let cam = self.scene.camera_mut();
+        cam.rotation = iso_rotation(sx, sy);
+        cam.parallel = true;
+        cam.cplane = crate::camera::CPLANE_TOP;
+        let mut msg = format!("Isometric: {name} view");
+        if zoom {
+            let rows: Vec<usize> = (0..self.scene.doc.objects.len()).collect();
+            match self.view_bounds(&rows) {
+                Some((lo, hi)) => self.scene.camera_mut().view_all(lo, hi),
+                None => msg.push_str("; nothing to zoom to"),
+            }
+        }
+        self.scene.refresh_wires();
+        self.hud.cmd.message(msg);
+        self.sync();
+        let mut c = view_changed();
+        c.upload = true;
+        c
+    }
+
+    /// RotateCamera: Left / Right / Up / Down (each repeatable) or degrees to the left.
+    fn vpc_rotate_camera(
+        &mut self,
+        k: usize,
+        start: Pose,
+        mut turned: bool,
+        text: &str,
+    ) -> Changed {
+        if text.is_empty() {
+            self.vpc = None;
+            if !turned {
+                self.hud.cmd.message("RotateCamera: view unchanged");
+            }
+            self.sync();
+            return view_changed();
+        }
+        for w in text.split_whitespace() {
+            let Some(v) = self.scene.views.get_mut(k) else {
+                self.vpc = None;
+                return view_changed();
+            };
+            let right = v.camera.view_axes()[0];
+            let (axis, degrees) = match w.to_ascii_lowercase().as_str() {
+                "left" => ([0.0, 0.0, 1.0], ROTATE_STEP),
+                "right" => ([0.0, 0.0, 1.0], -ROTATE_STEP),
+                "up" => (right, ROTATE_STEP),
+                "down" => (right, -ROTATE_STEP),
+                n => match n.parse::<f64>() {
+                    Ok(d) if d.is_finite() => ([0.0, 0.0, 1.0], d),
+                    _ => {
+                        self.vpc = Some(Running::RotCam(k, start, turned));
+                        self.hud.cmd.message(format!(
+                            "RotateCamera: unknown option {}; type Left, Right, Up, Down \
+                             or an angle in degrees",
+                            narwhal_command_core::text::repr(w)
+                        ));
+                        self.vpc_ask();
+                        return view_changed();
+                    }
+                },
+            };
+            v.camera.turn_about_eye(axis, degrees);
+            turned = true;
+        }
+        self.vpc = Some(Running::RotCam(k, start, turned));
+        self.scene.refresh_wires();
+        self.vpc_ask();
+        let mut c = view_changed();
+        c.upload = true;
+        c
+    }
+
+    /// SynchronizeCPlanes from viewport `source`.
+    fn vpc_sync_cplanes(&mut self, source: usize, set_view: bool) -> Changed {
+        self.vpc = None;
+        let c = self.scene.views[source].camera.cplane;
+        let persp = crate::camera::Camera::named("Perspective", 1.0, 1.0)
+            .map(|p| p.rotation)
+            .unwrap_or([1.0, 0.0, 0.0, 0.0]);
+        let (mut synced, mut other) = (0, 0);
+        for v in self.scene.views.iter_mut() {
+            let which = standard(&v.name).or_else(|| standard(v.camera.label()));
+            let Some(which) = which else {
+                other += 1;
+                continue;
+            };
+            let p = synced_plane(&c, which);
+            v.camera.cplane = p;
+            if set_view {
+                v.camera.rotation = match which {
+                    Standard::Perspective => qmul(plane_rotation(&p), persp),
+                    _ => plane_rotation(&p),
+                };
+            }
+            synced += 1;
+        }
+        let mut msg = format!(
+            "SynchronizeCPlanes: {synced} view{} set from {}",
+            if synced == 1 { "" } else { "s" },
+            self.scene.views[source].name
+        );
+        if other > 0 {
+            msg.push_str(&format!(
+                "; {other} other view{} left alone",
+                if other == 1 { "" } else { "s" }
+            ));
+        }
+        self.scene.refresh_wires();
+        self.hud.cmd.message(msg);
+        self.sync();
+        let mut c = view_changed();
+        c.upload = true;
+        c
     }
 
     fn vpc_swap(&mut self, first: usize, other: usize) -> Changed {
@@ -530,5 +884,211 @@ mod tests {
         typed(&mut a, "PerspectiveAngle 20\n");
         assert!(last(&a).starts_with("PerspectiveAngle: the active view is a parallel view"));
         assert!(a.vpc.is_none());
+    }
+
+    fn close(a: P3, b: P3) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn isometric_looks_from_each_quadrant_with_z_up() {
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        let before = a.scene.views[p].camera;
+        let doc = doc_state(&a);
+        typed(&mut a, "Isometric\n");
+        assert_eq!(
+            last(&a),
+            "Isometric view <SW> ( NE NW SE SW ZoomExtents=No ):"
+        );
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Isometric: SW view");
+        let r3 = 1.0 / 3f64.sqrt();
+        for (q, f) in [
+            ("SW", [r3, r3, -r3]),
+            ("NE", [-r3, -r3, -r3]),
+            ("NW", [r3, -r3, -r3]),
+            ("SE", [-r3, r3, -r3]),
+        ] {
+            typed(&mut a, &format!("Isometric {q}\n"));
+            assert_eq!(last(&a), format!("Isometric: {q} view"));
+            let c = a.scene.views[p].camera;
+            assert!(close(c.forward(), f), "{q} {:?}", c.forward());
+            let [right, up, _] = c.view_axes();
+            // World Z points up on screen: no sideways part, a positive up part.
+            assert!(right[2].abs() < 1e-12 && up[2] > 0.5, "{q}");
+            assert!(c.parallel);
+            assert_eq!(c.cplane, crate::camera::CPLANE_TOP);
+            assert_eq!((c.target, c.distance), (before.target, before.distance));
+        }
+        assert_eq!(doc_state(&a), doc);
+        typed(&mut a, "UndoView\n");
+        typed(&mut a, "UndoView\n");
+        typed(&mut a, "UndoView\n");
+        typed(&mut a, "UndoView\n");
+        typed(&mut a, "UndoView\n");
+        let c = a.scene.views[p].camera;
+        assert_eq!((c.rotation, c.parallel), (before.rotation, before.parallel));
+    }
+
+    #[test]
+    fn isometric_zoom_extents_frames_objects_and_refuses_junk() {
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        typed(&mut a, "Isometric ZoomExtents=Yes SE\n");
+        assert_eq!(last(&a), "Isometric: SE view; nothing to zoom to");
+        typed(&mut a, "Line\nw100,100,0\nw104,100,0\n");
+        let far = a.scene.views[p].camera.distance;
+        typed(&mut a, "Isometric NE\n");
+        assert_eq!(a.scene.views[p].camera.distance, far);
+        typed(&mut a, "Isometric\nZoomExtents\n");
+        assert_eq!(
+            last(&a),
+            "Isometric view <SW> ( NE NW SE SW ZoomExtents=Yes ):"
+        );
+        typed(&mut a, "NE\n");
+        let c = a.scene.views[p].camera;
+        assert!((c.target[0] - 102.0).abs() < 1e-6, "{:?}", c.target);
+        typed(&mut a, "Isometric North\n");
+        let t = a.hud.cmd.transcript();
+        assert_eq!(
+            t[t.len() - 2],
+            "Isometric: unknown option 'North'; type NE, NW, SE or SW"
+        );
+        a.vpc_cancel();
+        assert!(a.vpc.is_none());
+    }
+
+    fn tilted_plane() -> [P3; 4] {
+        let (s, c) = 0.6f64.sin_cos();
+        [[1.0, 2.0, 3.0], [c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
+    }
+
+    #[test]
+    fn synchronize_cplanes_sets_the_standard_planes_and_views() {
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        let src = tilted_plane();
+        a.scene.views[p].camera.cplane = src;
+        let doc = doc_state(&a);
+        typed(&mut a, "SynchronizeCPlanes\n");
+        assert!(last(&a).starts_with("Click in the viewport whose construction plane"));
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "SynchronizeCPlanes: 4 views set from Perspective");
+        let [o, x, y, z] = src;
+        let neg = |v: P3| [-v[0], -v[1], -v[2]];
+        assert_eq!(a.scene.views[pane(&a, "Top")].camera.cplane, src);
+        assert_eq!(
+            a.scene.views[pane(&a, "Front")].camera.cplane,
+            [o, x, z, neg(y)]
+        );
+        assert_eq!(a.scene.views[pane(&a, "Right")].camera.cplane, [o, y, z, x]);
+        for n in ["Top", "Front", "Right"] {
+            let c = a.scene.views[pane(&a, n)].camera;
+            assert!(close(c.forward(), neg(c.cplane[3])), "{n}");
+            assert!(close(c.view_axes()[0], c.cplane[1]), "{n}");
+        }
+        // Perspective keeps its oblique angle relative to the plane.
+        let persp = crate::camera::Camera::named("Perspective", 1.0, 1.0).unwrap();
+        let c = a.scene.views[p].camera;
+        let f0 = persp.forward();
+        let f = c.forward();
+        let mapped = [0, 1, 2].map(|k| x[k] * f0[0] + y[k] * f0[1] + z[k] * f0[2]);
+        assert!(close(f, mapped), "{f:?} {mapped:?}");
+        assert_eq!(doc_state(&a), doc);
+    }
+
+    #[test]
+    fn synchronize_cplanes_set_view_no_and_by_click() {
+        let mut a = four_views();
+        let t = pane(&a, "Top");
+        let f = pane(&a, "Front");
+        let src = tilted_plane();
+        a.scene.views[t].camera.cplane = src;
+        let cams: Vec<_> = a.scene.views.iter().map(|v| v.camera.rotation).collect();
+        typed(&mut a, "SynchronizeCPlanes SetView=No\n");
+        assert!(last(&a).ends_with("( SetView=No ):"), "{}", last(&a));
+        let (x, y) = centre(&a, t);
+        a.press_with(x, y, false, false);
+        assert_eq!(last(&a), "SynchronizeCPlanes: 4 views set from Top");
+        let now: Vec<_> = a.scene.views.iter().map(|v| v.camera.rotation).collect();
+        assert_eq!(now, cams);
+        assert_eq!(a.scene.views[f].camera.cplane[2], src[3]);
+        typed(&mut a, "SynchronizeCPlanes SetView=Maybe\n");
+        let tr = a.hud.cmd.transcript();
+        assert_eq!(
+            tr[tr.len() - 2],
+            "SynchronizeCPlanes: SetView must be Yes or No"
+        );
+        a.vpc_cancel();
+    }
+
+    #[test]
+    fn rotate_camera_keeps_the_eye_and_steps_six_degrees() {
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        let before = a.scene.views[p].camera;
+        let doc = doc_state(&a);
+        typed(&mut a, "RotateCamera\n");
+        assert_eq!(
+            last(&a),
+            "Rotate the camera ( Down Left Right Up ). Press Enter when done:"
+        );
+        typed(&mut a, "Left\n");
+        let c = a.scene.views[p].camera;
+        assert!(close(c.eye(), before.eye()));
+        let (f0, f1) = (before.forward(), c.forward());
+        let h = |f: P3| f[1].atan2(f[0]).to_degrees();
+        assert!((h(f1) - h(f0) - 6.0).abs() < 1e-9, "{} {}", h(f0), h(f1));
+        assert!((f1[2] - f0[2]).abs() < 1e-12);
+        typed(&mut a, "Right\n");
+        let c = a.scene.views[p].camera;
+        assert!(close(c.forward(), f0) && close(c.target, before.target));
+        typed(&mut a, "Up\n");
+        let c = a.scene.views[p].camera;
+        assert!(c.forward()[2] > f0[2] && close(c.eye(), before.eye()));
+        let ang = (0..3)
+            .map(|k| c.forward()[k] * f0[k])
+            .sum::<f64>()
+            .acos()
+            .to_degrees();
+        assert!((ang - 6.0).abs() < 1e-9, "{ang}");
+        typed(&mut a, "Down\n");
+        assert!(close(a.scene.views[p].camera.forward(), f0));
+        typed(&mut a, &"Left ".repeat(60));
+        typed(&mut a, "\n");
+        let c = a.scene.views[p].camera;
+        assert!(close(c.forward(), f0), "{:?}", c.forward());
+        assert_eq!(
+            (c.distance, c.parallel, c.cplane),
+            (before.distance, before.parallel, before.cplane)
+        );
+        typed(&mut a, "\n");
+        assert!(a.vpc.is_none());
+        assert_eq!(doc_state(&a), doc);
+    }
+
+    #[test]
+    fn rotate_camera_degrees_esc_and_junk() {
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        let before = a.scene.views[p].camera;
+        typed(&mut a, "RotateCamera 90\n");
+        let f = a.scene.views[p].camera.forward();
+        let f0 = before.forward();
+        assert!(close(f, [-f0[1], f0[0], f0[2]]), "{f:?}");
+        typed(&mut a, "Sideways\n");
+        let t = a.hud.cmd.transcript();
+        assert!(t[t.len() - 2].starts_with("RotateCamera: unknown option 'Sideways'"));
+        a.vpc_cancel();
+        let c = a.scene.views[p].camera;
+        assert_eq!((c.target, c.rotation), (before.target, before.rotation));
+        typed(&mut a, "RotateCamera\n\n");
+        assert_eq!(last(&a), "RotateCamera: view unchanged");
     }
 }

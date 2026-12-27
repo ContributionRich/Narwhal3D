@@ -396,7 +396,7 @@ fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
 }
 
 /// Rotation mapping view axes to `(right, up, back)` world columns.
-fn quat_from_columns(right: [f64; 3], up: [f64; 3], back: [f64; 3]) -> Option<[f64; 4]> {
+pub fn quat_from_columns(right: [f64; 3], up: [f64; 3], back: [f64; 3]) -> Option<[f64; 4]> {
     let m = [
         [right[0], up[0], back[0]],
         [right[1], up[1], back[1]],

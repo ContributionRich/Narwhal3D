@@ -989,7 +989,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 251] = [
+pub const HOST_RUN_COMMANDS: [&str; 255] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1133,6 +1133,10 @@ pub const HOST_RUN_COMMANDS: [&str; 251] = [
     "SetMaximizedViewport",
     "SwapView",
     "PerspectiveAngle",
+    "Isometric",
+    "SynchronizeCPlanes",
+    "RotateCamera",
+    "ExtractMeshEdges",
     "Lines",
     "EvaluatePt",
     "CloseCrv",
@@ -1298,7 +1302,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 253] = [
+pub const HOST_DISPATCH_KEYS: [&str; 257] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1478,6 +1482,12 @@ pub const HOST_DISPATCH_KEYS: [&str; 253] = [
     "setmaximizedviewport",
     "swapview",
     "perspectiveangle",
+    // Isometric (#1515), SynchronizeCPlanes (#1516), RotateCamera (#1519): `viewport_cmds`.
+    "isometric",
+    "synchronizecplanes",
+    "rotatecamera",
+    // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
+    "extractmeshedges",
     "pointsoff",
     "pointson",
     "project",
