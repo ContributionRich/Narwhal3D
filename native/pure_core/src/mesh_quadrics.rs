@@ -293,7 +293,7 @@ mod tests {
         let m = mesh_ellipsoid(c, [4.0, 2.0, 3.0], [1.0, 4.0, 3.0], 1.0, 4, 8).unwrap();
         for p in &m.vertices {
             let d = sub(*p, c);
-            let e = (d[0] / 3.0).powi(2) + (d[1] / 2.0).powi(2) + d[2].powi(2);
+            let e = (d[0] / 3.0).dpowi(2) + (d[1] / 2.0).dpowi(2) + d[2].dpowi(2);
             assert!((e - 1.0).abs() < 1e-12, "{p:?} {e}");
         }
         assert_eq!(m.vertices.len(), 2 + 3 * 8);
@@ -334,7 +334,7 @@ mod tests {
         for (k, (r, z)) in [(3.0, 0.0), (2.0, 2.0), (1.0, 4.0)].into_iter().enumerate() {
             for j in 0..6 {
                 let p = m.vertices[k * 6 + j];
-                assert!((p[0].hypot(p[1]) - r).abs() < 1e-12, "{k} {p:?}");
+                assert!((p[0].dhypot(p[1]) - r).abs() < 1e-12, "{k} {p:?}");
                 assert!((p[2] - z).abs() < 1e-12, "{k} {p:?}");
             }
         }
