@@ -105,6 +105,117 @@ fn layer_states_save_restore_and_persist() {
         .is_err());
 }
 
+/// Import matches a layer by its whole path: a layer C of its own, and one that has only
+/// the file's id for A::C, are not A::C.
+#[test]
+fn layer_states_import_by_full_path() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("layer-states-import");
+    let mut file = Document::new().unwrap();
+    let shown = narwhal_host_document::Layer {
+        visible: true,
+        locked: false,
+        ..file.layers()[0].clone()
+    };
+    let mut tx = file.begin("Layers");
+    let [a, b, c, gone] = ["A", "B", "A::C", "Gone"].map(|p| tx.add_layer_path(p, &shown).unwrap());
+    for (id, visible, locked, color) in [
+        (a, true, true, [1, 2, 3, 255]),
+        (c, false, true, [4, 5, 6, 255]),
+    ] {
+        let l = tx.document().layer(id).unwrap().clone();
+        tx.set_layer(narwhal_host_document::Layer {
+            visible,
+            locked,
+            color,
+            ..l
+        })
+        .unwrap();
+    }
+    tx.save_layer_state("Final").unwrap();
+    tx.delete_layer(gone).unwrap();
+    tx.commit();
+    let path = s.file("from.3dm");
+    file.save_3dm(&path).unwrap();
+    let file = Document::open_3dm(&path).unwrap();
+
+    let mut doc = Document::new().unwrap();
+    let mut tx = doc.begin("Layers");
+    let [top_c, own_a] = ["C", "A"].map(|p| tx.add_layer_path(p, &shown).unwrap());
+    let borrowed = tx
+        .add_layer(narwhal_host_document::Layer {
+            id: c,
+            name: "Borrowed".into(),
+            ..shown.clone()
+        })
+        .unwrap();
+    assert_eq!(borrowed, c);
+    tx.save_layer_state("Final").unwrap();
+    tx.commit();
+    let records = doc.undo_count();
+    let mut tx = doc.begin("Import");
+    let done = tx.import_layer_states(&file).unwrap();
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), records + 1);
+    assert_eq!(done.len(), 1);
+    assert_eq!(
+        (done[0].name.as_str(), done[0].name_in_file.as_str()),
+        ("Final (2)", "Final")
+    );
+    assert_eq!(done[0].missing, ["B", "A::C"]);
+    assert_eq!(done[0].nameless, 1);
+    assert_ne!(b, Id::NIL);
+
+    // The path outlives a save, and an import from a file that did not have the layer.
+    let path = s.file("to.3dm");
+    doc.save_3dm(&path).unwrap();
+    let mut doc = Document::open_3dm(&path).unwrap();
+    assert_eq!(doc.layer_state_missing("Final (2)"), ["B", "A::C"]);
+    assert!(doc.layer_state_missing("Final").is_empty());
+    let mut third = Document::new().unwrap();
+    let mut tx = third.begin("Import");
+    let again = tx.import_layer_states(&doc).unwrap();
+    tx.commit();
+    assert!(again[1].missing.contains(&"A::C".to_owned()));
+
+    // Only A is restored. Then A::C is made and is found.
+    let before = doc.layers().to_vec();
+    let mut tx = doc.begin("Restore");
+    assert_eq!(tx.restore_layer_state("Final (2)").unwrap(), 1);
+    tx.commit();
+    for l in &before {
+        let now = doc.layer(l.id).unwrap();
+        if l.id == own_a {
+            assert_eq!(
+                (now.visible, now.locked, now.color),
+                (true, true, [1, 2, 3, 255])
+            );
+        } else {
+            assert_eq!(now, l);
+        }
+    }
+    assert!(doc.layer(top_c).unwrap().visible);
+    let mut tx = doc.begin("Layer");
+    let new_c = tx.add_layer_path("A::C", &shown).unwrap();
+    assert_eq!(tx.restore_layer_state("Final (2)").unwrap(), 1);
+    tx.commit();
+    let now = doc.layer(new_c).unwrap();
+    assert_eq!(
+        (now.visible, now.locked, now.color),
+        (false, true, [4, 5, 6, 255])
+    );
+    assert_eq!(doc.layer_state_missing("Final (2)"), ["B"]);
+
+    // A file without states is an error and records nothing.
+    let records = doc.undo_count();
+    let mut tx = doc.begin("Import");
+    assert!(tx.import_layer_states(&Document::new().unwrap()).is_err());
+    assert!(!tx.commit());
+    assert_eq!(doc.undo_count(), records);
+}
+
 #[test]
 fn named_selections_save_restore_and_persist() {
     if !require_opennurbs() {

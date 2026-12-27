@@ -23,6 +23,9 @@ pub struct LayerSetting {
     pub visible: bool,
     pub locked: bool,
     pub color: Color,
+    /// The full path of a layer this document does not have (`layer` is then `Id::NIL`):
+    /// an imported state keeps it, so a layer made later under that path is found.
+    pub path: Option<String>,
 }
 
 /// A named layer state.
@@ -30,6 +33,18 @@ pub struct LayerSetting {
 pub struct LayerState {
     pub name: String,
     pub layers: Vec<LayerSetting>,
+}
+
+/// What one layer state became on import.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedLayerState {
+    /// Its name here: the file's name, or that with a number when it was taken.
+    pub name: String,
+    pub name_in_file: String,
+    /// Full paths of its layers that this document does not have.
+    pub missing: Vec<String>,
+    /// Entries for layers that the file itself no longer has; there is nothing to match.
+    pub nameless: usize,
 }
 
 /// A named selection.
@@ -98,11 +113,30 @@ impl Document {
                             visible: l.get("visible")?.as_bool()?,
                             locked: l.get("locked")?.as_bool()?,
                             color: color.try_into().ok()?,
+                            path: l.get("path").and_then(Value::as_str).map(str::to_owned),
                         })
                     })
                     .collect();
                 Some(LayerState { name, layers })
             })
+            .collect()
+    }
+    /// The layer that a saved setting is about, if this document has it.
+    fn layer_of_setting(&self, s: &LayerSetting) -> Option<Id> {
+        match &s.path {
+            Some(path) => self.layer_by_path(path),
+            None => self.layer(s.layer).map(|l| l.id),
+        }
+    }
+    /// The full paths of the layers in state `name` that this document does not have, as far
+    /// as the state knows them (an imported one does).
+    pub fn layer_state_missing(&self, name: &str) -> Vec<String> {
+        let state = self.layer_states().into_iter().find(|s| s.name == name);
+        let layers = state.map_or_else(Vec::new, |s| s.layers);
+        layers
+            .into_iter()
+            .filter(|s| self.layer_of_setting(s).is_none())
+            .filter_map(|s| s.path)
             .collect()
     }
     /// The file's named selections (malformed entries are skipped).
@@ -143,13 +177,29 @@ impl Document {
     }
 }
 
+fn setting_json(l: &LayerSetting) -> Value {
+    let mut v = json!({
+        "layer": l.layer.to_uuid_string(), "visible": l.visible, "locked": l.locked, "color": l.color,
+    });
+    if let Some(path) = &l.path {
+        v["path"] = json!(path);
+    }
+    v
+}
+
 fn states_json(states: &[LayerState]) -> String {
-    Value::Array(states.iter().map(|s| json!({
-        "name": s.name,
-        "layers": s.layers.iter().map(|l| json!({
-            "layer": l.layer.to_uuid_string(), "visible": l.visible, "locked": l.locked, "color": l.color,
-        })).collect::<Vec<_>>(),
-    })).collect()).to_string()
+    Value::Array(
+        states
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "layers": s.layers.iter().map(setting_json).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+    .to_string()
 }
 
 fn selections_json(list: &[NamedSelection]) -> String {
@@ -182,6 +232,7 @@ impl Transaction<'_> {
                 visible: l.visible,
                 locked: l.locked,
                 color: l.color,
+                path: None,
             })
             .collect();
         let mut states = self.document().layer_states();
@@ -203,9 +254,11 @@ impl Transaction<'_> {
             .ok_or_else(|| Error::new(format!("no layer state \"{name}\"")))?;
         let mut changed = 0;
         for s in state.layers {
-            let Some(layer) = self.document().layer(s.layer).cloned() else {
+            let doc = self.document();
+            let Some(layer) = doc.layer_of_setting(&s).and_then(|id| doc.layer(id)) else {
                 continue;
             };
+            let layer = layer.clone();
             let new = crate::Layer {
                 visible: s.visible,
                 locked: s.locked,
@@ -218,6 +271,54 @@ impl Transaction<'_> {
             }
         }
         Ok(changed)
+    }
+    /// Add the layer states of `file` to this document's. A layer is the one with the same
+    /// full path, never one that only has the same name or id. One this document does not
+    /// have stays in the state by its path. OURS: a name that is taken gets the first free
+    /// number, "Draft (2)"; the states already here are not touched.
+    pub fn import_layer_states(&mut self, file: &Document) -> Result<Vec<ImportedLayerState>> {
+        let mut states = self.document().layer_states();
+        let mut done = Vec::new();
+        for state in file.layer_states() {
+            let name_in_file = state.name;
+            let mut name = name_in_file.clone();
+            let mut n = 2;
+            while states.iter().any(|s| s.name == name) {
+                name = format!("{name_in_file} ({n})");
+                n += 1;
+            }
+            let mut layers = Vec::new();
+            let (mut missing, mut nameless) = (Vec::new(), 0);
+            for s in state.layers {
+                let Some(path) = s.path.or_else(|| file.layer_full_path(s.layer)) else {
+                    nameless += 1;
+                    continue;
+                };
+                let (layer, path) = match self.document().layer_by_path(&path) {
+                    Some(id) => (id, None),
+                    None => {
+                        missing.push(path.clone());
+                        (Id::NIL, Some(path))
+                    }
+                };
+                layers.push(LayerSetting { layer, path, ..s });
+            }
+            states.push(LayerState {
+                name: name.clone(),
+                layers,
+            });
+            done.push(ImportedLayerState {
+                name,
+                name_in_file,
+                missing,
+                nameless,
+            });
+        }
+        if done.is_empty() {
+            return Err(Error::new("the file has no layer states"));
+        }
+        self.set_reserved_text(LAYER_STATES_KEY, Some(&states_json(&states)))?;
+        Ok(done)
     }
     /// Delete layer state `name`.
     pub fn delete_layer_state(&mut self, name: &str) -> Result<()> {

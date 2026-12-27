@@ -227,7 +227,7 @@ fn protocol(kind: Kind, name: &str) -> Protocol {
 }
 
 /// `os.path.abspath(os.path.expanduser(text.strip().strip('"')))`.
-fn user_path(text: &str) -> std::path::PathBuf {
+pub(super) fn user_path(text: &str) -> std::path::PathBuf {
     let t = text.trim().trim_matches('"');
     let expanded = match t.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
