@@ -757,9 +757,12 @@ impl App {
                 .attributes
                 .user_strings
                 .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone());
-            if old.as_deref().unwrap_or("") == new && !(removing && old.is_some()) {
+                .find(|(k, _)| hd::same_text_key(k, key));
+            let unchanged = match old {
+                Some((k, v)) => !removing && k == key && v == new,
+                None => new.is_empty(),
+            };
+            if unchanged {
                 return Ok((format!("SetUserText: {} is unchanged", repr(key)), false));
             }
             let value = (!new.is_empty()).then_some(new);
@@ -775,9 +778,10 @@ impl App {
         }
         // AttachTo=Object: the geometry's own user text, under the shared policy.
         let o = id.and_then(|i| a.doc.object(i)).cloned();
-        let old = o
-            .as_ref()
-            .and_then(|o| o.geometry.user_string(key).map(str::to_string));
+        let old = o.as_ref().and_then(|o| {
+            let strings = &o.geometry.user_strings;
+            strings.iter().find(|(k, _)| hd::same_text_key(k, key))
+        });
         let locked = o.as_ref().is_some_and(|o| {
             o.attributes.mode == 2 || crate::authority::layer_locked(&a.doc, o.attributes.layer)
         });
@@ -796,12 +800,15 @@ impl App {
         set(&mut flags, removing, up::FLAG_REMOVING);
         set(
             &mut flags,
-            old.as_deref().is_some_and(|v| !v.is_empty()),
+            old.is_some_and(|(_, v)| !v.is_empty()),
             up::FLAG_HAS_EXISTING,
         );
         set(
             &mut flags,
-            old.as_deref().unwrap_or("") == new,
+            match old {
+                Some((k, v)) => !removing && k == key && v == new,
+                None => new.is_empty(),
+            },
             up::FLAG_SAME_VALUE,
         );
         let decision = up::qualify_write(up::ATTACH_OBJECT, flags, key)
@@ -857,7 +864,9 @@ impl App {
             return Ok((r, false));
         }
         let mut o = o.expect("found");
-        o.geometry.user_strings.retain(|(k, _)| k != key);
+        o.geometry
+            .user_strings
+            .retain(|(k, _)| !hd::same_text_key(k, key));
         if !removing {
             o.geometry
                 .user_strings
@@ -885,12 +894,10 @@ impl App {
             .doc
             .document_user_text()
             .into_iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v);
-        let unchanged = if removing {
-            old.is_none()
-        } else {
-            old.as_deref() == Some(value)
+            .find(|(k, _)| hd::same_text_key(k, key));
+        let unchanged = match old {
+            Some((k, v)) => !removing && k == key && v == value,
+            None => removing,
         };
         if unchanged {
             return Ok((
@@ -1368,6 +1375,37 @@ mod tests {
         typed(&mut a, "SetDocumentUserText\nClient\n\"\"\n");
         assert_eq!(last(&a), "SetDocumentUserText: removed 'Client'");
         assert!(doc(&a).document_user_text().is_empty());
+    }
+
+    #[test]
+    fn user_text_commands_match_keys_without_case() {
+        let mut a = app();
+        let c = add(&mut a, 0.0);
+        let n = name_of(&a, c);
+        let targets = [
+            (format!("SetUserText\n{n}"), "A"),
+            (format!("SetUserText\nAttachTo=Object\n{n}"), "G"),
+            ("SetDocumentUserText".into(), "D"),
+        ];
+        for (command, kind) in targets {
+            let entries = |a: &App| -> Vec<(String, String)> {
+                let all = match kind {
+                    "A" => doc(a).object(c).unwrap().attributes.user_strings.clone(),
+                    "G" => doc(a).object(c).unwrap().geometry.user_strings.clone(),
+                    _ => doc(a).document_user_text(),
+                };
+                let part = |k: &str| k.eq_ignore_ascii_case("part");
+                all.into_iter().filter(|(k, _)| part(k)).collect()
+            };
+            let one = |k: &str| vec![(k.to_string(), "1".to_string())];
+            typed(&mut a, &format!("{command}\nPart\n1\n"));
+            assert_eq!(entries(&a), one("Part"), "{kind}");
+            // A new spelling of the key is a change, also with the old value.
+            typed(&mut a, &format!("{command}\npart\n1\n"));
+            assert_eq!(entries(&a), one("part"), "{kind}");
+            typed(&mut a, &format!("{command}\nPART\n\"\"\n"));
+            assert_eq!(entries(&a), Vec::new(), "{kind}");
+        }
     }
 
     #[test]

@@ -100,6 +100,11 @@ pub const MAX_PREVIEW_SIDE: u32 = 8192;
 /// Document user text keys the app reserves for its own file data (OURS).
 pub const RESERVED_TEXT_PREFIX: &str = "Narwhal3D:";
 
+/// Whether two user text keys name one entry of a .3dm file (compared without case).
+pub fn same_text_key(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// openNURBS `ON::LengthUnitSystem::CustomUnits`.
 pub const CUSTOM_UNITS: u32 = 11;
 /// Document text holding a custom unit's metres per unit (model.py `CUSTOM_UNIT_SCALE_KEY`).

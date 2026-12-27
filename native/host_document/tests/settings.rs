@@ -313,6 +313,50 @@ fn document_and_object_user_text() {
 }
 
 #[test]
+fn user_text_keys_are_matched_without_case() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("set-text-case");
+    let mut doc = Document::open_3dm(&fixture(&s)).unwrap();
+    let mut tx = doc.begin("User text");
+    for (key, value) in [("Part", "1"), ("part", "2")] {
+        tx.set_document_user_text(key, Some(value)).unwrap();
+        tx.set_object_user_text(oid(1), key, Some(value)).unwrap();
+    }
+    assert!(tx.commit());
+    let written = |d: &Document| {
+        (
+            d.document_user_text(),
+            d.object(oid(1)).unwrap().attributes.user_strings.clone(),
+        )
+    };
+    let expect = |d: &Document| {
+        let (text, object) = written(d);
+        let last = ("part".to_string(), "2".to_string());
+        assert_eq!(object, std::slice::from_ref(&last));
+        assert!(text.contains(&last), "{text:?}");
+        assert!(!text.iter().any(|(k, _)| k == "Part"), "{text:?}");
+    };
+    let out = s.file("case.3dm");
+    doc.save_3dm(&out).unwrap();
+    expect(&doc);
+    expect(&Document::open_3dm(&out).unwrap());
+
+    let mut tx = doc.begin("Remove");
+    tx.set_document_user_text("PART", None).unwrap();
+    tx.set_object_user_text(oid(1), "PART", None).unwrap();
+    assert!(tx.commit());
+    let (text, object) = written(&doc);
+    assert!(object.is_empty(), "{object:?}");
+    assert!(!text.iter().any(|(k, _)| k.eq_ignore_ascii_case("part")));
+    assert!(doc
+        .begin("Reserved")
+        .set_document_user_text("narwhal3d:customunitscale", Some("x"))
+        .is_err());
+}
+
+#[test]
 fn named_cplanes_and_views_edit_save_and_undo() {
     if !require_opennurbs() {
         return;
