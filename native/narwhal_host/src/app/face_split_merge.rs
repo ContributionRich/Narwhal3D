@@ -206,16 +206,17 @@ impl App {
                 false,
             );
         };
-        let source =
-            match a.doc.object(id).and_then(|o| o.master.as_ref()) {
-                Some(_) => a.doc.master_source(id, "SplitFace"),
-                None => return self.exc_end(
+        let source = match a.doc.object(id).and_then(|o| o.master.as_ref()) {
+            Some(_) => a.doc.master_source(id, "SplitFace"),
+            None => {
+                return self.exc_end(
                     format!(
                         "SplitFace: {label} is not a surface or polysurface with an exact master"
                     ),
                     false,
-                ),
-            };
+                )
+            }
+        };
         let (bytes, format) = match source {
             Ok(s) => s,
             Err(e) => return self.exc_end(format!("SplitFace: {label}: {}", e.message()), false),

@@ -87,10 +87,10 @@ fn rects(n: usize) -> PaintList {
 
 #[test]
 fn paints_reuse_one_vertex_buffer() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    let dev = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = dev.painter(FontSet::bundled().expect("fonts"));
     for k in 0..60 {
-        let (image, _) = gpu
+        let (image, _) = dev
             .render(&mut painter, &rects(2000 + (k * 37) % 900), [0.0; 4])
             .expect("paint");
         // Still drawn from the rewritten buffer: the first rectangle (y up) is orange.

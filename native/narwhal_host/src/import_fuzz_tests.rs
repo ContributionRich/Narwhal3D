@@ -108,7 +108,6 @@ fn damaged(good: &[u8], steps: usize, corruptions: usize) -> Vec<(String, Vec<u8
 
 /// Every import format, from known exact solids and curves: a damaged copy never crashes
 /// the reader. Reports the fault count per format; asserts zero.
-#[cfg(feature = "exact")]
 #[test]
 fn damaged_imports_are_refused_never_a_crash() {
     if std::env::var_os(CHILD_ENV).is_some() {

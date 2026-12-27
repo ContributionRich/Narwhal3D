@@ -20,12 +20,12 @@ pub mod edit;
 pub mod exact;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
-#[cfg(test)]
-mod import_fuzz_tests;
 pub mod file_entry;
 pub mod geom;
 pub mod gumball;
 pub mod help_lines;
+#[cfg(all(test, feature = "exact"))]
+mod import_fuzz_tests;
 pub mod keys;
 pub mod layout;
 pub mod load_open;

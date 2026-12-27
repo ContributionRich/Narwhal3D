@@ -1000,7 +1000,10 @@ mod tests {
         // overlaps the drawing); presenting that frame only copies them.
         a.wheel(x, y, 1.0, 0);
         cache.prepare(&a.scene, &gpu, &renderer, &depth, (w, h, format), None);
-        assert_eq!(cache.scene_draws, 3, "preparing did not draw the changed views");
+        assert_eq!(
+            cache.scene_draws, 3,
+            "preparing did not draw the changed views"
+        );
         cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
         assert_eq!(cache.scene_draws, 3, "the prepared views were drawn again");
     }
