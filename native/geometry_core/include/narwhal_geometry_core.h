@@ -340,6 +340,15 @@ int64_t narwhal_geometry_core_iges_export_v1(const uint8_t *const *inputs, const
                                              size_t options_length, uint8_t *output,
                                              size_t capacity, uint8_t *detail,
                                              size_t detail_capacity);
+/* Capability bit 14. The IGES file at `path` (NUL-terminated) as exact pieces, lengths in units of
+ * `unit_mm` millimetres (0: the unit of the file); see README.md for the packed result.
+ * Caller-owned two-pass output; a refusal is -7 with {"object": null, "reason": text} in
+ * `detail`, NUL-terminated. OCCT may fault on a damaged file: call this in a worker process
+ * when the origin of the file is not known. */
+#define NARWHAL_GEOMETRY_CAPABILITY_IGES_IMPORT (UINT64_C(1) << 14)
+int64_t narwhal_geometry_core_iges_import_v1(const char *path, double unit_mm, uint8_t *output,
+                                             size_t capacity, uint8_t *detail,
+                                             size_t detail_capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
 /* The caller is the supervised Cap worker itself (requires SUPERVISED). */
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)

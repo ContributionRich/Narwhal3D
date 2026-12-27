@@ -805,6 +805,31 @@ extern "C" std::int32_t narwhal_occt_adapter_tight_bbox(const std::uint8_t* data
 }
 
 namespace {
+// One edge_curves record (see below).
+void push_edge_curve_record(const int index, const Handle(Geom_BSplineCurve)& bs,
+                            std::vector<double>& records) {
+  const int n = bs->NbPoles();
+  std::vector<double> knots;
+  for (int k = 1; k <= bs->NbKnots(); ++k) {
+    for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+  }
+  if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+    knots.erase(knots.begin());
+    knots.pop_back();
+  }
+  std::vector<double> record = {static_cast<double>(index),
+                                static_cast<double>(bs->Degree()),
+                                static_cast<double>(n),
+                                static_cast<double>(knots.size())};
+  for (int i = 1; i <= n; ++i) {
+    const gp_Pnt q = bs->Pole(i);
+    record.insert(record.end(), {q.X(), q.Y(), q.Z()});
+  }
+  for (int i = 1; i <= n; ++i) record.push_back(bs->Weight(i));
+  record.insert(record.end(), knots.begin(), knots.end());
+  records.insert(records.end(), record.begin(), record.end());
+}
+
 // The edge_curves records of every unique, non-degenerate edge of `shape` (see below).
 std::vector<double> edge_curve_records(const TopoDS_Shape& shape) {
   ShapeMap edges;
@@ -823,26 +848,7 @@ std::vector<double> edge_curve_records(const TopoDS_Shape& shape) {
       last = adaptor.LastParameter();
       const Handle(Geom_BSplineCurve) bs =
           GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
-      const int n = bs->NbPoles();
-      std::vector<double> knots;
-      for (int k = 1; k <= bs->NbKnots(); ++k) {
-        for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
-      }
-      if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
-        knots.erase(knots.begin());
-        knots.pop_back();
-      }
-      std::vector<double> record = {static_cast<double>(index),
-                                    static_cast<double>(bs->Degree()),
-                                    static_cast<double>(n),
-                                    static_cast<double>(knots.size())};
-      for (int i = 1; i <= n; ++i) {
-        const gp_Pnt q = bs->Pole(i);
-        record.insert(record.end(), {q.X(), q.Y(), q.Z()});
-      }
-      for (int i = 1; i <= n; ++i) record.push_back(bs->Weight(i));
-      record.insert(record.end(), knots.begin(), knots.end());
-      records.insert(records.end(), record.begin(), record.end());
+      push_edge_curve_record(index, bs, records);
     } catch (const Standard_Failure&) {
       continue;
     }

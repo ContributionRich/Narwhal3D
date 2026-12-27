@@ -86,7 +86,18 @@ impl App {
             &mut self.history,
             crate::edit::History::with_authority(fresh),
         );
-        let msg = match self.history.import_message(path) {
+        let opened = if super::iges_export::is_iges(path) {
+            // OURS: the new model takes the unit and the tolerance of an IGES file.
+            let options = narwhal_host_document::IgesImportOptions {
+                open: true,
+                ..self.iges_import.clone()
+            };
+            let a = self.history.authority.as_mut().expect("set above");
+            a.import_iges(path, &options).map(|(_, message)| message)
+        } else {
+            self.history.import_message(path)
+        };
+        let msg = match opened {
             Ok(m) => m,
             Err(e) => {
                 self.history = previous;

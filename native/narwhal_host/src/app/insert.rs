@@ -86,8 +86,10 @@ fn angle_in_plane(p: P3, q: P3, n: P3) -> f64 {
 impl App {
     /// `Insert <path>`: read the file and ask for the insertion point.
     pub(super) fn begin_insert(&mut self, path: std::path::PathBuf) -> Result<String, String> {
-        let (_, shown) =
-            crate::authority::Authority::open(&path).map_err(|e| format!("Insert: {e}"))?;
+        self.ensure_authority()
+            .map_err(|e| format!("Insert: {e}"))?;
+        let a = self.history.authority.as_ref().expect("set above");
+        let shown = a.insert_shown(&path).map_err(|e| format!("Insert: {e}"))?;
         let scene = crate::Scene::new(shown, 1.0, 1.0);
         let w = &scene.wires;
         let wires = (0..w.offsets.len())

@@ -1883,6 +1883,16 @@ impl<'a> Transaction<'a> {
             .map(|(ids, _)| ids)
     }
 
+    /// [`Self::insert_file`] for a document already read ([`Document::iges_document`]).
+    pub fn insert_document(
+        &mut self,
+        other: Document,
+        as_block: Option<(&str, [f64; 16])>,
+    ) -> Result<Vec<Id>> {
+        self.insert_document_full(other, as_block, false)
+            .map(|(ids, _)| ids)
+    }
+
     fn insert_document_full(
         &mut self,
         other: Document,

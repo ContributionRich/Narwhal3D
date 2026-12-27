@@ -5,8 +5,8 @@ mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::testing::{records, write_fixture, write_structures_fixture};
 use narwhal_host_document::{
-    geometry_core_available, Document, Id, IgesOptions, Master, MESH_DERIVED, MODE_BLOCK_MEMBER,
-    REPRESENTATION_KEY, SOURCE_OBJECT, UNITS_INCHES,
+    geometry_core_available, iges_read, Document, Id, IgesImportOptions, IgesOptions, Master,
+    MESH_DERIVED, MODE_BLOCK_MEMBER, REPRESENTATION_KEY, SOURCE_OBJECT, UNITS_INCHES,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -1145,4 +1145,363 @@ fn iges_refusals_name_the_object_and_write_nothing() {
         "{e}"
     );
     assert!(!out.exists());
+}
+
+/// An IGES file of (type, form, level, parameters after the type number); entity `i` has
+/// directory number `2 * i + 1`.
+fn iges_text(unit: &str, resolution: &str, entities: &[(u32, u32, i32, &str)]) -> String {
+    let mut out = format!("{:<72}S{:>7}\n", "test", 1);
+    let global = format!(
+        "1H,,1H;,4Htest,8Htest.igs,1Ha,1Ha,32,38,6,308,15,4Htest,1.,{unit},1,0.,\
+         15H19700101.000000,{resolution},0.,,,11,0,15H19700101.000000,;"
+    );
+    let cut = |text: &str, n: usize| -> Vec<String> {
+        text.as_bytes()
+            .chunks(n)
+            .map(|c| String::from_utf8(c.to_vec()).unwrap())
+            .collect()
+    };
+    let header = cut(&global, 72);
+    for (i, part) in header.iter().enumerate() {
+        out += &format!("{part:<72}G{:>7}\n", i + 1);
+    }
+    let (mut parameters, mut row) = (String::new(), 0);
+    for (i, (kind, form, level, values)) in entities.iter().enumerate() {
+        let (de, first) = (2 * i + 1, row + 1);
+        for part in cut(&format!("{kind},{values};"), 64) {
+            row += 1;
+            parameters += &format!("{part:<64}{de:>8}P{row:>7}\n");
+        }
+        out += &format!(
+            "{kind:>8}{first:>8}{0:>8}{0:>8}{level:>8}{0:>8}{0:>8}{0:>8}00000000D{de:>7}\n",
+            0
+        );
+        out += &format!(
+            "{kind:>8}{0:>8}{0:>8}{2:>8}{form:>8}{1:>8}{1:>8}{1:>8}{0:>8}D{3:>7}\n",
+            0,
+            "",
+            row + 1 - first,
+            de + 1
+        );
+    }
+    let counts = format!(
+        "S{:>7}G{:>7}D{:>7}P{row:>7}",
+        1,
+        header.len(),
+        2 * entities.len()
+    );
+    out + &parameters + &format!("{counts:<72}T{:>7}\n", 1)
+}
+
+/// `text` with every entity of type `kind` on `level` (directory field 5).
+fn on_level(text: &str, kind: u32, level: i32) -> String {
+    let mut first = false;
+    text.lines()
+        .map(|l| {
+            if l.as_bytes().get(72) != Some(&b'D') {
+                return format!("{l}\n");
+            }
+            first = !first;
+            if first && l[..8].trim() == kind.to_string() {
+                format!("{}{level:>8}{}\n", &l[..32], &l[40..])
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect()
+}
+
+/// #970: a cylinder arrives as three analytic faces, an analytic master without a recipe,
+/// as one Undo record; the document's units and tolerance stay.
+#[test]
+fn iges_import_makes_exact_masters_in_one_record() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-in");
+    let (doc, ids) = doc_with_masters();
+    let file = s.file("part.igs");
+    doc.export_iges(&ids[..1], &file, &IgesOptions::default())
+        .unwrap();
+    let mut doc = Document::new().unwrap();
+    let units = doc.units();
+    let layer = doc.current_layer();
+    let mut tx = doc.begin("Import");
+    let (made, message) = tx
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
+        .unwrap();
+    tx.commit();
+    assert_eq!(
+        message,
+        "Imported 1 object(s) from part.igs (IGES, Millimeters)"
+    );
+    assert_eq!((doc.undo_count(), doc.units()), (1, units));
+    let o = doc.object(made[0]).unwrap();
+    let m = o.master.as_ref().expect("an exact master");
+    assert_eq!(
+        m.summary["face_types"],
+        serde_json::json!({"PLANE": 2, "CYLINDER": 1})
+    );
+    assert_eq!(m.summary["airtight"], Value::Bool(true));
+    let wanted = num(&Master::measure(replay(CYL)).unwrap(), "volume");
+    assert!((num(m, "volume") - wanted).abs() <= 1e-9 * wanted);
+    assert_eq!(
+        o.geometry.user_string(REPRESENTATION_KEY),
+        Some(narwhal_host_document::ANALYTIC_MASTER)
+    );
+    assert_eq!(o.geometry.recipe(), None, "no recipe");
+    assert_eq!(o.attributes.layer, layer);
+    doc.undo().unwrap();
+    assert_eq!(doc.objects().count(), 0);
+}
+
+#[test]
+fn iges_import_scales_to_the_document_and_open_takes_the_units_of_the_file() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-unit");
+    let file = s.file("inch.igs");
+    // A line and a point in a file in inches, resolution 0.002 in.
+    let line = [(110, 0, 0, "0.,0.,0.,2.,0.,0."), (116, 0, 0, "1.,2.,3.,0")];
+    std::fs::write(&file, iges_text("1,4HINCH", "2.E-3", &line)).unwrap();
+    let import = |doc: &mut Document, options: &IgesImportOptions, file: &std::path::Path| {
+        let layer = doc.current_layer();
+        let mut tx = doc.begin("Import");
+        let done = tx.import_iges(file, layer, options, &iges_read).unwrap();
+        tx.commit();
+        done
+    };
+    let end = |doc: &Document, id: Id| doc.placement_bounds(id).unwrap()[3];
+    let mut doc = Document::new().unwrap();
+    let units = doc.units();
+    let (ids, message) = import(&mut doc, &IgesImportOptions::default(), &file);
+    assert!(
+        message.ends_with("(IGES, Inches scaled to Millimeters)"),
+        "{message}"
+    );
+    assert!((end(&doc, ids[0]) - 50.8).abs() < 1e-12);
+    assert!((end(&doc, ids[1]) - 25.4).abs() < 1e-12);
+    assert_eq!(doc.units(), units);
+    // Custom units: 0.5 m.
+    let mut doc = Document::new().unwrap();
+    let mut tx = doc.begin("Units");
+    tx.set_unit_system(11, false, Some(0.5), None).unwrap();
+    tx.commit();
+    let (ids, message) = import(&mut doc, &IgesImportOptions::default(), &file);
+    assert!(message.contains("scaled to custom units"), "{message}");
+    assert!((end(&doc, ids[0]) - 0.1016).abs() < 1e-14);
+    // The same unit on both sides changes no number.
+    for (unit, given) in [
+        (1, "9,2HUM"),
+        (3, "10,2HCM"),
+        (6, "11,3HUIN"),
+        (8, "1,4HINCH"),
+        (10, "5,2HMI"),
+    ] {
+        std::fs::write(&file, iges_text(given, "1.E-3", &line)).unwrap();
+        let mut doc = Document::new().unwrap();
+        let mut tx = doc.begin("Units");
+        tx.set_units(unit, false).unwrap();
+        tx.commit();
+        let (ids, _) = import(&mut doc, &IgesImportOptions::default(), &file);
+        assert_eq!(end(&doc, ids[0]), 2.0, "{given}");
+    }
+    std::fs::write(&file, iges_text("1,4HINCH", "2.E-3", &line)).unwrap();
+
+    let open = IgesImportOptions {
+        open: true,
+        ..Default::default()
+    };
+    let mut doc = Document::new().unwrap();
+    let (ids, message) = import(&mut doc, &open, &file);
+    assert!(
+        message.ends_with("(IGES, Inches, tolerance 0.002)"),
+        "{message}"
+    );
+    assert_eq!(end(&doc, ids[0]), 2.0);
+    assert_eq!(doc.units(), (UNITS_INCHES, 0.002));
+    // Tolerances out of range, or missing.
+    for (unit, given, units, tolerance) in [
+        ("2,2HMM", "5.", 2, 0.1),
+        ("2,2HMM", "1.E-12", 2, 1e-6),
+        ("2,2HMM", "0.", 2, 0.001),
+        ("6,1HM", "1.", 4, 0.0001),
+        ("7,2HKM", "1.", 5, 1e-6),
+    ] {
+        std::fs::write(&file, iges_text(unit, given, &line)).unwrap();
+        let mut doc = Document::new().unwrap();
+        import(&mut doc, &open, &file);
+        assert_eq!(doc.units(), (units, tolerance), "{unit} {given}");
+    }
+}
+
+#[test]
+fn iges_levels_become_layers_with_their_numbers_when_asked() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-level");
+    let file = s.file("levels.igs");
+    let entities = [
+        (110, 0, 15, "0.,0.,0.,1.,0.,0."),
+        (110, 0, 0, "0.,0.,0.,2.,0.,0."),
+        (116, 0, 7, "1.,2.,3.,0"),
+        (406, 3, 15, "2,0,5HWalls"),
+        (116, 0, 15, "1.,2.,3.,0"),
+    ];
+    std::fs::write(&file, iges_text("2,2HMM", "1.E-3", &entities)).unwrap();
+    let mut doc = Document::new().unwrap();
+    let current = doc.layer(doc.current_layer()).unwrap().name.clone();
+    for (append_level, wanted) in [
+        (false, ["Walls", &current, "Level 7", "Walls"]),
+        (true, ["Walls [15]", &current, "Level 7 [7]", "Walls [15]"]),
+        // The layers exist now.
+        (true, ["Walls [15]", &current, "Level 7 [7]", "Walls [15]"]),
+    ] {
+        let layer = doc.current_layer();
+        let options = IgesImportOptions {
+            append_level,
+            open: false,
+        };
+        let mut tx = doc.begin("Import");
+        let (ids, _) = tx.import_iges(&file, layer, &options, &iges_read).unwrap();
+        tx.commit();
+        let names: Vec<&str> = ids
+            .iter()
+            .map(|id| doc.object(*id).unwrap().attributes.layer)
+            .map(|l| doc.layer(l).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, wanted);
+    }
+    assert_eq!(doc.layers().len(), 5);
+    // A solid's own level.
+    let (parts, ids) = doc_with_masters();
+    parts
+        .export_iges(&ids[..1], &file, &IgesOptions::default())
+        .unwrap();
+    let text = on_level(&std::fs::read_to_string(&file).unwrap(), 186, 3);
+    std::fs::write(&file, text).unwrap();
+    let layer = doc.current_layer();
+    let mut tx = doc.begin("Import");
+    let (ids, _) = tx
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
+        .unwrap();
+    tx.commit();
+    let layer = doc.object(ids[0]).unwrap().attributes.layer;
+    assert_eq!(doc.layer(layer).unwrap().name, "Level 3");
+}
+
+#[test]
+fn iges_import_joins_composite_curves_and_reports_what_is_left_out() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-report");
+    let file = s.file("mixed.igs");
+    let entities = [
+        (110, 0, 0, "0.,0.,0.,1.,0.,0."),
+        (100, 0, 0, "0.,0.,0.,1.,0.,0.,1."),
+        (102, 0, 0, "2,1,3"),
+        (110, 0, 0, "0.,0.,5.,1.,0.,5."),
+        (130, 0, 0, "7,1,0,0,0,0.5,0.,0.,0.,0.,0.,1.,0.,1."),
+        (158, 0, 0, "2.,0.,0.,0."),
+        (110, 0, 0, "0.,0.,6.,1.,0.,6."),
+    ];
+    std::fs::write(&file, iges_text("2,2HMM", "1.E-3", &entities)).unwrap();
+    let mut doc = Document::new().unwrap();
+    let layer = doc.current_layer();
+    let mut tx = doc.begin("Import");
+    let (ids, message) = tx
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
+        .unwrap();
+    tx.commit();
+    assert_eq!(
+        message,
+        "Imported 2 object(s) from mixed.igs (IGES, Millimeters). NOT imported: type 130 at D9 \
+         (not transferred exactly). NOT read (annotation, finite elements, CSG): 1 of type 158"
+    );
+    let class = |id: &Id| doc.object(*id).unwrap().geometry.class.clone();
+    assert_eq!(class(&ids[0]), "ON_PolyCurve");
+    assert_eq!(class(&ids[1]), "ON_NurbsCurve");
+
+    // Nothing usable: an error, and nothing changes.
+    std::fs::write(&file, iges_text("2,2HMM", "1.E-3", &entities[5..6])).unwrap();
+    let revision = doc.revision();
+    for (path, said) in [
+        (file.clone(), "nothing in mixed.igs could be imported"),
+        (
+            s.file("none.igs"),
+            "refused: none.igs: it could not be read as IGES",
+        ),
+    ] {
+        let mut tx = doc.begin("Import");
+        let e = tx
+            .import_iges(&path, layer, &IgesImportOptions::default(), &iges_read)
+            .unwrap_err();
+        tx.cancel();
+        assert!(e.message().starts_with(said), "{e}");
+    }
+    assert_eq!(doc.revision(), revision);
+}
+
+#[test]
+fn iges_inserts_as_a_block_in_the_units_of_the_document() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-block");
+    let file = s.file("inch.iges");
+    let line = [(110, 0, 0, "0.,0.,0.,2.,0.,0.")];
+    std::fs::write(&file, iges_text("1,4HINCH", "1.E-3", &line)).unwrap();
+    let mut doc = Document::new().unwrap();
+    let units = doc.units();
+    let identity: [f64; 16] = std::array::from_fn(|i| f64::from(i % 5 == 0));
+    let other = doc.iges_document(&file, &iges_read).unwrap();
+    let mut tx = doc.begin("Insert");
+    let ids = tx.insert_document(other, Some(("part", identity))).unwrap();
+    tx.commit();
+    assert_eq!((ids.len(), doc.units()), (1, units));
+    assert_eq!(doc.blocks()[0].name, "part");
+    let member = doc.blocks()[0].members[0];
+    assert!((doc.placement_bounds(member).unwrap()[3] - 50.8).abs() < 1e-12);
+}
+
+/// An invalid solid is not imported and is named; the rest of the file arrives.
+#[test]
+fn iges_import_names_an_invalid_solid() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-invalid");
+    let (doc, ids) = doc_with_masters();
+    let file = s.file("two.igs");
+    doc.export_iges(&ids, &file, &IgesOptions::default())
+        .unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    // The box's shell is `514,6,face,1,face,1,...;`. Its first face goes in again in place of
+    // the second: the second is loose then, and the solid is not a valid one.
+    let at = text.find("\n514,6,").unwrap() + 7;
+    let v: Vec<&str> = text[at..].splitn(4, ',').collect();
+    let twice = format!("{:>1$}", v[0], v[2].len());
+    let broken = [&text[..at], v[0], ",", v[1], ",", &twice, ",", v[3]].concat();
+    std::fs::write(&file, broken).unwrap();
+    let mut doc = Document::new().unwrap();
+    let layer = doc.current_layer();
+    let mut tx = doc.begin("Import");
+    let (made, message) = tx
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
+        .unwrap();
+    tx.commit();
+    let faces = |id: &Id| -> u64 {
+        let summary = &doc.object(*id).unwrap().master.as_ref().unwrap().summary;
+        let types = summary["face_types"].as_object().unwrap();
+        types.values().filter_map(Value::as_u64).sum()
+    };
+    assert_eq!(made.iter().map(faces).collect::<Vec<_>>(), [3, 1]);
+    assert!(
+        message.contains(". NOT imported: solid of type 186 at D")
+            && message.ends_with(" (the master is an invalid exact OCCT shape)"),
+        "{message}"
+    );
 }

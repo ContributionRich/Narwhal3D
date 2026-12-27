@@ -142,6 +142,7 @@ pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
 #[cfg(test)]
 mod gpu_bounded_tests;
 mod iges_export;
+mod iges_import;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -328,6 +329,8 @@ pub struct App {
     nzc: Option<nzcmds::Running>,
     /// The session's IGES export options (`iges_export`).
     iges: narwhal_host_document::IgesOptions,
+    /// The session's IGES import options (`iges_import`).
+    iges_import: narwhal_host_document::IgesImportOptions,
     /// ExtractSrf / Contour / MergeEdge (`exactcmds`).
     exc: Option<exactcmds::Running>,
     /// `Select`'s open "Select objects:" prompt (`nzcmds`).
@@ -996,7 +999,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 258] = [
+pub const HOST_RUN_COMMANDS: [&str; 259] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1240,6 +1243,7 @@ pub const HOST_RUN_COMMANDS: [&str; 258] = [
     "OptionsImport",
     "OptionsExport",
     "IGESExport",
+    "IGESImport",
     "ShowSelected",
     "UnlockSelected",
     "SetLayerToObject",
@@ -1314,7 +1318,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 258] = [
+pub const HOST_DISPATCH_KEYS: [&str; 259] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1461,6 +1465,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 258] = [
     "helix",
     "hideswap",
     "igesexport",
+    "igesimport",
     "insertcontrolpoint",
     "dupmeshholeboundary",
     "insertkink",
@@ -2091,6 +2096,7 @@ impl App {
             layc: None,
             nzc: None,
             iges: Default::default(),
+            iges_import: Default::default(),
             exc: None,
             selecting: false,
             tracing: None,
@@ -2802,7 +2808,11 @@ impl App {
         } else {
             Default::default()
         };
-        let done = if word == "import" {
+        let done = if word == "import" && iges_export::is_iges(&path) {
+            let a = self.history.authority.as_mut().expect("set above");
+            a.import_iges(&path, &self.iges_import)
+                .map(|(_, message)| message)
+        } else if word == "import" {
             self.history.import_message(&path)
         } else if word == "export" && flat && !ids.is_empty() {
             self.export_2d(&path, &cdr_version)

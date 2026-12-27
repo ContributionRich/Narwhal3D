@@ -36,8 +36,8 @@ fn row(name: &str, exts: &[&str]) -> (String, Vec<String>) {
 }
 
 /// import_commands.FORMATS: what Open (as a new model) and Import read.
-pub const IMPORT_FORMATS: [&str; 11] = [
-    "narwhal", "3dm", "step", "stp", "dxf", "svg", "cdr", "pdf", "ai", "obj", "stl",
+pub const IMPORT_FORMATS: [&str; 13] = [
+    "narwhal", "3dm", "step", "stp", "igs", "iges", "dxf", "svg", "cdr", "pdf", "ai", "obj", "stl",
 ];
 
 /// file_commands.OpenCmd.begin's filters.
@@ -59,7 +59,7 @@ pub fn save_filters() -> Vec<(String, Vec<String>)> {
 }
 
 /// import_commands.IMPORT_FILTERS (the `*.NARWHAL` glob is the same extension:
-/// choosers here match extensions without regard to case).
+/// choosers here match extensions without regard to case), and OURS: IGES (#970).
 pub fn import_filters() -> Vec<(String, Vec<String>)> {
     vec![
         row("All supported", &IMPORT_FORMATS),
@@ -67,6 +67,7 @@ pub fn import_filters() -> Vec<(String, Vec<String>)> {
         row("3D model", &["3dm"]),
         row("CorelDRAW", &["cdr"]),
         row("STEP", &["step", "stp"]),
+        row("IGES", &["igs", "iges"]),
         row("AutoCAD DXF", &["dxf"]),
         row("SVG", &["svg"]),
         row("PDF / Adobe Illustrator", &["pdf", "ai"]),
@@ -187,7 +188,11 @@ impl App {
             "insert" => (
                 "Insert",
                 true,
-                vec![row("Narwhal 3D Projects and 3DM", &[PROJECT_EXT, "3dm"])],
+                vec![
+                    row("Supported files", &[PROJECT_EXT, "3dm", "igs", "iges"]),
+                    row("Narwhal 3D Projects and 3DM", &[PROJECT_EXT, "3dm"]),
+                    row("IGES", &["igs", "iges"]),
+                ],
                 None,
             ),
             "picture" => ("Picture", true, picture_filters(), None),
@@ -282,9 +287,9 @@ pub(crate) mod tests {
         assert_eq!(r[1].filters[0].1, ["narwhal"]);
         assert_eq!(r[1].file_name.as_deref(), Some("Untitled.narwhal"));
         assert_eq!(r[2].filters, r[1].filters);
-        assert_eq!(r[3].filters.len(), 10);
+        assert_eq!(r[3].filters.len(), 11);
         for ext in [
-            "cdr", "dxf", "svg", "pdf", "ai", "step", "stl", "obj", "3dm", "narwhal",
+            "cdr", "dxf", "svg", "pdf", "ai", "step", "igs", "iges", "stl", "obj", "3dm", "narwhal",
         ] {
             assert!(r[3].filters[0].1.contains(&ext.to_string()), "{ext}");
         }

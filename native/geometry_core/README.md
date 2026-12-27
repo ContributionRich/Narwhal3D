@@ -562,6 +562,36 @@ Curves in the parameter space of a face may still be refitted, as in STEP. Numbe
 significant digits. The date is always the Unix epoch, and OCCT's default author (the operating
 system's user name) is never written.
 
+## Native IGES import (capability bit 14)
+
+`narwhal_geometry_core_iges_import_v1` (`src/iges_import.rs`, `cpp/iges_import.inc`) reads an IGES
+file as exact pieces, with lengths in units of `unit_mm` millimetres (0: the unit of the file). The
+result is `[u32 LE header length][header JSON][piece bytes...]`:
+
+| key | value |
+| --- | --- |
+| `file_unit`, `unit_mm` | the STEP name of the file's unit; millimetres in one unit of the result |
+| `resolution` | the header's tolerance, in units of the result |
+| `model_scale` | the header's drawing scale, not applied |
+| `levels` | `[level, name]` rows (entity 406 form 3) |
+| `pieces` | `[kind, length, level, entity type, directory number]` rows |
+| `failed` | `[entity type, directory number]` of entities without an exact transfer |
+| `left_out` | `[entity type, count]` of entities that are not read (annotation, finite elements, CSG) |
+
+`solids`, `shells` and `faces` are BinTools shapes with the surfaces of the file. `curves` is a JSON
+list of exact NURBS segments head to tail (`degree`, `poles`, `weights`, `knots`), `points` is
+`[x, y, z]`. Groups (402) give their members, each on its own level. OCCT's reader takes out knots
+within a tolerance and splits splines by default; that is off here. Offset curves have no exact
+spline, and OCCT does not scale their distance, so they are in `failed` (as a boundary, only when
+the unit changes). A file without a known unit is refused. A refusal is -7 with
+`{"object": null, "reason": text}` in `detail`.
+
+An entity that was loaded with an error, that refers to one or to itself, or that has an index past
+the end of an edge or vertex list, is in `failed` without a transfer. That may not cover every fault
+of OCCT's reader on a damaged file, and a fault ends the process. A file of unknown origin should
+therefore be read in a worker process. `narwhal_host` does so (`src/supervised.rs`:
+`narwhal-converter-supervisor`, 120 s, 8 GiB) and refuses the file by name after a fault.
+
 ## Document masters for the native host (additive ABI-4 exports)
 
 `src/document_master.rs` + `cpp/document_master.inc` serve `native/host_document`, which

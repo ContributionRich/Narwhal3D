@@ -61,6 +61,18 @@ Handle(Geom_Curve) iges_basis(Handle(Geom_Curve) curve) {
   return curve;
 }
 
+Handle(Geom_Surface) iges_basis(Handle(Geom_Surface) surface) {
+  for (;;) {
+    if (surface->IsKind(STANDARD_TYPE(Geom_RectangularTrimmedSurface))) {
+      surface = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)->BasisSurface();
+    } else if (surface->IsKind(STANDARD_TYPE(Geom_OffsetSurface))) {
+      surface = Handle(Geom_OffsetSurface)::DownCast(surface)->BasisSurface();
+    } else {
+      return surface;
+    }
+  }
+}
+
 // OCCT's writer replaces offset curves and complete ellipses by an approximation. An edge
 // on a complete ellipse gets its exact rational B-spline here instead (over the same
 // parameter interval); the shape is this call's own copy.
@@ -94,15 +106,7 @@ void iges_check_surfaces(const TopoDS_Shape& shape) {
     const TopoDS_Face face = TopoDS::Face(it.Current());
     Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
     if (surface.IsNull()) iges_refuse("a face has no exact surface");
-    for (;;) {
-      if (surface->IsKind(STANDARD_TYPE(Geom_RectangularTrimmedSurface))) {
-        surface = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)->BasisSurface();
-      } else if (surface->IsKind(STANDARD_TYPE(Geom_OffsetSurface))) {
-        surface = Handle(Geom_OffsetSurface)::DownCast(surface)->BasisSurface();
-      } else {
-        break;
-      }
-    }
+    surface = iges_basis(surface);
     if (!surface->IsKind(STANDARD_TYPE(Geom_SweptSurface))) continue;
     const Handle(Geom_Curve) basis =
         iges_basis(Handle(Geom_SweptSurface)::DownCast(surface)->BasisCurve());
