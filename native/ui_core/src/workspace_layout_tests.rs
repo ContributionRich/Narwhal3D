@@ -1,8 +1,8 @@
 //! Behaviour of the workspace layout document and its docking geometry.
 
 use crate::workspace_layout::{
-    dock_regions, dock_target, snap_rect, DockArea, DockMetrics, PanelPlacement, Rect,
-    ToolbarPlacement, ViewportLayout, WorkspaceError, WorkspaceLayout, MAX_ID_BYTES,
+    dock_regions, dock_target, snap_rect, DockArea, DockMetrics, Pane, PanelPlacement, Rect,
+    Screen, ToolbarPlacement, ViewportLayout, WorkspaceError, WorkspaceLayout, MAX_ID_BYTES,
     WORKSPACE_VERSION,
 };
 
@@ -41,10 +41,118 @@ fn exported_json_is_stable() {
         active_keymap: None,
         panels: vec![panel("tools", DockArea::Left, 0)],
         toolbars: Vec::new(),
+        screen: None,
     };
     let expected = "{\n  \"active_keymap\": null,\n  \"name\": \"T\",\n  \"panels\": [\n    {\n      \"dock\": \"left\",\n      \"floating\": null,\n      \"id\": \"tools\",\n      \"order\": 0,\n      \"tab_group\": 0,\n      \"visible\": true\n    }\n  ],\n  \"toolbars\": [],\n  \"version\": 1,\n  \"viewports\": \"one\"\n}";
     assert_eq!(layout.to_json().expect("serialize"), expected);
     assert_eq!(WorkspaceLayout::from_json(expected).expect("parse"), layout);
+}
+
+fn pane(view: &str, rect: [f64; 4]) -> Pane {
+    Pane {
+        view: view.to_string(),
+        rect,
+        mode: None,
+    }
+}
+
+/// The panes, the tabs in front and the dock width come back as they were.
+#[test]
+fn the_screen_round_trips() {
+    let mut layout = WorkspaceLayout::default_layout();
+    let mut left = pane("Top", [0.0, 0.0, 0.3, 1.0]);
+    left.mode = Some("Shaded".to_string());
+    layout.screen = Some(Screen {
+        active_panel: Some("display".to_string()),
+        active_tab: Some("Curve Tools".to_string()),
+        right_width: Some(312.5),
+        panes: vec![left, pane("Perspective", [0.3, 0.0, 1.0, 1.0])],
+        active_pane: 1,
+        maximized: true,
+    });
+    let text = layout.to_json().expect("serialize");
+    assert_eq!(WorkspaceLayout::from_json(&text).expect("parse"), layout);
+    layout.screen = Some(Screen::default());
+    let text = layout.to_json().expect("serialize");
+    assert_eq!(WorkspaceLayout::from_json(&text).expect("parse"), layout);
+}
+
+/// Panes that do not fill the area, and every other bad value, are refused by name.
+#[test]
+fn the_screen_is_validated() {
+    let refused = |screen: Screen| {
+        let mut layout = WorkspaceLayout::default_layout();
+        layout.screen = Some(screen);
+        let text = layout.to_json().expect("serialize");
+        WorkspaceLayout::from_json(&text)
+            .expect_err("refused")
+            .to_string()
+    };
+    let half = [0.0, 0.0, 0.5, 1.0];
+    for (panes, active_pane, why) in [
+        (vec![pane("Top", half)], 0, "they leave a gap"),
+        (
+            vec![pane("Top", [0.0, 0.0, 1.0, 1.0]), pane("Front", half)],
+            0,
+            "two overlap",
+        ),
+        (
+            vec![pane("Top", half), pane("Front", [0.5, 0.0, 1.5, 1.0])],
+            0,
+            "one is empty or outside",
+        ),
+        (
+            vec![pane("Top", [0.5, 0.0, 0.5, 1.0])],
+            0,
+            "one is empty or outside",
+        ),
+        (
+            vec![pane("Top", [0.0, 0.0, 1.0, 1.0])],
+            1,
+            "the active one is not in the list",
+        ),
+        (
+            vec![pane("", [0.0, 0.0, 1.0, 1.0])],
+            0,
+            "a view has no valid name",
+        ),
+        (vec![pane("Top", half); 33], 0, "there are too many"),
+    ] {
+        let text = refused(Screen {
+            panes,
+            active_pane,
+            ..Screen::default()
+        });
+        assert!(text.contains(why), "{why}: {text}");
+    }
+    let text = refused(Screen {
+        right_width: Some(3.0),
+        ..Screen::default()
+    });
+    assert!(text.contains("right dock"), "{text}");
+    let with = |screen: &str| {
+        let head = r#"{"version":1,"name":"x","viewports":"four","panels":[],"toolbars":[]"#;
+        WorkspaceLayout::from_json(&format!("{head},\"screen\":{screen}}}"))
+    };
+    assert_eq!(with("{}").unwrap().screen, Some(Screen::default()));
+    assert_eq!(with("null").unwrap().screen, None);
+    assert!(matches!(
+        with(r#"{"camera":1}"#),
+        Err(WorkspaceError::UnknownField { .. })
+    ));
+    for wrong in [
+        "1",
+        r#"{"panes":1}"#,
+        r#"{"panes":[{"view":"Top","rect":[0,0,1]}]}"#,
+        r#"{"right_width":"wide"}"#,
+        r#"{"active_panel":3}"#,
+        r#"{"maximized":"yes"}"#,
+    ] {
+        assert!(
+            matches!(with(wrong), Err(WorkspaceError::WrongType { .. })),
+            "{wrong}"
+        );
+    }
 }
 
 #[test]

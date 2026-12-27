@@ -24,6 +24,8 @@ pub(super) enum DocPrompt {
     /// Save the unsaved changes before New/Open/Close/Exit? (the document's guard
     /// holds what was asked about).
     Unsaved { action: super::unsaved::Replace },
+    /// `Workspace`: the choice, then a name or a file (`workspaces`).
+    Workspace(Option<super::workspaces::Choice>),
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
     Units(super::units_typed::UnitsAsk),
 }
@@ -47,6 +49,11 @@ impl App {
         let rest: Vec<&str> = words.collect();
         if word.eq_ignore_ascii_case("Audit") {
             return Some(self.audit(&rest.join(" ")));
+        }
+        if word.eq_ignore_ascii_case("Workspace") {
+            // The rest as typed: a file name may have two spaces in a row.
+            let rest = line.trim_start().split_once(char::is_whitespace);
+            return Some(self.workspace_command(rest.map_or("", |r| r.1.trim())));
         }
         let selections = if word.eq_ignore_ascii_case("NamedSelections") {
             true
@@ -96,6 +103,7 @@ impl App {
             ),
             Some(DocPrompt::Unsaved { .. }) => self.unsaved_question(),
             Some(DocPrompt::Units(u)) => u.prompt(),
+            Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             None => return,
         };
         self.sync();
@@ -127,6 +135,7 @@ impl App {
         match prompt {
             DocPrompt::Unsaved { action } => self.unsaved_input(action, line),
             DocPrompt::Units(u) => self.units_input(u, line),
+            DocPrompt::Workspace(c) => self.workspace_input(c, line),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()

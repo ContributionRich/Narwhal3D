@@ -193,7 +193,7 @@ pub(crate) fn press_key(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::press_key as press;
     use super::*;
     use crate::app::tests::{app, typed};

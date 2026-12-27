@@ -611,6 +611,44 @@ impl Scene {
         self.refresh_wires();
     }
 
+    /// Arranges the panes as `(view, rect, display mode)`. A view already shown keeps its
+    /// camera, a new one starts as its named view; no mode: the active pane's.
+    pub fn show_panes(
+        &mut self,
+        panes: &[(&str, layout::Rect, Option<Mode>)],
+        active: usize,
+        maximized: bool,
+    ) {
+        let (w, h) = (self.area[2], self.area[3]);
+        let current = self.views[self.active].mode;
+        let mut had: Vec<View> = std::mem::take(&mut self.views);
+        self.views = panes
+            .iter()
+            .map(|(name, _, mode)| {
+                let mode = mode.unwrap_or(current);
+                if let Some(k) = had.iter().position(|v| v.name == *name) {
+                    return View {
+                        mode,
+                        ..had.remove(k)
+                    };
+                }
+                let named = Camera::named(name, w, h);
+                let perspective = || Camera::named("Perspective", w, h).expect("a named view");
+                View {
+                    name: name.to_string(),
+                    camera: named.unwrap_or_else(perspective),
+                    mode,
+                    grid: Default::default(),
+                }
+            })
+            .collect();
+        self.rects = panes.iter().map(|p| p.1).collect();
+        self.active = active.min(self.views.len() - 1);
+        self.maximized = maximized;
+        self.layout_views();
+        self.refresh_wires();
+    }
+
     /// Finest on-screen scale over the visible views (pixels per world unit).
     pub(crate) fn max_ppu(&self) -> f64 {
         self.visible_views()
