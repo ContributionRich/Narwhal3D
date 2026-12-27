@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 15] = [
+pub const READS: [(&str, &str, &str); 17] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -70,6 +70,16 @@ pub const READS: [(&str, &str, &str); 15] = [
         "narwhal.history",
         "narwhal_history",
         "Read the Undo and Redo records with stable step IDs and the current position. A step ID is the step_id of the undo_to modeling action; it goes stale once its record leaves the history.",
+    ),
+    (
+        "narwhal.events_since",
+        "narwhal_events_since",
+        "Read what changed after a feed revision: objects added, changed or deleted, layers added, changed or deleted, selection changes, commands started or ended. Start with revision 0, then pass the revision of the last reply; more=true means that a next page is ready. status resync_required means that events were lost: read the document again and go on from the revision it gives.",
+    ),
+    (
+        "narwhal.events_wait",
+        "narwhal_events_wait",
+        "Like narwhal_events_since, but with nothing new it waits up to timeout_ms (at most 4000) for the person or a command to change something, and returns no events when the time is over. The app stays usable meanwhile.",
     ),
     (
         "narwhal.commands",
@@ -205,6 +215,8 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_ui_state",
     "narwhal_object_attributes",
     "narwhal_history",
+    "narwhal_events_since",
+    "narwhal_events_wait",
     "narwhal_show_panel",
     crate::ai_view::TOOL_NAME,
     "narwhal_curve_detail_page",
@@ -287,7 +299,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 48);
+    assert_eq!(tools.len(), 50);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -351,6 +363,8 @@ fn current_agent_uses_general_batches_not_legacy_planner_gates() {
 
 /// Most object UUIDs in one `narwhal.object_attributes` call.
 pub const MAX_ATTRIBUTE_IDS: usize = 32;
+/// Longest `narwhal.events_wait`, under the 5 seconds the MCP server gives one call (#1262).
+pub const MAX_EVENT_WAIT_MS: u64 = 4000;
 
 pub fn schema(name: &str) -> Value {
     if name == "narwhal.commands" {
@@ -371,6 +385,12 @@ pub fn schema(name: &str) -> Value {
         }
         "narwhal.object_attributes" => {
             json!({"type":"object","properties":{"object_ids":{"type":"array","minItems":1,"maxItems":MAX_ATTRIBUTE_IDS,"uniqueItems":true,"items":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}},"required":["object_ids"],"additionalProperties":false})
+        }
+        "narwhal.events_since" => {
+            json!({"type":"object","properties":{"revision":{"type":"integer","minimum":0}},"required":["revision"],"additionalProperties":false})
+        }
+        "narwhal.events_wait" => {
+            json!({"type":"object","properties":{"revision":{"type":"integer","minimum":0},"timeout_ms":{"type":"integer","minimum":0,"maximum":MAX_EVENT_WAIT_MS}},"required":["revision","timeout_ms"],"additionalProperties":false})
         }
         "narwhal.ui_state" => crate::ui_state::ui_state_schema(),
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
@@ -419,6 +439,17 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                 )
                 .map(|selection| selection.validate().is_ok())
                 .unwrap_or(false)
+        }
+        "narwhal.events_since" => {
+            args.len() == 1 && args.get("revision").is_some_and(Value::is_u64)
+        }
+        "narwhal.events_wait" => {
+            args.len() == 2
+                && args.get("revision").is_some_and(Value::is_u64)
+                && args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|ms| ms <= MAX_EVENT_WAIT_MS)
         }
         "narwhal.object_attributes" => {
             let mut seen = std::collections::HashSet::new();
@@ -609,8 +640,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 15);
-        assert_eq!(aliases.len(), 15);
+        assert_eq!(names.len(), 17);
+        assert_eq!(aliases.len(), 17);
         assert!(
             validate_read(
                 "narwhal.objects",

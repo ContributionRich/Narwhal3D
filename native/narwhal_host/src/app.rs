@@ -2951,6 +2951,7 @@ impl App {
                 .rev()
                 .cloned()
                 .collect(),
+            selection: Some(self.selected_ids()),
         }
     }
 
@@ -19250,6 +19251,9 @@ mod status_acceptance;
 #[cfg(test)]
 mod helper_acceptance;
 
+#[cfg(test)]
+#[path = "app/ai_events_tests.rs"]
+mod ai_events_tests;
 #[cfg(test)]
 mod chrome_availability;
 #[cfg(test)]

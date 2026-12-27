@@ -348,15 +348,17 @@ pub(crate) fn read(
                         ui_state: true,
                         history: true,
                         object_attributes: true,
+                        events: true,
                         show_panel: true,
                         // Save/open/import (PR #1160) are not served by this host yet.
                         file_actions: false,
                     }
                 } else {
-                    // These two reads are served in every scope.
+                    // These reads are served in every scope.
                     HostHooks {
                         history: true,
                         object_attributes: true,
+                        events: true,
                         ..HostHooks::metadata_only()
                     }
                 },

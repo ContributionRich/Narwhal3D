@@ -106,7 +106,7 @@ fn build(
     ) {
         Outcome::Result(b) => Ok(serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null)),
         Outcome::Error(code) => Err(code.to_string()),
-        Outcome::Revoked | Outcome::Failed => Err("read_failed".to_string()),
+        Outcome::Pending | Outcome::Revoked | Outcome::Failed => Err("read_failed".to_string()),
     };
     let mut reads = Vec::new();
     for oid in sel["object_ids"].as_array().into_iter().flatten() {

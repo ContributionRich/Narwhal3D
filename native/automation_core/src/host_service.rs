@@ -54,6 +54,8 @@ pub enum Outcome {
     Result(Vec<u8>),
     /// A static error code the host may disclose.
     Error(String),
+    /// Not yet (#1262): keep the request, take no other one, and ask again next tick.
+    Pending,
     /// The application document/session identity changed: revoke the session.
     Revoked,
     /// The callback failed in a way that must close the channel.
@@ -82,7 +84,16 @@ pub enum Closed {
     Revoked,
 }
 
+/// An admitted request that the callback answered with [`Outcome::Pending`].
+struct Parked {
+    seq: u64,
+    tool: String,
+    arguments: Vec<u8>,
+    since: Instant,
+}
+
 pub struct Service<C: Channel> {
+    parked: Option<Parked>,
     channel: C,
     session: String,
     tools: Vec<String>,
@@ -152,6 +163,7 @@ impl<C: Channel> Service<C> {
             output: Vec::new(),
             ready,
             ready_deadline: now + READY_TIMEOUT,
+            parked: None,
             pending_since: None,
             state: Closed::Open,
         })
@@ -171,6 +183,7 @@ impl<C: Channel> Service<C> {
             self.input.clear();
             self.output.clear();
             self.ready.clear();
+            self.parked = None;
             self.pending_since = None;
         }
     }
@@ -248,12 +261,21 @@ impl<C: Channel> Service<C> {
         if self.input.len() >= MAX_FRAME && newline.is_none() {
             return Err(Serving);
         }
+        if let Some(parked) = self.parked.take() {
+            // OURS: no answer may take longer than a frame of input may.
+            if now.duration_since(parked.since) >= PENDING_TIMEOUT {
+                return Err(Serving);
+            }
+            self.run(parked, execute)?;
+            // Input that came meanwhile has not been looked at: its time starts here.
+            self.pending_since = self.pending_since.map(|_| now);
+        }
         // Never dispatch another request while any previous reply is pending.
-        if self.output.is_empty()
+        else if self.output.is_empty()
             && let Some(end) = newline
         {
             let frame: Vec<u8> = self.input.drain(..=end).collect();
-            self.dispatch(&frame[..end], execute)?;
+            self.dispatch(&frame[..end], now, execute)?;
         }
         if self
             .pending_since
@@ -285,6 +307,7 @@ impl<C: Channel> Service<C> {
     fn dispatch(
         &mut self,
         frame: &[u8],
+        now: Instant,
         execute: &mut dyn FnMut(&str, &[u8]) -> Outcome,
     ) -> Result<(), Closed> {
         let fail = Closed::Serving;
@@ -314,7 +337,28 @@ impl<C: Channel> Service<C> {
         }
         let arguments = serde_json::to_vec(arguments).map_err(|_| fail)?;
         self.last_seq = seq;
-        let reply = match execute(tool, &arguments) {
+        let request = Parked {
+            seq,
+            tool: tool.to_owned(),
+            arguments,
+            since: now,
+        };
+        self.run(request, execute)
+    }
+
+    /// Asks the callback for the answer to an admitted request.
+    fn run(
+        &mut self,
+        request: Parked,
+        execute: &mut dyn FnMut(&str, &[u8]) -> Outcome,
+    ) -> Result<(), Closed> {
+        let fail = Closed::Serving;
+        let seq = request.seq;
+        let reply = match execute(&request.tool, &request.arguments) {
+            Outcome::Pending => {
+                self.parked = Some(request);
+                return Ok(());
+            }
             Outcome::Revoked => return Err(Closed::Revoked),
             Outcome::Failed => return Err(fail),
             Outcome::Result(result) => {
@@ -1060,6 +1104,53 @@ mod tests {
             big.extend_from_slice(b"\"}");
             Outcome::Result(big)
         });
+        assert_eq!(s.state(), Closed::Serving);
+        assert!(s.channel.sent.is_empty());
+    }
+
+    /// #1262: a request that is answered with `Pending` is asked again every tick, before
+    /// any other request, and for no longer than a frame of input may take.
+    #[test]
+    fn a_pending_request_is_asked_again_and_bounded() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let request = |seq: u64, tool: &str| {
+            format!(
+                "{{\"session\":\"{S}\",\"seq\":{seq},\"tool\":\"{tool}\",\"arguments\":{{}}}}\n"
+            )
+        };
+        let mut s = serving(t0);
+        feed(&mut s, &request(1, "narwhal.layers"));
+        let mut asked = 0;
+        for ms in 0..10 {
+            s.tick(at(ms), true, &mut |tool, args| {
+                assert_eq!((tool, args), ("narwhal.layers", &b"{}"[..]));
+                asked += 1;
+                Outcome::Pending
+            });
+        }
+        assert_eq!(asked, 10);
+        // A second request waits its turn, however long the first one takes.
+        feed(&mut s, &request(2, "narwhal.objects"));
+        s.tick(at(20), true, &mut |tool, _| {
+            assert_eq!(tool, "narwhal.layers");
+            Outcome::Pending
+        });
+        assert!(s.channel.sent.is_empty() && !s.closed());
+        s.tick(at(4990), true, &mut |tool, args| echo(tool, args));
+        let sent = String::from_utf8(std::mem::take(&mut s.channel.sent)).unwrap();
+        assert!(sent.contains("\"seq\":1,"), "{sent}");
+        s.tick(at(6000), true, &mut |tool, args| echo(tool, args));
+        let sent = String::from_utf8(std::mem::take(&mut s.channel.sent)).unwrap();
+        assert!(
+            sent.contains("\"seq\":2,") && sent.contains("narwhal.objects"),
+            "{sent}"
+        );
+
+        let mut s = serving(t0);
+        feed(&mut s, &request(1, "narwhal.layers"));
+        s.tick(t0, true, &mut |_, _| Outcome::Pending);
+        s.tick(t0 + PENDING_TIMEOUT, true, &mut |_, _| unreachable!());
         assert_eq!(s.state(), Closed::Serving);
         assert!(s.channel.sent.is_empty());
     }

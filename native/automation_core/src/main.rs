@@ -823,7 +823,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 16);
+        assert_eq!(tool_list().len(), 18);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(validate_arguments("narwhal.ui_state", &JsonObject::new()).is_ok());
         assert!(
@@ -1652,6 +1652,55 @@ mod parity {
             missing_in_mcp.is_empty() && missing_in_app.is_empty(),
             "in-app only: {missing_in_mcp:?}; MCP only: {missing_in_app:?}"
         );
+    }
+
+    /// #1262: the change feed has one schema on both surfaces, in every scope, and a wait
+    /// ends before the server gives the application up.
+    #[test]
+    fn the_change_feed_is_the_same_in_app_and_over_mcp() {
+        use narwhal_automation::provider::ToolCall;
+        assert!(Duration::from_millis(catalog::MAX_EVENT_WAIT_MS) < DEADLINE);
+        let agent = catalog::agent_definitions();
+        let (since, wait) = ("narwhal.events_since", "narwhal.events_wait");
+        for name in [since, wait] {
+            let alias = name.replace('.', "_");
+            let in_app = agent.iter().find(|t| t.name == alias).expect(name);
+            for modeling in [false, true] {
+                let mcp = tool_list_for(modeling);
+                let served = mcp.iter().find(|t| t.name == name).expect(name);
+                let schema = Value::Object((*served.input_schema).clone());
+                assert_eq!(schema, in_app.parameters);
+                let hint = served.annotations.as_ref().unwrap().read_only_hint;
+                assert_eq!(hint, Some(true));
+            }
+        }
+        for (name, args, ok) in [
+            (since, json!({"revision":0}), true),
+            (since, json!({"revision":u64::MAX}), true),
+            (since, json!({}), false),
+            (since, json!({"revision":-1}), false),
+            (since, json!({"revision":1.5}), false),
+            (since, json!({"revision":0,"timeout_ms":1}), false),
+            (wait, json!({"revision":3,"timeout_ms":0}), true),
+            (wait, json!({"revision":3,"timeout_ms":4000}), true),
+            (wait, json!({"revision":3,"timeout_ms":4001}), false),
+            (wait, json!({"revision":3,"timeout_ms":-1}), false),
+            (wait, json!({"revision":3}), false),
+            (wait, json!({"timeout_ms":5}), false),
+            (wait, json!({"revision":3,"timeout_ms":5,"path":"x"}), false),
+        ] {
+            let map = args.as_object().unwrap().clone();
+            for modeling in [false, true] {
+                let valid = validate_arguments_for(name, &map, modeling).is_ok();
+                assert_eq!(valid, ok, "{name} {args}");
+            }
+            let call = ToolCall {
+                id: "c".into(),
+                name: name.replace('.', "_"),
+                arguments: map,
+            };
+            assert_eq!(catalog::validate(&call).is_ok(), ok, "{name} {args}");
+        }
     }
 
     /// #1258 acceptance 4 (and #1259): the history and attribute reads and the `undo_to` op

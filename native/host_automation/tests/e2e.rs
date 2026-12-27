@@ -3,7 +3,7 @@
 //! automation_core's `host_service::Service`, into `HostAutomation` and a headless
 //! `host_document::Document`. Needs the openNURBS glue (NARWHAL_OPENNURBS_TREE/BUILD).
 
-use narwhal_automation::host_service::{Channel, READY_PREFIX, Service};
+use narwhal_automation::host_service::{Channel, Outcome, READY_PREFIX, Service};
 use narwhal_host_automation::{HostAutomation, HostFacts, Produced, Producer, ReviewKind, Solid};
 use narwhal_host_document::{Document, Id, MASTER_KEY, RECIPE_KEY, REPRESENTATION_KEY};
 use serde_json::{Value, json};
@@ -1179,6 +1179,186 @@ fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
     let unapproved = r.model("ut6", attrs(&id, json!({"part":"never"})), false);
     assert_ne!(unapproved["is_error"], false, "{unapproved}");
     assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-2"));
+}
+
+fn kinds(v: &Value) -> Vec<String> {
+    let events = v["events"].as_array().unwrap();
+    events
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// #1262: what happened after a revision, each event with a revision of its own.
+#[test]
+fn the_change_feed_reports_objects_layers_selection_and_commands() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let since = |r: &mut Rig, rev: &Value| r.ok("narwhal.events_since", json!({"revision":rev}));
+    let none = since(&mut r, &json!(0));
+    assert_eq!(
+        (&none["events"], &none["revision"]),
+        (&json!([]), &json!(0))
+    );
+    let id = new_box(&mut r, "e1", [0.0; 3]);
+    let made = since(&mut r, &json!(0));
+    assert_eq!(
+        made,
+        json!({"status":"ok","revision":1,"more":false,
+            "events":[{"kind":"added","object_id":id,"revision":1}]})
+    );
+    assert_eq!(since(&mut r, &json!(1))["events"], json!([]));
+    // A changed name; Undo of that and of the box; Redo of the box.
+    let oid = Id::parse_uuid(&id).unwrap();
+    let mut tx = r.doc.begin("Name");
+    let mut o = tx.document().object(oid).unwrap().clone();
+    o.attributes.name = "Part".into();
+    tx.replace_object(o).unwrap();
+    tx.commit();
+    r.frame();
+    r.doc.undo().unwrap();
+    r.frame();
+    r.doc.undo().unwrap();
+    r.frame();
+    r.doc.redo().unwrap();
+    let v = since(&mut r, &json!(1));
+    assert_eq!(kinds(&v), ["changed", "changed", "deleted", "added"]);
+    assert!(
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["object_id"] == json!(id))
+    );
+    assert_eq!(
+        (&v["events"][0]["revision"], &v["revision"]),
+        (&json!(2), &json!(5))
+    );
+    // Layers: new, changed, gone.
+    let mut tx = r.doc.begin("Layer");
+    let shown = tx.document().layers()[0].clone();
+    let layer = tx.add_layer_path("Walls", &shown).unwrap();
+    tx.commit();
+    r.frame();
+    let mut tx = r.doc.begin("Layer");
+    let l = tx.document().layer(layer).unwrap().clone();
+    tx.set_layer(narwhal_host_document::Layer { locked: true, ..l })
+        .unwrap();
+    tx.commit();
+    r.frame();
+    let mut tx = r.doc.begin("Layer");
+    tx.delete_layer(layer).unwrap();
+    tx.commit();
+    let v = since(&mut r, &json!(5));
+    assert_eq!(kinds(&v), ["layer_added", "layer_changed", "layer_deleted"]);
+    assert_eq!(v["events"][2]["layer_id"], json!(layer.to_uuid_string()));
+    // The document's selection, then the host's own.
+    r.doc.select(oid, true);
+    r.frame();
+    r.facts.selection = Some(Vec::new());
+    let v = since(&mut r, &json!(8));
+    assert_eq!(kinds(&v), ["selection_changed", "selection_changed"]);
+    assert_eq!(
+        (&v["events"][0]["selected"], &v["events"][1]["selected"]),
+        (&json!(1), &json!(0))
+    );
+    // One command after another in the next frame, then none.
+    r.facts.active_command = Some("Line".into());
+    r.frame();
+    r.facts.active_command = Some("Box".into());
+    r.frame();
+    r.facts.active_command = None;
+    let v = since(&mut r, &json!(10));
+    assert_eq!(
+        kinds(&v),
+        [
+            "command_started",
+            "command_ended",
+            "command_started",
+            "command_ended"
+        ]
+    );
+    let names: Vec<&Value> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["command"])
+        .collect();
+    assert_eq!(names, ["Line", "Line", "Box", "Box"]);
+    assert_eq!(since(&mut r, &json!(15))["status"], "resync_required");
+    // A later call of the same frame sees what the one before it did.
+    r.doc.undo().unwrap();
+    let args = br#"{"revision":14}"#;
+    let out = r
+        .auto
+        .execute(&mut r.doc, &r.facts, "narwhal.events_since", args);
+    let Outcome::Result(text) = out else {
+        panic!("no result")
+    };
+    let v: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(kinds(&v), ["layer_added"]);
+    for bad in [
+        json!({}),
+        json!({"revision":-1}),
+        json!({"revision":0,"x":1}),
+    ] {
+        assert_eq!(r.err("narwhal.events_since", bad), "invalid_arguments");
+    }
+    r.facts.ui_ready = false;
+    assert_eq!(
+        r.err("narwhal.events_since", json!({"revision":0})),
+        "application_unavailable"
+    );
+}
+
+/// #1262: more events than the buffer holds: the reader is told to read again.
+#[test]
+fn the_change_feed_asks_for_a_resync_after_too_many_events() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_host_automation::MAX_EVENTS;
+    let mut r = Rig::new(false);
+    for i in 0..=MAX_EVENTS {
+        r.facts.selection = Some(vec![Id::NIL; i % 2]);
+        r.frame();
+    }
+    // Frame 0 selects nothing, as before; every later one changes the selection.
+    let all = r.ok("narwhal.events_since", json!({"revision":0}));
+    assert_eq!((&all["status"], &all["more"]), (&json!("ok"), &json!(true)));
+    r.facts.active_command = Some("Line".into());
+    let late = r.ok("narwhal.events_since", json!({"revision":0}));
+    assert_eq!(
+        late,
+        json!({"status":"resync_required","revision":MAX_EVENTS + 1,"oldest_revision":1})
+    );
+    let rest = r.ok("narwhal.events_since", json!({"revision":MAX_EVENTS}));
+    assert_eq!(kinds(&rest), ["command_started"]);
+}
+
+/// #1262: a wait is answered by a later frame, and the frames before it are not held up.
+#[test]
+fn the_change_feed_wait_ends_early_on_a_change() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(false);
+    let line = json!({"session":S,"seq":1,"tool":"narwhal.events_wait",
+        "arguments":{"revision":0,"timeout_ms":4000}});
+    let line = line.to_string() + "\n";
+    r.pipe.0.borrow_mut().incoming.extend(line.as_bytes());
+    let start = Instant::now();
+    for _ in 0..50 {
+        r.frame();
+    }
+    assert!(r.pipe.0.borrow().sent.is_empty());
+    r.facts.active_command = Some("Line".into());
+    r.frame();
+    assert!(start.elapsed().as_millis() < 4000);
+    let reply: Value = serde_json::from_slice(&r.pipe.0.borrow().sent).unwrap();
+    assert_eq!(kinds(&reply["result"]), ["command_started"]);
 }
 
 #[test]

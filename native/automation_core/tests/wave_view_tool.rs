@@ -109,6 +109,7 @@ fn catalog_mcp_and_capability_manifest_gate_narwhal_view() {
             ui_state: false,
             history: false,
             object_attributes: false,
+            events: false,
         }))
         .unwrap();
     let no_hook_entry = no_hook_manifest["entries"]

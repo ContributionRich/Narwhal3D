@@ -32,6 +32,7 @@
 
 mod exec;
 mod extension;
+mod feed;
 mod reads;
 pub use reads::object_summary_row;
 mod ui;
@@ -45,6 +46,7 @@ use sha2::{Digest, Sha256};
 
 pub use exec::{NoSolids, Produced, Producer, Solid};
 pub use extension::COMMAND_ALLOWLIST;
+pub use feed::{MAX_EVENTS, MAX_EVENTS_PER_REPLY};
 
 /// MEASURED: `automation_tools.TOOLS`.
 pub const READ_TOOLS: [&str; 10] = [
@@ -74,6 +76,8 @@ pub const UI_READ_TOOLS: [&str; 1] = ["narwhal.ui_state"];
 pub const ATTRIBUTE_READ_TOOLS: [&str; 1] = ["narwhal.object_attributes"];
 /// EXTENSION (#1258): read the Undo/Redo history.
 pub const HISTORY_READ_TOOLS: [&str; 1] = ["narwhal.history"];
+/// EXTENSION (#1262): the change feed, now or after a wait.
+pub const EVENT_READ_TOOLS: [&str; 2] = ["narwhal.events_since", "narwhal.events_wait"];
 /// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
 /// `narwhal.frame`. Queued as [`HostAction`]s the host drains.
 pub const VIEW_TOOLS: [&str; 2] = ["narwhal.view", "narwhal.show_panel"];
@@ -137,6 +141,8 @@ pub struct HostFacts {
     pub prompt: Option<String>,
     pub prompt_options: Vec<String>,
     pub history: Vec<String>,
+    /// The selected objects, when the host keeps its own selection; `None`: the document's.
+    pub selection: Option<Vec<Id>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +200,7 @@ pub struct HostAutomation {
     pub(crate) used_ids: std::collections::BTreeSet<String>,
     pub(crate) ext: extension::Records,
     pub(crate) actions: Vec<HostAction>,
+    feed: feed::Feed,
 }
 
 const MAX_SESSION: usize = 256;
@@ -237,6 +244,7 @@ impl HostAutomation {
             used_ids: Default::default(),
             ext: Default::default(),
             actions: Vec::new(),
+            feed: Default::default(),
         })
     }
 
@@ -253,6 +261,7 @@ impl HostAutomation {
             .chain(UI_READ_TOOLS.iter())
             .chain(ATTRIBUTE_READ_TOOLS.iter())
             .chain(HISTORY_READ_TOOLS.iter())
+            .chain(EVENT_READ_TOOLS.iter())
             .map(|s| s.to_string())
             .collect();
         if self.modeling {
@@ -277,9 +286,16 @@ impl HostAutomation {
         facts: &HostFacts,
         now: std::time::Instant,
     ) {
+        self.observe(doc, facts);
         service.tick(now, facts.ui_ready, &mut |tool, args| {
             self.execute(doc, facts, tool, args)
         });
+    }
+
+    /// Notes what changed since the last frame for the change feed. `pump` does it; a host
+    /// that calls `execute` itself calls this once a frame.
+    pub fn observe(&mut self, doc: &Document, facts: &HostFacts) {
+        self.feed.observe(doc, facts);
     }
 
     /// View-only actions requested since the last call; the host performs them in order.
@@ -315,8 +331,36 @@ impl HostAutomation {
         let Ok(Value::Object(arguments)) = narwhal_automation::json::strict_json(text) else {
             return Outcome::Failed;
         };
+        if EVENT_READ_TOOLS.contains(&tool) {
+            return match self.events(doc, facts, tool, &arguments) {
+                Ok(None) => Outcome::Pending,
+                Ok(Some(value)) => encode(Ok(value)),
+                Err(code) => encode(Err(code)),
+            };
+        }
         let result = self.dispatch(doc, facts, tool, &arguments);
         encode(result)
+    }
+
+    /// The change feed (#1262). `None`: a wait that is not over.
+    fn events(
+        &mut self,
+        doc: &Document,
+        facts: &HostFacts,
+        tool: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Option<Value>, &'static str> {
+        narwhal_automation::catalog::validate_read(tool, args)?;
+        if !facts.ui_ready {
+            return Err("application_unavailable");
+        }
+        // What an earlier call of this frame did is part of the answer.
+        self.feed.observe(doc, facts);
+        if tool == "narwhal.events_wait" {
+            return Ok(self.feed.wait(args, std::time::Instant::now()));
+        }
+        let since = args["revision"].as_u64().unwrap_or_default();
+        Ok(Some(self.feed.since(since)))
     }
 
     fn dispatch(
