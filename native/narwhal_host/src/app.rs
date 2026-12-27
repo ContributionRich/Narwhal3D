@@ -20067,6 +20067,9 @@ mod intake_cancel_tests;
 #[cfg(test)]
 #[path = "app/prompt_leak_tests.rs"]
 mod prompt_leak_tests;
+#[cfg(test)]
+#[path = "app/undo_every_command_tests.rs"]
+mod undo_every_command_tests;
 
 /// Per frame row: the world axis it reads and its sign.
 type AxisRows = [(usize, f64); 3];

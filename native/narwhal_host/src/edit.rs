@@ -379,12 +379,15 @@ impl History {
         } else {
             a.doc.undo_name()
         };
-        let layers = name == Some("Layer");
+        let layer_step = name == Some("Layer");
+        let layers = a.doc.layers().to_vec();
         let done = if redo { a.doc.redo() } else { a.doc.undo() };
         if done.is_err() {
             return false;
         }
-        if layers {
+        // Whatever the step is called (OneLayerOff, a restored layer state): a layer shown
+        // or hidden changes objects the step itself does not name.
+        if layer_step || a.doc.layers() != layers {
             self.refresh_all(doc).is_ok()
         } else {
             self.refresh(doc).is_ok()
