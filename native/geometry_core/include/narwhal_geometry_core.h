@@ -318,6 +318,15 @@ int64_t narwhal_geometry_core_step_compound_export_v1(const uint8_t *const *inpu
                                                       const size_t *lengths, size_t count,
                                                       const char *unit, uint8_t *output,
                                                       size_t capacity);
+/* Capability bit 13. `count` exact BinTools shapes -> one IGES 5.3 file. `options`: UTF-8 JSON,
+ * see README.md. Caller-owned two-pass output; a refusal is -7 with `detail` receiving
+ * {"object": input index or null, "reason": text}, NUL-terminated. */
+#define NARWHAL_GEOMETRY_CAPABILITY_IGES_EXPORT (UINT64_C(1) << 13)
+int64_t narwhal_geometry_core_iges_export_v1(const uint8_t *const *inputs, const size_t *lengths,
+                                             size_t count, const uint8_t *options,
+                                             size_t options_length, uint8_t *output,
+                                             size_t capacity, uint8_t *detail,
+                                             size_t detail_capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
 /* The caller is the supervised Cap worker itself (requires SUPERVISED). */
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)

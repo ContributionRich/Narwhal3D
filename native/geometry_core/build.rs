@@ -50,6 +50,7 @@ const REQUIRED_LIBRARIES: &[&str] = &[
     "TKFillet",
     "TKOffset",
     "TKDESTEP",
+    "TKDEIGES",
     "TKXSBase",
     "TKDE",
     "TKBool",
@@ -1032,6 +1033,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/recipe_profiles.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_composite.inc");
     println!("cargo:rerun-if-changed=cpp/step_adapter.inc");
+    println!("cargo:rerun-if-changed=cpp/iges_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_surfaces.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_bevels.inc");
     println!("cargo:rerun-if-changed=cpp/display_mesh.inc");

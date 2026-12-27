@@ -5,7 +5,7 @@ mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::testing::{records, write_fixture, write_structures_fixture};
 use narwhal_host_document::{
-    geometry_core_available, Document, Id, Master, MESH_DERIVED, MODE_BLOCK_MEMBER,
+    geometry_core_available, Document, Id, IgesOptions, Master, MESH_DERIVED, MODE_BLOCK_MEMBER,
     REPRESENTATION_KEY, SOURCE_OBJECT, UNITS_INCHES,
 };
 use serde_json::Value;
@@ -973,4 +973,176 @@ fn export_3dm_writes_the_selected_objects_with_every_layer() {
         recipe.contains("\"native_master\"") && recipe.contains("\"data\""),
         "{recipe}"
     );
+}
+
+/// (entity type, colour field) of every entity in an IGES file's directory.
+fn iges_directory(text: &str) -> Vec<(u32, String)> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.as_bytes().get(72) == Some(&b'D'))
+        .collect();
+    lines
+        .chunks(2)
+        .map(|e| {
+            (
+                e[0][..8].trim().parse().unwrap(),
+                e[1][16..24].trim().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn iges_count(text: &str, kind: u32) -> usize {
+    iges_directory(text).iter().filter(|e| e.0 == kind).count()
+}
+
+/// #969: the master is written, not the document's stand-in: a cylinder is two planes and one
+/// cylindrical surface (entity 192), a box six planes.
+#[test]
+fn iges_export_writes_the_exact_masters() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges");
+    let (doc, ids) = doc_with_masters();
+    let out = s.file("parts.igs");
+    let undo = doc.undo_count();
+    let message = doc
+        .export_iges(&ids, &out, &IgesOptions::default())
+        .unwrap();
+    assert!(
+        message.starts_with("Exported 2 object(s) to ")
+            && message.ends_with("(IGES, solids, Millimeters)"),
+        "{message}"
+    );
+    assert_eq!(doc.undo_count(), undo);
+    let text = std::fs::read_to_string(&out).unwrap();
+    let n = |k| iges_count(&text, k);
+    assert_eq!((n(186), n(510)), (2, 9), "two solids, 3 + 6 faces");
+    assert_eq!((n(192), n(190)), (1, 8), "one cylinder, 2 + 6 planes");
+    assert_eq!((n(128), n(144)), (0, 0), "no spline or trimmed surface");
+    let folder = s.file("");
+    let folder = folder.to_str().unwrap().trim_end_matches('/');
+    let flat: String = text.lines().map(|l| &l[..l.len().min(72)]).collect();
+    assert!(!flat.contains(folder), "no path in the file");
+    assert!(flat.contains("9Hparts.igs"));
+    assert!(flat.contains("19700101.000000"));
+
+    let surfaces = IgesOptions {
+        solids: false,
+        units: Some(UNITS_INCHES),
+        ..Default::default()
+    };
+    let message = doc.export_iges(&ids[..1], &out, &surfaces).unwrap();
+    assert!(message.ends_with("(IGES, surfaces, Inches)"), "{message}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    let n = |k| iges_count(&text, k);
+    assert_eq!((n(144), n(120), n(108), n(186)), (3, 1, 2, 0));
+    assert!(text.contains("4HINCH"));
+}
+
+#[test]
+fn iges_export_skips_meshes_by_name_and_refuses_a_missing_master() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-skip");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let doc = Document::open_3dm(&fixture).unwrap();
+    let out = s.file("x.igs");
+    let all = IgesOptions::default();
+    // A circle, an exact openNURBS cylinder, an extrusion and a point cloud; the mesh is named.
+    let message = doc
+        .export_iges(&[oid(1), oid(4), oid(6), oid(7), oid(8)], &out, &all)
+        .unwrap();
+    assert!(message.starts_with("Exported 4 object(s)"), "{message}");
+    assert!(
+        message
+            .ends_with(". NOT written (IGES export carries exact geometry only): \"mesh\" (mesh)"),
+        "{message}"
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(iges_count(&text, 116) > 0, "points");
+    assert!(iges_count(&text, 186) > 0, "a solid");
+    std::fs::remove_file(&out).unwrap();
+    let e = doc.export_iges(&[oid(6)], &out, &all).unwrap_err();
+    assert!(
+        e.message()
+            .starts_with("refused: nothing to export. NOT written"),
+        "{e}"
+    );
+    let e = doc.export_iges(&[oid(1), oid(5)], &out, &all).unwrap_err();
+    assert!(e.message().contains("master that is missing"), "{e}");
+    assert!(!out.exists(), "nothing written");
+}
+
+#[test]
+fn iges_colors_come_from_the_object_or_its_layer() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-color");
+    let (mut doc, ids) = doc_with_masters();
+    let mut tx = doc.begin("Colour");
+    tx.set_object_color(ids[1], SOURCE_OBJECT, [255, 0, 51, 255])
+        .unwrap();
+    tx.commit();
+    let out = s.file("c.igs");
+    let mut options = IgesOptions::default();
+    doc.export_iges(&ids[1..], &out, &options).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    let record = |text: &str| -> String {
+        text.lines()
+            .filter(|l| l.as_bytes().get(72) == Some(&b'P'))
+            .skip_while(|l| !l.starts_with("314,"))
+            .take(2)
+            .map(|l| l[..64].trim())
+            .collect()
+    };
+    assert_eq!(
+        record(&text),
+        "314,1.000000000000000E+02,0.000000000000000E+00,2.000000000000000E+01,;"
+    );
+    assert!(iges_directory(&text)
+        .iter()
+        .filter(|e| e.0 == 510)
+        .all(|e| e.1.starts_with('-')));
+    options.object_colors = false;
+    doc.export_iges(&ids[1..], &out, &options).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        record(&text),
+        "314,0.000000000000000E+00,0.000000000000000E+00,0.000000000000000E+00,;",
+        "the layer is black"
+    );
+}
+
+#[test]
+fn iges_refusals_name_the_object_and_write_nothing() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-iges-refuse");
+    let (doc, ids) = doc_with_masters();
+    let out = s.file("r.igs");
+    let options = IgesOptions {
+        author: "J\u{f6}rg".into(),
+        ..Default::default()
+    };
+    let e = doc.export_iges(&ids, &out, &options).unwrap_err();
+    assert_eq!(e.message(), "refused: author must be plain ASCII text");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let doc = Document::open_3dm(&fixture).unwrap();
+    let options = IgesOptions {
+        max_degree: Some(1),
+        ..Default::default()
+    };
+    let e = doc.export_iges(&[oid(3)], &out, &options).unwrap_err();
+    assert!(
+        e.message().starts_with("refused: \"") && e.message().contains("above MaxDegree=1"),
+        "{e}"
+    );
+    assert!(!out.exists());
 }

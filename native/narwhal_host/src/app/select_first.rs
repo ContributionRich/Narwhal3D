@@ -20,6 +20,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "Select objects to change to the current layer:",
     ),
     ("Export", "Select objects to export:"),
+    // OURS prompt (#969).
+    ("IGESExport", "Select objects to export to IGES:"),
     ("Flip", "Select objects:"),
     // OURS prompt (#1224).
     ("UnifyMeshNormals", "Select meshes to unify normals:"),

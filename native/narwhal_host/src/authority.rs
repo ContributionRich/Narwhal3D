@@ -1026,7 +1026,7 @@ impl Authority {
             self.doc.export_dxf_exact(ids, path).map(Some).map_err(err)
         } else {
             Err(format!(
-                "refused: exporting {} is not implemented yet (.3dm, STEP, STL, OBJ, DXF, SVG/PDF/AI polynomial curves and CDR v15 fixed-grid curves are)",
+                "refused: exporting {} is not implemented yet (.3dm, STEP, IGES, STL, OBJ, DXF, SVG/PDF/AI polynomial curves and CDR v15 fixed-grid curves are)",
                 path.display()
             ))
         }
