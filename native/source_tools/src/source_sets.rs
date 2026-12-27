@@ -703,6 +703,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/srf_pt_grid.rs",
             "native/pure_core/src/fit_crv.rs",
             "native/pure_core/src/mesh_sphere.rs",
+            "native/pure_core/src/mesh_torus.rs",
             "native/pure_core/tests/insert_line.rs",
             "native/pure_core/tests/mesh_box.rs",
             "native/pure_core/tests/line_fit.rs",

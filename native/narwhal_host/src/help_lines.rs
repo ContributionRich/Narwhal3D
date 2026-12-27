@@ -165,6 +165,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshEllipsoid", "Draw a closed polygon mesh ellipsoid from its centre and three axes."),
     ("MeshPlane", "Draw a rectangular quad mesh plane from two corners with XCount by YCount faces."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
+    ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
     ("Mirror", "Mirror selected objects across a plane perpendicular to the CPlane."),
     ("Move", "Move selected objects: a point to move from, then a point to move to."),

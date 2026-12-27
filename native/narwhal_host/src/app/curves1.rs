@@ -76,6 +76,9 @@ mod show_ends;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
+// MeshTorus (#1454): a child module, so it shares this module's running-tool state.
+#[path = "mesh_torus.rs"]
+mod mesh_torus;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -129,6 +132,7 @@ pub(super) enum Kind {
     TiltView,
     ShowEnds,
     MeshPolyline,
+    MeshTorus,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -144,7 +148,7 @@ pub(super) enum Kind {
     DeleteFaces,
 }
 
-const NAMES: [(&str, Kind); 58] = [
+const NAMES: [(&str, Kind); 59] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -190,6 +194,7 @@ const NAMES: [(&str, Kind); 58] = [
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
+    ("MeshTorus", Kind::MeshTorus),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -281,6 +286,8 @@ pub(super) struct Running {
     points_uv: points_uv::Session,
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
+    /// MeshTorus' answers and options.
+    mesh_torus: mesh_torus::Session,
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
@@ -733,6 +740,8 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
+            Kind::SrfPtGrid => srf_pt_grid::options(r),
+            Kind::MeshTorus => r.mesh_torus.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -930,7 +939,7 @@ impl Kind {
                 ""
             }
             // Its prompt has numbers in it (`curve_tool_prompt`).
-            Kind::SrfPtGrid | Kind::SrfControlPtGrid | Kind::Weight | Kind::PointsFromUV => "",
+            Kind::SrfPtGrid | Kind::SrfControlPtGrid | Kind::Weight | Kind::PointsFromUV | Kind::MeshTorus => "",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
         }
     }
@@ -971,7 +980,11 @@ impl Kind {
     fn wants_points(self, r: &Running) -> bool {
         matches!(
             self,
-            Kind::Points | Kind::Lines | Kind::EvaluatePt | Kind::DupMeshHoleBoundary
+            Kind::Points
+                | Kind::Lines
+                | Kind::EvaluatePt
+                | Kind::DupMeshHoleBoundary
+                | Kind::MeshTorus
         ) || ((self.picks_on_curve()
             || self == Kind::ExtractSubCrv
             || self == Kind::DeleteSubCrv
@@ -1101,6 +1114,7 @@ impl App {
             bend: Default::default(),
             moved: Default::default(),
             points_uv: Default::default(),
+            mesh_torus: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
             extend_srf: Default::default(),
@@ -1268,6 +1282,10 @@ impl App {
             Some(r) if r.kind.is_grid() => srf_pt_grid::wires(r),
             Some(r) if r.kind == Kind::PointsFromUV => r.points_uv.wires(0.1),
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
+            Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
+            Some(r) if r.kind == Kind::MeshTorus => {
+                r.mesh_torus.wires(cursor, self.mesh_torus_axes())
+            }
             _ => Vec::new(),
         }
     }
@@ -1299,6 +1317,9 @@ impl App {
         }
         if r.kind.is_grid() {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
+        }
+        if r.kind == Kind::MeshTorus {
+            return Some(prompt(&r.mesh_torus.prompt(), &r.kind.options(r)));
         }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
@@ -1468,6 +1489,8 @@ impl App {
                 let id = r.first.expect("polysurface chosen");
                 self.points_uv_place(id, q)
             }
+            Kind::SrfPtGrid => self.srf_pt_grid_point(q),
+            Kind::MeshTorus => self.mesh_torus_point(q),
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -1780,6 +1803,9 @@ impl App {
         if kind.is_grid() && !srf_pt_grid::wants_points(r) {
             return self.srf_pt_grid_count(&text);
         }
+        if kind == Kind::MeshTorus {
+            return self.mesh_torus_input(&text);
+        }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
             let session = r.extend_srf;
             return self.extend_srf_length(id, session, &text);
@@ -1884,6 +1910,8 @@ impl App {
                 quiet()
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
+            (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
+            (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

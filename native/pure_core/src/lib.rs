@@ -133,6 +133,7 @@ pub mod mesh_quadrics;
 pub mod mesh_polyline;
 pub mod mesh_quads;
 pub mod mesh_sphere;
+pub mod mesh_torus;
 mod metadata_ffi;
 pub mod nearest;
 pub mod nearest_primitive;
