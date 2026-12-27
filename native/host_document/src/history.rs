@@ -1121,7 +1121,8 @@ impl<'a> Transaction<'a> {
         if key.is_empty() {
             return Err(Error::new("refused: a user text key cannot be empty"));
         }
-        if key.starts_with(crate::RESERVED_TEXT_PREFIX) {
+        let reserved = key.get(..crate::RESERVED_TEXT_PREFIX.len());
+        if reserved.is_some_and(|p| crate::same_text_key(p, crate::RESERVED_TEXT_PREFIX)) {
             return Err(Error::new(format!(
                 "refused: user text keys starting \"{}\" are reserved",
                 crate::RESERVED_TEXT_PREFIX
@@ -2236,14 +2237,14 @@ impl Drop for Transaction<'_> {
     }
 }
 
+/// Set or remove `key`. A .3dm file compares user text keys without case, so two spellings
+/// of one key would be merged on save: the written one takes the place of the old one.
 fn set_text(list: &mut Vec<(String, String)>, key: &str, value: Option<&str>) {
-    match (list.iter().position(|(k, _)| k == key), value) {
-        (Some(i), Some(v)) => list[i].1 = v.to_owned(),
-        (Some(i), None) => {
-            list.remove(i);
-        }
-        (None, Some(v)) => list.push((key.to_owned(), v.to_owned())),
-        (None, None) => {}
+    let at = list.iter().position(|(k, _)| crate::same_text_key(k, key));
+    list.retain(|(k, _)| !crate::same_text_key(k, key));
+    if let Some(v) = value {
+        let at = at.unwrap_or(list.len());
+        list.insert(at, (key.to_owned(), v.to_owned()));
     }
 }
 
