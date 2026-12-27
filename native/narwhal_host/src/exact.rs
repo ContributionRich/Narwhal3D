@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::document::{Document, Geometry};
 
@@ -63,14 +64,9 @@ pub struct Display {
 pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Display, String> {
     use narwhal_host_scene::{Master, Scene, View};
     count_tessellation();
-    let master = match source {
-        Source::Recipe(json) if crate::supervised::needs_supervision(json) => {
-            Master::from_bytes(id, &crate::supervised::replay(json)?)
-        }
-        Source::Recipe(json) => Master::from_recipe(id, json.as_bytes()),
-        Source::Master(bytes) => Master::from_bytes(id, bytes),
-    }
-    .map_err(|e| e.0)?;
+    let bytes = brep_bytes(source)?;
+    let begun = Instant::now();
+    let master = Master::from_bytes(id, &bytes).map_err(|e| e.0)?;
     let mut scene = Scene::load(vec![master]).map_err(|e| e.0)?;
     let objects = scene
         .tess(
@@ -82,7 +78,7 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
         )
         .map_err(|e| e.0)?;
     let o = objects.first().ok_or("OCCT returned no display")?;
-    Ok(Display {
+    let display = Display {
         faces: o
             .faces
             .iter()
@@ -97,18 +93,30 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
         edge_seams: o.boundary_wires().map(|e| e.seam).collect(),
         isos: o.isos.iter().map(|e| e.points.clone()).collect(),
         vertices: o.vertices.clone(),
-    })
+    };
+    count_work(|w| {
+        w.meshes += 1;
+        w.meshing += begun.elapsed();
+    });
+    Ok(display)
 }
 
 /// Replays a recipe tree to its exact OCCT BinTools bytes (no triangulation). A tree that
 /// geometry_core builds only under supervision runs in the supervised worker.
 #[cfg(feature = "exact")]
 pub fn replay(json: &str) -> Result<Vec<u8>, String> {
-    if crate::supervised::needs_supervision(json) {
+    let begun = Instant::now();
+    let built = if crate::supervised::needs_supervision(json) {
         count_measure();
-        return crate::supervised::replay(json);
-    }
-    replay_flags(json, 0)
+        crate::supervised::replay(json)
+    } else {
+        replay_flags(json, 0)
+    };
+    count_work(|w| {
+        w.replays += 1;
+        w.replaying += begun.elapsed();
+    });
+    built
 }
 
 /// [`replay`] in this process with geometry_core replay `flags` (the worker passes
@@ -707,6 +715,44 @@ thread_local! {
     static TESSELLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static MEASURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static BOOLEANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work::NONE) };
+}
+
+/// What exact solids cost in the kernel (the `open_solids` benchmark and its tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    /// Recipes replayed ([`replay`]), and the time that took.
+    pub replays: u64,
+    pub replaying: Duration,
+    /// Displays tessellated ([`tessellate`]) without the replay, and the time that took.
+    pub meshes: u64,
+    pub meshing: Duration,
+    /// Time for edge curves, bounds and topology ([`solid_facts`]) without the replay.
+    pub facts: Duration,
+}
+
+impl Work {
+    const NONE: Work = Work {
+        replays: 0,
+        replaying: Duration::ZERO,
+        meshes: 0,
+        meshing: Duration::ZERO,
+        facts: Duration::ZERO,
+    };
+}
+
+#[cfg_attr(not(feature = "exact"), allow(dead_code))]
+fn count_work(add: impl FnOnce(&mut Work)) {
+    WORK.with(|c| {
+        let mut w = c.get();
+        add(&mut w);
+        c.set(w);
+    });
+}
+
+/// The [`Work`] done on THIS thread so far.
+pub fn work_on_this_thread() -> Work {
+    WORK.with(|c| c.get())
 }
 
 #[cfg_attr(not(feature = "exact"), allow(dead_code))]
@@ -788,9 +834,11 @@ pub fn solid_facts(source: &Source) -> Facts {
             }
         }
     };
+    let begun = Instant::now();
     let curves = edge_curves_of(&bytes).unwrap_or_default();
     let bounds = cached_bounds(source, || bounds_of(&bytes)).ok();
     let topology = inspect_brep(&bytes);
+    count_work(|w| w.facts += begun.elapsed());
     Facts {
         curves,
         bounds,
