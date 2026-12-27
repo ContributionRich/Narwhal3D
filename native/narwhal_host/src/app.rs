@@ -120,6 +120,7 @@ mod tangent;
 mod tracecmd;
 mod viewcmds;
 mod viewhist;
+mod viewport_cmds;
 pub use ai_panel::service_ai_capture;
 /// `native_master` of an exact shape (its bytes as a recipe).
 #[cfg(feature = "exact")]
@@ -307,6 +308,8 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
+    /// SetActiveViewport / SetMaximizedViewport / SwapView / PerspectiveAngle waiting.
+    vpc: Option<viewport_cmds::Running>,
     zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     cagec: Option<cagecmds::Running>,
@@ -979,7 +982,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 231] = [
+pub const HOST_RUN_COMMANDS: [&str; 235] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1105,6 +1108,10 @@ pub const HOST_RUN_COMMANDS: [&str; 231] = [
     "PointsFromUV",
     "PolygonCount",
     "TiltView",
+    "SetActiveViewport",
+    "SetMaximizedViewport",
+    "SwapView",
+    "PerspectiveAngle",
     "Lines",
     "EvaluatePt",
     "CloseCrv",
@@ -1267,7 +1274,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 235] = [
+pub const HOST_DISPATCH_KEYS: [&str; 239] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1426,6 +1433,11 @@ pub const HOST_DISPATCH_KEYS: [&str; 235] = [
     "pointsfromuv",
     "polygoncount",
     "tiltview",
+    // #1491-#1494 (`viewport_cmds`).
+    "setactiveviewport",
+    "setmaximizedviewport",
+    "swapview",
+    "perspectiveangle",
     "pointsoff",
     "pointson",
     "project",
@@ -2011,6 +2023,7 @@ impl App {
             curv_graph: Default::default(),
             selc: None,
             setc: None,
+            vpc: None,
             zoomdyn: None,
             layc: None,
             nzc: None,
@@ -3883,6 +3896,7 @@ impl App {
             || self.shapec.is_some()
             || self.selc.is_some()
             || self.setc.is_some()
+            || self.vpc.is_some()
             || self.layc.is_some()
             || self.zoomdyn.is_some()
             || self.nzc.is_some()
@@ -5214,6 +5228,9 @@ impl App {
         if let Some(c) = self.viewhist_command(line) {
             return c;
         }
+        if let Some(c) = self.vpc_command(line) {
+            return c;
+        }
         if let Some(c) = self.setc_command(word) {
             return c;
         }
@@ -6144,6 +6161,7 @@ impl App {
             || self.objc.is_some()
             || self.shapec.is_some()
             || self.setc.is_some()
+            || self.vpc.is_some()
             || self.zoomdyn.is_some()
             || self.layc.is_some()
             || self.cagec.is_some()
@@ -6424,6 +6442,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.vpc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.vpc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tracing.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.trace_input(&line);
@@ -6667,6 +6691,7 @@ impl App {
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.shapec.is_some() => self.shapec_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
+            Action::Cancel if self.vpc.is_some() => self.vpc_cancel(),
             Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.cagec.is_some() => self.cagec_cancel(),
@@ -7576,6 +7601,9 @@ impl App {
         }
         if self.scene.view_at(x, y).is_some() {
             if let Some(c) = self.zoom_dynamic_press(x, y) {
+                return c;
+            }
+            if let Some(c) = self.vpc_press(x, y) {
                 return c;
             }
         }

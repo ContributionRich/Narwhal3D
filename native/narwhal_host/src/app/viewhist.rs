@@ -39,6 +39,8 @@ struct Pose {
     rotation: [f64; 4],
     distance: f64,
     parallel: bool,
+    /// The lens (PerspectiveAngle, #1494).
+    lens: f64,
 }
 
 impl Pose {
@@ -48,6 +50,7 @@ impl Pose {
             rotation: c.rotation,
             distance: c.distance,
             parallel: c.parallel,
+            lens: c.lens,
         }
     }
 
@@ -56,6 +59,7 @@ impl Pose {
         c.rotation = self.rotation;
         c.distance = self.distance;
         c.parallel = self.parallel;
+        c.lens = self.lens;
     }
 }
 
