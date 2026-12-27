@@ -791,6 +791,8 @@ pub struct Renderer {
     /// Line modes: display-mesh edges between two faces (silhouette and crease
     /// candidates) and their per-view line buffer.
     outline_edges: Vec<OutlineEdge>,
+    /// Each owner's outline edges, reused across uploads while its triangles stay.
+    outline_cache: OutlineCache,
     /// The selected objects' display-mesh edges, each with its selection wire colour:
     /// their view silhouettes draw in that colour in every pane (a sphere's yellow rim).
     selected_outline: Vec<(OutlineEdge, [f32; 4])>,
@@ -1260,6 +1262,7 @@ impl Renderer {
             paint_fill,
             ink,
             outline_edges: Vec::new(),
+            outline_cache: OutlineCache::default(),
             selected_outline: Vec::new(),
             outline_buffer: None,
             white,
@@ -1353,6 +1356,7 @@ impl Renderer {
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
         let mut sel_v = Vec::new();
         self.glass_tris.clear();
+        let (mut v_owner, mut sel_owner, mut glass_owner) = (Vec::new(), Vec::new(), Vec::new());
         for (k, t) in shaded.triangles.iter().enumerate() {
             if skip.get(shaded.owner[k] as usize) == Some(&true) {
                 continue;
@@ -1368,17 +1372,25 @@ impl Renderer {
             });
             if c[3] < 1.0 {
                 self.glass_tris.push(tri);
+                glass_owner.push(shaded.owner[k]);
             } else if self.selected_owner.get(shaded.owner[k] as usize) == Some(&true) {
                 sel_v.extend(tri);
+                sel_owner.push(shaded.owner[k]);
             } else {
                 v.extend(tri);
+                v_owner.push(shaded.owner[k]);
             }
         }
         self.shaded_split = v.len() as u32;
         v.extend(sel_v);
         self.shaded = Self::upload(gpu, &v);
         self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-        self.outline_edges = outline_edges(self.opaque_tris.iter().chain(&self.glass_tris));
+        v_owner.extend(sel_owner);
+        v_owner.extend(glass_owner);
+        let groups = owner_groups(self.opaque_tris.iter().chain(&self.glass_tris), &v_owner);
+        self.outline_edges = self
+            .outline_cache
+            .rebuild(groups.iter().map(|(o, t)| (*o, &t[..])));
         self.outline_buffer = (!self.outline_edges.is_empty()).then(|| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("outline"),
@@ -2164,7 +2176,7 @@ impl Renderer {
 
 /// A display-mesh edge shared by two triangles: a silhouette where one faces the eye
 /// and the other does not, a crease where they turn sharply (display only).
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct OutlineEdge {
     ends: [[f32; 3]; 2],
     normals: [[f32; 3]; 2],
@@ -2173,45 +2185,161 @@ struct OutlineEdge {
 }
 
 type OpenEdge = ([[f32; 3]; 2], [f32; 3], [f32; 3]);
+type EdgeKey = ([i64; 3], [i64; 3]);
 
 /// The edges shared by two of `tris` (matched by position, so separately tessellated
 /// faces meet), with each side's mean shading normal and centroid.
 fn outline_edges<'a>(tris: impl Iterator<Item = &'a [Vertex; 3]>) -> Vec<OutlineEdge> {
-    let key = |p: [f32; 3]| p.map(|v| (v * 4096.0).round() as i64);
-    let mut open: std::collections::HashMap<([i64; 3], [i64; 3]), OpenEdge> = Default::default();
+    let mut open = Default::default();
     let mut out = Vec::new();
+    let mut seq = 0;
     for t in tris {
-        let mut n = [0f32; 3];
-        let mut c = [0f32; 3];
-        for v in t {
-            for k in 0..3 {
-                n[k] += v.normal[k];
-                c[k] += v.pos[k] / 3.0;
-            }
-        }
-        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
-        let n = n.map(|v| v / l);
-        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let (pa, pb) = (t[a].pos, t[b].pos);
-            let (ka, kb) = (key(pa), key(pb));
-            if ka == kb {
-                continue;
-            }
-            let k = if ka < kb { (ka, kb) } else { (kb, ka) };
-            if let Some((ends, n0, c0)) = open.remove(&k) {
-                let d = n0[0] * n[0] + n0[1] * n[1] + n0[2] * n[2];
-                out.push(OutlineEdge {
-                    ends,
-                    normals: [n0, n],
-                    centres: [c0, c],
-                    crease: d < CREASE_COS,
-                });
-            } else {
-                open.insert(k, ([pa, pb], n, c));
-            }
-        }
+        outline_triangle(t, &mut open, &mut out, &mut seq);
     }
     out
+}
+
+/// One triangle's step of [`outline_edges`]: closes the open edges it shares and opens
+/// the rest, numbering each opened edge from `seq` (its opening order).
+fn outline_triangle(
+    t: &[Vertex; 3],
+    open: &mut std::collections::HashMap<EdgeKey, (OpenEdge, u64)>,
+    out: &mut Vec<OutlineEdge>,
+    seq: &mut u64,
+) {
+    let mut n = [0f32; 3];
+    let mut c = [0f32; 3];
+    for v in t {
+        for k in 0..3 {
+            n[k] += v.normal[k];
+            c[k] += v.pos[k] / 3.0;
+        }
+    }
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+    let n = n.map(|v| v / l);
+    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+        let (pa, pb) = (t[a].pos, t[b].pos);
+        let (ka, kb) = (edge_key(pa), edge_key(pb));
+        if ka == kb {
+            continue;
+        }
+        let k = if ka < kb { (ka, kb) } else { (kb, ka) };
+        if let Some(((ends, n0, c0), _)) = open.remove(&k) {
+            out.push(closed_edge(ends, n0, c0, n, c));
+        } else {
+            open.insert(k, (([pa, pb], n, c), *seq));
+            *seq += 1;
+        }
+    }
+}
+fn edge_key(p: [f32; 3]) -> [i64; 3] {
+    p.map(|v| (v * 4096.0).round() as i64)
+}
+
+fn closed_edge(
+    ends: [[f32; 3]; 2],
+    n0: [f32; 3],
+    c0: [f32; 3],
+    n: [f32; 3],
+    c: [f32; 3],
+) -> OutlineEdge {
+    let d = n0[0] * n[0] + n0[1] * n[1] + n0[2] * n[2];
+    OutlineEdge {
+        ends,
+        normals: [n0, n],
+        centres: [c0, c],
+        crease: d < CREASE_COS,
+    }
+}
+
+/// One owner's outline: its triangles (positions and normals, what the outline reads),
+/// the edges its own triangles close, and the edges left open (closed by a neighbour or
+/// never), in opening order.
+struct OwnerOutline {
+    tris: Vec<[([f32; 3], [f32; 3]); 3]>,
+    closed: Vec<OutlineEdge>,
+    open: Vec<(EdgeKey, OpenEdge)>,
+}
+
+/// `tris` grouped by their `owners`, each group in scene order, the groups in order of
+/// their first triangle.
+fn owner_groups<'a>(
+    tris: impl Iterator<Item = &'a [Vertex; 3]>,
+    owners: &[u32],
+) -> Vec<(u32, Vec<[Vertex; 3]>)> {
+    let mut at = std::collections::HashMap::new();
+    let mut groups: Vec<(u32, Vec<[Vertex; 3]>)> = Vec::new();
+    for (t, &o) in tris.zip(owners) {
+        let k = *at.entry(o).or_insert_with(|| {
+            groups.push((o, Vec::new()));
+            groups.len() - 1
+        });
+        groups[k].1.push(*t);
+    }
+    groups
+}
+
+/// Per-owner outline edges kept across scene uploads (OURS): a background tessellation
+/// swap changes one solid's triangles, so only that owner's edges are rebuilt; the others
+/// are reused after an exact comparison of their triangles. The open edges are then
+/// matched across owners in the scene's order, so a manifold scene's edges equal
+/// [`outline_edges`] over every triangle (MEASURED 200 solids arriving one at a time:
+/// rebuilding all edges per arrival was O(N^2) work on the UI thread).
+#[derive(Default)]
+struct OutlineCache {
+    owners: std::collections::HashMap<u32, OwnerOutline>,
+    /// Triangles whose edges were (re)built: the work the cache saves (tests).
+    edge_work: u64,
+}
+
+impl OutlineCache {
+    /// The outline edges of `groups` (each owner's triangles, in scene order).
+    fn rebuild<'a>(
+        &mut self,
+        groups: impl IntoIterator<Item = (u32, &'a [[Vertex; 3]])>,
+    ) -> Vec<OutlineEdge> {
+        let mut keep = std::collections::HashMap::new();
+        let mut order = Vec::new();
+        for (owner, tris) in groups {
+            let geometry: Vec<_> = tris.iter().map(|t| t.map(|v| (v.pos, v.normal))).collect();
+            let entry = match self.owners.remove(&owner) {
+                Some(o) if o.tris == geometry => o,
+                _ => {
+                    self.edge_work += tris.len() as u64;
+                    let mut open = Default::default();
+                    let mut closed = Vec::new();
+                    let mut seq = 0;
+                    for t in tris {
+                        outline_triangle(t, &mut open, &mut closed, &mut seq);
+                    }
+                    let mut open: Vec<_> = open.into_iter().collect();
+                    open.sort_by_key(|(_, (_, seq))| *seq);
+                    OwnerOutline {
+                        tris: geometry,
+                        closed,
+                        open: open.into_iter().map(|(k, (e, _))| (k, e)).collect(),
+                    }
+                }
+            };
+            order.push(owner);
+            keep.insert(owner, entry);
+        }
+        self.owners = keep;
+        let mut out = Vec::new();
+        let mut open: std::collections::HashMap<EdgeKey, OpenEdge> = Default::default();
+        for owner in &order {
+            let o = &self.owners[owner];
+            out.extend(o.closed.iter().cloned());
+            for (k, e) in &o.open {
+                if let Some((ends, n0, c0)) = open.remove(k) {
+                    out.push(closed_edge(ends, n0, c0, e.1, e.2));
+                } else {
+                    open.insert(*k, *e);
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The outline edges of each selected owner's triangles, in selection order. The
@@ -2933,3 +3061,7 @@ mod selected_outline_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render_outline_tests.rs"]
+mod outline_tests;

@@ -98,6 +98,12 @@ pub struct Scene {
     wire_ppu: f64,
     /// Tessellates exact solids off the event loop ([`Scene::tessellate_in_background`]).
     exact_worker: Option<exact::Worker>,
+    /// Background displays taken but not yet swapped in ([`Scene::poll_exact`]).
+    exact_swap_pending: bool,
+    /// When the last batch of background displays swapped in.
+    pub(crate) exact_swapped: Option<std::time::Instant>,
+    /// Batches of background displays swapped in (tests).
+    pub exact_swaps: u64,
 }
 
 /// One viewport: its title and camera (whose `x0, y0, width, height` is its rect).
@@ -171,6 +177,10 @@ pub const THREE_VIEWS: [&str; 3] = ["Top", "Perspective", "Front"];
 /// OURS (the app's `should_retessellate` idea): rebuild wires when the on-screen scale
 /// changes by more than this factor.
 pub const WIRE_REBUILD_FACTOR: f64 = 1.5;
+
+/// OURS: while background exact displays are still arriving, they swap in at most this
+/// often (about six frames), so a drag or zoom over a big document keeps its frames.
+pub const EXACT_SWAP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// OURS: the scale exact solids are first tessellated at, only to find the extents.
 const BOOTSTRAP_UNITS_PER_PIXEL: f64 = 1.0;
@@ -249,6 +259,9 @@ impl Scene {
             exact,
             wire_ppu: 0.0,
             exact_worker: None,
+            exact_swap_pending: false,
+            exact_swapped: None,
+            exact_swaps: 0,
         };
         scene.layout_views();
         if let Some((lo, hi)) = framing_bounds(&scene.doc, &scene.shaded, &scene.wires) {
@@ -600,21 +613,38 @@ impl Scene {
 
     /// Takes the exact displays the worker finished and rebuilds the shaded mesh and
     /// wires from them (no exact tessellation here); true when the display changed.
+    ///
+    /// Arrivals are batched (OURS): while more are still coming, the display is rebuilt
+    /// at most once per [`EXACT_SWAP_INTERVAL`]; the last arrival swaps in at once.
+    /// MEASURED 200 solids: one rebuild per arriving solid dropped drag and zoom frames.
     pub fn poll_exact(&mut self) -> bool {
         let Some(w) = &self.exact_worker else {
             return false;
         };
-        if !self.exact.poll(w) {
+        self.exact_swap_pending |= self.exact.poll(w);
+        if !self.exact_swap_pending {
             return false;
         }
+        let now = std::time::Instant::now();
+        if self.exact.busy()
+            && self
+                .exact_swapped
+                .is_some_and(|t| now.duration_since(t) < EXACT_SWAP_INTERVAL)
+        {
+            return false;
+        }
+        self.exact_swap_pending = false;
+        self.exact_swapped = Some(now);
         self.redisplay();
+        self.exact_swaps += 1;
         true
     }
 
     /// Waits (tests) for every background exact display, then rebuilds the display.
     pub fn wait_exact(&mut self) {
         if let Some(w) = &self.exact_worker {
-            if self.exact.wait(w) {
+            if self.exact.wait(w) || self.exact_swap_pending {
+                self.exact_swap_pending = false;
                 self.redisplay();
             }
         }
