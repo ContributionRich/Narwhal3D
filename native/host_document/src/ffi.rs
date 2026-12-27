@@ -272,8 +272,18 @@ mod sys {
             plan: *const u8,
             n: usize,
             path: *const c_char,
+            file: *const c_char,
             error: *mut *mut c_char,
         ) -> c_int;
+        pub fn nhd_testing_write_limit(bytes: usize);
+        pub fn nhd_testing_save_bytes(
+            model: crate::read_only_model::ReadOnly,
+            plan: *const u8,
+            n: usize,
+            path: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_records(
             path: *const c_char,
             size: *mut usize,
@@ -586,8 +596,18 @@ mod imp {
                 units
             ))
         }
-        pub fn save(&self, plan: &[u8], path: &Path) -> Result<(), Error> {
+        pub fn testing_save_bytes(&self, plan: &[u8], path: &Path) -> Result<Vec<u8>, Error> {
             let p = cpath(path)?;
+            call!(nhd_testing_save_bytes(
+                self.read(),
+                plan.as_ptr(),
+                plan.len(),
+                p.as_ptr()
+            ))
+        }
+        /// The file `path`, written to `file`: the same, or a temporary one beside it.
+        pub fn save(&self, plan: &[u8], path: &Path, file: &Path) -> Result<(), Error> {
+            let (p, f) = (cpath(path)?, cpath(file)?);
             let mut error: *mut c_char = std::ptr::null_mut();
             match locked(|| unsafe {
                 sys::nhd_save(
@@ -595,6 +615,7 @@ mod imp {
                     plan.as_ptr(),
                     plan.len(),
                     p.as_ptr(),
+                    f.as_ptr(),
                     &mut error,
                 )
             }) {
@@ -602,6 +623,9 @@ mod imp {
                 _ => Err(unsafe { take_error(error) }),
             }
         }
+    }
+    pub fn testing_write_limit(bytes: usize) {
+        unsafe { sys::nhd_testing_write_limit(bytes) }
     }
     /// `style`: (id, text height, arrow size); `plane`: origin, x axis, y axis.
     pub fn build_text(
@@ -1017,7 +1041,10 @@ mod imp {
         pub fn object_archive(&self, _: &[u8; 16], _: bool) -> Result<Vec<u8>, Error> {
             no()
         }
-        pub fn save(&self, _: &[u8], _: &Path) -> Result<(), Error> {
+        pub fn save(&self, _: &[u8], _: &Path, _: &Path) -> Result<(), Error> {
+            no()
+        }
+        pub fn testing_save_bytes(&self, _: &[u8], _: &Path) -> Result<Vec<u8>, Error> {
             no()
         }
         pub fn build_hatch(
@@ -1228,6 +1255,7 @@ mod imp {
     pub fn write_fixture(_: &Path) -> Result<(), Error> {
         no()
     }
+    pub fn testing_write_limit(_: usize) {}
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {
         no()
     }

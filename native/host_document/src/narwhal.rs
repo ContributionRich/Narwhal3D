@@ -301,7 +301,7 @@ impl NarwhalSnapshot {
             std::fs::write(scratch.0.join(member), bytes).map_err(|e| io("staging a master", e))?;
         }
         let document = scratch.0.join(&self.member);
-        self.native.save(&self.plan, &document)?;
+        self.native.save(&self.plan, &document, &document)?;
         let mut note = None;
         if let Some(image) = &self.preview {
             if let Err(e) = crate::preview::embed_preview(&document, image) {

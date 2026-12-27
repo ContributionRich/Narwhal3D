@@ -147,6 +147,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 #[cfg(test)]
+mod open_save_tests;
+#[cfg(test)]
 mod pick_latency;
 #[cfg(test)]
 mod popup_fit_tests;

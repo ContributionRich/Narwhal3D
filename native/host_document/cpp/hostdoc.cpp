@@ -1380,7 +1380,8 @@ uint8_t* nhd_nurbs_surface(int rational, int order_u, int order_v, int count_u, 
 //              geom kind (0 source, 1 archive), [geom blob if 1], [attr fields if attr kind != 0]].
 // Objects of the opened file absent from the plan are deleted; source/source objects stay
 // exactly as read and in their order; every other object is (re)added after them in plan order.
-int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
+static int save_model(const void* model, const uint8_t* plan, size_t n, const char* path,
+                      const std::function<void(const ON_Write3dmBufferArchive&)>& done, char** error) {
     return guard(error, [&] {
         const Model& open = *static_cast<const Model*>(model);
         // Removed source components, kept alive while `fresh` borrows their objects (declared
@@ -1758,9 +1759,43 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
             }
             if (ref.IsEmpty()) throw std::runtime_error("openNURBS refused an object (duplicate id?)");
         }
+        // Written to memory first: openNURBS writes a few bytes at a time and goes back to
+        // every chunk to fill in its length, which on a file was most of the time of a save
+        // (#1263).
+        ON_Write3dmBufferArchive archive(open.source.size(), 0, 0, ON::Version());
+        archive.SetArchiveFullPath(ON_wString(path));
         ON_wString text; ON_TextLog log(text);
-        if (!fresh.Write(ON_wString(path), 8, &log)) throw std::runtime_error("native write failed: " + log_string(text));
+        if (!fresh.Write(archive, 8, &log)) throw std::runtime_error("native write failed: " + log_string(text));
+        done(archive);
     });
+}
+
+// Test hook: as on a full disk, no more than this many bytes of a save get into its file.
+static thread_local size_t write_limit = SIZE_MAX;
+void nhd_testing_write_limit(size_t bytes) { write_limit = bytes; }
+
+// The model as the file `path`, written to `file` (the same, or a temporary one beside it).
+int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path, const char* file,
+             char** error) {
+    return save_model(model, plan, n, path, [&](const ON_Write3dmBufferArchive& archive) {
+        FILE* fp = ON::OpenFile(ON_wString(file), L"wb");
+        if (!fp) throw std::runtime_error("native write failed: the file cannot be opened for writing");
+        const size_t size = archive.SizeOfArchive();
+        const bool whole = fwrite(archive.Buffer(), 1, std::min(size, write_limit), fp) == size && fflush(fp) == 0;
+        if (ON::CloseFile(fp) != 0 || !whole)
+            throw std::runtime_error("native write failed: the file could not be written completely");
+    }, error);
+}
+
+// Test hook: the bytes nhd_save would write to `path`, without writing them.
+uint8_t* nhd_testing_save_bytes(const void* model, const uint8_t* plan, size_t n, const char* path,
+                                size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    save_model(model, plan, n, path, [&](const ON_Write3dmBufferArchive& archive) {
+        const auto* d = static_cast<const uint8_t*>(archive.Buffer());
+        r = give(Bytes(d, d + archive.SizeOfArchive()), size);
+    }, error);
+    return r;
 }
 
 // Comparison records of a file: NHR1 | settings | per table: type, count, [key, bytes].

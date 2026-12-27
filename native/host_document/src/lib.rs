@@ -950,7 +950,6 @@ impl Document {
     pub fn save_3dm(&mut self, path: &Path) -> Result<()> {
         let (overrides, _) = self.save_overrides(false)?;
         self.write_3dm(path, &overrides)?;
-        self.embed_preview(path);
         self.path = Some(path.to_path_buf());
         self.mark_saved(self.edit_state());
         Ok(())
@@ -961,9 +960,7 @@ impl Document {
     /// route: "the model's own file is unchanged").
     pub fn save_3dm_copy(&mut self, path: &Path) -> Result<()> {
         let (overrides, _) = self.save_overrides(false)?;
-        self.write_3dm(path, &overrides)?;
-        self.embed_preview(path);
-        Ok(())
+        self.write_3dm(path, &overrides)
     }
 
     /// The file preview (thumbnail) written into every later save, from the host's straight
@@ -1034,10 +1031,20 @@ impl Document {
     }
 
     /// `overrides`: geometry payloads to write instead of the document's (save-only edits).
-    pub(crate) fn write_3dm(&self, path: &Path, overrides: &HashMap<Id, Arc<[u8]>>) -> Result<()> {
+    /// The file is complete, with its units and preview, before it takes the place of the
+    /// one at `path`; when anything fails, that one stays as it is.
+    pub(crate) fn write_3dm(
+        &mut self,
+        path: &Path,
+        overrides: &HashMap<Id, Arc<[u8]>>,
+    ) -> Result<()> {
         let plan = codec::save_plan(self, overrides);
-        self.native.save(&plan, path)?;
-        self.write_unit_fields(path)
+        io::replacing(path, |file| {
+            self.native.save(&plan, path, file)?;
+            self.write_unit_fields(file)?;
+            self.embed_preview(file);
+            Ok(())
+        })
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -2929,6 +2936,20 @@ pub mod testing {
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
+    }
+    /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
+    /// them: the necessary work of a save, for timing (#1263).
+    pub fn save_bytes(doc: &super::Document, path: &Path) -> Result<Vec<u8>> {
+        let (overrides, _) = doc.save_overrides(false)?;
+        let plan = super::codec::save_plan(doc, &overrides);
+        doc.native.testing_save_bytes(&plan, path)
+    }
+    /// As on a full disk: `run` with no more than `bytes` of each save getting into its file.
+    pub fn with_write_limit<T>(bytes: usize, run: impl FnOnce() -> T) -> T {
+        ffi::testing_write_limit(bytes);
+        let out = run();
+        ffi::testing_write_limit(usize::MAX);
+        out
     }
     /// The reference re-save: openNURBS reads `src` into a fresh model and writes it to
     /// `dst` as version 8, nothing else. An unedited host save must equal it.
