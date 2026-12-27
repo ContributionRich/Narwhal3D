@@ -981,6 +981,11 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// The scale the cached displays were made at.
+    pub fn units_per_pixel(&self) -> f64 {
+        self.units_per_pixel
+    }
+
     /// The scale [`Cache::update`] at `units_per_pixel` tessellates new solids at: the
     /// cache's own scale unless that call rescales.
     pub fn target_units_per_pixel(&self, units_per_pixel: f64) -> f64 {
@@ -1069,6 +1074,68 @@ impl Cache {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Carries object `id`'s display and facts from `from` to `to`, a copy of it moved by
+    /// the pure translation `v` (OURS): the display is a VIEWPORT mesh only, so moving its
+    /// points is the moved solid's display at the same scale; the exact source `to` is
+    /// untouched. Edge curves move with their control points, the tight bounds by `v`;
+    /// topology and volume are unchanged. MEASURED 200 solids: re-tessellating every moved
+    /// solid after a Gumball move landed as ~10 display swaps, each a full re-upload and
+    /// silhouette rebuild, frames up to 34 ms. False (nothing carried) when `from` is not
+    /// what the cache holds for `id`.
+    pub fn carry_translated(&mut self, id: [u8; 16], from: &Source, to: &Source, v: P3) -> bool {
+        let Some((s, Ok(d), bits)) = self.map.get(&id) else {
+            return false;
+        };
+        if s != from {
+            return false;
+        }
+        let shift = |p: &P3| [p[0] + v[0], p[1] + v[1], p[2] + v[2]];
+        let shift_all = |ps: &[P3]| ps.iter().map(shift).collect::<Vec<P3>>();
+        let moved = Display {
+            faces: d
+                .faces
+                .iter()
+                .map(|f| FaceMesh {
+                    surface_type: f.surface_type,
+                    vertices: shift_all(&f.vertices),
+                    triangles: f.triangles.clone(),
+                })
+                .collect(),
+            edges: d.edges.iter().map(|e| shift_all(e)).collect(),
+            edge_ids: d.edge_ids.clone(),
+            edge_seams: d.edge_seams.clone(),
+            isos: d.isos.iter().map(|e| shift_all(e)).collect(),
+            vertices: shift_all(&d.vertices),
+        };
+        let bits = *bits;
+        if let Some((s, f)) = self.edges.get(&id) {
+            if s == from {
+                let curves = f
+                    .curves
+                    .iter()
+                    .map(|c| {
+                        let mut c = c.clone();
+                        for cv in c.cvs.chunks_exact_mut(4) {
+                            let w = cv[3];
+                            for k in 0..3 {
+                                cv[k] += v[k] * w;
+                            }
+                        }
+                        c
+                    })
+                    .collect();
+                let facts = Facts {
+                    curves,
+                    bounds: f.bounds.map(|(a, b)| (shift(&a), shift(&b))),
+                    topology: f.topology.clone(),
+                };
+                self.edges.insert(id, (to.clone(), Arc::new(facts)));
+            }
+        }
+        self.map.insert(id, (to.clone(), Ok(Arc::new(moved)), bits));
+        true
     }
 
     /// Background displays still being prepared ([`Cache::update_in`]).

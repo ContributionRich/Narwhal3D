@@ -104,3 +104,43 @@ fn changed_owners_rebuild_and_shared_edges_match() {
     scene.push((8, c[6..].to_vec()));
     check(&mut cache, &scene);
 }
+
+/// Silhouettes found on threads ([`super::silhouette_vertices`]) are the single-threaded
+/// scan exactly: the same vertices in the same order, over groups split across threads.
+#[test]
+fn threaded_silhouettes_are_the_single_threaded_scan() {
+    use super::{silhouette_vertices, silhouettes_into, SILHOUETTE_CHUNK};
+    let mut seed = 12345u32;
+    let mut r = move || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+    };
+    let mut edge = |crease: bool| OutlineEdge {
+        ends: [[r(), r(), r()], [r(), r(), r()]],
+        normals: [[r(), r(), r()], [r(), r(), r()]],
+        centres: [[r(), r(), r()], [r(), r(), r()]],
+        crease,
+    };
+    let owned: Vec<Vec<OutlineEdge>> = [7, SILHOUETTE_CHUNK * 3 + 5, 1, SILHOUETTE_CHUNK + 9, 0]
+        .iter()
+        .map(|&n| (0..n).map(|k| edge(k % 11 == 0)).collect())
+        .collect();
+    let groups: Vec<_> = owned
+        .iter()
+        .enumerate()
+        .map(|(k, e)| (&e[..], [k as f32, 0.5, 0.25, 1.0], k % 2 == 1))
+        .collect();
+    for (eye, parallel) in [([3.0, -2.0, 5.0], false), ([0.0; 3], true)] {
+        let f = [0.3, -0.8, 0.52];
+        let mut want = Vec::new();
+        for &(e, c, lift) in &groups {
+            silhouettes_into(&mut want, e, c, lift, eye, f, parallel);
+        }
+        let got = silhouette_vertices(&groups, eye, f, parallel);
+        assert!(want.len() > 1000, "fixture: silhouettes found");
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&got),
+            bytemuck::cast_slice::<_, u8>(&want)
+        );
+    }
+}

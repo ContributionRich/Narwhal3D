@@ -1552,25 +1552,44 @@ impl Renderer {
 
     /// The selected objects' non-crease outline edges with their colours, in selection
     /// order (none while a Gumball move drag draws the selection moved).
+    #[cfg(test)]
     fn selected_edges(&self) -> impl Iterator<Item = (&OutlineEdge, [f32; 4])> {
+        self.silhouette_groups(false)
+            .into_iter()
+            .flat_map(|(e, c, _)| e.iter().filter(|g| !g.crease).map(move |g| (g, c)))
+    }
+
+    /// The edges a view's silhouettes are found among, in drawing order: with
+    /// `wireframe` every outline edge (unlifted, [`WIREFRAME_SILHOUETTE`]), then the
+    /// selection's rims (lifted, in their selection colour).
+    fn silhouette_groups(&self, wireframe: bool) -> Vec<SilhouetteGroup<'_>> {
+        let mut groups = Vec::new();
+        if wireframe {
+            let c = &self.outline_cache;
+            for o in &c.order {
+                groups.push((&c.owners[o].closed[..], WIREFRAME_SILHOUETTE, false));
+            }
+            groups.push((&c.across[..], WIREFRAME_SILHOUETTE, false));
+        }
         let shown = if self.moving.is_some() {
             &[][..]
         } else {
             &self.selected_outline[..]
         };
-        shown.iter().flat_map(move |e| {
-            let (edges, color): (&[OutlineEdge], _) = match e {
+        for e in shown {
+            groups.push(match e {
                 SelectedOutline::Cached(o, c) => (
                     self.outline_cache
                         .owners
                         .get(o)
                         .map_or(&[][..], |w| &w.closed[..]),
                     *c,
+                    true,
                 ),
-                SelectedOutline::Scanned(v, c) => (&v[..], *c),
-            };
-            edges.iter().filter(|g| !g.crease).map(move |g| (g, color))
-        })
+                SelectedOutline::Scanned(v, c) => (&v[..], *c, true),
+            });
+        }
+        groups
     }
 
     /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
@@ -2146,65 +2165,12 @@ impl Renderer {
                     (e[2] - o[2]) as f32,
                 ];
                 let f = cam.forward().map(|v| v as f32);
-                let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
-                    let d = if cam.parallel {
-                        f
-                    } else {
-                        [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
-                    };
-                    n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
-                };
-                let mut v = Vec::new();
-                let unselected = if mode == Mode::Wireframe {
-                    usize::MAX
-                } else {
-                    0
-                };
-                let edges = self
-                    .outline_cache
-                    .edges()
-                    .take(unselected)
-                    .map(|g| (g, WIREFRAME_SILHOUETTE, false))
-                    .chain(self.selected_edges().map(|(g, c)| (g, c, true)));
-                for (g, color, lift) in edges {
-                    if g.crease
-                        || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
-                            >= 0.0
-                    {
-                        continue;
-                    }
-                    // A selected rim drawn over its own shaded faces: lifted toward the eye
-                    // by its triangles' size so the faces beside it do not hide it.
-                    let c = g.centres;
-                    let by = if lift {
-                        (0..3)
-                            .map(|k| (c[0][k] - c[1][k]).powi(2))
-                            .sum::<f32>()
-                            .sqrt()
-                    } else {
-                        0.0
-                    };
-                    let up = |p: [f32; 3]| -> [f32; 3] {
-                        let d = if cam.parallel {
-                            f.map(|v| -v)
-                        } else {
-                            let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
-                            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
-                            d.map(|v| v / l)
-                        };
-                        [0, 1, 2].map(|k| p[k] + d[k] * by)
-                    };
-                    let (p, q) = (up(g.ends[0]), up(g.ends[1]));
-                    for side in AA_LINE_CORNERS {
-                        let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
-                        v.push(LineVertex {
-                            pos,
-                            other,
-                            side,
-                            color,
-                        });
-                    }
-                }
+                let v = silhouette_vertices(
+                    &self.silhouette_groups(mode == Mode::Wireframe),
+                    eye,
+                    f,
+                    cam.parallel,
+                );
                 Self::upload(gpu, &v)
             })
             .flatten();
@@ -2535,6 +2501,130 @@ struct OutlineEdge {
     normals: [[f32; 3]; 2],
     centres: [[f32; 3]; 2],
     crease: bool,
+}
+
+/// Outline edges searched for silhouettes: the edges, their colour, lifted toward the eye.
+type SilhouetteGroup<'a> = (&'a [OutlineEdge], [f32; 4], bool);
+
+/// Edges per silhouette thread below which one thread does it all.
+const SILHOUETTE_CHUNK: usize = 16_384;
+
+/// The anti-aliased line vertices of the silhouettes (facing flips, never creases) among
+/// `groups`, seen from `eye` (or along `forward` when `parallel`), in `groups` order.
+/// Large scans run split over threads into contiguous ranges and concatenated, so the
+/// result is the single-threaded one exactly (OURS). MEASURED 200 selected solids: ~3 ms
+/// a pane single-threaded, every pane rebuilding in the frame an upload lands.
+fn silhouette_vertices(
+    groups: &[SilhouetteGroup<'_>],
+    eye: [f32; 3],
+    forward: [f32; 3],
+    parallel: bool,
+) -> Vec<LineVertex> {
+    let total: usize = groups.iter().map(|g| g.0.len()).sum();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 4)
+        .min(total / SILHOUETTE_CHUNK + 1);
+    if threads <= 1 {
+        let mut v = Vec::new();
+        for &(edges, color, lift) in groups {
+            silhouettes_into(&mut v, edges, color, lift, eye, forward, parallel);
+        }
+        return v;
+    }
+    // Contiguous ranges of about total / threads edges (a group may be split).
+    let per = total.div_ceil(threads);
+    let mut ranges: Vec<Vec<SilhouetteGroup<'_>>> = vec![Vec::new()];
+    let mut room = per;
+    for &(mut edges, color, lift) in groups {
+        while !edges.is_empty() {
+            if room == 0 {
+                ranges.push(Vec::new());
+                room = per;
+            }
+            let take = edges.len().min(room);
+            let (now, rest) = edges.split_at(take);
+            ranges.last_mut().expect("one").push((now, color, lift));
+            room -= take;
+            edges = rest;
+        }
+    }
+    let parts: Vec<Vec<LineVertex>> = std::thread::scope(|s| {
+        let handles: Vec<_> = ranges
+            .iter()
+            .map(|r| {
+                s.spawn(move || {
+                    let mut v = Vec::new();
+                    for &(edges, color, lift) in r {
+                        silhouettes_into(&mut v, edges, color, lift, eye, forward, parallel);
+                    }
+                    v
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("silhouette thread"))
+            .collect()
+    });
+    parts.concat()
+}
+
+fn silhouettes_into(
+    v: &mut Vec<LineVertex>,
+    edges: &[OutlineEdge],
+    color: [f32; 4],
+    lift: bool,
+    eye: [f32; 3],
+    f: [f32; 3],
+    parallel: bool,
+) {
+    let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+        let d = if parallel {
+            f
+        } else {
+            [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+        };
+        n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+    };
+    for g in edges {
+        if g.crease
+            || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1]) >= 0.0
+        {
+            continue;
+        }
+        // A selected rim drawn over its own shaded faces: lifted toward the eye by its
+        // triangles' size so the faces beside it do not hide it.
+        let c = g.centres;
+        let by = if lift {
+            (0..3)
+                .map(|k| (c[0][k] - c[1][k]).powi(2))
+                .sum::<f32>()
+                .sqrt()
+        } else {
+            0.0
+        };
+        let up = |p: [f32; 3]| -> [f32; 3] {
+            let d = if parallel {
+                f.map(|v| -v)
+            } else {
+                let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                d.map(|v| v / l)
+            };
+            [0, 1, 2].map(|k| p[k] + d[k] * by)
+        };
+        let (p, q) = (up(g.ends[0]), up(g.ends[1]));
+        for side in AA_LINE_CORNERS {
+            let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+            v.push(LineVertex {
+                pos,
+                other,
+                side,
+                color,
+            });
+        }
+    }
 }
 
 type OpenEdge = ([[f32; 3]; 2], [f32; 3], [f32; 3]);
