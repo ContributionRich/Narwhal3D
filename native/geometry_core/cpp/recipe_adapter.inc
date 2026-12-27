@@ -107,12 +107,65 @@ bool replay_unify_may_approximate(const TopoDS_Shape& shape) {
   return false;
 }
 
+// `bs` as a plane when every pole lies within `tol` of one, else null. With positive weights
+// the patch lies in the convex hull of its poles, so the largest pole distance bounds the
+// deviation of the whole surface. The normal is the patch's own (dU x dV).
+Handle(Geom_Surface) plane_of_poles(const Handle(Geom_BSplineSurface)& bs, const double tol) {
+  std::vector<gp_XYZ> poles;
+  for (int i = 1; i <= bs->NbUPoles(); ++i) {
+    for (int j = 1; j <= bs->NbVPoles(); ++j) {
+      if (!(bs->Weight(i, j) > 0.0)) {
+        return Handle(Geom_Surface)();
+      }
+      poles.push_back(bs->Pole(i, j).XYZ());
+    }
+  }
+  // The widest triangle on the first pole: the farthest pole, then the farthest from that line.
+  const gp_XYZ origin = poles.front();
+  gp_XYZ along(0.0, 0.0, 0.0);
+  for (const gp_XYZ& pole : poles) {
+    if ((pole - origin).SquareModulus() > along.SquareModulus()) {
+      along = pole - origin;
+    }
+  }
+  gp_XYZ normal(0.0, 0.0, 0.0);
+  for (const gp_XYZ& pole : poles) {
+    const gp_XYZ cross = along.Crossed(pole - origin);
+    if (cross.SquareModulus() > normal.SquareModulus()) {
+      normal = cross;
+    }
+  }
+  // Poles within `tol` of one line span no plane.
+  if (!(normal.Modulus() > tol * along.Modulus())) {
+    return Handle(Geom_Surface)();
+  }
+  normal.Normalize();
+  for (const gp_XYZ& pole : poles) {
+    if (!(std::abs(normal.Dot(pole - origin)) <= tol)) {
+      return Handle(Geom_Surface)();
+    }
+  }
+  double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+  bs->Bounds(u0, u1, v0, v1);
+  gp_Pnt middle;
+  gp_Vec du;
+  gp_Vec dv;
+  bs->D1(0.5 * (u0 + u1), 0.5 * (v0 + v1), middle, du, dv);
+  const double side = normal.Dot(du.Crossed(dv).XYZ());
+  if (side == 0.0) {
+    return Handle(Geom_Surface)();
+  }
+  return new Geom_Plane(gp_Pnt(origin), gp_Dir(side < 0.0 ? normal.Reversed() : normal));
+}
+
 // `bs` as the analytic surface it already is within `tol`, else null.
 // MEASURED: GeomConvert_SurfToAnaSurf::ConvertToAnalytical(1e-9) declines some bilinear
 // planar patches whose deviation (Gap) is 2.2e-15 -- a sheared real brep kept a B-spline
 // face that the same call accepts at 1e-8. One retry at 10x is therefore made, and its
 // result is accepted ONLY when the measured Gap is still within `tol`: no surface is
 // recognised that deviates further than the requested tolerance.
+// MEASURED: both attempts decline the parallelogram faces of a turned box under a stretch
+// (all six stayed B-splines), so a declined patch is last judged by its own poles.
 Handle(Geom_Surface) recognise_analytic(const Handle(Geom_BSplineSurface)& bs, const double tol) {
   for (const double attempt : {tol, tol * 10.0}) {
     try {
@@ -124,7 +177,7 @@ Handle(Geom_Surface) recognise_analytic(const Handle(Geom_BSplineSurface)& bs, c
     } catch (...) {
     }
   }
-  return Handle(Geom_Surface)();
+  return plane_of_poles(bs, tol);
 }
 
 // occt_backend._aligned_plane: re-axe a recognised plane along the B-spline's u direction.

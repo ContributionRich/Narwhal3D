@@ -16,7 +16,8 @@ narwhal-cdr-core = { path = "../cdr_core" }
 narwhal-document-core = { path = "../document_core" }
 # the app's settings-file and data-folder locations (shared with application_core)
 narwhal-app-paths = { path = "../app_paths" }
-serde_json = "=1.0.154"
+# float_roundtrip: master records and recipes hold exact f64s; the default parser is 1 ULP off
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 base64 = "=0.22.1"
 # the app's proxy weld (bridge._weld_tessellation), bit-identical
 narwhal-pure-core = { path = "../pure_core", default-features = false }

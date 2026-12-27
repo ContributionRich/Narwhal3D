@@ -2205,6 +2205,7 @@ mod tests {
 #[cfg(test)]
 mod general_transform_tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     /// [valid, solids, airtight, faces, plane, cylinder, cone, sphere, torus, bezier, bspline, ...]
     fn facts(bytes: &[u8]) -> [u64; 15] {
@@ -2223,6 +2224,63 @@ mod general_transform_tests {
     const STRETCH: [f64; 16] = [
         2., 0., 0., 1., 0., 1., 0., 2., 0., 0., 1., 3., 0., 0., 0., 1.,
     ];
+
+    /// The faces of a turned box under a stretch are general parallelograms, which OCCT's own
+    /// converter declines; planes stay planes.
+    #[test]
+    fn a_turned_box_stays_six_planes_under_a_stretch() {
+        for (degrees, tilt) in [(15f64, 40f64), (33.0, 71.0), (62.0, 8.0)] {
+            let (s, c) = (degrees.to_radians().dsin(), degrees.to_radians().dcos());
+            let (t, d) = (tilt.to_radians().dsin(), tilt.to_radians().dcos());
+            let turn = [
+                c,
+                -s * d,
+                s * t,
+                12.3,
+                s,
+                c * d,
+                -c * t,
+                -4.56,
+                0.,
+                t,
+                d,
+                7.89,
+                0.,
+                0.,
+                0.,
+                1.,
+            ];
+            let mut stretch = turn;
+            for row in 0..3 {
+                stretch[4 * row] *= 1.7;
+                stretch[4 * row + 2] *= 0.6;
+            }
+            let recipe = serde_json::json!({"kind": "box", "dx": 20.1, "dy": 10.3, "dz": 5.7,
+                "xform": turn.to_vec()});
+            let turned = replay_recipe(recipe.to_string().as_bytes(), 0).unwrap();
+            let stretched = general_transform(&turned, &stretch, true).unwrap();
+            let count = facts(&stretched);
+            assert_eq!(&count[..5], &[1, 1, 1, 6, 6], "{degrees}/{tilt}: {count:?}");
+            // det(stretch) = 1.7 * 0.6 times the closed form, and outward.
+            let mut volume = [0f64; 5];
+            let status = unsafe {
+                crate::narwhal_geometry_core_volume_properties_v1(
+                    stretched.as_ptr(),
+                    stretched.len(),
+                    1e-13,
+                    0,
+                    volume.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            let want = 20.1 * 10.3 * 5.7 * 1.7 * 0.6;
+            assert!(
+                (volume[0] / want - 1.0).abs() < 1e-9,
+                "{} vs {want}",
+                volume[0]
+            );
+        }
+    }
 
     #[test]
     fn non_uniform_scale_stays_exact_and_recognises_analytic_faces() {
