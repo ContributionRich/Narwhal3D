@@ -30,6 +30,9 @@ mod srf_seam;
 // SrfPtGrid (#1371): a child module, so it shares this module's running-tool state.
 #[path = "srf_pt_grid.rs"]
 mod srf_pt_grid;
+// MeshPlane, MeshCylinder, MeshCone (#1451-#1453): a child module sharing the running-tool state.
+#[path = "mesh_prims.rs"]
+mod mesh_prims;
 // CenterMark (#1428): a child module, so it shares this module's running-tool state.
 #[path = "center_mark_cmd.rs"]
 mod center_mark_cmd;
@@ -86,9 +89,12 @@ pub(super) enum Kind {
     Smash,
     Flow,
     Reparameterize,
+    MeshPlane,
+    MeshCylinder,
+    MeshCone,
 }
 
-const NAMES: [(&str, Kind); 42] = [
+const NAMES: [(&str, Kind); 45] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -131,6 +137,9 @@ const NAMES: [(&str, Kind); 42] = [
     ("Smash", Kind::Smash),
     ("Flow", Kind::Flow),
     ("Reparameterize", Kind::Reparameterize),
+    ("MeshPlane", Kind::MeshPlane),
+    ("MeshCylinder", Kind::MeshCylinder),
+    ("MeshCone", Kind::MeshCone),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -210,6 +219,8 @@ pub(super) struct Running {
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
     pub(super) connect: super::connect_smash::Connect,
+    /// MeshPlane / MeshCylinder / MeshCone answers and options.
+    mesh_prim: mesh_prims::Session,
 }
 
 impl Running {
@@ -642,6 +653,7 @@ impl Kind {
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::SrfPtGrid => srf_pt_grid::options(r),
+            k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -804,6 +816,7 @@ impl Kind {
             Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid => "",
+            Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
         }
     }
     /// The mesh-part commands (`meshpick`).
@@ -851,6 +864,7 @@ impl Kind {
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
             || (self == Kind::SrfPtGrid && srf_pt_grid::wants_points(r))
+            || mesh_prims::is_mesh_prim(self)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -963,6 +977,7 @@ impl App {
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
             connect: Default::default(),
+            mesh_prim: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -1257,6 +1272,7 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         match r.kind {
             Kind::SrfPtGrid => self.srf_pt_grid_point(q),
+            k if mesh_prims::is_mesh_prim(k) => self.mesh_prim_point(q),
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -1517,6 +1533,9 @@ impl App {
         if kind.is_mesh_pick() {
             return self.mesh_pick_input(&text);
         }
+        if mesh_prims::is_mesh_prim(kind) {
+            return self.mesh_prim_input(&text);
+        }
         if kind == Kind::Distribute && r.asking_spacing {
             return match text.parse::<f64>() {
                 Ok(v) if v.is_finite() && v >= 0.0 => {
@@ -1629,6 +1648,7 @@ impl App {
         let name = r.kind.name();
         match (r.kind, opt) {
             (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
+            (k, _) if mesh_prims::is_mesh_prim(k) => self.mesh_prim_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

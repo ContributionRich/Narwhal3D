@@ -970,7 +970,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 215] = [
+pub const HOST_RUN_COMMANDS: [&str; 218] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1122,6 +1122,9 @@ pub const HOST_RUN_COMMANDS: [&str; 215] = [
     "ArrayCrv",
     "Flow",
     "Reparameterize",
+    "MeshPlane",
+    "MeshCylinder",
+    "MeshCone",
     "Align",
     "CheckForUpdates",
     "InterpCrv",
