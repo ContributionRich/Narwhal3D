@@ -1709,6 +1709,18 @@ impl<'a> Transaction<'a> {
         objects.into_iter().map(|o| self.add_object(o)).collect()
     }
 
+    /// [`Transaction::import_step`] with the OCCT read done by `reader` (see
+    /// [`crate::StepReader`]): the native host passes its supervised worker.
+    pub fn import_step_with(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+        reader: crate::StepReader<'_>,
+    ) -> Result<Vec<Id>> {
+        let objects = self.doc.objects_from_step_with(path, layer, reader)?;
+        objects.into_iter().map(|o| self.add_object(o)).collect()
+    }
+
     /// Import an STL or OBJ file as MESH objects on `layer` (the app's `_read_stl` /
     /// `_read_obj`). One Undo record. Returns the new objects and the app's note.
     pub fn import_mesh_file(
