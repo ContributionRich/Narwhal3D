@@ -334,3 +334,69 @@ fn an_applied_move_draws_moved_until_its_upload_lands() {
     a.scene.upload(&dev, &mut r);
     assert_eq!(r.moving(), None, "its upload did not end it");
 }
+
+/// A worker build also builds every visible pane's silhouettes (OURS; MEASURED 1000
+/// selected solids: 4-8 ms a pane on the event loop the frame an upload landed), so
+/// that frame builds none -- and draws the pixels of silhouettes built when drawn.
+#[test]
+fn a_worker_build_brings_every_pane_s_silhouettes() {
+    let Some(gpu) = gpu() else { return };
+    let mut a = scene(24, false);
+    a.scene.maximize(false);
+    assert!(a.scene.visible_views().len() > 1, "the four-view layout");
+    let (w, h) = a.scene.visible_views().iter().fold((1, 1), |(w, h), &k| {
+        let c = &a.scene.views[k].camera;
+        (
+            w.max((c.x0 + c.width) as u32),
+            h.max((c.y0 + c.height) as u32),
+        )
+    });
+    let frame = |r: &Renderer| {
+        let t = Offscreen::new(&gpu, w, h);
+        a.scene.draw(&gpu, r, &t.color_view, &t.depth_view);
+        t.read(&gpu)
+    };
+    let mut here = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut here);
+    let mut there = Renderer::new(&gpu, viewport_format(&gpu));
+    let mut w0 = BuildWorker::spawn(&gpu).unwrap();
+    w0.send_upload(there.begin_build(a.scene.upload_input(there.mode)));
+    let Some(WorkerDone::Upload(b)) = w0.take() else {
+        panic!("no build came back")
+    };
+    there.commit(&gpu, *b);
+    let q = frame(&there);
+    assert_eq!(
+        there.silhouette_builds.get(),
+        0,
+        "the frame the upload landed built silhouettes on the event loop"
+    );
+    let p = frame(&here);
+    assert_eq!(
+        here.silhouette_builds.get(),
+        a.scene.visible_views().len() as u64,
+        "the event-loop upload's panes build their own"
+    );
+    assert_eq!(
+        differing(&p, &q, 0),
+        0,
+        "worker-built silhouettes draw differently"
+    );
+    // A pane whose camera moved after the build began rebuilds its own.
+    let mut moved = a.scene.views[a.scene.visible_views()[0]].camera;
+    moved.orbit(0.2, 0.1);
+    let t = Offscreen::new(&gpu, w, h);
+    there.draw_view(
+        &gpu,
+        &moved,
+        Mode::Shaded,
+        &t.color_view,
+        &t.depth_view,
+        true,
+    );
+    assert_eq!(
+        there.silhouette_builds.get(),
+        1,
+        "a moved pane kept stale silhouettes"
+    );
+}

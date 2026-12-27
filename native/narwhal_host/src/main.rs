@@ -821,6 +821,24 @@ mod window {
                     eprintln!("[narwhal-host] GPU out of memory: scene cache dropped");
                     live.cache = None;
                 }
+                // The CPU work that needs no window image first (the views into the
+                // scene cache, the overlay's paint list): waiting for an image then
+                // overlaps it. MEASURED 200 objects, hidden QA screen: a 12-14 ms wait
+                // for the image, then the frame's own work, made 18-19 ms orbit frames.
+                let (w, h) = (live.config.width, live.config.height);
+                if let Some(cache) = &mut live.cache {
+                    cache.prepare(
+                        &self.app.scene,
+                        &live.gpu,
+                        &live.renderer,
+                        &live.depth,
+                        (w, h, live.config.format),
+                        live.config.view_formats.first().copied(),
+                    );
+                }
+                let _p = narwhal_host::perf::span("overlay");
+                let list = live.overlay.prepare(&live.gpu, &mut self.app.hud, w, h);
+                drop(_p);
                 let _a = narwhal_host::perf::span("acquire");
                 let frame = match live.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
@@ -850,12 +868,8 @@ mod window {
                         .scene
                         .draw(&live.gpu, &live.renderer, &viewport, &live.depth),
                 }
-                let (w, h) = (live.config.width, live.config.height);
                 let _p = narwhal_host::perf::span("overlay");
-                if let Err(e) = live
-                    .overlay
-                    .paint(&live.gpu, &mut self.app.hud, &view, w, h)
-                {
+                if let Err(e) = list.and_then(|l| live.overlay.paint_list(&live.gpu, &view, &l)) {
                     eprintln!("[narwhal-host] {e}");
                     self.error.get_or_insert(e);
                 }
