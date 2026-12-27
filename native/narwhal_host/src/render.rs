@@ -1562,34 +1562,121 @@ impl Renderer {
     /// The edges a view's silhouettes are found among, in drawing order: with
     /// `wireframe` every outline edge (unlifted, [`WIREFRAME_SILHOUETTE`]), then the
     /// selection's rims (lifted, in their selection colour).
-    fn silhouette_groups(&self, wireframe: bool) -> Vec<SilhouetteGroup<'_>> {
-        let mut groups = Vec::new();
-        if wireframe {
-            let c = &self.outline_cache;
-            for o in &c.order {
-                groups.push((&c.owners[o].closed[..], WIREFRAME_SILHOUETTE, false));
+    /// A pane's silhouette cache slot and what its silhouettes depend on now.
+    fn silhouette_slot(&self, cam: &Camera, mode: Mode) -> (SilhouetteKey, SilhouetteSig) {
+        pane_slot(
+            cam,
+            mode,
+            self.origin,
+            self.outline_generation,
+            self.moving.is_some(),
+        )
+    }
+
+    /// The eye (shifted) and view direction a pane's silhouettes are seen from.
+    fn silhouette_eye(&self, cam: &Camera) -> ([f32; 3], [f32; 3]) {
+        let (e, o) = (cam.eye(), self.origin);
+        (
+            [0, 1, 2].map(|k| (e[k] - o[k]) as f32),
+            cam.forward().map(|v| v as f32),
+        )
+    }
+
+    fn cached_silhouette(
+        &self,
+        key: &SilhouetteKey,
+        sig: &SilhouetteSig,
+    ) -> Option<Option<Buffer>> {
+        self.silhouettes
+            .borrow()
+            .get(key)
+            .filter(|(s, _)| s == sig)
+            .map(|(_, b)| b.clone())
+    }
+
+    fn store_silhouette(&self, key: SilhouetteKey, sig: SilhouetteSig, built: Option<Buffer>) {
+        let mut map = self.silhouettes.borrow_mut();
+        if map.values().any(|(s, _)| s.generation != sig.generation) {
+            map.clear();
+        }
+        map.insert(key, (sig, built));
+    }
+
+    /// The edges a pane in `mode` searches for silhouettes, or None when it shows none
+    /// (counted as a build when Some).
+    fn silhouette_groups_for(&self, mode: Mode) -> Option<Vec<SilhouetteGroup<'_>>> {
+        shows_silhouettes(
+            &self.outline_cache,
+            &self.selected_outline,
+            self.moving.is_some(),
+            mode,
+        )
+        .then(|| {
+            self.silhouette_builds.set(self.silhouette_builds.get() + 1);
+            self.silhouette_groups(mode == Mode::Wireframe)
+        })
+    }
+
+    /// Builds, side by side on threads, the silhouettes of every pane in `panes` that
+    /// [`Renderer::draw_view_grid`] would otherwise rebuild one after another (the frame
+    /// an upload lands rebuilds them all). OURS. MEASURED 1000 selected solids: 4-8 ms a
+    /// pane, four panes in a row 20+ ms. The buffers are the ones the views build.
+    pub fn prepare_silhouettes(&self, gpu: &Gpu, panes: &[(Camera, Mode)]) {
+        let _t = crate::perf::span("sil:prepare");
+        let mut jobs = Vec::new();
+        for (cam, mode) in panes {
+            let (key, sig) = self.silhouette_slot(cam, *mode);
+            if self.cached_silhouette(&key, &sig).is_some()
+                || jobs
+                    .iter()
+                    .any(|(k, s, ..): &(SilhouetteKey, SilhouetteSig, _, _, _, _)| {
+                        *k == key && *s == sig
+                    })
+            {
+                continue;
             }
-            groups.push((&c.across[..], WIREFRAME_SILHOUETTE, false));
+            let groups = self.silhouette_groups_for(*mode);
+            let (eye, f) = self.silhouette_eye(cam);
+            jobs.push((key, sig, groups, eye, f, cam.parallel));
         }
-        let shown = if self.moving.is_some() {
-            &[][..]
-        } else {
-            &self.selected_outline[..]
-        };
-        for e in shown {
-            groups.push(match e {
-                SelectedOutline::Cached(o, c) => (
-                    self.outline_cache
-                        .owners
-                        .get(o)
-                        .map_or(&[][..], |w| &w.closed[..]),
-                    *c,
-                    true,
-                ),
-                SelectedOutline::Scanned(v, c) => (&v[..], *c, true),
-            });
+        if jobs.len() < 2 {
+            // One pane (or none) gains nothing from a thread; the view builds its own.
+            for (key, sig, groups, eye, f, parallel) in jobs {
+                let built = groups
+                    .and_then(|g| Self::upload(gpu, &silhouette_vertices(&g, eye, f, parallel)));
+                self.store_silhouette(key, sig, built);
+            }
+            return;
         }
-        groups
+        let built: Vec<Option<Vec<LineVertex>>> = std::thread::scope(|s| {
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|(_, _, groups, eye, f, parallel)| {
+                    s.spawn(move || {
+                        groups
+                            .as_ref()
+                            .map(|g| silhouette_vertices(g, *eye, *f, *parallel))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("silhouette thread"))
+                .collect()
+        });
+        for ((key, sig, ..), v) in jobs.into_iter().zip(built) {
+            let buffer = v.and_then(|v| Self::upload(gpu, &v));
+            self.store_silhouette(key, sig, buffer);
+        }
+    }
+
+    fn silhouette_groups(&self, wireframe: bool) -> Vec<SilhouetteGroup<'_>> {
+        silhouette_groups_of(
+            &self.outline_cache,
+            &self.selected_outline,
+            self.moving.is_some(),
+            wireframe,
+        )
     }
 
     /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
@@ -1628,14 +1715,19 @@ impl Renderer {
             .take()
             .unwrap_or_else(|| scene_buffers(&gpu.device, &p, outline_len));
         self.shaded_split = p.split;
-        self.shaded = b.shaded;
-        self.opaque_tris = p.opaque_tris;
-        self.glass_tris = p.glass_tris;
-        self.mixed_owner = p.mixed_owner;
+        use std::mem::replace;
+        // The replaced arrays and buffers are freed off this thread: MEASURED 1000
+        // solids, freeing them here held the frame the upload lands 3-5 ms.
+        drop_later((
+            replace(&mut self.shaded, b.shaded),
+            replace(&mut self.opaque_tris, p.opaque_tris),
+            replace(&mut self.glass_tris, p.glass_tris),
+            replace(&mut self.mixed_owner, p.mixed_owner),
+            replace(&mut self.outline_buffer, b.outline),
+            replace(&mut self.ghost_buffer, b.ghost),
+            replace(&mut self.glass_buffer, b.glass),
+        ));
         self.outline_generation += 1;
-        self.outline_buffer = b.outline;
-        self.ghost_buffer = b.ghost;
-        self.glass_buffer = b.glass;
     }
 
     /// Uploads the Picture rectangles and their images (after [`Renderer::set_scene`],
@@ -2129,54 +2221,17 @@ impl Renderer {
         // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
         // Reused while this pane's eye, direction and the outline data stay the same
         // (a drag in one pane, a Gumball drag or an idle redraw rebuilds nothing).
-        let sil_key = SilhouetteKey {
-            rect: [cam.x0, cam.y0, cam.width, cam.height].map(|v| v.to_bits()),
-            mode: mode as u8,
-        };
-        let sil_sig = SilhouetteSig {
-            eye: [e[0] - o[0], e[1] - o[1], e[2] - o[2]].map(|v| (v as f32).to_bits()),
-            forward: cam.forward().map(|v| (v as f32).to_bits()),
-            parallel: cam.parallel,
-            generation: self.outline_generation,
-            moving: self.moving.is_some(),
-        };
-        let cached = self
-            .silhouettes
-            .borrow()
-            .get(&sil_key)
-            .filter(|(sig, _)| *sig == sil_sig)
-            .map(|(_, b)| b.clone());
-        let silhouette = if let Some(b) = cached {
-            b
-        } else {
-            let built = ((mode == Mode::Wireframe && self.outline_cache.len() > 0)
-                || (!self.selected_outline.is_empty() && self.moving.is_none()))
-            .then(|| {
-                self.silhouette_builds.set(self.silhouette_builds.get() + 1);
-                let eye = [
-                    (e[0] - o[0]) as f32,
-                    (e[1] - o[1]) as f32,
-                    (e[2] - o[2]) as f32,
-                ];
-                let f = cam.forward().map(|v| v as f32);
-                let v = silhouette_vertices(
-                    &self.silhouette_groups(mode == Mode::Wireframe),
-                    eye,
-                    f,
-                    cam.parallel,
-                );
-                Self::upload(gpu, &v)
-            })
-            .flatten();
-            let mut map = self.silhouettes.borrow_mut();
-            if map
-                .values()
-                .any(|(sig, _)| sig.generation != sil_sig.generation)
-            {
-                map.clear();
+        let (sil_key, sil_sig) = self.silhouette_slot(cam, mode);
+        let silhouette = match self.cached_silhouette(&sil_key, &sil_sig) {
+            Some(b) => b,
+            None => {
+                let built = self.silhouette_groups_for(mode).and_then(|groups| {
+                    let (eye, f) = self.silhouette_eye(cam);
+                    Self::upload(gpu, &silhouette_vertices(&groups, eye, f, cam.parallel))
+                });
+                self.store_silhouette(sil_key, sil_sig, built.clone());
+                built
             }
-            map.insert(sil_key, (sil_sig, built.clone()));
-            built
         };
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
@@ -2487,6 +2542,28 @@ impl Renderer {
     }
 }
 
+/// Frees `garbage` on a background thread (one for the process, made on first use), so
+/// a large swap does not hold the event loop; dropped here if that thread is gone. OURS.
+pub(crate) fn drop_later<T: Send + 'static>(garbage: T) {
+    use std::sync::{mpsc, Mutex, OnceLock};
+    type Garbage = Box<dyn Send>;
+    static BIN: OnceLock<Option<Mutex<mpsc::Sender<Garbage>>>> = OnceLock::new();
+    let bin = BIN.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Garbage>();
+        std::thread::Builder::new()
+            .name("narwhal-drop".into())
+            .spawn(move || rx.into_iter().for_each(drop))
+            .ok()
+            .map(|_| Mutex::new(tx))
+    });
+    let garbage: Garbage = Box::new(garbage);
+    let left = match bin.as_ref().map(|m| m.lock()) {
+        Some(Ok(tx)) => tx.send(garbage).err().map(|e| e.0),
+        _ => Some(garbage),
+    };
+    drop(left);
+}
+
 /// A display-mesh edge shared by two triangles: a silhouette where one faces the eye
 /// and the other does not, a crease where they turn sharply (display only).
 #[derive(Clone, Debug, PartialEq)]
@@ -2499,6 +2576,136 @@ struct OutlineEdge {
 
 /// Outline edges searched for silhouettes: the edges, their colour, lifted toward the eye.
 type SilhouetteGroup<'a> = (&'a [OutlineEdge], [f32; 4], bool);
+
+/// A pane's silhouette cache slot, and what its silhouettes depend on, for scene
+/// `origin`, outline `generation` and a running Gumball move (`moving`).
+fn pane_slot(
+    cam: &Camera,
+    mode: Mode,
+    origin: P3,
+    generation: u64,
+    moving: bool,
+) -> (SilhouetteKey, SilhouetteSig) {
+    let (e, o) = (cam.eye(), origin);
+    (
+        SilhouetteKey {
+            rect: [cam.x0, cam.y0, cam.width, cam.height].map(|v| v.to_bits()),
+            mode: mode as u8,
+        },
+        SilhouetteSig {
+            eye: [e[0] - o[0], e[1] - o[1], e[2] - o[2]].map(|v| (v as f32).to_bits()),
+            forward: cam.forward().map(|v| (v as f32).to_bits()),
+            parallel: cam.parallel,
+            generation,
+            moving,
+        },
+    )
+}
+
+/// A pane's silhouettes built with an upload, for the panes it was begun with.
+struct PaneSilhouette {
+    key: SilhouetteKey,
+    /// The signature, its generation to be set when committed.
+    sig: SilhouetteSig,
+    vertices: Option<Vec<LineVertex>>,
+    /// Made on the worker's device (else from `vertices` when committed).
+    buffer: Option<Option<Buffer>>,
+}
+
+/// The silhouettes of every pane in `panes`, as each pane would build them once the
+/// upload (its `outline`, `selected` outline and `origin`) is committed, built side by
+/// side on threads. OURS: the frame an upload lands then rebuilds none (MEASURED 1000
+/// selected solids: 4-8 ms a pane on the event loop, four panes in a row).
+fn pane_silhouettes(
+    panes: &[(Camera, Mode)],
+    origin: P3,
+    outline: &OutlineCache,
+    selected: &[SelectedOutline],
+    moving: bool,
+) -> Vec<PaneSilhouette> {
+    let mut jobs: Vec<(SilhouetteKey, SilhouetteSig, &Camera, Mode)> = Vec::new();
+    for (cam, mode) in panes {
+        let (key, sig) = pane_slot(cam, *mode, origin, 0, moving);
+        if !jobs.iter().any(|j| j.0 == key) {
+            jobs.push((key, sig, cam, *mode));
+        }
+    }
+    let built: Vec<Option<Vec<LineVertex>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = jobs
+            .iter()
+            .map(|&(_, _, cam, mode)| {
+                s.spawn(move || {
+                    shows_silhouettes(outline, selected, moving, mode).then(|| {
+                        let e = cam.eye();
+                        silhouette_vertices(
+                            &silhouette_groups_of(
+                                outline,
+                                selected,
+                                moving,
+                                mode == Mode::Wireframe,
+                            ),
+                            [0, 1, 2].map(|k| (e[k] - origin[k]) as f32),
+                            cam.forward().map(|v| v as f32),
+                            cam.parallel,
+                        )
+                    })
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("silhouette thread"))
+            .collect()
+    });
+    jobs.into_iter()
+        .zip(built)
+        .map(|((key, sig, ..), vertices)| PaneSilhouette {
+            key,
+            sig,
+            vertices,
+            buffer: None,
+        })
+        .collect()
+}
+
+/// Whether a pane in `mode` shows silhouettes: Wireframe's of every outline, else the
+/// selection's (none while a Gumball move draws the selection moved).
+fn shows_silhouettes(
+    outline: &OutlineCache,
+    selected: &[SelectedOutline],
+    moving: bool,
+    mode: Mode,
+) -> bool {
+    (mode == Mode::Wireframe && outline.len() > 0) || (!selected.is_empty() && !moving)
+}
+
+/// The outline edges a pane searches for silhouettes ([`shows_silhouettes`]).
+fn silhouette_groups_of<'a>(
+    outline: &'a OutlineCache,
+    selected: &'a [SelectedOutline],
+    moving: bool,
+    wireframe: bool,
+) -> Vec<SilhouetteGroup<'a>> {
+    let mut groups = Vec::new();
+    if wireframe {
+        for o in &outline.order {
+            groups.push((&outline.owners[o].closed[..], WIREFRAME_SILHOUETTE, false));
+        }
+        groups.push((&outline.across[..], WIREFRAME_SILHOUETTE, false));
+    }
+    let shown = if moving { &[][..] } else { selected };
+    for e in shown {
+        groups.push(match e {
+            SelectedOutline::Cached(o, c) => (
+                outline.owners.get(o).map_or(&[][..], |w| &w.closed[..]),
+                *c,
+                true,
+            ),
+            SelectedOutline::Scanned(v, c) => (&v[..], *c, true),
+        });
+    }
+    groups
+}
 
 /// Edges per silhouette thread below which one thread does it all.
 const SILHOUETTE_CHUNK: usize = 16_384;
@@ -2989,6 +3196,9 @@ pub struct UploadInput {
     pub wire_wireframe: Vec<[f32; 4]>,
     /// Per object: a curve (Rendered views draw only curve wires).
     pub curves: Vec<bool>,
+    /// The visible panes (camera, display mode): their silhouettes are built with the
+    /// upload ([`pane_silhouettes`]).
+    pub panes: Vec<(Camera, Mode)>,
 }
 
 /// An upload's CPU work, taken from the renderer with the caches it updates
@@ -2999,6 +3209,8 @@ pub struct BuildJob {
     hull: crate::shadow::HullCache,
     /// Make the GPU buffers in the build too (on the worker: the commit only swaps).
     device: Option<wgpu::Device>,
+    /// A Gumball move was drawing when the build began.
+    moving: bool,
     seq: u64,
 }
 
@@ -3014,6 +3226,7 @@ pub struct SceneBuild {
     wires: WiresPart,
     rendered: (Vec<LineVertex>, Vec<std::ops::Range<u32>>),
     rendered_buffer: Option<Option<Buffer>>,
+    silhouettes: Vec<PaneSilhouette>,
     seq: u64,
 }
 
@@ -3026,6 +3239,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         mut outline,
         mut hull,
         device,
+        moving,
         seq,
     } = job;
     let selected_owner = selected_owners(&i.selected);
@@ -3046,6 +3260,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         &i.outline_colors,
         i.origin,
     );
+    let mut silhouettes = pane_silhouettes(&i.panes, i.origin, &outline, &selected_outline, moving);
     let wires = wires_part(
         &i.wires,
         &i.wire_shaded,
@@ -3073,6 +3288,9 @@ pub fn build(job: BuildJob) -> SceneBuild {
         (wires.hidden_selected, wires.moved) = (Vec::new(), Vec::new());
         rendered_buffer = Some(upload_on(device, &rendered.0));
         rendered.0 = Vec::new();
+        for p in &mut silhouettes {
+            p.buffer = Some(p.vertices.take().and_then(|v| upload_on(device, &v)));
+        }
     }
     SceneBuild {
         selected: i.selected,
@@ -3085,14 +3303,17 @@ pub fn build(job: BuildJob) -> SceneBuild {
         wires,
         rendered,
         rendered_buffer,
+        silhouettes,
         seq,
     }
 }
 
 impl Renderer {
     /// Uploads `input` now (built on this thread).
-    pub fn upload_now(&mut self, gpu: &Gpu, input: UploadInput) {
+    pub fn upload_now(&mut self, gpu: &Gpu, mut input: UploadInput) {
         self.ui_builds += 1;
+        // On this thread the panes build their own silhouettes when drawn.
+        input.panes.clear();
         let job = self.begin_build(input);
         self.commit(gpu, build(job));
     }
@@ -3108,6 +3329,7 @@ impl Renderer {
             outline: self.outline_cache.clone(),
             hull: std::mem::take(&mut self.hull_cache),
             device: None,
+            moving: self.moving.is_some(),
         }
     }
 
@@ -3117,12 +3339,15 @@ impl Renderer {
         self.caches_away = false;
         self.selected_owner = b.selected_owner;
         self.uploaded_selection = b.selected;
-        self.outline_cache = b.outline;
+        drop_later(std::mem::replace(&mut self.outline_cache, b.outline));
         self.hull_cache = b.hull;
         self.commit_scene(gpu, b.scene);
         self.outline_generation += 1;
         self.selected_outline_work += b.selected_outline_work;
-        self.selected_outline = b.selected_outline;
+        drop_later(std::mem::replace(
+            &mut self.selected_outline,
+            b.selected_outline,
+        ));
         self.commit_wires(gpu, b.wires);
         self.wires_rendered = b
             .rendered_buffer
@@ -3132,6 +3357,22 @@ impl Renderer {
         if self.end_moving_at.is_some_and(|s| b.seq >= s) {
             self.moving = None;
             self.end_moving_at = None;
+        }
+        // The panes' silhouettes built with the upload, for this generation (a pane
+        // whose camera has moved since rebuilds its own when drawn).
+        let moving = self.moving.is_some();
+        for p in b.silhouettes {
+            if p.sig.moving != moving {
+                continue;
+            }
+            let sig = SilhouetteSig {
+                generation: self.outline_generation,
+                ..p.sig
+            };
+            let buffer = p
+                .buffer
+                .unwrap_or_else(|| p.vertices.and_then(|v| Self::upload(gpu, &v)));
+            self.store_silhouette(p.key, sig, buffer);
         }
     }
 
@@ -3999,6 +4240,32 @@ mod present_tests {
             super::PRESENT_MODE,
             wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
         ));
+    }
+
+    /// [`super::drop_later`] frees what it is given, and never on the calling thread.
+    #[test]
+    fn replaced_scene_data_is_freed_off_the_event_loop() {
+        struct Probe(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.0.send(std::thread::current().id()).ok();
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..3 {
+            super::drop_later((Probe(tx.clone()), vec![0u8; 1 << 20]));
+        }
+        drop(tx);
+        let ids: Vec<_> = (0..3)
+            .map(|_| {
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("not freed")
+            })
+            .collect();
+        assert!(
+            ids.iter().all(|t| *t != std::thread::current().id()),
+            "freed on the calling thread"
+        );
     }
 }
 

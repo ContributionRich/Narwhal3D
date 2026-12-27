@@ -921,6 +921,12 @@ impl Scene {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
+        let panes: Vec<_> = self
+            .visible_views()
+            .into_iter()
+            .map(|k| (self.views[k].camera, self.views[k].mode))
+            .collect();
+        renderer.prepare_silhouettes(gpu, &panes);
         for (i, k) in self.visible_views().into_iter().enumerate() {
             let v = &self.views[k];
             renderer.draw_view_grid(
@@ -1096,6 +1102,11 @@ impl Scene {
                 .objects
                 .iter()
                 .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
+                .collect(),
+            panes: self
+                .visible_views()
+                .into_iter()
+                .map(|k| (self.views[k].camera, self.views[k].mode))
                 .collect(),
         }
     }
