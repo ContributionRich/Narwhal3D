@@ -145,3 +145,95 @@ fn a_rescale_retessellates_in_the_background() {
         "a scale-blind input"
     );
 }
+
+/// Many solids arriving from the worker swap in batched: while more are still coming,
+/// two swaps are never closer than [`crate::EXACT_SWAP_INTERVAL`] (one per arrival
+/// dropped frames on a big document); the last arrival swaps in at once, and the final
+/// display equals the synchronous one.
+#[test]
+fn arriving_solids_swap_in_batches() {
+    let solids: Vec<(u8, Source)> = (1..=60u8)
+        .map(|k| {
+            let base = if k % 6 == 0 {
+                Source::Recipe(format!(
+                    r#"{{"kind":"sphere","radius":{}}}"#,
+                    100 + k as u32
+                ))
+            } else {
+                Source::Recipe(r#"{"kind":"box","size":[100,100,100]}"#.into())
+            };
+            let s = exact::translate(&base, [k as f64 * 300.0, 0.0, 0.0]).unwrap();
+            (k, s)
+        })
+        .collect();
+    let (mut sync, mut bg) = scenes(doc(&[]));
+    sync.doc = doc(&solids);
+    sync.rebuild();
+    bg.doc = doc(&solids);
+    bg.rebuild();
+    assert!(bg.exact_busy());
+    let start = std::time::Instant::now();
+    let mut swaps = Vec::new();
+    while bg.exact_busy() && start.elapsed() < std::time::Duration::from_secs(120) {
+        if bg.poll_exact() {
+            swaps.push(bg.exact_swapped.unwrap());
+        }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+    if bg.poll_exact() {
+        swaps.push(bg.exact_swapped.unwrap());
+    }
+    assert!(!bg.exact_busy());
+    assert_eq!(swaps.len() as u64, bg.exact_swaps);
+    eprintln!(
+        "{} solids, {} swaps in {:?}",
+        solids.len(),
+        swaps.len(),
+        start.elapsed()
+    );
+    assert!(!swaps.is_empty(), "the arrivals swapped in");
+    // all but the last swap happened while more were coming
+    let early = &swaps[..swaps.len() - 1];
+    for (a, b) in early.iter().zip(early.iter().skip(1)) {
+        assert!(
+            b.duration_since(*a) >= crate::EXACT_SWAP_INTERVAL,
+            "swaps {:?} apart: not batched",
+            b.duration_since(*a)
+        );
+    }
+    assert!(
+        swaps.len() < solids.len() / 2,
+        "{} swaps: not batched",
+        swaps.len()
+    );
+    assert!(!bg.poll_exact(), "nothing left to swap");
+    same_display(&sync, &bg);
+}
+
+/// A retessellation moves the mesh bounds by a tolerance; the display origin stays put
+/// (so unchanged objects keep their display data) and stays near the centre.
+#[test]
+fn the_display_origin_ignores_tessellation_jitter() {
+    let (lo, hi) = ([-30.2, -15.1, 0.0], [28.9, 13.7, 2.05]);
+    let o = crate::display_origin(lo, hi);
+    for d in [1e-4, -3e-4, 2e-3] {
+        let j = |p: [f64; 3]| p.map(|v| v + d);
+        assert_eq!(
+            crate::display_origin(j(lo), j(hi)),
+            o,
+            "jitter {d} moved the origin"
+        );
+    }
+    for i in 0..3 {
+        let c = (lo[i] + hi[i]) / 2.0;
+        assert!(
+            (o[i] - c).abs() <= (hi[0] - lo[0]) / 64.0,
+            "far from the centre"
+        );
+    }
+    assert_eq!(
+        crate::display_origin([1.0; 3], [1.0; 3]),
+        [1.0; 3],
+        "a point"
+    );
+}
