@@ -81,7 +81,7 @@ fn geometry_bounds(g: &Geometry) -> Option<[f64; 6]> {
 
 impl App {
     /// The union of the exact bounds of `rows` (indices into the displayed objects).
-    fn view_bounds(&self, rows: &[usize]) -> Option<(P3, P3)> {
+    pub(super) fn view_bounds(&self, rows: &[usize]) -> Option<(P3, P3)> {
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];

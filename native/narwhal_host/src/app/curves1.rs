@@ -36,6 +36,9 @@ mod center_mark_cmd;
 // RemoveControlPoint (#1291): a child module, so it shares this module's running-tool state.
 #[path = "remove_point.rs"]
 mod remove_point;
+// ShowEnds (#1457): a child module, so it shares this module's running-tool state.
+#[path = "show_ends.rs"]
+mod show_ends;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -79,6 +82,7 @@ pub(super) enum Kind {
     Symmetry,
     ExtendSrf,
     CenterMark,
+    ShowEnds,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -88,7 +92,7 @@ pub(super) enum Kind {
     Reparameterize,
 }
 
-const NAMES: [(&str, Kind); 42] = [
+const NAMES: [(&str, Kind); 43] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -124,6 +128,7 @@ const NAMES: [(&str, Kind); 42] = [
     ("Symmetry", Kind::Symmetry),
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
+    ("ShowEnds", Kind::ShowEnds),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -202,6 +207,8 @@ pub(super) struct Running {
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
+    /// ShowEnds' curves and what is shown of them.
+    show_ends: show_ends::Session,
     /// CenterMark's options.
     cmark: center_mark_cmd::Options,
     /// MergeSrf: its options and the document's tolerance.
@@ -646,6 +653,7 @@ impl Kind {
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
+            Kind::ShowEnds => r.show_ends.options(),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
@@ -774,6 +782,8 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.prompt(r.first.is_some()),
             // OURS prompt (#1428).
             Kind::CenterMark => "Select circles or arcs for center marks:",
+            // OURS prompts (#1457).
+            Kind::ShowEnds => r.show_ends.prompt(),
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -958,6 +968,7 @@ impl App {
             symmetry: Default::default(),
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
+            show_ends: Default::default(),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
@@ -987,6 +998,10 @@ impl App {
             Kind::ExtendSrf if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.extend_srf_object(&ids));
+            }
+            Kind::ShowEnds if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.show_ends_objects(&ids));
             }
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
@@ -1091,6 +1106,7 @@ impl App {
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
+            Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
             _ => Vec::new(),
         }
     }
@@ -1185,6 +1201,9 @@ impl App {
         }
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
+        }
+        if r.kind == Kind::ShowEnds && !r.show_ends.picks() {
+            return quiet();
         }
         if let (Kind::RemoveKnot, Some(id)) = (r.kind, r.first) {
             let Some(cam) = self.view_camera(x, y).copied() else {
@@ -1432,6 +1451,7 @@ impl App {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
             }
+            Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
@@ -1535,6 +1555,10 @@ impl App {
         if let Some((opt, value)) = match_option(&text, &options) {
             return self.curve_tool_option(&opt, value);
         }
+        if kind == Kind::ShowEnds && self.show_ends_goes_back(&text) {
+            return self.show_ends_input(&text);
+        }
+        let r = self.crv_tool.as_ref().expect("running");
         if kind == Kind::SrfPtGrid && !srf_pt_grid::wants_points(r) {
             return self.srf_pt_grid_count(&text);
         }
@@ -1629,6 +1653,7 @@ impl App {
         let name = r.kind.name();
         match (r.kind, opt) {
             (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
+            (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self
