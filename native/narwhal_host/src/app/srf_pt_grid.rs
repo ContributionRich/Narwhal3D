@@ -6,7 +6,12 @@
 //! last point of the grid creates the surface in one Undo step. The interpolation is
 //! `pure_core::srf_pt_grid`; the surface is handed to OCCT as a `brep_data` recipe, so
 //! it is never faceted.
-use super::{App, Changed, Running};
+//!
+//! SrfControlPtGrid (#1480) shares the flow: the points are the CONTROL points of one
+//! exact clamped uniform non-rational NURBS surface (OURS: uniform knots on 0..1 per
+//! direction, degrees lowered to the count minus one). `ClosedU`/`ClosedV`=Yes and
+//! `KeepPoints` say "not implemented yet" for it.
+use super::{App, Changed, Kind, Running};
 use crate::tess::P3;
 use narwhal_pure_core::srf_pt_grid::{self as sg, GridError, GridSurface, MAX_COUNT, MAX_DEGREE};
 use serde_json::{json, Value};
@@ -38,9 +43,13 @@ pub(super) fn options(r: &Running) -> Vec<String> {
     let mut out = vec![
         format!("DegreeU={}", g.degree[0]),
         format!("DegreeV={}", g.degree[1]),
-        format!("ClosedU={}", yn(g.closed[0])),
-        format!("ClosedV={}", yn(g.closed[1])),
     ];
+    if r.kind == Kind::SrfPtGrid {
+        out.push(format!("ClosedU={}", yn(g.closed[0])));
+        out.push(format!("ClosedV={}", yn(g.closed[1])));
+    } else {
+        out.push("KeepPoints=No".into());
+    }
     if !r.points.is_empty() {
         out.push("Undo".into());
     }
@@ -129,6 +138,7 @@ impl App {
         }
         let r = self.crv_tool.as_mut().expect("running");
         let d = r.grid.count.len();
+        let name = r.kind.name();
         let min = least(r.grid.closed[d]);
         let when = if r.grid.closed[d] { " when closed" } else { "" };
         match text.parse::<usize>() {
@@ -139,8 +149,8 @@ impl App {
             }
             _ => self.curve_tool_say(
                 format!(
-                    "SrfPtGrid: the number of points in {} is {min} to {MAX_COUNT}{when}",
-                    AXIS[d]
+                    "{}: the number of points in {} is {min} to {MAX_COUNT}{when}",
+                    name, AXIS[d]
                 ),
                 false,
             ),
@@ -149,10 +159,14 @@ impl App {
 
     pub(super) fn srf_pt_grid_option(&mut self, opt: &str, value: Option<String>) -> Changed {
         let r = self.crv_tool.as_mut().expect("running");
+        let name = r.kind.name();
         if opt == "Undo" {
             r.points.pop();
             self.sync();
             return super::quiet();
+        }
+        if r.kind == Kind::SrfControlPtGrid && !opt.starts_with("Degree") {
+            return self.curve_tool_say(format!("{name}: {opt} is not implemented yet"), false);
         }
         let d = usize::from(opt.ends_with('V'));
         if opt.starts_with("Degree") {
@@ -160,21 +174,18 @@ impl App {
                 Some(v) if (1..=MAX_DEGREE).contains(&v) => r.grid.degree[d] = v,
                 _ => {
                     return self.curve_tool_say(
-                        format!("SrfPtGrid: {opt} is a whole number from 1 to {MAX_DEGREE}"),
+                        format!("{name}: {opt} is a whole number from 1 to {MAX_DEGREE}"),
                         false,
                     )
                 }
             }
         } else {
             let Some(closed) = super::yes(value, r.grid.closed[d]) else {
-                return self.curve_tool_say(format!("SrfPtGrid: {opt} must be Yes or No"), false);
+                return self.curve_tool_say(format!("{name}: {opt} must be Yes or No"), false);
             };
             if closed && r.grid.count.get(d).is_some_and(|&n| n < least(true)) {
                 return self.curve_tool_say(
-                    format!(
-                        "SrfPtGrid: {opt}=Yes needs at least 3 points in {}",
-                        AXIS[d]
-                    ),
+                    format!("{name}: {opt}=Yes needs at least 3 points in {}", AXIS[d]),
                     false,
                 );
             }
@@ -194,9 +205,15 @@ impl App {
             return super::quiet();
         }
         let r = self.crv_tool.take().expect("running");
-        match self.srf_pt_grid_build(&r.points, &r.grid) {
+        let name = r.kind.name();
+        let built = if r.kind == Kind::SrfControlPtGrid {
+            self.srf_control_pt_grid_build(&r.points, &r.grid)
+        } else {
+            self.srf_pt_grid_build(&r.points, &r.grid)
+        };
+        match built {
             Ok(msg) => self.curve_tool_end(msg, true),
-            Err(e) => self.curve_tool_end(format!("SrfPtGrid: {e}. Nothing was created."), false),
+            Err(e) => self.curve_tool_end(format!("{name}: {e}. Nothing was created."), false),
         }
     }
 
@@ -215,15 +232,92 @@ impl App {
         })?;
         let geometry = super::super::exact_solid("SrfPtGrid", recipe(&s))?;
         self.add_named("SrfPtGrid", vec![geometry], vec![None])?;
-        let lowered: String = (0..2)
-            .filter(|&d| s.degree[d] < g.degree[d])
-            .map(|d| format!(", Degree{} lowered to {}", AXIS[d], s.degree[d]))
-            .collect();
         Ok(format!(
-            "Created a surface through {} x {} points{lowered}",
-            count[0], count[1]
+            "Created a surface through {} x {} points{}",
+            count[0],
+            count[1],
+            lowered(&s, g)
         ))
     }
+
+    /// SrfControlPtGrid: the points (a row along U at a time) are the control points.
+    fn srf_control_pt_grid_build(&mut self, points: &[P3], g: &Grid) -> Result<String, String> {
+        let s = control_grid(points, [g.count[0], g.count[1]], g.degree)?;
+        let geometry = super::super::exact_solid("SrfControlPtGrid", recipe(&s))?;
+        self.add_named("SrfControlPtGrid", vec![geometry], vec![None])?;
+        Ok(format!(
+            "Created a surface on {} x {} control points{}",
+            s.count[0],
+            s.count[1],
+            lowered(&s, g)
+        ))
+    }
+}
+
+/// ", DegreeU lowered to 1" for each direction whose degree was lowered.
+fn lowered(s: &GridSurface, g: &Grid) -> String {
+    (0..2)
+        .filter(|&d| s.degree[d] < g.degree[d])
+        .map(|d| format!(", Degree{} lowered to {}", AXIS[d], s.degree[d]))
+        .collect()
+}
+
+/// The clamped uniform knots (`count + degree + 1` values) on 0..1.
+fn uniform_knots(count: usize, degree: usize) -> Vec<f64> {
+    let spans = count - degree;
+    let mut k = vec![0.0; degree + 1];
+    k.extend((1..spans).map(|i| i as f64 / spans as f64));
+    k.extend(std::iter::repeat_n(1.0, degree + 1));
+    k
+}
+
+/// The surface whose control points are `points` (row-major, a row along U), degrees
+/// lowered to the counts minus one. Refuses a net with no area (every point on a line).
+fn control_grid(
+    points: &[P3],
+    count: [usize; 2],
+    degree: [usize; 2],
+) -> Result<GridSurface, String> {
+    let [nu, nv] = count;
+    if points.len() != nu * nv || nu < 2 || nv < 2 {
+        return Err("the counts and options do not fit together".into());
+    }
+    if points.iter().flatten().any(|c| !c.is_finite()) {
+        return Err("a point is not finite".into());
+    }
+    let size = points
+        .iter()
+        .map(|p| super::dist(*p, points[0]))
+        .fold(0.0, f64::max);
+    let far = points
+        .iter()
+        .copied()
+        .max_by(|a, b| super::dist(*a, points[0]).total_cmp(&super::dist(*b, points[0])))
+        .unwrap_or(points[0]);
+    let a = std::array::from_fn::<f64, 3, _>(|k| far[k] - points[0][k]);
+    let off_line = points.iter().any(|p| {
+        let b = std::array::from_fn::<f64, 3, _>(|k| p[k] - points[0][k]);
+        let c = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() > 1e-9 * size * size
+    });
+    if size == 0.0 || !off_line {
+        return Err("every point is on one line".into());
+    }
+    let degree = [degree[0].min(nu - 1), degree[1].min(nv - 1)];
+    let poles = (0..nu)
+        .flat_map(|i| (0..nv).map(move |j| points[j * nu + i]))
+        .collect();
+    Ok(GridSurface {
+        degree,
+        count,
+        knots: [uniform_knots(nu, degree[0]), uniform_knots(nv, degree[1])],
+        poles,
+        params: [Vec::new(), Vec::new()],
+    })
 }
 
 #[cfg(all(test, feature = "exact"))]
@@ -408,6 +502,77 @@ mod tests {
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.curve_tool_prompt().is_none());
         typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// SrfControlPtGrid: a 3 x 3 net with its middle point raised to z = 4 is the
+    /// biquadratic whose middle is at z = 4 B1(1/2)^2 = 1 exactly; the corners lie on it,
+    /// the raised control point does not; ONE Undo record.
+    #[test]
+    fn srfcontrolptgrid_points_are_the_control_points() {
+        let mut a = app();
+        let net: Vec<P3> = (0..3)
+            .flat_map(|j| {
+                (0..3).map(move |i| {
+                    [
+                        i as f64,
+                        j as f64 * 2.0,
+                        if (i, j) == (1, 1) { 4.0 } else { 0.0 },
+                    ]
+                })
+            })
+            .collect();
+        typed(&mut a, &format!("SrfControlPtGrid\n3\n3\n{}", lines(&net)));
+        assert_eq!(
+            last(&a),
+            "Created a surface on 3 x 3 control points, DegreeU lowered to 2, DegreeV lowered to 2"
+        );
+        let v = surface(&a, 0);
+        let s = &v["data"]["faces"][0]["surface"];
+        assert_eq!(s["poles"][1][1], json!([1.0, 2.0, 4.0]), "{v}");
+        assert_eq!(s["poles"][2][0], json!([2.0, 0.0, 0.0]), "row along U: {v}");
+        assert_on_surface(&a, 0, &[[0.0, 0.0, 0.0], [2.0, 4.0, 0.0], [1.0, 2.0, 1.0]]);
+        let [foot, ..] = crate::exact::nearest_face_frame(&shape(&a, 0), [1.0, 2.0, 4.0])
+            .unwrap()
+            .unwrap();
+        assert!(super::super::dist(foot, [1.0, 2.0, 1.0]) < 1e-9, "{foot:?}");
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty(), "one record");
+    }
+
+    /// Uniform clamped knots: 5 control points of degree 3 have one interior knot at 1/2.
+    #[test]
+    fn srfcontrolptgrid_knots_are_uniform_and_clamped() {
+        let mut a = app();
+        let net: Vec<P3> = (0..2)
+            .flat_map(|j| (0..5).map(move |i| [i as f64, j as f64, (i % 2) as f64]))
+            .collect();
+        typed(&mut a, &format!("SrfControlPtGrid\n5\n2\n{}", lines(&net)));
+        let v = surface(&a, 0);
+        let s = &v["data"]["faces"][0]["surface"];
+        assert_eq!(
+            s["knots_u"],
+            json!([0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]),
+            "{v}"
+        );
+        assert_eq!(s["knots_v"], json!([0.0, 1.0]), "{v}");
+        assert_eq!(s["degree_u"], 3);
+    }
+
+    /// KeepPoints is refused by name; a net on one line makes nothing.
+    #[test]
+    fn srfcontrolptgrid_refuses_by_name() {
+        let mut a = app();
+        typed(&mut a, "SrfControlPtGrid\nKeepPoints=Yes\n");
+        assert_eq!(
+            last(&a),
+            "SrfControlPtGrid: KeepPoints is not implemented yet"
+        );
+        typed(&mut a, "2\n2\n0,0,0\n1,0,0\n2,0,0\n3,0,0\n");
+        assert_eq!(
+            last(&a),
+            "SrfControlPtGrid: every point is on one line. Nothing was created."
+        );
         assert!(a.scene.doc.objects.is_empty());
     }
 

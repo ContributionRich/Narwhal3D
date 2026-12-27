@@ -84,6 +84,16 @@ pub(super) fn curvature(d1: P3, d2: P3) -> P3 {
 
 /// The comb of `c`: per knot span, its hairs (point, tip) and the tip polyline.
 pub(super) fn comb(c: &NurbsCurve, scale: f64, density: f64) -> Vec<Vec<P3>> {
+    let mut wires = Vec::new();
+    for (hairs, tips) in spans(c, scale, density) {
+        wires.extend(hairs);
+        wires.push(tips);
+    }
+    wires
+}
+
+/// Per knot span of `c`: its hairs (point, tip) and the tips in order.
+pub(super) fn spans(c: &NurbsCurve, scale: f64, density: f64) -> Vec<(Vec<Vec<P3>>, Vec<P3>)> {
     let Some(n) = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational) else {
         return Vec::new();
     };
@@ -100,22 +110,23 @@ pub(super) fn comb(c: &NurbsCurve, scale: f64, density: f64) -> Vec<Vec<P3>> {
     cuts.push(t1);
     let per = ((PER_SPAN as f64 * density).round() as usize).clamp(1, MAX_HAIRS);
     let per = per.min(MAX_HAIRS / cuts.len().max(1)).max(1);
-    let mut wires = Vec::new();
+    let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
         let mut tips = Vec::with_capacity(per + 1);
+        let mut hairs = Vec::with_capacity(per + 1);
         for i in 0..=per {
             let f = (i as f64 / per as f64).clamp(INSIDE, 1.0 - INSIDE);
             let t = a + (b - a) * f;
             let [p, d1, d2] = n.derivatives(t);
             let k = curvature(d1, d2);
             let tip = [0, 1, 2].map(|j| p[j] - k[j] * scale);
-            wires.push(vec![p, tip]);
+            hairs.push(vec![p, tip]);
             tips.push(tip);
         }
-        wires.push(tips);
+        out.push((hairs, tips));
     }
-    wires
+    out
 }
 
 impl App {

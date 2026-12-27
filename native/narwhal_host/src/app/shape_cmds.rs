@@ -28,9 +28,12 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 21] = [
+pub(super) const NAMES: [&str; 24] = [
+    "CutPlane",
     "NetworkSrf",
     "CurvatureGraph",
+    "ExtractCurvatureGraph",
+    "CreateUVCrv",
     "CurvatureGraphOff",
     "ExtrudeCrvAlongCrv",
     "FilletSrf",
@@ -55,6 +58,11 @@ pub(super) const NAMES: [&str; 21] = [
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
 fn hole_cmd(name: &str) -> bool {
     matches!(name, "MoveHole" | "CopyHole")
+}
+
+/// ExtractCurvatureGraph / CreateUVCrv (`graph_uv`): pick objects, then they run.
+fn picks_then_runs(name: &str) -> bool {
+    matches!(name, "ExtractCurvatureGraph" | "CreateUVCrv")
 }
 
 /// FilletSrf / ChamferSrf (`srf_fillet`): pick two surfaces with their side points.
@@ -87,6 +95,8 @@ pub(super) enum Stage {
     Fit,
     /// Fin: the height and options; Enter builds.
     Height,
+    /// CutPlane (`cut_plane`): the start, then the end, of each cutting line.
+    Cut,
 }
 
 pub(super) struct Running {
@@ -106,6 +116,8 @@ pub(super) struct Running {
     srf: super::srf_fillet::Picks,
     /// FitCrv: the typed tolerance (none: the document's).
     tolerance: Option<f64>,
+    /// CutPlane: the start of the line being picked.
+    cut: Option<P3>,
 }
 
 /// Sticky values between runs.
@@ -393,6 +405,9 @@ impl App {
             let msg = self.curv_graph_add(&picked);
             return Some(self.shapec_end(msg, false));
         }
+        if picks_then_runs(name) && !picked.is_empty() {
+            return Some(self.shapec_run_picked(name, &picked));
+        }
         if name == "ShowDir" && !picked.is_empty() {
             let msg = self.showdir_add(&picked);
             return Some(self.shapec_end(msg, false));
@@ -427,6 +442,7 @@ impl App {
                 "FilletCorners" => Stage::Radius,
                 "RemapCPlane" => Stage::Target,
                 "FitCrv" => Stage::Fit,
+                "CutPlane" => Stage::Cut,
                 _ => Stage::Solid,
             }
         };
@@ -441,6 +457,7 @@ impl App {
             hole: Default::default(),
             srf: Vec::new(),
             tolerance: None,
+            cut: None,
         });
         if self
             .shapec
@@ -479,6 +496,12 @@ impl App {
             ("LineThroughPt", Stage::Objects) => {
                 "Select point objects to fit a line through. Press Enter when done".to_string()
             }
+            ("ExtractCurvatureGraph", Stage::Objects) => {
+                "Select curves with the curvature graph on. Press Enter when done".to_string()
+            }
+            ("CreateUVCrv", Stage::Objects) => {
+                "Select a surface ( SubCrv ). Press Enter when done".to_string()
+            }
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
@@ -486,6 +509,10 @@ impl App {
                 "Select curves to fit {}. Press Enter when done",
                 self.fit_options(r)
             ),
+            (_, Stage::Cut) if r.cut.is_none() => {
+                "Start of cut plane ( 3Point ). Press Enter when done".to_string()
+            }
+            (_, Stage::Cut) => "End of cut plane".to_string(),
             (_, Stage::Fit) => format!("Fit options {}. Press Enter to fit:", self.fit_options(r)),
             ("Boss", Stage::Objects) => format!(
                 "Select closed planar curves for the bosses {}. Press Enter when done",
@@ -593,6 +620,43 @@ impl App {
         }
     }
 
+    /// ExtractCurvatureGraph / CreateUVCrv on the picked objects, ending the command.
+    fn shapec_run_picked(&mut self, name: &str, picked: &[String]) -> Changed {
+        let done = if name == "CreateUVCrv" {
+            self.create_uv_crv(picked)
+        } else {
+            self.extract_curvature_graph(picked)
+        };
+        match done {
+            Ok(msg) => self.shapec_end(msg, true),
+            Err(e) => self.shapec_end(e, false),
+        }
+    }
+
+    /// CutPlane: a line start, or its end (one cutting plane; the prompts repeat).
+    fn shapec_cut_point(&mut self, p: P3) -> Changed {
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        let Some(start) = r.cut.take() else {
+            r.cut = Some(p);
+            self.shapec_ask();
+            return quiet();
+        };
+        let picked = r.picked.clone();
+        let made = self.cut_plane_make(&picked, start, p);
+        let ok = made.is_ok();
+        self.hud
+            .cmd
+            .message(made.unwrap_or_else(|e| format!("CutPlane: {e}")));
+        self.shapec_ask();
+        if ok {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
     pub(super) fn shapec_cancel(&mut self) -> Changed {
         let name = self.shapec.as_ref().map_or("", |r| r.name);
         self.shapec_end(format!("{name} cancelled"), false)
@@ -603,7 +667,7 @@ impl App {
         Some(match self.shapec.as_ref()?.stage {
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
-            Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf => StepKind::Point,
+            Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf | Stage::Cut => StepKind::Point,
             Stage::Radius | Stage::Height => StepKind::Distance,
             Stage::Target | Stage::Fit => StepKind::Name,
         })
@@ -617,6 +681,13 @@ impl App {
         let name = r.name;
         match r.stage.clone() {
             Stage::Objects => {
+                if name == "CreateUVCrv" && word.eq_ignore_ascii_case("SubCrv") {
+                    self.hud
+                        .cmd
+                        .message("CreateUVCrv: SubCrv is not implemented yet");
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if name == "SimplifyCrv" && word.eq_ignore_ascii_case("SubCrv") {
                     self.hud
                         .cmd
@@ -682,6 +753,10 @@ impl App {
                     let msg = self.curv_graph_add(&picked);
                     return self.shapec_end(msg, false);
                 }
+                if picks_then_runs(name) {
+                    let picked = r.picked.clone();
+                    return self.shapec_run_picked(name, &picked);
+                }
                 if name == "ShowDir" {
                     let picked = r.picked.clone();
                     let msg = self.showdir_add(&picked);
@@ -691,6 +766,7 @@ impl App {
                     "FilletCorners" => Stage::Radius,
                     "RemapCPlane" => Stage::Target,
                     "FitCrv" => Stage::Fit,
+                    "CutPlane" => Stage::Cut,
                     _ => Stage::Solid,
                 };
                 if r.stage == Stage::Solid {
@@ -748,6 +824,28 @@ impl App {
                     self.shapec_fit()
                 } else {
                     self.shapec_fit_option(word)
+                }
+            }
+            Stage::Cut => {
+                if word.is_empty() {
+                    return self.shapec_end(String::new(), false);
+                }
+                if word.eq_ignore_ascii_case("3Point") {
+                    self.hud
+                        .cmd
+                        .message("CutPlane: 3Point is not implemented yet");
+                    self.shapec_ask();
+                    return quiet();
+                }
+                match super::round_hole::typed_point(word) {
+                    Some(p) => self.shapec_cut_point(p),
+                    None => {
+                        self.hud
+                            .cmd
+                            .message(format!("CutPlane: {word}: type a point, as 1,2,0"));
+                        self.shapec_ask();
+                        quiet()
+                    }
                 }
             }
             Stage::Solid if name == "ExtrudeCrvAlongCrv" => {
@@ -935,6 +1033,10 @@ impl App {
                 let name = self.shapec.as_ref().expect("running").name;
                 self.srf_click(name, x, y)
             }
+            Stage::Cut => match self.snapped(x, y) {
+                Some(p) => self.shapec_cut_point(p.point),
+                None => Changed::default(),
+            },
             Stage::Radius | Stage::Fit | Stage::Height => Changed::default(),
         }
     }
