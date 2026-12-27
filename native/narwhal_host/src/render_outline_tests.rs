@@ -2,7 +2,7 @@
 //! build each owner's edges once (O(N) work, not O(N^2)), and the edges equal the
 //! all-triangles [`super::outline_edges`].
 
-use super::{outline_edges, OutlineCache, OutlineEdge, Vertex};
+use super::{outline_edges, owner_groups, OutlineCache, OutlineEdge, Vertex};
 
 /// A closed box's 12 triangles at `at` (face normals), scale `s`.
 fn cube(at: [f32; 3], s: f32) -> Vec<[Vertex; 3]> {
@@ -34,9 +34,8 @@ fn cube(at: [f32; 3], s: f32) -> Vec<[Vertex; 3]> {
 }
 
 /// Edge buffers compared as the lines they draw (draw order does not change a frame).
-fn lines(e: &[OutlineEdge]) -> Vec<Vec<u32>> {
+fn lines<'a>(e: impl Iterator<Item = &'a OutlineEdge>) -> Vec<Vec<u32>> {
     let mut v: Vec<Vec<u32>> = e
-        .iter()
         .map(|g| {
             let mut w: Vec<u32> = g.ends.iter().flatten().map(|x| x.to_bits()).collect();
             w.extend(g.normals.iter().flatten().map(|x| x.to_bits()));
@@ -49,12 +48,23 @@ fn lines(e: &[OutlineEdge]) -> Vec<Vec<u32>> {
     v
 }
 
+/// Uploads `scene` (owners with their triangles, flattened in order) to `cache` and
+/// compares its edges with the all-triangles build.
 fn check(cache: &mut OutlineCache, scene: &[(u32, Vec<[Vertex; 3]>)]) {
-    let got = cache.rebuild(scene.iter().map(|(o, t)| (*o, &t[..])));
-    let all: Vec<_> = scene.iter().flat_map(|(_, t)| t.iter()).collect();
-    let want = outline_edges(all.into_iter());
+    let all: Vec<[Vertex; 3]> = scene.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    let owners: Vec<u32> = scene
+        .iter()
+        .flat_map(|(o, t)| std::iter::repeat_n(*o, t.len()))
+        .collect();
+    cache.rebuild(&owner_groups(&owners), |i| &all[i]);
+    let want = outline_edges(all.iter());
     assert!(!want.is_empty());
-    assert_eq!(lines(&got), lines(&want), "the edge buffer differs");
+    assert_eq!(cache.len(), want.len());
+    assert_eq!(
+        lines(cache.edges()),
+        lines(want.iter()),
+        "the edge buffer differs"
+    );
 }
 
 /// N solids arriving one at a time (one upload each): every owner's edges are built

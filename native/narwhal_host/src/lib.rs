@@ -182,6 +182,21 @@ pub const WIRE_REBUILD_FACTOR: f64 = 1.5;
 /// often (about six frames), so a drag or zoom over a big document keeps its frames.
 pub const EXACT_SWAP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The display origin (the GPU's f32 coordinates are relative to it) for scene bounds
+/// `lo..hi`: their centre snapped to a power-of-two cell about 1/64 of the extent
+/// (OURS). A retessellated solid moves the mesh bounds by a tolerance; an exact centre
+/// then moved every vertex of every object, so no per-object display data (outline
+/// edges) could be reused across uploads.
+pub fn display_origin(lo: tess::P3, hi: tess::P3) -> tess::P3 {
+    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+    let centre = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+    if !(extent.is_finite() && extent > 0.0) {
+        return centre;
+    }
+    let cell = (extent / 64.0).log2().ceil().exp2();
+    centre.map(|c| (c / cell).round() * cell)
+}
+
 /// OURS: the scale exact solids are first tessellated at, only to find the extents.
 const BOOTSTRAP_UNITS_PER_PIXEL: f64 = 1.0;
 
@@ -770,7 +785,7 @@ impl Scene {
 
     pub fn centre(&self) -> tess::P3 {
         tess::bounds(&self.shaded, &self.wires)
-            .map(|(lo, hi)| [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
+            .map(|(lo, hi)| display_origin(lo, hi))
             .unwrap_or([0.0; 3])
     }
 

@@ -209,3 +209,31 @@ fn arriving_solids_swap_in_batches() {
     assert!(!bg.poll_exact(), "nothing left to swap");
     same_display(&sync, &bg);
 }
+
+/// A retessellation moves the mesh bounds by a tolerance; the display origin stays put
+/// (so unchanged objects keep their display data) and stays near the centre.
+#[test]
+fn the_display_origin_ignores_tessellation_jitter() {
+    let (lo, hi) = ([-30.2, -15.1, 0.0], [28.9, 13.7, 2.05]);
+    let o = crate::display_origin(lo, hi);
+    for d in [1e-4, -3e-4, 2e-3] {
+        let j = |p: [f64; 3]| p.map(|v| v + d);
+        assert_eq!(
+            crate::display_origin(j(lo), j(hi)),
+            o,
+            "jitter {d} moved the origin"
+        );
+    }
+    for i in 0..3 {
+        let c = (lo[i] + hi[i]) / 2.0;
+        assert!(
+            (o[i] - c).abs() <= (hi[0] - lo[0]) / 64.0,
+            "far from the centre"
+        );
+    }
+    assert_eq!(
+        crate::display_origin([1.0; 3], [1.0; 3]),
+        [1.0; 3],
+        "a point"
+    );
+}
