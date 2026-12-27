@@ -340,7 +340,7 @@ fn an_applied_move_draws_moved_until_its_upload_lands() {
 /// that frame builds none -- and draws the pixels of silhouettes built when drawn.
 #[test]
 fn a_worker_build_brings_every_pane_s_silhouettes() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let mut a = scene(24, false);
     a.scene.maximize(false);
     assert!(a.scene.visible_views().len() > 1, "the four-view layout");
@@ -352,19 +352,19 @@ fn a_worker_build_brings_every_pane_s_silhouettes() {
         )
     });
     let frame = |r: &Renderer| {
-        let t = Offscreen::new(&gpu, w, h);
-        a.scene.draw(&gpu, r, &t.color_view, &t.depth_view);
-        t.read(&gpu)
+        let t = Offscreen::new(&dev, w, h);
+        a.scene.draw(&dev, r, &t.color_view, &t.depth_view);
+        t.read(&dev)
     };
-    let mut here = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut here);
-    let mut there = Renderer::new(&gpu, viewport_format(&gpu));
-    let mut w0 = BuildWorker::spawn(&gpu).unwrap();
+    let mut here = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut here);
+    let mut there = Renderer::new(&dev, viewport_format(&dev));
+    let mut w0 = BuildWorker::spawn(&dev).unwrap();
     w0.send_upload(there.begin_build(a.scene.upload_input(there.mode)));
     let Some(WorkerDone::Upload(b)) = w0.take() else {
         panic!("no build came back")
     };
-    there.commit(&gpu, *b);
+    there.commit(&dev, *b);
     let q = frame(&there);
     assert_eq!(
         there.silhouette_builds.get(),
@@ -385,9 +385,9 @@ fn a_worker_build_brings_every_pane_s_silhouettes() {
     // A pane whose camera moved after the build began rebuilds its own.
     let mut moved = a.scene.views[a.scene.visible_views()[0]].camera;
     moved.orbit(0.2, 0.1);
-    let t = Offscreen::new(&gpu, w, h);
+    let t = Offscreen::new(&dev, w, h);
     there.draw_view(
-        &gpu,
+        &dev,
         &moved,
         Mode::Shaded,
         &t.color_view,

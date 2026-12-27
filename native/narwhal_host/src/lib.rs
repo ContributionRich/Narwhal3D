@@ -916,7 +916,7 @@ impl Scene {
     /// Draws every visible view (the first clears the target).
     pub fn draw(
         &self,
-        gpu: &Gpu,
+        dev: &Gpu,
         renderer: &Renderer,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
@@ -926,11 +926,11 @@ impl Scene {
             .into_iter()
             .map(|k| (self.views[k].camera, self.views[k].mode))
             .collect();
-        renderer.prepare_silhouettes(gpu, &panes);
+        renderer.prepare_silhouettes(dev, &panes);
         for (i, k) in self.visible_views().into_iter().enumerate() {
             let v = &self.views[k];
             renderer.draw_view_grid(
-                gpu,
+                dev,
                 &v.camera,
                 v.mode,
                 v.grid_render(),
@@ -2662,7 +2662,7 @@ impl SceneCache {
     pub fn present(
         &mut self,
         scene: &Scene,
-        gpu: &Gpu,
+        dev: &Gpu,
         renderer: &Renderer,
         depth: &wgpu::TextureView,
         target: &wgpu::Texture,
@@ -2670,9 +2670,9 @@ impl SceneCache {
     ) {
         let size = (target.width(), target.height(), target.format());
         // Drawn already when the frame prepared it first (then only copied here).
-        self.prepare(scene, gpu, renderer, depth, size, view_format);
+        self.prepare(scene, dev, renderer, depth, size, view_format);
         let (tex, ..) = self.texture.as_ref().expect("cache texture");
-        let mut enc = gpu
+        let mut enc = dev
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("scene cache copy"),
@@ -2686,7 +2686,7 @@ impl SceneCache {
                 depth_or_array_layers: 1,
             },
         );
-        gpu.queue.submit([enc.finish()]);
+        dev.queue.submit([enc.finish()]);
     }
 
     /// Draws `scene` into the cache for a target of `size` (width, height, format) when
@@ -2695,7 +2695,7 @@ impl SceneCache {
     pub fn prepare(
         &mut self,
         scene: &Scene,
-        gpu: &Gpu,
+        dev: &Gpu,
         renderer: &Renderer,
         depth: &wgpu::TextureView,
         size: (u32, u32, wgpu::TextureFormat),
@@ -2707,7 +2707,7 @@ impl SceneCache {
             matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
         if !fits {
             let views: Vec<wgpu::TextureFormat> = view_format.into_iter().collect();
-            let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            let t = dev.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("scene cache"),
                 size: wgpu::Extent3d {
                     width: w,
@@ -2730,7 +2730,7 @@ impl SceneCache {
                 format: view_format,
                 ..Default::default()
             });
-            scene.draw(gpu, renderer, &view, depth);
+            scene.draw(dev, renderer, &view, depth);
             self.key = Some(key);
             self.scene_draws += 1;
         }

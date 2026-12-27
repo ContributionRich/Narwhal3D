@@ -3018,41 +3018,41 @@ impl Overlay {
     /// viewport pass left there.
     pub fn paint(
         &mut self,
-        gpu: &Gpu,
+        dev: &Gpu,
         ui: &mut HostUi,
         view: &wgpu::TextureView,
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        let list = self.prepare(gpu, ui, width, height)?;
-        self.paint_list(gpu, view, &list)
+        let list = self.prepare(dev, ui, width, height)?;
+        self.paint_list(dev, view, &list)
     }
 
     /// The overlay's CPU half (images registered, the paint list built): it needs no
     /// target, so a frame builds it before it waits for a window image (OURS).
     pub fn prepare(
         &mut self,
-        gpu: &Gpu,
+        dev: &Gpu,
         ui: &mut HostUi,
         width: u32,
         height: u32,
     ) -> Result<PaintList, String> {
-        self.register_pending(gpu, ui);
+        self.register_pending(dev, ui);
         self.list(ui, width, height)
     }
 
     /// Paints a [`Overlay::prepare`]d list into `view`.
     pub fn paint_list(
         &mut self,
-        gpu: &Gpu,
+        dev: &Gpu,
         view: &wgpu::TextureView,
         list: &PaintList,
     ) -> Result<(), String> {
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let mut enc = dev.device.create_command_encoder(&Default::default());
         self.painter
-            .paint(&gpu.device, &gpu.queue, &mut enc, view, list, None)
+            .paint(&dev.device, &dev.queue, &mut enc, view, list, None)
             .map_err(|e| format!("ui paint: {e:?}"))?;
-        gpu.queue.submit([enc.finish()]);
+        dev.queue.submit([enc.finish()]);
         Ok(())
     }
 }

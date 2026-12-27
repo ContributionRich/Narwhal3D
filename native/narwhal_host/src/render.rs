@@ -1621,7 +1621,7 @@ impl Renderer {
     /// [`Renderer::draw_view_grid`] would otherwise rebuild one after another (the frame
     /// an upload lands rebuilds them all). OURS. MEASURED 1000 selected solids: 4-8 ms a
     /// pane, four panes in a row 20+ ms. The buffers are the ones the views build.
-    pub fn prepare_silhouettes(&self, gpu: &Gpu, panes: &[(Camera, Mode)]) {
+    pub fn prepare_silhouettes(&self, dev: &Gpu, panes: &[(Camera, Mode)]) {
         let _t = crate::perf::span("sil:prepare");
         let mut jobs = Vec::new();
         for (cam, mode) in panes {
@@ -1643,7 +1643,7 @@ impl Renderer {
             // One pane (or none) gains nothing from a thread; the view builds its own.
             for (key, sig, groups, eye, f, parallel) in jobs {
                 let built = groups
-                    .and_then(|g| Self::upload(gpu, &silhouette_vertices(&g, eye, f, parallel)));
+                    .and_then(|g| Self::upload(dev, &silhouette_vertices(&g, eye, f, parallel)));
                 self.store_silhouette(key, sig, built);
             }
             return;
@@ -1665,7 +1665,7 @@ impl Renderer {
                 .collect()
         });
         for ((key, sig, ..), v) in jobs.into_iter().zip(built) {
-            let buffer = v.and_then(|v| Self::upload(gpu, &v));
+            let buffer = v.and_then(|v| Self::upload(dev, &v));
             self.store_silhouette(key, sig, buffer);
         }
     }
@@ -1683,7 +1683,7 @@ impl Renderer {
     /// drawn with their image instead).
     pub fn set_scene_skipping(
         &mut self,
-        gpu: &Gpu,
+        dev: &Gpu,
         origin: P3,
         shaded: &Shaded,
         colors: &[[f32; 4]],
@@ -1699,7 +1699,7 @@ impl Renderer {
             skip,
             &self.selected_owner,
         );
-        self.commit_scene(gpu, part);
+        self.commit_scene(dev, part);
     }
 
     /// Takes a scene built off the renderer ([`scene_part`]): only GPU buffers are made.
@@ -3316,12 +3316,12 @@ pub fn build(job: BuildJob) -> SceneBuild {
 
 impl Renderer {
     /// Uploads `input` now (built on this thread).
-    pub fn upload_now(&mut self, gpu: &Gpu, mut input: UploadInput) {
+    pub fn upload_now(&mut self, dev: &Gpu, mut input: UploadInput) {
         self.ui_builds += 1;
         // On this thread the panes build their own silhouettes when drawn.
         input.panes.clear();
         let job = self.begin_build(input);
-        self.commit(gpu, build(job));
+        self.commit(dev, build(job));
     }
 
     /// Takes the caches an upload updates, with its input (the renderer keeps drawing
@@ -3340,24 +3340,24 @@ impl Renderer {
     }
 
     /// Swaps in a built upload: GPU buffers are made from its arrays (no CPU building).
-    pub fn commit(&mut self, gpu: &Gpu, b: SceneBuild) {
+    pub fn commit(&mut self, dev: &Gpu, b: SceneBuild) {
         let _t = crate::perf::span("commit");
         self.caches_away = false;
         self.selected_owner = b.selected_owner;
         self.uploaded_selection = b.selected;
         drop_later(std::mem::replace(&mut self.outline_cache, b.outline));
         self.hull_cache = b.hull;
-        self.commit_scene(gpu, b.scene);
+        self.commit_scene(dev, b.scene);
         self.outline_generation += 1;
         self.selected_outline_work += b.selected_outline_work;
         drop_later(std::mem::replace(
             &mut self.selected_outline,
             b.selected_outline,
         ));
-        self.commit_wires(gpu, b.wires);
+        self.commit_wires(dev, b.wires);
         self.wires_rendered = b
             .rendered_buffer
-            .unwrap_or_else(|| Self::upload(gpu, &b.rendered.0));
+            .unwrap_or_else(|| Self::upload(dev, &b.rendered.0));
         self.wire_runs.rendered = b.rendered.1;
         self.builds_committed += 1;
         if self.end_moving_at.is_some_and(|s| b.seq >= s) {
@@ -3377,7 +3377,7 @@ impl Renderer {
             };
             let buffer = p
                 .buffer
-                .unwrap_or_else(|| p.vertices.and_then(|v| Self::upload(gpu, &v)));
+                .unwrap_or_else(|| p.vertices.and_then(|v| Self::upload(dev, &v)));
             self.store_silhouette(p.key, sig, buffer);
         }
     }
