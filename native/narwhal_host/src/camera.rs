@@ -38,6 +38,8 @@ pub struct Camera {
     pub y0: f64,
     /// The view's construction plane: origin, x, y, z (unit, right-handed).
     pub cplane: [P3; 4],
+    /// The lens length in mm on the [`SENSOR_MM`] sensor (PerspectiveAngle, #1494).
+    pub lens: f64,
 }
 
 /// The world Top construction plane.
@@ -246,6 +248,7 @@ impl Camera {
             x0: 0.0,
             y0: 0.0,
             cplane: CPLANE_TOP,
+            lens: LENS_MM,
         }
     }
 
@@ -321,7 +324,31 @@ impl Camera {
 
     /// Tangent of half the field of view across the larger side.
     fn half_tan(&self) -> f64 {
-        VIEWPORT_ZOOM * SENSOR_MM / (2.0 * LENS_MM)
+        VIEWPORT_ZOOM * SENSOR_MM / (2.0 * self.lens)
+    }
+
+    /// The viewport's shorter over longer region side (1 for an empty region).
+    fn short_over_long(&self) -> f64 {
+        let (w, h) = self.region_size();
+        match w.min(h) > 0.0 {
+            true => w.min(h) / w.max(h),
+            false => 1.0,
+        }
+    }
+
+    /// Half the angle of view across the viewport's SHORTER side, in degrees
+    /// (PerspectiveAngle, #1494).
+    pub fn half_angle_deg(&self) -> f64 {
+        (self.half_tan() * self.short_over_long())
+            .atan()
+            .to_degrees()
+    }
+
+    /// Sets the lens so half the angle of view across the shorter side is `degrees`
+    /// (0 < degrees < 90); eye and target stay.
+    pub fn set_half_angle_deg(&mut self, degrees: f64) {
+        let half_tan = degrees.to_radians().tan() / self.short_over_long();
+        self.lens = VIEWPORT_ZOOM * SENSOR_MM / (2.0 * half_tan);
     }
 
     /// MEASURED (parity frame/pick at 1920x1200 and 2560x1348: the same pixels pick the
