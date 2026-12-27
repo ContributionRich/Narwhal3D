@@ -109,3 +109,34 @@ fn stored_normals_and_ngons_follow_the_turned_faces() {
     assert!(near(&fixed.vertices, &right.vertices), "{fixed:?}");
     assert_eq!(fixed.ngons, right.ngons);
 }
+
+#[test]
+fn a_new_mesh_can_have_vertex_normals() {
+    if !require_opennurbs() {
+        return;
+    }
+    let roof = [
+        [0., 0., 0.],
+        [1., 0., 1.],
+        [1., 1., 1.],
+        [0., 1., 0.],
+        [2., 0., 0.],
+        [2., 1., 0.],
+    ];
+    let faces = [[0, 1, 2, 3], [1, 4, 5, 2]];
+    let plain = testing::mesh_parts(&build::mesh(&roof, &faces).unwrap()).unwrap();
+    assert!(plain.normals.is_empty());
+    let bytes = build::mesh_with_vertex_normals(&roof, &faces).unwrap();
+    let parts = testing::mesh_parts(&bytes).unwrap();
+    assert_eq!(parts.faces, plain.faces);
+    let h = 0.5f64.sqrt();
+    let want = [[-h, 0., h], [0., 0., 1.], [h, 0., h]];
+    for (k, w) in [(0, 0), (3, 0), (1, 1), (2, 1), (4, 2), (5, 2)] {
+        let n: [f64; 3] = parts.normals[k];
+        assert!(
+            (0..3).all(|i| (n[i] - want[w][i]).abs() < 1e-6),
+            "{k} {n:?}"
+        );
+    }
+    assert!(build::mesh_with_vertex_normals(&roof, &[]).is_err());
+}

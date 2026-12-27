@@ -2785,6 +2785,20 @@ pub mod build {
         let quads: Vec<u32> = faces.iter().flatten().copied().collect();
         Ok(ffi::build_mesh(&flat, &quads)?.into())
     }
+    /// The same with face and vertex normals computed from the faces and stored. Additive
+    /// (narwhal_host MeshPolyline and MeshTorus).
+    pub fn mesh_with_vertex_normals(
+        vertices: &[[f64; 3]],
+        faces: &[[u32; 4]],
+    ) -> Result<Arc<[u8]>> {
+        let plain = mesh(vertices, faces)?;
+        let b = ffi::mesh_rebuild_normals(&plain)?;
+        // A leading 1 announces the changed archive.
+        Ok(match b.split_first() {
+            Some((1, rest)) => rest.into(),
+            _ => plain,
+        })
+    }
     /// The openNURBS version the archives are written with (`ON::Version()`), as a
     /// standalone object encoding records it beside the bytes.
     pub fn opennurbs_version() -> Result<i32> {

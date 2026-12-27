@@ -130,6 +130,7 @@ pub mod mesh_holes;
 pub mod mesh_orient;
 pub mod mesh_pieces;
 pub mod mesh_quadrics;
+pub mod mesh_polyline;
 pub mod mesh_quads;
 pub mod mesh_sphere;
 mod metadata_ffi;
