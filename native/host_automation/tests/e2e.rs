@@ -1177,15 +1177,11 @@ fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
             .to_string()
     };
     let before = r.doc.undo_count();
-    let done = r.model(
-        "ut2",
-        attrs(&id, json!({"part":"A-1","note":"first"})),
-        true,
-    );
+    let done = r.model("ut2", attrs(&id, json!({"sku":"A-1","note":"first"})), true);
     assert_eq!(done["is_error"], false, "{done}");
     assert_eq!(r.doc.undo_count(), before + 1, "one Undo record");
     let id = published(&done);
-    assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-1"));
+    assert_eq!(lookup(&r, &id, "sku").as_deref(), Some("A-1"));
     assert_eq!(lookup(&r, &id, "note").as_deref(), Some("first"));
     assert_eq!(
         lookup(&r, &id, "Part").as_deref(),
@@ -1193,33 +1189,31 @@ fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
         "untouched keys stay"
     );
     assert_eq!(
-        done["output"]["objects"][0]["attributes"]["user_text"]["part"],
+        done["output"]["objects"][0]["attributes"]["user_text"]["sku"],
         "A-1"
     );
 
-    let done = r.model("ut3", attrs(&id, json!({"note":null,"part":"A-2"})), true);
+    let done = r.model("ut3", attrs(&id, json!({"note":null,"sku":"A-2"})), true);
     let id = published(&done);
     assert_eq!(lookup(&r, &id, "note"), None, "null removes the key");
-    assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-2"));
+    assert_eq!(lookup(&r, &id, "sku").as_deref(), Some("A-2"));
 
-    // The wire protocol maps every validation failure to invalid_arguments; the limits are
-    // named in the tool schema and the specific codes are pinned in automation_core.
     for (rid, edits) in [
         ("ut4", json!({"k":"v".repeat(1025)})),
         ("ut5", json!({"":"v"})),
         ("ut7", json!({"k".repeat(65):"v"})),
     ] {
         let n = r.doc.undo_count();
-        let refused = r.err(
+        let refused = r.ok(
             "narwhal.model",
             json!({"request_id":rid,"batch":attrs(&id, edits)}),
         );
-        assert_eq!(refused, "invalid_arguments");
+        assert_eq!(refused["status"], "refused", "{refused}");
         assert_eq!(r.doc.undo_count(), n, "a refusal records nothing");
     }
-    let unapproved = r.model("ut6", attrs(&id, json!({"part":"never"})), false);
+    let unapproved = r.model("ut6", attrs(&id, json!({"sku":"never"})), false);
     assert_ne!(unapproved["is_error"], false, "{unapproved}");
-    assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-2"));
+    assert_eq!(lookup(&r, &id, "sku").as_deref(), Some("A-2"));
 }
 
 fn kinds(v: &Value) -> Vec<String> {
@@ -2354,4 +2348,223 @@ fn block_refusals_name_the_block_and_change_nothing() {
     }
     assert_eq!(r.doc.undo_count(), undos);
     assert_eq!(r.doc.blocks().len(), 1);
+}
+
+fn attributes_step(id: &str, source: &str, mut action: Value) -> Value {
+    action["op"] = json!("attributes");
+    action["source"] = json!(source);
+    json!({"id":id,"name":id,"publish":true,"replace":source,"action":action})
+}
+
+fn user_text(doc: &Document, id: &str, key: &str) -> Option<String> {
+    doc.object(Id::parse_uuid(id).unwrap())?
+        .attributes
+        .user_strings
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+}
+
+fn saved_and_reopened(doc: &mut Document, name: &str) -> Document {
+    let dir = Scratch::new(name);
+    let path = dir.0.join("attributes.3dm");
+    doc.save_3dm(&path).unwrap();
+    Document::open_3dm(&path).unwrap()
+}
+
+/// #1259 acceptance 2 and 3: one batch names two objects and gives each two user-text keys
+/// as one Undo step; the writes and a later key removal are in the saved .3dm.
+#[test]
+fn attributes_of_two_objects_are_one_undo_step_and_survive_3dm() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let a = new_box(&mut r, "w1", [0.0; 3]);
+    let b = new_box(&mut r, "w2", [20.0, 0.0, 0.0]);
+    let write = |id: &str, source: &str, name: &str| {
+        attributes_step(
+            id,
+            source,
+            json!({"name":name,"user_text":{"part":name,"material":"steel"}}),
+        )
+    };
+    let before = r.doc.undo_count();
+    let done = r.model(
+        "w3",
+        json!({"label":"Name","steps":[write("a", &a, "Left"), write("b", &b, "Right")]}),
+        true,
+    );
+    assert_eq!(done["is_error"], false, "{done}");
+    assert_eq!(r.doc.undo_count(), before + 1, "one Undo step");
+    let written = |doc: &Document| {
+        for (id, name) in [(&a, "Left"), (&b, "Right")] {
+            let o = doc.object(Id::parse_uuid(id).unwrap()).unwrap();
+            assert_eq!(o.attributes.name, name);
+            assert_eq!(user_text(doc, id, "part").as_deref(), Some(name));
+            assert_eq!(user_text(doc, id, "material").as_deref(), Some("steel"));
+        }
+    };
+    written(&r.doc);
+    written(&saved_and_reopened(&mut r.doc, "attrs-two"));
+    // A .3dm file compares keys without case: "part" takes the place of the box's "Part".
+    assert_eq!(user_text(&r.doc, &a, "Part"), None);
+
+    r.doc.undo().unwrap();
+    for id in [&a, &b] {
+        assert_eq!(user_text(&r.doc, id, "part"), None, "one Undo takes both");
+        assert_eq!(user_text(&r.doc, id, "material"), None);
+    }
+    r.doc.redo().unwrap();
+
+    let remove = attributes_step("r", &a, json!({"user_text":{"material":null}}));
+    let done = r.model("w4", json!({"label":"Remove","steps":[remove]}), true);
+    assert_eq!(done["is_error"], false, "{done}");
+    let reopened = saved_and_reopened(&mut r.doc, "attrs-removed");
+    assert_eq!(user_text(&reopened, &a, "material"), None);
+    assert_eq!(user_text(&reopened, &a, "part").as_deref(), Some("Left"));
+    assert_eq!(
+        user_text(&reopened, &b, "material").as_deref(),
+        Some("steel")
+    );
+}
+
+/// #1259 acceptance 4: nothing is written without approval, and a value over a size limit
+/// is refused with the limit named.
+#[test]
+fn attribute_writes_need_approval_and_oversize_values_name_the_limit() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let a = new_box(&mut r, "l1", [0.0; 3]);
+    let state = r.doc.edit_state();
+    let batch = |action: Value| json!({"label":"Set","steps":[attributes_step("a", &a, action)]});
+
+    let staged = r.ok(
+        "narwhal.model",
+        json!({"request_id":"l2","batch":batch(json!({"name":"Never"}))}),
+    );
+    assert_eq!(staged["status"], "awaiting_local_review");
+    assert_eq!(
+        r.doc.edit_state(),
+        state,
+        "nothing is written before review"
+    );
+    let facts = r.facts.clone();
+    r.auto.decide(&mut r.doc, &facts, false).unwrap();
+    assert_eq!(r.doc.edit_state(), state, "a denied write changes nothing");
+
+    let many: serde_json::Map<String, Value> =
+        (0..17).map(|i| (format!("k{i}"), json!("v"))).collect();
+    for (rid, action, code) in [
+        (
+            "l3",
+            json!({"name":"n".repeat(97)}),
+            "attributes_name_over_96_bytes",
+        ),
+        (
+            "l4",
+            json!({"user_text":{"k":"v".repeat(1025)}}),
+            "user_text_value_over_1024_bytes",
+        ),
+        (
+            "l5",
+            json!({"user_text":{"k".repeat(65):"v"}}),
+            "invalid_user_text_key_1_to_64_bytes",
+        ),
+        ("l6", json!({"user_text":many}), "user_text_over_16_keys"),
+    ] {
+        let v = r.ok(
+            "narwhal.model",
+            json!({"request_id":rid,"batch":batch(action)}),
+        );
+        assert_eq!(v["status"], "refused", "{v}");
+        assert_eq!(v["code"], code);
+        assert!(r.auto.pending_review().is_none());
+    }
+    assert_eq!(r.doc.edit_state(), state);
+}
+
+/// A write is refused before review for each unavailable object or target layer.
+#[test]
+fn attribute_write_refusals_change_nothing() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let member = new_box(&mut r, "n1", [0.0; 3]);
+    create_block(&mut r, "n2", "Bolt", [0.0; 3], &[&member]);
+    let free = new_box(&mut r, "n3", [20.0, 0.0, 0.0]);
+    let free_id = Id::parse_uuid(&free).unwrap();
+    let ask = |r: &mut Rig, rid: &str, source: &str, action: Value| {
+        let state = r.doc.edit_state();
+        let v = r.ok(
+            "narwhal.model",
+            json!({"request_id":rid,
+                "batch":{"label":"Set","steps":[attributes_step("a", source, action)]}}),
+        );
+        assert_eq!(v["status"], "refused", "{v}");
+        assert!(r.auto.pending_review().is_none());
+        assert_eq!(r.doc.edit_state(), state);
+        v["code"].as_str().unwrap().to_string()
+    };
+    let name = || json!({"name":"X"});
+    let unknown = "00000000-0000-4000-8000-00000000beef";
+    assert_eq!(ask(&mut r, "y1", unknown, name()), "object_not_found");
+    assert_eq!(ask(&mut r, "y2", &member, name()), "object_is_block_member");
+    assert_eq!(
+        ask(&mut r, "y3", &free, json!({"layer_id":unknown})),
+        "layer_not_found"
+    );
+
+    // The object's own layer locked, then hidden.
+    let layer = r.doc.layers()[0].clone();
+    for (rid, locked, visible, code) in [
+        ("y4", true, true, "object_locked"),
+        ("y5", false, false, "object_hidden"),
+    ] {
+        let mut tx = r.doc.begin("layer");
+        tx.set_layer(narwhal_host_document::Layer {
+            locked,
+            visible,
+            ..layer.clone()
+        })
+        .unwrap();
+        tx.commit();
+        assert_eq!(ask(&mut r, rid, &free, name()), code);
+        r.doc.undo().unwrap();
+    }
+    // The object itself locked or hidden, on a visible, unlocked layer.
+    for (rid, locked, code) in [
+        ("y6", true, "object_locked"),
+        ("y7", false, "object_hidden"),
+    ] {
+        let mut o = r.doc.object(free_id).unwrap().clone();
+        if locked {
+            o.attributes.set_locked(true).unwrap();
+        } else {
+            o.attributes.set_hidden(true).unwrap();
+        }
+        let mut tx = r.doc.begin("mode");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        assert_eq!(ask(&mut r, rid, &free, name()), code);
+        r.doc.undo().unwrap();
+    }
+    // A locked target layer.
+    let target = narwhal_host_document::Layer {
+        id: Id::new_random(),
+        name: "Fixed".into(),
+        locked: true,
+        ..layer
+    };
+    let target_id = target.id.to_uuid_string();
+    let mut tx = r.doc.begin("target");
+    tx.add_layer(target).unwrap();
+    tx.commit();
+    assert_eq!(
+        ask(&mut r, "y8", &free, json!({"layer_id":target_id})),
+        "target_layer_locked"
+    );
 }
