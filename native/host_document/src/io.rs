@@ -37,6 +37,18 @@ pub(crate) const CURVE_CLASSES: [&str; 7] = [
 
 /// openNURBS unit system -> the OCCT STEP unit name (occt_backend.STEP_UNITS); refused for
 /// units STEP cannot declare.
+/// The OCCT STEP read [`crate::Transaction::import_step_with`] delegates: (path, STEP
+/// unit) -> the file's top-level items as exact BinTools pieces.
+pub type StepReader<'a> =
+    &'a mut dyn FnMut(&Path, &str) -> std::result::Result<Vec<Vec<u8>>, String>;
+
+/// The in-process OCCT STEP read: `path`'s top-level items, numbers in `unit`
+/// ([`step_unit`]), each as exact BinTools bytes. A host should run this in a supervised
+/// worker (a reader fault on a damaged file ends that process, not the caller).
+pub fn read_step_pieces(path: &Path, unit: &str) -> Result<Vec<Vec<u8>>> {
+    occt::step_import(path, unit)
+}
+
 pub fn step_unit(units: u32) -> Result<&'static str> {
     Ok(match units {
         1 => "UM",
@@ -221,8 +233,22 @@ impl Document {
     /// A STEP file's items as exact masters (numbers in the document's units), each with its
     /// document form (exact openNURBS form when it builds, else the app's proxy), on `layer`.
     pub(crate) fn objects_from_step(&self, path: &Path, layer: Id) -> Result<Vec<Object>> {
+        self.objects_from_step_with(path, layer, &mut |p, u| {
+            read_step_pieces(p, u).map_err(|e| e.message().to_string())
+        })
+    }
+
+    /// [`Document::objects_from_step`] with the OCCT read done by `reader` (path, STEP
+    /// unit -> exact BinTools pieces): the host runs it in a supervised worker process so a
+    /// reader fault on a damaged file is a refusal by name, never a crash of the app.
+    pub(crate) fn objects_from_step_with(
+        &self,
+        path: &Path,
+        layer: Id,
+        reader: StepReader<'_>,
+    ) -> Result<Vec<Object>> {
         let unit = step_unit(self.units().0)?;
-        let shapes = occt::step_import(path, unit)?;
+        let shapes = reader(path, unit).map_err(Error::new)?;
         shapes
             .into_iter()
             .map(|s| self.object_from_master(Master::measure(s.into())?, layer, None))

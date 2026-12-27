@@ -96,15 +96,26 @@ fn worker() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Replays `recipe` in the supervised worker; its exact BinTools bytes.
-pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
-    if recipe.len() > MAX_INPUT {
-        return Err("supervised replay: the recipe is too large".into());
-    }
-    let supervisor = supervisor().ok_or(
-        "exact Cap / tapered extrusion needs the geometry supervisor \
-         (narwhal-converter-supervisor), which was not found",
-    )?;
+/// MEASURED nothing: OURS. A file import may be large and slow, so its worker gets more
+/// time and memory than a recipe replay; a damaged file still ends only that worker.
+const IMPORT_TIMEOUT_MS: u64 = 300_000;
+const IMPORT_MEMORY_MIB: u64 = 8192;
+/// OURS: the largest exact result an import worker may hand back.
+const MAX_IMPORT_RESULT: usize = 1 << 30;
+
+/// One request to the worker: the files `request` writes into a private directory, the
+/// result file the worker writes there, and its size limit.
+fn run(
+    what: &str,
+    timeout_ms: u64,
+    memory_mib: u64,
+    request: &[(&str, &[u8])],
+    result: &str,
+    max_result: usize,
+) -> Result<Vec<u8>, String> {
+    let supervisor = supervisor().ok_or(format!(
+        "{what} needs the geometry supervisor (narwhal-converter-supervisor), which was not found"
+    ))?;
     let worker = worker().ok_or("the supervised geometry worker executable was not found")?;
     let dir = std::env::temp_dir().join(format!(
         "narwhal-geometry-{}-{}",
@@ -113,9 +124,11 @@ pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    std::fs::create_dir(&dir).map_err(|e| format!("supervised replay: {e}"))?;
-    let result = (|| -> Result<Vec<u8>, String> {
-        std::fs::write(dir.join("recipe.json"), recipe).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let out = (|| -> Result<Vec<u8>, String> {
+        for (name, bytes) in request {
+            std::fs::write(dir.join(name), bytes).map_err(|e| e.to_string())?;
+        }
         // The supervisor clears the environment: pass only what the worker needs to load.
         let environment: BTreeMap<String, String> = ["LD_LIBRARY_PATH", "NARWHAL_OCCT_LIB_DIR"]
             .iter()
@@ -123,20 +136,99 @@ pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
             .collect();
         narwhal_application_core::run_leased(
             &supervisor.to_string_lossy(),
-            TIMEOUT_MS,
-            MEMORY_MIB,
+            timeout_ms,
+            memory_mib,
             environment,
             vec![worker.to_string_lossy().into_owned(), WORKER_ARG.into()],
             &dir.to_string_lossy(),
         )?;
-        let out = std::fs::read(dir.join("result.brep")).map_err(|e| e.to_string())?;
-        if out.is_empty() || out.len() > MAX_INPUT {
-            return Err("supervised replay: the result size is out of range".into());
+        let out = std::fs::read(dir.join(result)).map_err(|e| e.to_string())?;
+        if out.is_empty() || out.len() > max_result {
+            return Err("the result size is out of range".into());
         }
         Ok(out)
     })();
     let _ = std::fs::remove_dir_all(&dir);
-    result.map_err(|e| format!("supervised replay: {e}"))
+    out
+}
+
+/// Replays `recipe` in the supervised worker; its exact BinTools bytes.
+pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
+    if recipe.len() > MAX_INPUT {
+        return Err("supervised replay: the recipe is too large".into());
+    }
+    run(
+        "exact Cap / tapered extrusion",
+        TIMEOUT_MS,
+        MEMORY_MIB,
+        &[("recipe.json", recipe.as_bytes())],
+        "result.brep",
+        MAX_INPUT,
+    )
+    .map_err(|e| format!("supervised replay: {e}"))
+}
+
+/// The pieces a worker hands back: a u32 count, then each piece as a u64 length and its
+/// bytes (little-endian).
+fn pack_pieces(pieces: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = (pieces.len() as u32).to_le_bytes().to_vec();
+    for p in pieces {
+        out.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        out.extend_from_slice(p);
+    }
+    out
+}
+
+fn unpack_pieces(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let n = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let mut at = 4usize;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let len = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
+        at += 8;
+        let len = usize::try_from(len).ok()?;
+        out.push(bytes.get(at..at.checked_add(len)?)?.to_vec());
+        at += len;
+    }
+    (at == bytes.len()).then_some(out)
+}
+
+/// The OCCT STEP read ([`narwhal_host_document::read_step_pieces`]) in the supervised
+/// worker: a reader fault, a hang or a runaway allocation on a damaged file ends that
+/// worker and is refused by name here; the app keeps running. There is no in-process
+/// fallback.
+pub fn step_import(path: &Path, unit: &str) -> Result<Vec<Vec<u8>>, String> {
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let text = path
+        .to_str()
+        .ok_or("refused: the STEP file path is not text")?;
+    let request = serde_json::json!({"path": text, "unit": unit}).to_string();
+    let bytes = run(
+        "STEP import",
+        IMPORT_TIMEOUT_MS,
+        IMPORT_MEMORY_MIB,
+        &[("step.json", request.as_bytes())],
+        "pieces.bin",
+        MAX_IMPORT_RESULT,
+    )
+    .map_err(|e| format!("refused: the STEP file could not be read ({e})"))?;
+    unpack_pieces(&bytes).ok_or_else(|| "refused: the STEP reader returned malformed pieces".into())
+}
+
+/// One worker request: a STEP read when the directory holds `step.json`, else a replay.
+fn serve_one(dir: &Path) -> Result<(), String> {
+    if let Ok(request) = std::fs::read(dir.join("step.json")) {
+        let v: Value = serde_json::from_slice(&request).map_err(|e| e.to_string())?;
+        let path = v["path"].as_str().ok_or("step.json: no path")?;
+        let unit = v["unit"].as_str().ok_or("step.json: no unit")?;
+        let pieces = narwhal_host_document::read_step_pieces(Path::new(path), unit)
+            .map_err(|e| e.message().to_string())?;
+        return std::fs::write(dir.join("pieces.bin"), pack_pieces(&pieces))
+            .map_err(|e| e.to_string());
+    }
+    let recipe = std::fs::read_to_string(dir.join("recipe.json")).map_err(|e| e.to_string())?;
+    let bytes = crate::exact::replay_flags(&recipe, REPLAY_FLAG_SUPERVISED)?;
+    std::fs::write(dir.join("result.brep"), bytes).map_err(|e| e.to_string())
 }
 
 /// The worker loop (`narwhal-host --geometry-worker`): one request directory per stdin
@@ -149,12 +241,7 @@ pub fn serve() -> ! {
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let dir = PathBuf::from(line.trim_end());
-        let done = (|| -> Result<(), String> {
-            let recipe =
-                std::fs::read_to_string(dir.join("recipe.json")).map_err(|e| e.to_string())?;
-            let bytes = crate::exact::replay_flags(&recipe, REPLAY_FLAG_SUPERVISED)?;
-            std::fs::write(dir.join("result.brep"), bytes).map_err(|e| e.to_string())
-        })();
+        let done = serve_one(&dir);
         let reply = match &done {
             Ok(()) => serde_json::json!({"ok": true}),
             Err(e) => {
@@ -182,5 +269,17 @@ mod tests {
         ));
         assert!(!needs_supervision(r#"{"kind":"extrusion","draft":0}"#));
         assert!(!needs_supervision(r#"{"kind":"box","name":"cap"}"#));
+    }
+
+    #[test]
+    fn worker_pieces_round_trip_and_refuse_damage() {
+        let pieces = vec![b"abc".to_vec(), Vec::new(), vec![7; 300]];
+        let packed = pack_pieces(&pieces);
+        assert_eq!(unpack_pieces(&packed), Some(pieces));
+        assert_eq!(unpack_pieces(&packed[..packed.len() - 1]), None);
+        let mut longer = packed.clone();
+        longer.push(0);
+        assert_eq!(unpack_pieces(&longer), None);
+        assert_eq!(unpack_pieces(&[1, 0, 0]), None);
     }
 }

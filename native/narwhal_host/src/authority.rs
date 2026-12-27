@@ -791,7 +791,7 @@ impl Authority {
         }
         let mut t = self.doc.begin("Import");
         let made = if step {
-            t.import_step(path, layer)
+            t.import_step_with(path, layer, &mut crate::supervised::step_import)
         } else if mesh {
             t.import_mesh_file_named(path, layer, name)
                 .map(|(ids, _note)| ids)
@@ -876,7 +876,8 @@ impl Authority {
         let doc_units = t.document().units().0;
         let made = if step {
             // STEP is read straight into the document's units
-            t.import_step(path, layer).map(|ids| (ids, 1.0))
+            t.import_step_with(path, layer, &mut crate::supervised::step_import)
+                .map(|ids| (ids, 1.0))
         } else {
             t.insert_file_with_units(path, None)
                 .and_then(|(ids, from)| {
