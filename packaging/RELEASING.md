@@ -62,33 +62,21 @@ Keep build/install/provenance together and record provenance only after rebuildi
   for newly rebuilt artifacts.
 - Verify the extracted AppImage as well as the staging directory.
 
-### Windows portable EXE
+### Windows exact release
 
-**Future releases publish only the portable EXE and its checksum, not a Windows
-ZIP.** The already-published0.4.8 ZIP remains unchanged. Internal engineering/staging
-ZIPs may still be used by the build tools but are not release downloads. Users of
-older ZIP installs must manually download the portable EXE once; their legacy ZIP
-updater cannot migrate itself to an EXE-only release.
+**Windows releases are built on Linux from the patched kernel only.** The output is the
+exact portable folder, its deterministic ZIP with checksum, and `NAME-Setup.exe`
+(`native/narwhal_windows_setup`). The legacy Python-hosted portable ZIP, its verifier
+(`windows-release verify`) and the portable-EXE wrapper (`packaging/windows/portable`,
+`release-orchestrate`) were retired; already-published 0.4.x assets stay unchanged on their
+release pages.
 
-- Preserve MSVC runtime/OCCT ABI compatibility. The independent Rust bootstrap may
-  use a GNU toolchain because it launches, rather than links, those applications.
+- The whole release is MinGW-w64; OCCT is linked statically into
+  `narwhal_geometry_core.dll` (there are no separate OCCT DLLs).
 - Windows release build: `scripts/build_windows_release_exact.sh` (Linux cross build from the
   patched kernel; `windows-release assemble-exact|verify-exact`, Rust:
-  `native/source_tools/src/windows_exact.rs`). The legacy `windows-release verify`
-  (`windows_release.rs`) still checks already published legacy packages.
-- Bootstrap source: `packaging/windows/portable/`. Build a Windows stub and a host
-  packer from the same source. The portable executable's `release-orchestrate`
-  subcommand (`packaging/windows/portable/src/portable_exe_orchestration.rs`,
-  dispatched from `main.rs`) admits an already verified flat Windows package,
-  assembles the EXE and verifies its actual extracted payload with the existing
-  Windows gates; it runs the Rust `narwhal-source-tools windows-release verify`, located in the
-  source tree or through `NARWHAL3D_VERIFY_WINDOWS_RELEASE` (an executable). A tiny fixture is never a
-  release asset. Invocation, with the host packer executable built from the
-  same source: `<portable-exe> release-orchestrate assemble <package> <stub>
-  <packer> <output> <version> <source-revision>
-  packaging/windows/narwhal3d.ico`, or `<portable-exe> release-orchestrate
-  --verify-existing <exe> <packer> <version> <source-revision>
-  packaging/windows/narwhal3d.ico`.
+  `native/source_tools/src/windows_exact.rs`). `scripts/qualify_windows_installer.sh`
+  installs, starts and uninstalls `Setup.exe` in a private Wine prefix.
 - The existing VM has4 virtual CPUs; use4 compiler workers when measured RAM permits.
   Keep logs local to the guest and readable while writing. Losing an RDP monitor
   does not mean compilation stopped; inspect before retrying. Never restart by
@@ -97,17 +85,6 @@ updater cannot migrate itself to an EXE-only release.
 - Icon fixtures use an isolated pinned Pillow environment selected through
   `NARWHAL3D_TEST_PYTHON`, not the shipped interpreter. Compare full decoded PNG/ICO/
   ICNS frames across zlib implementations, while retaining stored-resource hash checks.
-- Prove current-user ownership, protected DACLs, no-follow lock opening, cold-start
-  concurrency, verified extraction/reuse, lifetime leases and safe cleanup on real
-  Windows. Wine does not establish Windows ACL behavior.
-- Prove updates replace the outer executable safely; never run the legacy ZIP
-  updater against an immutable cached payload. Publish only the qualified EXE;
-  a failing EXE gate is not permission to substitute a ZIP upload.
-- The detached updater must inherit **no** handles. Redirecting only standard I/O
-  is insufficient: scheduler pipes can otherwise remain open until the application
-  exits. Test scheduler exit **and pipe EOF** while the original application remains
-  running. Also test an already-exited launcher whose process handle is retained;
-  Windows can reject image-name queries for that object with error31.
 - For real-EXE acceptance, close only the owned CAD window normally and let Welcome
   supervise shutdown. Do not simultaneously close both windows. Wait for the owned
   updater/backup publication before hashing the replacement: repeated target-file

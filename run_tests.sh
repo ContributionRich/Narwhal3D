@@ -448,8 +448,6 @@ if command -v cargo >/dev/null 2>&1; then
         --manifest-path native/welcome/Cargo.toml --locked --offline
     run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
-    run "Rust portable installer" cargo +1.95.0 test \
-        --manifest-path packaging/windows/portable/Cargo.toml --locked --offline
 else
     gate_note '\nSKIP: Rust welcome-window checks (cargo is unavailable)\n'
 fi

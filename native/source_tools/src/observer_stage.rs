@@ -1,7 +1,7 @@
 //! Document observer staging (formerly `scripts/stage_document_observer.py`) and the
 //! `observer-stage` CLI. Platform-neutral: the Linux bundle and the observer package
 //! contracts use it; it moved out of the retired legacy Windows assembler.
-use crate::windows_release::*;
+use crate::release_common::{is_regular, sha256_file, R};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,16 +19,12 @@ fn copy_file(source: &Path, target: &Path) -> R<()> {
 }
 
 pub const OBSERVER_SDIST: &str = "8315ec0c177ad4c69e8cc4e6d331c584110e8e8cc9bad294f121f18b4b7ec81a";
-pub const OBSERVER_HOSTS: [(&str, &str); 2] = [
-    (
-        "linux-x86_64",
-        "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4",
-    ),
-    (
-        "windows-x86_64",
-        "1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7",
-    ),
-];
+/// Stock-SDK observer hosts. Linux only: the Windows `.pyd` host was retired with the
+/// Python-hosted Windows bundle (the exact Windows release ships no observer).
+pub const OBSERVER_HOSTS: [(&str, &str); 1] = [(
+    "linux-x86_64",
+    "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4",
+)];
 /// Snapshot-SDK observer host (Linux only), admitted only when the caller names
 /// `sdk_source = "snapshot"`; there is no automatic fallback between hosts.
 pub const OBSERVER_SNAPSHOT_HOST: (&str, &str) = (
@@ -51,19 +47,12 @@ pub fn observer_selected_host(platform: &str, sdk_source: &str) -> R<&'static st
     }
 }
 
-pub fn observer_library(platform: &str) -> &'static str {
-    if platform == "windows-x86_64" {
-        "_narwhal_document_observer.pyd"
-    } else {
-        "_narwhal_document_observer.so"
-    }
+/// Observer library name; every admitted host (`OBSERVER_HOSTS`) is Linux.
+pub fn observer_library(_platform: &str) -> &'static str {
+    "_narwhal_document_observer.so"
 }
-pub fn observer_core(platform: &str) -> &'static str {
-    if platform == "windows-x86_64" {
-        "narwhal_application_core.dll"
-    } else {
-        "libnarwhal_application_core.so"
-    }
+pub fn observer_core(_platform: &str) -> &'static str {
+    "libnarwhal_application_core.so"
 }
 
 pub const OBSERVER_LIFETIME_CHECKS: [(&str, &str); 11] = [
@@ -331,7 +320,7 @@ pub fn validate_observer_for_sdk(
     let core_sha = sha256_file(&core)?;
     if let Some(proof) = record.get("master_lifetime") {
         // Absence is conservative; a supplied invalid proof is an assembly error,
-        // never silently stripped or promoted. Windows lifetime is not qualified.
+        // never silently stripped or promoted. Only Linux lifetime is qualified.
         let checks: Map<String, Value> = OBSERVER_LIFETIME_CHECKS
             .iter()
             .map(|(k, v)| (k.to_string(), json!(v)))

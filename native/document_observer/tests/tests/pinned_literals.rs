@@ -7,8 +7,7 @@
 //! A change to any pinned identity must update this file by hand.
 
 use compact_observer_check::staging::{
-    self, HOST_LINUX_X86_64, HOST_WINDOWS_X86_64, LIFETIME_CHECKS, SDIST_SHA256,
-    SNAPSHOT_HOST_LINUX_X86_64,
+    self, HOST_LINUX_X86_64, LIFETIME_CHECKS, SDIST_SHA256, SNAPSHOT_HOST_LINUX_X86_64,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -16,8 +15,6 @@ use std::collections::BTreeMap;
 const EXPECTED_SDIST: &str = "8315ec0c177ad4c69e8cc4e6d331c584110e8e8cc9bad294f121f18b4b7ec81a";
 const EXPECTED_LINUX_HOST: &str =
     "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4";
-const EXPECTED_WINDOWS_HOST: &str =
-    "1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7";
 const EXPECTED_SNAPSHOT_LINUX_HOST: &str =
     "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f";
 
@@ -25,7 +22,6 @@ const EXPECTED_SNAPSHOT_LINUX_HOST: &str =
 fn pinned_rhino3dm_identities_match_written_out_hashes() {
     assert_eq!(SDIST_SHA256, EXPECTED_SDIST);
     assert_eq!(HOST_LINUX_X86_64, EXPECTED_LINUX_HOST);
-    assert_eq!(HOST_WINDOWS_X86_64, EXPECTED_WINDOWS_HOST);
     assert_eq!(SNAPSHOT_HOST_LINUX_X86_64, EXPECTED_SNAPSHOT_LINUX_HOST);
 }
 
@@ -33,19 +29,14 @@ fn pinned_rhino3dm_identities_match_written_out_hashes() {
 fn host_selection_returns_the_written_out_hashes() {
     assert_eq!(
         staging::hosts(),
-        BTreeMap::from([
-            ("linux-x86_64", EXPECTED_LINUX_HOST),
-            ("windows-x86_64", EXPECTED_WINDOWS_HOST),
-        ])
+        BTreeMap::from([("linux-x86_64", EXPECTED_LINUX_HOST)])
     );
     assert_eq!(
         staging::selected_host("linux-x86_64", "stock").unwrap(),
         EXPECTED_LINUX_HOST
     );
-    assert_eq!(
-        staging::selected_host("windows-x86_64", "stock").unwrap(),
-        EXPECTED_WINDOWS_HOST
-    );
+    // The Windows `.pyd` host retired with the Python-hosted Windows bundle.
+    assert!(staging::selected_host("windows-x86_64", "stock").is_err());
     assert_eq!(
         staging::selected_host("linux-x86_64", "snapshot").unwrap(),
         EXPECTED_SNAPSHOT_LINUX_HOST
