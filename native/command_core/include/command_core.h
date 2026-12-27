@@ -524,6 +524,13 @@ extern "C" {
 #define NC_EFFECT_BLEND_SRF 215u
 #define NC_EFFECT_MATCH_SRF 216u
 
+/* WireCut (#1382): a surface_cmds session; nc_session_effect_names gives the solids, then
+ * the cutting curve. Rows: [depth, 0, flags], the CPlane normal, then the picked depth point
+ * (neither a typed depth nor flag 4096 = cut through) and the pick on the part to cut away
+ * (no flag 8192 = KeepAll). */
+#define NC_COMMAND_WIRE_CUT 217u
+#define NC_EFFECT_WIRE_CUT 217u
+
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
  * active until Enter. */

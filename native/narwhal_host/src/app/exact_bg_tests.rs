@@ -271,6 +271,23 @@ fn boolean_split(a: &mut App, k: f64) -> Go {
     Go::Effect(Effect::Surface(r))
 }
 
+fn wire_cut(a: &mut App, k: f64) -> Go {
+    // #1382: a line across the box, so the pieces are separated masters.
+    let b = box_of(a, k);
+    typed(a, "Line\n2,-20,0\n2,20,0\n");
+    let c = a.scene.doc.objects.last().unwrap().id_string();
+    let Effect::Surface(mut r) = surface(
+        CommandId::WireCut,
+        vec![b],
+        0.0,
+        sc::SURFACE_DELETE_INPUT | sc::SURFACE_CUT_THROUGH | sc::SURFACE_KEEP_ALL,
+    ) else {
+        unreachable!()
+    };
+    r.sections = vec![c];
+    Go::Effect(Effect::Surface(r))
+}
+
 fn create_solid(a: &mut App, k: f64) -> Go {
     let s = 4.0 + k;
     let mut names = Vec::new();
@@ -452,6 +469,10 @@ fn a_live_extrudecrv_runs_on_its_worker() {
 #[test]
 fn a_live_boolean_split_runs_on_its_worker() {
     same_as_synchronous(boolean_split, 3.0);
+}
+#[test]
+fn a_live_wire_cut_runs_on_its_worker() {
+    same_as_synchronous(wire_cut, 3.5);
 }
 #[test]
 fn a_live_create_solid_runs_on_its_worker() {

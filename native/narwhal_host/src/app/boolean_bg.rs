@@ -380,6 +380,7 @@ impl App {
                         | C::Slab
                         | C::BlendSrf
                         | C::MatchSrf
+                        | C::WireCut
                 ) || (r.command == C::Shell
                     && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
             {

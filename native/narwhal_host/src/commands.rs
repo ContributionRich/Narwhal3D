@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 86] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 87] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -117,6 +117,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 86] = [
     CommandId::Slab,
     CommandId::BlendSrf,
     CommandId::MatchSrf,
+    CommandId::WireCut,
 ];
 
 /// The named refusal for a catalog command the native host does not run yet.
@@ -361,6 +362,8 @@ impl Runner {
         // #1413, #1414: exact surface blending and matching, no measured registry row.
         catalog.register(Provider::Commands, "BlendSrf");
         catalog.register(Provider::Commands, "MatchSrf");
+        // #1382: no measured registry row.
+        catalog.register(Provider::Commands, "WireCut");
         Self {
             catalog,
             active: None,

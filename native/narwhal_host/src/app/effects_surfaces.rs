@@ -200,6 +200,11 @@ impl App {
     /// The exact solid face under the cursor: the solid's name and the face's 1-based id
     /// (the nearest face hit by the pick ray, in front of everything else).
     pub(super) fn face_at(&self, x: f64, y: f64) -> Option<(String, u32)> {
+        self.face_hit(x, y).map(|(name, face, _)| (name, face))
+    }
+
+    /// [`App::face_at`] with the shown triangle under the cursor.
+    pub(super) fn face_hit(&self, x: f64, y: f64) -> Option<(String, u32, [P3; 3])> {
         let cam = self.view_camera(x, y)?;
         let m = cam.view_projection();
         let clip = |p: P3| -> Option<(f64, f64, f64)> {
@@ -208,7 +213,7 @@ impl App {
             let (sx, sy) = crate::snap::project(cam, p)?;
             (w > 1e-12).then(|| (sx, sy, row(2) / w))
         };
-        let mut best: Option<(f64, String, u32)> = None;
+        let mut best: Option<(f64, String, u32, [P3; 3])> = None;
         for o in &self.scene.doc.objects {
             if !matches!(o.geometry, Geometry::Solid(_)) {
                 continue;
@@ -238,12 +243,13 @@ impl App {
                     }
                     let z = w1 * a.2 + w2 * b.2 + w3 * c.2;
                     if best.as_ref().is_none_or(|b| z < b.0) {
-                        best = Some((z, o.id_string(), k as u32 + 1));
+                        let at = t.map(|i| f.vertices[i as usize]);
+                        best = Some((z, o.id_string(), k as u32 + 1, at));
                     }
                 }
             }
         }
-        best.map(|b| (b.1, b.2))
+        best.map(|b| (b.1, b.2, b.3))
     }
 
     /// The unified Extrude (#1219, #1303): [`extrude_built`], published as ONE Undo record.
@@ -696,6 +702,7 @@ pub(super) fn heavy(r: &SurfaceRequest) -> bool {
             | CommandId::Slab
             | CommandId::BlendSrf
             | CommandId::MatchSrf
+            | CommandId::WireCut
     ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
 }
 
@@ -711,6 +718,9 @@ pub(super) fn surface_built(
     }
     if r.command == CommandId::CreateSolid {
         return super::solid_cmds::create_solid_built(doc, r);
+    }
+    if r.command == CommandId::WireCut {
+        return super::wire_cut::built(doc, r);
     }
     if r.command == CommandId::Pull {
         return super::place_cmds::pull_built(doc, r);

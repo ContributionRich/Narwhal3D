@@ -200,6 +200,8 @@ pub enum CommandId {
     BlendSrf = 215,
     /// #1414: an untrimmed surface edge matched exactly to another surface edge.
     MatchSrf = 216,
+    /// #1382: solids cut by a curve swept through them.
+    WireCut = 217,
 }
 
 impl CommandId {
@@ -309,6 +311,7 @@ impl CommandId {
             147 => Some(Self::Slab),
             215 => Some(Self::BlendSrf),
             216 => Some(Self::MatchSrf),
+            217 => Some(Self::WireCut),
             _ => None,
         }
     }
@@ -1038,7 +1041,8 @@ impl CommandId {
             | Self::ExtrudeSrfAlongCrv
             | Self::Slab
             | Self::BlendSrf
-            | Self::MatchSrf) => surface_cmds::descriptor(c),
+            | Self::MatchSrf
+            | Self::WireCut) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1842,6 +1846,9 @@ pub enum EffectKind {
     BlendSrf = 215,
     /// MatchSrf (#1414): `nc_session_effect_names` gives the changed surface then the target.
     MatchSrf = 216,
+    /// WireCut (#1382): `nc_session_effect_names` gives the solids, then the cutting curve;
+    /// rows as the surface rows. APPLIED text = the created display names.
+    WireCut = 217,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3678,7 +3685,8 @@ impl Session {
                         | CommandId::ExtrudeSrfAlongCrv
                         | CommandId::Slab
                         | CommandId::BlendSrf
-                        | CommandId::MatchSrf),
+                        | CommandId::MatchSrf
+                        | CommandId::WireCut),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -6493,6 +6501,10 @@ impl Session {
         }
         if self.command == Some(CommandId::SrfPt) {
             let step = next.surface.feed_srfpt(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::WireCut) {
+            let step = next.surface.feed_wire_cut(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Shell) {

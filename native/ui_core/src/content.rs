@@ -537,13 +537,14 @@ impl Content {
                     }
                 }
             }
-            // #1216, #1375, #1218: the native solid extrusions join Solid > Create and Edit
+            // #1216, #1375, #1218, #1382: the native solid commands join Solid > Create and Edit
             // once registered, so an unbuilt command never shows as runnable.
             if menu == "Solid" {
                 let wanted: Vec<Value> = [
                     ("extrudesrftopoint", "Extrude Surface to Point"),
                     ("extrudesrfalongcrv", "Extrude Surface Along Curve"),
                     ("slab", "Slab"),
+                    ("wirecut", "Wire Cut"),
                 ]
                 .iter()
                 .filter(|(key, _)| registered.contains(*key))
@@ -930,7 +931,7 @@ mod tests {
         assert!(validate_tree(&json!({"t":"execute","v":[]}), 0, &mut 0).is_err());
     }
 
-    /// #1216, #1375, #1218: Solid > Create and Edit lists the native extrusions only once
+    /// #1216, #1375, #1218, #1382: Solid > Create and Edit lists the native commands only once
     /// their keys are registered.
     #[test]
     fn solid_extrusions_join_create_and_edit_when_registered() {
@@ -939,13 +940,26 @@ mod tests {
             String::from_utf8(request(2, input.as_bytes()).unwrap()).unwrap()
         };
         let none = rows(&["shell"]);
-        let all = rows(&["shell", "extrudesrftopoint", "extrudesrfalongcrv", "slab"]);
-        for key in ["extrudesrftopoint", "extrudesrfalongcrv", "\"slab\""] {
+        let all = rows(&[
+            "shell",
+            "extrudesrftopoint",
+            "extrudesrfalongcrv",
+            "slab",
+            "wirecut",
+        ]);
+        for key in [
+            "extrudesrftopoint",
+            "extrudesrfalongcrv",
+            "\"slab\"",
+            // The key alone is on the toolbars too.
+            "Wire Cut",
+        ] {
             assert!(!none.contains(key), "{key} shows unregistered");
             assert!(all.contains(key), "{key} missing");
         }
         let at = all.find("Create and Edit").unwrap();
         let next = all[at..].find("\"popup\"").map_or(all.len(), |k| at + k);
         assert!(all[at..next].contains("Extrude Surface Along Curve"));
+        assert!(all[at..next].contains("Wire Cut"));
     }
 }
