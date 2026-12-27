@@ -1098,6 +1098,7 @@ pub const HOST_RUN_COMMANDS: [&str; 215] = [
     "ExtractSubCrv",
     "RemoveKnot",
     "RemoveControlPoint",
+    "Weight",
     "DeleteSubCrv",
     "InsertLineIntoCrv",
     "CrvSeam",
@@ -1489,6 +1490,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 225] = [
     "tweencurves",
     "tweensurfaces",
     "unlockselected",
+    "weight",
     "zoom",
 ];
 
