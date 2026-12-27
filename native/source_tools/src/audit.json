@@ -2088,6 +2088,7 @@
       "native/host_automation/mutate.sh",
       "native/host_automation/src/exec.rs",
       "native/host_automation/src/extension.rs",
+      "native/host_automation/src/feed.rs",
       "native/host_automation/src/lib.rs",
       "native/host_automation/src/reads.rs",
       "native/host_automation/src/ui.rs",

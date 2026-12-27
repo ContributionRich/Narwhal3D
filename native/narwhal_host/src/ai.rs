@@ -415,6 +415,8 @@ pub struct Assistant {
     /// How many `narwhal_create_box` calls the current turn holds (MEASURED ui.py
     /// `_ai_read_results`: more than one is refused `one_box_per_approval_request`).
     box_calls: usize,
+    /// A `narwhal_events_wait` call (#1262) is asked again on the next frame.
+    waiting: bool,
 }
 
 impl Assistant {
@@ -451,6 +453,7 @@ impl Assistant {
             request_seq: 0,
             export_picker: None,
             box_calls: 0,
+            waiting: false,
         })
     }
 
@@ -522,7 +525,7 @@ impl Assistant {
 
     /// Sends the person's message (None: continue after tool results).
     pub fn ask(&mut self, text: Option<&str>) -> Result<(), String> {
-        if self.worker.is_some() || self.reviewing.is_some() {
+        if self.busy() || self.reviewing.is_some() {
             return Err("the assistant is busy".into());
         }
         if self.config.model.trim().is_empty() {
@@ -554,6 +557,13 @@ impl Assistant {
     /// One frame: takes a finished turn and runs its tool calls.
     pub fn poll(&mut self, doc: &mut hd::Document, facts: &HostFacts) -> Step {
         let mut step = Step::default();
+        self.auto.observe(doc, facts);
+        if std::mem::take(&mut self.waiting) {
+            // The change feed's wait (#1262) is asked again; it goes on or it is answered.
+            step.document = self.run_calls(doc, facts);
+            step.redraw = !self.waiting;
+            return step;
+        }
         let Some(rx) = &self.worker else {
             return step;
         };
@@ -699,6 +709,12 @@ impl Assistant {
                     let tool = plan["tool"].as_str().unwrap_or("");
                     let args = plan["arguments"].to_string();
                     let row = match self.auto.execute(doc, facts, tool, args.as_bytes()) {
+                        Outcome::Pending => {
+                            self.calls.push(call);
+                            self.waiting = true;
+                            self.status = "sending";
+                            return false;
+                        }
                         // The session ends the turn when the results together pass its budget:
                         // refuse this one read by name instead.
                         Outcome::Result(bytes)
@@ -951,7 +967,9 @@ impl Assistant {
                     .to_string()
             }
             Outcome::Error(code) => code.to_string(),
-            Outcome::Revoked | Outcome::Failed => "automation_failed".to_string(),
+            Outcome::Pending | Outcome::Revoked | Outcome::Failed => {
+                "automation_failed".to_string()
+            }
         };
         // The automation tools refused: the workflow's ticket is declined and its own
         // receipt answers the model (the session checks the answer against it).
@@ -1208,8 +1226,12 @@ impl Assistant {
     /// Cancels the turn in flight (the Python panel's Cancel: `invalidate("cancelled")`
     /// -> the workflow's `cancel` op). The worker's late reply is dropped unread.
     pub fn cancel(&mut self) -> Result<(), String> {
-        if self.worker.is_none() {
+        if !self.busy() {
             return Err("nothing to cancel".into());
+        }
+        if std::mem::take(&mut self.waiting) {
+            self.calls.clear();
+            self.rows.clear();
         }
         self.worker = None;
         self.ready = None;
@@ -1221,7 +1243,7 @@ impl Assistant {
 
     /// Whether a turn is in flight (for the host's frame pacing).
     pub fn busy(&self) -> bool {
-        self.worker.is_some()
+        self.worker.is_some() || self.waiting
     }
 
     /// The person allowed or declined sharing the view (MEASURED ui.py
@@ -1714,6 +1736,59 @@ pub(crate) mod tests {
     fn box_batch(x: f64) -> Value {
         json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,"replace":null,
             "action":{"op":"box","origin":[x,0,0],"size":[2,3,4]}}]})
+    }
+
+    /// #1262 in app: a wait leaves the frames running, and what the person does ends it.
+    #[test]
+    fn the_model_waits_for_the_person() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let mut facts = facts_for(&doc);
+        let wait = json!({"revision":0,"timeout_ms":4000});
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai62",
+            vec![
+                wire("You started a line.", &[]),
+                wire(
+                    "",
+                    &[
+                        ("w", "narwhal_events_wait", wait.clone()),
+                        ("u", "narwhal_workspace", json!({})),
+                    ],
+                ),
+            ],
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !a.waiting && std::time::Instant::now() < until {
+            a.poll(&mut doc, &facts);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..5 {
+            assert!(!a.poll(&mut doc, &facts).redraw);
+            assert!(a.waiting && a.busy() && a.worker.is_none());
+        }
+        assert_eq!(a.ask(Some("more")).unwrap_err(), "the assistant is busy");
+        facts.active_command = Some("Line".into());
+        assert!(a.poll(&mut doc, &facts).redraw);
+        assert!(!a.waiting);
+        settle(&mut a, &mut doc, &facts);
+        let told = fake.1.lock().unwrap()[1].to_string();
+        assert!(told.contains("command_started"), "{told}");
+        assert!(told.contains("Millimeters"), "the call after it: {told}");
+        assert_eq!(a.lines.last().unwrap().text, "You started a line.");
+
+        // Cancel ends a wait, and nothing of it is left for the next question.
+        let (mut a, _) = asked(
+            "0000000000000000000000000000ai63",
+            vec![wire("", &[("w", "narwhal_events_wait", wait)])],
+        );
+        while !a.waiting && std::time::Instant::now() < until {
+            a.poll(&mut doc, &facts);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(a.waiting);
+        a.cancel().unwrap();
+        assert!(!a.busy() && a.calls.is_empty() && a.rows.is_empty());
+        assert!(a.cancel().is_err());
     }
 
     /// #1258 in app: the model reads the history and returns to a step in one approved call.

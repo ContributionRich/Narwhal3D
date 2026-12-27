@@ -5921,7 +5921,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 55);
+        assert_eq!(tools.len(), 57);
         assert!(
             tools
                 .iter()

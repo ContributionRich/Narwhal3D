@@ -352,6 +352,7 @@ pub(crate) fn read(
                         object_attributes: true,
                         sub_objects: true,
                         blocks: true,
+                        events: true,
                         show_panel: true,
                         // Save/open/import (PR #1160) are not served by this host yet.
                         file_actions: false,
@@ -363,6 +364,7 @@ pub(crate) fn read(
                         object_attributes: true,
                         sub_objects: true,
                         blocks: true,
+                        events: true,
                         ..HostHooks::metadata_only()
                     }
                 },

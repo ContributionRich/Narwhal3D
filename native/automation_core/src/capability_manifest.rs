@@ -47,6 +47,9 @@ pub struct HostHooks {
     pub history: bool,
     #[serde(default)]
     pub object_attributes: bool,
+    /// The change feed (#1262): `narwhal_events_since` and `narwhal_events_wait`.
+    #[serde(default)]
+    pub events: bool,
     #[serde(default)]
     pub sub_objects: bool,
     #[serde(default)]
@@ -71,6 +74,7 @@ impl HostHooks {
             object_attributes: true,
             sub_objects: true,
             blocks: true,
+            events: true,
             show_panel: true,
             file_actions: true,
         }
@@ -87,6 +91,7 @@ impl HostHooks {
             object_attributes: false,
             sub_objects: false,
             blocks: false,
+            events: false,
             show_panel: false,
             file_actions: false,
         }
@@ -439,6 +444,14 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         vec!["host_blocks_hook_unavailable".to_string()]
                     };
                     (request.hooks.blocks, tool_blockers, false, false)
+                }
+                "narwhal_events_since" | "narwhal_events_wait" => {
+                    let tool_blockers = if request.hooks.events {
+                        Vec::new()
+                    } else {
+                        vec!["host_events_hook_unavailable".to_string()]
+                    };
+                    (request.hooks.events, tool_blockers, false, false)
                 }
                 "narwhal_show_panel" => {
                     let tool_blockers = if !modeling_scope {
