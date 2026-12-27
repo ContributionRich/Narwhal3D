@@ -365,6 +365,7 @@ fn is_invalid_arguments(code: &str) -> bool {
             | "command_exact_representation_required"
             | "invalid_bevel_size"
             | "bevel_edges_empty"
+            | "bevel_tangent_edges_not_selected"
             | "bevel_edges_limit"
             | "bevel_selected_edges_require_existing_source"
             | "unknown_bevel_edge_index"

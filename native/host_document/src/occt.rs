@@ -32,6 +32,31 @@ mod sys {
             output: *mut u32,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_sub_objects_v1(
+            input: *const u8,
+            length: usize,
+            kind: u32,
+            first: usize,
+            count: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_shape_identity_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_bevel_affected_edges_v1(
+            shape: *const u8,
+            shape_length: usize,
+            chamfer: u32,
+            size: f64,
+            chosen: *const u64,
+            count: usize,
+            output: *mut u64,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_shape_summary_v1(
             input: *const u8,
             length: usize,
@@ -1212,6 +1237,78 @@ pub fn edge_face_counts(bintools: &[u8]) -> Result<Vec<u32>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn edge_face_counts(_: &[u8]) -> Result<Vec<u32>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// geometry_core `sub_objects_v1`: up to `count` faces (`kind` 1), edges (2) or vertices (3)
+/// from 0-based `first`, as `{"total": n, "rows": [...]}`.
+#[cfg(has_geometry_core)]
+pub fn sub_objects(shape: &[u8], kind: u32, first: usize, count: usize) -> Result<Value> {
+    let json = two_pass("sub-objects", |o, c| unsafe {
+        sys::narwhal_geometry_core_sub_objects_v1(
+            shape.as_ptr(),
+            shape.len(),
+            kind,
+            first,
+            count,
+            o,
+            c,
+        )
+    })?;
+    serde_json::from_slice(&json).map_err(|_| Error::new("sub-objects: malformed reply"))
+}
+#[cfg(not(has_geometry_core))]
+pub fn sub_objects(_: &[u8], _: u32, _: usize, _: usize) -> Result<Value> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// geometry_core `shape_identity_v1`: equal bytes for two encodings of one shape.
+#[cfg(has_geometry_core)]
+pub fn shape_identity(shape: &[u8]) -> Result<Vec<u8>> {
+    two_pass("shape identity", |o, c| unsafe {
+        sys::narwhal_geometry_core_shape_identity_v1(shape.as_ptr(), shape.len(), o, c)
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn shape_identity(_: &[u8]) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// geometry_core `bevel_affected_edges_v1`: the sorted edge ids a fillet or chamfer of
+/// `chosen` reaches (a tangent chain grows the set).
+#[cfg(has_geometry_core)]
+pub fn bevel_affected_edges(
+    shape: &[u8],
+    chamfer: bool,
+    size: f64,
+    chosen: &[u64],
+) -> Result<Vec<u64>> {
+    let call = |out: *mut u64, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_bevel_affected_edges_v1(
+            shape.as_ptr(),
+            shape.len(),
+            u32::from(chamfer),
+            size,
+            chosen.as_ptr(),
+            chosen.len(),
+            out,
+            capacity,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n < 0 {
+        return Err(Error::new(format!(
+            "bevel edges: geometry-core failure {n}"
+        )));
+    }
+    let mut out = vec![0u64; n as usize];
+    if n > 0 && call(out.as_mut_ptr(), out.len()) != n {
+        return Err(Error::new("bevel edges: the result size changed"));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn bevel_affected_edges(_: &[u8], _: bool, _: f64, _: &[u64]) -> Result<Vec<u64>> {
     Err(Error::new(NOT_BUILT))
 }
 

@@ -40,6 +40,7 @@ pub mod recipe_surfaces;
 pub mod shape_probes;
 pub mod split_isocurve_witness;
 pub mod step;
+pub mod sub_objects;
 pub mod surface_split;
 pub mod surfacing;
 

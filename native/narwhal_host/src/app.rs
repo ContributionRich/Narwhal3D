@@ -110,6 +110,9 @@ mod tracecmd;
 mod viewcmds;
 mod viewhist;
 pub use ai_panel::service_ai_capture;
+/// `native_master` of an exact shape (its bytes as a recipe).
+#[cfg(feature = "exact")]
+pub(crate) use effects_surfaces::native_master;
 pub use picture::service_capture;
 mod ai_settings;
 mod history_cplanes;

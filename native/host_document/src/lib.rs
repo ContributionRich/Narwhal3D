@@ -613,6 +613,20 @@ impl Geometry {
     }
 }
 
+/// A kind of part of an exact shape ([`Document::sub_objects`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubObjectKind {
+    Face = 1,
+    Edge = 2,
+    Vertex = 3,
+}
+
+/// Whether two exact BinTools shapes have the same numbered topology and geometry, however
+/// each is encoded: part indices of one are then valid on the other.
+pub fn same_parts(a: &[u8], b: &[u8]) -> Result<bool> {
+    Ok(a == b || occt::shape_identity(a)? == occt::shape_identity(b)?)
+}
+
 /// An exact OCCT master as the app stores it in `.narwhal` (`masters/<uuid>.brep`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Master {
@@ -2004,6 +2018,41 @@ impl Document {
     pub fn has_non_manifold_edge(&self, id: Id) -> Result<bool> {
         let counts = occt::edge_face_counts(&self.exact_shape_of(id)?)?;
         Ok(counts.into_iter().any(|n| n > 2))
+    }
+
+    /// Up to `count` parts of object `id`'s exact shape from 0-based `first`, as
+    /// `{"total": n, "rows": [...]}` (geometry_core `sub_objects_v1`). A row's 1-based
+    /// `index` is the id used by recipes and picked parts.
+    pub fn sub_objects(
+        &self,
+        id: Id,
+        kind: SubObjectKind,
+        first: usize,
+        count: usize,
+    ) -> Result<serde_json::Value> {
+        occt::sub_objects(&self.exact_shape_of(id)?, kind as u32, first, count)
+    }
+
+    /// `shape:<sha256>` of object `id` and its exact shape's numbered topology and geometry
+    /// (never the encoding): unchanged by save and reopen, by attributes and by edits to
+    /// other objects; a different value once the shape is, so a part index is pinned by it.
+    pub fn shape_revision(&self, id: Id) -> Result<String> {
+        let mut bytes = b"narwhal-shape-revision-v1\0".to_vec();
+        bytes.extend_from_slice(&id.0);
+        bytes.extend(occt::shape_identity(&self.exact_shape_of(id)?)?);
+        Ok(format!("shape:{}", narwhal::hex(&narwhal::sha256(&bytes))))
+    }
+
+    /// The sorted 1-based edges a constant fillet (or chamfer) of `edges` reaches: `edges`
+    /// itself unless a tangent chain grows the set.
+    pub fn bevel_affected_edges(
+        &self,
+        id: Id,
+        chamfer: bool,
+        size: f64,
+        edges: &[u64],
+    ) -> Result<Vec<u64>> {
+        occt::bevel_affected_edges(&self.exact_shape_of(id)?, chamfer, size, edges)
     }
 
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's

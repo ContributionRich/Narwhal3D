@@ -231,6 +231,7 @@ fn safe_code(code: &str) -> &'static str {
         "modeling_planar_profile_unverified" => "modeling_planar_profile_unverified",
         "invalid_bevel_size" => "invalid_bevel_size",
         "bevel_edges_empty" => "bevel_edges_empty",
+        "bevel_tangent_edges_not_selected" => "bevel_tangent_edges_not_selected",
         "bevel_edges_limit" => "bevel_edges_limit",
         "bevel_selected_edges_require_existing_source" => {
             "bevel_selected_edges_require_existing_source"

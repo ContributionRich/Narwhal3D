@@ -823,7 +823,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 16);
+        assert_eq!(tool_list().len(), 17);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(validate_arguments("narwhal.ui_state", &JsonObject::new()).is_ok());
         assert!(

@@ -7,9 +7,10 @@
 //! build exactly is refused by name before review ([`unsupported`]) -- never faceted.
 
 use crate::{HostAutomation, HostFacts, Staged, reads};
+use narwhal_automation::bevel_edges::{self, BevelEdgePlanRequest, BevelEdgeRef};
 use narwhal_automation::document_settings::{self, CurrentDocumentSettings, DocumentSettingsPlan};
 use narwhal_automation::modeling::{Action, Batch, Step, Ticket};
-use narwhal_host_document::{Document, Id, Layer, Object, build, geometry_facts};
+use narwhal_host_document::{Document, Id, Layer, Object, SubObjectKind, build, geometry_facts};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -38,6 +39,15 @@ pub enum Solid {
     },
 }
 
+/// A constant fillet or chamfer of one solid. `edges` holds 1-based edge indices of the
+/// source's exact shape (sorted, checked against its live revision); `None` is every edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bevel {
+    pub size: f64,
+    pub chamfer: bool,
+    pub edges: Option<Vec<u32>>,
+}
+
 /// A solid the producer built: a document object (any id; it is re-keyed) and its volume
 /// as the kernel measured it.
 pub struct Produced {
@@ -50,6 +60,17 @@ pub struct Produced {
 pub trait Producer {
     fn supports(&self, solid: &str) -> bool;
     fn solid(&mut self, doc: &Document, solid: Solid, layer: Id) -> Result<Produced, &'static str>;
+    /// `source` (an object of `doc`, or an unpublished one with an exact master) bevelled.
+    /// Offered when `supports("bevel")`.
+    fn bevel(
+        &mut self,
+        _doc: &Document,
+        _source: &Object,
+        _bevel: &Bevel,
+        _layer: Id,
+    ) -> Result<Produced, &'static str> {
+        Err("native_kernel_operation_unavailable")
+    }
 }
 
 /// No solid kernel attached: every solid op is refused by name.
@@ -88,6 +109,7 @@ pub(crate) fn unsupported(
                 }
                 "native_solid_kernel_unavailable"
             }
+            Action::Bevel { .. } if producer.supports(op) => continue,
             // Undo is served by the extension path (see extension.rs) before this check.
             Action::Point { .. } => "native_point_object_unavailable",
             Action::Curve { .. } => "native_interpolated_curve_unavailable",
@@ -96,6 +118,84 @@ pub(crate) fn unsupported(
         return Some((op, code));
     }
     None
+}
+
+/// The first bevel step that cannot apply to exactly its edges, refused BEFORE review: a
+/// revision that is not live, an index the solid does not have, or a tangent chain that a
+/// bevel would extend past the requested edges.
+pub(crate) fn bevel_refusal(
+    auto: &HostAutomation,
+    doc: &Document,
+    batch: &Batch,
+) -> Option<(String, &'static str)> {
+    batch.steps.iter().find_map(|step| {
+        let Action::Bevel {
+            source,
+            size,
+            chamfer,
+            edges,
+        } = &step.action
+        else {
+            return None;
+        };
+        if batch.steps.iter().any(|s| s.id == *source) {
+            return None; // an earlier step: every edge (validate_bevel_step)
+        }
+        let refusal = plan_bevel(
+            doc,
+            source,
+            *size,
+            *chamfer,
+            edges.as_deref(),
+            auto.revision_witness(doc, source),
+        );
+        refusal.err().map(|code| (step.id.clone(), code))
+    })
+}
+
+/// The sorted edge indices (`None`: every edge) of a bevel of document object `source`,
+/// planned by automation_core against the object's live revision. An edge reference may carry
+/// the shape revision (`narwhal.sub_objects`) or the document revision `witness`
+/// (`narwhal_inspect`).
+fn plan_bevel(
+    doc: &Document,
+    source: &str,
+    size: f64,
+    chamfer: bool,
+    edges: Option<&[BevelEdgeRef]>,
+    witness: Option<String>,
+) -> Result<Option<Vec<u32>>, &'static str> {
+    let id = Id::parse_uuid(source)
+        .filter(|id| doc.object(*id).is_some())
+        .ok_or("object_not_found")?;
+    let measured = doc.shape_revision(id).and_then(|revision| {
+        let parts = doc.sub_objects(id, SubObjectKind::Edge, 0, 1)?;
+        Ok((revision, parts["total"].as_u64().unwrap_or(0) as usize))
+    });
+    let (shape, edge_count) = measured.map_err(|_| "command_exact_representation_required")?;
+    let sent = edges.and_then(|e| e.first()).map(|e| &e.source_revision);
+    let current = witness.filter(|w| sent == Some(w)).unwrap_or(shape);
+    let plan = bevel_edges::plan_bevel_edges(&BevelEdgePlanRequest {
+        source_id: source.to_string(),
+        size,
+        chamfer,
+        tolerance: doc.units().1,
+        current_revision: Some(current),
+        edge_count,
+        available_indices: None,
+        edges: edges.map(<[_]>::to_vec),
+    })?;
+    let Some(indices) = plan["edge_indices"].as_array() else {
+        return Ok(None);
+    };
+    let wanted: Vec<u64> = indices.iter().filter_map(Value::as_u64).collect();
+    // A size the kernel cannot build is reported by the build itself.
+    if let Ok(reached) = doc.bevel_affected_edges(id, chamfer, size, &wanted)
+        && reached.iter().any(|edge| !wanted.contains(edge))
+    {
+        return Err("bevel_tangent_edges_not_selected");
+    }
+    Ok(Some(wanted.into_iter().map(|e| e as u32).collect()))
 }
 
 pub(crate) fn is_document_settings_refusal(code: &str) -> bool {
@@ -179,6 +279,17 @@ pub(crate) fn decide_model(
     let state = doc.edit_state();
     // MEASURED (ai_modeling publish_steps): token = "<conversation>:<serial>".
     let token = format!("{}:{}", ticket.owner.conversation, ticket.serial);
+    // The document revision of each bevelled object, for edges read by narwhal_inspect.
+    let witnesses: HashMap<String, String> = batch
+        .steps
+        .iter()
+        .filter_map(|s| match &s.action {
+            Action::Bevel { source, .. } => {
+                Some((source.clone(), auto.revision_witness(doc, source)?))
+            }
+            _ => None,
+        })
+        .collect();
     let outcome = run(
         doc,
         auto.producer.as_mut(),
@@ -187,6 +298,7 @@ pub(crate) fn decide_model(
         tolerance,
         &undo_name,
         &token,
+        &witnesses,
     );
     let (conversation, binding) = auto.conversation();
     match outcome {
@@ -224,6 +336,7 @@ type Failure = (&'static str, Option<String>);
 
 /// Build every step (unpublished intermediates stay local), then publish the published
 /// steps in ONE transaction. Any failure cancels it: nothing is recorded.
+#[allow(clippy::too_many_arguments)]
 fn run(
     doc: &mut Document,
     producer: &mut dyn Producer,
@@ -232,6 +345,7 @@ fn run(
     tolerance: f64,
     undo_name: &str,
     token: &str,
+    witnesses: &HashMap<String, String>,
 ) -> Result<Value, Failure> {
     if let [step] = batch.steps.as_slice()
         && matches!(step.action, Action::DocumentSettings { .. })
@@ -240,7 +354,7 @@ fn run(
     }
     let mut built: HashMap<String, Built> = HashMap::new();
     for step in &batch.steps {
-        let b = construct(doc, producer, step, &built, layer, tolerance)
+        let b = construct(doc, producer, step, &built, layer, tolerance, witnesses)
             .map_err(|c| (c, Some(step.id.clone())))?;
         built.insert(step.id.clone(), b);
     }
@@ -509,6 +623,18 @@ fn fact(
     if let Some(v) = volume {
         row["volume"] = json!(v);
     }
+    if matches!(step.action, Action::Bevel { .. }) {
+        // Read back from the stored recipe and master, not from the request.
+        let recipe: Value = o
+            .geometry
+            .recipe()
+            .and_then(|r| serde_json::from_str(r).ok())
+            .ok_or("modeling_bevel_recipe_unverified")?;
+        let master = o.master.as_ref().ok_or("modeling_solid_unverified")?;
+        row["recipe_kind"] = recipe["kind"].clone();
+        row["bevel_edges"] = recipe["edges"].clone();
+        row["face_types"] = master.summary["face_types"].clone();
+    }
     Ok(row)
 }
 
@@ -519,7 +645,7 @@ fn resolve<'a>(
 ) -> Result<Source<'a>, &'static str> {
     if let Some(b) = built.get(source) {
         return match b {
-            Built::Object { .. } => Ok(Source::Intermediate),
+            Built::Object { object, .. } => Ok(Source::Intermediate(object)),
             Built::Layer(_) | Built::Group { .. } => Err("curve_source_required"),
         };
     }
@@ -531,7 +657,7 @@ fn resolve<'a>(
 
 enum Source<'a> {
     Document(&'a Object),
-    Intermediate,
+    Intermediate(&'a Object),
 }
 
 fn construct(
@@ -541,6 +667,7 @@ fn construct(
     built: &HashMap<String, Built>,
     layer: Id,
     tolerance: f64,
+    witnesses: &HashMap<String, String>,
 ) -> Result<Built, &'static str> {
     let named = |mut object: Object, closed, volume| {
         object.attributes.name = step.name.clone();
@@ -722,6 +849,41 @@ fn construct(
                 closed,
                 volume: None,
             }
+        }
+        Action::Bevel {
+            source,
+            size,
+            chamfer,
+            edges,
+        } => {
+            let (src, edges) = match resolve(doc, built, source)? {
+                Source::Document(o) => {
+                    // Checked again on the document the batch is applied to.
+                    let (edges, witness) = (edges.as_deref(), witnesses.get(source).cloned());
+                    (o, plan_bevel(doc, source, *size, *chamfer, edges, witness)?)
+                }
+                Source::Intermediate(o) => (o, None),
+            };
+            let bevel = Bevel {
+                size: *size,
+                chamfer: *chamfer,
+                edges,
+            };
+            let Produced { object, volume } = producer.bevel(doc, src, &bevel, layer)?;
+            if !volume.is_finite() || volume <= 0.0 {
+                return Err("modeling_solid_unverified");
+            }
+            // The result keeps the source's layer, colour and user text.
+            let mut result = match doc.object(src.id) {
+                Some(_) => doc
+                    .duplicate_object(src.id)
+                    .map_err(|_| "modeling_publication_failed")?,
+                None => src.clone(),
+            };
+            result.id = Id::new_random();
+            result.geometry = object.geometry;
+            result.master = object.master;
+            named(result, None, Some(volume))
         }
         Action::CreateLayer {
             name,
