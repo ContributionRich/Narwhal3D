@@ -168,8 +168,8 @@ fn solids(tag: u8) -> Document {
     };
     Document {
         objects: vec![
-            object(1, solid(250)),
-            object(2, Geometry::Instance(vec![(solid(300), [0; 4])])),
+            object(1, solid(2)),
+            object(2, Geometry::Instance(vec![(solid(3), [0; 4])])),
             object(3, Geometry::Point([9.0, 0.0, 0.0])),
         ],
         ..Default::default()
@@ -201,10 +201,10 @@ fn in_two_passes(doc: &Document, cameras: &[crate::camera::Camera]) -> (Shaded, 
 fn exact_solids_are_displayed_as_in_two_passes() {
     let doc = solids(2);
     let mut scene = crate::Scene::new(Document::default(), 800.0, 600.0);
-    for near in [true, false] {
+    for near in [false, true] {
         if near {
             for v in &mut scene.views {
-                v.camera.zoom_extents([-300.0; 3], [300.0; 3]);
+                v.camera.zoom_extents([-3.0; 3], [9.0, 3.0, 3.0]);
             }
         }
         let cameras = scene.display_cameras();
