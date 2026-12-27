@@ -64,3 +64,46 @@ fn glyph_atlas_memory_is_bounded_across_changing_text() {
         "GPU memory grew from {warm} to {after} bytes over 360 frames"
     );
 }
+
+/// One frame of `n` rectangles (a Gumball drag repaints thousands of vertices a frame).
+fn rects(n: usize) -> PaintList {
+    let ops = (0..n)
+        .map(|i| {
+            let x = (i % 64) as f32 * 5.0;
+            let y = (i / 64 % 48) as f32 * 5.0;
+            PaintOp::Rect {
+                rect: [x, y, x + 4.0, y + 4.0],
+                color: [1.0, 0.5, 0.0, 1.0],
+            }
+        })
+        .collect();
+    PaintList {
+        width: 320,
+        height: 256,
+        scale: 1.0,
+        ops,
+    }
+}
+
+#[test]
+fn paints_reuse_one_vertex_buffer() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    for k in 0..60 {
+        let (image, _) = gpu
+            .render(&mut painter, &rects(2000 + (k * 37) % 900), [0.0; 4])
+            .expect("paint");
+        // Still drawn from the rewritten buffer: the first rectangle (y up) is orange.
+        let p = &image.at(1, 256 - 2)[..3];
+        assert!(
+            p[0] == 255 && p[1] > 0 && p[1] < 255 && p[2] == 0,
+            "frame {k}: {p:?}"
+        );
+    }
+    // Made once, grown at most once or twice; a buffer a paint is a new 5 MB a frame.
+    assert!(
+        painter.vertex_buffers_made() <= 2,
+        "{} vertex buffers for 60 paints",
+        painter.vertex_buffers_made()
+    );
+}

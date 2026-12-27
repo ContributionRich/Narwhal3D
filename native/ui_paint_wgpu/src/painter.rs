@@ -165,6 +165,12 @@ pub struct Painter {
     cached: Vec<ShapedRun>,
     cached_index: HashMap<(u32, u32, String), usize>,
     metrics_hinting: bool,
+    /// The vertex buffer reused paint to paint (grown, never shrunk) and how many
+    /// times one was made. OURS. MEASURED 2026-12-27, a large test model on the hidden QA
+    /// screen: a new 55k-vertex (5 MB) buffer each Gumball-drag paint took the paint
+    /// 4 ms; rewriting a kept one is a copy.
+    vertex_buffer: Option<wgpu::Buffer>,
+    vertex_buffers_made: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -345,6 +351,8 @@ impl Painter {
             cached: Vec::new(),
             cached_index: HashMap::new(),
             metrics_hinting: true,
+            vertex_buffer: None,
+            vertex_buffers_made: 0,
         }
     }
 
@@ -952,13 +960,8 @@ impl Painter {
         }
         stats.text_segments = segments.len();
         stats.vertices = vertices.len();
-        let vertex_buffer = (!vertices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ui-paint vertices"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+        let vertex_buffer =
+            (!vertices.is_empty()).then(|| self.vertex_buffer_for(device, queue, &vertices));
 
         let load = match clear {
             Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
@@ -1024,6 +1027,36 @@ impl Painter {
             }
         }
         Ok(stats)
+    }
+
+    /// The kept vertex buffer holding `vertices` (made, larger, only when they outgrow it).
+    /// Each paint is submitted before the next one is prepared (see the atlas trim), so
+    /// the write never lands under an unsubmitted draw of an earlier paint.
+    fn vertex_buffer_for(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[Vertex],
+    ) -> wgpu::Buffer {
+        let bytes: &[u8] = bytemuck::cast_slice(vertices);
+        let need = bytes.len() as u64;
+        if self.vertex_buffer.as_ref().is_none_or(|b| b.size() < need) {
+            self.vertex_buffers_made += 1;
+            self.vertex_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ui-paint vertices"),
+                size: need.next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.vertex_buffer.clone().expect("vertex buffer");
+        queue.write_buffer(&buffer, 0, bytes);
+        buffer
+    }
+
+    /// How many vertex buffers paints have made (one, grown rarely, when it is reused).
+    pub fn vertex_buffers_made(&self) -> u64 {
+        self.vertex_buffers_made
     }
 
     fn text_bounds(
