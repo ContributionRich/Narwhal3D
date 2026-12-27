@@ -205,6 +205,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Reparameterize", "Give curves and untrimmed surfaces a new parameter domain; the shape stays exactly the same."),
     ("Rename", "Give one selected object a new name."),
     ("Revolve", "Revolve a curve about an axis: axis start, axis end, start angle, angle."),
+    ("Ribbon", "Create a surface between an open curve and its offset."),
     ("Rotate", "Rotate selected objects about the CPlane normal: center, then an angle or two reference points."),
     ("Rotate3D", "Rotate selected objects about an axis given by two points."),
     ("RoundHole", "Drill round holes into a solid: pick each hole's centre on its faces."),

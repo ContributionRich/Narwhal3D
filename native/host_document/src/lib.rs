@@ -2751,6 +2751,11 @@ pub mod build {
     pub fn brep_from_surface(surface: &[u8]) -> Result<Arc<[u8]>> {
         Ok(ffi::build_surface_brep(surface)?.into())
     }
+    /// A brep of NURBS faces joined along shared edges, from its "ONBREP 1" description
+    /// (native/brep_writer/README.md). What openNURBS finds invalid is an error.
+    pub fn brep_from_description(text: &str) -> Result<Arc<[u8]>> {
+        Ok(ffi::brep_from_description(text)?.into())
+    }
     /// A planar brep face bounded by `outer` (a closed planar curve archive) with `holes`
     /// (closed curves in the same plane). Edges and trims stay exact curves.
     pub fn planar_face(outer: &[u8], holes: &[&[u8]]) -> Result<Arc<[u8]>> {

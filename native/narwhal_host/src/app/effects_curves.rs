@@ -66,6 +66,16 @@ fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
     Ok(Made { shown, archive })
 }
 
+/// A brep of joined faces as a new object, from its description
+/// (`hd::build::brep_from_description`).
+pub(super) fn brep_made(description: &str) -> Result<Made, String> {
+    let archive = hd::build::brep_from_description(description)
+        .map_err(|e| e.message().trim().to_string())?;
+    let display = hd::display::decode(&archive).map_err(|e| e.message().to_string())?;
+    let shown = crate::authority::from_display(display).ok_or("a brep that does not display")?;
+    Ok(Made { shown, archive })
+}
+
 /// An untrimmed surface as a new object.
 pub(super) fn surface_made(surface: crate::document::NurbsSurface) -> Result<Made, String> {
     let face = crate::document::Face {
@@ -132,7 +142,7 @@ fn group(curves: &[OutputCurve], group: u32, what: &str) -> Result<Made, String>
     joined(&parts).map_err(|e| format!("{what}: the pieces could not be joined ({e})"))
 }
 
-fn nc_of(c: &NurbsCurve) -> Nc {
+pub(super) fn nc_of(c: &NurbsCurve) -> Nc {
     Nc {
         kind: narwhal_pure_core::curve_offset::KIND_NURBS,
         degree: c.order - 1,

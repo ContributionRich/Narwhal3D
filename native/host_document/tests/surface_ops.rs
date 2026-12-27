@@ -252,3 +252,40 @@ fn split_isocurve_cuts_along_the_surfaces_own_isocurves() {
 fn join_tol(doc: &Document) -> f64 {
     2.0 * doc.units().1
 }
+
+/// Two unit squares that share an edge, as one brep; a description that does not hold
+/// together is an error.
+#[test]
+fn a_brep_is_built_from_its_description() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut text = String::from("ONBREP 1 tol 1e-6 vertices 6");
+    let v = [[0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [2, 1]];
+    for [x, y] in v {
+        text += &format!(" {x} {y} 0");
+    }
+    text += " edges 7";
+    for [a, b] in [[0, 1], [1, 2], [0, 3], [1, 4], [2, 5], [3, 4], [4, 5]] {
+        let ([x, y], [z, w]) = (v[a], v[b]);
+        text += &format!(" {a} {b} 3 0 2 2 {x} {y} 0 {z} {w} 0 0 1");
+    }
+    text += " faces 2";
+    for (x, edges) in [(0, [0, 3, 5, 2]), (1, [1, 4, 6, 3])] {
+        let z = x + 1;
+        text += &format!(" 0 0 2 2 2 2 {x} 0 0 {x} 1 0 {z} 0 0 {z} 1 0 0 1 0 1 1 1 4");
+        let sides = ["0 0 1 0", "1 0 1 1", "1 1 0 1", "0 1 0 0"];
+        for (k, (edge, side)) in edges.iter().zip(sides).enumerate() {
+            text += &format!(" {edge} {} -1 2 0 2 2 {side} 0 1", usize::from(k > 1));
+        }
+    }
+    let brep = build::brep_from_description(&text).unwrap();
+    match narwhal_host_document::display::decode(&brep).unwrap() {
+        DisplayGeometry::Brep { faces, edges } => assert_eq!((faces.len(), edges.len()), (2, 7)),
+        other => panic!("{other:?}"),
+    }
+    // The first side of a face runs along its edge the wrong way.
+    let turned = text.replacen(" 0 0 -1 2", " 0 1 -1 2", 1);
+    assert_ne!(turned, text);
+    assert!(build::brep_from_description(&turned).is_err());
+}

@@ -181,10 +181,10 @@ impl Nc {
     pub(crate) fn count(&self) -> usize {
         self.cvs.len() / 4
     }
-    fn view(&self) -> Option<Nurbs<'_>> {
+    pub(crate) fn view(&self) -> Option<Nurbs<'_>> {
         Nurbs::new(self.degree + 1, &self.knots, &self.cvs, self.rational)
     }
-    fn domain(&self) -> (f64, f64) {
+    pub(crate) fn domain(&self) -> (f64, f64) {
         (self.knots[self.degree - 1], self.knots[self.count() - 1])
     }
     fn point(&self, t: f64) -> P3 {
@@ -196,12 +196,12 @@ impl Nc {
     pub(crate) fn end(&self) -> P3 {
         self.point(self.domain().1)
     }
-    fn tangent(&self, t: f64) -> Result<P3, String> {
+    pub(crate) fn tangent(&self, t: f64) -> Result<P3, String> {
         let v = self.view().ok_or("the curve is not a valid NURBS curve")?;
         tangent_at(&v, t).map_err(|_| FIT_DECLINED.to_owned())
     }
     /// `curve.IsClosed`.
-    fn closed(&self) -> bool {
+    pub(crate) fn closed(&self) -> bool {
         self.view()
             .and_then(|v| is_closed(&v, &self.cvs, self.rational).ok())
             .unwrap_or(false)
@@ -220,7 +220,7 @@ impl Nc {
             cvs,
         }
     }
-    fn line(a: P3, b: P3) -> Nc {
+    pub(crate) fn line(a: P3, b: P3) -> Nc {
         Nc {
             kind: KIND_LINE,
             degree: 1,
@@ -239,7 +239,7 @@ impl Nc {
         }
     }
     /// The piece of this curve between two of its full-multiplicity knots `a < b`.
-    fn piece(&self, a: f64, b: f64) -> Nc {
+    pub(crate) fn piece(&self, a: f64, b: f64) -> Nc {
         let deg = self.degree;
         let k = &self.knots;
         let last_a = k.iter().rposition(|&x| x == a).unwrap_or(deg - 1);
@@ -810,6 +810,37 @@ pub fn cap_pair(first: &Object, second: &Object, cap: u32) -> Result<Object, Str
     Ok(out)
 }
 
+/// The Newell normal of `c`, unless it is straight.
+fn winding(c: &Nc) -> Option<P3> {
+    let (t0, t1) = c.domain();
+    let pts: Vec<P3> = (0..64)
+        .map(|i| c.point(t0 + (t1 - t0) * i as f64 / 64.0))
+        .collect();
+    newell_plane(&pts).map(|(_, n)| n)
+}
+
+/// The normal of the curve's own offset plane: its Newell normal turned to face +Z, then +Y,
+/// then +X; world Z for a straight curve.
+fn facing_up(winding: Option<P3>) -> P3 {
+    let Some(mut n) = winding else {
+        return [0.0, 0.0, 1.0];
+    };
+    for k in [2, 1, 0] {
+        if n[k].abs() > 1e-12 {
+            if n[k] < 0.0 {
+                n = scale(n, -1.0);
+            }
+            break;
+        }
+    }
+    n
+}
+
+/// The unit normal of the plane `offset_curve` works in.
+pub(crate) fn offset_normal(c: &Nc, plane_normal: Option<P3>) -> P3 {
+    unit(plane_normal.unwrap_or_else(|| facing_up(winding(c))))
+}
+
 /// `bridge.offset_curve(curve, distance, plane_normal, ...)`: the offset in the curve's own
 /// plane (its Newell normal turned to face +Z, then +Y, then +X; world Z for a straight or
 /// non-planar curve) or in `plane_normal`'s; positive is left of travel seen from the normal,
@@ -820,29 +851,8 @@ pub fn offset_curve(
     plane_normal: Option<P3>,
     o: &Options,
 ) -> Result<Offsetted, String> {
-    let winding = {
-        let (t0, t1) = c.domain();
-        let pts: Vec<P3> = (0..64)
-            .map(|i| c.point(t0 + (t1 - t0) * i as f64 / 64.0))
-            .collect();
-        newell_plane(&pts).map(|(_, n)| n)
-    };
-    let n = match (plane_normal, winding) {
-        (Some(n), _) => n,
-        (None, Some(w)) => {
-            let mut n = w;
-            for k in [2, 1, 0] {
-                if n[k].abs() > 1e-12 {
-                    if n[k] < 0.0 {
-                        n = scale(n, -1.0);
-                    }
-                    break;
-                }
-            }
-            n
-        }
-        (None, None) => [0.0, 0.0, 1.0],
-    };
+    let winding = winding(c);
+    let n = plane_normal.unwrap_or_else(|| facing_up(winding));
     let mut d = distance;
     if let Some(w) = winding {
         if c.closed() && dot(w, n) > 0.0 {
