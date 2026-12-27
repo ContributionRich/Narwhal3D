@@ -219,6 +219,12 @@ int64_t narwhal_geometry_core_moments_v1(const uint8_t*, size_t, uint32_t, doubl
 /* Hydrostatics of BinTools hull bytes below z = waterline (symmetric 0/1, longitude 0 X / 1 Y):
  * 12 values, see moments.rs. */
 int64_t narwhal_geometry_core_hydrostatics_v1(const uint8_t*, size_t, double, uint32_t, uint32_t, double*);
+/* Exact facts of up to `count` (1..1024) unique faces (kind 1), edges (2) or vertices (3) from
+ * 0-based `first`, as UTF-8 JSON {"total", "rows"}; see sub_objects.rs. Byte count (two-pass). */
+int64_t narwhal_geometry_core_sub_objects_v1(const uint8_t*, size_t, uint32_t, size_t, size_t, uint8_t*, size_t);
+/* The shape's numbered topology and geometry as int64s in 2^-24 steps: equal for two encodings of
+ * one shape; hash it to pin part indices. Byte count (two-pass). */
+int64_t narwhal_geometry_core_shape_identity_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_extrusion_creases_v1(const uint8_t*, size_t, uint8_t*, size_t);

@@ -9,7 +9,7 @@
 //! (narwhal3d/automation_host.py). The environment is consumed once.
 
 use narwhal_automation::host_service::{Channel, Service};
-use narwhal_host_automation::{HostAutomation, Produced, Producer, Solid};
+use narwhal_host_automation::{Bevel, HostAutomation, Produced, Producer, Solid};
 use narwhal_host_document as hd;
 use std::time::Instant;
 
@@ -39,7 +39,8 @@ pub struct HostSolids;
 impl Producer for HostSolids {
     fn supports(&self, solid: &str) -> bool {
         solid == "box"
-            || (cfg!(feature = "exact") && matches!(solid, "sphere" | "cylinder" | "cone"))
+            || (cfg!(feature = "exact")
+                && matches!(solid, "sphere" | "cylinder" | "cone" | "bevel"))
     }
     fn solid(
         &mut self,
@@ -76,6 +77,69 @@ impl Producer for HostSolids {
             volume: s[0] * s[1] * s[2],
         })
     }
+    fn bevel(
+        &mut self,
+        doc: &hd::Document,
+        source: &hd::Object,
+        bevel: &Bevel,
+        layer: hd::Id,
+    ) -> Result<Produced, &'static str> {
+        bevelled(doc, source, bevel, layer)
+    }
+}
+
+/// The FilletEdge / ChamferEdge recipe on the source's own recipe. Edge indices are those of
+/// the source's exact shape, so a recipe whose replay numbers any part differently is not
+/// used: the exact master itself (`native_master`) is the operand then.
+#[cfg(feature = "exact")]
+fn bevelled(
+    doc: &hd::Document,
+    source: &hd::Object,
+    bevel: &Bevel,
+    layer: hd::Id,
+) -> Result<Produced, &'static str> {
+    use serde_json::{json, Value};
+    const UNVERIFIED: &str = "modeling_solid_unverified";
+    let shape = match &source.master {
+        Some(m) => m.bintools.clone(),
+        None => doc
+            .exact_shape_of(source.id)
+            .map_err(|_| "command_exact_representation_required")?,
+    };
+    let own = source.geometry.recipe().filter(|r| {
+        crate::exact::replay(r).is_ok_and(|b| hd::same_parts(&b, &shape).unwrap_or(false))
+    });
+    let operand = match own {
+        Some(r) => serde_json::from_str(r).map_err(|_| UNVERIFIED)?,
+        None => crate::app::native_master(&shape).map_err(|_| UNVERIFIED)?,
+    };
+    let mut recipe = json!({"kind": if bevel.chamfer { "chamfer" } else { "fillet" },
+        "a": operand, "size": bevel.size, "trim_and_join": true});
+    if let Some(edges) = &bevel.edges {
+        recipe["edges"] = json!(edges);
+    }
+    let text = recipe.to_string();
+    let bytes = crate::exact::replay(&text).map_err(|_| "bevel_not_buildable")?;
+    let master = hd::Master::measure(bytes.into()).map_err(|_| UNVERIFIED)?;
+    let airtight = master.summary.get("airtight") == Some(&json!(true));
+    let volume = master.summary.get("volume").and_then(Value::as_f64);
+    let (true, Some(volume)) = (airtight, volume) else {
+        return Err(UNVERIFIED);
+    };
+    let object = doc
+        .object_from_master(master, layer, Some(&text))
+        .map_err(|_| UNVERIFIED)?;
+    Ok(Produced { object, volume })
+}
+
+#[cfg(not(feature = "exact"))]
+fn bevelled(
+    _: &hd::Document,
+    _: &hd::Object,
+    _: &Bevel,
+    _: hd::Id,
+) -> Result<Produced, &'static str> {
+    Err("native_kernel_operation_unavailable")
 }
 
 /// MEASURED ai_modeling._construct: `bridge.make_sphere(center, r)` and
@@ -202,4 +266,457 @@ impl Automation {
 /// The approval card's text for a pending batch.
 pub fn card_text(r: &Review) -> String {
     format!("AI request {}: {}", r.request_id, r.label)
+}
+
+/// #1261: faces, edges and vertices with stable indices, and bevels that target them.
+#[cfg(all(test, feature = "exact"))]
+mod sub_object_tests {
+    use super::*;
+    use narwhal_automation::host_service::Outcome;
+    use serde_json::{json, Value};
+    use std::f64::consts::PI;
+
+    struct Rig {
+        auto: HostAutomation,
+        doc: hd::Document,
+        facts: HostFacts,
+        requests: usize,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            Self::on(crate::authority::Authority::new().unwrap().doc)
+        }
+        /// A new session on `doc`: nothing of an earlier session is kept.
+        fn on(doc: hd::Document) -> Self {
+            static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let n = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut auto = HostAutomation::new("0.37-test", &format!("{n:032x}"), true).unwrap();
+            auto.set_producer(Box::new(HostSolids));
+            let facts = HostFacts {
+                ui_ready: true,
+                current_layer: Some(doc.current_layer()),
+                ..Default::default()
+            };
+            Rig {
+                auto,
+                doc,
+                facts,
+                requests: 0,
+            }
+        }
+        fn add(&mut self, recipe: &Value) -> String {
+            let text = recipe.to_string();
+            let master = hd::Master::measure(crate::exact::replay(&text).unwrap().into()).unwrap();
+            let layer = self.doc.current_layer();
+            let object = self
+                .doc
+                .object_from_master(master, layer, Some(&text))
+                .unwrap();
+            let mut tx = self.doc.begin("fixture");
+            let id = tx.add_object(object).unwrap();
+            assert!(tx.commit());
+            id.to_uuid_string()
+        }
+        fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {
+            let args = args.to_string();
+            match self
+                .auto
+                .execute(&mut self.doc, &self.facts, tool, args.as_bytes())
+            {
+                Outcome::Result(bytes) => Ok(serde_json::from_slice(&bytes).unwrap()),
+                Outcome::Error(code) => Err(code),
+                _ => panic!("{tool}: the session closed"),
+            }
+        }
+        /// Every row of `kind`, over as many pages as it takes, and the revision.
+        fn parts(&mut self, id: &str, kind: &str, limit: usize) -> (Vec<Value>, String) {
+            let (mut rows, mut offset) = (Vec::new(), 0);
+            loop {
+                let page = self
+                    .call(
+                        "narwhal.sub_objects",
+                        json!({"object_id":id,"kind":kind,"offset":offset,"limit":limit}),
+                    )
+                    .unwrap();
+                assert_eq!(page["available"], true, "{page}");
+                rows.extend(page[kind].as_array().unwrap().clone());
+                let Some(next) = page["next_offset"].as_u64() else {
+                    assert_eq!(page["total_count"], rows.len());
+                    return (rows, page["source_revision"].as_str().unwrap().to_string());
+                };
+                offset = next;
+            }
+        }
+        fn everything(&mut self, id: &str) -> [(Vec<Value>, String); 3] {
+            ["faces", "edges", "vertices"].map(|kind| self.parts(id, kind, 32))
+        }
+        fn stage(&mut self, action: Value, replace: Option<&str>) -> Value {
+            self.requests += 1;
+            let request_id = format!("r{}", self.requests);
+            self.call(
+                "narwhal.model",
+                json!({"request_id":request_id,"batch":{"label":"Bevel","steps":[{"id":"s",
+                    "name":"Bevelled","publish":true,"replace":replace,"action":action}]}}),
+            )
+            .unwrap()
+        }
+        /// The local approval, then the result the client polls for.
+        fn approve(&mut self) -> Value {
+            let id = self.auto.pending_review().unwrap().request_id.clone();
+            let decided = self.auto.decide(&mut self.doc, &self.facts, true);
+            let polled = self
+                .call("narwhal.model_result", json!({"request_id":id}))
+                .unwrap();
+            assert!(decided.is_ok() || polled["result"]["output"]["applied"] != true);
+            polled["result"]["output"].clone()
+        }
+        fn summary(&self, id: &str) -> Value {
+            let object = self.doc.object(hd::Id::parse_uuid(id).unwrap()).unwrap();
+            Value::Object((*object.master.as_ref().unwrap().summary).clone())
+        }
+    }
+
+    fn moved_to(x: f64, y: f64, z: f64) -> Value {
+        json!([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1])
+    }
+    /// A 10 x 10 x 10 box with one hole of radius 2 along Z through (3, 4).
+    fn drilled() -> Value {
+        json!({"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":10},
+            "b":{"kind":"cylinder","radius":2,"height":14,"xform":moved_to(3.0, 4.0, -2.0)}})
+    }
+    fn point(v: &Value) -> [f64; 3] {
+        serde_json::from_value(v.clone()).unwrap()
+    }
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9)
+    }
+    /// The straight edge between two points, in either direction.
+    fn line(edges: &[Value], a: [f64; 3], b: [f64; 3]) -> Option<u64> {
+        edges
+            .iter()
+            .filter(|e| e["type"] == "LINE")
+            .find(|e| {
+                let (s, t) = (point(&e["start"]), point(&e["end"]));
+                (near(s, a) && near(t, b)) || (near(s, b) && near(t, a))
+            })
+            .map(|e| e["index"].as_u64().unwrap())
+    }
+    fn fillet(source: &str, size: f64, edges: &[u64], revision: &str) -> Value {
+        let refs: Vec<Value> = edges
+            .iter()
+            .map(|e| json!({"edge_index":e,"source_revision":revision}))
+            .collect();
+        json!({"op":"bevel","source":source,"size":size,"chamfer":false,"edges":refs})
+    }
+
+    /// Acceptance 1.
+    #[test]
+    fn a_drilled_box_reads_as_six_planes_and_one_exact_cylinder() {
+        let mut r = Rig::new();
+        let id = r.add(&drilled());
+        // Pages of 3 give the same rows as one page.
+        let (faces, revision) = r.parts(&id, "faces", 3);
+        assert_eq!((faces.clone(), revision), r.parts(&id, "faces", 32));
+        assert_eq!(faces.len(), 7);
+        let indices: Vec<u64> = faces.iter().filter_map(|f| f["index"].as_u64()).collect();
+        assert_eq!(indices, [1, 2, 3, 4, 5, 6, 7]);
+        let mut planes: Vec<([i64; 3], f64)> = faces
+            .iter()
+            .filter(|f| f["type"] == "PLANE")
+            .map(|f| {
+                let (o, n) = (point(&f["origin"]), point(&f["normal"]));
+                let offset = (0..3).map(|k| o[k] * n[k]).sum::<f64>();
+                (n.map(|v| v.round() as i64), offset)
+            })
+            .collect();
+        planes.sort_by_key(|p| p.0);
+        let expected = [
+            ([-1, 0, 0], 0.0),
+            ([0, -1, 0], 0.0),
+            ([0, 0, -1], 0.0),
+            ([0, 0, 1], 10.0),
+            ([0, 1, 0], 10.0),
+            ([1, 0, 0], 10.0),
+        ];
+        assert_eq!(planes.len(), 6);
+        for (got, want) in planes.iter().zip(expected) {
+            assert_eq!(got.0, want.0);
+            assert!((got.1 - want.1).abs() < 1e-12, "{got:?}");
+        }
+        let cylinders: Vec<&Value> = faces.iter().filter(|f| f["type"] == "CYLINDER").collect();
+        let [hole] = cylinders[..] else {
+            panic!("{faces:?}")
+        };
+        assert_eq!(hole["radius"], 2.0);
+        assert_eq!(hole["concave"], true, "a hole, not a boss");
+        let (o, d) = (point(&hole["axis_origin"]), point(&hole["axis_direction"]));
+        assert_eq!([o[0], o[1]], [3.0, 4.0]);
+        assert_eq!([d[0], d[1], d[2].abs()], [0.0, 0.0, 1.0]);
+
+        // 12 box edges, 2 circles and the seam; every neighbour index is a real part.
+        let (edges, _) = r.parts(&id, "edges", 32);
+        let count = |t: &str| edges.iter().filter(|e| e["type"] == t).count();
+        assert_eq!((edges.len(), count("LINE"), count("CIRCLE")), (15, 13, 2));
+        for face in &faces {
+            for e in face["edges"].as_array().unwrap() {
+                let edge = &edges[e.as_u64().unwrap() as usize - 1];
+                assert!(edge["faces"].as_array().unwrap().contains(&face["index"]));
+            }
+        }
+        assert_eq!(r.parts(&id, "vertices", 32).0.len(), 10);
+        assert_eq!(
+            r.call(
+                "narwhal.sub_objects",
+                json!({"object_id":"00000000-0000-4000-8000-000000000099","kind":"faces",
+                    "offset":0,"limit":1})
+            ),
+            Err("object_not_found".into())
+        );
+    }
+
+    /// Acceptance 2: every row and the revision, in both file formats, for a primitive, a
+    /// boolean, a fillet and a solid moved twice off the axes.
+    #[test]
+    fn indices_survive_save_reopen_and_edits_to_other_objects() {
+        let mut r = Rig::new();
+        let mut ids = vec![
+            r.add(
+                &json!({"kind":"box","dx":1.1,"dy":2.3,"dz":0.7,"xform":moved_to(0.1, 0.2, 0.3)}),
+            ),
+            r.add(&drilled()),
+            r.add(&json!({"kind":"fillet","a":drilled(),"size":0.5,"edges":[1, 3]})),
+        ];
+        let (s, c) = 0.5f64.sin_cos();
+        let turn = [
+            c, -s, 0.0, 20.0, s, c, 0.0, 0.1, 0.0, 0.0, 1.0, 0.3, 0.0, 0.0, 0.0, 1.0,
+        ];
+        // Two moves replay as one composed placement: other bytes, the same shape.
+        let source = hd::Id::parse_uuid(&ids[1]).unwrap();
+        let mut copy = r.doc.transformed_object(source, &turn).unwrap();
+        copy.id = hd::Id::new_random();
+        let mut tx = r.doc.begin("turn");
+        let twice = tx.add_object(copy).unwrap();
+        assert!(tx.commit());
+        let again = r.doc.transformed_object(twice, &turn).unwrap();
+        let mut tx = r.doc.begin("turn again");
+        tx.replace_object(again).unwrap();
+        assert!(tx.commit());
+        ids.push(twice.to_uuid_string());
+        let before: Vec<_> = ids.iter().map(|id| r.everything(id)).collect();
+
+        let other = r.add(&json!({"kind":"box","dx":1,"dy":1,"dz":1}));
+        let (edges, revision) = r.parts(&other, "edges", 32);
+        let edge = edges[0]["index"].as_u64().unwrap();
+        r.stage(fillet(&other, 0.1, &[edge], &revision), Some(&other));
+        assert_eq!(r.approve()["applied"], true);
+        let mut tx = r.doc.begin("rename");
+        tx.set_object_name(hd::Id::parse_uuid(&ids[0]).unwrap(), "Renamed")
+            .unwrap();
+        assert!(tx.commit());
+        for (id, want) in ids.iter().zip(&before) {
+            assert_eq!(&r.everything(id), want, "after an unrelated edit");
+        }
+
+        // Numbers may differ in the last bits after a replay; nothing else may.
+        fn same(a: &Value, b: &Value) -> bool {
+            match (a, b) {
+                (Value::Number(x), Value::Number(y)) => {
+                    (x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 1e-9
+                }
+                (Value::Array(x), Value::Array(y)) => {
+                    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q))
+                }
+                (Value::Object(x), Value::Object(y)) => {
+                    x.len() == y.len()
+                        && x.iter().all(|(k, p)| y.get(k).is_some_and(|q| same(p, q)))
+                }
+                _ => a == b,
+            }
+        }
+        let stem = std::env::temp_dir().join(format!("nw-sub-objects-{}", std::process::id()));
+        for format in ["3dm", "narwhal"] {
+            let path = stem.with_extension(format);
+            let doc = if format == "3dm" {
+                r.doc.save_3dm(&path).unwrap();
+                let mut doc = hd::Document::open_3dm(&path).unwrap();
+                let lost = doc.restore_masters(crate::exact::replay);
+                assert!(lost.is_empty(), "{lost:?}");
+                doc
+            } else {
+                r.doc.save_narwhal(&path).unwrap();
+                hd::Document::open_narwhal(&path).unwrap()
+            };
+            let _ = std::fs::remove_file(&path);
+            let mut reopened = Rig::on(doc);
+            for (i, (id, want)) in ids.iter().zip(&before).enumerate() {
+                for (got, want) in reopened.everything(id).iter().zip(want) {
+                    assert_eq!(got.1, want.1, "{format}: revision of object {i}");
+                    assert!(
+                        same(&json!(got.0), &json!(want.0)),
+                        "{format}: parts of object {i}"
+                    );
+                }
+            }
+            // An edge read before the save is still a target after it.
+            let (edges, revision) = &before[1][1];
+            let edge = line(edges, [10.0, 10.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+            let staged = reopened.stage(fillet(&ids[1], 1.0, &[edge], revision), Some(&ids[1]));
+            assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+            assert_eq!(reopened.approve()["applied"], true);
+        }
+    }
+
+    /// Acceptance 3, with either revision a read returns, and for a solid without a recipe.
+    #[test]
+    fn a_fillet_of_read_edges_applies_to_exactly_those_edges() {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let picked = [corners[1], corners[3]];
+        for case in ["shape revision", "document revision", "no recipe"] {
+            let mut r = Rig::new();
+            let id = r.add(&drilled());
+            let oid = hd::Id::parse_uuid(&id).unwrap();
+            if case == "no recipe" {
+                let o = r
+                    .doc
+                    .with_geometry_user_string(oid, hd::RECIPE_KEY, None)
+                    .unwrap();
+                let mut tx = r.doc.begin("strip");
+                tx.replace_object(o).unwrap();
+                assert!(tx.commit());
+            }
+            let (edges, mut revision) = r.parts(&id, "edges", 32);
+            if case == "document revision" {
+                revision = r.auto.revision_witness(&r.doc, &id).unwrap();
+            }
+            let upright =
+                |edges: &[Value], c: [f64; 2]| line(edges, [c[0], c[1], 0.0], [c[0], c[1], 10.0]);
+            let targets = picked.map(|c| upright(&edges, c).unwrap());
+            let undos = r.doc.undo_count();
+            let staged = r.stage(fillet(&id, 1.0, &targets, &revision), Some(&id));
+            assert_eq!(
+                staged["status"], "awaiting_local_review",
+                "{case}: {staged}"
+            );
+            assert_eq!(r.doc.undo_count(), undos, "nothing before approval");
+            let done = r.approve();
+            assert_eq!(done["applied"], true, "{case}: {done}");
+            let mut sorted = targets;
+            sorted.sort_unstable();
+            assert_eq!(done["objects"][0]["bevel_edges"], json!(sorted));
+            assert_eq!(done["objects"][0]["object_id"], json!(id));
+            assert_eq!(r.doc.undo_count(), undos + 1, "one Undo record");
+
+            // Two new cylinders of radius 1, on the axes of the two picked edges only.
+            let (faces, _) = r.parts(&id, "faces", 32);
+            let mut axes: Vec<[f64; 2]> = faces
+                .iter()
+                .filter(|f| f["type"] == "CYLINDER" && f["radius"] == 1.0)
+                .map(|f| {
+                    assert_eq!(f["concave"], false);
+                    let o = point(&f["axis_origin"]);
+                    [o[0], o[1]].map(|v| (v * 1e9).round() / 1e9)
+                })
+                .collect();
+            axes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            assert_eq!(axes, [[1.0, 9.0], [9.0, 1.0]], "{case}");
+            assert_eq!(faces.len(), 9);
+            let (after, _) = r.parts(&id, "edges", 32);
+            for c in corners {
+                assert_eq!(upright(&after, c).is_none(), picked.contains(&c), "{c:?}");
+            }
+            let volume = r.summary(&id)["volume"].as_f64().unwrap();
+            let want = 1000.0 - 40.0 * PI - 2.0 * (1.0 - PI / 4.0) * 10.0;
+            assert!((volume - want).abs() < 1e-9, "{case}: {volume} {want}");
+
+            r.doc.undo().unwrap();
+            assert_eq!(r.parts(&id, "edges", 32).0, edges, "one Undo restores it");
+        }
+    }
+
+    /// Acceptance 4: refused by name, before review, with nothing changed.
+    #[test]
+    fn an_index_read_before_a_shape_change_is_refused_as_stale() {
+        let mut r = Rig::new();
+        let id = r.add(&drilled());
+        let (edges, old) = r.parts(&id, "edges", 32);
+        let upright =
+            |edges: &[Value], c: [f64; 2]| line(edges, [c[0], c[1], 0.0], [c[0], c[1], 10.0]);
+        let first = upright(&edges, [10.0, 10.0]).unwrap();
+        let second = upright(&edges, [0.0, 0.0]).unwrap();
+        let refused = |r: &mut Rig, action: Value, code: &str| {
+            let (state, undos) = (r.doc.edit_state(), r.doc.undo_count());
+            let reply = r.stage(action, Some(&id));
+            assert_eq!(reply["status"], "refused", "{reply}");
+            assert_eq!(reply["code"], code, "{reply}");
+            assert!(r.auto.pending_review().is_none());
+            assert_eq!((r.doc.edit_state(), r.doc.undo_count()), (state, undos));
+        };
+        refused(
+            &mut r,
+            fillet(&id, 1.0, &[99], &old),
+            "unknown_bevel_edge_index",
+        );
+
+        // A batch waiting for approval while the solid changes is not applied either.
+        let staged = r.stage(fillet(&id, 1.0, &[second], &old), Some(&id));
+        assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+        let oid = hd::Id::parse_uuid(&id).unwrap();
+        let up: [f64; 16] = serde_json::from_value(moved_to(0.0, 0.0, 0.001)).unwrap();
+        let moved = r.doc.transformed_object(oid, &up).unwrap();
+        let mut tx = r.doc.begin("move");
+        tx.replace_object(moved).unwrap();
+        assert!(tx.commit());
+        let state = r.doc.edit_state();
+        assert_ne!(r.approve()["applied"], true);
+        assert_eq!(r.doc.edit_state(), state);
+        const STALE: &str = "stale_bevel_source_revision";
+        refused(&mut r, fillet(&id, 1.0, &[second], &old), STALE);
+        r.doc.undo().unwrap();
+        assert_eq!(r.parts(&id, "edges", 32).1, old, "the same shape again");
+
+        let staged = r.stage(fillet(&id, 1.0, &[first], &old), Some(&id));
+        assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+        assert_eq!(r.approve()["applied"], true);
+        // The old index still names an edge of the new solid, but not the one that was read.
+        let (now, live) = r.parts(&id, "edges", 32);
+        assert!(second as usize <= now.len());
+        refused(&mut r, fillet(&id, 1.0, &[second], &old), STALE);
+        // The same shape in another object has its own indices.
+        let twin = r.add(&drilled());
+        refused(&mut r, fillet(&twin, 1.0, &[second], &old), STALE);
+
+        // One edge of a tangent chain cannot be filleted alone.
+        let top = line(&now, [10.0, 0.0, 10.0], [10.0, 9.0, 10.0]).unwrap();
+        refused(
+            &mut r,
+            fillet(&id, 0.2, &[top], &live),
+            "bevel_tangent_edges_not_selected",
+        );
+    }
+
+    /// Omitting `edges` bevels all of them, also on an unpublished solid of the batch.
+    #[test]
+    fn a_chamfer_of_every_edge_of_a_batch_step() {
+        let mut r = Rig::new();
+        let reply = r
+            .call(
+                "narwhal.model",
+                json!({"request_id":"c1","batch":{"label":"Block","steps":[
+                    {"id":"b","name":"Box","publish":false,"replace":null,
+                        "action":{"op":"box","origin":[0,0,0],"size":[4,4,4]}},
+                    {"id":"c","name":"Chamfered","publish":true,"replace":null,
+                        "action":{"op":"bevel","source":"b","size":0.5,"chamfer":true}}]}}),
+            )
+            .unwrap();
+        assert_eq!(reply["status"], "awaiting_local_review", "{reply}");
+        let done = r.approve();
+        assert_eq!(done["applied"], true, "{done}");
+        let id = done["objects"][0]["object_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(r.doc.object_ids().len(), 1);
+        assert_eq!(r.parts(&id, "faces", 32).0.len(), 6 + 12 + 8);
+    }
 }

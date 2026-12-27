@@ -48,6 +48,8 @@ pub struct HostHooks {
     #[serde(default)]
     pub object_attributes: bool,
     #[serde(default)]
+    pub sub_objects: bool,
+    #[serde(default)]
     pub show_panel: bool,
     #[serde(default)]
     pub file_actions: bool,
@@ -65,6 +67,7 @@ impl HostHooks {
             ui_state: true,
             history: true,
             object_attributes: true,
+            sub_objects: true,
             show_panel: true,
             file_actions: true,
         }
@@ -79,6 +82,7 @@ impl HostHooks {
             ui_state: false,
             history: false,
             object_attributes: false,
+            sub_objects: false,
             show_panel: false,
             file_actions: false,
         }
@@ -414,6 +418,14 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         vec![blocker.to_string()]
                     };
                     (served, tool_blockers, false, false)
+                }
+                "narwhal_sub_objects" => {
+                    let tool_blockers = if request.hooks.sub_objects {
+                        Vec::new()
+                    } else {
+                        vec!["host_sub_objects_hook_unavailable".to_string()]
+                    };
+                    (request.hooks.sub_objects, tool_blockers, false, false)
                 }
                 "narwhal_show_panel" => {
                     let tool_blockers = if !modeling_scope {

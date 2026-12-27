@@ -43,7 +43,7 @@ use narwhal_host_document::{Document, Id};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-pub use exec::{NoSolids, Produced, Producer, Solid};
+pub use exec::{Bevel, NoSolids, Produced, Producer, Solid};
 pub use extension::COMMAND_ALLOWLIST;
 
 /// MEASURED: `automation_tools.TOOLS`.
@@ -72,6 +72,8 @@ pub const SAVE_TOOLS: [&str; 2] = ["narwhal.save", "narwhal.save_result"];
 pub const UI_READ_TOOLS: [&str; 1] = ["narwhal.ui_state"];
 /// EXTENSION (#1259): attribute reads for a list of object UUIDs (name, layer, colour, user text).
 pub const ATTRIBUTE_READ_TOOLS: [&str; 1] = ["narwhal.object_attributes"];
+/// EXTENSION (#1261): faces, edges and vertices of one object with stable indices.
+pub const SUB_OBJECT_READ_TOOLS: [&str; 1] = ["narwhal.sub_objects"];
 /// EXTENSION (#1258): read the Undo/Redo history.
 pub const HISTORY_READ_TOOLS: [&str; 1] = ["narwhal.history"];
 /// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
@@ -252,6 +254,7 @@ impl HostAutomation {
             .iter()
             .chain(UI_READ_TOOLS.iter())
             .chain(ATTRIBUTE_READ_TOOLS.iter())
+            .chain(SUB_OBJECT_READ_TOOLS.iter())
             .chain(HISTORY_READ_TOOLS.iter())
             .map(|s| s.to_string())
             .collect();
@@ -337,6 +340,12 @@ impl HostAutomation {
                 return Err("application_unavailable");
             }
             return reads::object_attributes(doc, args);
+        }
+        if SUB_OBJECT_READ_TOOLS.contains(&tool) {
+            if !facts.ui_ready {
+                return Err("application_unavailable");
+            }
+            return reads::sub_objects(doc, args);
         }
         if HISTORY_READ_TOOLS.contains(&tool) {
             if !facts.ui_ready {
@@ -534,6 +543,13 @@ impl HostAutomation {
             let advice = self.advice(Some(&request_id), "refused", Some(code), true);
             return Ok(
                 json!({"status":"refused","applied":false,"code":code,"recovery_advice":advice}),
+            );
+        }
+        if let Some((step, code)) = exec::bevel_refusal(self, doc, &batch) {
+            let advice = self.advice(Some(&request_id), "refused", Some(code), true);
+            return Ok(
+                json!({"status":"refused","applied":false,"code":code,"step":step,
+                "recovery_advice":advice}),
             );
         }
         let constraints = match args.get("constraints") {

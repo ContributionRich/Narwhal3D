@@ -1504,6 +1504,8 @@
       "native/geometry_core/cpp/local_move_oracle.inc",
       "native/geometry_core/src/moments.rs",
       "native/geometry_core/cpp/moments.inc",
+      "native/geometry_core/src/sub_objects.rs",
+      "native/geometry_core/cpp/sub_objects.inc",
       "native/geometry_core/src/make_volume.rs",
       "native/geometry_core/cpp/make_volume.inc",
       "native/geometry_core/src/movability_catalog_tests.rs",

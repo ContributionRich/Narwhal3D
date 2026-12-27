@@ -1104,6 +1104,47 @@ fn object_attributes_read_reports_each_uuid_and_bounds_its_input() {
     assert_eq!(big["objects"][0]["user_text_truncated"], true);
 }
 
+/// #1261: the arguments are bounded, and a host without a bevel kernel refuses the action.
+#[test]
+fn sub_objects_read_bounds_its_input_and_bevel_needs_a_kernel() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let id = new_box(&mut r, "so1", [0.0; 3]);
+    let good = json!({"object_id":id,"kind":"edges","offset":0,"limit":32});
+    let read = r.ok("narwhal.sub_objects", good.clone());
+    assert_eq!(read["object_id"], json!(id));
+    if read["available"] == true {
+        assert_eq!(read["total_count"], 12);
+    } else {
+        assert_eq!(read["code"], "exact_geometry_required"); // no geometry_core linked
+    }
+    for (key, value) in [
+        ("object_id", json!("nope")),
+        ("kind", json!("loops")),
+        ("offset", json!(10_001)),
+        ("limit", json!(0)),
+        ("limit", json!(33)),
+        ("extra", json!(1)),
+    ] {
+        let mut bad = good.clone();
+        bad[key] = value;
+        assert_eq!(r.err("narwhal.sub_objects", bad), "invalid_arguments");
+    }
+    let mut unknown = good;
+    unknown["object_id"] = json!("00000000-0000-4000-8000-000000000099");
+    assert_eq!(r.err("narwhal.sub_objects", unknown), "object_not_found");
+    let state = r.doc.edit_state();
+    let bevel = json!({"op":"bevel","source":id,"size":0.1,"chamfer":false});
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"so2","batch":step("f", "F", true, json!(id), bevel)}),
+    );
+    assert_eq!(refused["code"], "native_kernel_operation_unavailable");
+    assert_eq!(r.doc.edit_state(), state);
+}
+
 #[test]
 fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
     if !require_opennurbs() {
@@ -1830,6 +1871,7 @@ fn served_reads_are_in_the_catalog_and_the_manifest() {
             .iter()
             .chain(&narwhal_host_automation::UI_READ_TOOLS)
             .chain(&narwhal_host_automation::ATTRIBUTE_READ_TOOLS)
+            .chain(&narwhal_host_automation::SUB_OBJECT_READ_TOOLS)
             .chain(&narwhal_host_automation::HISTORY_READ_TOOLS)
         {
             assert!(
@@ -1839,7 +1881,11 @@ fn served_reads_are_in_the_catalog_and_the_manifest() {
             );
         }
         let manifest = r.ok("narwhal.capabilities", json!({}));
-        for name in ["narwhal_history", "narwhal_object_attributes"] {
+        for name in [
+            "narwhal_history",
+            "narwhal_object_attributes",
+            "narwhal_sub_objects",
+        ] {
             let entry = manifest["entries"]
                 .as_array()
                 .unwrap()

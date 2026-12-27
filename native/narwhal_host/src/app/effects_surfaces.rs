@@ -953,7 +953,7 @@ fn cap_tree(a: &Value) -> Result<Value, String> {
 
 /// MEASURED `occt_backend.native_master_recipe`: `{kind: native_master, encoding: "OCCT
 /// BinTools", wrapper_type: <the shape's TopoDS class>, data: <base64>}`.
-fn native_master(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn native_master(bytes: &[u8]) -> Result<Value, String> {
     use base64::Engine as _;
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     let node = |w: &str| {

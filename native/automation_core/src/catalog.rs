@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 15] = [
+pub const READS: [(&str, &str, &str); 16] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -65,6 +65,11 @@ pub const READS: [(&str, &str, &str); 15] = [
         "narwhal.object_attributes",
         "narwhal_object_attributes",
         "Read name, layer, colour, visibility and user text for 1 to 32 explicit object UUIDs. An unknown UUID is reported on its own row; user text over the size budget is marked truncated.",
+    ),
+    (
+        "narwhal.sub_objects",
+        "narwhal_sub_objects",
+        "Read one object's exact faces (surface type and parameters), edges or vertices with stable part indices, 1 to 32 per page. Send an edge_index with the reply's source_revision as a bevel edge reference; any change of the object's shape makes both stale.",
     ),
     (
         "narwhal.history",
@@ -204,6 +209,7 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_select",
     "narwhal_ui_state",
     "narwhal_object_attributes",
+    "narwhal_sub_objects",
     "narwhal_history",
     "narwhal_show_panel",
     crate::ai_view::TOOL_NAME,
@@ -287,7 +293,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 48);
+    assert_eq!(tools.len(), 49);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -372,6 +378,9 @@ pub fn schema(name: &str) -> Value {
         "narwhal.object_attributes" => {
             json!({"type":"object","properties":{"object_ids":{"type":"array","minItems":1,"maxItems":MAX_ATTRIBUTE_IDS,"uniqueItems":true,"items":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}},"required":["object_ids"],"additionalProperties":false})
         }
+        "narwhal.sub_objects" => {
+            json!({"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"kind":{"type":"string","enum":["faces","edges","vertices"]},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":32}},"required":["object_id","kind","offset","limit"],"additionalProperties":false})
+        }
         "narwhal.ui_state" => crate::ui_state::ui_state_schema(),
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
     }
@@ -403,6 +412,25 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
         }
         "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
             args.len() == 2
+                && args
+                    .get("offset")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n <= 10000)
+                && args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| (1..=32).contains(&n))
+        }
+        "narwhal.sub_objects" => {
+            args.len() == 4
+                && args
+                    .get("object_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(uuid)
+                && args
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| ["faces", "edges", "vertices"].contains(&k))
                 && args
                     .get("offset")
                     .and_then(Value::as_u64)
@@ -609,8 +637,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 15);
-        assert_eq!(aliases.len(), 15);
+        assert_eq!(names.len(), 16);
+        assert_eq!(aliases.len(), 16);
         assert!(
             validate_read(
                 "narwhal.objects",

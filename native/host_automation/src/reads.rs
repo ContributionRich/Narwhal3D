@@ -3,7 +3,9 @@
 //! the same argument rules, bounds, pagination and result keys, against `host_document`.
 
 use crate::{HostAutomation, HostFacts, ascii_json};
-use narwhal_host_document::{ANALYTIC_MASTER, Document, Id, Object, REPRESENTATION_KEY};
+use narwhal_host_document::{
+    ANALYTIC_MASTER, Document, Id, Object, REPRESENTATION_KEY, SubObjectKind,
+};
 use serde_json::{Map, Value, json};
 
 pub const MAX_SCAN: u64 = 10_000;
@@ -348,15 +350,17 @@ pub(crate) fn read(
                         ui_state: true,
                         history: true,
                         object_attributes: true,
+                        sub_objects: true,
                         show_panel: true,
                         // Save/open/import (PR #1160) are not served by this host yet.
                         file_actions: false,
                     }
                 } else {
-                    // These two reads are served in every scope.
+                    // These reads are served in every scope.
                     HostHooks {
                         history: true,
                         object_attributes: true,
+                        sub_objects: true,
                         ..HostHooks::metadata_only()
                     }
                 },
@@ -642,6 +646,60 @@ pub(crate) fn object_attributes(
     Ok(
         json!({"objects":rows,"truncated":truncated,"provenance":provenance("host_document_attributes")}),
     )
+}
+
+/// Neighbour indices returned per list of one row; the rest is marked truncated.
+pub const MAX_NEIGHBOURS: usize = 64;
+
+/// `narwhal.sub_objects`: one page of an object's exact faces, edges or vertices, measured by
+/// the kernel (never on display triangles). `source_revision` pins every index of the reply.
+pub(crate) fn sub_objects(
+    doc: &Document,
+    args: &Map<String, Value>,
+) -> Result<Value, &'static str> {
+    narwhal_automation::catalog::validate_read("narwhal.sub_objects", args)?;
+    let object_id = args["object_id"].as_str().ok_or("invalid_arguments")?;
+    let id = Id::parse_uuid(object_id).ok_or("invalid_arguments")?;
+    if doc.object(id).is_none() {
+        return Err("object_not_found");
+    }
+    let key = args["kind"].as_str().ok_or("invalid_arguments")?;
+    let kind = match key {
+        "faces" => SubObjectKind::Face,
+        "edges" => SubObjectKind::Edge,
+        _ => SubObjectKind::Vertex,
+    };
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(1) as usize;
+    let measured = doc
+        .shape_revision(id)
+        .and_then(|revision| Ok((revision, doc.sub_objects(id, kind, offset, limit)?)));
+    let Ok((revision, parts)) = measured else {
+        return Ok(
+            json!({"object_id":id.to_uuid_string(),"kind":key,"available":false,
+            "code":"exact_geometry_required"}),
+        );
+    };
+    let total = parts["total"].as_u64().ok_or("read_failed")? as usize;
+    let mut out = page(key, "exact_kernel_topology", total, args, &|index| {
+        let mut row = parts["rows"][index - offset].clone();
+        for list in ["faces", "edges", "vertices"] {
+            if let Some(ids) = row[list].as_array_mut()
+                && ids.len() > MAX_NEIGHBOURS
+            {
+                ids.truncate(MAX_NEIGHBOURS);
+                row[format!("{list}_truncated")] = json!(true);
+            }
+        }
+        row
+    });
+    out["available"] = json!(true);
+    out["object_id"] = json!(id.to_uuid_string());
+    out["kind"] = json!(key);
+    out["source_revision"] = json!(revision);
+    out["units"] = json!(unit_name(doc.units().0));
+    out["provenance"]["geometry_measured"] = json!(true);
+    Ok(out)
 }
 
 /// EXTENSION (#1258): most records returned per list.
