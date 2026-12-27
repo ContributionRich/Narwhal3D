@@ -17,7 +17,7 @@
 //! Every check reads the dynamic sections directly (`bundle_deps::parse_dynamic`), so
 //! no host loader or library directory can satisfy a dependency.
 use crate::bundle_deps::parse_dynamic;
-use crate::windows_release::{is_regular, sha256_file, R};
+use crate::release_common::{is_regular, sha256_file, R};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path};
 
@@ -98,8 +98,7 @@ pub fn verify(root: &Path) -> R<Value> {
         ));
     }
     let bytes = fs::read(&host_path).map_err(|e| e.to_string())?;
-    if !crate::windows_release::contains(&bytes, crate::windows_release::HOST_BUILD_FEATURES_MARKER)
-    {
+    if !crate::release_common::contains(&bytes, crate::release_common::HOST_BUILD_FEATURES_MARKER) {
         return Err(format!(
             "{HOST} is not an exact + dialogs release build (no build-features marker)"
         ));
@@ -196,7 +195,7 @@ mod tests {
     /// A host ELF carrying the release build-features marker.
     fn host_elf(needed: &[&str], runpath: Option<&str>, rpath: Option<&str>) -> Vec<u8> {
         let mut bytes = fake_elf(needed, runpath, rpath);
-        bytes.extend_from_slice(crate::windows_release::HOST_BUILD_FEATURES_MARKER);
+        bytes.extend_from_slice(crate::release_common::HOST_BUILD_FEATURES_MARKER);
         bytes
     }
     fn bundle(tag: &str) -> Dir {

@@ -4,7 +4,7 @@
 //! source receipts (`ui-core-source.json`); the isolated C-ABI probe is main's
 //! `ui_core_probe` (reconciled with 7693ca1c).
 //! Never installs or deploys.
-use crate::{pure_gate, sha, ui_core_probe, windows_release};
+use crate::{pure_gate, release_common, sha, ui_core_probe};
 use serde_json::{json, Value};
 use std::{
     any::Any,
@@ -22,16 +22,16 @@ pub const RUST_TOOLCHAIN: &str = "1.95.0";
 pub const MIN_MEM_AVAILABLE_KB: u64 = 5 * 1024 * 1024;
 
 /// The exports the gate requires. Reconciled with main's 7693ca1c: this is the single
-/// packaging contract (`release_ui_core.json`, `windows_release::ui_core_exports`) that
+/// packaging contract (`release_ui_core.json`, `release_common::ui_core_exports`) that
 /// the Linux and Windows release tooling and `ui_core_probe` also use, not a second list.
 pub fn ui_core_exports() -> Vec<String> {
-    windows_release::ui_core_exports()
+    release_common::ui_core_exports()
 }
 
 /// The ui-core crate inputs the receipt must cover: main's packaging contract
 /// (`release_ui_core.json` `required_source`), shared with the release tooling.
 pub fn ui_core_required_source() -> Vec<String> {
-    windows_release::ui_core_contract()["required_source"]
+    release_common::ui_core_contract()["required_source"]
         .as_array()
         .into_iter()
         .flatten()
@@ -40,7 +40,7 @@ pub fn ui_core_required_source() -> Vec<String> {
 }
 
 pub fn expected_identity() -> Value {
-    Value::Object(windows_release::ui_core_identity())
+    Value::Object(release_common::ui_core_identity())
 }
 
 fn is_symlink(path: &Path) -> bool {

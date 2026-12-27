@@ -6,9 +6,9 @@
 //! Tests named `repo_*` read the checkout and are skipped by the mutation copy.
 use super::*;
 use crate::linux_assemble::*;
+use crate::release_common::ui_core_exports;
 use crate::ui_core_probe::*;
 use crate::windows_assemble::{stage_observer, validate_observer, OBSERVER_SDIST};
-use crate::windows_release::ui_core_exports;
 use std::cell::RefCell;
 use std::os::unix::fs::symlink;
 
@@ -2128,7 +2128,7 @@ fn put_native_host(app_root: &Path) {
             Some(h::HOST_RUNPATH),
             None,
         );
-        bytes.extend_from_slice(crate::windows_release::HOST_BUILD_FEATURES_MARKER);
+        bytes.extend_from_slice(crate::release_common::HOST_BUILD_FEATURES_MARKER);
         bytes
     });
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();

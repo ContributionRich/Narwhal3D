@@ -8,7 +8,7 @@
 //! targets, uses no network, and writes receipts after checking that every source
 //! input stayed unchanged. Probe semantics live in `pure_gate`, `ui_core_probe`
 //! and `geometry_artifact_receipt`; this module only sequences them.
-use crate::{geometry_artifact_receipt, pure_gate, windows_release::ui_core_source_receipt};
+use crate::{geometry_artifact_receipt, pure_gate, release_common::ui_core_source_receipt};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{

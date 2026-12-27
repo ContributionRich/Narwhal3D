@@ -3,6 +3,8 @@
 //! `tests/windows_release_mutations.rs` recompiles real faults against these.
 use super::*;
 use crate::windows_assemble::*;
+use serde_json::Map;
+use sha2::{Digest, Sha256};
 use std::process::Command;
 
 fn scratch() -> Scratch {

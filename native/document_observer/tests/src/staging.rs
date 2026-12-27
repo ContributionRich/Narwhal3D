@@ -59,7 +59,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    narwhal_source_tools::windows_release::sha256_file(path)
+    narwhal_source_tools::release_common::sha256_file(path)
 }
 
 pub fn lifetime_checks_json() -> Value {

@@ -22,6 +22,7 @@ pub mod pure_abi;
 pub mod pure_gate;
 pub mod python_retirement;
 pub mod registry_mutations;
+pub mod release_common;
 pub mod runtime_libs;
 pub mod selection_activate;
 pub mod selection_core;

@@ -349,9 +349,9 @@ fn gate_contract_is_the_release_contract() {
     // The Linux builder stages the receipt named by this same contract.
     let builder =
         fs::read_to_string(root.join("native/source_tools/src/linux_native_build.rs")).unwrap();
-    assert!(builder.contains("windows_release::ui_core_source_receipt"));
+    assert!(builder.contains("release_common::ui_core_source_receipt"));
     assert_eq!(
-        narwhal_source_tools::windows_release::ui_core_source_receipt(),
+        narwhal_source_tools::release_common::ui_core_source_receipt(),
         contract["source_receipt"].as_str().unwrap()
     );
     // Every panel ABI the executed probe checks is a required export.

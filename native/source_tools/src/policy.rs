@@ -168,7 +168,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             // Python builder and the Rust release verifiers; the builder must load it.
             let builder = source(root, files, "native/source_tools/src/linux_native_build.rs")?;
             check(
-                builder.contains("windows_release::ui_core_source_receipt"),
+                builder.contains("release_common::ui_core_source_receipt"),
                 "linux_native_build.rs stages the shared UI-core release contract receipt",
             );
             let contract: Value = serde_json::from_str(&source(root, files, UI_CORE_CONTRACT)?)
