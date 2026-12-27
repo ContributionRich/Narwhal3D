@@ -106,6 +106,7 @@ pub mod interpolate;
 pub mod joinchain;
 pub mod leader;
 pub mod library_asset;
+pub mod line_fit;
 pub mod line_modes;
 pub mod line_samples;
 pub mod linetype_table;
