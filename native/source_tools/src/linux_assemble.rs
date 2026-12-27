@@ -1,6 +1,6 @@
 //! Reproducible Narwhal 3D Linux x86_64 AppImage assembly (formerly
 //! `scripts/assemble_linux_release.py`) and the `linux-release` CLI.
-use crate::{linux_release::*, pure_gate, windows_release::APPLICATION_CORE_EXPORTS};
+use crate::{linux_release::*, pure_gate, release_common::APPLICATION_CORE_EXPORTS};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -461,7 +461,7 @@ pub fn validate_native_components(
     let welcome = fs::read(directory.join("narwhal-welcome")).map_err(|e| e.to_string())?;
     if !WELCOME_MARKERS
         .iter()
-        .all(|m| crate::windows_release::contains(&welcome, m))
+        .all(|m| crate::release_common::contains(&welcome, m))
     {
         return Err(
             "native welcome executable lacks its runtime/bootstrap request contract".into(),

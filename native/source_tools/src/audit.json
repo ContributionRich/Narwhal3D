@@ -1154,6 +1154,7 @@
       "native/source_tools/src/memory_bound.rs",
       "native/source_tools/src/pe_appicon.rs",
       "native/source_tools/src/release_ui_core.json",
+      "native/source_tools/src/release_common.rs",
       "native/source_tools/src/windows_assemble.rs",
       "native/source_tools/src/windows_exact.rs",
       "native/source_tools/src/windows_exact_tests.rs",

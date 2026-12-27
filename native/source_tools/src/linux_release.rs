@@ -8,13 +8,14 @@
 //! replay and supervised Cap of an analytic cylinder) and its release feature set
 //! (`--build-features`). The package carries no application runtime other than
 //! the native host and no interpreter.
-pub use crate::windows_release::{
+pub use crate::release_common::{
     is_regular, sha256_file, source_inventory, ui_core_identity, validate_preview_version,
     verify_ui_core_source, Scratch, R,
 };
 use crate::{
-    geometry_artifact_receipt, pdf_bundle, pure_gate, ui_core_probe,
-    windows_release::{self as shared, APPLICATION_CORE_EXPORTS},
+    geometry_artifact_receipt, pdf_bundle, pure_gate,
+    release_common::{self as shared, APPLICATION_CORE_EXPORTS},
+    ui_core_probe,
 };
 use regex::Regex;
 use serde_json::{json, Map, Value};

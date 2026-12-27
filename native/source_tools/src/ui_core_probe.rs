@@ -4,7 +4,7 @@
 //! under the caller's environment, and every contract below is executed, not
 //! merely looked up: editor State88, transcript Request40/Reply56 ownership,
 //! content projection and every additive panel ABI.
-use crate::windows_release::{ui_core_exports, ui_core_identity, R};
+use crate::release_common::{ui_core_exports, ui_core_identity, R};
 use serde_json::{json, Map, Value};
 use std::{
     collections::BTreeMap,

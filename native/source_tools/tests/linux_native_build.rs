@@ -3,8 +3,8 @@
 //! scripts/test_release_{ui_core,application_core}.py builder checks.
 use narwhal_source_tools::linux_native_build::{self as b, Args};
 use narwhal_source_tools::linux_release::NATIVE_COMPONENTS;
+use narwhal_source_tools::release_common::{ui_core_source_receipt, verify_ui_core_source};
 use narwhal_source_tools::ui_gate::ui_core_required_source;
-use narwhal_source_tools::windows_release::{ui_core_source_receipt, verify_ui_core_source};
 use std::{
     collections::BTreeSet,
     fs,

@@ -7,27 +7,26 @@
 //! "not yet qualified on Windows" for this Rust port until a Windows build runs it.
 use crate::{geometry_artifact_receipt, pe_appicon, pure_gate};
 use regex::Regex;
-use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
-pub type R<T> = Result<T, String>;
-
+pub use crate::release_common::{
+    contains, is_regular, normalized, sha256_file, source_inventory, ui_core_contract,
+    ui_core_exports, ui_core_identity, ui_core_source_receipt, utf16le, validate_preview_version,
+    verify_ui_core_source, Scratch, APPLICATION_CORE_ABI, APPLICATION_CORE_EXPORTS,
+    APPLICATION_CORE_HISTORY_ABI, HOST_BUILD_FEATURES_MARKER, R,
+};
+use crate::release_common::{read_json, strings};
 pub const PRODUCT: &str = "Narwhal 3D";
 pub const PLATFORM: &str = "windows-x86_64";
 pub const FORMAT: &str = "portable-zip";
 pub const MANIFEST: &str = "windows-release-manifest.json";
 pub const RUNTIME_REVISION: &str = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c";
-/// The literal a release narwhal-host carries when built with both `exact` and `dialogs`
-/// (`native/narwhal_host/src/build_features.rs`); found in the bytes, never executed, so a
-/// cross-built host is checked on any machine.
-pub const HOST_BUILD_FEATURES_MARKER: &[u8] = b"NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;";
 /// The Blender runtime directory a native-host release must not contain (A3).
 pub const RETIRED_RUNTIME_DIR: &str = "runtime";
 // Split literals: the public-tree audit scans source text for private folder names.
@@ -42,63 +41,6 @@ pub const FORBIDDEN_FILES: [&str; 1] = [concat!("brep_", "writer.cpp")];
 /// `.pyd` is the retired Blender-era Python extension (the document observer).
 pub const FORBIDDEN_SUFFIXES: [&str; 6] = [".pyc", ".pyo", ".pyd", ".pdb", ".lib", ".exp"];
 pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
-pub const APPLICATION_CORE_ABI: u64 = 1;
-pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
-pub const APPLICATION_CORE_EXPORTS: [&str; 47] = [
-    "narwhal_history_abi",
-    "narwhal_history_json",
-    "narwhal_session_abi",
-    "narwhal_session_json",
-    "narwhal_load_jobs_abi",
-    "narwhal_load_jobs_json",
-    "narwhal_save_jobs_abi",
-    "narwhal_save_jobs_json",
-    "narwhal_runtime_hash_abi",
-    "narwhal_runtime_hash_file_v1",
-    "narwhal_clipboard_envelope_abi",
-    "narwhal_clipboard_envelope_json",
-    "narwhal_recent_files_abi",
-    "narwhal_recent_files_json",
-    "narwhal_admission_abi",
-    "narwhal_admission_json",
-    // Native command sessions (native/command_core), linked into this library.
-    "nc_abi_version",
-    "nc_session_count",
-    "nc_session_create",
-    "nc_session_destroy",
-    "nc_session_feed",
-    "nc_session_resolve",
-    "nc_session_claim",
-    "nc_session_effect_names",
-    "nc_session_effect_points",
-    "nc_session_polygon_state",
-    "nc_session_line_state",
-    "nc_session_bevel_state",
-    "nc_session_set_cylinder_sticky",
-    "nc_session_preview_points",
-    "nc_session_extrude_state",
-    "nc_session_rectangle_state",
-    "nc_session_loft_state",
-    // Command catalog (#204), controller (#206), selection family (#223).
-    "nc_catalog_configure",
-    "nc_catalog_count",
-    "nc_catalog_entry",
-    "nc_catalog_resolve",
-    "nc_catalog_alias",
-    "nc_controller_begin",
-    "nc_controller_report",
-    "nc_selection_compute",
-    "nc_selection_report",
-    // Mode families (#729/#730).
-    "nc_mode_plan",
-    // PlanarSrf (#715).
-    "nc_planarsrf_plan",
-    "nc_dir_plan",
-    // Layer commands.
-    "nc_layer_plan",
-    // Curvature (#978).
-    "nc_session_set_curvature_target",
-];
 pub const APPLICATION_CORE_REGISTRY_ABI: u64 = 1;
 pub const APPLICATION_CORE_OBSERVATION_ABI: u64 = 1;
 pub const APPLICATION_CORE_REGISTRY_EXPORTS: [&str; 4] = [
@@ -305,43 +247,11 @@ pub const EXPECTED_DISTRIBUTIONS: [(&str, &str); 3] = [
     ("cadquery-ocp-proxy", "8.0.1.0.0"),
 ];
 
-/// The ui-core release contract shared with the Linux builder.
-pub fn ui_core_contract() -> &'static Value {
-    static CONTRACT: OnceLock<Value> = OnceLock::new();
-    CONTRACT.get_or_init(|| {
-        serde_json::from_str(include_str!("release_ui_core.json")).expect("ui-core contract")
-    })
-}
-fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect()
-}
-pub fn ui_core_exports() -> Vec<String> {
-    strings(&ui_core_contract()["exports"])
-}
-pub fn ui_core_source_receipt() -> String {
-    ui_core_contract()["source_receipt"]
-        .as_str()
-        .unwrap_or("ui-core-source.json")
-        .to_owned()
-}
 pub fn ui_core_source_path() -> String {
     format!(
         "app/runtime/windows-x86_64/bin/{}",
         ui_core_source_receipt()
     )
-}
-pub fn ui_core_identity() -> Map<String, Value> {
-    let mut identity = ui_core_contract()["identity"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    identity.insert("exports".into(), json!(ui_core_exports()));
-    identity
 }
 fn ui_core_constant_exports() -> Vec<(String, u32)> {
     ui_core_contract()["windows_constant_exports"]
@@ -413,60 +323,6 @@ pub fn packaged_only_files() -> BTreeSet<String> {
         .iter()
         .map(|p| p.strip_prefix("app/").unwrap_or(p).to_owned())
         .collect()
-}
-
-pub fn sha256_file(path: &Path) -> R<String> {
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0u8; 1 << 20];
-    loop {
-        let n = file
-            .read(&mut buffer)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        digest.update(&buffer[..n]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
-}
-
-pub fn normalized(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    let mut i = 0;
-    while i < data.len() {
-        if data[i] == b'\r' && data.get(i + 1) == Some(&b'\n') {
-            i += 1;
-            continue;
-        }
-        out.push(data[i]);
-        i += 1;
-    }
-    out
-}
-
-pub fn utf16le(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-}
-pub fn contains(data: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || data.windows(needle.len()).any(|w| w == needle)
-}
-pub fn is_regular(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
-}
-
-/// Release versions are capped at 0.4.x while Narwhal 3D is an early prerelease.
-pub fn validate_preview_version(version: &str) -> R<()> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"^0\.4\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z][0-9A-Za-z._-]*)?$").unwrap()
-    });
-    if re.is_match(version) {
-        Ok(())
-    } else {
-        Err("release versions are capped at 0.4.x while Narwhal 3D is an early prerelease".into())
-    }
 }
 
 fn components(relative: &str) -> Vec<&str> {
@@ -1105,119 +961,6 @@ pub fn verify_application_core_copies(root: &Path) -> R<()> {
     )
 }
 
-/// Source inputs of a native crate (`linux_native_build::inventory`).
-pub fn source_inventory(root: &Path, crate_: &str) -> R<BTreeMap<String, String>> {
-    let mut roots = vec![root.join("native").join(crate_)];
-    match crate_ {
-        "welcome" => roots.extend([
-            root.join("launch/narwhal3d.png"),
-            root.join("native/document_core"),
-            root.join("native/startup"),
-        ]),
-        "cdr_multiversion" => roots.push(root.join("native/vendor/tracedraw")),
-        "application_core" => roots.extend([
-            root.join("native/command_core"),
-            root.join("native/document_mirror"),
-            root.join("native/pure_core"),
-            root.join("native/startup"),
-        ]),
-        _ => {}
-    }
-    fn relative(root: &Path, path: &Path) -> String {
-        path.strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/")
-    }
-    fn visit(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> R<()> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let name = entry.file_name();
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
-            // os.walk lists a symlink to a directory as a directory and never descends.
-            if path.is_dir() {
-                if !kind.is_symlink()
-                    && ![".git", "target", "__pycache__"].contains(&&*name.to_string_lossy())
-                {
-                    visit(root, &path, out)?;
-                }
-                continue;
-            }
-            if kind.is_symlink() {
-                return Err(format!("unreviewed source symlink: {}", path.display()));
-            }
-            out.insert(relative(root, &path), sha256_file(&path)?);
-        }
-        Ok(())
-    }
-    let mut out = BTreeMap::new();
-    for base in roots {
-        if base.is_file() {
-            out.insert(relative(root, &base), sha256_file(&base)?);
-        } else if base.is_dir() {
-            visit(root, &base, &mut out)?;
-        } else {
-            return Err(format!("missing input: {}", base.display()));
-        }
-    }
-    Ok(out)
-}
-
-fn read_json(path: &Path) -> R<Value> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
-}
-
-/// Bind the staged ui-core binary to the full crate (header, tables, license).
-pub fn verify_ui_core_source(directory: &Path, source: &Path, library: &str) -> R<Value> {
-    let inner = || -> R<Value> {
-        let receipt = directory.join(ui_core_source_receipt());
-        let binary = directory.join(library);
-        if !is_regular(&receipt) || !is_regular(&binary) {
-            return Err("missing regular ui-core source receipt/library".into());
-        }
-        let actual = read_json(&receipt)?;
-        let crate_ = source.join("native/ui_core");
-        for name in strings(&ui_core_contract()["required_source"]) {
-            if !crate_.join(&name).is_file() {
-                return Err(format!("missing ui-core source input: {name}"));
-            }
-        }
-        if source.join("native").is_symlink() || crate_.is_symlink() {
-            return Err("symlinked ui-core source directory".into());
-        }
-        fn linked(dir: &Path) -> R<bool> {
-            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                let path = entry.path();
-                let name = entry.file_name();
-                if [".git", "target", "__pycache__"].contains(&&*name.to_string_lossy()) {
-                    continue;
-                }
-                if path.is_dir() && (path.is_symlink() || linked(&path)?) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        if linked(&crate_)? {
-            return Err("symlinked ui-core source directory".into());
-        }
-        let expected = json!({"inputs": source_inventory(source, "ui_core")?,
-                              "sha256": sha256_file(&binary)?});
-        if actual != expected {
-            return Err("ui-core source/binary receipt differs".into());
-        }
-        Ok(actual)
-    };
-    inner().map_err(|e| format!("cannot bind ui-core source: {e}"))
-}
-
 pub fn ui_core_record(root: &Path, source: &Path) -> R<Value> {
     verify_ui_core_copies(root)?;
     let library = root.join(native_component_path("narwhal_ui_core.dll"));
@@ -1597,31 +1340,6 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
         &SOURCE_FILES,
         &mut git_show(expected.source_root),
     )
-}
-
-/// A scratch directory removed on drop (no tempfile dependency).
-pub struct Scratch(pub PathBuf);
-impl Scratch {
-    pub fn new(parent: &Path, prefix: &str) -> R<Self> {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        for _ in 0..1000 {
-            let path = parent.join(format!(
-                "{prefix}{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            if fs::create_dir(&path).is_ok() {
-                return Ok(Self(path));
-            }
-        }
-        Err("cannot create a unique scratch directory".into())
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 pub type Archive = zip::ZipArchive<fs::File>;
