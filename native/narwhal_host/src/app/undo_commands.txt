@@ -1,6 +1,7 @@
 # The recorded inputs of the Undo test (#1269), one command a line; how to read them:
 # undo_every_command_tests.rs. `edit` makes one Undo step, `view` none and no change,
-# `exact` needs OCCT or the geometry core. Before `>>` stands what sets the command up.
+# `exact` and `exact-view` are these two with the exact kernel (feature `exact`); a build
+# without it only checks that they undo whatever they do. Before `>>` stands what sets the command up.
 edit Line;0,0,0;5,0,0
 edit Point;0,0,0
 edit Points;0,0,0;1,0,0;
@@ -317,9 +318,9 @@ exact +Circle1;MakeHole
 exact +Box1;RoundHole;Esc
 exact +Box1;MoveHole;Esc
 exact +Box1;CopyHole;Esc
-exact +Box1;Volume
-exact +Box1;VolumeMoments
-exact +Box1;Hydrostatics;
+exact-view +Box1;Volume
+exact-view +Box1;VolumeMoments
+exact-view +Box1;Hydrostatics;
 view New;Cancel
 view Open;Cancel
 view Exit;Cancel
@@ -358,3 +359,16 @@ view +MeshBox1;PolygonCount
 view TiltView;Angle;10
 exact +Circle1;Boss;;@1,-1,3
 exact +Line2;Fin;@1,-8,0;3
+edit +Pipe1;CutPlane;12,-3,0;12,3,0;
+edit +Sheet1;CreateUVCrv
+edit +Circle1;CurvatureGraph >> +Circle1;ExtractCurvatureGraph
+view GCon;#Line1;-5.1,-9,0;#Line2;-5,-8.9,0
+edit MeshTorus;0,0,0;3;1
+edit MeshEllipsoid;0,0,0;3,0,0;0,2,0;0,0,1;8;8
+edit MeshTruncatedCone;0,0,0;2;0,0,3;1;4;8
+edit +Rectangle1;MeshPolyline
+view +Line1;ShowEnds;
+exact SrfControlPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,1
+exact +Line1;IGESExport;Esc
+edit DeleteFaces;@0,4,2;
+exact ^0.5,-1.5,3 >> DeleteFace

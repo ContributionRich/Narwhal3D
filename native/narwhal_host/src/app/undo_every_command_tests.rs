@@ -284,14 +284,16 @@ fn selected(a: &App) -> std::collections::BTreeSet<[u8; 16]> {
 }
 
 /// Types the parts of `keys` between `;`, each with Enter. `@x,y,z` clicks that point,
+/// `^x,y,z` picks the face there (Ctrl+Shift+click),
 /// `+Name Name` selects, `#Name` types the object's id, `=Top` makes that view the active
 /// one and `Esc` is the key.
 fn run(a: &mut App, keys: &str) {
     for part in keys.split(';').map(str::trim) {
-        if let Some(p) = part.strip_prefix('@') {
+        if let Some(p) = part.strip_prefix(['@', '^']) {
             let v: Vec<f64> = p.split(',').map(|x| x.parse().unwrap()).collect();
             let (x, y) = snap::project(a.scene.camera(), [v[0], v[1], v[2]]).unwrap();
-            a.click(x, y);
+            let face = part.starts_with('^');
+            a.click_with(x, y, face, face);
         } else if let Some(n) = part.strip_prefix('+') {
             select(a, n);
         } else if let Some(n) = part.strip_prefix('#') {
@@ -314,7 +316,8 @@ enum Kind {
     Edit,
     /// Changes nothing in the document and adds no Undo step.
     View,
-    /// Needs a library that not every build has: whatever it does has to undo.
+    /// Needs the exact kernel, which this build does not have: whatever it does has to
+    /// undo. With the kernel such a line is an [`Kind::Edit`] or a [`Kind::View`].
     Exact,
     /// Not run, with the reason.
     Skip,
@@ -338,7 +341,9 @@ fn rows(text: &str) -> Vec<Row<'_>> {
             let kind = match kind {
                 "edit" => Kind::Edit,
                 "view" => Kind::View,
-                "exact" => Kind::Exact,
+                "exact" if cfg!(feature = "exact") => Kind::Edit,
+                "exact-view" if cfg!(feature = "exact") => Kind::View,
+                "exact" | "exact-view" => Kind::Exact,
                 "skip" => Kind::Skip,
                 _ => panic!("unknown kind: {l}"),
             };
