@@ -502,6 +502,19 @@ impl Content {
                     json!("distribute"),
                 ]));
             }
+            // #352: the row follows "Curve Through Point Objects" once registered.
+            if registered.contains("linethroughpt") {
+                insert_after_command(
+                    &mut rows,
+                    "curvethroughpt",
+                    tup(vec![
+                        json!("item"),
+                        json!("Line Through Point Objects"),
+                        json!(""),
+                        json!("linethroughpt"),
+                    ]),
+                );
+            }
             if menu == "Surface" && registered.contains("planethroughpt") {
                 rows.push(tup(vec![
                     json!("item"),
@@ -616,6 +629,29 @@ fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {
             return;
         }
     }
+}
+/// Inserts `item` after the item row running `command`, in `rows` or a nested popup.
+fn insert_after_command(rows: &mut Vec<Value>, command: &str, item: Value) -> bool {
+    let at = rows.iter().position(|row| {
+        tuple(row).is_ok_and(|p| p.len() == 4 && p[0] == "item" && p[3].as_str() == Some(command))
+    });
+    if let Some(at) = at {
+        rows.insert(at + 1, item);
+        return true;
+    }
+    for row in rows.iter_mut() {
+        let Some(parts) = row.get_mut("v").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        if parts.len() == 5 && parts[0] == "popup" {
+            if let Some(children) = parts[3].get_mut("v").and_then(Value::as_array_mut) {
+                if insert_after_command(children, command, item.clone()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 fn validate_buttons(v: &Value, icons: &mut BTreeSet<String>) -> Result<()> {
     for record in tuple(v)? {

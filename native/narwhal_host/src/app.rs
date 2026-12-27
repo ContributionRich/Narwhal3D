@@ -78,6 +78,7 @@ mod layercmds;
 mod layers_edit;
 mod library;
 mod match_props;
+mod line_through_pt;
 mod measure;
 mod merge_srf;
 mod mesh_boundary;
@@ -1010,6 +1011,7 @@ pub const HOST_RUN_COMMANDS: [&str; 218] = [
     "ExtrudeCrvAlongCrv",
     "ShowDirOff",
     "FitCrv",
+    "LineThroughPt",
     "CurvatureGraph",
     "CurvatureGraphOff",
     "Help",
@@ -1266,6 +1268,8 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
 pub const HOST_DISPATCH_KEYS: [&str; 228] = [
+    // LineThroughPt (#352): `line_through_pt`.
+    "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",

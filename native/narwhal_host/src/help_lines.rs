@@ -143,6 +143,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),
+    ("LineThroughPt", "Fit one line through selected point objects (orthogonal least squares)."),
     ("Lines", "Draw separate line objects. Enter points; empty input finishes."),
     ("Lock", "Lock the selected objects."),
     ("LockSwap", "Lock the unlocked objects and unlock the locked ones."),

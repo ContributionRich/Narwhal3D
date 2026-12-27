@@ -236,7 +236,7 @@ impl App {
     }
 
     /// Publishes `made` (named `base<n>` on `layers`) and removes `remove`, one Undo record.
-    fn publish_curves(
+    pub(super) fn publish_curves(
         &mut self,
         base: &str,
         made: Vec<Geometry>,

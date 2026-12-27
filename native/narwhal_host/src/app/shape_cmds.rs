@@ -49,6 +49,7 @@ pub(super) const NAMES: [&str; 20] = [
     "Fin",
     "IntersectSelf",
     "MatchProperties",
+    "LineThroughPt",
 ];
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
@@ -401,6 +402,8 @@ impl App {
         }
         if name == "IntersectSelf" && !picked.is_empty() {
             return Some(self.intersect_self_run(picked));
+        if name == "LineThroughPt" && !picked.is_empty() {
+            return Some(self.shapec_line_through(picked));
         }
         let mut solid = None;
         let stage = if srf_cmd(name) {
@@ -472,6 +475,9 @@ impl App {
                 "Select curves for the curvature graph {}. Press Enter when done",
                 self.curv_graph_options()
             ),
+            ("LineThroughPt", Stage::Objects) => {
+                "Select point objects to fit a line through. Press Enter when done".to_string()
+            }
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
@@ -657,6 +663,10 @@ impl App {
                 if name == "SimplifyCrv" {
                     let picked = r.picked.clone();
                     return self.shapec_simplify(picked);
+                }
+                if name == "LineThroughPt" {
+                    let picked = r.picked.clone();
+                    return self.shapec_line_through(picked);
                 }
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
@@ -1515,6 +1525,14 @@ impl App {
 }
 
 impl App {
+    /// LineThroughPt on `names`, ending the command.
+    fn shapec_line_through(&mut self, names: Vec<String>) -> Changed {
+        match self.line_through_points(&names) {
+            Ok(msg) => self.shapec_end(msg, true),
+            Err(e) => self.shapec_end(format!("LineThroughPt: {e}; nothing changed"), false),
+        }
+    }
+
     /// SimplifyCrv on `names`, ending the command.
     fn shapec_simplify(&mut self, names: Vec<String>) -> Changed {
         match self.simplify_curves(&names) {
