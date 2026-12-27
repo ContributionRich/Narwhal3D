@@ -4,7 +4,7 @@
 //! OURS: control points, meshes and every other non-point object are refused; the
 //! documented mesh, control point and point cloud inputs are later slices.
 
-use super::curves1::num;
+use super::curves1::approx_deviation;
 use super::App;
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -46,10 +46,10 @@ impl App {
         let line = Geometry::Curve(crate::geom::polyline(&[fit.start, fit.end]));
         let made = self.publish_curves("Line", vec![line], vec![None], &[])?;
         Ok(format!(
-            "Created {} from {} distinct points (least-squares fit, largest deviation {})",
+            "Created {} from {} distinct points (least-squares fit; {})",
             made[0],
             points.len(),
-            num(fit.max_deviation)
+            approx_deviation(fit.max_deviation)
         ))
     }
 }
@@ -98,7 +98,7 @@ mod tests {
         assert!(
             said(
                 &a,
-                "Created Line1 from 4 distinct points (least-squares fit, largest deviation 0)"
+                "Created Line1 from 4 distinct points (least-squares fit; approximate: largest deviation 0)"
             ),
             "{:?}",
             a.hud.cmd.transcript()
@@ -121,7 +121,10 @@ mod tests {
         let mut a = with_points(&["0,0,0", "1,0.1,0", "2,-0.1,0", "3,0,0"]);
         typed(&mut a, "LineThroughPt\n");
         assert!(
-            said(&a, "(least-squares fit, largest deviation 0.0899"),
+            said(
+                &a,
+                "(least-squares fit; approximate: largest deviation 0.0899"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
