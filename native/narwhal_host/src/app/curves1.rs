@@ -36,6 +36,9 @@ mod srf_pt_grid;
 // MeshPlane, MeshCylinder, MeshCone (#1451-#1453): a child module sharing the running-tool state.
 #[path = "mesh_prims.rs"]
 mod mesh_prims;
+// PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
+#[path = "points_uv.rs"]
+mod points_uv;
 // CenterMark (#1428): a child module, so it shares this module's running-tool state.
 #[path = "center_mark_cmd.rs"]
 mod center_mark_cmd;
@@ -101,6 +104,7 @@ pub(super) enum Kind {
     SetPt,
     Fair,
     Bend,
+    PointsFromUV,
     SelChain,
     Symmetry,
     ExtendSrf,
@@ -153,6 +157,7 @@ const NAMES: [(&str, Kind); 45] = [
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
+    ("PointsFromUV", Kind::PointsFromUV),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
@@ -243,6 +248,8 @@ pub(super) struct Running {
     bend: bend::Session,
     /// InsertControlPoint's options (#1436).
     moved: insert_moved::Session,
+    /// PointsFromUV's surface, options and points.
+    points_uv: points_uv::Session,
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
@@ -691,6 +698,7 @@ impl Kind {
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::SrfPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
+            Kind::PointsFromUV => r.points_uv.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -878,6 +886,7 @@ impl Kind {
             Kind::SrfPtGrid | Kind::Weight => "",
             Kind::SrfPtGrid => "",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
+            Kind::SrfPtGrid | Kind::PointsFromUV => "",
         }
     }
     /// The mesh-part commands (`meshpick`).
@@ -933,6 +942,7 @@ impl Kind {
             || (self == Kind::Bend && r.first.is_some())
             || (self == Kind::SrfPtGrid && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
+            || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -1040,6 +1050,7 @@ impl App {
             fair: Default::default(),
             bend: Default::default(),
             moved: Default::default(),
+            points_uv: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
             extend_srf: Default::default(),
@@ -1076,6 +1087,10 @@ impl App {
             Kind::Symmetry if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.symmetry_object(&ids));
+            }
+            Kind::PointsFromUV if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.points_uv_objects(&ids));
             }
             Kind::ExtendSrf if ids.len() == 1 => {
                 self.crv_tool = Some(r);
@@ -1184,6 +1199,7 @@ impl App {
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
+            Some(r) if r.kind == Kind::PointsFromUV => r.points_uv.wires(0.1),
             _ => Vec::new(),
         }
     }
@@ -1208,6 +1224,9 @@ impl App {
         }
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
+        if r.kind == Kind::PointsFromUV {
+            let ask = r.points_uv.prompt(r.first.is_some());
+            return Some(prompt(&ask, &r.kind.options(r)));
         }
         if r.kind == Kind::SrfPtGrid {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
@@ -1272,6 +1291,8 @@ impl App {
         }
         if r.kind == Kind::Connect {
             return self.connect_click(x, y);
+        if r.kind == Kind::PointsFromUV {
+            return self.points_uv_click(x, y);
         }
         if r.kind == Kind::ExtendSrf {
             if r.extend_srf.edge.is_some() {
@@ -1363,6 +1384,10 @@ impl App {
         match r.kind {
             Kind::SrfPtGrid => self.srf_pt_grid_point(q),
             k if mesh_prims::is_mesh_prim(k) => self.mesh_prim_point(q),
+            Kind::PointsFromUV => {
+                let id = r.first.expect("polysurface chosen");
+                self.points_uv_place(id, q)
+            }
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -1553,6 +1578,7 @@ impl App {
             }
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
+            Kind::PointsFromUV => self.points_uv_objects(&ids),
             Kind::MergeSrf => {
                 let session = r.merge_srf;
                 self.merge_surfaces(&ids, session)
@@ -1655,6 +1681,8 @@ impl App {
         }
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
+        if kind == Kind::PointsFromUV && !r.points_uv.wants_face() {
+            return self.points_uv_input(&text);
         }
         if kind == Kind::SrfPtGrid && !srf_pt_grid::wants_points(r) {
             return self.srf_pt_grid_count(&text);
@@ -1754,6 +1782,13 @@ impl App {
         match (r.kind, opt) {
             (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (k, _) if mesh_prims::is_mesh_prim(k) => self.mesh_prim_option(opt, value),
+            (Kind::PointsFromUV, _) => {
+                if let Err(e) = r.points_uv.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

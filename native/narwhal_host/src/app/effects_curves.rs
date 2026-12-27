@@ -650,7 +650,7 @@ impl App {
 
     /// The exact NURBS record of a document surface: homogeneous CVs kept when it is
     /// rational, weights dropped otherwise.
-    fn surface_record(s: &crate::document::NurbsSurface) -> SurfaceRecord {
+    pub(super) fn surface_record(s: &crate::document::NurbsSurface) -> SurfaceRecord {
         SurfaceRecord {
             rational: s.rational,
             order: s.order,

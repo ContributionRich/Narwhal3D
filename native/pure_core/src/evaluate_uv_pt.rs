@@ -93,6 +93,41 @@ pub fn normalize_parameter(t: f64, lo: f64, hi: f64) -> Option<f64> {
     norm.is_finite().then_some(canonical_zero(norm))
 }
 
+/// The way back of [`normalize_parameter`]: `s` from `[0.0, 1.0]` to `[lo, hi]`, its ends
+/// exactly. `None` outside, or for a degenerate domain.
+#[must_use]
+pub fn denormalize_parameter(s: f64, lo: f64, hi: f64) -> Option<f64> {
+    normalize_parameter(lo, lo, hi)?;
+    if !(0.0..=1.0).contains(&s) {
+        return None;
+    }
+    Some(if s == 1.0 {
+        hi
+    } else {
+        (lo + s * (hi - lo)).min(hi)
+    })
+}
+
+/// The domains of a surface in u and v; `None` when its data is not valid.
+#[must_use]
+pub fn surface_domains(srf: &SurfaceRecord) -> Option<[[f64; 2]; 2]> {
+    validate_nurbs_surface(srf).then(|| [0, 1].map(|d| domain(srf, d).into()))
+}
+
+/// The point of the exact surface at `(u, v)` (`PointsFromUV`, #1463); `None` outside its
+/// domains, where the surface is not valid or has no finite point.
+#[must_use]
+pub fn point_from_uv(srf: &SurfaceRecord, u: f64, v: f64) -> Option<[f64; 3]> {
+    let [du, dv] = surface_domains(srf)?;
+    if !(du[0]..=du[1]).contains(&u) || !(dv[0]..=dv[1]).contains(&v) {
+        return None;
+    }
+    let p = point_at(srf, u, v).ok()?;
+    p.iter()
+        .all(|x| x.is_finite())
+        .then_some(p.map(canonical_zero))
+}
+
 fn validate_nurbs_surface(srf: &SurfaceRecord) -> bool {
     if (0..2).any(|d| !(2..=MAX_ORDER).contains(&srf.order[d]) || srf.count[d] < srf.order[d]) {
         return false;
@@ -594,6 +629,51 @@ mod tests {
                 10.0, 20.0, 0.0, // (1, 1)
             ],
         }
+    }
+
+    #[test]
+    fn points_from_uv_are_the_way_back() {
+        let srf = plane_0_10_x_0_20();
+        assert_eq!(surface_domains(&srf), Some([[0.0, 10.0], [0.0, 20.0]]));
+        let p = point_from_uv(&srf, 2.0, 15.0).unwrap();
+        assert!((p[0] - 2.0).abs() < 1e-14 && (p[1] - 15.0).abs() < 1e-14 && p[2] == 0.0);
+        assert_eq!(point_from_uv(&srf, 10.0, 20.0), Some([10.0, 20.0, 0.0]));
+        for (u, v) in [
+            (-0.1, 1.0),
+            (10.1, 1.0),
+            (1.0, -0.1),
+            (1.0, 20.1),
+            (f64::NAN, 1.0),
+        ] {
+            assert_eq!(point_from_uv(&srf, u, v), None, "{u} {v}");
+        }
+        let mut bad = srf.clone();
+        bad.cvs.pop();
+        assert_eq!(surface_domains(&bad), None);
+        assert_eq!(point_from_uv(&bad, 1.0, 1.0), None);
+        // A weighted quarter cylinder: at the middle of the arc.
+        let h = 0.5f64.sqrt();
+        let arc = [[1.0, 0.0, 1.0], [h, h, h], [0.0, 1.0, 1.0]];
+        let wall = SurfaceRecord {
+            rational: true,
+            order: [3, 2],
+            count: [3, 2],
+            knots: [vec![2.0, 2.0, 4.0, 4.0], vec![0.0, 1.0]],
+            cvs: (arc.iter())
+                .flat_map(|[x, y, w]| [*x, *y, 0.0, *w, *x, *y, 6.0 * w, *w])
+                .collect(),
+        };
+        let p = point_from_uv(&wall, 3.0, 0.5).unwrap();
+        assert!((p[0] - h).abs() < 1e-15 && (p[1] - h).abs() < 1e-15 && (p[2] - 3.0).abs() < 1e-15);
+        assert_eq!(denormalize_parameter(0.25, 2.0, 4.0), Some(2.5));
+        for (lo, hi) in [(0.1, 0.7), (-3.0, 1e9)] {
+            assert_eq!(denormalize_parameter(0.0, lo, hi), Some(lo));
+            assert_eq!(denormalize_parameter(1.0, lo, hi), Some(hi));
+        }
+        for s in [-0.1, 1.1, f64::NAN] {
+            assert_eq!(denormalize_parameter(s, 2.0, 4.0), None);
+        }
+        assert_eq!(denormalize_parameter(0.5, 4.0, 2.0), None);
     }
 
     #[test]
