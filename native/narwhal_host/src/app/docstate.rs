@@ -3,7 +3,8 @@
 //! reopen a recovery file.
 //!
 //! MEASURED (help: NamedSelections) options List, Save, Select, Delete; (help: layer.htm
-//! LayerStateManager) Save and Restore a named layer configuration. The prompts follow the
+//! LayerStateManager) Save and Restore a named layer configuration, Import the layer states
+//! of a .3dm file (#485). The prompts follow the
 //! app's LayerStateManagerCmd ("Layer state name:"). OURS: Audit with no file audits the
 //! open document (the reference CAD application asks for a file; `Audit <path>` does that);
 //! Rename is not implemented yet and says so.
@@ -28,7 +29,7 @@ pub(super) enum DocPrompt {
     Units(super::units_typed::UnitsAsk),
 }
 
-const LAYER_OPTIONS: [&str; 4] = ["List", "Save", "Restore", "Delete"];
+const LAYER_OPTIONS: [&str; 5] = ["List", "Save", "Restore", "Delete", "Import"];
 const SELECTION_OPTIONS: [&str; 4] = ["List", "Save", "Select", "Delete"];
 
 fn quiet() -> Changed {
@@ -36,6 +37,41 @@ fn quiet() -> Changed {
         redraw: true,
         ..Default::default()
     }
+}
+
+/// "; not in this document: A::C", or nothing.
+fn not_here(paths: &[String]) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    format!("; not in this document: {}", paths.join(", "))
+}
+
+/// The layer states of the .3dm file at `path`, added in one Undo step. What cannot be read
+/// changes nothing.
+fn import_layer_states(a: &mut crate::authority::Authority, path: &str) -> Result<String, String> {
+    let file = hd::Document::open_3dm(&super::nzcmds::user_path(path)).map_err(|e| {
+        let why = e.message().trim();
+        format!("cannot read \"{path}\" as a .3dm file: {why}")
+    })?;
+    let done = a
+        .step("LayerStateManager", |t| t.import_layer_states(&file))
+        .map_err(|e| format!("\"{path}\": {e}"))?;
+    let mut each = Vec::new();
+    for s in &done {
+        let mut line = format!("\"{}\"", s.name);
+        if s.name != s.name_in_file {
+            line += &format!(" (\"{}\" is taken)", s.name_in_file);
+        }
+        line += &not_here(&s.missing);
+        if s.nameless > 0 {
+            line += &format!("; {} layer(s) that the file no longer has", s.nameless);
+        }
+        each.push(line);
+    }
+    let n = done.len();
+    let what = if n == 1 { "state" } else { "states" };
+    Ok(format!("Imported {n} layer {what}: {}", each.join(". ")))
 }
 
 impl App {
@@ -78,15 +114,18 @@ impl App {
                 option: None,
             }) => {
                 let (cmd, opts) = if *selections {
-                    ("NamedSelections", SELECTION_OPTIONS)
+                    ("NamedSelections", &SELECTION_OPTIONS[..])
                 } else {
-                    ("LayerStateManager", LAYER_OPTIONS)
+                    ("LayerStateManager", &LAYER_OPTIONS[..])
                 };
                 format!("{cmd}: choose {}", opts.join(", "))
             }
             Some(DocPrompt::States {
                 selections: true, ..
             }) => "Selection set name:".into(),
+            Some(DocPrompt::States {
+                option: Some(o), ..
+            }) if o == "Import" => "File to import layer states from (.3dm):".into(),
             Some(DocPrompt::States { .. }) => "Layer state name:".into(),
             Some(DocPrompt::Recover(r)) => format!(
                 "A previous session left unsaved work ({}). Reopen it? (Yes/No)",
@@ -160,9 +199,9 @@ impl App {
                     return self.doc_prompt_cancel();
                 }
                 let opts = if selections {
-                    SELECTION_OPTIONS
+                    &SELECTION_OPTIONS[..]
                 } else {
-                    LAYER_OPTIONS
+                    &LAYER_OPTIONS[..]
                 };
                 let Some(opt) = opts.iter().find(|o| o.eq_ignore_ascii_case(line)) else {
                     self.doc_prompt = Some(DocPrompt::States {
@@ -283,7 +322,11 @@ impl App {
                 .map(|()| format!("Saved layer state \"{name}\"")),
             (false, "Restore") => a
                 .step("LayerStateManager", |t| t.restore_layer_state(name))
-                .map(|n| format!("Restored layer state \"{name}\" ({n} layer(s) changed)")),
+                .map(|n| {
+                    let missing = not_here(&a.doc.layer_state_missing(name));
+                    format!("Restored layer state \"{name}\" ({n} layer(s) changed){missing}")
+                }),
+            (false, "Import") => import_layer_states(a, name),
             (false, _) => a
                 .step("LayerStateManager", |t| t.delete_layer_state(name))
                 .map(|()| format!("Deleted layer state \"{name}\"")),
@@ -576,6 +619,158 @@ mod tests {
         typed(&mut a, "LayerStateManager\n");
         a.key(Key::Esc, 0, "");
         assert!(a.doc_prompt.is_none());
+    }
+
+    /// A file with layers A, B and A::C and the states "Draft" (all as they were made) and
+    /// "Final" (A hidden, B locked, C hidden).
+    fn states_file() -> std::path::PathBuf {
+        let mut d = hd::Document::new().unwrap();
+        let shown = hd::Layer {
+            visible: true,
+            locked: false,
+            ..d.layers()[0].clone()
+        };
+        let mut t = d.begin("Layers");
+        let ids = ["A", "B", "A::C"].map(|p| t.add_layer_path(p, &shown).unwrap());
+        t.save_layer_state("Draft").unwrap();
+        for (id, visible, locked) in [
+            (ids[0], false, false),
+            (ids[1], true, true),
+            (ids[2], false, false),
+        ] {
+            let l = t.document().layer(id).unwrap().clone();
+            let l = hd::Layer {
+                visible,
+                locked,
+                ..l
+            };
+            t.set_layer(l).unwrap();
+        }
+        t.save_layer_state("Final").unwrap();
+        t.commit();
+        let file = scratch().join("layer states.3dm");
+        d.save_3dm(&file).unwrap();
+        file
+    }
+
+    /// An open document with the layers `paths`, all visible and unlocked.
+    fn with_layers(paths: &[&str]) -> App {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let h = a.history.authority.as_mut().unwrap();
+        let shown = hd::Layer {
+            visible: true,
+            locked: false,
+            ..h.doc.layers()[0].clone()
+        };
+        h.step("Layers", |t| {
+            for p in paths {
+                t.add_layer_path(p, &shown)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        a
+    }
+
+    fn flags(a: &App, path: &str) -> (bool, bool) {
+        let d = doc(a);
+        let l = d.layer(d.layer_by_path(path).unwrap()).unwrap();
+        (l.visible, l.locked)
+    }
+
+    fn state_names(a: &App) -> Vec<String> {
+        doc(a).layer_states().into_iter().map(|s| s.name).collect()
+    }
+
+    /// Import (#485): both states of the file in one Undo step; Restore applies them to A
+    /// and B, and names A::C, which is not here.
+    #[test]
+    fn layer_states_import_and_restore() {
+        let file = states_file();
+        let mut a = with_layers(&["A", "B"]);
+        let n0 = doc(&a).undo_count();
+        typed(&mut a, "LayerStateManager\nImport\n");
+        assert_eq!(last(&a), "File to import layer states from (.3dm):");
+        typed(&mut a, &format!("{}\n", file.display()));
+        assert_eq!(
+            last(&a),
+            "Imported 2 layer states: \"Draft\"; not in this document: A::C. \"Final\"; not in \
+             this document: A::C"
+        );
+        assert_eq!(state_names(&a), ["Draft", "Final"]);
+        assert_eq!(doc(&a).undo_count(), n0 + 1);
+        assert_eq!(
+            (flags(&a, "A"), flags(&a, "B")),
+            ((true, false), (true, false))
+        );
+        typed(&mut a, "LayerStateManager Restore Final\n");
+        let said = last(&a);
+        assert!(
+            said.ends_with("(2 layer(s) changed); not in this document: A::C"),
+            "{said}"
+        );
+        assert_eq!(
+            (flags(&a, "A"), flags(&a, "B")),
+            ((false, false), (true, true))
+        );
+        typed(&mut a, "Undo\nUndo\n");
+        assert!(state_names(&a).is_empty());
+        assert_eq!(doc(&a).undo_count(), n0);
+    }
+
+    /// OURS: a second import gets the next free numbers and leaves the first states alone.
+    #[test]
+    fn layer_states_import_twice() {
+        let file = states_file();
+        let mut a = with_layers(&["A", "B"]);
+        let line = format!("LayerStateManager Import \"{}\"\n", file.display());
+        typed(&mut a, &line);
+        let first = doc(&a).layer_states();
+        typed(&mut a, &line);
+        let said = last(&a);
+        assert!(
+            said.contains("\"Draft (2)\" (\"Draft\" is taken); not in"),
+            "{said}"
+        );
+        assert_eq!(
+            state_names(&a),
+            ["Draft", "Final", "Draft (2)", "Final (2)"]
+        );
+        assert_eq!(doc(&a).layer_states()[..2], first[..]);
+        typed(&mut a, &line);
+        assert_eq!(state_names(&a)[4..], ["Draft (3)", "Final (3)"]);
+    }
+
+    /// A missing path, a file that is not a .3dm and a .3dm without states: refused with
+    /// the path, and nothing changes.
+    #[test]
+    fn layer_states_import_refusals() {
+        let mut a = with_layers(&["A"]);
+        let before = (doc(&a).undo_count(), doc(&a).layers().to_vec());
+        let dir = scratch();
+        let (text, plain) = (dir.join("notes.3dm"), dir.join("plain.3dm"));
+        std::fs::write(&text, "not a model").unwrap();
+        hd::Document::new().unwrap().save_3dm(&plain).unwrap();
+        for (file, why) in [
+            (dir.join("nowhere.3dm"), "as a .3dm file: "),
+            (text, "as a .3dm file: "),
+            (plain, "the file has no layer states"),
+        ] {
+            typed(
+                &mut a,
+                &format!("LayerStateManager Import {}\n", file.display()),
+            );
+            let said = last(&a);
+            assert!(said.starts_with("LayerStateManager: "), "{said}");
+            assert!(said.contains(&file.display().to_string()), "{said}");
+            assert!(said.contains(why), "{said}");
+            assert!(state_names(&a).is_empty() && a.doc_prompt.is_none());
+        }
+        assert_eq!((doc(&a).undo_count(), doc(&a).layers().to_vec()), before);
+        // An empty line cancels the file prompt.
+        typed(&mut a, "LayerStateManager\nImport\n\n");
+        assert_eq!(last(&a), "Cancelled");
     }
 
     /// NamedSelections Save stores the selection (one Undo step), Select re-selects it,
