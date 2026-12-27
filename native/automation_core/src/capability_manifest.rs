@@ -49,6 +49,7 @@ pub struct HostHooks {
     pub object_attributes: bool,
     #[serde(default)]
     pub sub_objects: bool,
+    #[serde(default)]
     pub blocks: bool,
     #[serde(default)]
     pub show_panel: bool,

@@ -6,7 +6,7 @@ use super::*;
 use crate::app::tests::{app, typed};
 use crate::app::App;
 
-fn gpu() -> Option<Gpu> {
+fn test_device() -> Option<Gpu> {
     Gpu::new(None, Gpu::instance())
         .map_err(|e| eprintln!("{e}: skipped"))
         .ok()
@@ -31,13 +31,13 @@ fn scene(n: usize) -> App {
     a
 }
 
-fn draw(gpu: &Gpu, r: &Renderer, cam: &Camera) -> Vec<u8> {
+fn draw(dev: &Gpu, r: &Renderer, cam: &Camera) -> Vec<u8> {
     let mut cam = *cam;
     cam.x0 = 0.0;
     cam.y0 = 0.0;
-    let t = Offscreen::new(gpu, cam.width as u32, cam.height as u32);
-    r.draw_view(gpu, &cam, Mode::Shaded, &t.color_view, &t.depth_view, true);
-    t.read(gpu)
+    let t = Offscreen::new(dev, cam.width as u32, cam.height as u32);
+    r.draw_view(dev, &cam, Mode::Shaded, &t.color_view, &t.depth_view, true);
+    t.read(dev)
 }
 
 /// Pixels whose channels differ by more than `tol` levels.
@@ -80,28 +80,28 @@ const IDENTITY: [f64; 16] = [
 /// same pixels as the triangles moved on the CPU and uploaded (the old per-move path).
 #[test]
 fn the_matrix_preview_draws_the_moved_triangles() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let a = scene(24);
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut r);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
     let cam = *a.scene.camera();
     let colors = a.scene.colors(Mode::Shaded, false);
-    let none = draw(&gpu, &r, &cam);
+    let none = draw(&dev, &r, &cam);
     let sel = &a.scene.selected;
     r.set_preview(
-        &gpu,
+        &dev,
         &crate::preview::transformed(&a.scene.shaded, sel, &DRAG),
         Some(&colors),
     );
     r.set_preview_matrix(None);
-    let cpu = draw(&gpu, &r, &cam);
+    let cpu = draw(&dev, &r, &cam);
     r.set_preview(
-        &gpu,
+        &dev,
         &crate::preview::transformed(&a.scene.shaded, sel, &IDENTITY),
         Some(&colors),
     );
     r.set_preview_matrix(Some(DRAG));
-    let gpu_moved = draw(&gpu, &r, &cam);
+    let gpu_moved = draw(&dev, &r, &cam);
     let px = cam.width as usize * cam.height as usize;
     let shown = differing(&none, &cpu, 8);
     assert!(
@@ -160,16 +160,16 @@ fn the_shifted_model_is_the_world_matrix_about_the_origin() {
 /// orbiting) rebuilds no silhouette; a camera change or an upload rebuilds that pane's.
 #[test]
 fn silhouettes_rebuild_only_for_changed_panes() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let mut a = scene(16);
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut r);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
     let cam = *a.scene.camera();
-    let first = draw(&gpu, &r, &cam);
+    let first = draw(&dev, &r, &cam);
     assert_eq!(r.silhouette_builds.get(), 1);
     for _ in 0..5 {
         assert_eq!(
-            draw(&gpu, &r, &cam),
+            draw(&dev, &r, &cam),
             first,
             "a reused silhouette draws the same"
         );
@@ -181,9 +181,9 @@ fn silhouettes_rebuild_only_for_changed_panes() {
     );
     let mut moved = cam;
     moved.orbit(0.2, 0.1);
-    draw(&gpu, &r, &moved);
+    draw(&dev, &r, &moved);
     assert_eq!(r.silhouette_builds.get(), 2, "a moved camera must rebuild");
-    draw(&gpu, &r, &cam);
+    draw(&dev, &r, &cam);
     assert_eq!(
         r.silhouette_builds.get(),
         3,
@@ -191,13 +191,13 @@ fn silhouettes_rebuild_only_for_changed_panes() {
     );
     // A new upload (a selection change) invalidates every pane.
     a.scene.selected.truncate(3);
-    a.scene.upload(&gpu, &mut r);
-    let fewer = draw(&gpu, &r, &cam);
+    a.scene.upload(&dev, &mut r);
+    let fewer = draw(&dev, &r, &cam);
     assert_eq!(r.silhouette_builds.get(), 4);
-    let mut fresh = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut fresh);
+    let mut fresh = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut fresh);
     assert_eq!(
-        draw(&gpu, &fresh, &cam),
+        draw(&dev, &fresh, &cam),
         fewer,
         "the reused renderer draws as a new one"
     );
@@ -207,10 +207,10 @@ fn silhouettes_rebuild_only_for_changed_panes() {
 /// edges (no triangle scanned) and they are exactly the scanned outline.
 #[test]
 fn the_selected_outline_reuses_the_cached_edges() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let a = scene(24);
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut r);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
     assert_eq!(r.selected_outline_work, 0, "all-selected scanned triangles");
     let colors = a.scene.colors(Mode::Shaded, true);
     let want = selected_outline(&a.scene.shaded, &a.scene.selected, &colors, r.origin);
@@ -222,7 +222,7 @@ fn the_selected_outline_reuses_the_cached_edges() {
     let mut skip = vec![false; a.scene.doc.objects.len()];
     skip[2] = true;
     r.set_scene_skipping(
-        &gpu,
+        &dev,
         r.origin,
         &a.scene.shaded,
         &a.scene.colors(Mode::Shaded, false),
@@ -242,13 +242,13 @@ fn the_selected_outline_reuses_the_cached_edges() {
 /// pane draws the same as a new renderer's.
 #[test]
 fn an_unchanged_upload_rehulls_no_shadow() {
-    let Some(gpu) = gpu() else { return };
+    let Some(dev) = test_device() else { return };
     let a = scene(24);
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut r);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
     let work = r.hull_cache.hull_work;
     assert!(work > 0);
-    a.scene.upload(&gpu, &mut r);
+    a.scene.upload(&dev, &mut r);
     assert_eq!(r.hull_cache.hull_work, work, "an unchanged scene re-hulled");
     assert_eq!(
         r.hull_cache.shadow_builds, 1,
@@ -258,18 +258,18 @@ fn an_unchanged_upload_rehulls_no_shadow() {
     cam.x0 = 0.0;
     cam.y0 = 0.0;
     let render = |r: &Renderer| {
-        let t = Offscreen::new(&gpu, cam.width as u32, cam.height as u32);
+        let t = Offscreen::new(&dev, cam.width as u32, cam.height as u32);
         r.draw_view(
-            &gpu,
+            &dev,
             &cam,
             Mode::Rendered,
             &t.color_view,
             &t.depth_view,
             true,
         );
-        t.read(&gpu)
+        t.read(&dev)
     };
-    let mut fresh = Renderer::new(&gpu, viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut fresh);
+    let mut fresh = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut fresh);
     assert_eq!(render(&r), render(&fresh));
 }

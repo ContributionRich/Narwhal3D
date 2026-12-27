@@ -1914,17 +1914,23 @@ impl Renderer {
             model: IDENTITY_COLS,
             normal_model: IDENTITY_COLS,
         };
-        gpu.queue
-            .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
-        if let (Some(m), Some(_)) = (&self.preview_model, &self.preview) {
-            let (model, normal_model) = shifted_model(m, o);
-            let moved = Uniforms {
-                model,
-                normal_model,
-                ..u
-            };
+        // The view's uniforms, and the moved preview's (the same view under its model matrix).
+        let moved = match (&self.preview_model, &self.preview) {
+            (Some(m), Some(_)) => {
+                let (model, normal_model) = shifted_model(m, o);
+                Some(Uniforms {
+                    model,
+                    normal_model,
+                    ..u
+                })
+            }
+            _ => None,
+        };
+        let writes =
+            std::iter::once((&self.uniforms, u)).chain(moved.map(|m| (&self.preview_uniforms, m)));
+        for (buffer, value) in writes {
             gpu.queue
-                .write_buffer(&self.preview_uniforms, 0, bytemuck::bytes_of(&moved));
+                .write_buffer(buffer, 0, bytemuck::bytes_of(&value));
         }
         // Transparent faces back to front from this view's eye (shifted coordinates).
         let ghosted = matches!(mode, Mode::Ghosted | Mode::XRay);
@@ -3396,6 +3402,7 @@ mod selected_outline_tests {
 #[path = "render_outline_tests.rs"]
 mod outline_tests;
 
-#[cfg(test)]
+// Solids (cylinders, spheres) need the exact build.
+#[cfg(all(test, feature = "exact"))]
 #[path = "render_perf_tests.rs"]
 mod perf_tests;
