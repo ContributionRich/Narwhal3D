@@ -2478,6 +2478,13 @@ impl Document {
         Ok((u(0), u(4)))
     }
 
+    /// How many n-gons a mesh object stores; their faces count in `mesh_face_counts` too.
+    /// Additive (narwhal_host PolygonCount, #1456).
+    pub fn mesh_ngon_count(&self, id: Id) -> Result<u32> {
+        let b = ffi::mesh_face_counts(&self.geometry_archive(id)?)?;
+        Ok(u32::from_le_bytes([b[8], b[9], b[10], b[11]]))
+    }
+
     /// The exact archive of a mesh object with some of its quads cut in two: each `cuts` row
     /// names a quad's face index and its two triangles, as corner numbers 0 to 3. The first
     /// triangle takes the quad's place, the second goes to the end of the face list and into

@@ -728,15 +728,20 @@ extern "C" uint8_t* nhd_testing_mesh_parts(const uint8_t* bytes, size_t n, size_
 }
 
 // A block instance (ON_InstanceRef) of definition `id16` placed by row-major `m16`.
-// A mesh object's face counts as 8 bytes: triangles then quads (u32 LE each).
+// A mesh object's face counts as 12 bytes: triangles, quads, n-gons (u32 LE each).
 extern "C" uint8_t* nhd_mesh_face_counts(const uint8_t* bytes, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
         const uint32_t q = static_cast<uint32_t>(m->QuadCount());
         const uint32_t t = static_cast<uint32_t>(m->FaceCount()) - q;
-        Bytes b(8);
-        for (int k = 0; k < 4; ++k) { b[k] = static_cast<uint8_t>(t >> (8 * k)); b[4 + k] = static_cast<uint8_t>(q >> (8 * k)); }
+        const uint32_t g = static_cast<uint32_t>(m->NgonCount());
+        Bytes b(12);
+        for (int k = 0; k < 4; ++k) {
+            b[k] = static_cast<uint8_t>(t >> (8 * k));
+            b[4 + k] = static_cast<uint8_t>(q >> (8 * k));
+            b[8 + k] = static_cast<uint8_t>(g >> (8 * k));
+        }
         r = give(b, size);
     });
     return r;
