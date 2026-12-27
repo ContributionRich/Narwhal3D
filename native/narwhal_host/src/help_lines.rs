@@ -285,6 +285,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Show", "Show all hidden objects."),
     ("ShowDir", "Keep showing the direction arrows of curves and surface normals while you work."),
     ("ShowDirOff", "Turn off the ShowDir direction arrows."),
+    ("ShowEnds", "Show the starts, ends, seams and joints of curves, and mark them with points."),
     ("ShowPt", "Show the control points hidden by HidePt."),
     ("ShowSelected", "Show the selected hidden objects."),
     ("ShrinkTrimmedSrf", "Cut the surfaces under trimmed faces back to just outside the trims."),
