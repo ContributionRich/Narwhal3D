@@ -7,6 +7,7 @@
 //! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
 //! SrfSeam (#1372), Weight (#1441), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
 //! SrfSeam (#1372), SetPt (#1431), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
+//! SrfSeam (#1372), Fair (#1434), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -45,6 +46,9 @@ mod weight;
 // SetPt (#1431): a child module, so it shares this module's running-tool state.
 #[path = "set_pt.rs"]
 mod set_pt;
+// Fair (#1434): a child module, so it shares this module's running-tool state.
+#[path = "fair.rs"]
+mod fair;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -86,6 +90,7 @@ pub(super) enum Kind {
     SrfPtGrid,
     Weight,
     SetPt,
+    Fair,
     SelChain,
     Symmetry,
     ExtendSrf,
@@ -132,6 +137,7 @@ const NAMES: [(&str, Kind); 42] = [
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("Weight", Kind::Weight),
     ("SetPt", Kind::SetPt),
+    ("Fair", Kind::Fair),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
@@ -212,6 +218,8 @@ pub(super) struct Running {
     mesh: Option<Box<meshpick::Session>>,
     /// SetPt's options and control points.
     set_pt: set_pt::Session,
+    /// Fair's tolerance and option.
+    fair: fair::Session,
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
@@ -668,6 +676,7 @@ impl Kind {
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::SetPt if r.first.is_some() => r.set_pt.options(),
+            Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -813,6 +822,8 @@ impl Kind {
             // NEW (OURS prompts, #1431).
             Kind::SetPt if r.first.is_some() => "Location to match:",
             Kind::SetPt => "Select objects to set:",
+            // NEW (OURS prompts, #1434): the tolerance step has a number in it.
+            Kind::Fair => "Select curves to fair:",
             Kind::Align => align::prompt(r.first.is_some(), r.align_mode),
             Kind::Dir => r
                 .dir
@@ -975,6 +986,7 @@ impl App {
                 .then(|| Box::new(meshpick::Session::new(kind))),
             grid: Default::default(),
             set_pt: Default::default(),
+            fair: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
             extend_srf: Default::default(),
@@ -991,6 +1003,10 @@ impl App {
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::Weight => return Some(self.weight_begin(r)),
             Kind::SetPt => return Some(self.set_pt_begin(r, ids)),
+            Kind::Fair if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.fair_begin(ids));
+            }
             Kind::CrvSeam if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.crv_seam_begin(&ids));
@@ -1135,6 +1151,8 @@ impl App {
         }
         if r.kind == Kind::Weight {
             return Some(self.weight_prompt());
+        if r.kind == Kind::Fair && r.first.is_some() {
+            return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
         }
         if r.kind == Kind::SrfPtGrid {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
@@ -1210,6 +1228,7 @@ impl App {
             return self.insert_control_point_click(id, x, y);
         }
         if r.kind == Kind::Weight {
+        if r.kind == Kind::Fair && r.first.is_some() {
             return quiet();
         }
         if r.kind == Kind::DupMeshHoleBoundary {
@@ -1508,6 +1527,7 @@ impl App {
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv => {
                 self.extract_from(ids[0])
             }
+            Kind::Fair => self.fair_begin(ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
@@ -1568,6 +1588,9 @@ impl App {
         let options = kind.options(r);
         if let Some((opt, value)) = match_option(&text, &options) {
             return self.curve_tool_option(&opt, value);
+        }
+        if kind == Kind::Fair && r.first.is_some() {
+            return self.fair_input(&text);
         }
         if kind == Kind::SrfPtGrid && !srf_pt_grid::wants_points(r) {
             return self.srf_pt_grid_count(&text);
@@ -1849,6 +1872,8 @@ impl App {
             (Kind::Align, _) => self.align_option(opt, value),
             (Kind::SetPt, _) => {
                 if let Err(e) = r.set_pt.set(opt, value) {
+            (Kind::Fair, _) => {
+                if let Err(e) = r.fair.set(value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

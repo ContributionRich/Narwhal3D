@@ -89,6 +89,7 @@ pub mod export_with_origin;
 pub mod extend;
 pub mod extend_command;
 pub mod extrude_plan;
+pub mod fair_crv;
 pub mod fillet_dynamic_preview;
 pub mod fit;
 pub mod fit_crv;

@@ -551,6 +551,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/tests/export_with_origin_exact.rs",
             "native/pure_core/src/extend_command.rs",
             "native/pure_core/src/extrude_plan.rs",
+            "native/pure_core/src/fair_crv.rs",
             "native/pure_core/src/fillet_dynamic_preview.rs",
             "native/pure_core/tests/fillet_dynamic_preview.rs",
             "native/pure_core/src/fit.rs",

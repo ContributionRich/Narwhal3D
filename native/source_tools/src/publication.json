@@ -593,6 +593,7 @@
       "native/pure_core/tests/preview_compute_interpcrv.rs",
       "native/pure_core/src/preview_compute_interpcrv.rs",
       "native/pure_core/tests/fillet_dynamic_preview.rs",
+      "native/pure_core/src/fair_crv.rs",
       "native/pure_core/src/fillet_dynamic_preview.rs",
       "native/pure_core/tests/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
