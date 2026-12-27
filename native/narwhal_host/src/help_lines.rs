@@ -256,6 +256,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetLayerToObject", "Make the layer of a picked object the current layer."),
     ("SetObjectName", "Assign a name to selected objects."),
     ("SetOrtho", "Turn ortho mode on, off, or toggle it."),
+    ("SetPt", "Set chosen X, Y and Z coordinates of objects or control points to those of a picked location."),
     ("SetSnap", "Turn Grid Snap mode on, off, or toggle it."),
     ("SetUserText", "Attach a key/value user string to one selected object."),
     ("Shear", "Slant selected objects by an angle about an origin (exact)."),
