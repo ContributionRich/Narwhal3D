@@ -46,6 +46,9 @@ mod set_pt;
 // Fair (#1434): a child module, so it shares this module's running-tool state.
 #[path = "fair.rs"]
 mod fair;
+// GCon (#1485): a child module, so it shares this module's running-tool state.
+#[path = "gcon.rs"]
+mod gcon;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -99,9 +102,11 @@ pub(super) enum Kind {
     Smash,
     Flow,
     Reparameterize,
+    GCon,
+    DeleteFaces,
 }
 
-const NAMES: [(&str, Kind); 45] = [
+const NAMES: [(&str, Kind); 47] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -147,6 +152,8 @@ const NAMES: [(&str, Kind); 45] = [
     ("Smash", Kind::Smash),
     ("Flow", Kind::Flow),
     ("Reparameterize", Kind::Reparameterize),
+    ("GCon", Kind::GCon),
+    ("DeleteFaces", Kind::DeleteFaces),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -230,6 +237,7 @@ pub(super) struct Running {
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
     pub(super) connect: super::connect_smash::Connect,
+    gcon: gcon::Session,
 }
 
 impl Running {
@@ -805,6 +813,7 @@ impl Kind {
             // NEW (OURS prompts, #1435, #1432).
             Kind::Connect => r.connect.prompt(),
             Kind::Smash => "Select surfaces to smash. Press Enter when done:",
+            Kind::GCon => r.gcon.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -828,7 +837,9 @@ impl Kind {
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
             Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv | Kind::Flow | Kind::Reparameterize => "",
-            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge => "",
+            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge | Kind::DeleteFaces => {
+                ""
+            }
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid | Kind::Weight => "",
         }
@@ -837,7 +848,7 @@ impl Kind {
     fn is_mesh_pick(self) -> bool {
         matches!(
             self,
-            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge
+            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge | Kind::DeleteFaces
         )
     }
     /// The affine transform commands (`xform_cmds`).
@@ -874,6 +885,7 @@ impl Kind {
             || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
             || (self == Kind::Connect && r.connect.chosen.is_some())
+            || (self == Kind::GCon && r.gcon.chosen.is_some())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -993,12 +1005,21 @@ impl App {
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
             connect: Default::default(),
+            gcon: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::Weight => return Some(self.weight_begin(r)),
+            Kind::DeleteFaces => {
+                self.crv_tool = Some(r);
+                if let Some(done) = self.delete_faces_start() {
+                    return Some(done);
+                }
+                self.ask_curve_tool();
+                return Some(quiet());
+            }
             Kind::SetPt => return Some(self.set_pt_begin(r, ids)),
             Kind::Fair if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -1216,6 +1237,9 @@ impl App {
         if r.kind == Kind::Connect {
             return self.connect_click(x, y);
         }
+        if r.kind == Kind::GCon {
+            return self.gcon_click(x, y);
+        }
         if r.kind == Kind::ExtendSrf {
             if r.extend_srf.edge.is_some() {
                 return quiet();
@@ -1431,6 +1455,7 @@ impl App {
                 self.extend_srf_point(id, q)
             }
             Kind::Connect => self.connect_point(q),
+            Kind::GCon => self.gcon_point(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -1501,6 +1526,7 @@ impl App {
                 self.rail_revolve_goes_on(session)
             }
             Kind::Connect => self.connect_object(&ids),
+            Kind::GCon => self.gcon_object(&ids),
             Kind::Smash => self.smash_run(&ids),
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);

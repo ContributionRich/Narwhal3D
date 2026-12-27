@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 87] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 89] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -112,6 +112,8 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 87] = [
     CommandId::EvaluateUVPt,
     CommandId::MeshSphere,
     CommandId::MeshBox,
+    CommandId::MeshEllipsoid,
+    CommandId::MeshTruncatedCone,
     CommandId::ExtrudeSrfToPoint,
     CommandId::ExtrudeSrfAlongCrv,
     CommandId::Slab,
@@ -210,6 +212,10 @@ pub enum Effect {
     MeshSphere(narwhal_command_core::mesh_sphere::MeshSphereRequest),
     /// MeshBox (#1222): stored as the quad mesh `MeshBoxRequest::mesh` builds.
     MeshBox(narwhal_command_core::mesh_box::MeshBoxRequest),
+    /// MeshEllipsoid (#1486): the mesh `MeshEllipsoidRequest::mesh` builds.
+    MeshEllipsoid(narwhal_command_core::mesh_quadrics::MeshEllipsoidRequest),
+    /// MeshTruncatedCone (#1487): the mesh `MeshTruncatedConeRequest::mesh` builds.
+    MeshTruncatedCone(narwhal_command_core::mesh_quadrics::MeshTruncatedConeRequest),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
@@ -355,6 +361,9 @@ impl Runner {
         catalog.register(Provider::Commands, "EvaluateUVPt");
         catalog.register(Provider::Commands, "MeshSphere");
         catalog.register(Provider::Commands, "MeshBox");
+        // #1486, #1487: new mesh primitives with no measured registry row.
+        catalog.register(Provider::Commands, "MeshEllipsoid");
+        catalog.register(Provider::Commands, "MeshTruncatedCone");
         // #1216, #1375, #1218: new surface commands with no measured registry row.
         catalog.register(Provider::Commands, "ExtrudeSrfToPoint");
         catalog.register(Provider::Commands, "ExtrudeSrfAlongCrv");
@@ -818,6 +827,10 @@ impl Runner {
                     }),
                     Payload::CreateMeshSphere(request) => Some(Effect::MeshSphere(request)),
                     Payload::CreateMeshBox(request) => Some(Effect::MeshBox(request)),
+                    Payload::CreateMeshEllipsoid(request) => Some(Effect::MeshEllipsoid(request)),
+                    Payload::CreateMeshTruncatedCone(request) => {
+                        Some(Effect::MeshTruncatedCone(request))
+                    }
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {

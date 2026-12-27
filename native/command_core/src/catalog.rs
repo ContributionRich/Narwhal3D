@@ -235,6 +235,16 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "evaluateuvpt", CommandId::EvaluateUVPt),
     (Provider::Commands, "meshsphere", CommandId::MeshSphere),
     (Provider::Commands, "meshbox", CommandId::MeshBox),
+    (
+        Provider::Commands,
+        "meshellipsoid",
+        CommandId::MeshEllipsoid,
+    ),
+    (
+        Provider::Commands,
+        "meshtruncatedcone",
+        CommandId::MeshTruncatedCone,
+    ),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

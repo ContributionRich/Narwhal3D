@@ -16,6 +16,10 @@ use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::mesh_edit::{self, Face, SwapRefused};
 
+// DeleteFaces (#1484): a child module, so it shares the mesh-part session.
+#[path = "delete_faces.rs"]
+mod delete_faces;
+
 /// OURS default (the reference documents no number): 20 degrees.
 const BREAK_ANGLE: f64 = 20.0;
 
@@ -26,6 +30,8 @@ pub(super) struct Session {
     edges: Vec<(hd::Id, [u32; 2])>,
     /// ExtractMeshFaces: the picked faces.
     faces: Vec<(hd::Id, usize)>,
+    /// DeleteFaces (#1484): the picked faces of exact solids and polysurfaces (0-based).
+    pub(super) solid_faces: Vec<(hd::Id, u32)>,
     break_angle: f64,
     /// DupMeshEdge `Output=Lines`.
     lines: bool,
@@ -41,6 +47,7 @@ impl Session {
             kind,
             edges: Vec::new(),
             faces: Vec::new(),
+            solid_faces: Vec::new(),
             break_angle: BREAK_ANGLE,
             lines: false,
             make_copy: false,
@@ -56,6 +63,8 @@ impl Session {
         let base = match self.kind {
             Kind::DupMeshEdge => "Select mesh edges to duplicate. Press Enter when done:",
             Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
+            // OURS prompt (#1484).
+            Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
             _ => "Select mesh edge to swap:",
         };
         prompt(base, &self.options())
@@ -89,7 +98,7 @@ impl App {
         quiet()
     }
 
-    fn mesh_session(&mut self) -> &mut Session {
+    pub(super) fn mesh_session(&mut self) -> &mut Session {
         self.crv_tool
             .as_mut()
             .and_then(|r| r.mesh.as_deref_mut())
@@ -97,7 +106,7 @@ impl App {
     }
 
     /// The unlocked meshes on screen with their stored vertices and faces.
-    fn pickable_meshes(&self) -> Vec<(hd::Id, Vec<P3>, Vec<Face>)> {
+    pub(super) fn pickable_meshes(&self) -> Vec<(hd::Id, Vec<P3>, Vec<Face>)> {
         let Some(a) = self.history.authority.as_ref() else {
             return Vec::new();
         };
@@ -135,7 +144,7 @@ impl App {
     }
 
     /// The mesh face the ray under window pixel (x, y) meets first.
-    fn mesh_face_at(&self, x: f64, y: f64) -> Option<(hd::Id, usize)> {
+    pub(super) fn mesh_face_at(&self, x: f64, y: f64) -> Option<(hd::Id, usize)> {
         let (origin, dir) = self.view_camera(x, y)?.ray(x, y);
         self.pickable_meshes()
             .into_iter()
@@ -150,6 +159,9 @@ impl App {
         let kind = self.mesh_session().kind;
         if self.mesh_session().asking_angle {
             return quiet();
+        }
+        if kind == Kind::DeleteFaces {
+            return self.delete_faces_click(x, y);
         }
         if kind == Kind::ExtractMeshFaces {
             let Some(hit) = self.mesh_face_at(x, y) else {
@@ -187,6 +199,7 @@ impl App {
         let name = match s.kind {
             Kind::DupMeshEdge => "DupMeshEdge",
             Kind::ExtractMeshFaces => "ExtractMeshFaces",
+            Kind::DeleteFaces => "DeleteFaces",
             _ => "SwapMeshEdge",
         };
         if s.asking_angle {
@@ -215,6 +228,9 @@ impl App {
         match s.kind {
             Kind::DupMeshEdge if !s.edges.is_empty() => self.dup_mesh_edges(),
             Kind::ExtractMeshFaces if !s.faces.is_empty() => self.extract_mesh_faces(),
+            Kind::DeleteFaces if !s.faces.is_empty() || !s.solid_faces.is_empty() => {
+                self.delete_picked_faces()
+            }
             _ => self.curve_tool_cancel(),
         }
     }
