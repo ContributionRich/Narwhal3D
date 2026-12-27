@@ -7,6 +7,8 @@
 //! has the breaks of the source and at least degree 3. Spans where the result is farther
 //! than the tolerance from the image at the same parameters are halved until none is. The
 //! distance is measured at points inside each span, which are not those interpolated.
+//!
+//! Where the exact image is a NURBS (`Taper`, #94), `image_of_degree` gives it.
 
 type P3 = [f64; 3];
 
@@ -112,12 +114,12 @@ impl Axis {
         c
     }
 
-    /// At least degree 3, clamped, with the breaks and the smoothness at them this has.
-    fn raised(&self) -> Self {
+    /// Of degree `q`, clamped, with the breaks and the smoothness at them this has.
+    fn raised(&self, q: usize) -> Self {
         if self.degree == 0 {
             return self.clone();
         }
-        let (p, q) = (self.degree, self.degree.max(3));
+        let p = self.degree;
         let spans = self.spans();
         let (a, b) = (self.knots[p], self.knots[self.count()]);
         let mut knots = vec![a; q + 1];
@@ -127,6 +129,17 @@ impl Axis {
         }
         knots.extend(vec![b; q + 1]);
         Self { degree: q, knots }
+    }
+
+    /// With a corner allowed at each of these places inside the domain.
+    fn broken(mut self, at: &[f64]) -> Self {
+        for t in at {
+            let from = self.knots.partition_point(|k| k < t);
+            let there = self.knots[from..].partition_point(|k| k <= t);
+            let more = self.degree.saturating_sub(there);
+            self.knots.splice(from..from, vec![*t; more]);
+        }
+        self
     }
 
     /// The averages of the knots, one for each control point.
@@ -158,7 +171,10 @@ impl Axis {
 
     /// Control points that take the lines of `values`, one for each site, at the sites. The
     /// matrix has positive minors, so its banded elimination needs no exchange of rows.
-    fn through(&self, mut values: Vec<Vec<P3>>) -> Option<Vec<Vec<P3>>> {
+    fn through<const N: usize>(
+        &self,
+        mut values: Vec<Vec<[f64; N]>>,
+    ) -> Option<Vec<Vec<[f64; N]>>> {
         let (n, q) = (self.count(), self.degree);
         let wide = 2 * q + 1;
         // Row i holds columns i - q ..= i + q.
@@ -187,7 +203,7 @@ impl Axis {
                 }
                 let (above, below) = values.split_at_mut(r);
                 for (x, y) in below[0].iter_mut().zip(&above[i]) {
-                    (0..3).for_each(|k| x[k] -= f * y[k]);
+                    (0..N).for_each(|k| x[k] -= f * y[k]);
                 }
             }
         }
@@ -197,7 +213,7 @@ impl Axis {
             for c in i + 1..n.min(i + q + 1) {
                 let f = m[i * wide + q + c - i];
                 for (x, y) in row.iter_mut().zip(&below[c - i - 1]) {
-                    (0..3).for_each(|k| x[k] -= f * y[k]);
+                    (0..N).for_each(|k| x[k] -= f * y[k]);
                 }
             }
             for x in row {
@@ -250,6 +266,100 @@ impl Axis {
     }
 }
 
+/// Where a curve of numbers over weights takes the value `at`, to the last digits: the
+/// parameters inside the domain where it goes through that value, and some where it only
+/// touches it. `coefficients` are pairs `(w * x, w)`.
+fn crossings(axis: &Axis, coefficients: &[[f64; 2]], at: f64, small: f64) -> Vec<f64> {
+    let (p, u) = (axis.degree, &axis.knots);
+    let (first, last) = (u[p], u[axis.count()]);
+    let near = 1e-10 * (last - first);
+    let c: Vec<f64> = coefficients.iter().map(|[x, w]| x - at * w).collect();
+    let mut found: Vec<f64> = Vec::new();
+    for j in axis.spans() {
+        // The control point of [a, b] with `k` of its arguments at b.
+        let control = |a: f64, b: f64, k: usize| {
+            let mut d: Vec<f64> = c[j - p..=j].to_vec();
+            for r in 1..=p {
+                let t = if r <= k { b } else { a };
+                for i in (r..=p).rev() {
+                    let (lo, hi) = (u[j - p + i], u[j + 1 + i - r]);
+                    let s = (t - lo) / (hi - lo);
+                    d[i] = (1.0 - s) * d[i - 1] + s * d[i];
+                }
+            }
+            d[p]
+        };
+        let mut parts = vec![(u[j], u[j + 1])];
+        while let Some((a, b)) = parts.pop() {
+            let on: Vec<f64> = (0..=p).map(|k| control(a, b, k)).collect();
+            if on.iter().all(|x| *x >= -small) || on.iter().all(|x| *x <= small) {
+                continue;
+            }
+            // What is no distance apart at both ends of a part was found where it was cut.
+            let middle = 0.5 * (a + b);
+            if control(a, middle, p).abs() <= small {
+                found.push(middle);
+            } else if b - a <= near {
+                // So short a part is straight.
+                let part = on[0] / (on[0] - on[p]);
+                let part = Some(part).filter(|x| (0.0..=1.0).contains(x));
+                found.push(a + (b - a) * part.unwrap_or(0.5));
+                continue;
+            }
+            if b - a > near {
+                parts.extend([(a, middle), (middle, b)]);
+            }
+        }
+        if control(u[j], u[j + 1], 0).abs() <= small {
+            found.push(u[j]);
+        }
+    }
+    // A place at a knot is that knot, and one place is found once.
+    for t in &mut found {
+        if let Some(k) = u.iter().find(|k| (**k - *t).abs() <= near) {
+            *t = *k;
+        }
+    }
+    found.sort_by(f64::total_cmp);
+    found.dedup_by(|a, b| *a - *b <= near);
+    found.retain(|t| *t > first && *t < last);
+    found
+}
+
+/// The parameters of each direction where a net goes through the planes `normal . p = at`,
+/// or `None` where those are no lines of constant parameter. `small` is no distance.
+pub fn plane_breaks(net: &Net, normal: P3, at: &[f64], small: f64) -> Option<[Vec<f64>; 2]> {
+    let shape = Shape::new(net)?;
+    let [m, n] = net.count;
+    let h = |i: usize, j: usize| -> [f64; 2] {
+        let h = &net.cvs[4 * (i * n + j)..];
+        let x = normal[0] * h[0] + normal[1] * h[1] + normal[2] * h[2];
+        [x, h[3]]
+    };
+    let mut out = [Vec::new(), Vec::new()];
+    let along = |d: usize, k: usize, l: usize| if d == 0 { h(k, l) } else { h(l, k) };
+    let sizes = [(m, n), (n, m)];
+    let same = |d: usize| {
+        let (long, across) = sizes[d];
+        (0..long).all(|k| {
+            (0..across).all(|l| {
+                let ([x, w], [y, v]) = (along(d, k, 0), along(d, k, l));
+                // The weights are a product of one for each direction.
+                let share = v * along(d, 0, 0)[1] - w * along(d, 0, l)[1];
+                (x / w - y / v).abs() <= small && share.abs() <= 1e-12 * v * along(d, 0, 0)[1]
+            })
+        })
+    };
+    let d = (0..2).find(|d| shape.axes[*d].degree > 0 && same(*d))?;
+    let c: Vec<[f64; 2]> = (0..sizes[d].0).map(|k| along(d, k, 0)).collect();
+    for a in at {
+        out[d].extend(crossings(&shape.axes[d], &c, *a, small));
+    }
+    out[d].sort_by(f64::total_cmp);
+    out[d].dedup();
+    Some(out)
+}
+
 fn apart(a: P3, b: P3) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
@@ -276,6 +386,11 @@ impl<'a> Shape<'a> {
     }
 
     fn point(&self, at: [f64; 2]) -> P3 {
+        let h = self.homogeneous(at);
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    }
+
+    fn homogeneous(&self, at: [f64; 2]) -> [f64; 4] {
         let [u, v] = &self.axes;
         let (i, j) = (u.span(at[0]), v.span(at[1]));
         let (bu, bv) = (u.basis(i, at[0]), v.basis(j, at[1]));
@@ -286,7 +401,41 @@ impl<'a> Shape<'a> {
                 (0..4).for_each(|c| h[c] += x * y * self.cvs[k + c]);
             }
         }
-        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        h
+    }
+}
+
+/// The control points, the second index the faster one, that take the values at the sites.
+fn tensor<const N: usize>(
+    u: &Axis,
+    v: &Axis,
+    image: impl Fn(f64, f64) -> [f64; N],
+) -> Option<Vec<[f64; N]>> {
+    let (su, sv) = (u.sites(), v.sites());
+    let rows = su
+        .iter()
+        .map(|a| sv.iter().map(|b| image(*a, *b)).collect())
+        .collect();
+    let rows = u.through(rows)?;
+    let columns = (0..sv.len())
+        .map(|j| rows.iter().map(|r| r[j]).collect())
+        .collect();
+    let columns = v.through(columns)?;
+    let net = (0..su.len()).flat_map(|i| columns.iter().map(move |c| c[i]));
+    Some(net.collect())
+}
+
+/// The net of control points over two directions.
+fn net_over(u: &Axis, v: &Axis, cvs: Vec<f64>) -> Net {
+    let inner = |a: &Axis| match a.degree {
+        0 => Vec::new(),
+        _ => a.knots[1..a.knots.len() - 1].to_vec(),
+    };
+    Net {
+        order: [u.degree + 1, v.degree + 1],
+        count: [u.count(), v.count()],
+        knots: [inner(u), inner(v)],
+        cvs,
     }
 }
 
@@ -307,6 +456,11 @@ fn deviation(net: &Net, made: &Net, map: &impl Fn(P3) -> P3) -> Option<f64> {
     Some(most)
 }
 
+/// The point of a net at a parameter of each direction.
+pub fn point(net: &Net, at: [f64; 2]) -> Option<P3> {
+    Some(Shape::new(net)?.point(at))
+}
+
 /// The control points moved by the map: degree, knots, weights and number stay. How far
 /// that is from the image depends on how dense they are.
 pub fn move_points(net: &Net, map: impl Fn(P3) -> P3) -> Result<Mapped, Refusal> {
@@ -323,6 +477,37 @@ pub fn move_points(net: &Net, map: impl Fn(P3) -> P3) -> Result<Mapped, Refusal>
     })
 }
 
+/// The image under a map of homogeneous points that is a polynomial of degree `times` in
+/// them, but for corners at the `breaks` of each direction: the exact image, of `times` the
+/// degree. The deviation is what the rounding of the numbers leaves.
+pub fn image_of_degree(
+    net: &Net,
+    times: usize,
+    breaks: &[Vec<f64>; 2],
+    map: impl Fn([f64; 4]) -> [f64; 4],
+) -> Result<Mapped, Refusal> {
+    let from = Shape::new(net).ok_or(Refusal::Invalid)?;
+    let [u, v] = [0, 1].map(|d| {
+        let a = &from.axes[d];
+        a.raised(times * a.degree).broken(&breaks[d])
+    });
+    let count = [u.count(), v.count()];
+    if count[0].max(count[1]) > MOST_ALONG || count[0] * count[1] > MOST {
+        return Err(Refusal::TooFine);
+    }
+    let made = tensor(&u, &v, |s, t| map(from.homogeneous([s, t]))).ok_or(Refusal::Invalid)?;
+    let made = net_over(&u, &v, made.concat());
+    let place = |p: P3| {
+        let h = map([p[0], p[1], p[2], 1.0]);
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    };
+    let deviation = deviation(net, &made, &place).ok_or(Refusal::Invalid)?;
+    Ok(Mapped {
+        net: made,
+        deviation,
+    })
+}
+
 /// The image within the tolerance, without weights.
 pub fn fit(net: &Net, map: impl Fn(P3) -> P3, tolerance: f64) -> Result<Mapped, Refusal> {
     let from = Shape::new(net).ok_or(Refusal::Invalid)?;
@@ -333,7 +518,7 @@ pub fn fit(net: &Net, map: impl Fn(P3) -> P3, tolerance: f64) -> Result<Mapped, 
     let mut part = 0.5;
     for _ in 0..5 {
         // Each direction along lines of the other, then both.
-        let [u, v] = [from.axes[0].raised(), from.axes[1].raised()];
+        let [u, v] = [0, 1].map(|d| from.axes[d].raised(from.axes[d].degree.max(3)));
         let across: Vec<f64> = v.inside(4).into_iter().map(|x| x.1).collect();
         let along: Vec<f64> = u.inside(4).into_iter().map(|x| x.1).collect();
         let u = u.refined(
@@ -348,30 +533,12 @@ pub fn fit(net: &Net, map: impl Fn(P3) -> P3, tolerance: f64) -> Result<Mapped, 
         if count[0] * count[1] > MOST {
             return Err(Refusal::TooFine);
         }
-        let (su, sv) = (u.sites(), v.sites());
-        let rows = su
-            .iter()
-            .map(|a| sv.iter().map(|b| image(*a, *b)).collect())
-            .collect();
-        let rows = u.through(rows).ok_or(Refusal::Invalid)?;
-        let columns = (0..count[1])
-            .map(|j| rows.iter().map(|r| r[j]).collect())
-            .collect();
-        let columns = v.through(columns).ok_or(Refusal::Invalid)?;
-        let cvs = (0..count[0])
-            .flat_map(|i| columns.iter().map(move |c| c[i]))
+        let cvs = tensor(&u, &v, image).ok_or(Refusal::Invalid)?;
+        let cvs = cvs
+            .into_iter()
             .flat_map(|p| [p[0], p[1], p[2], 1.0])
             .collect();
-        let inner = |a: &Axis| match a.degree {
-            0 => Vec::new(),
-            _ => a.knots[1..a.knots.len() - 1].to_vec(),
-        };
-        let made = Net {
-            order: [u.degree + 1, v.degree + 1],
-            count,
-            knots: [inner(&u), inner(&v)],
-            cvs,
-        };
+        let made = net_over(&u, &v, cvs);
         let deviation = deviation(net, &made, &map).ok_or(Refusal::Invalid)?;
         if deviation <= tolerance {
             return Ok(Mapped {
@@ -606,5 +773,99 @@ mod tests {
         bad(|n| n.knots[0] = vec![1.0; 5]);
         bad(|n| n.order = [1, 2]);
         bad(|n| n.order = [6, 2]);
+    }
+
+    /// The product of two coordinates has twice the degree: exact, with weights, on a curve
+    /// and a surface, and with a corner where the map has one.
+    #[test]
+    fn images_of_twice_the_degree_are_exact() {
+        let h = 0.5f64.sqrt();
+        let arc = curve(
+            3,
+            &[0., 0., 1., 1.],
+            &[[2., 0., 0., 1.], [2., 2., 1., h], [0., 2., 0., 1.]],
+        );
+        let twice = |h: [f64; 4]| {
+            [
+                h[0] * h[3],
+                h[1] * h[3] + h[0] * h[1],
+                h[2] * h[3],
+                h[3] * h[3],
+            ]
+        };
+        let place = |p: P3| [p[0], p[1] + p[0] * p[1], p[2]];
+        let none = [Vec::new(), Vec::new()];
+        let m = image_of_degree(&arc, 2, &none, twice).unwrap();
+        assert_eq!((m.net.order, m.net.count), ([5, 1], [5, 1]));
+        assert!(m.deviation < 1e-13 && worst(&arc, &m.net, place) < 1e-13);
+        // A corner at x = 1.
+        let bent = |h: [f64; 4]| {
+            [
+                h[0] * h[3],
+                h[1] * h[3],
+                h[2] * h[3] + h[1] * (h[0] - h[3]).max(0.0),
+                h[3] * h[3],
+            ]
+        };
+        let place = |p: P3| [p[0], p[1], p[2] + p[1] * (p[0] - 1.0).max(0.0)];
+        let at = plane_breaks(&arc, [1., 0., 0.], &[1.0], 1e-12).unwrap();
+        assert_eq!((at[0].len(), at[1].len()), (1, 0));
+        let m = image_of_degree(&arc, 2, &at, bent).unwrap();
+        assert_eq!(m.net.count, [9, 1]);
+        assert!(worst(&arc, &m.net, place) < 1e-13);
+        assert!(
+            worst(
+                &arc,
+                &image_of_degree(&arc, 2, &none, bent).unwrap().net,
+                place
+            ) > 1e-3
+        );
+    }
+
+    #[test]
+    fn planes_are_crossed_at_these_parameters() {
+        let x = [1., 0., 0.];
+        // x: 0 to 4 and back to 2, with a knot at 4.
+        let line = curve(
+            2,
+            &[0., 1., 3.],
+            &[[0., 0., 0., 1.], [4., 1., 0., 1.], [2., 0., 0., 1.]],
+        );
+        let at = |v: f64| plane_breaks(&line, x, &[v], 1e-12).unwrap()[0].clone();
+        let near = |a: Vec<f64>, b: &[f64]| {
+            assert!(
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12),
+                "{a:?}"
+            );
+        };
+        near(at(1.0), &[0.25]);
+        near(at(3.0), &[0.75, 2.0]);
+        near(at(4.0), &[1.0]);
+        // The end of the curve is no place inside it, and what is beside it is not met.
+        near(at(2.0), &[0.5]);
+        near(at(5.0), &[]);
+        // Where a curve only touches the plane, a place does no harm.
+        let bow = curve(
+            3,
+            &[0., 0., 1., 1.],
+            &[[0., 0., 0., 1.], [2., 1., 0., 1.], [0., 2., 0., 1.]],
+        );
+        let of = |v: f64| plane_breaks(&bow, x, &[v], 1e-12).unwrap()[0].clone();
+        near(of(1.0), &[0.5]);
+        near(of(1.001), &[]);
+        near(of(0.75), &[0.25, 0.75]);
+        // A surface: only where the plane meets it in a line of its own.
+        let net = |far: f64| Net {
+            order: [2, 2],
+            count: [2, 2],
+            knots: [vec![0., 1.], vec![0., 1.]],
+            cvs: vec![
+                0., 0., 0., 1., 4., 0., 0., 1., 0., 3., 0., 1., far, 3., 0., 1.,
+            ],
+        };
+        let both = plane_breaks(&net(4.0), x, &[1.0, 3.0], 1e-12).unwrap();
+        assert!(both[0].is_empty());
+        near(both[1].clone(), &[0.25, 0.75]);
+        assert!(plane_breaks(&net(5.0), x, &[1.0], 1e-12).is_none());
     }
 }

@@ -80,7 +80,7 @@ fn no(r: Refusal) -> String {
 }
 
 /// What becomes of one object.
-enum New {
+pub(super) enum New {
     Shape(Geometry),
     Motion([f64; 16]),
 }
@@ -93,6 +93,33 @@ fn points(net: &Net) -> impl Iterator<Item = P3> + '_ {
     net.cvs
         .chunks_exact(4)
         .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+}
+
+/// The curve or surface with other numbers.
+pub(super) fn with_net(g: Geometry, net: Net) -> Geometry {
+    let rational = net.cvs.chunks_exact(4).any(|h| h[3] != 1.0);
+    match g {
+        Geometry::Brep { mut faces, edges } => {
+            faces[0].planar = false;
+            faces[0].surface = crate::document::NurbsSurface {
+                order: net.order,
+                count: net.count,
+                knots: net.knots,
+                cvs: net.cvs,
+                rational,
+            };
+            Geometry::Brep { faces, edges }
+        }
+        _ => {
+            let [knots, _] = net.knots;
+            Geometry::Curve(NurbsCurve {
+                order: net.order[0],
+                knots,
+                cvs: net.cvs,
+                rational,
+            })
+        }
+    }
 }
 
 impl App {
@@ -118,6 +145,31 @@ impl App {
         self.bend_run(Bend::by_angle([p[0], p[1]], z, x, degrees.to_radians()))
     }
 
+    /// The numbers of a curve or an untrimmed surface.
+    pub(super) fn net_of(&self, id: hd::Id, g: &Geometry) -> Option<Net> {
+        match g {
+            Geometry::Curve(c) => Some(Net {
+                order: [c.order, 1],
+                count: [c.cvs.len() / 4, 1],
+                knots: [c.knots.clone(), Vec::new()],
+                cvs: c.cvs.clone(),
+            }),
+            Geometry::Brep { faces, edges }
+                if crate::authority::surface_object(faces, edges)
+                    && self.trimmed_surface(&id.0).is_none() =>
+            {
+                let s = &faces[0].surface;
+                Some(Net {
+                    order: s.order,
+                    count: s.count,
+                    knots: s.knots.clone(),
+                    cvs: s.cvs.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The object bent, `None` when the bend leaves it where it is, and how far it is off.
     fn bent(&self, id: hd::Id, bend: &Bend) -> Result<(Option<New>, f64), String> {
         let s = &self.crv_tool.as_ref().expect("running").bend;
@@ -131,35 +183,13 @@ impl App {
             let middle = std::array::from_fn(|c| 0.5 * (lo[c] + hi[c]));
             return Ok((moved(bend.motion(middle)), 0.0));
         }
-        let net =
-            match &g {
-                Geometry::Point(p) => {
-                    let q = bend.point(*p);
-                    return Ok(((q != *p).then_some(New::Shape(Geometry::Point(q))), 0.0));
-                }
-                Geometry::Curve(c) => Net {
-                    order: [c.order, 1],
-                    count: [c.cvs.len() / 4, 1],
-                    knots: [c.knots.clone(), Vec::new()],
-                    cvs: c.cvs.clone(),
-                },
-                Geometry::Brep { faces, edges }
-                    if crate::authority::surface_object(faces, edges)
-                        && self.trimmed_surface(&id.0).is_none() =>
-                {
-                    let s = &faces[0].surface;
-                    Net {
-                        order: s.order,
-                        count: s.count,
-                        knots: s.knots.clone(),
-                        cvs: s.cvs.clone(),
-                    }
-                }
-                _ => return Err(
-                    "is not a curve, an untrimmed surface or a point; it bends only with Rigid=Yes"
-                        .into(),
-                ),
-            };
+        if let Geometry::Point(p) = g {
+            let q = bend.point(p);
+            return Ok(((q != p).then_some(New::Shape(Geometry::Point(q))), 0.0));
+        }
+        let net = self.net_of(id, &g).ok_or(
+            "is not a curve, an untrimmed surface or a point; it bends only with Rigid=Yes",
+        )?;
         if let Some(m) = bend.rigid(points(&net)) {
             return Ok((moved(m), 0.0));
         }
@@ -172,30 +202,7 @@ impl App {
             mapped_fit::Refusal::Invalid => "has invalid data",
             mapped_fit::Refusal::TooFine => "would need too many control points",
         })?;
-        let rational = net.cvs.chunks_exact(4).any(|h| h[3] != 1.0);
-        let new = match g {
-            Geometry::Brep { mut faces, edges } => {
-                faces[0].planar = false;
-                faces[0].surface = crate::document::NurbsSurface {
-                    order: net.order,
-                    count: net.count,
-                    knots: net.knots,
-                    cvs: net.cvs,
-                    rational,
-                };
-                Geometry::Brep { faces, edges }
-            }
-            _ => {
-                let [knots, _] = net.knots;
-                Geometry::Curve(NurbsCurve {
-                    order: net.order[0],
-                    knots,
-                    cvs: net.cvs,
-                    rational,
-                })
-            }
-        };
-        Ok((Some(New::Shape(new)), deviation))
+        Ok((Some(New::Shape(with_net(g, net))), deviation))
     }
 
     /// Bends the objects and ends the command. A refusal changes nothing, and another point
@@ -235,7 +242,7 @@ impl App {
         // The caller rebuilds the scene for a changed document, which clears the selection.
         self.scene.keep_after_rebuild = self.scene.selected_ids();
         let done = match copy {
-            true => self.bend_copies(new),
+            true => self.bend_copies("Bend", new),
             false => self.bend_in_place(new),
         };
         if let Err(e) = done {
@@ -256,7 +263,8 @@ impl App {
         self.curve_tool_end(format!("Bend: {what} bent by {angle} degrees; {how}"), true)
     }
 
-    fn bend_in_place(&mut self, new: Vec<(hd::Id, New)>) -> Result<(), String> {
+    /// Changed objects in place, in one Undo step.
+    pub(super) fn bend_in_place(&mut self, new: Vec<(hd::Id, New)>) -> Result<(), String> {
         let names: Vec<String> = new
             .iter()
             .filter_map(|(id, _)| self.display_name(*id))
@@ -286,9 +294,14 @@ impl App {
         done.map(drop)
     }
 
-    /// Curves, surfaces and points bent as new objects, with the attributes of the old ones.
-    fn bend_copies(&mut self, new: Vec<(hd::Id, New)>) -> Result<(), String> {
-        let names: Vec<String> = new.iter().map(|_| self.history.next_name("Bend")).collect();
+    /// Changed curves, surfaces and points as new objects, with the attributes of the old
+    /// ones, in one Undo step called `what`.
+    pub(super) fn bend_copies(
+        &mut self,
+        what: &str,
+        new: Vec<(hd::Id, New)>,
+    ) -> Result<(), String> {
+        let names: Vec<String> = new.iter().map(|_| self.history.next_name(what)).collect();
         let a = self.history.authority.as_mut().ok_or("no document")?;
         let said = |e: hd::Error| e.message().to_string();
         let mut made = Vec::new();
@@ -307,7 +320,7 @@ impl App {
             o.attributes.name = name;
             made.push(o);
         }
-        a.step("Bend", |t| {
+        a.step(what, |t| {
             made.into_iter().try_for_each(|o| t.add_object(o).map(drop))
         })?;
         self.history.refresh_all(&mut self.scene.doc)

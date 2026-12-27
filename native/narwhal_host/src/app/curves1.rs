@@ -57,6 +57,9 @@ mod fair;
 // Bend (#1437): a child module, so it shares this module's running-tool state.
 #[path = "bend.rs"]
 mod bend;
+// Taper (#94): the same.
+#[path = "taper.rs"]
+mod taper;
 // InsertControlPoint with ChangeShape=Yes (#1436): a child module, so it shares this
 // module's running-tool state.
 #[path = "insert_moved.rs"]
@@ -123,6 +126,7 @@ pub(super) enum Kind {
     SetPt,
     Fair,
     Bend,
+    Taper,
     PointsFromUV,
     SelChain,
     Symmetry,
@@ -148,7 +152,7 @@ pub(super) enum Kind {
     DeleteFaces,
 }
 
-const NAMES: [(&str, Kind); 59] = [
+const NAMES: [(&str, Kind); 60] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -184,6 +188,7 @@ const NAMES: [(&str, Kind); 59] = [
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
+    ("Taper", Kind::Taper),
     ("PointsFromUV", Kind::PointsFromUV),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
@@ -280,6 +285,8 @@ pub(super) struct Running {
     fair: fair::Session,
     /// Bend's options.
     bend: bend::Session,
+    /// Taper's options and distances.
+    taper: taper::Session,
     /// InsertControlPoint's options (#1436).
     moved: insert_moved::Session,
     /// PointsFromUV's surface, options and points.
@@ -756,6 +763,7 @@ impl Kind {
             Kind::SetPt if r.first.is_some() => r.set_pt.options(),
             Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
+            Kind::Taper if r.first.is_some() => r.taper.options(),
             Kind::InsertControlPoint => r.moved.options(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
@@ -922,6 +930,8 @@ impl Kind {
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
+            Kind::Taper if r.first.is_some() => r.taper.prompt(r.points.len()),
+            Kind::Taper => "Select objects to taper:",
             Kind::Align => align::prompt(r.first.is_some(), r.align_mode),
             Kind::Dir => r
                 .dir
@@ -1005,7 +1015,7 @@ impl Kind {
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
             || (self == Kind::SetPt && r.first.is_some())
-            || (self == Kind::Bend && r.first.is_some())
+            || (matches!(self, Kind::Bend | Kind::Taper) && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
@@ -1115,6 +1125,7 @@ impl App {
             set_pt: Default::default(),
             fair: Default::default(),
             bend: Default::default(),
+            taper: Default::default(),
             moved: Default::default(),
             points_uv: Default::default(),
             mesh_torus: Default::default(),
@@ -1216,7 +1227,7 @@ impl App {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
-            Kind::Align | Kind::Bend if !ids.is_empty() => {
+            Kind::Align | Kind::Bend | Kind::Taper if !ids.is_empty() => {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
@@ -1649,6 +1660,7 @@ impl App {
             Kind::Align => self.align_run(Some(q)),
             Kind::SetPt => self.set_pt_run(q),
             Kind::Bend => self.bend_point(q),
+            Kind::Taper => self.taper_point(q),
             _ => quiet(),
         }
     }
@@ -1728,7 +1740,7 @@ impl App {
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
-            Kind::Align | Kind::SetPt | Kind::Bend => {
+            Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -1829,6 +1841,9 @@ impl App {
             }
             if let (Kind::Bend, 2, Ok(degrees)) = (kind, r.points.len(), text.parse::<f64>()) {
                 return self.bend_angle(degrees);
+            }
+            if let (Kind::Taper, 2, Ok(distance)) = (kind, r.points.len(), text.parse::<f64>()) {
+                return self.taper_distance(distance);
             }
             if let (Kind::ExtractSubCrv | Kind::InsertLineIntoCrv, Some(id), Ok(t)) =
                 (kind, r.first, text.parse())
@@ -2112,6 +2127,13 @@ impl App {
             }
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Taper, _) => {
+                if let Err(e) = r.taper.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
