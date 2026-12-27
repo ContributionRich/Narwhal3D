@@ -79,6 +79,14 @@ mod mesh_polyline;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
+// MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509): child modules sharing the
+// running-tool state.
+#[path = "face3d.rs"]
+mod face3d;
+#[path = "mesh_from_lines.rs"]
+mod mesh_from_lines;
+#[path = "rev_cloud.rs"]
+mod rev_cloud;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -146,9 +154,12 @@ pub(super) enum Kind {
     OrientOnCrv,
     GCon,
     DeleteFaces,
+    MeshFromLines,
+    RevCloud,
+    Face3D,
 }
 
-const NAMES: [(&str, Kind); 59] = [
+const NAMES: [(&str, Kind); 62] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -208,6 +219,9 @@ const NAMES: [(&str, Kind); 59] = [
     ("OrientOnCrv", Kind::OrientOnCrv),
     ("GCon", Kind::GCon),
     ("DeleteFaces", Kind::DeleteFaces),
+    ("MeshFromLines", Kind::MeshFromLines),
+    ("RevCloud", Kind::RevCloud),
+    ("3DFace", Kind::Face3D),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -306,6 +320,9 @@ pub(super) struct Running {
     /// MeshPlane / MeshCylinder / MeshCone answers and options.
     mesh_prim: mesh_prims::Session,
     gcon: gcon::Session,
+    mesh_from_lines: mesh_from_lines::Session,
+    rev_cloud: rev_cloud::Session,
+    face3d: face3d::Session,
 }
 
 impl Running {
@@ -747,6 +764,9 @@ impl Kind {
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
             Kind::ShowEnds => r.show_ends.options(),
+            Kind::MeshFromLines => r.mesh_from_lines.options(),
+            Kind::RevCloud => r.rev_cloud.options(r.points.len()),
+            Kind::Face3D => r.face3d.options(),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
@@ -942,7 +962,12 @@ impl Kind {
             | Kind::SrfControlPtGrid
             | Kind::Weight
             | Kind::PointsFromUV
-            | Kind::MeshTorus => "",
+            | Kind::MeshTorus
+            | Kind::Face3D => "",
+            // OURS prompts (#1506, #1507).
+            Kind::MeshFromLines => "Select lines to mesh:",
+            Kind::RevCloud if r.points.is_empty() => "Start of revision cloud:",
+            Kind::RevCloud => "Next point of revision cloud. Press Enter when done:",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
         }
     }
@@ -988,6 +1013,8 @@ impl Kind {
                 | Kind::EvaluatePt
                 | Kind::DupMeshHoleBoundary
                 | Kind::MeshTorus
+                | Kind::RevCloud
+                | Kind::Face3D
         ) || ((self.picks_on_curve()
             || self == Kind::ExtractSubCrv
             || self == Kind::DeleteSubCrv
@@ -1131,6 +1158,9 @@ impl App {
             connect: Default::default(),
             mesh_prim: Default::default(),
             gcon: Default::default(),
+            mesh_from_lines: Default::default(),
+            rev_cloud: Default::default(),
+            face3d: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -1180,6 +1210,9 @@ impl App {
                 return Some(self.show_ends_objects(&ids));
             }
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
+            Kind::MeshFromLines if !ids.is_empty() => {
+                return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
+            }
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -1322,6 +1355,9 @@ impl App {
         }
         if r.kind == Kind::MeshTorus {
             return Some(prompt(&r.mesh_torus.prompt(), &r.kind.options(r)));
+        }
+        if r.kind == Kind::Face3D {
+            return Some(prompt(&r.face3d.prompt(), &r.kind.options(r)));
         }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
@@ -1492,7 +1528,8 @@ impl App {
                 self.points_uv_place(id, q)
             }
             Kind::MeshTorus => self.mesh_torus_point(q),
-            Kind::Points | Kind::Lines => {
+            Kind::Face3D => self.face3d_point(q),
+            Kind::Points | Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
                 self.ask_curve_tool();
                 quiet()
@@ -1676,6 +1713,10 @@ impl App {
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
+            Kind::MeshFromLines => {
+                let s = r.mesh_from_lines;
+                self.mesh_from_lines(&ids, s)
+            }
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
@@ -1854,6 +1895,8 @@ impl App {
                     let pts = r.points.clone();
                     self.add_lines(pts)
                 }
+                Kind::RevCloud => self.rev_cloud_finish(false),
+                Kind::Face3D => self.face3d_finish(),
                 // "Press Enter when done": after a report Enter finishes.
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
                     self.curve_tool_end(String::new(), false)
@@ -1911,6 +1954,36 @@ impl App {
                 quiet()
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
+            (Kind::MeshFromLines, _) => {
+                if let Err(e) = r.mesh_from_lines.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::RevCloud, "Close") => self.rev_cloud_finish(true),
+            (Kind::RevCloud, "Undo") if !r.points.is_empty() => {
+                r.points.pop();
+                let left = r.points.len();
+                self.curve_tool_say(
+                    format!("{name}: removed the last point ({left} left)"),
+                    false,
+                )
+            }
+            (Kind::RevCloud, _) => {
+                if let Err(e) = r.rev_cloud.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Face3D, _) => {
+                if let Err(e) = r.face3d.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {

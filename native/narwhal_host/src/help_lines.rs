@@ -5,6 +5,7 @@
 //! the running app (file, layer, display and import commands registered), sorted by name.
 
 pub const HELP: &[(&str, &str)] = &[
+    ("3DFace", "Make mesh faces from picked corners: three (Triangle) or four (Quad) per face."),
     ("AddToGroup", "Add the selected objects to a group (a new name makes the group)."),
     ("Align", "Line up selected objects by their bounding boxes in the CPlane."),
     ("Angle", "Report the angle between two lines (four picked points), in degrees."),
@@ -164,6 +165,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshCylinder", "Draw a polygon mesh cylinder: base centre, radius and height, with AroundFaces, VerticalFaces, Solid and BothSides."),
     ("MeshEllipsoid", "Draw a closed polygon mesh ellipsoid from its centre and three axes."),
     ("MeshPlane", "Draw a rectangular quad mesh plane from two corners with XCount by YCount faces."),
+    ("MeshFromLines", "Make one mesh from line segments: each closed region of 3 or 4 lines becomes a face."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
@@ -226,6 +228,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("RemoveFromGroup", "Remove selected objects from one existing group."),
     ("Reparameterize", "Give curves and untrimmed surfaces a new parameter domain; the shape stays exactly the same."),
     ("Rename", "Give one selected object a new name."),
+    ("RevCloud", "Draw a revision cloud: pick points; each edge becomes exact arcs bulging outward."),
+    ("Revert", "Discard the unsaved changes and reopen the saved file."),
     ("Revolve", "Revolve a curve about an axis: axis start, axis end, start angle, angle."),
     ("Rotate", "Rotate selected objects about the CPlane normal: center, then an angle or two reference points."),
     ("Rotate3D", "Rotate selected objects about an axis given by two points."),

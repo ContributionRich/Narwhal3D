@@ -26,6 +26,8 @@ pub(super) enum DocPrompt {
     Unsaved { action: super::unsaved::Replace },
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
     Units(super::units_typed::UnitsAsk),
+    /// Discard changes and revert to the saved file? (Yes/No) (`revert`).
+    Revert(std::path::PathBuf),
 }
 
 const LAYER_OPTIONS: [&str; 4] = ["List", "Save", "Restore", "Delete"];
@@ -96,6 +98,7 @@ impl App {
             ),
             Some(DocPrompt::Unsaved { .. }) => self.unsaved_question(),
             Some(DocPrompt::Units(u)) => u.prompt(),
+            Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             None => return,
         };
         self.sync();
@@ -111,6 +114,7 @@ impl App {
                 return self.unsaved_input(action, "cancel");
             }
             Some(DocPrompt::Units(_)) => "Units cancelled".into(),
+            Some(DocPrompt::Revert(_)) => "Revert cancelled".into(),
             _ => "Cancelled".into(),
         };
         self.hud.cmd.message(what);
@@ -127,6 +131,7 @@ impl App {
         match prompt {
             DocPrompt::Unsaved { action } => self.unsaved_input(action, line),
             DocPrompt::Units(u) => self.units_input(u, line),
+            DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()
