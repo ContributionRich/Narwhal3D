@@ -1,8 +1,31 @@
 # Workspaces, docking, palette and Hi-DPI
 
 Status: layout document and docking geometry implemented
-(`native/ui_core/src/workspace_layout.rs`); real window/area movement, the
-palette widget and the Settings UI are follow-ups.
+(`native/ui_core/src/workspace_layout.rs`), and the native host saves and opens
+workspaces with the `Workspace` command (below). Moving single panels to other
+docks, the palette widget and a Settings window are follow-ups.
+
+## The Workspace command
+
+`Workspace` asks for one of these, or takes it on the same line
+(`Workspace Open Drafting`):
+
+| Choice | What it does |
+|---|---|
+| Save | Keeps the arrangement under a name. An existing one is replaced |
+| Open | Arranges the window as it was saved |
+| Reset | The arrangement of a new installation. Saved workspaces stay |
+| List, Delete | The saved ones by name; one goes |
+| Export | Writes the arrangement to a new file. An existing file is refused |
+| Import | Keeps a file under the name in it and opens it. A name in use is refused |
+
+Workspaces are files in the `workspaces` folder beside the preferences file. The
+host keeps the panes with their display modes, the right dock (the panel in
+front, its width, closed or floating) and the toolbar tab. A view that is still
+shown keeps its angle; the camera is not part of a workspace. The host's panels
+share one place, so the panel in front decides where the dock goes, and a panel
+or tab this version does not have is reported or left out. The active keymap is
+not applied yet.
 
 ## Goals
 
@@ -43,6 +66,9 @@ palette widget and the Settings UI are follow-ups.
 - `ToolbarPlacement { id, tab, order, visible }`.
 - `ViewportLayout { One, Two, Four }`.
 - `Rect` in logical pixels.
+- `Screen` (optional): the panel and toolbar tab in front, the right dock's
+  width, and the exact panes `{ view, rect, mode }` as fractions of the viewport
+  area. Panes must fill the area without overlap. Without it `viewports` decides.
 - `from_json`, `to_json`, `validate`, `docked(dock)`, `reset`,
   `default_layout`.
 
@@ -138,5 +164,5 @@ Hi-DPI matrix above (Linux/Windows hosts). They remain required before release.
 1. C ABI export and Python ctypes adapter for the layout document.
 2. Host area/window movement and drag preview.
 3. Palette widget over `command_search`.
-4. Settings > Workspaces UI (save, load, import, export, reset).
+4. A Settings > Workspaces window over the `Workspace` command.
 5. Hi-DPI test matrix execution on real hardware.

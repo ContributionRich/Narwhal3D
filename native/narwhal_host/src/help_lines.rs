@@ -364,6 +364,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Weight", "Set the rational weight of the selected control points; the points stay where they are."),
     ("What", "Show the type, geometry and measurements of the selected object(s)."),
     ("WireCut", "Cut solids with a curve swept through them, to a depth or all the way."),
+    ("Workspace", "Save, open, list, delete, import or export an arrangement of viewports and panels, or reset it."),
     ("Zoom", "Frame objects in the viewport. Options: Extents / Selected / All / 1to1 / Dynamic (Extents, Selected, 1to1, and Dynamic implemented)."),
 ];
 

@@ -28,6 +28,9 @@ pub const MAX_PANELS: usize = 64;
 /// Maximum toolbars in one workspace.
 pub const MAX_TOOLBARS: usize = 32;
 
+/// Maximum viewport panes in one workspace.
+pub const MAX_PANES: usize = 32;
+
 /// Maximum bytes in a workspace name or panel id.
 pub const MAX_ID_BYTES: usize = 64;
 
@@ -206,6 +209,37 @@ pub struct ToolbarPlacement {
     pub visible: bool,
 }
 
+/// One viewport pane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pane {
+    /// The named view it shows (`Top`, `Perspective`, ...); the camera itself is not
+    /// part of a workspace.
+    pub view: String,
+    /// `[u0, v0, u1, v1]`, fractions of the viewport area (u right, v down).
+    pub rect: [f64; 4],
+    /// Display mode name; `None` keeps the one in use.
+    pub mode: Option<String>,
+}
+
+/// What a host shows inside the arrangement (optional; a document without it leaves
+/// these as they are).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Screen {
+    /// The panel in front in its tab group.
+    pub active_panel: Option<String>,
+    /// The toolbar tab in front.
+    pub active_tab: Option<String>,
+    /// Width of the right dock, in logical pixels.
+    pub right_width: Option<f64>,
+    /// The exact panes, which fill the viewport area without overlap; empty: only
+    /// [`WorkspaceLayout::viewports`] counts.
+    pub panes: Vec<Pane>,
+    /// Index of the active pane.
+    pub active_pane: u32,
+    /// The active pane fills the viewport area.
+    pub maximized: bool,
+}
+
 /// A named, shareable workspace layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceLayout {
@@ -221,6 +255,8 @@ pub struct WorkspaceLayout {
     pub panels: Vec<PanelPlacement>,
     /// Toolbars.
     pub toolbars: Vec<ToolbarPlacement>,
+    /// What is in front, and the exact panes.
+    pub screen: Option<Screen>,
 }
 
 impl WorkspaceLayout {
@@ -259,6 +295,7 @@ impl WorkspaceLayout {
                 order: 0,
                 visible: true,
             }],
+            screen: None,
         }
     }
 
@@ -272,7 +309,8 @@ impl WorkspaceLayout {
         let object = value.as_object().ok_or(WorkspaceError::NotAnObject)?;
         for field in object.keys() {
             match field.as_str() {
-                "version" | "name" | "viewports" | "active_keymap" | "panels" | "toolbars" => {}
+                "version" | "name" | "viewports" | "active_keymap" | "panels" | "toolbars"
+                | "screen" => {}
                 other => {
                     return Err(WorkspaceError::UnknownField {
                         field: other.to_string(),
@@ -350,6 +388,10 @@ impl WorkspaceLayout {
             active_keymap,
             panels,
             toolbars,
+            screen: match object.get("screen") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(parse_screen(value)?),
+            },
         };
         if let Some(first) = layout.validate().into_iter().next() {
             return Err(first);
@@ -390,7 +432,7 @@ impl WorkspaceLayout {
                 })
             })
             .collect();
-        let value = json!({
+        let mut value = json!({
             "version": self.version,
             "name": self.name,
             "viewports": self.viewports.id(),
@@ -398,6 +440,21 @@ impl WorkspaceLayout {
             "panels": panels,
             "toolbars": toolbars,
         });
+        if let Some(screen) = &self.screen {
+            let panes: Vec<Value> = screen
+                .panes
+                .iter()
+                .map(|p| json!({"view": p.view, "rect": p.rect, "mode": p.mode}))
+                .collect();
+            value["screen"] = json!({
+                "active_panel": screen.active_panel,
+                "active_tab": screen.active_tab,
+                "right_width": screen.right_width,
+                "panes": panes,
+                "active_pane": screen.active_pane,
+                "maximized": screen.maximized,
+            });
+        }
         serde_json::to_string_pretty(&value).map_err(|error| WorkspaceError::Serialize {
             detail: error.to_string(),
         })
@@ -477,6 +534,9 @@ impl WorkspaceLayout {
                 errors.push(WorkspaceError::InvalidPanelId { id: keymap.clone() });
             }
         }
+        if let Some(screen) = &self.screen {
+            screen.validate(&mut errors);
+        }
         errors
     }
 
@@ -498,6 +558,60 @@ impl WorkspaceLayout {
         let name = self.name.clone();
         *self = Self::default_layout();
         self.name = name;
+    }
+}
+
+impl Screen {
+    fn validate(&self, errors: &mut Vec<WorkspaceError>) {
+        let ids = [&self.active_panel, &self.active_tab];
+        for id in ids.into_iter().flatten() {
+            if !valid_id(id) {
+                errors.push(WorkspaceError::InvalidPanelId { id: id.clone() });
+            }
+        }
+        if self
+            .right_width
+            .is_some_and(|w| !w.is_finite() || w < MIN_PANEL_SIZE)
+        {
+            errors.push(WorkspaceError::InvalidRect {
+                panel: "right dock".to_string(),
+            });
+        }
+        if self.panes.is_empty() {
+            return;
+        }
+        let bad = |why: &'static str| WorkspaceError::InvalidPanes { why };
+        if self.panes.len() > MAX_PANES {
+            errors.push(bad("there are too many"));
+            return;
+        }
+        if self.active_pane as usize >= self.panes.len() {
+            errors.push(bad("the active one is not in the list"));
+        }
+        if self.panes.iter().any(|p| !valid_id(&p.view)) {
+            errors.push(bad("a view has no valid name"));
+        }
+        let inside =
+            |r: &[f64; 4]| r.iter().all(|v| (0.0..=1.0).contains(v)) && r[0] < r[2] && r[1] < r[3];
+        if !self.panes.iter().all(|p| inside(&p.rect)) {
+            errors.push(bad("one is empty or outside the viewport area"));
+            return;
+        }
+        let area = |r: &[f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+        let shared = |a: &[f64; 4], b: &[f64; 4]| {
+            let side = |k: usize| (a[k + 2].min(b[k + 2]) - a[k].max(b[k])).max(0.0);
+            side(0) * side(1)
+        };
+        let overlap = self.panes.iter().enumerate().any(|(i, p)| {
+            let later = &self.panes[i + 1..];
+            later.iter().any(|q| shared(&p.rect, &q.rect) > 1e-6)
+        });
+        let covered: f64 = self.panes.iter().map(|p| area(&p.rect)).sum();
+        if overlap {
+            errors.push(bad("two overlap"));
+        } else if (covered - 1.0).abs() > 1e-6 {
+            errors.push(bad("they leave a gap"));
+        }
     }
 }
 
@@ -591,6 +705,97 @@ fn parse_rect(value: &Value, panel: &str) -> Result<Rect, WorkspaceError> {
         Err(WorkspaceError::InvalidRect {
             panel: panel.to_string(),
         })
+    }
+}
+
+fn parse_screen(value: &Value) -> Result<Screen, WorkspaceError> {
+    let object = value.as_object().ok_or(WorkspaceError::WrongType {
+        field: "screen",
+        expected: "an object",
+    })?;
+    only(
+        object,
+        &[
+            "active_panel",
+            "active_tab",
+            "right_width",
+            "panes",
+            "active_pane",
+            "maximized",
+        ],
+    )?;
+    let given = |field: &str| object.get(field).is_some_and(|v| !v.is_null());
+    let text = |field: &'static str| {
+        given(field)
+            .then(|| string_field(object, field))
+            .transpose()
+    };
+    let panes = match object.get("panes") {
+        None => Vec::new(),
+        Some(list) => {
+            let list = list.as_array().ok_or(WorkspaceError::WrongType {
+                field: "panes",
+                expected: "an array",
+            })?;
+            // One more than allowed is enough to be refused.
+            let list = list.iter().take(MAX_PANES + 1);
+            list.map(parse_pane).collect::<Result<_, _>>()?
+        }
+    };
+    Ok(Screen {
+        active_panel: text("active_panel")?,
+        active_tab: text("active_tab")?,
+        right_width: given("right_width")
+            .then(|| {
+                object["right_width"]
+                    .as_f64()
+                    .ok_or(WorkspaceError::WrongType {
+                        field: "right_width",
+                        expected: "a number",
+                    })
+            })
+            .transpose()?,
+        panes,
+        active_pane: match given("active_pane") {
+            true => u32_field(object, "active_pane")?,
+            false => 0,
+        },
+        maximized: given("maximized") && bool_field(object, "maximized")?,
+    })
+}
+
+fn parse_pane(value: &Value) -> Result<Pane, WorkspaceError> {
+    let object = value.as_object().ok_or(WorkspaceError::WrongType {
+        field: "panes[]",
+        expected: "an object",
+    })?;
+    only(object, &["view", "rect", "mode"])?;
+    let rect = object
+        .get("rect")
+        .and_then(Value::as_array)
+        .and_then(|r| r.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        .and_then(|r| <[f64; 4]>::try_from(r).ok())
+        .ok_or(WorkspaceError::WrongType {
+            field: "rect",
+            expected: "four numbers",
+        })?;
+    Ok(Pane {
+        view: string_field(object, "view")?,
+        rect,
+        mode: match object.get("mode") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(string_field(object, "mode")?),
+        },
+    })
+}
+
+/// Refuses a field that is not in `known`.
+fn only(object: &serde_json::Map<String, Value>, known: &[&str]) -> Result<(), WorkspaceError> {
+    match object.keys().find(|k| !known.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(field) => Err(WorkspaceError::UnknownField {
+            field: field.clone(),
+        }),
     }
 }
 
@@ -987,6 +1192,11 @@ pub enum WorkspaceError {
         /// Panel id.
         id: String,
     },
+    /// The viewport panes do not fill the viewport area.
+    InvalidPanes {
+        /// What is wrong.
+        why: &'static str,
+    },
     /// The document could not be serialized.
     Serialize {
         /// Serializer detail.
@@ -1013,6 +1223,7 @@ impl fmt::Display for WorkspaceError {
             ),
             Self::TooManyPanels => write!(f, "the workspace has more than {MAX_PANELS} panels"),
             Self::TooManyToolbars => write!(f, "the workspace has more than {MAX_TOOLBARS} toolbars"),
+            Self::InvalidPanes { why } => write!(f, "the viewport panes are not valid: {why}"),
             Self::InvalidName => write!(f, "the workspace name is empty or malformed"),
             Self::InvalidPanelId { id } => write!(f, "`{id}` is not a valid panel id"),
             Self::DuplicatePanel { id } => write!(f, "panel `{id}` appears more than once"),
