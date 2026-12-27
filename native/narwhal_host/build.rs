@@ -29,6 +29,7 @@ fn main() {
         return;
     };
     println!("cargo:rerun-if-changed=../narwhal_host/cpp/opennurbs_link.rs");
+    println!("cargo:rerun-if-changed=../narwhal_host/cpp/bounded_read.h");
     build_opennurbs_glue(
         "cpp/doc3dm.cpp",
         "nh3dm",

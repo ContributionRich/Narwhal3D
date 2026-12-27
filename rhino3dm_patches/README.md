@@ -22,6 +22,28 @@ lists and the RDK document XML with const writers, and never calls `ONX_Model::W
 The format and the error codes are documented in the file; the consumer is
 `native/document_mirror` (Rust admits the framing in `src/snapshot.rs`).
 
+## `reader/*.patch`: checks for damaged .3dm files (#1267)
+
+These patches change upstream lines of the openNURBS reader. They are not part of the module
+above: `native/narwhal_host/cpp/opennurbs_link.rs`, which both openNURBS glue crates
+(`native/host_document`, `native/narwhal_host`) include in their build script, applies them in
+file-name order to copies of the pinned sources, compiles the changed files, and replaces
+those objects in a private copy of the prebuilt openNURBS library. Neither the source tree nor
+the prebuilt library is modified, and no rebuild of that library is needed. A patch that does
+not apply exactly, or a source file without exactly one object in the library, stops the
+build. The `patch` program is needed on the build machine.
+
+| patch | content |
+|---|---|
+| `01-read-bounds.patch` | an element count or buffer size from the file is refused when the rest of the chunk (or of the archive) is too short for it, before memory is allocated |
+| `02-brep-indices.patch` | a brep with a topology index outside its arrays is refused |
+| `03-mesh-indices.patch` | a mesh with a face or ngon index outside its arrays is refused |
+| `04-nesting-depth.patch` | nested objects (limit 64) and nested XML nodes (limit 256) are refused beyond a fixed depth: each level is a recursive call |
+| `05-damaged-tables.patch` | a table record that cannot be read is a refused file; the stock reader dropped that record and the rest of the table and reported success |
+
+The reproducers and their tests are in `native/host_document/tests/data/fuzz` and
+`native/host_document/tests/fuzz_regressions.rs`.
+
 ## Build — `build_rhino3dm.sh`
 
 Reproduces the PyPI `rhino3dm-8.35.0-cp313-cp313-manylinux_2_28_x86_64` wheel's toolchain,

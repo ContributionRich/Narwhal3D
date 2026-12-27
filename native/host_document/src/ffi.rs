@@ -333,6 +333,12 @@ mod sys {
         pub fn nhd_unit_scale(from: u32, to: u32) -> f64;
         pub fn nhd_local_stamp(secs: i64, out: *mut c_char) -> c_int;
         pub fn nhd_write_audit_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_write_nested_fixture(
+            path: *const c_char,
+            levels: c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_reads_nested_xml(levels: c_int) -> c_int;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_reference_resave(
             src: *const c_char,
@@ -966,6 +972,18 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_nested_fixture(path: &Path, levels: u16) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let levels = i32::from(levels);
+        match locked(|| unsafe { sys::nhd_write_nested_fixture(p.as_ptr(), levels, &mut error) }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn reads_nested_xml(levels: u16) -> Result<bool, Error> {
+        Ok(locked(|| unsafe { sys::nhd_reads_nested_xml(i32::from(levels)) }) == 1)
+    }
     pub fn write_audit_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
@@ -1232,6 +1250,12 @@ mod imp {
         no()
     }
     pub fn reference_resave(_: &Path, _: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_nested_fixture(_: &Path, _: u16) -> Result<(), Error> {
+        no()
+    }
+    pub fn reads_nested_xml(_: u16) -> Result<bool, Error> {
         no()
     }
     pub fn write_audit_fixture(_: &Path) -> Result<(), Error> {

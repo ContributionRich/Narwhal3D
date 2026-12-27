@@ -1,0 +1,44 @@
+--- a/opennurbs_mesh.cpp
++++ b/opennurbs_mesh.cpp
+@@ -2762,6 +2762,32 @@
+       }
+     }
+ 
++    // Narwhal 3D: the face and ngon indices are used as subscripts by every user of the mesh.
++    {
++      const unsigned int V_count = m_V.UnsignedCount();
++      const unsigned int F_count = m_F.UnsignedCount();
++      for (unsigned int fi = 0; rc && fi < F_count; fi++)
++      {
++        const unsigned int* fvi = (const unsigned int*)m_F[fi].vi;
++        rc = fvi[0] < V_count && fvi[1] < V_count && fvi[2] < V_count && fvi[3] < V_count;
++      }
++      for (unsigned int ni = 0; rc && ni < m_Ngon.UnsignedCount(); ni++)
++      {
++        const ON_MeshNgon* ngon = m_Ngon[ni];
++        if (nullptr == ngon)
++          continue;
++        for (unsigned int k = 0; rc && k < ngon->m_Vcount; k++)
++          rc = ngon->m_vi[k] < V_count;
++        for (unsigned int k = 0; rc && k < ngon->m_Fcount; k++)
++          rc = ngon->m_fi[k] < F_count;
++      }
++      if (!rc)
++      {
++        ON_ERROR("ON_Mesh::Read - incomplete mesh, or a vertex or face index is out of range.");
++        return false;
++      }
++    }
++
+     if (    0 == m_S.Count()
+          && m_V.Count() > 0
+          && HasTextureCoordinates()
+@@ -2780,7 +2806,7 @@
+       m_S.SetCount(0);
+       ON_2dPoint sp;
+       ON_2fPoint tc;
+-      for ( i = 0; i < vcount; i++)
++      for ( i = 0; i < m_T.Count(); i++)
+       {
+         tc = m_T[i];
+         sp.x = tc.x;

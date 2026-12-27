@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Mutation fuzzer for the native .3dm read path (#1267): seeded byte mutations of a real
-//! fixture, each opened in its own child process with a memory and time limit, so a crash,
-//! a hang or an unbounded allocation is classified instead of taking the fuzzer down.
+//! Mutation fuzzer for the native .3dm read path (#1267): seeded byte mutations of the
+//! repository's fixture files, each opened in its own child process with a memory and time
+//! limit, so a crash, a hang or an unbounded allocation is classified instead of taking the
+//! fuzzer down.
 //!
 //! ```text
 //! cargo run --release --example fuzz_3dm -- run   <seed> <seconds> <out-dir>
+//! cargo run --release --example fuzz_3dm -- counts <seed-index> <out-dir>
 //! cargo run --release --example fuzz_3dm -- check <file.3dm>        (the child; exit 0 = opened or refused)
 //! ```
+//! `counts` is exhaustive, not random: at every offset of one seed the 4 bytes are replaced by
+//! 0x10000000, so every element count in the file is once far too large.
+//!
+//! NARWHAL_FUZZ_MEMORY_KIB replaces the 4 GiB address-space limit of a child (`unlimited`
+//! for an AddressSanitizer build, which reserves terabytes of address space).
+//!
 //! Needs the openNURBS glue (NARWHAL_OPENNURBS_TREE/BUILD). Findings are written to
 //! `<out-dir>/<class>-<n>.3dm` (class: signal, timeout, oom). A refusal is NOT a finding.
 
@@ -16,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MEMORY_LIMIT_KIB: u64 = 4 * 1024 * 1024;
+const MEMORY_LIMIT_KIB: &str = "4194304";
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 
 struct Rng(u64);
@@ -85,10 +93,14 @@ fn mutate(seed: &[u8], rng: &mut Rng) -> Vec<u8> {
 
 /// The child: open, then touch every object's exact data so lazy paths run too.
 fn check(path: &Path) {
-    if let Ok(doc) = Document::open_3dm(path) {
-        for o in doc.objects() {
-            let _ = doc.geometry_archive(o.id);
+    match Document::open_3dm(path) {
+        Ok(doc) => {
+            for o in doc.objects() {
+                let _ = doc.geometry_archive(o.id);
+            }
+            println!("opened: {} objects", doc.objects().count());
         }
+        Err(e) => println!("refused: {e}"),
     }
 }
 
@@ -100,11 +112,43 @@ enum Outcome {
     Other(i32),
 }
 
-fn run_child(exe: &Path, file: &Path) -> Outcome {
+/// The fixture files under version control, in a fixed order, after the written fixtures.
+/// The working directory is `out`, so no folder name gets into a written file.
+fn seeds() -> Vec<Vec<u8>> {
+    let base = Path::new("seed.3dm");
+    let mut seeds = Vec::new();
+    for write in [
+        testing::write_fixture,
+        testing::write_audit_fixture,
+        testing::write_structures_fixture,
+    ] {
+        write(base).unwrap();
+        seeds.push(std::fs::read(base).unwrap());
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in [
+        root.join("tests/fixtures"),
+        root.join("../narwhal_host/tests/fixtures"),
+    ] {
+        for sub in std::fs::read_dir(dir).unwrap() {
+            let sub = sub.unwrap().path();
+            if sub.is_dir() {
+                files.extend(std::fs::read_dir(sub).unwrap().map(|f| f.unwrap().path()));
+            }
+        }
+    }
+    files.retain(|f| f.extension().is_some_and(|e| e == "3dm"));
+    files.sort();
+    seeds.extend(files.iter().map(|f| std::fs::read(f).unwrap()));
+    seeds
+}
+
+fn run_child(exe: &Path, file: &Path, memory: &str) -> Outcome {
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(format!(
-            "ulimit -v {MEMORY_LIMIT_KIB}; exec \"$0\" check \"$1\""
+            "ulimit -c 0; ulimit -v {memory}; exec \"$0\" check \"$1\""
         ))
         .arg(exe)
         .arg(file)
@@ -142,32 +186,51 @@ fn run_child(exe: &Path, file: &Path) -> Outcome {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
+    let counts = match args.first().map(String::as_str) {
         Some("check") => return check(Path::new(&args[1])),
-        Some("run") => {}
-        _ => panic!("usage: fuzz_3dm run <seed> <seconds> <out-dir> | check <file>"),
-    }
+        Some("run") => false,
+        Some("counts") => true,
+        _ => panic!(
+            "usage: fuzz_3dm run <seed> <seconds> <out-dir> | counts <seed-index> <out-dir> \
+             | check <file>"
+        ),
+    };
     assert!(
         narwhal_host_document::opennurbs_available(),
         "openNURBS glue required"
     );
     let seed: u64 = args[1].parse().unwrap();
-    let budget = Duration::from_secs(args[2].parse().unwrap());
-    let out = PathBuf::from(&args[3]);
+    let budget = if counts {
+        Duration::MAX
+    } else {
+        Duration::from_secs(args[2].parse().unwrap())
+    };
+    let out = PathBuf::from(args.last().unwrap());
     std::fs::create_dir_all(&out).unwrap();
     let exe = std::env::current_exe().unwrap();
-    let base = out.join("seed.3dm");
-    testing::write_fixture(&base).unwrap();
-    let seed_bytes = std::fs::read(&base).unwrap();
-    let probe = out.join("probe.3dm");
+    std::env::set_current_dir(&out).unwrap();
+    let memory =
+        std::env::var("NARWHAL_FUZZ_MEMORY_KIB").unwrap_or_else(|_| MEMORY_LIMIT_KIB.into());
+    let seeds = seeds();
+    let probe = PathBuf::from("probe.3dm");
     let mut rng = Rng(seed | 1);
     let (mut runs, mut found) = (0u64, 0u32);
     let start = Instant::now();
     while start.elapsed() < budget {
-        let bytes = mutate(&seed_bytes, &mut rng);
+        let bytes = if counts {
+            let mut bytes = seeds[seed as usize].clone();
+            let at = runs as usize;
+            let Some(field) = bytes.get_mut(at..at + 4) else {
+                break;
+            };
+            field.copy_from_slice(&0x1000_0000u32.to_le_bytes());
+            bytes
+        } else {
+            mutate(&seeds[rng.below(seeds.len())], &mut rng)
+        };
         std::fs::write(&probe, &bytes).unwrap();
         runs += 1;
-        let class = match run_child(&exe, &probe) {
+        let class = match run_child(&exe, &probe, &memory) {
             Outcome::Fine => continue,
             Outcome::Signal(s) => format!("signal{s}"),
             Outcome::Timeout => "timeout".into(),
@@ -175,12 +238,13 @@ fn main() {
             Outcome::Other(c) => format!("exit{c}"),
         };
         found += 1;
-        let name = out.join(format!("{class}-{runs}.3dm"));
+        let name = PathBuf::from(format!("{class}-{runs}.3dm"));
         std::fs::write(&name, &bytes).unwrap();
         println!("FINDING {class} run {runs}: {}", name.display());
     }
     println!(
-        "done: {runs} inputs in {:?}, {found} findings",
+        "done: {runs} inputs of {} seeds in {:?}, {found} findings",
+        seeds.len(),
         start.elapsed()
     );
 }

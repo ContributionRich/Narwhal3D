@@ -1,0 +1,173 @@
+--- a/opennurbs_extensions.cpp
++++ b/opennurbs_extensions.cpp
+@@ -2293,6 +2293,16 @@
+   return rc;
+ }
+ 
++// Narwhal 3D: the stock reader left a table at the first record it could not read and still
++// reported success, so the rest of the records were missing from the opened model without an
++// error (and from the file after the next save). A damaged table is now a refused file.
++static bool Internal_DamagedTable(ON_TextLog* error_log, const char* table)
++{
++  if (nullptr != error_log)
++    error_log->Print("The %s in the file is damaged.\n", table);
++  return false;
++}
++
+ bool ONX_Model::IncrementalReadBegin( 
+   ON_BinaryArchive& archive,
+   bool bManageComponents,
+@@ -2343,7 +2353,7 @@
+         if ( rc==0 )
+           break; // end of bitmap table
+         if (rc < 0)
+-          break;
++          return Internal_DamagedTable(error_log, "bitmap table");
+         if ( AddModelComponentForExperts(bitmap,bManageComponents,bResolveIdAndNameConflicts,bUpdateComponentIdentification).IsEmpty() )
+           delete bitmap;
+       }
+@@ -2369,7 +2379,7 @@
+         if ( rc==0 )
+           break; // end of texture_mapping table
+         if ( rc < 0 ) 
+-          break;
++          return Internal_DamagedTable(error_log, "texture mapping table");
+         if (AddModelComponentForExperts(texture_mapping, bManageComponents,bResolveIdAndNameConflicts,bUpdateComponentIdentification).IsEmpty())
+           delete texture_mapping;
+       }
+@@ -2402,7 +2412,7 @@
+         if ( rc==0 )
+           break; // end of material table
+         if (rc < 0)
+-          break;
++          return Internal_DamagedTable(error_log, "material table");
+         // index or id might be modified by AddModelComponentForExperts()
+         const bool bSetAsCurrent =
+           (bSetCurrentById && settings_current_id == material->Id())
+@@ -2447,7 +2457,7 @@
+         if ( rc==0 )
+           break; // end of linetype table
+         if (rc < 0)
+-          break;
++          return Internal_DamagedTable(error_log, "linetype table");
+         // index or id might be modified by AddModelComponentForExperts()
+         const bool bSetAsCurrent =
+           (bSetCurrentById && settings_current_id == line_pattern->Id())
+@@ -2491,7 +2501,7 @@
+         if ( rc==0 )
+           break; // end of layer table
+         if (rc < 0)
+-          break;
++          return Internal_DamagedTable(error_log, "layer table");
+         // index or id might be modified by AddModelComponentForExperts()
+         const bool bSetAsCurrent =
+           (bSetCurrentById && settings_current_id == layer->Id())
+@@ -2559,7 +2569,7 @@
+         if ( rc==0 )
+           break; // end of group table
+         if (rc < 0)
+-          break;
++          return Internal_DamagedTable(error_log, "group table");
+         if (AddModelComponentForExperts(group, bManageComponents,bResolveIdAndNameConflicts,bUpdateComponentIdentification).IsEmpty())
+           delete group;
+       }
+@@ -2591,7 +2601,7 @@
+         if ( rc==0 )
+           break; // end of dimstyle table
+         if ( rc < 0 ) 
+-          break;
++          return Internal_DamagedTable(error_log, "dimension style table");
+         // index or id might be modified by AddModelComponentForExperts()
+         const bool bSetAsCurrent =
+           (bSetCurrentById && settings_current_id == dimension_style->Id())
+@@ -2629,7 +2639,7 @@
+         if (rc == 0)
+           break; // end of light table
+         if ( rc < 0 ) 
+-          break;
++          return Internal_DamagedTable(error_log, "light table");
+         if (AddModelComponentForExperts(model_light, bManageComponents,bResolveIdAndNameConflicts,bUpdateComponentIdentification).IsEmpty())
+           delete model_light;
+       }
+@@ -2661,7 +2671,7 @@
+         if ( rc==0 )
+           break; // end of hatchpattern table
+         if ( rc < 0 ) 
+-          break;
++          return Internal_DamagedTable(error_log, "hatch pattern table");
+         // index or id might be modified by AddModelComponentForExperts()
+         const bool bSetAsCurrent =
+           (bSetCurrentById && settings_current_id == hatch_pattern->Id())
+@@ -2699,7 +2709,7 @@
+         if ( rc==0 )
+           break; // end of instance definition table
+         if ( rc < 0 ) 
+-          break;
++          return Internal_DamagedTable(error_log, "block definition table");
+         if (AddModelComponentForExperts(instance_definition, bManageComponents,bResolveIdAndNameConflicts,bUpdateComponentIdentification).IsEmpty())
+           delete instance_definition;
+       }
+@@ -2847,7 +2857,7 @@
+         if ( rc == 0 )
+           break; // end of history record table
+         if ( rc < 0 ) 
+-          break;
++          return Internal_DamagedTable(error_log, "history table");
+         if ( AddModelComponentForExperts(pHistoryRecord,bManageComponents,bResolveIdAndNameConflicts,bUpdateComponentIdentification).IsEmpty() )
+         {
+           delete pHistoryRecord;
+@@ -2925,6 +2935,7 @@
+         if ( 0 != p )
+           delete p;
+           p = 0;
++        return Internal_DamagedTable(error_log, "document user text");
+       }
+     } 
+     else if ( 0 != (static_cast<unsigned int>(ON_3dmArchiveTableType::user_table) & table_filter) )
+@@ -2937,7 +2948,7 @@
+       if ( !archive.Read3dmAnonymousUserTable( usertable_3dm_version, usertable_opennurbs_version, model_ud->m_goo ) )
+       {
+         delete model_ud;
+-        break;
++        return Internal_DamagedTable(error_log, "user table");
+       }
+       m_userdata_table.Append(model_ud);
+     }
+@@ -2946,7 +2957,7 @@
+     // then you MUST call EndRead3dmUserTable().
+     if ( !archive.EndRead3dmUserTable() )
+     {
+-      break;
++      return Internal_DamagedTable(error_log, "user table");
+     }
+   }
+ 
+@@ -3016,7 +3027,8 @@
+ {
+   // STEPS 1 to 14: REQUIRED.
+   const bool bManageComponents = true;
+-  IncrementalReadBegin(archive, bManageComponents, table_filter, error_log);
++  if (!IncrementalReadBegin(archive, bManageComponents, table_filter, error_log))
++    return false;
+   if (0 != archive.CriticalErrorCount())
+     return false;
+ 
+@@ -3033,7 +3045,7 @@
+         model_object_type_filter, model_geometry_reference))
+       {
+         // Catastrophic error.
+-        break; 
++        return Internal_DamagedTable(error_log, "object table");
+       }
+ 
+       if (model_geometry_reference.IsEmpty())
+@@ -3044,7 +3056,8 @@
+       return false;
+   }
+ 
+-  IncrementalReadFinish(archive, bManageComponents, table_filter, error_log);
++  if (!IncrementalReadFinish(archive, bManageComponents, table_filter, error_log))
++    return false;
+   if (0 != archive.CriticalErrorCount())
+     return false;
+ 
