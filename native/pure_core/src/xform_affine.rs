@@ -615,7 +615,10 @@ mod tests {
         let m = flow_maps((&base, false), (&arc, false), &[(s, s)], 1.0, z, y).unwrap();
         let q = apply(&m[0], [s, 1., 0.]);
         let theta = s / r;
-        assert!(near(q, [9.0 * theta.cos(), 9.0 * theta.sin(), 0.]), "{q:?}");
+        assert!(
+            near(q, [9.0 * theta.dcos(), 9.0 * theta.dsin(), 0.]),
+            "{q:?}"
+        );
     }
 
     #[test]

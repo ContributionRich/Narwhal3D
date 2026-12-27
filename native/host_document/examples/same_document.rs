@@ -43,13 +43,16 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
     )
 }
 
+/// A table's records found in only the first and only the second document.
+type OnlyIn = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
 /// The differences between two record sets (empty: same document).
 fn differences(a: &Records, b: &Records) -> Vec<String> {
     let mut out = Vec::new();
     if a.settings != b.settings {
         out.push("settings differ".into());
     }
-    let mut only: BTreeMap<u32, (Vec<Vec<u8>>, Vec<Vec<u8>>)> = BTreeMap::new();
+    let mut only: BTreeMap<u32, OnlyIn> = BTreeMap::new();
     for ((kind, id), bytes) in &a.tables {
         match b.tables.get(&(*kind, *id)) {
             Some(other) if other == bytes => {}
