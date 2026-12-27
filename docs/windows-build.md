@@ -196,8 +196,9 @@ After restarting, run the collector again and return the new collection ZIP.
 Windows release candidates are built on Linux from the patched kernel only: see
 "Exact native host release (built on Linux)" below. The former native-Windows MSVC preview
 builder (`scripts/build_windows_preview.ps1`, `windows-release assemble`) was retired with the
-legacy Python-hosted bundle; `scripts/source_tools.sh windows-release verify` (Rust:
-`native/source_tools/src/windows_release.rs`) still verifies already published legacy packages.
+legacy Python-hosted bundle, and so were its portable-ZIP verifier (`windows-release verify`)
+and the portable-EXE wrapper (`packaging/windows/portable`). Already published packages stay
+as recorded above; `verify-exact` is the only Windows package verifier.
 The shipping 0.4.7 ZIP passed those gates as recorded above;
 that result does not certify a newly assembled candidate.
 The Blender-based Windows runtime builder was deleted with the Blender host (gate 51).

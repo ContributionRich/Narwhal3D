@@ -2,8 +2,7 @@
 //! Replaces `spike/test_document_observer_package.py` with equivalent Rust coverage.
 
 use compact_observer_check::staging::{
-    self, COMPACT_RESOURCE_CONTRACT, HOST_LINUX_X86_64, HOST_WINDOWS_X86_64, SDIST_SHA256,
-    SNAPSHOT_HOST_LINUX_X86_64,
+    self, COMPACT_RESOURCE_CONTRACT, HOST_LINUX_X86_64, SDIST_SHA256, SNAPSHOT_HOST_LINUX_X86_64,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -174,46 +173,6 @@ impl TempFixture {
             "loader_sha256": self.record["integration"]["loader_sha256"],
             "checks": staging::lifetime_checks_json()
         })
-    }
-
-    fn windows_pair(&self) -> (PathBuf, PathBuf) {
-        let directory = self.root.join("windows-observer");
-        fs::create_dir_all(&directory).unwrap();
-        let library = directory.join("_narwhal_document_observer.pyd");
-        fs::write(&library, b"windows packaging fixture; NOT a native library").unwrap();
-        let core = self.root.join("runtime/narwhal_application_core.dll");
-        fs::create_dir_all(core.parent().unwrap()).unwrap();
-        fs::write(&core, b"windows core packaging fixture").unwrap();
-        let record = json!({
-            "upstream_sdist_sha256": SDIST_SHA256,
-            "source_sha256": self.record["source_sha256"],
-            "host": {
-                "version": "8.35.0",
-                "sha256": HOST_WINDOWS_X86_64,
-                "cache_tag": "cpython-313",
-                "soabi": "cp313-win_amd64",
-                "extension": "C:/private/path"
-            },
-            "entries": [{
-                "label": "control",
-                "status": "GREEN",
-                "sha256": staging::sha256_file(&library).unwrap(),
-                "library": "C:/private/build"
-            }],
-            "integration": {
-                "loader": {"status": "GREEN"},
-                "registry": {"status": "GREEN"},
-                "core_sha256": staging::sha256_file(&core).unwrap(),
-                "adapter_sha256": self.record["integration"]["adapter_sha256"],
-                "loader_sha256": self.record["integration"]["loader_sha256"]
-            }
-        });
-        fs::write(
-            directory.join("build.json"),
-            serde_json::to_string(&record).unwrap(),
-        )
-        .unwrap();
-        (directory, core)
     }
 }
 
@@ -446,26 +405,6 @@ fn tampered_or_partial_lifetime_proof_refuses() {
 }
 
 #[test]
-fn windows_cannot_package_lifetime_proof() {
-    let fx = TempFixture::new();
-    let (directory, core) = fx.windows_pair();
-    let receipt = directory.join("build.json");
-    let mut record: Value = serde_json::from_str(&fs::read_to_string(&receipt).unwrap()).unwrap();
-    record["master_lifetime"] = fx.lifetime_proof();
-    fs::write(&receipt, serde_json::to_string(&record).unwrap()).unwrap();
-    let err = staging::validate(
-        &fx.source,
-        &fx.native,
-        "windows-x86_64",
-        Some(&directory),
-        Some(&core),
-        "stock",
-    )
-    .unwrap_err();
-    assert!(err.contains("master lifetime qualification"), "{err}");
-}
-
-#[test]
 fn changed_binary_refuses() {
     let fx = TempFixture::new();
     fs::write(&fx.library, b"changed").unwrap();
@@ -531,27 +470,47 @@ fn changed_core_pair_refuses() {
 }
 
 #[test]
-fn hosts_and_names_cover_exactly_linux_and_windows() {
+fn core_override_must_match_the_qualified_core() {
+    let fx = TempFixture::new();
+    let core = fx.root.join("override/libnarwhal_application_core.so");
+    fs::create_dir_all(core.parent().unwrap()).unwrap();
+    fs::copy(fx.native.join("libnarwhal_application_core.so"), &core).unwrap();
+    staging::validate(
+        &fx.source,
+        &fx.native,
+        "linux-x86_64",
+        None,
+        Some(&core),
+        "stock",
+    )
+    .unwrap();
+    fs::write(&core, b"different core").unwrap();
+    let err = staging::validate(
+        &fx.source,
+        &fx.native,
+        "linux-x86_64",
+        None,
+        Some(&core),
+        "stock",
+    )
+    .unwrap_err();
+    assert!(err.contains("pair differs"), "{err}");
+}
+
+#[test]
+fn hosts_and_names_cover_exactly_linux() {
+    // The Windows `.pyd` host retired with the Python-hosted Windows bundle.
     assert_eq!(
         staging::hosts(),
-        BTreeMap::from([
-            ("linux-x86_64", HOST_LINUX_X86_64),
-            ("windows-x86_64", HOST_WINDOWS_X86_64),
-        ])
+        BTreeMap::from([("linux-x86_64", HOST_LINUX_X86_64)])
     );
     assert_eq!(
         staging::libraries(),
-        BTreeMap::from([
-            ("linux-x86_64", "_narwhal_document_observer.so"),
-            ("windows-x86_64", "_narwhal_document_observer.pyd"),
-        ])
+        BTreeMap::from([("linux-x86_64", "_narwhal_document_observer.so")])
     );
     assert_eq!(
         staging::cores(),
-        BTreeMap::from([
-            ("linux-x86_64", "libnarwhal_application_core.so"),
-            ("windows-x86_64", "narwhal_application_core.dll"),
-        ])
+        BTreeMap::from([("linux-x86_64", "libnarwhal_application_core.so")])
     );
 }
 
@@ -565,11 +524,8 @@ fn selected_host_enforces_explicit_sdk_source_and_platform() {
         staging::selected_host("linux-x86_64", "snapshot").unwrap(),
         SNAPSHOT_HOST_LINUX_X86_64
     );
-    assert_eq!(
-        staging::selected_host("windows-x86_64", "stock").unwrap(),
-        HOST_WINDOWS_X86_64
-    );
     for (plat, mode) in [
+        ("windows-x86_64", "stock"),
         ("windows-x86_64", "snapshot"),
         ("darwin-arm64", "snapshot"),
         ("linux-x86_64", "automatic"),
@@ -592,118 +548,12 @@ fn linux_defaults_still_read_the_native_directory() {
 }
 
 #[test]
-fn windows_defaults_read_the_native_directory_and_core_name() {
-    let fx = TempFixture::new();
-    let (directory, core) = fx.windows_pair();
-    let target = fx.native.join("document-observer");
-    fs::copy(
-        directory.join("_narwhal_document_observer.pyd"),
-        target.join("_narwhal_document_observer.pyd"),
-    )
-    .unwrap();
-    fs::copy(directory.join("build.json"), target.join("build.json")).unwrap();
-    fs::copy(&core, fx.native.join("narwhal_application_core.dll")).unwrap();
-    let (library, _) = staging::validate(
-        &fx.source,
-        &fx.native,
-        "windows-x86_64",
-        None,
-        None,
-        "stock",
-    )
-    .unwrap();
-    assert_eq!(library, target.join("_narwhal_document_observer.pyd"));
-}
-
-#[test]
-fn windows_default_refuses_when_pyd_is_absent() {
-    let fx = TempFixture::new();
-    let err = staging::validate(
-        &fx.source,
-        &fx.native,
-        "windows-x86_64",
-        None,
-        None,
-        "stock",
-    )
-    .unwrap_err();
-    assert!(
-        err.contains("missing regular document observer input: _narwhal_document_observer.pyd"),
-        "{err}"
-    );
-}
-
-#[test]
-fn windows_pair_stages_from_explicit_directories() {
-    let fx = TempFixture::new();
-    let (directory, core) = fx.windows_pair();
-    let result = staging::stage(
-        &fx.source,
-        &fx.native,
-        &fx.app,
-        "windows-x86_64",
-        Some(&directory),
-        Some(&core),
-        "stock",
-    )
-    .unwrap();
-    let dest = fx.app.join("narwhal3d/native/document-observer");
-    assert_eq!(
-        result.sha256,
-        staging::sha256_file(&directory.join("_narwhal_document_observer.pyd")).unwrap()
-    );
-    assert_eq!(
-        fs::read(dest.join("_narwhal_document_observer.pyd")).unwrap(),
-        fs::read(directory.join("_narwhal_document_observer.pyd")).unwrap()
-    );
-    assert!(!dest.join("_narwhal_document_observer.so").exists());
-    let shipped = fs::read_to_string(dest.join("build.json")).unwrap();
-    assert!(!shipped.contains("C:/private"));
-}
-
-#[test]
-fn windows_receipt_with_linux_host_refuses() {
-    let fx = TempFixture::new();
-    let (directory, core) = fx.windows_pair();
-    let receipt = directory.join("build.json");
-    let mut record: Value = serde_json::from_str(&fs::read_to_string(&receipt).unwrap()).unwrap();
-    record["host"]["sha256"] = json!(HOST_LINUX_X86_64);
-    fs::write(&receipt, serde_json::to_string(&record).unwrap()).unwrap();
-    let err = staging::validate(
-        &fx.source,
-        &fx.native,
-        "windows-x86_64",
-        Some(&directory),
-        Some(&core),
-        "stock",
-    )
-    .unwrap_err();
-    assert!(err.contains("dependency/host pair"), "{err}");
-}
-
-#[test]
-fn windows_core_override_must_match_the_qualified_core() {
-    let fx = TempFixture::new();
-    let (directory, core) = fx.windows_pair();
-    fs::write(&core, b"different core").unwrap();
-    let err = staging::validate(
-        &fx.source,
-        &fx.native,
-        "windows-x86_64",
-        Some(&directory),
-        Some(&core),
-        "stock",
-    )
-    .unwrap_err();
-    assert!(err.contains("pair differs"), "{err}");
-}
-
-#[test]
 fn observer_stage_cli_validates_and_stages_end_to_end() {
     // The CLI is `narwhal-source-tools observer-stage`; its entry point is called
     // directly so the test needs no second binary.
     let fx = TempFixture::new();
-    let (directory, core) = fx.windows_pair();
+    let directory = fx.native.join("document-observer");
+    let core = fx.native.join("libnarwhal_application_core.so");
     let arg = |p: &Path| p.to_string_lossy().into_owned();
     let run = |args: &[String]| narwhal_source_tools::observer_stage::observer_stage_main(args);
     let stage = |app: &Path, sdk: &str| {
@@ -716,7 +566,7 @@ fn observer_stage_cli_validates_and_stages_end_to_end() {
             "--app-root".into(),
             arg(app),
             "--platform".into(),
-            "windows-x86_64".into(),
+            "linux-x86_64".into(),
             "--observer-dir".into(),
             arg(&directory),
             "--core-path".into(),
@@ -729,14 +579,14 @@ fn observer_stage_cli_validates_and_stages_end_to_end() {
     assert_eq!(
         stage(&refused, "snapshot"),
         2,
-        "Windows has no snapshot host"
+        "a stock receipt is not the snapshot host pair"
     );
     assert!(!refused.join("narwhal3d/native/document-observer").exists());
     assert_eq!(stage(&fx.app, "stock"), 0);
     let staged = fx.app.join("narwhal3d/native/document-observer");
     assert_eq!(
-        staging::sha256_file(&staged.join("_narwhal_document_observer.pyd")).unwrap(),
-        staging::sha256_file(&directory.join("_narwhal_document_observer.pyd")).unwrap()
+        staging::sha256_file(&staged.join("_narwhal_document_observer.so")).unwrap(),
+        staging::sha256_file(&directory.join("_narwhal_document_observer.so")).unwrap()
     );
     assert!(staged.join("build.json").is_file());
     assert_eq!(run(&["selected-host".into()]), 2, "--platform is required");

@@ -190,7 +190,6 @@ pub fn completeness(root: &Path, c: &Value) -> Result<Value, String> {
         "native/geometry_core",
         "native/automation_test_driver",
         "native/welcome",
-        "packaging/windows/portable",
     ] {
         for file in ["Cargo.toml", "Cargo.lock"] {
             required.insert(format!("{base}/{file}"));

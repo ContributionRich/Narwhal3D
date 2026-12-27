@@ -1,12 +1,12 @@
-//! Windows x86_64 portable prerelease verification (formerly
-//! `scripts/verify_windows_release.py`). The legacy assembler was retired; the exact
-//! release lives in `windows_exact`.
+//! Windows x86_64 native-library identity checks and ZIP helpers shared by the exact
+//! release (`windows_exact`) and the `windows-release identity` probe. The legacy
+//! portable-ZIP assembler and verifier were retired with the Python-hosted bundle.
 //!
 //! Every check here is cross-host static evidence: PE headers, export/import
-//! tables, hashes and manifest records. Semantic execution of the native
+//! tables and hashes. Semantic execution of the native
 //! libraries happens only when this runs on Windows (`cfg(windows)`), and is
 //! "not yet qualified on Windows" for this Rust port until a Windows build runs it.
-use crate::{geometry_artifact_receipt, pe_appicon, pure_gate};
+use crate::{geometry_artifact_receipt, pure_gate};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
@@ -16,32 +16,13 @@ use std::{
     sync::OnceLock,
 };
 
+use crate::release_common::strings;
 pub use crate::release_common::{
     contains, is_regular, normalized, sha256_file, source_inventory, ui_core_contract,
     ui_core_exports, ui_core_identity, ui_core_source_receipt, utf16le, validate_preview_version,
     verify_ui_core_source, Scratch, APPLICATION_CORE_ABI, APPLICATION_CORE_EXPORTS,
     APPLICATION_CORE_HISTORY_ABI, HOST_BUILD_FEATURES_MARKER, R,
 };
-use crate::release_common::{read_json, strings};
-pub const PRODUCT: &str = "Narwhal 3D";
-pub const PLATFORM: &str = "windows-x86_64";
-pub const FORMAT: &str = "portable-zip";
-pub const MANIFEST: &str = "windows-release-manifest.json";
-pub const RUNTIME_REVISION: &str = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c";
-/// The Blender runtime directory a native-host release must not contain (A3).
-pub const RETIRED_RUNTIME_DIR: &str = "runtime";
-// Split literals: the public-tree audit scans source text for private folder names.
-pub const FORBIDDEN_PARTS: [&str; 5] = [
-    concat!("bug_", "reports"),
-    concat!("More", "_Data"),
-    concat!("Example", "Photos"),
-    ".git",
-    "artifacts",
-];
-pub const FORBIDDEN_FILES: [&str; 1] = [concat!("brep_", "writer.cpp")];
-/// `.pyd` is the retired Blender-era Python extension (the document observer).
-pub const FORBIDDEN_SUFFIXES: [&str; 6] = [".pyc", ".pyo", ".pyd", ".pdb", ".lib", ".exp"];
-pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const APPLICATION_CORE_REGISTRY_ABI: u64 = 1;
 pub const APPLICATION_CORE_OBSERVATION_ABI: u64 = 1;
 pub const APPLICATION_CORE_REGISTRY_EXPORTS: [&str; 4] = [
@@ -50,80 +31,6 @@ pub const APPLICATION_CORE_REGISTRY_EXPORTS: [&str; 4] = [
     "narwhal_object_registry_json",
     "narwhal_object_registry_observe",
 ];
-pub const APPLICATION_CORE_ADJACENT: &str = "app/narwhal3d/native/narwhal_application_core.dll";
-pub const APPLICATION_CORE_LICENSE: &str = "licenses/application_core-OPENNURBS.txt";
-pub const APPLICATION_CORE_SOURCE: &str =
-    "app/runtime/windows-x86_64/bin/application-core-source.json";
-pub const UI_CORE_ADJACENT: &str = "app/narwhal3d/native/narwhal_ui_core.dll";
-/// The one file allowed below kernel/bin: the separately built exact-save helper.
-pub const EXACT_SAVE_HELPER: &str = "app/narwhal3d/kernel/bin/brep_writer-win32-amd64.exe";
-pub const EXACT_SAVE_LICENSE: &str = "app/licenses/openNURBS-LICENSE.txt";
-pub const EXACT_SAVE_PROTOCOL: &str = "brep_writer ONBREP 1";
-pub const NATIVE_COMPONENT_PATHS: [(&str, &str); 15] = [
-    // A3: the native modeling host the welcome supervisor starts (`--runtime
-    // narwhal-host.exe --native-host`); its packaged lookup is this directory.
-    (
-        "narwhal-host.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-host.exe",
-    ),
-    (
-        "narwhal_ui_core.dll",
-        "app/runtime/windows-x86_64/bin/narwhal_ui_core.dll",
-    ),
-    (
-        "narwhal_application_core.dll",
-        "app/runtime/windows-x86_64/bin/narwhal_application_core.dll",
-    ),
-    (
-        "narwhal_automation.dll",
-        "app/runtime/windows-x86_64/bin/narwhal_automation.dll",
-    ),
-    (
-        "narwhal_cdr_core.dll",
-        "app/runtime/windows-x86_64/bin/narwhal_cdr_core.dll",
-    ),
-    (
-        "narwhal-converter-supervisor.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-converter-supervisor.exe",
-    ),
-    (
-        "narwhal-cdr-multiversion.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-cdr-multiversion.exe",
-    ),
-    (
-        "narwhal-document-core.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-document-core.exe",
-    ),
-    (
-        "narwhal-welcome.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-welcome.exe",
-    ),
-    (
-        "narwhal-picture-trace.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-picture-trace.exe",
-    ),
-    (
-        "narwhal-library-core.exe",
-        "app/runtime/windows-x86_64/bin/narwhal-library-core.exe",
-    ),
-    (
-        "narwhal_geometry_core.dll",
-        "app/narwhal3d/native/narwhal_geometry_core.dll",
-    ),
-    (
-        "narwhal_platform_core.dll",
-        "app/narwhal3d/native/narwhal_platform_core.dll",
-    ),
-    (
-        "narwhal_pure_core.dll",
-        "app/narwhal3d/native/narwhal_pure_core.dll",
-    ),
-    (
-        "narwhal_selection_core.dll",
-        "app/narwhal3d/native/narwhal_selection_core.dll",
-    ),
-];
-pub const GEOMETRY_CORE_ABI: u64 = 4;
 pub const GEOMETRY_REQUIRED_OCCT_IMPORT_PREFIXES: [&str; 10] = [
     "tkbo-",
     "tkbrep-",
@@ -136,7 +43,6 @@ pub const GEOMETRY_REQUIRED_OCCT_IMPORT_PREFIXES: [&str; 10] = [
     "tkshhealing-",
     "tktopalgo-",
 ];
-pub const PLATFORM_CORE_ABI: u64 = 1;
 pub const PLATFORM_CORE_EXPORTS: [&str; 5] = [
     "narwhal_platform_core_abi_version",
     "narwhal_platform_dialog_result_copy_v1",
@@ -214,24 +120,6 @@ pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 35] = [
     "narwhal_pure_core_curve_input_observe_v1",
     "narwhal_pure_core_curve_input_order_v1",
 ];
-pub const SOURCE_ROOTS: [&str; 3] = ["narwhal3d", "launch", "licenses"];
-pub const SOURCE_FILES: [&str; 4] = [
-    "LICENSE",
-    "THIRD_PARTY_NOTICES",
-    "CHANGELOG.md",
-    "STATUS.md",
-];
-pub const GENERATED_PACKAGE_FILES: [&str; 6] = [
-    "narwhal3d/native/narwhal_ui_core.dll",
-    "narwhal3d/native/narwhal_application_core.dll",
-    "narwhal3d/native/narwhal_geometry_core.dll",
-    "narwhal3d/native/narwhal_platform_core.dll",
-    "narwhal3d/native/narwhal_pure_core.dll",
-    "narwhal3d/native/narwhal_selection_core.dll",
-];
-pub const CDR_MULTIVERSION_PROTOCOL: &str =
-    "narwhal-cdr-multiversion 1 tracedraw 821ba154 read 16-18 write 17";
-pub const DOCUMENT_CORE_PROTOCOL: &str = "narwhal-document-core 1";
 pub const WELCOME_MARKERS: [&[u8]; 7] = [
     b"--runtime is required",
     b"--bootstrap is required",
@@ -241,14 +129,6 @@ pub const WELCOME_MARKERS: [&[u8]; 7] = [
     b"download sha256 does not match",
     b"Update ZIP expands beyond the safe limit",
 ];
-pub const EXCLUDED_COMPONENTS: [&str; 2] = ["optional-converters", "installer-file-associations"];
-
-pub fn ui_core_source_path() -> String {
-    format!(
-        "app/runtime/windows-x86_64/bin/{}",
-        ui_core_source_receipt()
-    )
-}
 fn ui_core_constant_exports() -> Vec<(String, u32)> {
     ui_core_contract()["windows_constant_exports"]
         .as_object()
@@ -267,71 +147,9 @@ pub fn pure_core_retirement_exports() -> Vec<String> {
     pure_metadata_tuple("PURE_CORE_RETIREMENT_EXPORTS")
 }
 
-pub fn native_component_path(name: &str) -> &'static str {
-    NATIVE_COMPONENT_PATHS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, p)| *p)
-        .expect("known native component")
-}
-
-pub fn required() -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = [
-        "Narwhal3D.exe",
-        "Narwhal3D.cmd",
-        "README-FIRST.txt",
-        "app/LICENSE",
-        "app/THIRD_PARTY_NOTICES",
-        "app/STATUS.md",
-        "app/CHANGELOG.md",
-        "app/licenses/GPL-3.0-or-later.txt",
-        "app/licenses/rhino3dm-MIT.txt",
-        "app/licenses/OCP-Apache-2.0.txt",
-        "app/licenses/LGPL-2.1-or-later.txt",
-        "app/licenses/OCCT-exception-1.0.txt",
-        "app/licenses/TraceDraw-MIT.txt",
-        "app/licenses/TraceDraw-Rust-Dependencies.txt",
-        MANIFEST,
-        "app/licenses/PictureTrace-Rust-Dependencies.txt",
-        "app/licenses/VectorCraft-MIT.txt",
-        "app/licenses/VectorCraft-Apache-2.0.txt",
-        "app/licenses/VectorCraft-NOTICE.txt",
-        "app/licenses/Library-Rust-Dependencies.txt",
-        UI_CORE_ADJACENT,
-        APPLICATION_CORE_ADJACENT,
-        APPLICATION_CORE_SOURCE,
-        "app/licenses/Native-Rust-Dependencies.txt",
-        EXACT_SAVE_HELPER,
-        EXACT_SAVE_LICENSE,
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    out.extend(NATIVE_COMPONENT_PATHS.iter().map(|(_, p)| p.to_string()));
-    out.insert(ui_core_source_path());
-    out.insert(format!("app/{APPLICATION_CORE_LICENSE}"));
-    out
-}
-
-/// Packaged-only inputs bound by manifest records rather than maintained source.
-pub fn packaged_only_files() -> BTreeSet<String> {
-    [EXACT_SAVE_HELPER, EXACT_SAVE_LICENSE]
-        .iter()
-        .map(|p| p.strip_prefix("app/").unwrap_or(p).to_owned())
-        .collect()
-}
-
 fn components(relative: &str) -> Vec<&str> {
     relative.split('/').filter(|p| !p.is_empty()).collect()
 }
-/// Python `PurePosixPath.suffix`: a leading dot alone is not a suffix.
-pub fn suffix(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => &name[i..],
-        _ => "",
-    }
-}
-
 /// All regular files below `root`, sorted by path components; a symlink anywhere fails.
 pub fn walk_files(root: &Path) -> R<Vec<String>> {
     fn visit(base: &Path, dir: &Path, out: &mut Vec<String>) -> R<()> {
@@ -360,130 +178,6 @@ pub fn walk_files(root: &Path) -> R<Vec<String>> {
     visit(root, root, &mut out)?;
     out.sort_by(|a, b| components(a).cmp(&components(b)));
     Ok(out)
-}
-
-pub fn inventory(root: &Path) -> R<Vec<Value>> {
-    let mut out = Vec::new();
-    for relative in walk_files(root)? {
-        if relative.rsplit('/').next() == Some(MANIFEST) {
-            continue;
-        }
-        let path = root.join(&relative);
-        let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        out.push(json!({"path": relative, "size": size, "sha256": sha256_file(&path)?}));
-    }
-    Ok(out)
-}
-
-pub fn validate_paths(root: &Path, paths: &BTreeSet<String>) -> R<()> {
-    let missing: Vec<String> = required()
-        .into_iter()
-        .filter(|p| p != MANIFEST && !paths.contains(p))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "Windows package is missing: {}",
-            missing.join(", ")
-        ));
-    }
-    if !root.join(MANIFEST).is_file() {
-        return Err("Windows release manifest is missing".into());
-    }
-    for shown in paths {
-        let parts = components(shown);
-        let name = parts.last().copied().unwrap_or("");
-        if parts.first() == Some(&RETIRED_RUNTIME_DIR) {
-            return Err(format!(
-                "retired Blender runtime payload is forbidden: {shown}"
-            ));
-        }
-        if parts.iter().any(|p| FORBIDDEN_PARTS.contains(p)) {
-            return Err(format!("private/build payload is forbidden: {shown}"));
-        }
-        if FORBIDDEN_FILES.contains(&name)
-            || FORBIDDEN_SUFFIXES.contains(&suffix(name).to_ascii_lowercase().as_str())
-        {
-            return Err(format!("cache/debug/private file is forbidden: {shown}"));
-        }
-        if parts.contains(&"__pycache__") || FORBIDDEN_RUNTIME_TOOLS.contains(&name) {
-            return Err(format!("cache/build tool is forbidden: {shown}"));
-        }
-        if shown != EXACT_SAVE_HELPER && parts.contains(&"kernel") && parts.contains(&"bin") {
-            return Err(format!("private kernel helper tree is forbidden: {shown}"));
-        }
-    }
-    Ok(())
-}
-
-/// Reads `revision:path` from git; injectable so tests never need a repository.
-pub type GitShow<'a> = dyn FnMut(&str, &str) -> R<Vec<u8>> + 'a;
-
-pub fn git_show(source_root: &Path) -> impl FnMut(&str, &str) -> R<Vec<u8>> + '_ {
-    move |revision: &str, relative: &str| {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(source_root)
-            .args(["--no-pager", "show", &format!("{revision}:{relative}")])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        Ok(output.stdout)
-    }
-}
-
-pub fn verify_public_source(
-    root: &Path,
-    revision: &str,
-    source_files: &[&str],
-    git: &mut GitShow,
-) -> R<()> {
-    let app = root.join("app");
-    let mut paths = Vec::new();
-    for directory in SOURCE_ROOTS {
-        let base = app.join(directory);
-        if base.is_dir() {
-            paths.extend(
-                walk_files(&base)?
-                    .into_iter()
-                    .map(|p| format!("{directory}/{p}")),
-            );
-        }
-    }
-    paths.extend(source_files.iter().map(|s| s.to_string()));
-    let packaged_only = packaged_only_files();
-    for relative in paths {
-        if GENERATED_PACKAGE_FILES.contains(&relative.as_str()) || packaged_only.contains(&relative)
-        {
-            continue;
-        }
-        let maintained = if relative == APPLICATION_CORE_LICENSE {
-            "native/application_core/OPENNURBS_LICENSE"
-        } else {
-            relative.as_str()
-        };
-        let expected = git(revision, maintained)
-            .map_err(|_| format!("cannot read public source {revision}:{relative}"))?;
-        let packaged = fs::read(app.join(&relative)).map_err(|e| e.to_string())?;
-        if normalized(&packaged) != normalized(&expected) {
-            return Err(format!(
-                "packaged application differs from public source: {relative}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub fn require_bytes(path: &Path, markers: &[Vec<u8>], description: &str) -> R<()> {
-    let data = fs::read(path).map_err(|e| e.to_string())?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    if !data.starts_with(b"MZ") || markers.iter().any(|m| !contains(&data, m)) {
-        return Err(format!(
-            "{description} has wrong PE identity/content: {name}"
-        ));
-    }
-    Ok(())
 }
 
 /// Exports/imports of a PE32+ x86-64 DLL, read without trusting a host-side PE tool.
@@ -927,70 +621,6 @@ pub fn verify_application_core_identity(path: &Path) -> R<PeIdentity> {
     Ok(identity)
 }
 
-fn require_regular_copies(root: &Path, runtime: &str, adjacent: &str, label: &str) -> R<()> {
-    let runtime = root.join(runtime);
-    let adjacent = root.join(adjacent);
-    for path in [&runtime, &adjacent] {
-        if !is_regular(path) {
-            return Err(format!("missing regular {label} DLL: {}", path.display()));
-        }
-    }
-    if sha256_file(&runtime)? != sha256_file(&adjacent)? {
-        return Err(format!("{label} runtime/adjacent copies differ"));
-    }
-    Ok(())
-}
-pub fn verify_ui_core_copies(root: &Path) -> R<()> {
-    require_regular_copies(
-        root,
-        native_component_path("narwhal_ui_core.dll"),
-        UI_CORE_ADJACENT,
-        "ui-core",
-    )
-}
-pub fn verify_application_core_copies(root: &Path) -> R<()> {
-    require_regular_copies(
-        root,
-        native_component_path("narwhal_application_core.dll"),
-        APPLICATION_CORE_ADJACENT,
-        "application-core",
-    )
-}
-
-pub fn ui_core_record(root: &Path, source: &Path) -> R<Value> {
-    verify_ui_core_copies(root)?;
-    let library = root.join(native_component_path("narwhal_ui_core.dll"));
-    verify_ui_core_source(library.parent().unwrap(), source, "narwhal_ui_core.dll")?;
-    let identity = verify_ui_core_identity(&library)?;
-    let mut record = ui_core_identity();
-    record.insert("machine".into(), json!(identity.machine));
-    Ok(Value::Object(record))
-}
-
-pub fn verify_application_core_source(root: &Path, source: &Path) -> R<Value> {
-    let path = root.join(APPLICATION_CORE_SOURCE);
-    if path.is_symlink() {
-        return Err("linked application-core source receipt".into());
-    }
-    let (receipt, expected) = (|| -> R<(Value, Value)> {
-        let library = root.join(native_component_path("narwhal_application_core.dll"));
-        Ok((
-            read_json(&path)?,
-            json!({
-                "inputs": source_inventory(source, "application_core")?,
-                "sha256": sha256_file(&library)?,
-                "abi": APPLICATION_CORE_ABI,
-                "history_abi": APPLICATION_CORE_HISTORY_ABI,
-            }),
-        ))
-    })()
-    .map_err(|e| format!("cannot bind application-core source: {e}"))?;
-    if receipt != expected {
-        return Err("application-core source/ABI/binary receipt differs".into());
-    }
-    Ok(receipt)
-}
-
 /// Native semantic probe hook: `(probe name, library)`.
 pub type PureProbe<'a> = dyn Fn(&str, &Path) -> R<()> + 'a;
 
@@ -1047,265 +677,6 @@ pub fn pure_core_record(path: &Path) -> R<Value> {
     pure_core_record_with(path, cfg!(windows), &real_pure_probe)
 }
 
-/// The packaged exact-save helper is bound to its record and openNURBS license.
-pub fn verify_exact_save_helper(root: &Path, record: &Value) -> R<()> {
-    let helper = root.join(EXACT_SAVE_HELPER);
-    let license = root.join(EXACT_SAVE_LICENSE);
-    for path in [&helper, &license] {
-        if !is_regular(path) {
-            return Err(format!(
-                "missing regular exact-save helper input: {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
-    }
-    let data = fs::read(&helper).map_err(|e| e.to_string())?;
-    if !record.is_object()
-        || record["size"].as_u64() != Some(data.len() as u64)
-        || record["sha256"].as_str() != Some(&sha256_file(&helper)?)
-        || record["license_sha256"].as_str() != Some(&sha256_file(&license)?)
-    {
-        return Err("invalid packaged exact-save helper record".into());
-    }
-    if !data.starts_with(b"MZ") || !contains(&data, EXACT_SAVE_PROTOCOL.as_bytes()) {
-        return Err("packaged exact-save helper lacks the ONBREP 1 identity".into());
-    }
-    match record.get("protocol") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(p))
-            if p == EXACT_SAVE_PROTOCOL || p.starts_with(&format!("{EXACT_SAVE_PROTOCOL} ")) => {}
-        _ => return Err("exact-save helper record names the wrong protocol".into()),
-    }
-    Ok(())
-}
-
-pub fn verify_runtime_appicon(path: &Path, source_root: &Path) -> R<()> {
-    pe_appicon::dispatch(&json!({"path": path.to_string_lossy(),
-                                 "root": source_root.to_string_lossy()}))
-    .map(|_| ())
-}
-
-/// `verify_document_core.source_aggregate`: path NUL sha256 LF over the crate. One
-/// implementation, owned by `document_core_artifacts` (the Rust verifier, #342).
-pub fn document_core_source_aggregate(source_root: &Path) -> R<String> {
-    crate::document_core_artifacts::source_aggregate_for_crate(
-        &source_root.join("native/document_core"),
-    )
-}
-
-fn record_mismatch(record: &Value, expected: &Value) -> Option<String> {
-    expected
-        .as_object()?
-        .iter()
-        .find(|(k, v)| record.get(k.as_str()) != Some(v))
-        .map(|(k, _)| k.clone())
-}
-
-/// One native component's manifest record against its packaged bytes.
-pub fn verify_native_component(
-    root: &Path,
-    source_root: &Path,
-    filename: &str,
-    record: &Value,
-) -> R<()> {
-    let path = root.join(native_component_path(filename));
-    let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !record.is_object()
-        || record["sha256"].as_str() != Some(&sha256_file(&path)?)
-        || record["size"].as_u64() != Some(data.len() as u64)
-        || !data.starts_with(b"MZ")
-    {
-        return Err(format!("invalid packaged native component: {filename}"));
-    }
-    match filename {
-        "narwhal-host.exe" if !contains(&data, HOST_BUILD_FEATURES_MARKER) => {
-            return Err("Windows native host is not an exact + dialogs release build".into());
-        }
-        "narwhal-welcome.exe"
-            if record["launch_contract"] != json!(1)
-                || !WELCOME_MARKERS.iter().all(|m| contains(&data, m)) =>
-        {
-            return Err("Windows native welcome lacks its launch/request contract".into());
-        }
-        "narwhal_ui_core.dll"
-            if record_mismatch(record, &ui_core_record(root, source_root)?).is_some() =>
-        {
-            return Err("Windows ui-core manifest identity differs".into());
-        }
-        "narwhal_pure_core.dll" if record_mismatch(record, &pure_core_record(&path)?).is_some() => {
-            return Err("Windows pure-core parser manifest identity differs".into());
-        }
-        "narwhal_application_core.dll" => {
-            let identity = verify_application_core_identity(&path)?;
-            if record["abi"] != json!(APPLICATION_CORE_ABI)
-                || record["history_abi"] != json!(APPLICATION_CORE_HISTORY_ABI)
-                || record["exports"] != json!(identity.exports)
-                || record["machine"] != json!(identity.machine)
-            {
-                return Err("Windows application-core manifest identity differs".into());
-            }
-        }
-        "narwhal_automation.dll" => {
-            let identity = verify_automation_core_identity(&path)?;
-            if record["exports"] != json!(identity.exports)
-                || record["machine"] != json!(identity.machine)
-            {
-                return Err("Windows automation manifest identity differs".into());
-            }
-        }
-        "narwhal_geometry_core.dll" => {
-            let identity = verify_geometry_core_identity(&path)?;
-            let expected = json!({"abi": GEOMETRY_CORE_ABI, "machine": identity.machine,
-                "exports": identity.exports, "dependencies": identity.dependencies,
-                "real_bintools_move": "airtight"});
-            if let Some(key) = record_mismatch(record, &expected) {
-                return Err(format!("Windows geometry-core manifest {key} differs"));
-            }
-        }
-        "narwhal_platform_core.dll" => {
-            let identity = verify_platform_core_identity(&path)?;
-            let expected = json!({"abi": PLATFORM_CORE_ABI, "machine": identity.machine,
-                "exports": identity.exports, "dependencies": identity.dependencies});
-            if let Some(key) = record_mismatch(record, &expected) {
-                return Err(format!("Windows platform-core manifest {key} differs"));
-            }
-        }
-        "narwhal-cdr-multiversion.exe"
-            if record["protocol"] != json!(CDR_MULTIVERSION_PROTOCOL)
-                || !contains(&data, CDR_MULTIVERSION_PROTOCOL.as_bytes()) =>
-        {
-            return Err("Windows multi-version CDR helper has the wrong protocol".into());
-        }
-        // TracePicture runs this helper; 0.4.11 shipped without it.
-        "narwhal-picture-trace.exe"
-            if !contains(&data, b"narwhal-picture-trace: ") || !contains(&data, b"--offset-in") =>
-        {
-            return Err("Windows picture tracer is missing or not the TracePicture helper".into());
-        }
-        "narwhal-converter-supervisor.exe" if record["memory_limit_probe_mib"] != json!(64) => {
-            return Err("Windows converter supervisor lacks executed memory-limit evidence".into());
-        }
-        "narwhal-document-core.exe" => {
-            if record["protocol"] != json!(DOCUMENT_CORE_PROTOCOL)
-                || !contains(&data, DOCUMENT_CORE_PROTOCOL.as_bytes())
-            {
-                return Err("Windows Narwhal document core has the wrong protocol".into());
-            }
-            let expected = document_core_source_aggregate(source_root)
-                .map_err(|e| format!("cannot bind document-core source: {e}"))?;
-            if record["source_aggregate_sha256"].as_str() != Some(&expected) {
-                return Err("Windows document core is not bound to current source".into());
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-pub struct Expected<'a> {
-    pub version: &'a str,
-    pub revision: &'a str,
-    pub source_root: &'a Path,
-}
-
-pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
-    let manifest: Value = read_json(&root.join(MANIFEST))
-        .map_err(|e| format!("cannot read Windows release manifest: {e}"))?;
-    let identity = json!({
-        "schema": 1, "product": PRODUCT, "version": expected.version,
-        "prerelease": true, "platform": PLATFORM, "package_format": FORMAT,
-        "narwhal_source_revision": expected.revision,
-    });
-    for (key, value) in identity.as_object().unwrap() {
-        let got = manifest.get(key).cloned().unwrap_or(Value::Null);
-        if &got != value {
-            return Err(format!("manifest {key}: expected {value}, got {got}"));
-        }
-    }
-    if manifest.get("runtime_source_revision").is_some() {
-        return Err("Windows manifest still names a Blender runtime revision".into());
-    }
-    let actual = inventory(root)?;
-    let paths: BTreeSet<String> = actual
-        .iter()
-        .map(|i| i["path"].as_str().unwrap().to_owned())
-        .collect();
-    validate_paths(root, &paths)?;
-    if manifest["inventory"] != Value::Array(actual) {
-        return Err("Windows package inventory/hash manifest does not match".into());
-    }
-    let components = manifest["native_components"].as_object();
-    let wanted: BTreeSet<&str> = NATIVE_COMPONENT_PATHS.iter().map(|(n, _)| *n).collect();
-    let Some(components) =
-        components.filter(|c| c.keys().map(String::as_str).collect::<BTreeSet<_>>() == wanted)
-    else {
-        return Err("Windows manifest lacks the exact native component set".into());
-    };
-    for field in [
-        "host_binary_sha256",
-        "launcher_sha256",
-        "launcher_source_sha256",
-    ] {
-        let ok = manifest[field].as_str().is_some_and(|s| {
-            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
-        if !ok {
-            return Err(format!("manifest has invalid {field}"));
-        }
-    }
-    let host = root.join(native_component_path("narwhal-host.exe"));
-    if Some(sha256_file(&host)?.as_str()) != manifest["host_binary_sha256"].as_str() {
-        return Err("native host hash does not match manifest".into());
-    }
-    if Some(sha256_file(&root.join("Narwhal3D.exe"))?.as_str())
-        != manifest["launcher_sha256"].as_str()
-    {
-        return Err("launcher hash does not match manifest".into());
-    }
-    let launcher_source = expected
-        .source_root
-        .join("packaging/windows/narwhal3d_launcher.c");
-    if Some(sha256_file(&launcher_source)?.as_str()) != manifest["launcher_source_sha256"].as_str()
-    {
-        return Err("launcher source hash does not match public source".into());
-    }
-    require_bytes(
-        &root.join("Narwhal3D.exe"),
-        &[
-            utf16le("Narwhal 3D"),
-            utf16le("Narwhal3D.exe"),
-            utf16le("NARWHAL3D_VERSION"),
-            utf16le("NARWHAL3D_PACKAGE_PATH"),
-            utf16le(expected.version),
-        ],
-        "Narwhal launcher",
-    )?;
-    verify_application_core_copies(root)?;
-    verify_application_core_source(root, expected.source_root)?;
-    for (filename, _) in NATIVE_COMPONENT_PATHS {
-        verify_native_component(root, expected.source_root, filename, &components[filename])?;
-    }
-    verify_exact_save_helper(root, &manifest["exact_save_helper"])?;
-    if manifest["excluded_components"] != json!(EXCLUDED_COMPONENTS) {
-        return Err("Windows release exclusion policy is absent or altered".into());
-    }
-    let validation = &manifest["validation"];
-    if !validation.is_object() || validation["windows_packaged_native_host"] != json!(true) {
-        return Err("Windows packaged native-host evidence is absent".into());
-    }
-    if validation["physical_gpu_real_window"] != json!(false)
-        || validation["code_signed"] != json!(false)
-    {
-        return Err("Windows preview overclaims physical-GPU or signing status".into());
-    }
-    verify_public_source(
-        root,
-        expected.revision,
-        &SOURCE_FILES,
-        &mut git_show(expected.source_root),
-    )
-}
-
 pub type Archive = zip::ZipArchive<fs::File>;
 
 /// Every member below one expected root, no traversal/symlink, every CRC valid.
@@ -1351,41 +722,6 @@ pub fn extract_all(archive: &mut Archive, destination: &Path) -> R<()> {
 pub fn open_zip(path: &Path) -> R<Archive> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     zip::ZipArchive::new(file).map_err(|e| format!("bad ZIP {}: {e}", path.display()))
-}
-
-pub fn verify_zip(path: &Path, expected: &Expected) -> R<()> {
-    let expected_name = format!("Narwhal_3D-{}-Windows-x86_64.zip", expected.version);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    if name != expected_name {
-        return Err(format!("expected ZIP name {expected_name}, got {name}"));
-    }
-    let sidecar = path.with_file_name(format!("{name}.sha256"));
-    if !sidecar.is_file() {
-        return Err("Windows ZIP checksum sidecar is missing".into());
-    }
-    let line = format!("{}  {name}", sha256_file(path)?);
-    let text = fs::read(&sidecar).map_err(|e| e.to_string())?;
-    if !text.is_ascii() || String::from_utf8_lossy(&text).trim() != line {
-        return Err("Windows ZIP checksum sidecar does not match".into());
-    }
-    let root_name = name.strip_suffix(".zip").unwrap_or(&name).to_owned();
-    let mut archive = open_zip(path)?;
-    safe_zip_members(&mut archive, &root_name)?;
-    let scratch = Scratch::new(&std::env::temp_dir(), "narwhal3d-windows-verify-")?;
-    extract_all(&mut archive, &scratch.0)?;
-    verify_directory(&scratch.0.join(&root_name), expected)
-}
-
-pub fn verify_release(release: &Path, expected: &Expected) -> R<()> {
-    validate_preview_version(expected.version)?;
-    let release = release
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", release.display()))?;
-    if release.is_dir() {
-        verify_directory(&release, expected)
-    } else {
-        verify_zip(&release, expected)
-    }
 }
 
 #[cfg(test)]

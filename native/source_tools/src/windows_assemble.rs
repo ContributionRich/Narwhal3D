@@ -1,13 +1,10 @@
-//! The `windows-release` CLI: exact assembly/verification (`windows_exact`), the legacy
-//! portable-ZIP verifier, native identity probes and the deterministic ZIP writer.
-//! The legacy Python-hosted `assemble` path was retired (step 4 of the Windows OCCT plan).
-use crate::{pure_gate, windows_release::*};
+//! The `windows-release` CLI: exact assembly/verification (`windows_exact`),
+//! native identity probes and the deterministic ZIP writer.
+//! The legacy Python-hosted `assemble` path was retired, and the legacy portable-ZIP
+//! `verify` with it.
+use crate::windows_release::*;
 use serde_json::{json, Value};
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{fs, io::Write, path::Path};
 
 pub fn civil(epoch: i64) -> (i64, u32, u32, u32, u32, u32) {
     let days = epoch.div_euclid(86_400);
@@ -112,15 +109,7 @@ pub fn application_core_inputs(
     }
 }
 
-fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> R<&'a str> {
-    *i += 1;
-    args.get(*i)
-        .map(String::as_str)
-        .ok_or_else(|| format!("{flag} requires a value"))
-}
-
-const USAGE: &str = "usage: windows-release verify <release> --expected-version V --expected-source-revision R [--source-root DIR]
-       windows-release identity <application-core|ui-core|pure-core|platform-core|geometry-core|automation> <dll>
+const USAGE: &str = "usage: windows-release identity <application-core|ui-core|pure-core|platform-core|geometry-core|automation> <dll>
        windows-release app-core-inputs <source> <before|after> <snapshot> [library]";
 
 fn cli(args: &[String]) -> R<()> {
@@ -128,42 +117,6 @@ fn cli(args: &[String]) -> R<()> {
     let rest = &args[1..];
     match command {
         "assemble-exact" | "verify-exact" => return crate::windows_exact::cli(command, rest),
-        "verify" => {
-            let (mut release, mut version, mut revision) = (None, None, None);
-            let mut source_root = pure_gate::project_root();
-            let mut i = 0;
-            while i < rest.len() {
-                match rest[i].as_str() {
-                    "--expected-version" => {
-                        version = Some(value(rest, &mut i, "--expected-version")?)
-                    }
-                    "--expected-source-revision" => {
-                        revision = Some(value(rest, &mut i, "--expected-source-revision")?)
-                    }
-                    "--source-root" => {
-                        source_root = PathBuf::from(value(rest, &mut i, "--source-root")?)
-                    }
-                    x if !x.starts_with("--") && release.is_none() => {
-                        release = Some(PathBuf::from(x))
-                    }
-                    x => return Err(format!("unknown argument: {x}\n{USAGE}")),
-                }
-                i += 1;
-            }
-            let (Some(release), Some(version), Some(revision)) = (release, version, revision)
-            else {
-                return Err(USAGE.into());
-            };
-            verify_release(
-                &release,
-                &Expected {
-                    version,
-                    revision,
-                    source_root: &source_root,
-                },
-            )?;
-            println!("verified Narwhal 3D {version} Windows x86_64 prerelease");
-        }
         "identity" => {
             let [kind, dll] = rest else {
                 return Err(USAGE.into());

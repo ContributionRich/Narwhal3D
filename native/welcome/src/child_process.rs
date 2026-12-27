@@ -64,8 +64,6 @@ mod tests {
     }
     #[test]
     fn producers_keep_console_policy_and_monitoring() {
-        let outer = include_str!("../../../packaging/windows/portable/src/main.rs");
-        assert!(outer.starts_with("#![cfg_attr(windows, windows_subsystem = \"windows\")]"));
         let source = include_str!("main.rs");
         assert!(source.starts_with("#![cfg_attr(windows, windows_subsystem = \"windows\")]"));
         let preflight = source

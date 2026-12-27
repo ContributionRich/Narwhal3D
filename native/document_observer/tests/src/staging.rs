@@ -15,7 +15,6 @@ use std::{
 
 pub use release::OBSERVER_SDIST as SDIST_SHA256;
 pub const HOST_LINUX_X86_64: &str = release::OBSERVER_HOSTS[0].1;
-pub const HOST_WINDOWS_X86_64: &str = release::OBSERVER_HOSTS[1].1;
 pub const SNAPSHOT_HOST_LINUX_X86_64: &str = release::OBSERVER_SNAPSHOT_HOST.1;
 pub const LIFETIME_CHECKS: &[(&str, &str)] = &release::OBSERVER_LIFETIME_CHECKS;
 pub use release::OBSERVER_COMPACT_RESOURCE_CONTRACT as COMPACT_RESOURCE_CONTRACT;
