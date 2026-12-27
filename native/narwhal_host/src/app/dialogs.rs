@@ -32,6 +32,8 @@ pub(super) enum Purpose {
     LayerColor(u64),
     /// The Options window (AutoSave).
     Options,
+    /// The keyboard shortcuts.
+    Keyboard,
     /// Status bar Absolute Tolerance > Custom…: the value dialog.
     StatusTolerance,
     /// Library "Import library — replace": Yes replaces the catalogue from this file.
@@ -166,11 +168,17 @@ impl App {
     pub(super) fn dialog_input(&mut self, input: DialogInput) -> Option<Changed> {
         let d = self.hud.dialog.as_mut()?;
         let outcome = d.event(&input, self.height as f64);
+        if let Dialog::Keyboard(k) = d {
+            if let Some(file) = k.take_request() {
+                return Some(self.keymap_file(file));
+            }
+        }
         Some(self.dialog_outcome(outcome))
     }
 
     pub(super) fn dialog_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         let rebuild = matches!(self.hud.dialog.as_ref()?, Dialog::Rebuild(_));
+        let keyboard = matches!(self.hud.dialog.as_ref()?, Dialog::Keyboard(_));
         let shift = mods & MOD_SHIFT != 0;
         if rebuild {
             // P-H7: the Rebuild fields' clipboard and Shift-selection keys.
@@ -210,6 +218,9 @@ impl App {
             Key::Left => DialogKey::Left,
             Key::Right => DialogKey::Right,
             Key::BackSpace => DialogKey::Backspace,
+            Key::Up if keyboard => DialogKey::Up,
+            Key::Down if keyboard => DialogKey::Down,
+            Key::Del if keyboard => DialogKey::Delete,
             Key::Del if rebuild => DialogKey::Delete,
             Key::Home if rebuild => DialogKey::Home,
             Key::End if rebuild => DialogKey::End,
@@ -300,6 +311,8 @@ impl App {
                 self.hud.cmd.message(m);
                 redraw()
             }
+            (Some(Purpose::Options), Outcome::Keyboard) => self.keyboard_open(),
+            (Some(Purpose::Keyboard), Outcome::Keymap(k)) => self.apply_keymap(*k),
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()

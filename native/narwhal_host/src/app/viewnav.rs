@@ -67,6 +67,13 @@ impl App {
     }
 
     fn wheel_inner(&mut self, x: f64, y: f64, notches: f64, mods: u32) -> Changed {
+        if let Some(narwhal_host_chrome::Dialog::Keyboard(k)) = self.hud.dialog.as_mut() {
+            k.wheel((-3.0 * notches).round() as i64);
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         // A popup taller than the window allows scrolls under the wheel (MEASURED ui_core
         // popup.rs), and a wheel over any open popup never reaches the camera.
         if self.hud.choose_wheel(x, y, notches) {

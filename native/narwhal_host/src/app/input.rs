@@ -56,24 +56,25 @@ impl App {
             .map(|f| format!("a prompt ({})", f.0))
     }
 
-    /// An application shortcut, or `None` when the key is not one (or is the command
-    /// line's): the caller then routes it to [`App::key`].
-    pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
+    /// A shortcut may run now: no text field, input method, popup or menu has the keys.
+    pub(super) fn shortcuts_on(&self) -> bool {
         // The focused widget first: while a text field edits, its keys are its own
         // (Delete, Ctrl+C/V/X, Ctrl+S, Ctrl+M never reach the document behind it), and
         // while an input method composes, every key belongs to the composition.
-        if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() || self.popup_open() {
-            return None;
-        }
         // An open menubar menu is modal (Blender's menus): it swallows every global
         // shortcut (MEASURED edge-hunt keys menus_open 09: File open, Ctrl+S opened no
         // Save in today's app). The menu's own key handling in `App::key` takes it.
-        if self
-            .hud
-            .chrome
-            .as_ref()
-            .is_some_and(|c| c.open_menu().is_some())
-        {
+        let menu = self.hud.chrome.as_ref();
+        !self.text_field_focused()
+            && self.hud.cmd.preedit().is_empty()
+            && !self.popup_open()
+            && menu.is_none_or(|c| c.open_menu().is_none())
+    }
+
+    /// An application shortcut, or `None` when the key is not one (or is the command
+    /// line's): the caller then routes it to [`App::key`].
+    pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
+        if !self.shortcuts_on() {
             return None;
         }
         // Ctrl+M: maximize or restore the active viewport (a view change; it may run
@@ -115,6 +116,11 @@ impl App {
         } else {
             shortcut_command(key, mods)?
         };
+        self.run_shortcut(command)
+    }
+
+    /// Runs a shortcut's command line; `None`: the command line has the key.
+    pub(super) fn run_shortcut(&mut self, command: &str) -> Option<Changed> {
         if matches!(
             command,
             "Ortho" | "Snap" | "Planar" | "Gumball" | "DisableOsnap"

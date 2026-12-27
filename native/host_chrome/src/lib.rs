@@ -286,6 +286,9 @@ pub struct ChromeState {
     pub scale: f64,
     /// Active toolbar category (`None` = the first one).
     pub active_tab: Option<String>,
+    /// The user's keymap: the shortcut the menus show per command line, lowercase
+    /// (`None`: the built-in shortcuts).
+    pub accels: Option<std::collections::BTreeMap<String, String>>,
     pub dock_tab: DockTab,
     /// The dock's panel is shown (false: only the tab rail; the viewports take the
     /// panel's width). OURS.
@@ -477,6 +480,7 @@ impl Default for ChromeState {
             theme: ThemeId::Light,
             scale: 1.0,
             active_tab: None,
+            accels: None,
             dock_tab: DockTab::Layers,
             dock_open: true,
             dock_float: None,
@@ -1554,7 +1558,16 @@ impl Chrome {
         self.draw_flyout(l, width, height, &regions, t, s, &mut hits)?;
         self.draw_tooltip(l, width, height, t, s, measure, &hits)?;
         if self.open.is_some() {
-            self.draw_dropdowns(l, width, &regions, t, bar_scale(s), measure, &mut hits)?;
+            self.draw_dropdowns(
+                l,
+                width,
+                &regions,
+                t,
+                bar_scale(s),
+                state.accels.as_ref(),
+                measure,
+                &mut hits,
+            )?;
         }
         // P-E6: Library tooltip and drag ghost, over everything.
         self.draw_library_overlay(l, width, height, state, measure, &mut hits)?;
@@ -3055,6 +3068,7 @@ impl Chrome {
         r: &Regions,
         t: ThemeId,
         s: f64,
+        user_keys: Option<&std::collections::BTreeMap<String, String>>,
         measure: &mut Measure,
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
@@ -3082,7 +3096,10 @@ impl Chrome {
                 .map(|row| match row {
                     MenuRow::Item {
                         command: Some(c), ..
-                    } => menu_text::accel_text(c),
+                    } => match user_keys {
+                        Some(keys) => keys.get(&c.to_ascii_lowercase()).cloned(),
+                        None => menu_text::accel_text(c),
+                    },
                     _ => None,
                 })
                 .collect();

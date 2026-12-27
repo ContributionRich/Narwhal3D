@@ -74,6 +74,9 @@ mod insert;
 mod interaction_kernel_tests;
 mod intersect;
 mod intersect_self;
+mod keymap;
+#[cfg(test)]
+mod keymap_tests;
 mod layercmds;
 mod layers_edit;
 mod library;
@@ -325,6 +328,8 @@ pub struct App {
     /// The preferences file a real session keeps its settings in (None: tests,
     /// headless runs) and the preferences last loaded or saved there.
     prefs_path: Option<std::path::PathBuf>,
+    /// The user's keyboard shortcuts (`None`: the built-in ones).
+    keymap: Option<narwhal_ui_core::user_keymap::KeymapDocument>,
     prefs_seen: Option<crate::prefs::Prefs>,
     /// Writes the changed preferences [`Self::sync`] notices, off the UI thread.
     prefs_writer: crate::prefs::Writer,
@@ -2022,6 +2027,7 @@ impl App {
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
+            keymap: None,
             prefs_writer: Default::default(),
             prefs_write_warned: false,
             prefs_seen: None,
@@ -3665,6 +3671,7 @@ impl App {
         self.prefs_seen = Some(p);
         self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
+        self.load_keymap();
         self.sync();
     }
 

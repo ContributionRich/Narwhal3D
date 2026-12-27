@@ -75,6 +75,10 @@ pub enum Outcome {
     Color([u8; 3]),
     /// The Options window's OK: AutoSave minutes (0 = off) and recovery copies kept.
     Options { minutes: i64, keep: i64 },
+    /// The Options window's Keyboard button: the keyboard shortcuts instead.
+    Keyboard,
+    /// The keyboard shortcuts' OK: the keymap to save and use.
+    Keymap(Box<narwhal_ui_core::user_keymap::KeymapDocument>),
     /// A one-field value dialog's OK: the field's text.
     Value(String),
     /// The Units, Rebuild or Print dialog was cancelled.
@@ -137,6 +141,7 @@ pub enum Dialog {
     Print(Box<super::print_dialog::Print>),
     Color(super::color_dialog::ColorDialog),
     Options(super::options_dialog::OptionsDialog),
+    Keyboard(Box<super::keyboard_dialog::KeyboardDialog>),
     Value(ValueDialog),
 }
 
@@ -249,6 +254,7 @@ impl Dialog {
             | Dialog::Print(_)
             | Dialog::Color(_)
             | Dialog::Options(_)
+            | Dialog::Keyboard(_)
             | Dialog::Value(_) => None,
         }
     }
@@ -262,6 +268,7 @@ impl Dialog {
             Dialog::Print(_) => "Print",
             Dialog::Color(_) => "Layer Color",
             Dialog::Options(_) => "Options",
+            Dialog::Keyboard(_) => "Keyboard shortcuts",
             Dialog::Value(v) => &v.heading,
         }
     }
@@ -301,6 +308,7 @@ impl Dialog {
             Dialog::Print(p) => p.paint(l, w, h, theme, scale),
             Dialog::Color(c) => c.paint(l, w, h, theme, scale, measure),
             Dialog::Options(o) => o.paint(l, w, h, theme, scale, measure),
+            Dialog::Keyboard(k) => k.paint(l, w, h, theme, scale, measure),
             Dialog::Value(v) => v.paint(l, w, h, theme, scale, measure),
         }
     }
@@ -314,6 +322,7 @@ impl Dialog {
             Dialog::Print(p) => p.event(input, height),
             Dialog::Color(c) => c.event(input, height),
             Dialog::Options(o) => o.event(input, height),
+            Dialog::Keyboard(k) => k.event(input, height),
             Dialog::Value(v) => v.event(input, height),
         }
     }
