@@ -8,23 +8,90 @@ use crate::tess::{Shaded, Wires, P3};
 /// A disposable draw layer, deliberately not a document object or geometry archive.
 /// Only Scene::set_preview replaces it; callers may read it for GPU upload, but
 /// cannot insert objects or mutate the authoritative scene through this layer.
+///
+/// A Gumball move keeps the selection's triangles UNMOVED with the running matrix
+/// ([`TransientPreview::moved`]): the renderer draws them under it, so a pointer move
+/// rewrites one matrix instead of rebuilding and uploading every moved triangle
+/// (MEASURED 200 objects, all selected: ~17 ms per pointer move, which starved frames).
 #[derive(Clone, Debug, Default)]
-pub struct TransientPreview(Shaded);
+pub struct TransientPreview {
+    shaded: Shaded,
+    /// The world-space matrix the triangles draw under (None: as stored).
+    matrix: Option<[f64; 16]>,
+    /// What the stored moved triangles were taken from: the owners and the display
+    /// generation ([`crate::Scene::shaded_generation`]).
+    source: Option<(Vec<u32>, u64)>,
+    /// Times the moved triangles were (re)built (tests: once per drag, not per move).
+    pub(crate) builds: u64,
+}
 
 impl std::ops::Deref for TransientPreview {
     type Target = Shaded;
     fn deref(&self) -> &Shaded {
-        &self.0
+        &self.shaded
     }
 }
 
+const IDENTITY: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
 impl TransientPreview {
     pub(crate) fn replace(&mut self, next: Shaded) -> bool {
-        if next.triangles.is_empty() && self.0.triangles.is_empty() {
+        if next.triangles.is_empty() && self.shaded.triangles.is_empty() {
+            self.matrix = None;
+            self.source = None;
             return false;
         }
-        self.0 = next;
+        self.shaded = next;
+        self.matrix = None;
+        self.source = None;
         true
+    }
+
+    /// `owners`' triangles from `shaded` (display generation `generation`) under `m`.
+    /// Returns true when the triangles were rebuilt (they need an upload), false when
+    /// only the matrix changed.
+    pub(crate) fn moved(
+        &mut self,
+        shaded: &Shaded,
+        generation: u64,
+        owners: &[u32],
+        m: &[f64; 16],
+    ) -> bool {
+        self.matrix = Some(*m);
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|(o, g)| o == owners && *g == generation)
+        {
+            return false;
+        }
+        self.shaded = transformed(shaded, owners, &IDENTITY);
+        self.source = Some((owners.to_vec(), generation));
+        self.builds += 1;
+        true
+    }
+
+    /// The matrix the triangles draw under (None: as stored).
+    pub fn matrix(&self) -> Option<[f64; 16]> {
+        self.matrix
+    }
+
+    /// The positions as drawn (under the matrix).
+    pub fn world_positions(&self) -> Vec<P3> {
+        match &self.matrix {
+            Some(m) => self.shaded.positions.iter().map(|p| apply(m, *p)).collect(),
+            None => self.shaded.positions.clone(),
+        }
+    }
+
+    /// The normals as drawn (under the matrix's cofactors, unit length).
+    pub fn world_normals(&self) -> Vec<P3> {
+        match &self.matrix {
+            Some(m) => self.shaded.normals.iter().map(|n| normal(m, *n)).collect(),
+            None => self.shaded.normals.clone(),
+        }
     }
 }
 

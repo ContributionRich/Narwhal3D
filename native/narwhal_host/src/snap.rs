@@ -53,16 +53,37 @@ pub struct Snapped {
 
 /// Projects a world point to viewport pixels; `None` behind the eye.
 pub fn project(camera: &Camera, p: P3) -> Option<(f64, f64)> {
-    let m = camera.view_projection();
-    let v = [p[0], p[1], p[2], 1.0];
-    let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * v[k]).sum::<f64>();
-    let w = row(3);
-    (w > 1e-12).then(|| {
-        (
-            camera.x0 + (row(0) / w + 1.0) * camera.width / 2.0,
-            camera.y0 + (1.0 - row(1) / w) * camera.height / 2.0,
-        )
-    })
+    Projector::new(camera).project(p)
+}
+
+/// [`project`] with the camera's matrix taken once (per-point loops: a Gumball drag
+/// projects every moved wire point in every pane on each pointer move).
+pub struct Projector<'a> {
+    camera: &'a Camera,
+    m: crate::camera::M4,
+}
+
+impl<'a> Projector<'a> {
+    pub fn new(camera: &'a Camera) -> Self {
+        Projector {
+            camera,
+            m: camera.view_projection(),
+        }
+    }
+
+    /// Exactly [`project`]`(camera, p)`.
+    pub fn project(&self, p: P3) -> Option<(f64, f64)> {
+        let (camera, m) = (self.camera, &self.m);
+        let v = [p[0], p[1], p[2], 1.0];
+        let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * v[k]).sum::<f64>();
+        let w = row(3);
+        (w > 1e-12).then(|| {
+            (
+                camera.x0 + (row(0) / w + 1.0) * camera.width / 2.0,
+                camera.y0 + (1.0 - row(1) / w) * camera.height / 2.0,
+            )
+        })
+    }
 }
 
 fn dot(a: P3, b: P3) -> f64 {

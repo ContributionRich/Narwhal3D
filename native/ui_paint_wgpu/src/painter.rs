@@ -722,16 +722,18 @@ impl Painter {
                     // MEASURED against the host: a 1 px line on a pixel boundary lights the
                     // row BELOW it (bottom-up); nudging down by 1/64 px picks the same row
                     // in the flipped target without moving lines through pixel centres.
-                    let pts: Vec<(f32, f32, f32)> = xy
-                        .chunks(2)
-                        .map(|p| (px(p[0]), py(p[1]) + LINE_ROW_NUDGE, 0.0))
-                        .collect();
                     let kind = if smooth {
                         let xy: Vec<(f32, f32)> =
                             xy.chunks(2).map(|p| (px(p[0]), py(p[1]))).collect();
                         push_aa_segments(&mut vertices, &xy, *color, 0.5 * px(line_width));
                         Kind::Tris
                     } else {
+                        // Only the aliased lines take the row nudge (a smooth list built
+                        // and dropped it: a 200-object Gumball drag's moved wires).
+                        let pts: Vec<(f32, f32, f32)> = xy
+                            .chunks(2)
+                            .map(|p| (px(p[0]), py(p[1]) + LINE_ROW_NUDGE, 0.0))
+                            .collect();
                         push_lines(&mut vertices, &pts, *color, px(line_width), None)
                     };
                     add_geo(

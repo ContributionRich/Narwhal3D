@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Display work stays O(changed) on a many-object document (MEASURED 200 objects: each
+//! scene upload ~130 ms on the UI thread, Gumball drag frames starved), and every
+//! cheaper path draws the same pixels as the full rebuild it replaces.
+use super::*;
+use crate::app::tests::{app, typed};
+use crate::app::App;
+
+fn gpu() -> Option<Gpu> {
+    Gpu::new(None, Gpu::instance())
+        .map_err(|e| eprintln!("{e}: skipped"))
+        .ok()
+}
+
+/// Boxes, spheres, cylinders and circles in a grid, every one selected.
+fn scene(n: usize) -> App {
+    let mut a = app();
+    for k in 0..n {
+        let (x, y) = ((k % 8) as f64 * 2.5 - 9.0, (k / 8) as f64 * 2.5 - 6.0);
+        let cmd = match k % 4 {
+            0 => format!("Box\n{x},{y},0\n{},{},0\n1\n", x + 1.0, y + 1.0),
+            1 => format!("Cylinder\n{x},{y},0\n0.8\n2\n"),
+            2 => format!("Sphere\n{x},{y},1\n0.9\n"),
+            _ => format!("Circle\n{x},{y},0\n0.7\n"),
+        };
+        typed(&mut a, &cmd);
+    }
+    assert_eq!(a.scene.doc.objects.len(), n, "{:?}", a.hud.cmd.transcript());
+    a.scene.selected = (0..n as u32).collect();
+    a.sync();
+    a
+}
+
+fn draw(gpu: &Gpu, r: &Renderer, cam: &Camera) -> Vec<u8> {
+    let mut cam = *cam;
+    cam.x0 = 0.0;
+    cam.y0 = 0.0;
+    let t = Offscreen::new(gpu, cam.width as u32, cam.height as u32);
+    r.draw_view(gpu, &cam, Mode::Shaded, &t.color_view, &t.depth_view, true);
+    t.read(gpu)
+}
+
+/// Pixels whose channels differ by more than `tol` levels.
+fn differing(a: &[u8], b: &[u8], tol: u8) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > tol))
+        .count()
+}
+
+/// A move, a turn about Z and a non-uniform scale (normals need the cofactors).
+const DRAG: [f64; 16] = {
+    let (c, s) = (0.9396926207859084, 0.3420201433256687); // 20 degrees
+    [
+        1.3 * c,
+        -s,
+        0.0,
+        1.5, //
+        1.3 * s,
+        c,
+        0.0,
+        -0.5, //
+        0.0,
+        0.0,
+        0.7,
+        0.25, //
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+};
+
+const IDENTITY: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// A Gumball move's preview drawn unmoved under the drag matrix (`vs_model`) shows the
+/// same pixels as the triangles moved on the CPU and uploaded (the old per-move path).
+#[test]
+fn the_matrix_preview_draws_the_moved_triangles() {
+    let Some(gpu) = gpu() else { return };
+    let a = scene(24);
+    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut r);
+    let cam = *a.scene.camera();
+    let colors = a.scene.colors(Mode::Shaded, false);
+    let none = draw(&gpu, &r, &cam);
+    let sel = &a.scene.selected;
+    r.set_preview(
+        &gpu,
+        &crate::preview::transformed(&a.scene.shaded, sel, &DRAG),
+        Some(&colors),
+    );
+    r.set_preview_matrix(None);
+    let cpu = draw(&gpu, &r, &cam);
+    r.set_preview(
+        &gpu,
+        &crate::preview::transformed(&a.scene.shaded, sel, &IDENTITY),
+        Some(&colors),
+    );
+    r.set_preview_matrix(Some(DRAG));
+    let gpu_moved = draw(&gpu, &r, &cam);
+    let px = cam.width as usize * cam.height as usize;
+    let shown = differing(&none, &cpu, 8);
+    assert!(
+        shown * 50 > px,
+        "fixture: the preview covers {shown} of {px} pixels"
+    );
+    let off = differing(&cpu, &gpu_moved, 3);
+    assert!(
+        off * 1000 <= px,
+        "the matrix preview differs from the moved triangles at {off} of {px} pixels"
+    );
+}
+
+/// The shifted model matrix maps shifted mesh points as the world matrix maps world
+/// points, and its normal matrix moves normals as `preview::transformed` does.
+#[test]
+fn the_shifted_model_is_the_world_matrix_about_the_origin() {
+    let origin = [3.0, -2.0, 1.5];
+    let (model, normal) = shifted_model(&DRAG, origin);
+    let col = |m: &[f32; 16], v: [f64; 4]| -> [f64; 3] {
+        std::array::from_fn(|r| (0..4).map(|c| m[c * 4 + r] as f64 * v[c]).sum())
+    };
+    let mut shaded = Shaded::default();
+    for (p, n) in [
+        ([1.0, 2.0, 3.0], [0.0, 0.6, 0.8]),
+        ([-4.0, 0.5, 2.0], [1.0, 0.0, 0.0]),
+        ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]),
+    ] {
+        shaded.positions.push(p);
+        shaded.normals.push(n);
+    }
+    shaded.triangles.push([0, 1, 2]);
+    shaded.owner.push(0);
+    shaded.tint.push(None);
+    let want = crate::preview::transformed(&shaded, &[0], &DRAG);
+    for k in 0..3 {
+        let p = shaded.positions[k];
+        let s = col(
+            &model,
+            [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2], 1.0],
+        );
+        let w = want.positions[k];
+        for i in 0..3 {
+            assert!((s[i] + origin[i] - w[i]).abs() < 1e-5, "{k}: {s:?} {w:?}");
+        }
+        let n = shaded.normals[k];
+        let m = col(&normal, [n[0], n[1], n[2], 0.0]);
+        let l = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+        for i in 0..3 {
+            assert!((m[i] / l - want.normals[k][i]).abs() < 1e-5, "{k}: {m:?}");
+        }
+    }
+}
+
+/// Redrawing a pane whose camera did not move (a Gumball drag, a hover, another pane
+/// orbiting) rebuilds no silhouette; a camera change or an upload rebuilds that pane's.
+#[test]
+fn silhouettes_rebuild_only_for_changed_panes() {
+    let Some(gpu) = gpu() else { return };
+    let mut a = scene(16);
+    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut r);
+    let cam = *a.scene.camera();
+    let first = draw(&gpu, &r, &cam);
+    assert_eq!(r.silhouette_builds.get(), 1);
+    for _ in 0..5 {
+        assert_eq!(
+            draw(&gpu, &r, &cam),
+            first,
+            "a reused silhouette draws the same"
+        );
+    }
+    assert_eq!(
+        r.silhouette_builds.get(),
+        1,
+        "an unmoved pane rebuilt its silhouettes"
+    );
+    let mut moved = cam;
+    moved.orbit(0.2, 0.1);
+    draw(&gpu, &r, &moved);
+    assert_eq!(r.silhouette_builds.get(), 2, "a moved camera must rebuild");
+    draw(&gpu, &r, &cam);
+    assert_eq!(
+        r.silhouette_builds.get(),
+        3,
+        "the pane's old camera is not kept"
+    );
+    // A new upload (a selection change) invalidates every pane.
+    a.scene.selected.truncate(3);
+    a.scene.upload(&gpu, &mut r);
+    let fewer = draw(&gpu, &r, &cam);
+    assert_eq!(r.silhouette_builds.get(), 4);
+    let mut fresh = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut fresh);
+    assert_eq!(
+        draw(&gpu, &fresh, &cam),
+        fewer,
+        "the reused renderer draws as a new one"
+    );
+}
+
+/// With every object selected the selected outline reuses the scene upload's per-owner
+/// edges (no triangle scanned) and they are exactly the scanned outline.
+#[test]
+fn the_selected_outline_reuses_the_cached_edges() {
+    let Some(gpu) = gpu() else { return };
+    let a = scene(24);
+    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut r);
+    assert_eq!(r.selected_outline_work, 0, "all-selected scanned triangles");
+    let colors = a.scene.colors(Mode::Shaded, true);
+    let want = selected_outline(&a.scene.shaded, &a.scene.selected, &colors, r.origin);
+    assert!(want.len() > 100, "fixture: {} rim edges", want.len());
+    let got: Vec<_> = r.selected_edges().map(|(g, c)| (g.clone(), c)).collect();
+    assert_eq!(got, want);
+    // An owner the upload did not draw (a drag-hidden one shows no rim; a Picture is
+    // scanned): set_selected_outline after a skipped upload scans only that owner.
+    let mut skip = vec![false; a.scene.doc.objects.len()];
+    skip[2] = true;
+    r.set_scene_skipping(
+        &gpu,
+        r.origin,
+        &a.scene.shaded,
+        &a.scene.colors(Mode::Shaded, false),
+        &skip,
+    );
+    r.set_selected_outline(&a.scene.shaded, &a.scene.selected, &colors);
+    let one = a.scene.shaded.owner.iter().filter(|o| **o == 2).count() as u64;
+    assert_eq!(
+        r.selected_outline_work, one,
+        "only the skipped owner is scanned"
+    );
+    let got: Vec<_> = r.selected_edges().map(|(g, c)| (g.clone(), c)).collect();
+    assert_eq!(got, want);
+}
+
+/// A second upload of an unchanged scene re-hulls no ground shadow, and the Rendered
+/// pane draws the same as a new renderer's.
+#[test]
+fn an_unchanged_upload_rehulls_no_shadow() {
+    let Some(gpu) = gpu() else { return };
+    let a = scene(24);
+    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut r);
+    let work = r.hull_cache.hull_work;
+    assert!(work > 0);
+    a.scene.upload(&gpu, &mut r);
+    assert_eq!(r.hull_cache.hull_work, work, "an unchanged scene re-hulled");
+    assert_eq!(
+        r.hull_cache.shadow_builds, 1,
+        "an unchanged scene rebuilt its shadow"
+    );
+    let mut cam = *a.scene.camera();
+    cam.x0 = 0.0;
+    cam.y0 = 0.0;
+    let render = |r: &Renderer| {
+        let t = Offscreen::new(&gpu, cam.width as u32, cam.height as u32);
+        r.draw_view(
+            &gpu,
+            &cam,
+            Mode::Rendered,
+            &t.color_view,
+            &t.depth_view,
+            true,
+        );
+        t.read(&gpu)
+    };
+    let mut fresh = Renderer::new(&gpu, viewport_format(&gpu));
+    a.scene.upload(&gpu, &mut fresh);
+    assert_eq!(render(&r), render(&fresh));
+}

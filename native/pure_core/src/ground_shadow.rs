@@ -322,37 +322,9 @@ pub fn shadow_triangles(hull: &[[f64; 2]], zmin: f64, zmax: f64, ground_z: f64) 
 ///
 /// Empty or non-finite object lists yield an empty batch.
 pub fn scene_shadow(objects: &[ShadowObject<'_>]) -> ShadowBatch {
-    if objects.is_empty() {
-        return ShadowBatch::default();
-    }
-    for obj in objects {
-        if !obj.zmin.is_finite() || !obj.zmax.is_finite() || !all_points_finite(obj.hull) {
-            return ShadowBatch::default();
-        }
-    }
-    let zmins: Vec<f64> = objects.iter().map(|o| o.zmin).collect();
-    let Some(mut z) = ground_altitude(&zmins) else {
+    let Some(z) = scene_ground(objects) else {
         return ShadowBatch::default();
     };
-
-    let mut max_size: f64 = 0.0;
-    for obj in objects {
-        let Some(sp) = spread_of(obj.hull, 0.0, 0.0) else {
-            return ShadowBatch::default();
-        };
-        let obj_size = (obj.zmax - obj.zmin).max(sp / SPREAD_XY);
-        if !obj_size.is_finite() {
-            return ShadowBatch::default();
-        }
-        if obj_size > max_size {
-            max_size = obj_size;
-        }
-    }
-    z -= GROUND_Z_EPS * max_size.max(1.0);
-    if !z.is_finite() {
-        return ShadowBatch::default();
-    }
-
     let mut out = ShadowBatch::default();
     for obj in objects {
         let sub = shadow_triangles(obj.hull, obj.zmin, obj.zmax, z);
@@ -360,6 +332,36 @@ pub fn scene_shadow(objects: &[ShadowObject<'_>]) -> ShadowBatch {
         out.alphas.extend(sub.alphas);
     }
     out
+}
+
+/// The shared ground plane [`scene_shadow`] puts every object's shadow on (None: no
+/// shadow at all). With it, `scene_shadow` is the concatenation of each object's
+/// [`shadow_triangles`] at that ground, so a caller may keep an unchanged object's.
+pub fn scene_ground(objects: &[ShadowObject<'_>]) -> Option<f64> {
+    if objects.is_empty() {
+        return None;
+    }
+    for obj in objects {
+        if !obj.zmin.is_finite() || !obj.zmax.is_finite() || !all_points_finite(obj.hull) {
+            return None;
+        }
+    }
+    let zmins: Vec<f64> = objects.iter().map(|o| o.zmin).collect();
+    let mut z = ground_altitude(&zmins)?;
+
+    let mut max_size: f64 = 0.0;
+    for obj in objects {
+        let sp = spread_of(obj.hull, 0.0, 0.0)?;
+        let obj_size = (obj.zmax - obj.zmin).max(sp / SPREAD_XY);
+        if !obj_size.is_finite() {
+            return None;
+        }
+        if obj_size > max_size {
+            max_size = obj_size;
+        }
+    }
+    z -= GROUND_Z_EPS * max_size.max(1.0);
+    z.is_finite().then_some(z)
 }
 
 fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {

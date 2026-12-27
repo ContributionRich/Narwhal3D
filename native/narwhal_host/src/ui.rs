@@ -117,6 +117,30 @@ pub fn set_theme(t: ThemeId) {
     };
     THEME_CHOSEN.store(v, std::sync::atomic::Ordering::Relaxed);
 }
+
+/// Screen segments (window pixels, y down) as line records of up to
+/// [`SEGMENTS_PER_RECORD`] segments each, in order: one record per segment ran into the
+/// draw list's record bound on a 200-object Gumball drag (4 panes of moved wires) and
+/// cost tens of ms per frame.
+fn segment_lines(
+    l: &mut DrawList,
+    segs: &[[(f64, f64); 2]],
+    h: f64,
+    color: [f64; 4],
+) -> Result<(), DrawListError> {
+    let mut xy = Vec::with_capacity(segs.len().min(SEGMENTS_PER_RECORD) * 4);
+    for chunk in segs.chunks(SEGMENTS_PER_RECORD) {
+        xy.clear();
+        for [(x0, y0), (x1, y1)] in chunk {
+            xy.extend([*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32]);
+        }
+        l.lines(&xy, color)?;
+    }
+    Ok(())
+}
+
+const SEGMENTS_PER_RECORD: usize = 8192;
+
 #[cfg(test)]
 thread_local! {
     /// Tests pick a theme per thread (the process theme is chosen once).
@@ -2283,33 +2307,25 @@ impl HostUi {
         // MEASURED today `_draw_transform_ghost` (parity transform/rotate_mouse/02: a
         // one-pixel, fully yellow, un-smoothed line): the ghost first, flat, 1 px.
         l.line_width(1.0)?;
-        for seg in &self.marks.ghost {
-            let [(x0, y0), (x1, y1)] = *seg;
-            l.lines(
-                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
-                crate::render::SELECTED.map(|v| v as f64),
-            )?;
-        }
+        segment_lines(
+            &mut l,
+            &self.marks.ghost,
+            h,
+            crate::render::SELECTED.map(|v| v as f64),
+        )?;
         l.line_smooth(true)?;
         // MEASURED today `_line_width(shader, aa, CURVE_WIRE_WIDTH)` = 1.0: the preview
         // band and ghost are 1 PHYSICAL px at every interface scale (parity
         // transform/scale_mouse/02 at scale 1.3: native drew them 1.3 px).
         l.line_width(1.0)?;
         // MEASURED today `draw_command_preview`: the ghost first, the band on top.
-        for seg in &self.marks.moved {
-            let [(x0, y0), (x1, y1)] = *seg;
-            l.lines(
-                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
-                crate::render::SELECTED.map(|v| v as f64),
-            )?;
-        }
-        for seg in &self.marks.preview {
-            let [(x0, y0), (x1, y1)] = *seg;
-            l.lines(
-                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
-                token("PREVIEW"),
-            )?;
-        }
+        segment_lines(
+            &mut l,
+            &self.marks.moved,
+            h,
+            crate::render::SELECTED.map(|v| v as f64),
+        )?;
+        segment_lines(&mut l, &self.marks.preview, h, token("PREVIEW"))?;
         l.line_width(s)?;
         l.line_smooth(false)?;
         for ((x, y), c, text) in &self.marks.labels {
@@ -3022,6 +3038,58 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Gumball drag of many objects marks tens of thousands of moved segments: they
+    /// go in a few line records (one per segment overran the draw list's record bound),
+    /// carrying the same vertices in the same order.
+    #[test]
+    fn many_segments_fit_the_draw_list() {
+        use narwhal_ui_core::draw_list::{DrawListError, MAX_RECORDS};
+        let segs: Vec<[(f64, f64); 2]> = (0..MAX_RECORDS + 10)
+            .map(|k| {
+                let x = (k % 900) as f64;
+                [(x, 10.0), (x + 3.0, 20.0 + (k % 7) as f64)]
+            })
+            .collect();
+        let mut one_each = DrawList::new(1000, 800, 1).unwrap();
+        let per_segment = segs.iter().try_for_each(|[(x0, y0), (x1, y1)]| {
+            one_each.lines(
+                &[
+                    *x0 as f32,
+                    (800.0 - y0) as f32,
+                    *x1 as f32,
+                    (800.0 - y1) as f32,
+                ],
+                [1.0; 4],
+            )
+        });
+        assert_eq!(
+            per_segment,
+            Err(DrawListError::Bound),
+            "fixture: past the bound"
+        );
+        let mut batched = DrawList::new(1000, 800, 1).unwrap();
+        segment_lines(&mut batched, &segs, 800.0, [1.0; 4]).unwrap();
+        // The same vertices as the per-segment records for a short run.
+        let few = &segs[..SEGMENTS_PER_RECORD];
+        let mut a = DrawList::new(1000, 800, 1).unwrap();
+        segment_lines(&mut a, few, 800.0, [1.0; 4]).unwrap();
+        let mut b = DrawList::new(1000, 800, 1).unwrap();
+        let xy: Vec<f32> = few
+            .iter()
+            .flat_map(|[(x0, y0), (x1, y1)]| {
+                [
+                    *x0 as f32,
+                    (800.0 - y0) as f32,
+                    *x1 as f32,
+                    (800.0 - y1) as f32,
+                ]
+            })
+            .collect();
+        b.lines(&xy, [1.0; 4]).unwrap();
+        assert_eq!(a.finish().unwrap(), b.finish().unwrap());
+        assert!(batched.finish().is_ok());
+    }
 
     #[test]
     fn the_osnap_panel_lists_today_s_rows() {

@@ -86,6 +86,10 @@ pub struct Scene {
     pub(crate) picture_preview: Option<preview::PicturePreview>,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
+    /// Only the preview's matrix changed since the renderer last took it.
+    pub preview_matrix_dirty: bool,
+    /// Bumped whenever `shaded` is rebuilt (a moved preview retakes its triangles).
+    pub shaded_generation: u64,
     /// A full re-upload is needed (the drag-hidden set changed).
     pub upload_dirty: bool,
     /// Objects a Gumball move drag shows only at their moved position (MEASURED
@@ -267,6 +271,8 @@ impl Scene {
             preview: Default::default(),
             picture_preview: None,
             preview_dirty: false,
+            preview_matrix_dirty: false,
+            shaded_generation: 0,
             upload_dirty: false,
             drag_hidden: Vec::new(),
             preview_colored: false,
@@ -668,6 +674,7 @@ impl Scene {
     fn redisplay(&mut self) {
         let ppu = self.wire_ppu;
         self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
+        self.shaded_generation += 1;
         self.wires = tess::wires(&self.doc, ppu, &self.exact);
         self.upload_dirty = true;
     }
@@ -678,6 +685,7 @@ impl Scene {
             .update_in(&self.doc, upp, self.exact_worker.as_ref());
         let ppu = self.wire_density();
         self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
+        self.shaded_generation += 1;
         self.wires = tess::wires(&self.doc, ppu, &self.exact);
         self.wire_ppu = ppu;
     }
@@ -739,6 +747,7 @@ impl Scene {
         self.selected.clear();
         self.exact = p.exact;
         self.shaded = p.shaded;
+        self.shaded_generation += 1;
         self.wires = p.wires;
         self.wire_ppu = p.ppu;
         self.upload_dirty = true;
@@ -1029,6 +1038,7 @@ impl Scene {
             .preview_colored
             .then(|| self.colors(renderer.mode, false));
         renderer.set_preview(gpu, &self.preview, colors.as_deref());
+        renderer.set_preview_matrix(self.preview.matrix());
         renderer.set_picture_preview(gpu, self.picture_preview.as_ref());
     }
 
@@ -1058,6 +1068,20 @@ impl Scene {
     pub fn set_preview(&mut self, preview: tess::Shaded) {
         if self.preview.replace(preview) {
             self.preview_dirty = true;
+        }
+    }
+
+    /// A Gumball move's preview: `owners`' display triangles under the world matrix
+    /// `m`. The triangles are taken (and uploaded) once per drag; later moves only mark
+    /// [`Scene::preview_matrix_dirty`].
+    pub fn set_moved_preview(&mut self, owners: &[u32], m: &[f64; 16]) {
+        if self
+            .preview
+            .moved(&self.shaded, self.shaded_generation, owners, m)
+        {
+            self.preview_dirty = true;
+        } else {
+            self.preview_matrix_dirty = true;
         }
     }
 
