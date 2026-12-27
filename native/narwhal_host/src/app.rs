@@ -8479,6 +8479,12 @@ impl App {
     }
 
     fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
+        self.gumball_widget_in(view, self.gumball_frame()?)
+    }
+
+    /// The Gumball's world origin and axes (the same for every pane; None: no Gumball).
+    /// Taken once per HUD sync: the selection's aligned box is O(selected objects).
+    fn gumball_frame(&self) -> Option<(crate::camera::P3, [crate::camera::P3; 3])> {
         if !self.hud.flag("gumball")
             || (self.scene.selected.is_empty()
                 && self.sel_points.is_empty()
@@ -8486,7 +8492,6 @@ impl App {
         {
             return None;
         }
-        let cam = &self.scene.views[view].camera;
         let o = self.gum_menu.offset;
         // MEASURED ui.py gumball_frame: ONE world-space widget for every pane, framed
         // by the ACTIVE pane's CPlane (or view); each pane only sizes it in pixels.
@@ -8501,12 +8506,17 @@ impl App {
         }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
-        let mut w = crate::gumball::widget_scaled(
-            cam,
-            [c[0] + o[0], c[1] + o[1], c[2] + o[2]],
-            axes,
-            self.hud.chrome_state.scale,
-        )?;
+        Some(([c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes))
+    }
+
+    /// Pane `view`'s Gumball for the frame [`App::gumball_frame`] gave.
+    fn gumball_widget_in(
+        &self,
+        view: usize,
+        (origin, axes): (crate::camera::P3, [crate::camera::P3; 3]),
+    ) -> Option<crate::gumball::Widget> {
+        let cam = &self.scene.views[view].camera;
+        let mut w = crate::gumball::widget_scaled(cam, origin, axes, self.hud.chrome_state.scale)?;
         if self.gumball_extrude_available() {
             w.handles = narwhal_host_gumball::handles(
                 w.frame.origin,
@@ -8702,26 +8712,37 @@ impl App {
                 g.extrude = u.extrude;
             }
         }
-        // The shaded preview: the extrusion's sides, or the selection moved.
-        let preview = match (g.moved, g.extrude) {
-            (false, _) => Default::default(),
-            (true, Some(v)) => crate::preview::extruded(&self.scene.wires, &self.scene.selected, v),
-            (true, None) => {
-                crate::preview::transformed(&self.scene.shaded, &self.scene.selected, &g.total)
-            }
-        };
+        let (moved, extrude, total) = (g.moved, g.extrude, g.total);
         // MEASURED today's `_gumball_defer`: a move drag moves the object's own display
         // (its own shading; the original is not left behind); an extrusion's sides stay
         // a preview beside the kept original.
-        let moving = g.moved && g.extrude.is_none() && !g.copy;
+        let moving = moved && extrude.is_none() && !g.copy;
         let hidden = if moving {
             self.scene.selected.clone()
         } else {
             Vec::new()
         };
+        if self.scene.preview_colored != moving {
+            // The preview's colours are uploaded with its triangles.
+            self.scene.set_preview(Default::default());
+        }
         self.scene.preview_colored = moving;
         self.scene.set_drag_hidden(hidden);
-        self.scene.set_preview(preview);
+        // The shaded preview: the extrusion's sides, or the selection moved (its
+        // triangles taken once, then drawn under the running matrix).
+        match (moved, extrude) {
+            (false, _) => self.scene.set_preview(Default::default()),
+            (true, Some(v)) => self.scene.set_preview(crate::preview::extruded(
+                &self.scene.wires,
+                &self.scene.selected,
+                v,
+            )),
+            (true, None) => {
+                let selected = std::mem::take(&mut self.scene.selected);
+                self.scene.set_moved_preview(&selected, &total);
+                self.scene.selected = selected;
+            }
+        }
     }
 
     /// Esc / Undo while a Gumball drag holds the pointer: the drag is abandoned with
@@ -9178,13 +9199,16 @@ impl App {
 
     /// The Gumball's strokes in every visible view, and the dragged selection's preview.
     fn gumball_marks(&self, marks: &mut Marks) {
+        let frame = std::cell::OnceCell::new();
+        let widget_in =
+            |k: usize| self.gumball_widget_in(k, (*frame.get_or_init(|| self.gumball_frame()))?);
         let hover_key = self
             .cursor
             .filter(|_| self.gum.is_none())
             .and_then(|(x, y)| {
                 let k = self.scene.view_at(x, y)?;
                 let cam = &self.scene.views[k].camera;
-                let w = self.gumball_widget(k)?;
+                let w = widget_in(k)?;
                 let i = crate::gumball::pick(cam, &w, [x, y])?;
                 Some((w.handles[i].kind, w.handles[i].axis))
             });
@@ -9217,7 +9241,7 @@ impl App {
                     }
                     Some(w)
                 }
-                None => self.gumball_widget(k),
+                None => widget_in(k),
             };
             let Some(mut w) = widget else { continue };
             // MEASURED narwhal3d/ui.py gumball draw: the dragged handle, else the one
@@ -9258,15 +9282,21 @@ impl App {
                 let moving = g.extrude.is_none() && !g.copy;
                 let w = &self.scene.wires;
                 let selected = crate::preview::Owners::new(&self.scene.selected);
+                // Each point moved and projected once (the camera's matrix taken once).
+                let projector = snap::Projector::new(cam);
+                let mut screen = Vec::new();
                 for (i, owner) in w.owner.iter().enumerate() {
                     if !selected.contains(*owner) {
                         continue;
                     }
                     let pts = &w.points[w.offsets[i] as usize..w.offsets[i + 1] as usize];
-                    for s in pts.windows(2) {
-                        let a = narwhal_host_gumball::apply(&g.total, s[0]);
-                        let b = narwhal_host_gumball::apply(&g.total, s[1]);
-                        if let (Some(a), Some(b)) = (snap::project(cam, a), snap::project(cam, b)) {
+                    screen.clear();
+                    screen.extend(
+                        pts.iter()
+                            .map(|p| projector.project(narwhal_host_gumball::apply(&g.total, *p))),
+                    );
+                    for s in screen.windows(2) {
+                        if let (Some(a), Some(b)) = (s[0], s[1]) {
                             if let Some(seg) = clip(cam, a, b) {
                                 if moving {
                                     marks.moved.push(seg);
@@ -13695,8 +13725,42 @@ mod gumball_wiring {
         a.cursor(x + 30.0, y);
         let p = &a.scene.preview;
         assert_eq!(p.triangles.len(), a.scene.shaded.triangles.len());
-        let xmin = p.positions.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+        let xmin = p
+            .world_positions()
+            .iter()
+            .map(|q| q[0])
+            .fold(f64::MAX, f64::min);
         assert!((xmin - 30.0 * upp).abs() < 1e-6, "{xmin}");
+        // Later moves draw the same triangles under the new matrix: taken once per drag
+        // (O(1) per pointer move, not O(moved triangles)), no re-upload asked.
+        let builds = a.scene.preview.builds;
+        assert_eq!(builds, 1);
+        for k in 1..=5 {
+            a.scene.preview_dirty = false;
+            a.scene.preview_matrix_dirty = false;
+            a.cursor(x + 30.0 + 4.0 * k as f64, y);
+            assert!(
+                a.scene.preview_matrix_dirty && !a.scene.preview_dirty,
+                "move {k}"
+            );
+        }
+        assert_eq!(
+            a.scene.preview.builds, builds,
+            "a pointer move rebuilt the preview"
+        );
+        let xmin = a
+            .scene
+            .preview
+            .world_positions()
+            .iter()
+            .map(|q| q[0])
+            .fold(f64::MAX, f64::min);
+        assert!((xmin - 50.0 * upp).abs() < 1e-6, "{xmin}");
+        // A display rebuilt mid-drag (a background tessellation) is taken again.
+        a.scene.shaded_generation += 1;
+        a.cursor(x + 30.0, y);
+        assert_eq!(a.scene.preview.builds, builds + 1);
+        assert!(a.scene.preview_dirty, "the retaken triangles are uploaded");
         a.focus_lost();
         assert!(a.scene.preview.triangles.is_empty());
         a.release(x + 30.0, y);

@@ -679,6 +679,15 @@ mod window {
                         .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
+                if std::mem::take(&mut self.app.scene.preview_matrix_dirty) {
+                    // A Gumball move: only the moved preview's matrix (no upload).
+                    if let Some(cache) = &mut live.cache {
+                        cache.invalidate();
+                    }
+                    live.renderer
+                        .set_preview_matrix(self.app.scene.preview.matrix());
+                    live.window.request_redraw();
+                }
                 c.upload |= std::mem::take(&mut self.app.scene.upload_dirty);
                 if c.upload || c.geometry {
                     if let Some(cache) = &mut live.cache {

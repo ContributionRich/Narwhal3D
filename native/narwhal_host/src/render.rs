@@ -292,6 +292,10 @@ struct Uniforms {
     vz: [f32; 4],
     /// The eye in shifted mesh coordinates; `.w` 1 for perspective, 0 for parallel.
     eye: [f32; 4],
+    /// `vs_model` only (a Gumball drag's moved preview): shifted mesh -> shifted world
+    /// (column-major), and its normal matrix (the linear part's cofactors).
+    model: [f32; 16],
+    normal_model: [f32; 16],
 }
 
 /// MEASURED: today's Shaded is Blender's Workbench in SOLID / STUDIO light with
@@ -329,7 +333,7 @@ const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 // Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
 // quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
@@ -371,6 +375,15 @@ struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) 
 struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
   var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; return o;
+}
+// A Gumball drag's moved preview: the unmoved display triangles under `u.model`, so a
+// pointer move rewrites one matrix instead of rebuilding and uploading the selection.
+@vertex fn vs_model(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
+  var o: V;
+  let w = (u.model * vec4<f32>(p, 1.0)).xyz;
+  o.pos = u.view_proj * vec4<f32>(w, 1.0);
+  o.normal = (u.normal_model * vec4<f32>(n, 0.0)).xyz;
+  o.color = c; o.world = w; return o;
 }
 // Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
 // when the target cannot encode (a non-sRGB surface): the shader encodes instead.
@@ -756,15 +769,48 @@ impl Gpu {
     }
 }
 
+#[derive(Clone)]
 struct Buffer {
     buffer: wgpu::Buffer,
     count: u32,
 }
 
+/// A pane's silhouette buffer slot: its rect and display mode.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SilhouetteKey {
+    rect: [u64; 4],
+    mode: u8,
+}
+
+/// What a pane's silhouettes depend on: the eye (shifted), the view direction, the
+/// projection and the outline data's generation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SilhouetteSig {
+    eye: [u32; 3],
+    forward: [u32; 3],
+    parallel: bool,
+    generation: u64,
+}
+
 pub struct Renderer {
+    /// Per pane, the last silhouette buffer built and what it was built for.
+    silhouettes: std::cell::RefCell<
+        std::collections::HashMap<SilhouetteKey, (SilhouetteSig, Option<Buffer>)>,
+    >,
+    /// Bumped by each upload that changes the outline data (invalidates `silhouettes`).
+    outline_generation: u64,
+    /// Silhouette buffers built by draws since the renderer was made (tests).
+    pub(crate) silhouette_builds: std::cell::Cell<u64>,
     lit: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
-    shadow: Option<(f64, Buffer)>,
+    /// The ground shadow's buffer, built on the first Rendered draw after it changed
+    /// (only a Rendered pane draws it: the other modes never pay for its vertices).
+    shadow: std::cell::RefCell<Option<(f64, Buffer)>>,
+    shadow_dirty: std::cell::Cell<bool>,
+    /// Per-owner ground-shadow hulls reused across uploads.
+    hull_cache: crate::shadow::HullCache,
+    /// The origin `shadow` was uploaded around.
+    shadow_origin: P3,
     glass: wgpu::RenderPipeline,
     /// Transparent triangles (alpha < 1), re-sorted back to front for each view.
     glass_tris: Vec<[Vertex; 3]>,
@@ -794,7 +840,13 @@ pub struct Renderer {
     outline_cache: OutlineCache,
     /// The selected objects' display-mesh edges, each with its selection wire colour:
     /// their view silhouettes draw in that colour in every pane (a sphere's yellow rim).
-    selected_outline: Vec<(OutlineEdge, [f32; 4])>,
+    selected_outline: Vec<SelectedOutline>,
+    /// Owners whose triangles are split between opaque and glass (their cached outline
+    /// is not in scene order, so the selected outline scans them instead).
+    mixed_owner: std::collections::HashSet<u32>,
+    /// Triangles scanned for the selected outline since the renderer was made: an owner
+    /// in [`OutlineCache`] reuses its edges, so this grows only by uncached owners (tests).
+    pub(crate) selected_outline_work: u64,
     outline_buffer: Option<wgpu::Buffer>,
     /// Rendered mode: white faces (opaque and glass) and the white pane fill.
     white: wgpu::RenderPipeline,
@@ -812,6 +864,12 @@ pub struct Renderer {
     grid_quad: wgpu::Buffer,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    /// A Gumball move drag's preview: drawn unmoved under `preview_model` (world space,
+    /// row-major) with its own uniforms, so each pointer move only rewrites the matrix.
+    lit_model: wgpu::RenderPipeline,
+    preview_uniforms: wgpu::Buffer,
+    preview_bind: wgpu::BindGroup,
+    preview_model: Option<[f64; 16]>,
     origin: P3,
     shaded: Option<Buffer>,
     /// Wires coloured for shaded views and for wireframe views (per-pane display mode),
@@ -837,6 +895,52 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     /// The multisampled colour and depth targets, made for the target's size.
     msaa: std::cell::RefCell<Option<(wgpu::Extent3d, wgpu::TextureView, wgpu::TextureView)>>,
+}
+
+const IDENTITY_COLS: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// The world-space affine `m` (row-major) acting on mesh coordinates shifted by
+/// `origin` (shifted -> shifted: `L p + L o + t - o`), column-major for WGSL, with its
+/// normal matrix: the cofactors of `L` (the inverse transpose up to scale, as
+/// `preview::transformed` moves normals; the shader's lighting normalises).
+fn shifted_model(m: &[f64; 16], origin: P3) -> ([f32; 16], [f32; 16]) {
+    let l = |r: usize, c: usize| m[4 * r + c];
+    let t: [f64; 3] = std::array::from_fn(|r| {
+        (0..3).map(|c| l(r, c) * origin[c]).sum::<f64>() + m[4 * r + 3] - origin[r]
+    });
+    let mut model = IDENTITY_COLS;
+    for c in 0..3 {
+        for r in 0..3 {
+            model[c * 4 + r] = l(r, c) as f32;
+        }
+    }
+    for r in 0..3 {
+        model[12 + r] = t[r] as f32;
+    }
+    let row = |r: usize| [l(r, 0), l(r, 1), l(r, 2)];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    // Row i of the cofactor matrix is cross(row j, row k) (as `preview::normal`).
+    let cof = [
+        cross(row(1), row(2)),
+        cross(row(2), row(0)),
+        cross(row(0), row(1)),
+    ];
+    let mut normal = IDENTITY_COLS;
+    for i in 0..3 {
+        for j in 0..3 {
+            // n'_i = sum_j cof[i][j] n_j: matrix element (i, j) at column j, row i.
+            normal[j * 4 + i] = cof[i][j] as f32;
+        }
+    }
+    (model, normal)
 }
 
 fn f32v(p: P3, o: P3) -> [f32; 3] {
@@ -881,6 +985,20 @@ impl Renderer {
                 resource: uniforms.as_entire_binding(),
             }],
         });
+        let preview_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("moved preview"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let preview_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: preview_uniforms.as_entire_binding(),
+            }],
+        });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layout)],
@@ -889,58 +1007,77 @@ impl Renderer {
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
         // `write_glass`: a blended pipeline that still writes depth (X-Ray faces, drawn
         // sorted back to front, so nearer faces blend over farther ones).
+        let blended_vs = |vs: &str,
+                          topology,
+                          fragment: &str,
+                          bias: i32,
+                          depth: bool,
+                          glass: bool,
+                          write_glass: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fragment),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vs),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attrs,
+                    })],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(depth && (!glass || write_glass)),
+                    depth_compare: Some(if depth {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Always
+                    }),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: bias,
+                        slope_scale: if bias != 0 { 1.0 } else { 0.0 },
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let blended_w =
             |topology, fragment: &str, bias: i32, depth: bool, glass: bool, write_glass: bool| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(fragment),
-                    layout: Some(&pl),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("vs"),
-                        buffers: &[Some(wgpu::VertexBufferLayout {
-                            array_stride: std::mem::size_of::<Vertex>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &attrs,
-                        })],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some(fragment),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(depth && (!glass || write_glass)),
-                        depth_compare: Some(if depth {
-                            wgpu::CompareFunction::LessEqual
-                        } else {
-                            wgpu::CompareFunction::Always
-                        }),
-                        stencil: Default::default(),
-                        bias: wgpu::DepthBiasState {
-                            constant: bias,
-                            slope_scale: if bias != 0 { 1.0 } else { 0.0 },
-                            clamp: 0.0,
-                        },
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        count: SAMPLES,
-                        ..Default::default()
-                    },
-                    multiview_mask: None,
-                    cache: None,
-                })
+                blended_vs("vs", topology, fragment, bias, depth, glass, write_glass)
             };
+        // The moved preview: `lit` with its vertices under the drag matrix.
+        let lit_model = blended_vs(
+            "vs_model",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit",
+            2,
+            true,
+            false,
+            false,
+        );
         let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
             blended_w(topology, fragment, bias, depth, glass, false)
         };
@@ -1237,6 +1374,9 @@ impl Renderer {
             ..Default::default()
         });
         Self {
+            silhouettes: Default::default(),
+            outline_generation: 0,
+            silhouette_builds: Default::default(),
             pictures: Vec::new(),
             picture_pipeline,
             picture_preview_pipeline,
@@ -1245,7 +1385,10 @@ impl Renderer {
             sampler,
             lit,
             shadow_pipeline,
-            shadow: None,
+            shadow: Default::default(),
+            shadow_dirty: Default::default(),
+            hull_cache: Default::default(),
+            shadow_origin: [f64::NAN; 3],
             glass,
             glass_tris: Vec::new(),
             glass_buffer: None,
@@ -1262,6 +1405,8 @@ impl Renderer {
             ink,
             outline_cache: OutlineCache::default(),
             selected_outline: Vec::new(),
+            mixed_owner: Default::default(),
+            selected_outline_work: 0,
             outline_buffer: None,
             white,
             white_glass,
@@ -1275,6 +1420,10 @@ impl Renderer {
             grid_quad,
             uniforms,
             bind,
+            lit_model,
+            preview_uniforms,
+            preview_bind,
+            preview_model: None,
             origin: [0.0; 3],
             shaded: None,
             preview: None,
@@ -1322,8 +1471,60 @@ impl Renderer {
     /// MEASURED (parity creation/sphere_mouse/04): today outlines a SELECTED curved
     /// surface by its view silhouette in the selection colour (a sphere's yellow circle).
     /// `colors` are the per-object wire colours (the selection yellow for `selected`).
+    ///
+    /// Call after [`Renderer::set_scene`]: an owner whose triangles that upload drew (in
+    /// scene order) reuses the edges its [`OutlineCache`] entry already holds -- the same
+    /// edges a scan of its triangles finds -- so only skipped or mixed owners are scanned
+    /// (MEASURED 200 objects, all selected: the scan was ~37 ms per scene upload).
     pub fn set_selected_outline(&mut self, shaded: &Shaded, selected: &[u32], colors: &[[f32; 4]]) {
-        self.selected_outline = selected_outline(shaded, selected, colors, self.origin);
+        let mut scan = Vec::new();
+        self.outline_generation += 1;
+        self.selected_outline.clear();
+        for &o in selected {
+            let Some(&color) = colors.get(o as usize) else {
+                continue;
+            };
+            if color[3] <= 0.0 {
+                continue;
+            }
+            if self.outline_cache.owners.contains_key(&o) && !self.mixed_owner.contains(&o) {
+                self.selected_outline
+                    .push(SelectedOutline::Cached(o, color));
+            } else {
+                scan.push(o);
+                self.selected_outline
+                    .push(SelectedOutline::Scanned(Vec::new(), color));
+            }
+        }
+        if scan.is_empty() {
+            return;
+        }
+        let (groups, work) = selected_outline_groups(shaded, &scan, colors, self.origin);
+        self.selected_outline_work += work;
+        let mut groups = groups.into_iter();
+        for e in &mut self.selected_outline {
+            if let SelectedOutline::Scanned(edges, _) = e {
+                *edges = groups.next().map(|(g, _)| g).unwrap_or_default();
+            }
+        }
+    }
+
+    /// The selected objects' non-crease outline edges with their colours, in selection
+    /// order.
+    fn selected_edges(&self) -> impl Iterator<Item = (&OutlineEdge, [f32; 4])> {
+        self.selected_outline.iter().flat_map(move |e| {
+            let (edges, color): (&[OutlineEdge], _) = match e {
+                SelectedOutline::Cached(o, c) => (
+                    self.outline_cache
+                        .owners
+                        .get(o)
+                        .map_or(&[][..], |w| &w.closed[..]),
+                    *c,
+                ),
+                SelectedOutline::Scanned(v, c) => (&v[..], *c),
+            };
+            edges.iter().filter(|g| !g.crease).map(move |g| (g, color))
+        })
     }
 
     /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
@@ -1337,24 +1538,16 @@ impl Renderer {
         skip: &[bool],
     ) {
         self.origin = origin;
-        let batch = crate::shadow::batch(shaded);
-        self.shadow = batch.positions.first().and_then(|p| {
-            let vertices: Vec<_> = batch
-                .positions
-                .iter()
-                .zip(&batch.alphas)
-                .map(|(p, a)| Vertex {
-                    pos: f32v(*p, origin),
-                    normal: [0., 0., 1.],
-                    color: [0., 0., 0., *a as f32],
-                })
-                .collect();
-            Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
-        });
+        let (_, changed) = self.hull_cache.update(shaded);
+        if changed || self.shadow_origin != origin {
+            self.shadow_origin = origin;
+            self.shadow_dirty.set(true);
+        }
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
         let mut sel_v = Vec::new();
         self.glass_tris.clear();
         let (mut v_owner, mut sel_owner, mut glass_owner) = (Vec::new(), Vec::new(), Vec::new());
+        let mut glass_set = std::collections::HashSet::new();
         for (k, t) in shaded.triangles.iter().enumerate() {
             if skip.get(shaded.owner[k] as usize) == Some(&true) {
                 continue;
@@ -1371,6 +1564,7 @@ impl Renderer {
             if c[3] < 1.0 {
                 self.glass_tris.push(tri);
                 glass_owner.push(shaded.owner[k]);
+                glass_set.insert(shaded.owner[k]);
             } else if self.selected_owner.get(shaded.owner[k] as usize) == Some(&true) {
                 sel_v.extend(tri);
                 sel_owner.push(shaded.owner[k]);
@@ -1383,12 +1577,19 @@ impl Renderer {
         v.extend(sel_v);
         self.shaded = Self::upload(gpu, &v);
         self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        self.mixed_owner = v_owner
+            .iter()
+            .chain(&sel_owner)
+            .filter(|o| glass_set.contains(*o))
+            .copied()
+            .collect();
         v_owner.extend(sel_owner);
         v_owner.extend(glass_owner);
         let (opaque, glass) = (&self.opaque_tris, &self.glass_tris);
         self.outline_cache.rebuild(&owner_groups(&v_owner), |i| {
             opaque.get(i).unwrap_or_else(|| &glass[i - opaque.len()])
         });
+        self.outline_generation += 1;
         let outline_len = self.outline_cache.len();
         self.outline_buffer = (outline_len > 0).then(|| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1552,6 +1753,12 @@ impl Renderer {
         self.preview = Self::upload(gpu, &v);
     }
 
+    /// Draws the preview under the world-space affine `m` (row-major; None: as
+    /// uploaded). No upload: the matrix is written per view.
+    pub fn set_preview_matrix(&mut self, m: Option<[f64; 16]>) {
+        self.preview_model = m;
+    }
+
     /// Uploads the wires (rebuilt when the view density changes): once with the shaded
     /// views' colours and once with the wireframe views' colours.
     pub fn set_wires(
@@ -1561,15 +1768,13 @@ impl Renderer {
         shaded: &[[f32; 4]],
         wireframe: &[[f32; 4]],
     ) {
-        self.wires = Self::upload(
-            gpu,
-            &solid_edges_faded(aa_wire_vertices(wires, shaded, self.origin), wires),
-        );
+        // The shaded-colour quads are built once: dimmed below for the hidden selected
+        // edges, then faded for the shaded views (the same values the separate builds had).
+        let mut v = aa_wire_vertices(wires, shaded, self.origin);
         self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
         self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
         // The selected objects' wires again, dimmed, for where others hide them.
-        let v = aa_wire_vertices(wires, shaded, self.origin);
         let (mut k, mut out) = (0, Vec::new());
         for (i, &o) in wires.owner.iter().enumerate() {
             let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
@@ -1584,6 +1789,8 @@ impl Renderer {
             k += n;
         }
         self.hidden_selected = Self::upload(gpu, &out);
+        v = solid_edges_faded(v, wires);
+        self.wires = Self::upload(gpu, &v);
     }
 
     /// Rendered mode's wires: those of the owners `keep` marks (curves), in `colors`
@@ -1596,18 +1803,10 @@ impl Renderer {
         colors: &[[f32; 4]],
         keep: &[bool],
     ) {
-        let mut v = aa_wire_vertices(wires, colors, self.origin);
-        let mut k = 0;
-        let mut out = Vec::with_capacity(v.len());
-        for (i, &o) in wires.owner.iter().enumerate() {
-            let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
-            let n = 6 * b.saturating_sub(a + 1);
-            if keep.get(o as usize).copied().unwrap_or(false) {
-                out.extend_from_slice(&v[k..k + n]);
-            }
-            k += n;
-        }
-        v.clear();
+        // Only the kept owners' quads are built (the same values as building all).
+        let out = aa_wire_vertices_where(wires, colors, self.origin, |o| {
+            keep.get(o as usize).copied().unwrap_or(false)
+        });
         self.wires_rendered = Self::upload(gpu, &out);
     }
 
@@ -1712,9 +1911,21 @@ impl Renderer {
                 (e[2] - o[2]) as f32,
                 if cam.parallel { 0.0 } else { 1.0 },
             ],
+            model: IDENTITY_COLS,
+            normal_model: IDENTITY_COLS,
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        if let (Some(m), Some(_)) = (&self.preview_model, &self.preview) {
+            let (model, normal_model) = shifted_model(m, o);
+            let moved = Uniforms {
+                model,
+                normal_model,
+                ..u
+            };
+            gpu.queue
+                .write_buffer(&self.preview_uniforms, 0, bytemuck::bytes_of(&moved));
+        }
         // Transparent faces back to front from this view's eye (shifted coordinates).
         let ghosted = matches!(mode, Mode::Ghosted | Mode::XRay);
         let ghost_alpha = if mode == Mode::XRay {
@@ -1857,77 +2068,109 @@ impl Renderer {
         // MEASURED (parity pair shade/kinds/02-wireframe): today's Wireframe outlines a
         // curved solid by its view silhouette (a sphere's circle, a torus' rims, a cone's
         // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
-        let silhouette = ((mode == Mode::Wireframe && self.outline_cache.len() > 0)
-            || !self.selected_outline.is_empty())
-        .then(|| {
-            let eye = [
-                (e[0] - o[0]) as f32,
-                (e[1] - o[1]) as f32,
-                (e[2] - o[2]) as f32,
-            ];
-            let f = cam.forward().map(|v| v as f32);
-            let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
-                let d = if cam.parallel {
-                    f
-                } else {
-                    [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
-                };
-                n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
-            };
-            let mut v = Vec::new();
-            let unselected = if mode == Mode::Wireframe {
-                usize::MAX
-            } else {
-                0
-            };
-            let edges = self
-                .outline_cache
-                .edges()
-                .take(unselected)
-                .map(|g| (g, WIREFRAME_SILHOUETTE, false))
-                .chain(self.selected_outline.iter().map(|(g, c)| (g, *c, true)));
-            for (g, color, lift) in edges {
-                if g.crease
-                    || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
-                        >= 0.0
-                {
-                    continue;
-                }
-                // A selected rim drawn over its own shaded faces: lifted toward the eye
-                // by its triangles' size so the faces beside it do not hide it.
-                let c = g.centres;
-                let by = if lift {
-                    (0..3)
-                        .map(|k| (c[0][k] - c[1][k]).powi(2))
-                        .sum::<f32>()
-                        .sqrt()
-                } else {
-                    0.0
-                };
-                let up = |p: [f32; 3]| -> [f32; 3] {
+        // Reused while this pane's eye, direction and the outline data stay the same
+        // (a drag in one pane, a Gumball drag or an idle redraw rebuilds nothing).
+        let sil_key = SilhouetteKey {
+            rect: [cam.x0, cam.y0, cam.width, cam.height].map(|v| v.to_bits()),
+            mode: mode as u8,
+        };
+        let sil_sig = SilhouetteSig {
+            eye: [e[0] - o[0], e[1] - o[1], e[2] - o[2]].map(|v| (v as f32).to_bits()),
+            forward: cam.forward().map(|v| (v as f32).to_bits()),
+            parallel: cam.parallel,
+            generation: self.outline_generation,
+        };
+        let cached = self
+            .silhouettes
+            .borrow()
+            .get(&sil_key)
+            .filter(|(sig, _)| *sig == sil_sig)
+            .map(|(_, b)| b.clone());
+        let silhouette = if let Some(b) = cached {
+            b
+        } else {
+            let built = ((mode == Mode::Wireframe && self.outline_cache.len() > 0)
+                || !self.selected_outline.is_empty())
+            .then(|| {
+                self.silhouette_builds.set(self.silhouette_builds.get() + 1);
+                let eye = [
+                    (e[0] - o[0]) as f32,
+                    (e[1] - o[1]) as f32,
+                    (e[2] - o[2]) as f32,
+                ];
+                let f = cam.forward().map(|v| v as f32);
+                let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
                     let d = if cam.parallel {
-                        f.map(|v| -v)
+                        f
                     } else {
-                        let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
-                        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
-                        d.map(|v| v / l)
+                        [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
                     };
-                    [0, 1, 2].map(|k| p[k] + d[k] * by)
+                    n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
                 };
-                let (p, q) = (up(g.ends[0]), up(g.ends[1]));
-                for side in AA_LINE_CORNERS {
-                    let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
-                    v.push(LineVertex {
-                        pos,
-                        other,
-                        side,
-                        color,
-                    });
+                let mut v = Vec::new();
+                let unselected = if mode == Mode::Wireframe {
+                    usize::MAX
+                } else {
+                    0
+                };
+                let edges = self
+                    .outline_cache
+                    .edges()
+                    .take(unselected)
+                    .map(|g| (g, WIREFRAME_SILHOUETTE, false))
+                    .chain(self.selected_edges().map(|(g, c)| (g, c, true)));
+                for (g, color, lift) in edges {
+                    if g.crease
+                        || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
+                            >= 0.0
+                    {
+                        continue;
+                    }
+                    // A selected rim drawn over its own shaded faces: lifted toward the eye
+                    // by its triangles' size so the faces beside it do not hide it.
+                    let c = g.centres;
+                    let by = if lift {
+                        (0..3)
+                            .map(|k| (c[0][k] - c[1][k]).powi(2))
+                            .sum::<f32>()
+                            .sqrt()
+                    } else {
+                        0.0
+                    };
+                    let up = |p: [f32; 3]| -> [f32; 3] {
+                        let d = if cam.parallel {
+                            f.map(|v| -v)
+                        } else {
+                            let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+                            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                            d.map(|v| v / l)
+                        };
+                        [0, 1, 2].map(|k| p[k] + d[k] * by)
+                    };
+                    let (p, q) = (up(g.ends[0]), up(g.ends[1]));
+                    for side in AA_LINE_CORNERS {
+                        let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                        v.push(LineVertex {
+                            pos,
+                            other,
+                            side,
+                            color,
+                        });
+                    }
                 }
+                Self::upload(gpu, &v)
+            })
+            .flatten();
+            let mut map = self.silhouettes.borrow_mut();
+            if map
+                .values()
+                .any(|(sig, _)| sig.generation != sil_sig.generation)
+            {
+                map.clear();
             }
-            Self::upload(gpu, &v)
-        })
-        .flatten();
+            map.insert(sil_key, (sil_sig, built.clone()));
+            built
+        };
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
@@ -2042,7 +2285,24 @@ impl Renderer {
             // MEASURED ground shadow: Rendered only, visible from above the shared
             // world ground plane; alpha blended and depth-tested, never depth-writing.
             if mode == Mode::Rendered {
-                if let Some((z, buffer)) = &self.shadow {
+                if self.shadow_dirty.replace(false) {
+                    let batch = self.hull_cache.last();
+                    let o = self.shadow_origin;
+                    *self.shadow.borrow_mut() = batch.positions.first().and_then(|p| {
+                        let vertices: Vec<_> = batch
+                            .positions
+                            .iter()
+                            .zip(&batch.alphas)
+                            .map(|(p, a)| Vertex {
+                                pos: f32v(*p, o),
+                                normal: [0., 0., 1.],
+                                color: [0., 0., 0., *a as f32],
+                            })
+                            .collect();
+                        Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
+                    });
+                }
+                if let Some((z, buffer)) = &*self.shadow.borrow() {
                     let visible = narwhal_pure_core::ground_shadow::visible_from(
                         *z,
                         (!cam.parallel).then_some(cam.eye()[2]),
@@ -2128,9 +2388,15 @@ impl Renderer {
                 );
             }
             if let Some(p) = &self.preview {
-                pass.set_pipeline(&self.lit);
+                if self.preview_model.is_some() {
+                    pass.set_pipeline(&self.lit_model);
+                    pass.set_bind_group(0, &self.preview_bind, &[]);
+                } else {
+                    pass.set_pipeline(&self.lit);
+                }
                 pass.set_vertex_buffer(0, p.buffer.slice(..));
                 pass.draw(0..p.count, 0..1);
+                pass.set_bind_group(0, &self.bind, &[]);
             }
             // NEW X-Ray: every edge and curve shows through every face (Ghosted: only the
             // visible ones here; its hidden ones were drawn under the faces).
@@ -2368,16 +2634,42 @@ impl OutlineCache {
     }
 }
 
-/// The outline edges of each selected owner's triangles, in selection order. The
-/// triangles are grouped by owner ONCE: scanning every triangle per selected object was
-/// O(triangles x selected) per upload (MEASURED 200 objects, all selected: ~350 ms per
-/// scene upload on the UI thread -- each selection change, Gumball commit and rescale).
+/// What a selected object's outline draws: the edges of its [`OutlineCache`] entry, or
+/// (an owner the scene upload skipped or split) edges scanned from its triangles.
+enum SelectedOutline {
+    Cached(u32, [f32; 4]),
+    Scanned(Vec<OutlineEdge>, [f32; 4]),
+}
+
+/// One selected owner's non-crease outline edges and its colour.
+type OwnerRim = (Vec<OutlineEdge>, [f32; 4]);
+
+/// The outline edges of each selected owner's triangles, in selection order.
+#[cfg(test)]
 fn selected_outline(
     shaded: &Shaded,
     selected: &[u32],
     colors: &[[f32; 4]],
     origin: P3,
 ) -> Vec<(OutlineEdge, [f32; 4])> {
+    selected_outline_groups(shaded, selected, colors, origin)
+        .0
+        .into_iter()
+        .flat_map(|(g, c)| g.into_iter().map(move |e| (e, c)))
+        .collect()
+}
+
+/// [`selected_outline`] per owner (each drawn owner's non-crease edges and colour, in
+/// selection order), and the triangles it scanned. The triangles are grouped by owner
+/// ONCE: scanning every triangle per selected object was O(triangles x selected) per
+/// upload (MEASURED 200 objects, all selected: ~350 ms per scene upload on the UI
+/// thread -- each selection change, Gumball commit and rescale).
+fn selected_outline_groups(
+    shaded: &Shaded,
+    selected: &[u32],
+    colors: &[[f32; 4]],
+    origin: P3,
+) -> (Vec<OwnerRim>, u64) {
     let wanted = crate::preview::Owners::new(selected);
     let mut by_owner: std::collections::HashMap<u32, Vec<usize>> = Default::default();
     for (k, o) in shaded.owner.iter().enumerate() {
@@ -2385,7 +2677,7 @@ fn selected_outline(
             by_owner.entry(*o).or_default().push(k);
         }
     }
-    let mut out = Vec::new();
+    let (mut out, mut work) = (Vec::new(), 0);
     for &owner in selected {
         let Some(&color) = colors.get(owner as usize) else {
             continue;
@@ -2393,9 +2685,9 @@ fn selected_outline(
         if color[3] <= 0.0 {
             continue;
         }
-        let tris: Vec<[Vertex; 3]> = by_owner
-            .get(&owner)
-            .map_or(&[][..], |v| &v[..])
+        let idx = by_owner.get(&owner).map_or(&[][..], |v| &v[..]);
+        work += idx.len() as u64;
+        let tris: Vec<[Vertex; 3]> = idx
             .iter()
             .map(|&k| {
                 shaded.triangles[k].map(|i| {
@@ -2408,14 +2700,13 @@ fn selected_outline(
                 })
             })
             .collect();
-        out.extend(
-            outline_edges(tris.iter())
-                .into_iter()
-                .filter(|g| !g.crease)
-                .map(|g| (g, color)),
-        );
+        let edges = outline_edges(tris.iter())
+            .into_iter()
+            .filter(|g| !g.crease)
+            .collect();
+        out.push((edges, color));
     }
-    out
+    (out, work)
 }
 
 /// The colour of display owner `o`. Display data and colours are built from the same
@@ -2437,8 +2728,21 @@ fn owner_color(colors: &[[f32; 4]], o: u32) -> [f32; 4] {
 /// Anti-aliased quad vertices for `wires` (six per segment, [`AA_LINE_CORNERS`]), each
 /// coloured by its owner (`colors`).
 fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineVertex> {
+    aa_wire_vertices_where(wires, colors, origin, |_| true)
+}
+
+/// [`aa_wire_vertices`] of the polylines whose owner `keep` accepts.
+fn aa_wire_vertices_where(
+    wires: &Wires,
+    colors: &[[f32; 4]],
+    origin: P3,
+    keep: impl Fn(u32) -> bool,
+) -> Vec<LineVertex> {
     let mut v = Vec::new();
     for k in 0..wires.owner.len() {
+        if !keep(wires.owner[k]) {
+            continue;
+        }
         let color = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
         let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
         for s in a..b.saturating_sub(1) {
@@ -3091,3 +3395,7 @@ mod selected_outline_tests {
 #[cfg(test)]
 #[path = "render_outline_tests.rs"]
 mod outline_tests;
+
+#[cfg(test)]
+#[path = "render_perf_tests.rs"]
+mod perf_tests;
