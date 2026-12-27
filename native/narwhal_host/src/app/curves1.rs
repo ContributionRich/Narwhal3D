@@ -85,6 +85,7 @@ pub(super) enum Kind {
     SwapMeshEdge,
     DupMeshHoleBoundary,
     SrfPtGrid,
+    SrfControlPtGrid,
     Weight,
     SetPt,
     Fair,
@@ -101,7 +102,7 @@ pub(super) enum Kind {
     Reparameterize,
 }
 
-const NAMES: [(&str, Kind); 45] = [
+const NAMES: [(&str, Kind); 46] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -132,6 +133,7 @@ const NAMES: [(&str, Kind); 45] = [
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
     ("SrfPtGrid", Kind::SrfPtGrid),
+    ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
@@ -661,7 +663,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
-            Kind::SrfPtGrid => srf_pt_grid::options(r),
+            Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -830,7 +832,7 @@ impl Kind {
             Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv | Kind::Flow | Kind::Reparameterize => "",
             Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
-            Kind::SrfPtGrid | Kind::Weight => "",
+            Kind::SrfPtGrid | Kind::SrfControlPtGrid | Kind::Weight => "",
         }
     }
     /// The mesh-part commands (`meshpick`).
@@ -839,6 +841,10 @@ impl Kind {
             self,
             Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge
         )
+    }
+    /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
+    fn is_grid(self) -> bool {
+        matches!(self, Kind::SrfPtGrid | Kind::SrfControlPtGrid)
     }
     /// The affine transform commands (`xform_cmds`).
     fn is_affine(self) -> bool {
@@ -878,7 +884,7 @@ impl Kind {
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
             || (self == Kind::SetPt && r.first.is_some())
-            || (self == Kind::SrfPtGrid && srf_pt_grid::wants_points(r))
+            || (self.is_grid() && srf_pt_grid::wants_points(r))
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -1126,7 +1132,7 @@ impl App {
             Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
-            Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
+            Some(r) if r.kind.is_grid() => srf_pt_grid::wires(r),
             _ => Vec::new(),
         }
     }
@@ -1152,7 +1158,7 @@ impl App {
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
         }
-        if r.kind == Kind::SrfPtGrid {
+        if r.kind.is_grid() {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
         }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
@@ -1304,7 +1310,7 @@ impl App {
     fn curve_tool_point(&mut self, q: P3) -> Changed {
         let r = self.crv_tool.as_mut().expect("running");
         match r.kind {
-            Kind::SrfPtGrid => self.srf_pt_grid_point(q),
+            Kind::SrfPtGrid | Kind::SrfControlPtGrid => self.srf_pt_grid_point(q),
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -1591,7 +1597,7 @@ impl App {
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
         }
-        if kind == Kind::SrfPtGrid && !srf_pt_grid::wants_points(r) {
+        if kind.is_grid() && !srf_pt_grid::wants_points(r) {
             return self.srf_pt_grid_count(&text);
         }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
@@ -1646,9 +1652,10 @@ impl App {
                 Kind::CrvSeam => self.crv_seam_commit(),
                 Kind::CurveBoolean => self.curve_boolean_commit(),
                 Kind::Align => self.align_run(None),
-                Kind::SrfPtGrid => {
-                    let missing = "SrfPtGrid: the grid is not complete (Esc cancels)";
-                    self.curve_tool_say(missing.into(), false)
+                Kind::SrfPtGrid | Kind::SrfControlPtGrid => {
+                    let missing =
+                        format!("{}: the grid is not complete (Esc cancels)", kind.name());
+                    self.curve_tool_say(missing, false)
                 }
                 _ => self.curve_tool_cancel(),
             };
@@ -1684,7 +1691,7 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         let name = r.kind.name();
         match (r.kind, opt) {
-            (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
+            (Kind::SrfPtGrid | Kind::SrfControlPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

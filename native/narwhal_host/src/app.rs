@@ -57,6 +57,7 @@ mod boolean_bg;
 mod boolean_bg_tests;
 mod crv_along;
 mod curv_graph;
+mod cut_plane;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
@@ -64,6 +65,7 @@ mod facecmds;
 mod fillholes;
 mod fit_crv;
 mod frame_boxes;
+mod graph_uv;
 mod help_options;
 #[cfg(all(test, feature = "exact"))]
 mod host_bg_tests;
@@ -971,7 +973,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 218] = [
+pub const HOST_RUN_COMMANDS: [&str; 222] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1001,6 +1003,9 @@ pub const HOST_RUN_COMMANDS: [&str; 218] = [
     "FitCrv",
     "CurvatureGraph",
     "CurvatureGraphOff",
+    "ExtractCurvatureGraph",
+    "CreateUVCrv",
+    "CutPlane",
     "Help",
     "Text",
     "Leader",
@@ -1190,6 +1195,7 @@ pub const HOST_RUN_COMMANDS: [&str; 218] = [
     "Cut",
     "Paste",
     "SrfPtGrid",
+    "SrfControlPtGrid",
 ];
 
 /// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
@@ -1246,7 +1252,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 228] = [
+pub const HOST_DISPATCH_KEYS: [&str; 231] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1365,6 +1371,12 @@ pub const HOST_DISPATCH_KEYS: [&str; 228] = [
     "extractsubcrv",
     // #1371: the Surface toolbar's "Surface from point grid".
     "srfptgrid",
+    // #1480: its right-click "Surface from control point grid".
+    "srfcontrolptgrid",
+    // #1481: Curve > Curve From Objects > Create UV curves.
+    "createuvcrv",
+    // #1482: Surface > Plane > Cutting plane.
+    "cutplane",
     "fillmeshholes",
     "flip",
     "group",
