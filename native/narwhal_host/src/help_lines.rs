@@ -125,6 +125,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Import", "Import objects from a .narwhal, .3dm, .step, .dxf, .svg, .cdr, .pdf, .ai, .obj or .stl file into the current model."),
     ("IncrementalSave", "Save a sequentially-numbered copy without changing the current model."),
     ("InsertKnot", "Insert knots into a curve at picked points; Enter when done."),
+    ("InsertControlPoint", "Add a control point to a curve at a picked point on it; Enter when done."),
     ("InterpCrv", "Draw a curve through points. Empty input finishes."),
     ("Intersect", "Create points or curves where the selected objects intersect."),
     ("Invert", "Select everything that is not selected, and deselect the rest."),
@@ -332,6 +333,14 @@ mod tests {
     #[test]
     fn dimension_commands_have_help_lines() {
         for n in ["DimArea", "DimCurveLength", "DimOrdinate", "DimRotated"] {
+            assert!(help_line(n).is_some(), "{n} has no help line");
+        }
+    }
+
+    /// The control point commands of the curve tools print a help line when they start.
+    #[test]
+    fn control_point_commands_have_help_lines() {
+        for n in ["InsertControlPoint", "RemoveControlPoint"] {
             assert!(help_line(n).is_some(), "{n} has no help line");
         }
     }

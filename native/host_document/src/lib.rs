@@ -36,7 +36,10 @@ mod history;
 mod history_memory;
 mod viewport_cplanes;
 mod viewport_grids;
-pub use history::{HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
+/// A mesh's vertices and its faces (a triangle repeats its last index).
+pub type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);
+
+pub use history::{HistorySteps, HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
 mod io;
 pub mod properties;
@@ -2481,7 +2484,7 @@ impl Document {
 
     /// A mesh object's vertices and faces (a triangle repeats its last index), as stored.
     /// Additive (narwhal_host UnifyMeshNormals, #1224).
-    pub fn mesh_faces(&self, id: Id) -> Result<(Vec<[f64; 3]>, Vec<[u32; 4]>)> {
+    pub fn mesh_faces(&self, id: Id) -> Result<MeshFaces> {
         codec::parse_mesh_faces(&ffi::mesh_faces(&self.geometry_archive(id)?)?)
     }
 
@@ -2592,7 +2595,7 @@ impl Document {
     }
     /// The Undo records oldest first and the Redo records in the order Redo applies them, each
     /// as (stable edit-state ID, name). The IDs are unique per document and survive other edits.
-    pub fn history_steps(&self) -> (Vec<(u64, &str)>, Vec<(u64, &str)>) {
+    pub fn history_steps(&self) -> HistorySteps<'_> {
         self.history.steps()
     }
     pub fn undo_count(&self) -> usize {
@@ -2720,7 +2723,7 @@ pub mod build {
     /// The openNURBS version the archives are written with (`ON::Version()`), as a
     /// standalone object encoding records it beside the bytes.
     pub fn opennurbs_version() -> Result<i32> {
-        Ok(ffi::opennurbs_version()?)
+        ffi::opennurbs_version()
     }
     /// An object archive under a row-major affine `m`, exactly (openNURBS's own
     /// transform; a non-similarity goes through the exact NURBS form first).

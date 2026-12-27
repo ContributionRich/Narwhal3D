@@ -31,6 +31,9 @@ pub(crate) enum Change {
     },
 }
 
+/// Undo records then Redo records, each (edit-state ID, name) (`Document::history_steps`).
+pub type HistorySteps<'a> = (Vec<(u64, &'a str)>, Vec<(u64, &'a str)>);
+
 /// One Undo record: one command.
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -97,7 +100,7 @@ impl History {
     }
     /// Undo records oldest first, then Redo records in the order Redo applies them, each as
     /// (edit state it produces, name).
-    pub fn steps(&self) -> (Vec<(u64, &str)>, Vec<(u64, &str)>) {
+    pub fn steps(&self) -> HistorySteps<'_> {
         fn row(r: &Record) -> (u64, &str) {
             (r.state, r.name.as_str())
         }
