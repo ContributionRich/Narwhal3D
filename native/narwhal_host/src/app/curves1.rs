@@ -79,6 +79,9 @@ mod mesh_polyline;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
+// SelBox and SelVolumeSphere (#95): a child module, for the same reason.
+#[path = "select_volume.rs"]
+mod select_volume;
 // Ribbon (#1459): a child module, so it shares this module's running-tool state.
 #[path = "ribbon.rs"]
 mod ribbon;
@@ -137,6 +140,8 @@ pub(super) enum Kind {
     ShowEnds,
     MeshPolyline,
     MeshTorus,
+    SelBox,
+    SelVolumeSphere,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -152,7 +157,7 @@ pub(super) enum Kind {
     DeleteFaces,
 }
 
-const NAMES: [(&str, Kind); 60] = [
+const NAMES: [(&str, Kind); 62] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -200,6 +205,8 @@ const NAMES: [(&str, Kind); 60] = [
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshTorus", Kind::MeshTorus),
+    ("SelBox", Kind::SelBox),
+    ("SelVolumeSphere", Kind::SelVolumeSphere),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -295,6 +302,8 @@ pub(super) struct Running {
     grid: srf_pt_grid::Grid,
     /// MeshTorus' answers and options.
     mesh_torus: mesh_torus::Session,
+    /// The answers and options of SelBox and SelVolumeSphere.
+    select_volume: select_volume::Session,
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
@@ -748,6 +757,7 @@ impl Kind {
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
+            Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -887,6 +897,7 @@ impl Kind {
             Kind::DupMeshHoleBoundary => "Select an edge on an open mesh boundary:",
             // NEW (OURS prompt, #1393).
             Kind::SelChain => "Select a curve of the chain:",
+            Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             // NEW (OURS prompts, #1213).
@@ -998,6 +1009,8 @@ impl Kind {
                 | Kind::EvaluatePt
                 | Kind::DupMeshHoleBoundary
                 | Kind::MeshTorus
+                | Kind::SelBox
+                | Kind::SelVolumeSphere
         ) || ((self.picks_on_curve()
             || self == Kind::ExtractSubCrv
             || self == Kind::DeleteSubCrv
@@ -1128,6 +1141,7 @@ impl App {
             moved: Default::default(),
             points_uv: Default::default(),
             mesh_torus: Default::default(),
+            select_volume: select_volume::Session::new(kind),
             ribbon: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
@@ -1302,6 +1316,9 @@ impl App {
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
+            }
+            Some(r) if matches!(r.kind, Kind::SelBox | Kind::SelVolumeSphere) => {
+                r.select_volume.wires(cursor, self.select_volume_axes())
             }
             Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
             _ => Vec::new(),
@@ -1509,6 +1526,7 @@ impl App {
                 self.points_uv_place(id, q)
             }
             Kind::MeshTorus => self.mesh_torus_point(q),
+            Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -1829,6 +1847,9 @@ impl App {
         if kind == Kind::MeshTorus {
             return self.mesh_torus_input(&text);
         }
+        if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
+            return self.select_volume_input(&text);
+        }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
             let session = r.extend_srf;
             return self.extend_srf_length(id, session, &text);
@@ -1934,6 +1955,7 @@ impl App {
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
+            (Kind::SelBox | Kind::SelVolumeSphere, _) => self.select_volume_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

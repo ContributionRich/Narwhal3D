@@ -989,7 +989,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 251] = [
+pub const HOST_RUN_COMMANDS: [&str; 253] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1129,6 +1129,8 @@ pub const HOST_RUN_COMMANDS: [&str; 251] = [
     "ShowEnds",
     "MeshPolyline",
     "MeshTorus",
+    "SelBox",
+    "SelVolumeSphere",
     "SetActiveViewport",
     "SetMaximizedViewport",
     "SwapView",
@@ -1298,7 +1300,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 253] = [
+pub const HOST_DISPATCH_KEYS: [&str; 255] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1473,6 +1475,9 @@ pub const HOST_DISPATCH_KEYS: [&str; 253] = [
     "showends",
     "meshpolyline",
     "meshtorus",
+    // SelBox and SelVolumeSphere (#95): `select_volume`.
+    "selbox",
+    "selvolumesphere",
     // #1491-#1494 (`viewport_cmds`).
     "setactiveviewport",
     "setmaximizedviewport",
@@ -7494,10 +7499,9 @@ impl App {
         })
     }
 
-    /// What host_select picks from, for one gesture.
-    fn select_scene(&self, gesture: crate::mouse::Gesture) -> narwhal_host_select::Scene {
-        let groups: Vec<Option<u64>> = self
-            .scene
+    /// The group of each displayed object.
+    fn object_groups(&self) -> Vec<Option<u64>> {
+        self.scene
             .doc
             .objects
             .iter()
@@ -7509,7 +7513,12 @@ impl App {
                 };
                 Some(half(0..8) ^ half(8..16).rotate_left(1))
             })
-            .collect();
+            .collect()
+    }
+
+    /// What host_select picks from, for one gesture.
+    fn select_scene(&self, gesture: crate::mouse::Gesture) -> narwhal_host_select::Scene {
+        let groups = self.object_groups();
         let wireframe = self.mode == Mode::Wireframe;
         let mut sc = crate::mouse::scene_for(&self.scene, wireframe, &groups, gesture);
         let on = self.part_kinds;

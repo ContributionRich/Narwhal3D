@@ -418,7 +418,8 @@ impl Scene {
         out
     }
 
-    fn expand_groups(&self, ids: &[u128]) -> Vec<u128> {
+    /// `ids` with every group they belong to, without hidden and locked members.
+    pub fn expand_groups(&self, ids: &[u128]) -> Vec<u128> {
         // One pass over the objects, however many ids there are.
         let mut group_of: HashMap<u128, Option<u64>> = HashMap::with_capacity(self.objects.len());
         let mut members: HashMap<u64, Vec<u128>> = HashMap::new();
