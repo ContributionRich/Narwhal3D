@@ -75,3 +75,17 @@ fn what_is_not_a_quad_is_refused() {
     // The same quad twice: the second time it is a triangle.
     assert!(doc.split_quads_archive(id, &[(0, cut), (0, cut)]).is_err());
 }
+
+#[test]
+fn a_mesh_says_how_many_ngons_it_has() {
+    if !require_opennurbs() {
+        return;
+    }
+    let plain = build::mesh(&POINTS, &FACES).unwrap();
+    let grouped = testing::mesh_with_normals(&plain, &[0, 1, 4, 5, 2, 3], &[0, 2]).unwrap();
+    for (bytes, ngons) in [(plain, 0), (grouped, 1)] {
+        let (doc, id) = with(bytes);
+        assert_eq!(doc.mesh_ngon_count(id).unwrap(), ngons);
+        assert_eq!(doc.mesh_face_counts(id).unwrap(), (1, 2));
+    }
+}

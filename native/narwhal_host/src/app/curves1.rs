@@ -31,6 +31,9 @@ mod srf_pt_grid;
 // CenterMark (#1428): a child module, so it shares this module's running-tool state.
 #[path = "center_mark_cmd.rs"]
 mod center_mark_cmd;
+// PolygonCount (#1456): a child module, so it shares this module's running-tool state.
+#[path = "polygon_count.rs"]
+mod polygon_count;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -73,12 +76,13 @@ pub(super) enum Kind {
     Symmetry,
     ExtendSrf,
     CenterMark,
+    PolygonCount,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
 }
 
-const NAMES: [(&str, Kind); 37] = [
+const NAMES: [(&str, Kind); 38] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -113,6 +117,7 @@ const NAMES: [(&str, Kind); 37] = [
     ("Symmetry", Kind::Symmetry),
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
+    ("PolygonCount", Kind::PolygonCount),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -752,6 +757,8 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.prompt(r.first.is_some()),
             // OURS prompt (#1428).
             Kind::CenterMark => "Select circles or arcs for center marks:",
+            // OURS prompt (#1456).
+            Kind::PolygonCount => "Select objects to count polygons of:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -954,6 +961,7 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.extend_srf_object(&ids));
             }
+            Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -1369,6 +1377,7 @@ impl App {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
             }
+            Kind::PolygonCount => self.polygon_count(&ids),
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
