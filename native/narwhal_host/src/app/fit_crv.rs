@@ -11,6 +11,7 @@
 //! next run; Tolerance starts each run at the document tolerance. With DeleteInput=Yes a
 //! curve keeps its identity, layer and attributes; with No the new curve goes on the
 //! source curve's layer.
+use super::curves1::approx_deviation;
 use super::App;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_host_document as hd;
@@ -114,10 +115,9 @@ impl App {
                 },
             )?;
             lines.push(format!(
-                "FitCrv: {label}: approximated with {} control points; largest measured \
-                 deviation {}",
+                "FitCrv: {label}: {} control points; {}",
                 f.point_count,
-                py_g(f.deviation)
+                approx_deviation(f.deviation)
             ));
             let fitted = NurbsCurve {
                 order: f.order,
@@ -202,8 +202,8 @@ mod tests {
         );
         typed(&mut a, "\n");
         assert!(a.shapec.is_none(), "{}", log(&a));
-        assert!(said(&a, "approximated with "), "{}", log(&a));
-        assert!(said(&a, "largest measured deviation "), "{}", log(&a));
+        assert!(said(&a, " control points; "), "{}", log(&a));
+        assert!(said(&a, "approximate: largest deviation "), "{}", log(&a));
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(a.scene.doc.objects[0].id, id, "identity kept");
         let fit = curve(&a, 0);

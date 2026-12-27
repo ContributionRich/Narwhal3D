@@ -5,6 +5,7 @@
 //!
 //! OURS: the options on the command line, Tangency as the default, and the wording.
 use super::*;
+use crate::app::curves1::approx_deviation;
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::fair_crv::{fair, Refusal};
 
@@ -144,8 +145,8 @@ impl App {
             (n, all) => format!("{n} of {all} curves"),
         };
         let said = format!(
-            "Fair: {which} moved by at most {}; the change of curvature is down to {:.1}%",
-            py_format_g(moved),
+            "Fair: {which} faired, {}; the change of curvature is down to {:.1}%",
+            approx_deviation(moved),
             100.0 * left
         );
         self.curve_tool_end(said, true)
@@ -263,7 +264,7 @@ mod tests {
         assert!(far > 1e-4 && far <= 0.02, "{far}: {}", said(&a));
         assert!(unevenness(&after) < 0.8 * unevenness(&before));
         assert_eq!(curve(&a, d), after);
-        assert!(said(&a).contains("Fair: 2 of 3 curves moved by at most 0.0"));
+        assert!(said(&a).contains("Fair: 2 of 3 curves faired, approximate: largest deviation 0.0"));
         assert_eq!((a.scene.selected.len(), undos(&a)), (3, n + 1));
         typed(&mut a, "Undo\n");
         assert_eq!((curve(&a, c), curve(&a, d)), (before.clone(), before));
@@ -286,7 +287,7 @@ mod tests {
             assert_eq!(p[..4 * held], q[..4 * held], "{option}");
             assert_eq!(p[40 - 4 * held..], q[40 - 4 * held..], "{option}");
             assert_ne!(p[4 * held..4 * held + 4], q[4 * held..4 * held + 4]);
-            assert!(said(&a).contains("Fair: the curve moved by at most 0.0"));
+            assert!(said(&a).contains("Fair: the curve faired, approximate: largest deviation 0.0"));
         }
     }
 

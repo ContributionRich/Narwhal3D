@@ -15,6 +15,7 @@
 //! not implemented yet; DeleteInput starts at Yes, AngleTolerance at 0, MinLength and
 //! MaxLength at 0, all kept for the next run; Tolerance starts each run at the document
 //! tolerance. All curves of a run are ONE Undo record; a non-curve refuses the run by name.
+use super::curves1::approx_deviation;
 use super::App;
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -223,10 +224,10 @@ impl App {
             let (pts, dev) =
                 to_lines(&nurbs, tolerance, &s).map_err(|e| format!("'{label}': {e}"))?;
             lines.push(format!(
-                "Convert: {label}: {} line segment{}; largest measured deviation {}",
+                "Convert: {label}: {} line segment{}; {}",
                 pts.len() - 1,
                 if pts.len() == 2 { "" } else { "s" },
-                py_g(dev)
+                approx_deviation(dev)
             ));
             made.push((id, Geometry::Curve(crate::geom::polyline(&pts))));
         }
@@ -305,7 +306,7 @@ mod tests {
         typed(&mut a, "\n");
         assert!(a.shapec.is_none(), "{}", log(&a));
         assert!(
-            said(&a, "line segments; largest measured deviation "),
+            said(&a, "line segments; approximate: largest deviation "),
             "{}",
             log(&a)
         );
@@ -343,7 +344,7 @@ mod tests {
             vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0]]
         );
         assert!(
-            said(&a, "2 line segments; largest measured deviation 0"),
+            said(&a, "2 line segments; approximate: largest deviation 0"),
             "{}",
             log(&a)
         );

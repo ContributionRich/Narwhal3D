@@ -380,6 +380,15 @@ fn dist(a: P3, b: P3) -> f64 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
+/// The one wording of an approximate result, used by every command that approximates
+/// (LineThroughPt, FitCrv, Fair, Ribbon, Bend, Convert): "approximate: largest deviation 0.01".
+pub(super) fn approx_deviation(deviation: f64) -> String {
+    format!(
+        "approximate: largest deviation {}",
+        narwhal_pure_core::coords_message::py_format_g(deviation)
+    )
+}
+
 /// Python `_num`: `%.10g`, no -0.
 pub(super) fn num(v: f64) -> String {
     let v = if v == 0.0 { 0.0 } else { v };

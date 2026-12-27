@@ -1239,10 +1239,20 @@ fn the_change_feed_reports_objects_layers_selection_and_commands() {
     );
     let id = new_box(&mut r, "e1", [0.0; 3]);
     let made = since(&mut r, &json!(0));
+    let session = made["session"].clone();
+    assert_eq!(session.as_str().map(str::len), Some(36), "{made}");
     assert_eq!(
         made,
-        json!({"status":"ok","revision":1,"more":false,
+        json!({"status":"ok","revision":1,"more":false,"session":session,
             "events":[{"kind":"added","object_id":id,"revision":1}]})
+    );
+    // The same session goes on; one of another run is told to resync.
+    let args = json!({"revision":1,"session":session});
+    assert_eq!(r.ok("narwhal.events_since", args)["status"], "ok");
+    let other = json!({"revision":1,"session":"00000000-0000-0000-0000-000000000000"});
+    assert_eq!(
+        r.ok("narwhal.events_since", other)["status"],
+        "resync_required"
     );
     assert_eq!(since(&mut r, &json!(1))["events"], json!([]));
     // A changed name; Undo of that and of the box; Redo of the box.
@@ -1338,6 +1348,8 @@ fn the_change_feed_reports_objects_layers_selection_and_commands() {
         json!({}),
         json!({"revision":-1}),
         json!({"revision":0,"x":1}),
+        json!({"revision":0,"session":7}),
+        json!({"revision":0,"session":"short"}),
     ] {
         assert_eq!(r.err("narwhal.events_since", bad), "invalid_arguments");
     }
@@ -1367,7 +1379,8 @@ fn the_change_feed_asks_for_a_resync_after_too_many_events() {
     let late = r.ok("narwhal.events_since", json!({"revision":0}));
     assert_eq!(
         late,
-        json!({"status":"resync_required","revision":MAX_EVENTS + 1,"oldest_revision":1})
+        json!({"status":"resync_required","revision":MAX_EVENTS + 1,"oldest_revision":1,
+            "session":all["session"]})
     );
     let rest = r.ok("narwhal.events_since", json!({"revision":MAX_EVENTS}));
     assert_eq!(kinds(&rest), ["command_started"]);

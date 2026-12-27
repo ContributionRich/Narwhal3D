@@ -11,6 +11,7 @@
 //! OURS: command-line options, a typed angle in place of the last point, the defaults and
 //! the wording.
 use super::*;
+use crate::app::curves1::approx_deviation;
 use narwhal_pure_core::bend::{Bend, Refusal};
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::mapped_fit::{self, fit, move_points, Mapped, Net};
@@ -250,7 +251,7 @@ impl App {
         let how = match (rigid, off > 0.0) {
             (true, _) => "each moved as it is".to_string(),
             (_, false) => "exact".to_string(),
-            _ => format!("approximate, off by {} at most", py_format_g(off)),
+            _ => approx_deviation(off),
         };
         let angle = py_format_g(bend.angle.abs().to_degrees());
         self.curve_tool_end(format!("Bend: {what} bent by {angle} degrees; {how}"), true)
@@ -412,7 +413,8 @@ mod tests {
         let length: f64 = p.windows(2).map(|w| dist(w[0], w[1])).sum();
         assert!((length - 10.0).abs() < 0.01, "{length}");
         assert!(dist(p[0], [0.; 3]) < 1e-12 && dist(p[1000], [r, r, 0.]) < 1e-12);
-        assert!(said(&a).contains("Bend: 1 object bent by 90 degrees; approximate, off by 0.0"));
+        assert!(said(&a)
+            .contains("Bend: 1 object bent by 90 degrees; approximate: largest deviation 0.0"));
         assert_eq!((a.scene.selected.len(), undos(&a)), (1, n + 1));
         typed(&mut a, "Undo\n");
         assert_eq!(curve(&a, c), before);
@@ -585,7 +587,7 @@ mod tests {
         let off = r * (1.0 - 0.5f64.sqrt());
         let t = said(&a);
         let number = t
-            .split("off by ")
+            .split("largest deviation ")
             .nth(1)
             .unwrap()
             .split(' ')

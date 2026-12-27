@@ -7,6 +7,7 @@
 //! leaves without use are not shown; every face looks along the normal of the offset plane;
 //! the wording.
 use super::*;
+use crate::app::curves1::approx_deviation;
 use crate::app::effects_curves::{brep_made, nc_of};
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::offset_corners::{
@@ -219,10 +220,10 @@ impl App {
             py_format_g(b.distance)
         );
         if let Some(off) = b.deviation {
-            let how = if loose { "loose" } else { "approx" };
+            let how = if loose { " (loose)" } else { "" };
             said += &format!(
-                "; {how}: the offset of a free-form curve is off by at most {}",
-                py_format_g(off)
+                "; offset of a free-form curve{how}, {}",
+                approx_deviation(off)
             );
         }
         Ok(said)
@@ -409,7 +410,7 @@ mod tests {
         );
         typed(&mut a, &format!("Ribbon\n{c}\nTolerance=0.01\n4,5\n"));
         let text = said(&a);
-        let start = "Created 1 ribbon of 1 face, 1 wide; approx: ";
+        let start = "Created 1 ribbon of 1 face, 1 wide; offset of a free-form curve, approximate: largest deviation ";
         assert!(text.starts_with(start), "{text}");
         let off: f64 = text.rsplit(' ').next().unwrap().parse().unwrap();
         assert!(off > 0.0 && off <= 0.01, "{text}");
@@ -417,7 +418,11 @@ mod tests {
         typed(&mut a, &format!("Ribbon\n{c}\nTolerance=1e-5\n4,5\n"));
         assert!(brep(&a, 2).0[0].surface.count[0] > coarse);
         typed(&mut a, &format!("Ribbon\n{c}\nLoose=Yes\n4,5\n"));
-        assert!(said(&a).contains("; loose: "), "{}", said(&a));
+        assert!(
+            said(&a).contains(" (loose), approximate: largest deviation "),
+            "{}",
+            said(&a)
+        );
         assert_eq!(brep(&a, 3).0[0].surface.count[0], 4);
     }
 
