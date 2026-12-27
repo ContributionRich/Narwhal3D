@@ -101,6 +101,7 @@ mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod revert;
 mod round_hole;
 mod sel_chain;
 mod selcmds;
@@ -989,7 +990,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 251] = [
+pub const HOST_RUN_COMMANDS: [&str; 255] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1242,6 +1243,10 @@ pub const HOST_RUN_COMMANDS: [&str; 251] = [
     "Paste",
     "SrfPtGrid",
     "SrfControlPtGrid",
+    "MeshFromLines",
+    "RevCloud",
+    "3DFace",
+    "Revert",
 ];
 
 /// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
@@ -1255,7 +1260,7 @@ pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
 /// never-saved session file with the Narwhal branding patch.
 pub const WINDOW_TITLE: &str = "(Unsaved) - Narwhal 3D";
 
-pub const HOST_CHROME_KEYS: [&str; 32] = [
+pub const HOST_CHROME_KEYS: [&str; 33] = [
     // MEASURED ui.py TOOLBAR_UI_ACTIONS: the Cancel button is what Esc does.
     "cancel",
     "incrementalsave",
@@ -1270,6 +1275,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
     "viewcapturetofile",
     "new",
     "open",
+    "revert",
     "save",
     "saveas",
     "import",
@@ -1298,7 +1304,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 253] = [
+pub const HOST_DISPATCH_KEYS: [&str; 256] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1472,6 +1478,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 253] = [
     "tiltview",
     "showends",
     "meshpolyline",
+    // MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509).
+    "meshfromlines",
+    "revcloud",
+    "3dface",
     "meshtorus",
     // #1491-#1494 (`viewport_cmds`).
     "setactiveviewport",
@@ -2699,6 +2709,7 @@ impl App {
         }
         Some(match word.as_str() {
             "open" => self.guard(unsaved::Replace::Open(path)),
+            "revert" => self.revert(!line.trim_start().starts_with('-')),
             "new" => self.guard(unsaved::Replace::New),
             "close" => self.guard(unsaved::Replace::Close),
             "exit" => self.guard(unsaved::Replace::Exit),
@@ -5154,7 +5165,7 @@ impl App {
             // New/Open/Close/Exit that only asked (or were cancelled) left the document:
             // the selection and Gumball stay (MEASURED today, edge hunt keys/leak_keys/16).
             let replaced = self.generation != generation;
-            let replacing = matches!(word.as_str(), "new" | "open" | "close" | "exit");
+            let replacing = matches!(word.as_str(), "new" | "open" | "close" | "exit" | "revert");
             if !matches!(word.as_str(), "export" | "save" | "saveas" | "print")
                 && (replaced || !replacing)
             {
