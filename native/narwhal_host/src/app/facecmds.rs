@@ -55,10 +55,35 @@ pub(super) struct FaceEditMade {
     report: String,
 }
 
+impl FaceEditMade {
+    /// One object replaced by `p` (SplitFace).
+    pub(super) fn replaced(id: hd::Id, p: hd::PreparedObject, report: String) -> Self {
+        Self {
+            replace: vec![(id, p)],
+            delete: Vec::new(),
+            add: Vec::new(),
+            curves: Vec::new(),
+            report,
+        }
+    }
+
+    /// Nothing changes; only the report (CutVolume).
+    pub(super) fn report_only(report: String) -> Self {
+        Self {
+            replace: Vec::new(),
+            delete: Vec::new(),
+            add: Vec::new(),
+            curves: Vec::new(),
+            report,
+        }
+    }
+}
+
 const OP_BORDER: u32 = 1;
 const OP_UNTRIM: u32 = 2;
 const OP_MERGE_COPLANAR: u32 = 3;
 const OP_REMOVE_HOLES: u32 = 4;
+const OP_MERGE_PICKED: u32 = 8;
 
 fn yn(b: bool) -> &'static str {
     if b {
@@ -107,6 +132,17 @@ impl App {
                  ( KeepTrimObjects={} ):",
                 yn(r.keep_trims)
             ),
+            Kind::MergeCoplanarFace if r.all_coplanar => {
+                "Select a face to merge its coplanar region ( MergeAllCoplanar=Yes ):".into()
+            }
+            Kind::MergeCoplanarFace if r.faces.is_empty() => {
+                "Select first face to merge ( MergeAllCoplanar=No ):".into()
+            }
+            Kind::MergeCoplanarFace => "Select adjacent coplanar face to merge:".into(),
+            Kind::SplitFace => format!(
+                "Select a face of a polysurface to split ( Direction={} ):",
+                super::face_split_merge::direction_name(r.direction)
+            ),
             Kind::UnrollSrf => format!(
                 "Select surfaces or polysurface faces to unroll. Press Enter when done \
                  ( Explode={} Labels=No ):",
@@ -127,6 +163,11 @@ impl App {
             return Changed::default();
         };
         let name = r.kind.name();
+        if text.is_empty() && r.kind == Kind::SplitFace {
+            return self
+                .face_pick_advance()
+                .unwrap_or_else(|| self.exc_end(format!("{name} cancelled"), false));
+        }
         if text.is_empty() {
             if r.kind == Kind::MergeAllCoplanarFaces {
                 let ids = self.selected_ids();
@@ -160,6 +201,13 @@ impl App {
                 r.keep_trims = toggle(val.as_deref(), r.keep_trims)
             }
             Kind::UnrollSrf if is("Explode") => r.explode = toggle(val.as_deref(), r.explode),
+            Kind::MergeCoplanarFace if is("MergeAllCoplanar") => {
+                r.all_coplanar = toggle(val.as_deref(), r.all_coplanar);
+                if let Some(c) = self.face_pick_advance() {
+                    return c;
+                }
+            }
+            Kind::SplitFace => return self.split_face_option(&opt, val.as_deref(), text),
             Kind::UnrollSrf if is("Labels") => {
                 if toggle(val.as_deref(), false) {
                     return self.exc_say(format!("{name}: Labels=Yes is not implemented yet"));
@@ -197,15 +245,15 @@ impl App {
 
     /// What the face edit reads from the document (no OCCT work), then the worker job (or
     /// the work inline outside a live session).
-    fn face_edit_run(&mut self) -> Changed {
+    pub(super) fn face_edit_run(&mut self) -> Changed {
         let Some(r) = self.exc.as_ref() else {
             return Changed::default();
         };
         let (kind, keep, limit) = (r.kind, r.keep_trims, r.limit);
-        let limit = if kind == Kind::UnrollSrf {
-            f64::from(u8::from(r.explode))
-        } else {
-            limit
+        let limit = match kind {
+            Kind::UnrollSrf => f64::from(u8::from(r.explode)),
+            Kind::MergeCoplanarFace => f64::from(u8::from(r.all_coplanar)),
+            _ => limit,
         };
         let name = kind.name();
         let mut wanted: Vec<(hd::Id, Vec<u32>)> = Vec::new();
@@ -637,7 +685,7 @@ fn joined_curves(compound: &[u8]) -> Result<Vec<Arc<[u8]>>, String> {
     Ok(out)
 }
 
-fn prepared(bytes: Vec<u8>) -> Result<(hd::PreparedObject, u64), String> {
+pub(super) fn prepared(bytes: Vec<u8>) -> Result<(hd::PreparedObject, u64), String> {
     let err = |e: hd::Error| e.message().to_string();
     let m = hd::Master::measure(bytes.into()).map_err(err)?;
     let faces = face_count(&m);
@@ -756,11 +804,11 @@ fn face_edit_made(
                     }
                 }
             }
-            Kind::UntrimHoles | Kind::MergeAllCoplanarFaces => {
-                let (op, faces, lim) = if kind == Kind::UntrimHoles {
-                    (OP_REMOVE_HOLES, i.faces.clone(), limit)
-                } else {
-                    (OP_MERGE_COPLANAR, Vec::new(), 0.0)
+            Kind::UntrimHoles | Kind::MergeAllCoplanarFaces | Kind::MergeCoplanarFace => {
+                let (op, faces, lim) = match kind {
+                    Kind::UntrimHoles => (OP_REMOVE_HOLES, i.faces.clone(), limit),
+                    Kind::MergeCoplanarFace => (OP_MERGE_PICKED, i.faces.clone(), limit),
+                    _ => (OP_MERGE_COPLANAR, Vec::new(), 0.0),
                 };
                 let r = hd::Document::face_edited(&i.bytes, op, &faces, lim, i.format);
                 match r.map_err(err).and_then(prepared) {
@@ -795,6 +843,10 @@ fn face_edit_made(
         Kind::UntrimHoles => format!(
             "{name}: removed holes from {count} object(s), {faces_before} faces to {faces_after}{tail}"
         ),
+        Kind::MergeCoplanarFace if count == 0 => format!("{name}: nothing was merged{tail}"),
+        Kind::MergeCoplanarFace => {
+            format!("{name}: merged faces, {faces_before} faces to {faces_after}{tail}")
+        }
         _ if count == 0 => format!("{name}: no coplanar faces to merge{tail}"),
         _ => format!(
             "{name}: merged coplanar faces of {count} object(s), {faces_before} faces to {faces_after}{tail}"
@@ -804,7 +856,7 @@ fn face_edit_made(
 }
 
 #[cfg(all(test, feature = "exact"))]
-mod tests {
+pub(super) mod tests {
     use super::super::boolean_bg_tests::{counters, doc, wait};
     use super::super::tests::{app, typed};
     use super::*;
@@ -819,7 +871,7 @@ mod tests {
     }
 
     /// geometry_core's face-edit fixture `kind` as a recipe-less exact master object.
-    fn with_fixture(kind: u32, background: bool) -> (App, hd::Id) {
+    pub(in crate::app) fn with_fixture(kind: u32, background: bool) -> (App, hd::Id) {
         let n =
             unsafe { narwhal_geometry_core_face_edit_fixture_v1(kind, std::ptr::null_mut(), 0) };
         let mut b = vec![0u8; n as usize];
@@ -842,7 +894,7 @@ mod tests {
         (a, id)
     }
 
-    fn summary(a: &App, id: hd::Id) -> serde_json::Map<String, Value> {
+    pub(in crate::app) fn summary(a: &App, id: hd::Id) -> serde_json::Map<String, Value> {
         doc(a)
             .object(id)
             .unwrap()
@@ -854,11 +906,11 @@ mod tests {
             .clone()
     }
 
-    fn last(a: &App) -> String {
+    pub(in crate::app) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
-    fn select(a: &mut App, id: hd::Id) {
+    pub(in crate::app) fn select(a: &mut App, id: hd::Id) {
         let k = a
             .scene
             .doc
@@ -878,7 +930,11 @@ mod tests {
     }
 
     /// The 0-based face of `id` whose own summary passes `f`.
-    fn face_where(a: &App, id: hd::Id, f: impl Fn(&serde_json::Map<String, Value>) -> bool) -> u32 {
+    pub(in crate::app) fn face_where(
+        a: &App,
+        id: hd::Id,
+        f: impl Fn(&serde_json::Map<String, Value>) -> bool,
+    ) -> u32 {
         let total = face_count(doc(a).object(id).unwrap().master.as_ref().unwrap()) as u32;
         (0..total)
             .find(|k| {
@@ -892,7 +948,7 @@ mod tests {
             .expect("a face there")
     }
 
-    fn at_z(s: &serde_json::Map<String, Value>, z: f64) -> bool {
+    pub(in crate::app) fn at_z(s: &serde_json::Map<String, Value>, z: f64) -> bool {
         let b = &s["bounds"];
         (b[2].as_f64().unwrap() - z).abs() < 1e-9 && (b[5].as_f64().unwrap() - z).abs() < 1e-9
     }

@@ -64,6 +64,7 @@ mod cut_plane;
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+mod face_split_merge;
 mod facecmds;
 mod fillholes;
 mod fin;
@@ -990,7 +991,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 255] = [
+pub const HOST_RUN_COMMANDS: [&str; 258] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1000,6 +1001,10 @@ pub const HOST_RUN_COMMANDS: [&str; 255] = [
     "MergeAllCoplanarFaces",
     "Untrim",
     "Silhouette",
+    // MergeCoplanarFace, SplitFace, CutVolume (#1503-#1505): `face_split_merge`.
+    "MergeCoplanarFace",
+    "SplitFace",
+    "CutVolume",
     "Connect",
     "GCon",
     "DeleteFaces",
@@ -1304,7 +1309,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 256] = [
+pub const HOST_DISPATCH_KEYS: [&str; 258] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1330,6 +1335,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 256] = [
     "untrimall",
     "untrimholes",
     "mergeallcoplanarfaces",
+    "mergecoplanarface",
+    "splitface",
     "untrim",
     "silhouette",
     "connect",

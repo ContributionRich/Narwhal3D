@@ -1961,6 +1961,32 @@ impl Document {
         occt::silhouette(bytes, direction, format)
     }
 
+    /// SplitFace (OURS): face `face` (0-based OCCT order) of the master `bytes` split in place
+    /// along its own surface's isocurve(s) through the point nearest `point` (`direction` 0
+    /// U, 1 V, 2 both), each piece on the face's own surface (geometry_core `face_split_v1`;
+    /// needs no document, so a WORKER runs it). Give the result its document form with
+    /// [`Self::prepare_master_object`] and no recipe.
+    pub fn face_split_iso(
+        bytes: &[u8],
+        face: u32,
+        point: [f64; 3],
+        direction: u32,
+        format: u32,
+    ) -> Result<Vec<u8>> {
+        occt::face_split(bytes, face, point, direction, format)
+    }
+
+    /// CutVolume (OURS): the exact volume of the common part of two masters (geometry_core
+    /// `shape_common_v1`, measured by the master summary; a WORKER runs it). Refused when
+    /// they have no common volume or the common part is not closed.
+    pub fn common_volume(a: &[u8], b: &[u8]) -> Result<f64> {
+        let common = occt::shape_common(a, b, occt::DEFAULT_BINTOOLS_FORMAT)?;
+        occt::summary(&common)?
+            .get("volume")
+            .and_then(serde_json::Value::as_f64)
+            .ok_or_else(|| Error::new("their common part is not a closed solid"))
+    }
+
     /// UnrollSrf: the faces `faces` (0-based, all when empty) of the master `bytes`
     /// developed isometrically flat (geometry_core face edit op 7: planes, cylinders and
     /// cones, exact), each face its own BinTools shape at `format`, laid out side by side

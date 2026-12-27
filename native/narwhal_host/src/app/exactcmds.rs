@@ -50,9 +50,12 @@ pub(super) enum Kind {
     Untrim,
     Silhouette,
     UnrollSrf,
+    MergeCoplanarFace,
+    SplitFace,
+    CutVolume,
 }
 
-const NAMES: [(&str, Kind); 10] = [
+const NAMES: [(&str, Kind); 13] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("MergeEdge", Kind::MergeEdge),
@@ -63,6 +66,9 @@ const NAMES: [(&str, Kind); 10] = [
     ("Untrim", Kind::Untrim),
     ("Silhouette", Kind::Silhouette),
     ("UnrollSrf", Kind::UnrollSrf),
+    ("MergeCoplanarFace", Kind::MergeCoplanarFace),
+    ("SplitFace", Kind::SplitFace),
+    ("CutVolume", Kind::CutVolume),
 ];
 
 impl Kind {
@@ -82,6 +88,8 @@ impl Kind {
                 | Kind::UntrimHoles
                 | Kind::MergeAllCoplanarFaces
                 | Kind::UnrollSrf
+                | Kind::MergeCoplanarFace
+                | Kind::SplitFace
         )
     }
 }
@@ -101,6 +109,11 @@ pub(super) enum Step {
     Base,
     Direction(P3),
     Distance(P3, P3),
+    /// SplitFace: the point on the picked face (object, 0-based face) its isocurves pass.
+    SplitPoint(hd::Id, u32),
+    /// CutVolume: the closed object, then the cutting box.
+    CutObject,
+    CutBox(hd::Id),
 }
 
 pub(super) struct Running {
@@ -120,6 +133,10 @@ pub(super) struct Running {
     pub(super) limit: f64,
     /// UnrollSrf: Explode.
     pub(super) explode: bool,
+    /// MergeCoplanarFace: MergeAllCoplanar.
+    pub(super) all_coplanar: bool,
+    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both).
+    pub(super) direction: u32,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -245,6 +262,8 @@ impl App {
             limit: 0.0,
             // OURS: UnrollSrf Explode=Yes.
             explode: true,
+            all_coplanar: false,
+            direction: 0,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -269,6 +288,10 @@ impl App {
                 r.output_input = false;
                 return Some(self.face_edit_start(r));
             }
+            // NEW (#1503, #1504): picked faces of one object; preselected faces run.
+            Kind::MergeCoplanarFace | Kind::SplitFace => return Some(self.face_pick_start(r)),
+            // NEW (#1505): a closed object, then a box.
+            Kind::CutVolume => return Some(self.cut_volume_start(r)),
             // NEW (#1439): one trim edge picked; KeepTrimObjects as UntrimAll.
             Kind::Untrim => r.step = Step::Edges,
             // NEW (#1433): preselected objects run at once.
@@ -292,6 +315,9 @@ impl App {
         let yn = |b: bool| if b { "Yes" } else { "No" };
         Some(match r.step {
             Step::Faces if r.kind.is_face_edit() => self.face_edit_prompt(r),
+            Step::SplitPoint(..) => self.split_face_point_prompt(r),
+            Step::CutObject => "Select a closed surface or polysurface ( InfinitePlane ):".into(),
+            Step::CutBox(_) => "Select cutting box:".into(),
             Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
@@ -320,10 +346,10 @@ impl App {
 
     pub(super) fn exc_step_kind(&self) -> Option<StepKind> {
         match self.exc.as_ref()?.step {
-            Step::Base | Step::Direction(_) => Some(StepKind::Point),
+            Step::Base | Step::Direction(_) | Step::SplitPoint(..) => Some(StepKind::Point),
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
-            Step::Faces | Step::Edges => None,
+            Step::Faces | Step::Edges | Step::CutObject | Step::CutBox(_) => None,
         }
     }
 
@@ -419,6 +445,9 @@ impl App {
                 match hit {
                     Some((id, i)) => {
                         self.exc_pick_face(id, i);
+                        if let Some(c) = self.face_pick_advance() {
+                            return c;
+                        }
                         self.sync();
                         quiet()
                     }
@@ -430,6 +459,8 @@ impl App {
                     }
                 }
             }
+            Step::SplitPoint(..) => self.split_face_click(x, y),
+            Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
             Step::Objects => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
@@ -501,6 +532,8 @@ impl App {
                 ))
             }
             Step::Faces if r.kind.is_face_edit() => self.face_edit_input(text),
+            Step::SplitPoint(..) => self.split_face_input(text),
+            Step::CutObject | Step::CutBox(_) => self.cut_volume_input(text),
             Step::Faces => {
                 if text.is_empty() {
                     if r.faces.is_empty() {
@@ -1169,6 +1202,10 @@ mod tests {
     fn every_command_is_host_run() {
         for n in names() {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            // CutVolume is on no toolbar or menu (typed only): no chrome key to dispatch.
+            if n == "CutVolume" {
+                continue;
+            }
             assert!(
                 crate::app::HOST_DISPATCH_KEYS.contains(&n.to_lowercase().as_str()),
                 "{n}"
