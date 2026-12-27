@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 16] = [
+pub(super) const NAMES: [&str; 20] = [
     "NetworkSrf",
     "CurvatureGraph",
     "CurvatureGraphOff",
@@ -45,6 +45,10 @@ pub(super) const NAMES: [&str; 16] = [
     "ShowDir",
     "ShowDirOff",
     "FitCrv",
+    "Boss",
+    "Fin",
+    "IntersectSelf",
+    "MatchProperties",
 ];
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
@@ -80,6 +84,8 @@ pub(super) enum Stage {
     Srf,
     /// FitCrv: the options; Enter fits.
     Fit,
+    /// Fin: the height and options; Enter builds.
+    Height,
 }
 
 pub(super) struct Running {
@@ -108,6 +114,9 @@ pub(super) struct Sticky {
     srf: super::srf_fillet::Sticky,
     fit: super::fit_crv::Sticky,
     along: super::crv_along::Sticky,
+    boss: super::boss::Sticky,
+    fin: super::fin::Sticky,
+    matchp: super::match_props::Sticky,
 }
 
 impl Default for Sticky {
@@ -119,6 +128,10 @@ impl Default for Sticky {
             srf: Default::default(),
             fit: Default::default(),
             along: Default::default(),
+            boss: Default::default(),
+            fin: Default::default(),
+            // OURS: every MatchProperties toggle on.
+            matchp: [true; 8],
         }
     }
 }
@@ -386,6 +399,9 @@ impl App {
         if name == "SimplifyCrv" && !picked.is_empty() {
             return Some(self.shapec_simplify(picked));
         }
+        if name == "IntersectSelf" && !picked.is_empty() {
+            return Some(self.intersect_self_run(picked));
+        }
         let mut solid = None;
         let stage = if srf_cmd(name) {
             Stage::Srf
@@ -464,6 +480,30 @@ impl App {
                 self.fit_options(r)
             ),
             (_, Stage::Fit) => format!("Fit options {}. Press Enter to fit:", self.fit_options(r)),
+            ("Boss", Stage::Objects) => format!(
+                "Select closed planar curves for the bosses {}. Press Enter when done",
+                super::boss::options(&self.shapec_sticky.boss)
+            ),
+            ("Boss", Stage::Solid) => format!(
+                "Select the boundary solid {}",
+                super::boss::options(&self.shapec_sticky.boss)
+            ),
+            ("Fin", Stage::Objects) => {
+                "Select curves on a surface for the fins. Press Enter when done".to_string()
+            }
+            ("Fin", Stage::Solid) => "Select the surface the curves lie on".to_string(),
+            (_, Stage::Height) => super::fin::prompt(&self.shapec_sticky.fin),
+            ("IntersectSelf", Stage::Objects) => {
+                "Select curves to intersect with themselves. Press Enter when done".to_string()
+            }
+            ("MatchProperties", Stage::Objects) => format!(
+                "Select objects to change {}. Press Enter when done",
+                super::match_props::options(&self.shapec_sticky.matchp)
+            ),
+            ("MatchProperties", Stage::Solid) => format!(
+                "Select the object to match {}",
+                super::match_props::options(&self.shapec_sticky.matchp)
+            ),
             (_, Stage::Objects) => {
                 "Select closed planar curves for the holes. Press Enter when done".to_string()
             }
@@ -557,7 +597,7 @@ impl App {
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
             Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf => StepKind::Point,
-            Stage::Radius => StepKind::Distance,
+            Stage::Radius | Stage::Height => StepKind::Distance,
             Stage::Target | Stage::Fit => StepKind::Name,
         })
     }
@@ -594,6 +634,9 @@ impl App {
                 if !word.is_empty() && name == "FitCrv" {
                     return self.shapec_fit_option(word);
                 }
+                if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") {
+                    return self.shapec_own_option(name, word);
+                }
                 if name == "NetworkSrf" && !word.is_empty() {
                     if let Err(e) = super::netsrf::option(word) {
                         self.hud.cmd.message(e);
@@ -618,6 +661,10 @@ impl App {
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
                     return self.netsrf_run(picked);
+                }
+                if name == "IntersectSelf" {
+                    let picked = r.picked.clone();
+                    return self.intersect_self_run(picked);
                 }
                 if name == "CurvatureGraph" {
                     let picked = r.picked.clone();
@@ -706,6 +753,21 @@ impl App {
                 self.shapec_ask();
                 quiet()
             }
+            Stage::Solid if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") => {
+                self.shapec_own_option(name, word)
+            }
+            Stage::Height => match super::fin::input(word, &mut self.shapec_sticky.fin) {
+                Ok(Some(h)) => self.fin_run(h),
+                Ok(None) => {
+                    self.shapec_ask();
+                    quiet()
+                }
+                Err(e) => {
+                    self.hud.cmd.message(e);
+                    self.shapec_ask();
+                    quiet()
+                }
+            },
             Stage::Solid => {
                 self.hud.cmd.message(format!("{name}: pick the solid"));
                 self.shapec_ask();
@@ -815,6 +877,9 @@ impl App {
                     if r.name == "ExtrudeCrvAlongCrv" {
                         return self.crv_along_path(id, Some((x, y)));
                     }
+                    if matches!(r.name, "Boss" | "Fin" | "MatchProperties") {
+                        return self.shapec_solid_picked(id);
+                    }
                     r.solid = Some(id);
                     r.stage = if r.name == "RoundHole" {
                         Stage::Centre
@@ -859,7 +924,7 @@ impl App {
                 let name = self.shapec.as_ref().expect("running").name;
                 self.srf_click(name, x, y)
             }
-            Stage::Radius | Stage::Fit => Changed::default(),
+            Stage::Radius | Stage::Fit | Stage::Height => Changed::default(),
         }
     }
 
@@ -1180,6 +1245,207 @@ fn hole_result(
     Ok((Geometry::Solid(out), tools.len()))
 }
 
+/// Boss, Fin, IntersectSelf and MatchProperties (`boss`, `fin`, `intersect_self`,
+/// `match_props`): this session's steps for them.
+impl App {
+    /// A Boss or MatchProperties option word, then the prompt again.
+    fn shapec_own_option(&mut self, name: &str, word: &str) -> Changed {
+        let result = if name == "Boss" {
+            super::boss::option(word, &mut self.shapec_sticky.boss)
+        } else {
+            match super::match_props::option(word, &mut self.shapec_sticky.matchp) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("{name}: {word}: not implemented yet")),
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(e) = result {
+            self.hud.cmd.message(e);
+        }
+        self.shapec_ask();
+        quiet()
+    }
+
+    /// The second pick (the boundary, the surface or the object to match).
+    fn shapec_solid_picked(&mut self, id: String) -> Changed {
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        r.solid = Some(id.clone());
+        match r.name {
+            "Boss" => self.boss_run(),
+            "Fin" => {
+                r.stage = Stage::Height;
+                self.shapec_ask();
+                quiet()
+            }
+            _ => {
+                let (targets, on) = (r.picked.clone(), self.shapec_sticky.matchp);
+                let done = self.match_properties_apply(&targets, &id, on);
+                self.shapec = None;
+                self.after_layer_edit(done.map_err(|e| format!("MatchProperties: {e}")))
+            }
+        }
+    }
+
+    /// Builds the bosses. In a live session the OCCT work runs on a worker and the
+    /// command stays running until [`App::exact_jobs_poll`] commits it (ONE Undo step).
+    fn boss_run(&mut self) -> Changed {
+        let Some(r) = self.shapec.as_ref() else {
+            return Changed::default();
+        };
+        let (curves, solid) = (r.picked.clone(), r.solid.clone().unwrap_or_default());
+        let layer = self
+            .shapec_object(&solid)
+            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+        let color = self
+            .shapec_object(&solid)
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        self.shapec_layer = layer;
+        let input = self.shapec_hole_input(&curves, &solid);
+        let z = self.scene.camera().cplane[3];
+        let sticky = self.shapec_sticky.boss;
+        let build: super::boolean_bg::Build = Box::new(move || {
+            let (target, profiles) = input?;
+            let (out, b, h) = super::boss::boss_result(&target, &profiles, z, sticky)?;
+            Ok(super::boolean_bg::Built {
+                made: vec![out],
+                remove: vec![solid],
+                color,
+                extra: None,
+                suffix: Some(super::boss::report(b, h)),
+            })
+        });
+        if self.host_job_allowed() {
+            if self.spawn_host_effect(build, super::boolean_bg::HostCmd::Boss) {
+                self.hud
+                    .cmd
+                    .message("Boss: computing the exact bosses... (Esc cancels)");
+                return quiet();
+            }
+            return self.shapec_end("Boss: no worker thread could start".into(), false);
+        }
+        self.shapec_hole_publish(build(), Vec::new(), None)
+    }
+
+    /// Builds the fins at `height` and ends the command (ONE Undo step).
+    fn fin_run(&mut self, height: f64) -> Changed {
+        let Some(r) = self.shapec.as_ref() else {
+            return Changed::default();
+        };
+        let (curves, surface) = (r.picked.clone(), r.solid.clone().unwrap_or_default());
+        let tangent = self.shapec_sticky.fin.tangent;
+        let made = (|| -> Result<(Vec<Geometry>, Option<hd::Id>), String> {
+            let o = self.shapec_object(&surface).ok_or("the surface is gone")?;
+            let sid = hd::Id(o.id);
+            let a = self.history.authority.as_ref().ok_or("no document")?;
+            let bytes = a
+                .doc
+                .exact_shape_of(sid)
+                .map_err(|e| format!("the surface has no exact shape ({})", e.message()))?;
+            let src = crate::exact::Source::Master(bytes.to_vec());
+            let (lo, hi) = crate::exact::tight_bounds(&src)?;
+            let size = len(sub(hi, lo));
+            let mut out = Vec::new();
+            let mut layer = None;
+            for n in &curves {
+                let c = match self.shapec_object(n).map(|o| (&o.geometry, o.id)) {
+                    Some((Geometry::Curve(c), id)) => {
+                        layer = layer.or_else(|| self.layer_id_of(hd::Id(id)));
+                        c.clone()
+                    }
+                    Some(_) => return Err(format!("{n}: not a curve")),
+                    None => return Err(format!("{n}: no longer in the document")),
+                };
+                let at = super::fin::samples(&c)?;
+                let mut frames = Vec::new();
+                for (p, _) in &at {
+                    match crate::exact::nearest_face_frame(&bytes, *p)? {
+                        Some([foot, _, _, nrm]) => frames.push((foot, nrm)),
+                        None => return Err("the picked object is not a surface".into()),
+                    }
+                }
+                out.push(super::fin::fin_surface(
+                    &c, &at, &frames, size, height, tangent,
+                )?);
+            }
+            Ok((out, layer))
+        })();
+        let (geoms, layer) = match made {
+            Ok(m) => m,
+            Err(e) => return self.shapec_end(format!("Fin: {e}"), false),
+        };
+        let k = geoms.len();
+        let attrs = self.history.named("Fin", vec![layer; k]);
+        self.history.set_new_attrs(attrs, Vec::new());
+        let done = self
+            .history
+            .add_all(&mut self.scene.doc, geoms, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        match done {
+            Ok(_) => self.shapec_end(
+                format!("Fin: {k} fin{} built", if k == 1 { "" } else { "s" }),
+                true,
+            ),
+            Err(e) => self.shapec_end(format!("Fin: {e}"), false),
+        }
+    }
+
+    /// Each curve against itself; points and overlap curves added as ONE Undo step.
+    fn intersect_self_run(&mut self, names: Vec<String>) -> Changed {
+        let mut geoms = Vec::new();
+        let mut lines = Vec::new();
+        let mut layer = None;
+        for n in &names {
+            let Some(o) = self.shapec_object(n) else {
+                continue;
+            };
+            let Geometry::Curve(c) = &o.geometry else {
+                lines.push(format!("{n}: not a curve, skipped"));
+                continue;
+            };
+            let id = hd::Id(o.id);
+            match super::intersect_self::self_intersections(c) {
+                Ok(f) => {
+                    layer = layer.or_else(|| self.layer_id_of(id));
+                    lines.push(format!(
+                        "{n}: {} self-intersection point{}, {} overlap{}",
+                        f.points.len(),
+                        if f.points.len() == 1 { "" } else { "s" },
+                        f.overlaps.len(),
+                        if f.overlaps.len() == 1 { "" } else { "s" }
+                    ));
+                    geoms.extend(f.points.into_iter().map(Geometry::Point));
+                    geoms.extend(f.overlaps.into_iter().map(Geometry::Curve));
+                }
+                Err(e) => lines.push(format!("{n}: {e}")),
+            }
+        }
+        let k = geoms.len();
+        if k > 0 {
+            let attrs = self.history.named("IntersectSelf", vec![layer; k]);
+            self.history.set_new_attrs(attrs, Vec::new());
+            let done = self
+                .history
+                .add_all(&mut self.scene.doc, geoms, crate::edit::DEFAULT_COLOR);
+            self.scene.rebuild();
+            if let Err(e) = done {
+                return self.shapec_end(format!("IntersectSelf: {e}"), false);
+            }
+        }
+        for l in lines {
+            self.hud.cmd.message(format!("IntersectSelf: {l}"));
+        }
+        self.shapec_end(
+            format!(
+                "IntersectSelf: found {k} result{}",
+                if k == 1 { "" } else { "s" }
+            ),
+            k > 0,
+        )
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(not(feature = "exact"), allow(dead_code))]
 impl App {
@@ -1190,6 +1456,13 @@ impl App {
             .iter()
             .position(|o| o.id_string() == name)
             .unwrap() as u32
+    }
+
+    /// The second pick of Boss, Fin or MatchProperties as a click on object `k`.
+    pub(super) fn shapec_pick_solid_for_test(&mut self, k: u32) -> Changed {
+        let id = self.scene.doc.objects[k as usize].id_string();
+        assert_eq!(self.shapec.as_ref().expect("running").stage, Stage::Solid);
+        self.shapec_solid_picked(id)
     }
 
     /// FitCrv: the curve picks as clicks would feed them.
@@ -1721,5 +1994,219 @@ mod tests {
         typed(&mut a, "\n");
         assert!(last(&a).contains("misses"), "{}", last(&a));
         assert!(a.shapec_object(&b).is_some());
+    }
+
+    #[cfg(feature = "exact")]
+    fn inspect(s: &crate::exact::Source) -> crate::exact::Inspection {
+        crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap()
+    }
+
+    #[cfg(feature = "exact")]
+    fn boss_on_box(a: &mut App, profile: NurbsCurve, opts: &[&str]) -> String {
+        let (b, c) = hole_setup(a, profile);
+        select(a, &[&c]);
+        typed(a, "Boss\n");
+        for o in opts {
+            typed(a, &format!("{o}\n"));
+        }
+        typed(a, "\n");
+        let k = a.pick_object_named_for_test(&b);
+        a.shapec_pick_solid_for_test(k);
+        last(a)
+    }
+
+    /// A circle r=2 at z=15 over a 10 box: a boss down to the top face, {PLANE:7,
+    /// CYLINDER:1}, airtight, volume 1000 + pi 4 5, a recipe tree; ONE Undo.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn boss_from_a_circle_above_a_box_is_exact_and_one_undo() {
+        let mut a = app();
+        let msg = boss_on_box(&mut a, circle([5.0, 5.0, 15.0], 2.0), &[]);
+        assert_eq!(msg, "Boss: 1 boss built");
+        let s = solid_of(&a);
+        assert!(matches!(&s, crate::exact::Source::Recipe(j) if j.contains("\"UNION\"")));
+        assert_eq!(kinds(&s), [(0, 7), (1, 1)].into_iter().collect());
+        let i = inspect(&s);
+        assert_eq!(i.airtight, 1);
+        let want = 1000.0 + std::f64::consts::PI * 4.0 * 5.0;
+        assert!((i.volume - want).abs() < 1e-6, "{} vs {want}", i.volume);
+        typed(&mut a, "Undo\n");
+        assert_eq!(kinds(&solid_of(&a)), [(0, 6)].into_iter().collect());
+    }
+
+    /// A circle r=2 at z=5 inside the box: a blind hole up through the top, volume
+    /// 1000 - pi 4 5, {PLANE:7, CYLINDER:1}, airtight.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn boss_from_a_circle_inside_the_box_cuts_a_blind_hole() {
+        let mut a = app();
+        let msg = boss_on_box(&mut a, circle([5.0, 5.0, 5.0], 2.0), &[]);
+        assert_eq!(msg, "Boss: 1 hole cut");
+        let s = solid_of(&a);
+        assert_eq!(kinds(&s), [(0, 7), (1, 1)].into_iter().collect());
+        let i = inspect(&s);
+        assert_eq!(i.airtight, 1);
+        let want = 1000.0 - std::f64::consts::PI * 4.0 * 5.0;
+        assert!((i.volume - want).abs() < 1e-6, "{} vs {want}", i.volume);
+    }
+
+    /// Tapered 5 degrees: the boss side is a CONE face, airtight, and it widens toward
+    /// the box (more volume than the straight boss).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn tapered_boss_has_a_cone_face() {
+        let mut a = app();
+        let msg = boss_on_box(&mut a, circle([5.0, 5.0, 15.0], 2.0), &["Mode=Tapered"]);
+        assert_eq!(msg, "Boss: 1 boss built");
+        let s = solid_of(&a);
+        let k = kinds(&s);
+        assert_eq!(k.get(&2), Some(&1), "{k:?}");
+        assert_eq!(k.get(&1), None, "{k:?}");
+        let i = inspect(&s);
+        assert_eq!(i.airtight, 1);
+        assert!(
+            i.volume > 1000.0 + std::f64::consts::PI * 20.0 + 1e-3,
+            "{}",
+            i.volume
+        );
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn boss_refuses_an_open_curve_and_changes_nothing() {
+        let mut a = app();
+        let open = crate::geom::polyline(&[[1.0, 1.0, 15.0], [3.0, 1.0, 15.0], [3.0, 3.0, 15.0]]);
+        let msg = boss_on_box(&mut a, open, &[]);
+        assert!(msg.contains("not a closed planar curve"), "{msg}");
+        assert_eq!(kinds(&solid_of(&a)), [(0, 6)].into_iter().collect());
+    }
+
+    #[cfg(feature = "exact")]
+    fn fin_on(a: &mut App, surface: Geometry, curve: NurbsCurve, height: &str) -> String {
+        let s = put(a, surface);
+        let c = put(a, Geometry::Curve(curve));
+        select(a, &[&c]);
+        typed(a, "Fin\n");
+        let k = a.pick_object_named_for_test(&s);
+        a.shapec_pick_solid_for_test(k);
+        typed(a, &format!("{height}\n"));
+        last(a)
+    }
+
+    #[cfg(feature = "exact")]
+    fn last_face(a: &App) -> crate::document::Face {
+        match &a.scene.doc.objects.last().unwrap().geometry {
+            Geometry::Brep { faces, .. } => faces[0].clone(),
+            g => panic!("{g:?}"),
+        }
+    }
+
+    /// A line on the XY plane, height 3, Normal: the vertical 4 x 3 rectangle.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn fin_on_a_plane_is_the_vertical_rectangle() {
+        let mut a = app();
+        let plane = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"extrusion","profile":{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0]]},"dir":[0,20,0],"both":false,"solid":false}"#.into(),
+        ));
+        let line = crate::geom::polyline(&[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+        assert_eq!(fin_on(&mut a, plane, line, "3"), "Fin: 1 fin built");
+        let f = last_face(&a);
+        assert!(f.planar);
+        let p: Vec<f64> = f
+            .surface
+            .cvs
+            .chunks_exact(4)
+            .flat_map(|h| [h[0], h[1], h[2].abs()])
+            .collect();
+        assert_eq!(
+            p,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 4.0, 0.0, 3.0]
+        );
+        typed(&mut a, "Undo\n");
+        assert!(matches!(
+            a.scene.doc.objects.last().unwrap().geometry,
+            Geometry::Curve(_)
+        ));
+    }
+
+    /// A circle isocurve r=5 of a cylinder, height 1 outward, Normal: the exact planar annulus
+    /// between r=5 and r=6 in z=0 (every top CV the base CV scaled 6/5 about the axis).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn fin_on_a_cylinder_isocurve_is_the_exact_annulus() {
+        let mut a = app();
+        let cyl = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"extrusion","profile":{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":5},"dir":[0,0,10],"both":false,"solid":false}"#.into(),
+        ));
+        // MEASURED: this extruded surface's normal points toward its axis, so the fin
+        // out to r=6 is height -1 along it.
+        let msg = fin_on(&mut a, cyl, circle([0.0, 0.0, 0.0], 5.0), "-1");
+        assert_eq!(msg, "Fin: 1 fin built");
+        let f = last_face(&a);
+        assert!(f.planar);
+        let cv: Vec<&[f64]> = f.surface.cvs.chunks_exact(4).collect();
+        for pair in cv.chunks_exact(2) {
+            let (b, t) = (pair[0], pair[1]);
+            assert_eq!(b[3], t[3]);
+            for k in 0..2 {
+                assert!((t[k] - 1.2 * b[k]).abs() < 1e-9, "{b:?} {t:?}");
+            }
+            assert!(t[2].abs() < 1e-12 && b[2].abs() < 1e-12);
+        }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn fin_refuses_a_curve_off_the_surface() {
+        let mut a = app();
+        let plane = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"extrusion","profile":{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0]]},"dir":[0,20,0],"both":false,"solid":false}"#.into(),
+        ));
+        let n = a.scene.doc.objects.len();
+        let line = crate::geom::polyline(&[[0.0, 0.0, 2.0], [4.0, 0.0, 2.0]]);
+        let msg = fin_on(&mut a, plane, line, "3");
+        assert!(msg.contains("does not lie on the surface"), "{msg}");
+        assert_eq!(a.scene.doc.objects.len(), n + 2);
+    }
+
+    /// IntersectSelf on a bow tie adds ONE point; two separate crossing lines add none.
+    #[test]
+    fn intersect_self_marks_own_crossings_only() {
+        let mut a = app();
+        let bow = put(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[
+                [0., 0., 0.],
+                [2., 2., 0.],
+                [2., 0., 0.],
+                [0., 2., 0.],
+            ])),
+        );
+        select(&mut a, &[&bow]);
+        typed(&mut a, "IntersectSelf\n");
+        assert_eq!(last(&a), "IntersectSelf: found 1 result");
+        assert!(
+            matches!(a.scene.doc.objects.last().unwrap().geometry, Geometry::Point(p) if (p[0] - 1.0).abs() < 1e-9)
+        );
+        let mut b = app();
+        let l1 = put(
+            &mut b,
+            Geometry::Curve(crate::geom::polyline(&[[0., 0., 0.], [2., 2., 0.]])),
+        );
+        let l2 = put(
+            &mut b,
+            Geometry::Curve(crate::geom::polyline(&[[0., 2., 0.], [2., 0., 0.]])),
+        );
+        typed(&mut b, "IntersectSelf\n");
+        let (k1, k2) = (
+            b.pick_object_named_for_test(&l1),
+            b.pick_object_named_for_test(&l2),
+        );
+        b.shapec_pick_curves_for_test(vec![l1, l2]);
+        let _ = (k1, k2);
+        typed(&mut b, "\n");
+        assert_eq!(last(&b), "IntersectSelf: found 0 results");
+        assert_eq!(b.scene.doc.objects.len(), 2);
     }
 }

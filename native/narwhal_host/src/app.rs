@@ -55,6 +55,7 @@ pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
 mod boolean_bg_tests;
+mod boss;
 mod crv_along;
 mod curv_graph;
 #[cfg(all(test, feature = "exact"))]
@@ -62,6 +63,7 @@ mod exact_bg_tests;
 mod exactcmds;
 mod facecmds;
 mod fillholes;
+mod fin;
 mod fit_crv;
 mod frame_boxes;
 mod help_options;
@@ -71,9 +73,11 @@ mod insert;
 #[cfg(all(test, feature = "exact"))]
 mod interaction_kernel_tests;
 mod intersect;
+mod intersect_self;
 mod layercmds;
 mod layers_edit;
 mod library;
+mod match_props;
 mod measure;
 mod merge_srf;
 mod mesh_boundary;
@@ -989,6 +993,10 @@ pub const HOST_RUN_COMMANDS: [&str; 218] = [
     "RemapCPlane",
     "MakeHole",
     "RoundHole",
+    "Boss",
+    "Fin",
+    "IntersectSelf",
+    "MatchProperties",
     "SimplifyCrv",
     "MoveHole",
     "CopyHole",
@@ -1297,6 +1305,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 228] = [
     // OffsetNormal, started by name (catalog::HOST_ONLY).
     "offsetnormal",
     "roundhole",
+    // Curve > Curve from objects > Intersect self (#1462).
+    "intersectself",
     "simplifycrv",
     "movehole",
     "filletsrf",

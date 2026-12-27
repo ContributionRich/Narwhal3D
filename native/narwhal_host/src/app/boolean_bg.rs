@@ -56,6 +56,7 @@ pub(super) enum Commit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HostCmd {
     MakeHole,
+    Boss,
     Contour,
     MoveHole,
     CopyHole,
@@ -77,6 +78,7 @@ impl HostCmd {
     pub(super) fn name(self) -> &'static str {
         match self {
             HostCmd::MakeHole => "MakeHole",
+            HostCmd::Boss => "Boss",
             HostCmd::Contour => "Contour",
             HostCmd::MoveHole => "MoveHole",
             HostCmd::CopyHole => "CopyHole",
@@ -576,6 +578,7 @@ impl App {
         let msg = format!("{} cancelled: nothing changed", cmd.name());
         match cmd {
             HostCmd::MakeHole
+            | HostCmd::Boss
             | HostCmd::MoveHole
             | HostCmd::CopyHole
             | HostCmd::FilletSrf
@@ -605,6 +608,7 @@ impl App {
         match (cmd, r) {
             (
                 HostCmd::MakeHole
+                | HostCmd::Boss
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole
                 | HostCmd::FilletSrf
@@ -615,6 +619,7 @@ impl App {
             ) => self.shapec_hole_publish(Ok(built), prepared, Some(display)),
             (
                 HostCmd::MakeHole
+                | HostCmd::Boss
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole
                 | HostCmd::FilletSrf
