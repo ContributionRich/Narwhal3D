@@ -519,6 +519,17 @@ impl Camera {
     }
 
     /// Pans so the scene follows the pointer (pixels, y down).
+    /// Turns the view about its own direction (TiltView, #1464): the up vector goes
+    /// right-handed about it, so the picture turns anticlockwise. Eye and target stay.
+    pub fn tilt(&mut self, degrees: f64) {
+        let q = qmul(
+            self.rotation,
+            axis_angle([0.0, 0.0, -1.0], degrees.to_radians()),
+        );
+        let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        self.rotation = q.map(|x| x / n);
+    }
+
     pub fn pan(&mut self, dx: f64, dy: f64) {
         let s = 1.0 / self.pixels_per_unit();
         let x = rotate(self.rotation, [1.0, 0.0, 0.0]);

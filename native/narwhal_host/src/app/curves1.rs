@@ -64,6 +64,9 @@ mod insert_moved;
 // PolygonCount (#1456): a child module, so it shares this module's running-tool state.
 #[path = "polygon_count.rs"]
 mod polygon_count;
+// TiltView (#1464): a child module, so it shares this module's running-tool state.
+#[path = "tilt_view.rs"]
+mod tilt_view;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -113,6 +116,7 @@ pub(super) enum Kind {
     ExtendSrf,
     CenterMark,
     PolygonCount,
+    TiltView,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -168,6 +172,7 @@ const NAMES: [(&str, Kind); 45] = [
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
     ("PolygonCount", Kind::PolygonCount),
+    ("TiltView", Kind::TiltView),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -260,6 +265,8 @@ pub(super) struct Running {
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
+    /// TiltView's view and how far it is tilted.
+    tilt: Option<tilt_view::Session>,
     /// CenterMark's options.
     cmark: center_mark_cmd::Options,
     /// MergeSrf: its options and the document's tolerance.
@@ -708,6 +715,7 @@ impl Kind {
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
+            Kind::TiltView => tilt_view::options(r),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
@@ -848,6 +856,8 @@ impl Kind {
             Kind::CenterMark => "Select circles or arcs for center marks:",
             // OURS prompt (#1456).
             Kind::PolygonCount => "Select objects to count polygons of:",
+            // OURS prompts (#1464).
+            Kind::TiltView => tilt_view::prompt(r),
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -1062,6 +1072,7 @@ impl App {
             symmetry: Default::default(),
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
+            tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
@@ -1279,6 +1290,7 @@ impl App {
     /// Esc. MEASURED today (buttons_nav 02): "Lines cancelled", the controller's
     /// "<name> cancelled" (`Machine::cancel`).
     pub(super) fn curve_tool_escape(&mut self) -> Changed {
+        self.tilt_view_restore();
         let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
         let changed = self
             .crv_tool
@@ -1319,6 +1331,9 @@ impl App {
         }
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
+        }
+        if r.kind == Kind::TiltView {
+            return quiet();
         }
         if let (Kind::RemoveKnot, Some(id)) = (r.kind, r.first) {
             let Some(cam) = self.view_camera(x, y).copied() else {
@@ -1661,6 +1676,9 @@ impl App {
         }
         if kind.is_affine() {
             return self.xf_input(&text);
+        }
+        if kind == Kind::TiltView {
+            return self.tilt_view_input(&text);
         }
         if kind.is_mesh_pick() {
             return self.mesh_pick_input(&text);
