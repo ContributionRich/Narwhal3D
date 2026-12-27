@@ -712,7 +712,10 @@ pub const MAX_BLOCK_ROW_NESTED: usize = 32;
 /// relative to its base point, so the base point in definition coordinates is the origin and
 /// each instance's transform carries the placement.
 pub(crate) fn blocks(
+    doc: &Document,
     tool: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, &'static str> {
     narwhal_automation::catalog::validate_read(tool, args)?;
     let ids = doc.object_ids();
     if ids.len() as u64 > MAX_SCAN {

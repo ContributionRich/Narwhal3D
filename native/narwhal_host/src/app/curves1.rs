@@ -130,7 +130,7 @@ pub(super) enum Kind {
     OrientOnCrv,
 }
 
-const NAMES: [(&str, Kind); 45] = [
+const NAMES: [(&str, Kind); 53] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -900,10 +900,8 @@ impl Kind {
             | Kind::OrientOnCrv => "",
             Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
-            Kind::SrfPtGrid | Kind::Weight => "",
-            Kind::SrfPtGrid => "",
+            Kind::SrfPtGrid | Kind::Weight | Kind::PointsFromUV => "",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
-            Kind::SrfPtGrid | Kind::PointsFromUV => "",
         }
     }
     /// The mesh-part commands (`meshpick`).
@@ -1243,6 +1241,7 @@ impl App {
         }
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
+        }
         if r.kind == Kind::PointsFromUV {
             let ask = r.points_uv.prompt(r.first.is_some());
             return Some(prompt(&ask, &r.kind.options(r)));
@@ -1311,6 +1310,7 @@ impl App {
         }
         if r.kind == Kind::Connect {
             return self.connect_click(x, y);
+        }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
         }
@@ -1643,8 +1643,7 @@ impl App {
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
-            Kind::Align | Kind::SetPt => {
-            Kind::Align | Kind::Bend => {
+            Kind::Align | Kind::SetPt | Kind::Bend => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -1685,6 +1684,7 @@ impl App {
         }
         if kind == Kind::Weight {
             return self.weight_input(&text);
+        }
         if mesh_prims::is_mesh_prim(kind) {
             return self.mesh_prim_input(&text);
         }
@@ -1708,6 +1708,7 @@ impl App {
         }
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
+        }
         if kind == Kind::PointsFromUV && !r.points_uv.wants_face() {
             return self.points_uv_input(&text);
         }
@@ -2009,8 +2010,18 @@ impl App {
             }
             (Kind::Fair, _) => {
                 if let Err(e) = r.fair.set(value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::InsertControlPoint, _) => {
                 if let Err(e) = r.moved.set(opt, value) {
                     return self.curve_tool_say(e, false);

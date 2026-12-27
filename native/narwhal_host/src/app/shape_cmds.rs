@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 20] = [
+pub(super) const NAMES: [&str; 21] = [
     "NetworkSrf",
     "CurvatureGraph",
     "CurvatureGraphOff",
@@ -402,6 +402,7 @@ impl App {
         }
         if name == "IntersectSelf" && !picked.is_empty() {
             return Some(self.intersect_self_run(picked));
+        }
         if name == "LineThroughPt" && !picked.is_empty() {
             return Some(self.shapec_line_through(picked));
         }
