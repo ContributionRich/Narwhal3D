@@ -73,6 +73,9 @@ mod gcon;
 // ShowEnds (#1457): a child module, so it shares this module's running-tool state.
 #[path = "show_ends.rs"]
 mod show_ends;
+// RemoveMultiKnot (#91): a child module, so it shares this module's running-tool state.
+#[path = "remove_multi_knot.rs"]
+mod remove_multi_knot;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
@@ -110,6 +113,7 @@ pub(super) enum Kind {
     InsertControlPoint,
     InsertKink,
     RemoveKnot,
+    RemoveMultiKnot,
     RemoveControlPoint,
     ExtractSubCrv,
     DeleteSubCrv,
@@ -167,7 +171,7 @@ pub(super) enum Kind {
     Face3D,
 }
 
-const NAMES: [(&str, Kind); 64] = [
+const NAMES: [(&str, Kind); 65] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -177,6 +181,7 @@ const NAMES: [(&str, Kind); 64] = [
     ("InsertControlPoint", Kind::InsertControlPoint),
     ("InsertKink", Kind::InsertKink),
     ("RemoveKnot", Kind::RemoveKnot),
+    ("RemoveMultiKnot", Kind::RemoveMultiKnot),
     ("RemoveControlPoint", Kind::RemoveControlPoint),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
@@ -878,6 +883,7 @@ impl Kind {
                 "Point on curve near the knot to remove. Press Enter when done:"
             }
             Kind::RemoveKnot => "Select curve for knot removal:",
+            Kind::RemoveMultiKnot => "Select curves to simplify by their repeated knots:",
             // NEW (OURS prompts, #1291).
             Kind::RemoveControlPoint if r.first.is_some() => {
                 "Control point to remove. Press Enter when done:"
@@ -1250,6 +1256,7 @@ impl App {
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
             }
+            Kind::RemoveMultiKnot if !ids.is_empty() => return Some(self.remove_multi_knots(&ids)),
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -1758,6 +1765,7 @@ impl App {
                 let s = r.mesh_from_lines;
                 self.mesh_from_lines(&ids, s)
             }
+            Kind::RemoveMultiKnot => self.remove_multi_knots(&ids),
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)

@@ -237,6 +237,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("RemapCPlane", "Move objects from the current CPlane to another CPlane, keeping their CPlane coordinates."),
     ("RemoveControlPoint", "Remove control points from curves so that the curves change as little as possible."),
     ("RemoveFromGroup", "Remove selected objects from one existing group."),
+    ("RemoveMultiKnot", "Take repeated knots out of curves where the shape does not need them."),
     ("Reparameterize", "Give curves and untrimmed surfaces a new parameter domain; the shape stays exactly the same."),
     ("Rename", "Give one selected object a new name."),
     ("RevCloud", "Draw a revision cloud: pick points; each edge becomes exact arcs bulging outward."),
