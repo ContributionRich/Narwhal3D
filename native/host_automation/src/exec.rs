@@ -239,6 +239,54 @@ pub(crate) fn document_settings_refusal(doc: &Document, batch: &Batch) -> Option
     document_settings::plan_settings(&step.action, &current_document_settings(doc)).err()
 }
 
+/// The layer `id` and its ancestors.
+fn layer_chain(doc: &Document, id: Id) -> impl Iterator<Item = &Layer> + Clone {
+    std::iter::successors(doc.layer(id), |l| doc.layer(l.parent)).take(64)
+}
+
+/// Why an action cannot take this object: a block member, or locked or hidden itself or
+/// through its layer.
+fn available(doc: &Document, o: &Object) -> Result<(), &'static str> {
+    let layers = layer_chain(doc, o.attributes.layer);
+    match o.attributes.mode {
+        narwhal_host_document::MODE_BLOCK_MEMBER => Err("object_is_block_member"),
+        narwhal_host_document::MODE_LOCKED => Err("object_locked"),
+        narwhal_host_document::MODE_HIDDEN => Err("object_hidden"),
+        _ if layers.clone().any(|l| l.locked) => Err("object_locked"),
+        _ if layers.clone().any(|l| !l.visible) => Err("object_hidden"),
+        _ => Ok(()),
+    }
+}
+
+/// The first `attributes` step that cannot write its object, refused before review.
+pub(crate) fn attributes_refusal(doc: &Document, batch: &Batch) -> Option<(String, &'static str)> {
+    batch.steps.iter().find_map(|step| {
+        let Action::Attributes {
+            source, layer_id, ..
+        } = &step.action
+        else {
+            return None;
+        };
+        let check = || {
+            let o = Id::parse_uuid(source)
+                .and_then(|id| doc.object(id))
+                .ok_or("object_not_found")?;
+            available(doc, o)?;
+            let Some(target) = layer_id else {
+                return Ok(());
+            };
+            let target = Id::parse_uuid(target)
+                .filter(|id| doc.layer(*id).is_some())
+                .ok_or("layer_not_found")?;
+            if layer_chain(doc, target).any(|l| l.locked) {
+                return Err("target_layer_locked");
+            }
+            Ok(())
+        };
+        check().err().map(|code| (step.id.clone(), code))
+    })
+}
+
 /// The definition with exactly this name.
 fn block_named<'a>(doc: &'a Document, name: &str) -> Option<&'a BlockDefinition> {
     doc.blocks().iter().find(|b| b.name == name)
@@ -257,17 +305,8 @@ fn block_plan(doc: &Document, name: &str, object_ids: &[String]) -> Result<Vec<I
             let o = Id::parse_uuid(requested)
                 .and_then(|id| doc.object(id))
                 .ok_or("object_not_found")?;
-            let layers =
-                std::iter::successors(doc.layer(o.attributes.layer), |l| doc.layer(l.parent))
-                    .take(64);
-            match o.attributes.mode {
-                narwhal_host_document::MODE_BLOCK_MEMBER => Err("object_is_block_member"),
-                narwhal_host_document::MODE_LOCKED => Err("object_locked"),
-                narwhal_host_document::MODE_HIDDEN => Err("object_hidden"),
-                _ if layers.clone().any(|l| l.locked) => Err("object_locked"),
-                _ if layers.clone().any(|l| !l.visible) => Err("object_hidden"),
-                _ => Ok(o.id),
-            }
+            available(doc, o)?;
+            Ok(o.id)
         })
         .collect()
 }
@@ -951,15 +990,16 @@ fn construct(
             if let Some(v) = visible {
                 copy.attributes.visible = *v;
             }
+            // openNURBS compares user text keys without case: two spellings of one key
+            // would be merged in the saved file, so the written one takes its place.
             for (key, value) in user_text.iter().flatten() {
+                let folded = key.to_lowercase();
                 let list = &mut copy.attributes.user_strings;
-                match (list.iter().position(|(k, _)| k == key), value) {
-                    (Some(i), Some(v)) => list[i].1.clone_from(v),
-                    (Some(i), None) => {
-                        list.remove(i);
-                    }
-                    (None, Some(v)) => list.push((key.clone(), v.clone())),
-                    (None, None) => {}
+                let at = list.iter().position(|(k, _)| k.to_lowercase() == folded);
+                list.retain(|(k, _)| k.to_lowercase() != folded);
+                if let Some(v) = value {
+                    let at = at.unwrap_or(list.len()).min(list.len());
+                    list.insert(at, (key.clone(), v.clone()));
                 }
             }
             let closed = closed_of(&copy);

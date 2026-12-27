@@ -655,6 +655,9 @@ impl Action {
                 *angle_degrees,
                 tol,
             ),
+            Self::Attributes {
+                name: Some(name), ..
+            } if name.len() > ATTRIBUTE_NAME_MAX_BYTES => Err("attributes_name_over_96_bytes"),
             _ => {
                 if self.validate_inner(tol) {
                     Ok(())
@@ -683,7 +686,9 @@ impl Action {
                     || visible.is_some()
                     || user_text.is_some())
                     && name.as_ref().is_none_or(|n| {
-                        !n.trim().is_empty() && n.len() <= 96 && !n.chars().any(char::is_control)
+                        !n.trim().is_empty()
+                            && n.len() <= ATTRIBUTE_NAME_MAX_BYTES
+                            && !n.chars().any(char::is_control)
                     })
                     && layer_id.as_ref().is_none_or(|id| catalog::uuid(id))
             }
@@ -3033,6 +3038,20 @@ pub fn mcp_schema(name: &str) -> Value {
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
+/// Longest object name one `attributes` step may set.
+pub const ATTRIBUTE_NAME_MAX_BYTES: usize = 96;
+/// Whether `code` names the size limit an `attributes` step is over.
+pub fn is_attribute_limit_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "attributes_name_over_96_bytes"
+            | "user_text_over_16_keys"
+            | "user_text_keys_differ_only_by_case"
+            | "invalid_user_text_key_1_to_64_bytes"
+            | "user_text_value_over_1024_bytes"
+    )
+}
+
 /// Bounds of the attribute user text one `attributes` step may set or remove.
 pub const USER_TEXT_MAX_KEYS: usize = 16;
 pub const USER_TEXT_MAX_KEY_BYTES: usize = 64;
@@ -3042,7 +3061,11 @@ fn user_text_limits(edits: &BTreeMap<String, Option<String>>) -> Result<(), &'st
     if edits.len() > USER_TEXT_MAX_KEYS {
         return Err("user_text_over_16_keys");
     }
+    let mut folded = HashSet::with_capacity(edits.len());
     for (k, v) in edits {
+        if !folded.insert(k.to_lowercase()) {
+            return Err("user_text_keys_differ_only_by_case");
+        }
         if k.is_empty() || k.len() > USER_TEXT_MAX_KEY_BYTES || k.chars().any(char::is_control) {
             return Err("invalid_user_text_key_1_to_64_bytes");
         }
@@ -3653,6 +3676,17 @@ mod tests {
 
     #[test]
     fn user_text_edits_are_bounded_and_verified_against_the_receipt() {
+        let named = |n: usize| {
+            json!({"request_id":"n1","batch":{"label":"N","steps":[{"id":"a","name":"A","publish":true,
+                "replace":"12345678-1234-1234-1234-123456789abc","action":{"op":"attributes",
+                "source":"12345678-1234-1234-1234-123456789abc","name":"n".repeat(n)}}]}})
+        };
+        for (n, want) in [(96, Ok(())), (97, Err("attributes_name_over_96_bytes"))] {
+            assert_eq!(
+                validate_mcp("narwhal.model", named(n).as_object().unwrap()),
+                want
+            );
+        }
         let id = "00000000-0000-0000-0000-000000000001";
         let batch = |user_text: Value| -> Batch {
             serde_json::from_value(
@@ -3676,6 +3710,10 @@ mod tests {
             (0..17).map(|i| (format!("k{i}"), json!("v"))).collect();
         for (edits, code) in [
             (Value::Object(many), "user_text_over_16_keys"),
+            (
+                json!({"Key": "1", "key": "2"}),
+                "user_text_keys_differ_only_by_case",
+            ),
             (json!({"": "v"}), "invalid_user_text_key_1_to_64_bytes"),
             (
                 json!({"k".repeat(65): "v"}),

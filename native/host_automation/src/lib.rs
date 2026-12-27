@@ -389,7 +389,9 @@ impl HostAutomation {
                     return self.stage_extension(doc, facts, ext);
                 }
                 if let Err(code) = modeling::validate_mcp(tool, args) {
-                    if exec::is_document_settings_refusal(code) {
+                    if exec::is_document_settings_refusal(code)
+                        || modeling::is_attribute_limit_refusal(code)
+                    {
                         let req_id = args.get("request_id").and_then(Value::as_str);
                         let advice = self.advice(req_id, "refused", Some(code), true);
                         return Ok(
@@ -552,6 +554,13 @@ impl HostAutomation {
             let advice = self.advice(Some(&request_id), "refused", Some(code), true);
             return Ok(
                 json!({"status":"refused","applied":false,"code":code,"name":name,
+                "recovery_advice":advice}),
+            );
+        }
+        if let Some((step, code)) = exec::attributes_refusal(doc, &batch) {
+            let advice = self.advice(Some(&request_id), "refused", Some(code), true);
+            return Ok(
+                json!({"status":"refused","applied":false,"code":code,"step":step,
                 "recovery_advice":advice}),
             );
         }

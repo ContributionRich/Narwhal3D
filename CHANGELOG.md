@@ -4,6 +4,7 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **AI/MCP object attributes (native host, #1259):** a write of name, layer, colour or user text is now refused before review when the object is locked, hidden or part of a block definition, or the target layer is locked, and a value over a size limit is refused with the limit named.
 - **DeleteFaces (native host):** picked faces are removed from exact solids, polysurfaces and meshes in one Undo step. What is left of a solid is its own exact faces (a cylinder's side stays one cylindrical face) and becomes an open polysurface; picking every face deletes the object; a remainder that is no single shell stays as separate exact surfaces. SubD and face-loop picking are not implemented yet (#1484).
 - **GCon (native host):** two curves picked near their meeting ends report the end distance, the tangent difference in degrees, both radii of curvature and whether the curves are G0, G1 or G2, evaluated on the exact curves. The document does not change; G3 and G4 are not implemented yet (#1485).
 - **MeshEllipsoid and MeshTruncatedCone (native host):** closed polygon meshes with every vertex on the typed ellipsoid (centre and three axes) or truncated cone (base and top circles), with vertical and around face counts, in one Undo step. Other construction modes are not implemented yet (#1486, #1487).
