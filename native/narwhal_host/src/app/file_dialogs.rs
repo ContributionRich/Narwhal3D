@@ -75,11 +75,12 @@ pub fn import_filters() -> Vec<(String, Vec<String>)> {
     ]
 }
 
-/// export_commands.EXPORT_FILTERS.
+/// export_commands.EXPORT_FILTERS, and OURS: IGES (#969).
 pub fn export_filters() -> Vec<(String, Vec<String>)> {
     vec![
         row("3DM Models", &["3dm"]),
         row("STEP", &["step", "stp"]),
+        row("IGES", &["igs", "iges"]),
         row("STL (Stereolithography)", &["stl"]),
         row("Wavefront OBJ", &["obj"]),
         row("AutoCAD DXF", &["dxf"]),
@@ -287,7 +288,7 @@ pub(crate) mod tests {
         ] {
             assert!(r[3].filters[0].1.contains(&ext.to_string()), "{ext}");
         }
-        assert_eq!(r[4].filters.len(), 9);
+        assert_eq!(r[4].filters.len(), 10);
         assert_eq!(r[4].file_name.as_deref(), Some("Untitled.3dm"));
         assert_eq!(r[5].filters[0].1, ["png", "jpg", "jpeg", "pdf"]);
     }

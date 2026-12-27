@@ -18,7 +18,7 @@
 //!   Enter keeps it.
 //! * OptionsImport / OptionsExport: the Alias scope only (the command catalog's alias
 //!   table), the same `alias=macro` text and atomic import as `alias_table.py`.
-use super::{App, Changed};
+use super::{iges_export, App, Changed};
 use narwhal_command_core::layer_commands as lc;
 use narwhal_command_core::other_commands::mode_plan as mp;
 use narwhal_command_core::protocol::{
@@ -39,6 +39,7 @@ pub(super) enum Kind {
     SetDocumentUserText,
     OptionsImport,
     OptionsExport,
+    IgesExport,
     ShowSelected,
     UnlockSelected,
     SetLayerToObject,
@@ -47,7 +48,7 @@ pub(super) enum Kind {
     SelLayerNumber,
 }
 
-const KINDS: [(&str, Kind); 15] = [
+const KINDS: [(&str, Kind); 16] = [
     ("SetSnap", Kind::SetSnap),
     ("SetOrtho", Kind::SetOrtho),
     ("ProjectOsnap", Kind::ProjectOsnap),
@@ -57,6 +58,7 @@ const KINDS: [(&str, Kind); 15] = [
     ("SetDocumentUserText", Kind::SetDocumentUserText),
     ("OptionsImport", Kind::OptionsImport),
     ("OptionsExport", Kind::OptionsExport),
+    (iges_export::NAME, Kind::IgesExport),
     ("ShowSelected", Kind::ShowSelected),
     ("UnlockSelected", Kind::UnlockSelected),
     ("SetLayerToObject", Kind::SetLayerToObject),
@@ -126,7 +128,7 @@ fn descriptor(
     }))
 }
 
-fn protocol(kind: Kind, name: &str) -> Protocol {
+fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
     use StepKind::{Objects, ObjectsMulti, Text};
     let toggles = |a: &str, b: &str| vec![mode(a), mode(b), mode("Toggle")];
     match kind {
@@ -172,6 +174,14 @@ fn protocol(kind: Kind, name: &str) -> Protocol {
             name,
             &[("Alias file path:", Text)],
             Vec::new(),
+            0,
+            false,
+            false,
+        ),
+        Kind::IgesExport => descriptor(
+            name,
+            &[(iges_export::PROMPT, Text)],
+            iges_export::option_specs(iges),
             0,
             false,
             false,
@@ -227,7 +237,7 @@ fn protocol(kind: Kind, name: &str) -> Protocol {
 }
 
 /// `os.path.abspath(os.path.expanduser(text.strip().strip('"')))`.
-fn user_path(text: &str) -> std::path::PathBuf {
+pub(super) fn user_path(text: &str) -> std::path::PathBuf {
     let t = text.trim().trim_matches('"');
     let expanded = match t.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
@@ -318,7 +328,7 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
-        let mut proto = protocol(kind, name);
+        let mut proto = protocol(kind, name, &self.iges);
         let selection = self.nzc_ctx_selection();
         let ctx = Context {
             selection: &selection,
@@ -478,8 +488,31 @@ impl App {
                 return quiet();
             }
         }
-        let (step, event) = r.proto.feed_text_with_option_event(line, &ctx);
+        if r.kind == Kind::IgesExport && text.is_empty() && !r.proto.has_pending_option() {
+            return match self.iges_choose() {
+                Ok(Some(path)) => {
+                    let m = self.iges_write(&path);
+                    let m = m.unwrap_or_else(|e| format!("{}: {e}", iges_export::NAME));
+                    self.nzc_end(Some(m), false)
+                }
+                Ok(None) => self.nzc_cancel(),
+                Err(e) => {
+                    self.hud.cmd.message(format!("{}: {e}", iges_export::NAME));
+                    self.nzc_ask();
+                    quiet()
+                }
+            };
+        }
+        let (mut step, event) = r.proto.feed_text_with_option_event(line, &ctx);
         match event {
+            Some(OptionEvent::Set(o, v)) if r.kind == Kind::IgesExport => {
+                let mut r = self.nzc.take().expect("running");
+                if let Some(refused) = self.iges_option_set(&mut r.proto, &o, &v) {
+                    step.message = Some(refused);
+                }
+                self.nzc = Some(r);
+                self.nzc_step(step)
+            }
             Some(OptionEvent::Set(o, Value::Text(v)))
                 if r.kind == Kind::OneLayerOn && o == "Select" =>
             {
@@ -605,6 +638,10 @@ impl App {
             }
             Kind::OptionsImport => Ok((self.nzc_options_import(&text_arg(&p, 0)), false)),
             Kind::OptionsExport => Ok((self.nzc_options_export(&text_arg(&p, 0)), false)),
+            Kind::IgesExport => self
+                .iges_write_typed(&text_arg(&p, 0))
+                .map(|m| (m, false))
+                .map_err(|e| format!("{name}: {e}")),
             Kind::ShowSelected | Kind::UnlockSelected => {
                 let ids: Vec<hd::Id> = names_arg(&p, 0)
                     .iter()

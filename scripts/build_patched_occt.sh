@@ -31,7 +31,7 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || {
   echo "error: building the patched OCCT kernel needs cmake and ninja" >&2; exit 2; }
 
 REVISION="$(git -C "$SOURCE" rev-parse HEAD 2>/dev/null || echo unknown)"
-STAMP="revision $REVISION series $(sha256sum "$SERIES" | cut -d' ' -f1) rpath origin"
+STAMP="revision $REVISION series $(sha256sum "$SERIES" | cut -d' ' -f1) rpath origin TKDEIGES"
 if [[ -f "$DEST/STAMP" && "$(cat "$DEST/STAMP")" == "$STAMP" && -f "$DEST/lib/libTKernel.so" ]]; then
   echo "patched OCCT is current: $DEST"
   exit 0
@@ -44,7 +44,8 @@ rm -rf "$DEST/src/.git"
 "$ROOT/scripts/source_tools.sh" occt-patches apply --source "$DEST/src"
 
 TOOLKITS=(TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool
-          TKShHealing TKFillet TKOffset TKMesh TKHLR TKBinL TKBin TKDE TKXSBase TKDESTEP)
+          TKShHealing TKFillet TKOffset TKMesh TKHLR TKBinL TKBin TKDE TKXSBase TKDESTEP
+          TKDEIGES)
 cmake -G Ninja -S "$DEST/src" -B "$DEST/build" -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_MODULE_Visualization=OFF -DBUILD_MODULE_Draw=OFF -DUSE_FREETYPE=OFF -DUSE_TK=OFF \
   -DUSE_TCL=OFF -DUSE_OPENGL=OFF -DUSE_XLIB=OFF -DBUILD_DOC_Overview=OFF \
@@ -52,7 +53,8 @@ cmake -G Ninja -S "$DEST/src" -B "$DEST/build" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic-functions" >/dev/null
 ninja -C "$DEST/build" -j "$JOBS" "${TOOLKITS[@]}"
 ln -sfn build/lin64/gcc/lib "$DEST/lib"
-[[ -f "$DEST/lib/libTKernel.so" && -f "$DEST/lib/libTKDESTEP.so" ]] || {
+[[ -f "$DEST/lib/libTKernel.so" && -f "$DEST/lib/libTKDESTEP.so" &&
+   -f "$DEST/lib/libTKDEIGES.so" ]] || {
   echo "error: the patched OCCT build produced no libraries in $DEST/lib" >&2; exit 1; }
 printf '%s\n' "$STAMP" > "$DEST/STAMP"
 echo "patched OCCT built: $DEST (source $DEST/src, libraries $DEST/lib)"

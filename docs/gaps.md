@@ -191,7 +191,7 @@ Viewport layout/state-machine work is deferred until it has dedicated integratio
 | DXF | Partial | Blocks, text, bulges, styles, richer entities, surfaces/solids, options |
 | SVG/PDF/AI | Partial | Page selection, fill/text policy, portable converter availability |
 | OBJ/STL | Partial | Unit confirmation/sidecars, explicit deviation reporting, richer mesh options |
-| IGES/DWG and other formats | Missing/deferred | Licensing, exactness, units, topology, and round-trip contract first |
+| IGES import, DWG and other formats | Missing/deferred (the native host exports exact IGES) | Licensing, exactness, units, topology, and round-trip contract first |
 | Print | Partial | Physical printers, window selection, margins, positioning, line types, layouts, text/mesh/point output |
 
 ## Platform and packaging

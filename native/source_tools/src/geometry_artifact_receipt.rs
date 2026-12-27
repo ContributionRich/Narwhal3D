@@ -27,7 +27,7 @@ use std::{
 };
 
 pub const ABI: u64 = 4;
-pub const REQUIRED_CAPABILITIES: u64 = (1 << 13) - 1;
+pub const REQUIRED_CAPABILITIES: u64 = (1 << 14) - 1;
 pub const SOURCE_RECEIPT: &str = "geometry-core-source.json";
 pub const DEFAULT_LIBRARY: &str = "libnarwhal_geometry_core.so";
 
@@ -55,6 +55,7 @@ pub const EXPORTS: [&str; 74] = [
     "narwhal_geometry_core_display_edge_ids_v1",
     "narwhal_geometry_core_step_export_v1",
     "narwhal_geometry_core_step_compound_export_v1",
+    "narwhal_geometry_core_iges_export_v1",
     "narwhal_geometry_core_sweep1_freeform_approx_v1",
     "narwhal_geometry_core_sweep1_parallel_v1",
     "narwhal_geometry_core_surface_properties_v1",
@@ -108,7 +109,7 @@ pub const EXPORTS: [&str; 74] = [
     "narwhal_geometry_core_bevel_sections_v1",
 ];
 
-pub const REQUIRED_SOURCE: [&str; 38] = [
+pub const REQUIRED_SOURCE: [&str; 40] = [
     ".gitignore",
     "Cargo.lock",
     "Cargo.toml",
@@ -127,6 +128,7 @@ pub const REQUIRED_SOURCE: [&str; 38] = [
     "cpp/recipe_bevels.inc",
     "cpp/recipe_profiles.inc",
     "cpp/step_adapter.inc",
+    "cpp/iges_adapter.inc",
     "cpp/recipe_surfaces.inc",
     "cpp/sweep_adapter.inc",
     "include/narwhal_geometry_core.h",
@@ -145,6 +147,7 @@ pub const REQUIRED_SOURCE: [&str; 38] = [
     "src/recipe_bevels.rs",
     "src/recipe_profiles.rs",
     "src/step.rs",
+    "src/iges.rs",
     "src/recipe_surfaces.rs",
     "src/surfacing.rs",
 ];
@@ -548,7 +551,7 @@ mod tests {
     fn metadata_carries_exact_literals() {
         let m = metadata();
         assert_eq!(m["abi"], 4);
-        assert_eq!(m["required_capabilities"], 8191);
+        assert_eq!(m["required_capabilities"], 16383);
         assert_eq!(m["exports"], exports_value());
         assert_eq!(EXPORTS.len(), 74);
         assert_eq!(

@@ -120,6 +120,17 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_iges_export_v1(
+            inputs: *const *const u8,
+            lengths: *const usize,
+            count: usize,
+            options: *const u8,
+            options_length: usize,
+            output: *mut u8,
+            capacity: usize,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_step_compound_export_v1(
             inputs: *const *const u8,
             lengths: *const usize,
@@ -1137,6 +1148,47 @@ pub fn step_export(masters: &[&[u8]], unit: &str) -> Result<Vec<u8>> {
 #[cfg(not(has_geometry_core))]
 pub fn step_export(_: &[&[u8]], _: &str) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
+}
+
+/// Exact shapes as one IGES file (geometry_core's IGES options as JSON). The error is its
+/// refusal: `{"object": index or null, "reason": text}`.
+#[cfg(has_geometry_core)]
+pub fn iges_export(shapes: &[&[u8]], options: &str) -> std::result::Result<Vec<u8>, String> {
+    let ptrs: Vec<*const u8> = shapes.iter().map(|m| m.as_ptr()).collect();
+    let lens: Vec<usize> = shapes.iter().map(|m| m.len()).collect();
+    let mut detail = [0u8; 1024];
+    let mut call = |out: *mut u8, capacity: usize| {
+        let n = unsafe {
+            sys::narwhal_geometry_core_iges_export_v1(
+                ptrs.as_ptr(),
+                lens.as_ptr(),
+                ptrs.len(),
+                options.as_ptr(),
+                options.len(),
+                out,
+                capacity,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if n > 0 {
+            return Ok(n as usize);
+        }
+        let end = detail.iter().position(|b| *b == 0).unwrap_or(0);
+        Err(match std::str::from_utf8(&detail[..end]) {
+            Ok(text) if !text.is_empty() => text.to_string(),
+            _ => format!("IGES export: geometry-core failure {n}"),
+        })
+    };
+    let mut out = vec![0u8; call(std::ptr::null_mut(), 0)?];
+    if call(out.as_mut_ptr(), out.len())? != out.len() {
+        return Err("IGES export: the result size changed".into());
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn iges_export(_: &[&[u8]], _: &str) -> std::result::Result<Vec<u8>, String> {
+    Err(NOT_BUILT.into())
 }
 
 /// A STEP file's top-level pieces (solids, shells, faces, edges) as exact BinTools shapes,

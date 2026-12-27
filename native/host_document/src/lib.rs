@@ -41,12 +41,14 @@ pub type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);
 
 pub use history::{HistorySteps, HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
+mod iges;
 mod io;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
 pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
+pub use iges::IgesOptions;
 pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
 pub use properties::{CurveFacts, ExtrusionFacts, GeometryFacts, Representation, WhatReport};
 mod narwhal;

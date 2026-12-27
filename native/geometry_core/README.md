@@ -538,6 +538,30 @@ requiring Python OCP.
 the given unit, and restores OCCT's process-global unit statics. It reproduces
 `occt_backend.export_step` byte for byte apart from the header timestamp.
 
+## Native IGES export (capability bit 13)
+
+`narwhal_geometry_core_iges_export_v1` (`src/iges.rs`, `cpp/iges_adapter.inc`) writes exact
+BinTools shapes as one IGES file. `options` is a JSON object with exactly these keys:
+
+| key | value |
+| --- | --- |
+| `version` | `1` |
+| `type` | `"solids"`: entity 186 with analytic surfaces (190 to 198); `"surfaces"`: trimmed surfaces (144) |
+| `model_unit`, `file_unit` | a STEP unit name (`MM`, `INCH`, ...); the numbers are converted |
+| `resolution` | the header's tolerance, in model units |
+| `author`, `organization`, `file_name` | plain ASCII, at most 120 characters |
+| `notes` | start-section lines |
+| `colors` | per shape `[r, g, b]` (0 to 255) or `null` (entity 314) |
+| `max_degree` | 1 to 25 or `null`: a shape that needs a higher spline degree is refused |
+| `line_ending` | `"lf"` or `"crlf"` |
+
+Loose faces are trimmed surfaces in both types; edges and vertices are curves and points. OCCT's
+writer fits a complete ellipse and an offset curve approximately. A complete ellipse is replaced
+by its exact rational form first; an offset curve, and a surface swept from either, are refused.
+Curves in the parameter space of a face may still be refitted, as in STEP. Numbers have 16
+significant digits. The date is always the Unix epoch, and OCCT's default author (the operating
+system's user name) is never written.
+
 ## Document masters for the native host (additive ABI-4 exports)
 
 `src/document_master.rs` + `cpp/document_master.inc` serve `native/host_document`, which

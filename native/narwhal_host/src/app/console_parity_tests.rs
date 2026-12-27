@@ -197,6 +197,10 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ChangeLayer" => "Layer name or path",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",
             "Export" => "Export",
+            "IGESExport" => {
+                assert!(a.prompt().starts_with("IGES file name"));
+                ""
+            }
             "UnifyMeshNormals"
             | "CullDegenerateMeshFaces"
             | "RebuildMeshNormals"

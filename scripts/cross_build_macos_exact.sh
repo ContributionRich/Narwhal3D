@@ -97,10 +97,10 @@ actual=$(git -C "$OCCT_SOURCE" rev-parse HEAD 2>/dev/null || echo none)
 [[ $actual == "$OCCT_COMMIT" ]] || {
   echo "error: $OCCT_SOURCE is at $actual, expected OCCT V8_0_1 $OCCT_COMMIT" >&2; exit 2; }
 SRC_STAMP="occt $OCCT_COMMIT series $(sha256sum "$SERIES" | cut -d' ' -f1)"
-STAMP="occt $OCCT_COMMIT series $(sha256sum "$SERIES" | cut -d' ' -f1) $TARGET $("$CXX" -dumpversion) $MACOSX_DEPLOYMENT_TARGET install-rpath @loader_path"
+STAMP="occt $OCCT_COMMIT series $(sha256sum "$SERIES" | cut -d' ' -f1) $TARGET $("$CXX" -dumpversion) $MACOSX_DEPLOYMENT_TARGET install-rpath @loader_path TKDEIGES"
 OCCT_SRC=$WORK/occt-src
 OCCT_BUILD=$WORK/occt-build-$ARCH
-TOOLKITS=(TKBin TKFillet TKOffset TKDESTEP TKXSBase TKDE TKBool TKHLR TKMesh TKBO TKShHealing
+TOOLKITS=(TKBin TKFillet TKOffset TKDESTEP TKDEIGES TKXSBase TKDE TKBool TKHLR TKMesh TKBO TKShHealing
           TKGeomAlgo TKPrim TKTopAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
 if [[ -f $OCCT_BUILD/STAMP && $(cat "$OCCT_BUILD/STAMP") == "$STAMP" ]]; then
   log "patched OCCT for $TARGET is current"

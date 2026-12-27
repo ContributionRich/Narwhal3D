@@ -41,7 +41,7 @@ log() { printf '== %s\n' "$*" >&2; }
 actual=$(git -C "$OCCT_SOURCE" rev-parse HEAD 2>/dev/null || echo none)
 [[ $actual == "$OCCT_COMMIT" ]] || {
   echo "error: $OCCT_SOURCE is at $actual, expected OCCT V8_0_1 $OCCT_COMMIT" >&2; exit 2; }
-STAMP="occt $OCCT_COMMIT series $(sha256sum "$SERIES" | cut -d' ' -f1) $("$CXX" -dumpversion) static"
+STAMP="occt $OCCT_COMMIT series $(sha256sum "$SERIES" | cut -d' ' -f1) $("$CXX" -dumpversion) static TKDEIGES"
 OCCT_SRC=$WORK/occt-src
 OCCT_LIB=$WORK/occt-build/win64/gcc/lib
 if [[ -f $WORK/occt-build/STAMP && $(cat "$WORK/occt-build/STAMP") == "$STAMP" ]]; then
@@ -63,11 +63,12 @@ else
     -DUSE_FREETYPE=OFF -DUSE_FREEIMAGE=OFF -DUSE_OPENGL=OFF -DUSE_GLES2=OFF -DUSE_D3D=OFF \
     -DUSE_TBB=OFF -DUSE_VTK=OFF -DUSE_TK=OFF -DUSE_TCL=OFF -DUSE_XLIB=OFF \
     -DBUILD_DOC_Overview=OFF "${modules[@]}" \
-    "-DBUILD_ADDITIONAL_TOOLKITS=TKBin;TKFillet;TKOffset;TKDESTEP;TKXSBase;TKDE;TKBool;TKHLR;TKMesh;TKBO;TKShHealing;TKGeomAlgo;TKPrim;TKTopAlgo;TKBRep;TKGeomBase;TKG3d;TKG2d;TKMath;TKernel" \
+    "-DBUILD_ADDITIONAL_TOOLKITS=TKBin;TKFillet;TKOffset;TKDESTEP;TKDEIGES;TKXSBase;TKDE;TKBool;TKHLR;TKMesh;TKBO;TKShHealing;TKGeomAlgo;TKPrim;TKTopAlgo;TKBRep;TKGeomBase;TKG3d;TKG2d;TKMath;TKernel" \
     >"$WORK/occt-configure.log"
   log "building OCCT ($JOBS jobs)"
   ninja -C "$WORK/occt-build" -j "$JOBS" >"$WORK/occt-build.log"
-  [[ -f $OCCT_LIB/libTKernel.a && -f $OCCT_LIB/libTKDESTEP.a ]] || {
+  [[ -f $OCCT_LIB/libTKernel.a && -f $OCCT_LIB/libTKDESTEP.a &&
+     -f $OCCT_LIB/libTKDEIGES.a ]] || {
     echo "error: no static OCCT archives in $OCCT_LIB" >&2; exit 1; }
   printf '%s\n' "$STAMP" >"$WORK/occt-build/STAMP"
 fi

@@ -15,7 +15,7 @@ pub const DEFAULT_MESH_ANGLE_DEG: f64 = 15.0;
 const EXPORT_WELD_TOL: f64 = 1e-7;
 
 /// openNURBS classes with an exact brep form (faces on their own surfaces).
-const EXACT_CLASSES: [&str; 6] = [
+pub(crate) const EXACT_CLASSES: [&str; 6] = [
     "ON_Brep",
     "ON_Extrusion",
     "ON_NurbsSurface",
@@ -25,7 +25,7 @@ const EXACT_CLASSES: [&str; 6] = [
 ];
 
 /// openNURBS curve and point classes STEP export writes as exact edges/wires and vertices.
-const CURVE_CLASSES: [&str; 7] = [
+pub(crate) const CURVE_CLASSES: [&str; 7] = [
     "ON_NurbsCurve",
     "ON_LineCurve",
     "ON_ArcCurve",
@@ -57,7 +57,7 @@ pub fn step_unit(units: u32) -> Result<&'static str> {
     })
 }
 
-fn label(o: &Object) -> String {
+pub(crate) fn label(o: &Object) -> String {
     if o.attributes.name.is_empty() {
         o.id.to_uuid_string()
     } else {
@@ -213,7 +213,7 @@ impl Document {
             self.units().1,
         ))
     }
-    fn exact_shape(&self, id: Id) -> Result<Vec<u8>> {
+    pub(crate) fn exact_shape(&self, id: Id) -> Result<Vec<u8>> {
         let nhf = crate::ffi::nhf_topology(&self.geometry_archive(id)?)?;
         occt::exact_shape_from_nhf2(&nhf, self.units().1)
     }
@@ -454,7 +454,7 @@ fn latin1(name: &str) -> Result<Vec<u8>> {
 
 /// The app writes into `<path>.saving-<pid>.tmp` and renames, so a failed export never
 /// leaves a half-written file at `path`.
-fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = std::path::PathBuf::from(format!(
         "{}.saving-{}.tmp",
         path.display(),

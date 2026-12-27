@@ -308,7 +308,7 @@ pub fn configure_occt(source: &Path, work: &Path) -> Result<()> {
     ] {
         c.arg(format!("-DBUILD_MODULE_{module}=OFF"));
     }
-    c.arg("-DBUILD_ADDITIONAL_TOOLKITS=TKBin;TKFillet;TKOffset;TKDESTEP;TKXSBase;TKDE;TKBool;TKHLR;TKMesh;TKBO;TKShHealing;TKGeomAlgo;TKPrim;TKTopAlgo;TKBRep;TKGeomBase;TKG3d;TKG2d;TKMath;TKernel");
+    c.arg("-DBUILD_ADDITIONAL_TOOLKITS=TKBin;TKFillet;TKOffset;TKDESTEP;TKDEIGES;TKXSBase;TKDE;TKBool;TKHLR;TKMesh;TKBO;TKShHealing;TKGeomAlgo;TKPrim;TKTopAlgo;TKBRep;TKGeomBase;TKG3d;TKG2d;TKMath;TKernel");
     let text = output(&mut c)?;
     fs::write(work.join("configure.log"), text)?;
     println!(
