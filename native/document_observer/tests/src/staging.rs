@@ -1,11 +1,11 @@
 //! Observer packaging admission for the qualification tools.
 //!
 //! The admission and staging logic lives in one place, `narwhal-source-tools`
-//! (`windows_assemble::{validate_observer_for_sdk, stage_observer_for_sdk}`), which
+//! (`observer_stage::{validate_observer_for_sdk, stage_observer_for_sdk}`), which
 //! the release assemblers use as well. This module only re-exports it under the
 //! names the qualify/lifetime/gate tools and their contract tests use.
 
-use narwhal_source_tools::windows_assemble as release;
+use narwhal_source_tools::observer_stage as release;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{

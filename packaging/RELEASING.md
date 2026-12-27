@@ -72,11 +72,10 @@ updater cannot migrate itself to an EXE-only release.
 
 - Preserve MSVC runtime/OCCT ABI compatibility. The independent Rust bootstrap may
   use a GNU toolchain because it launches, rather than links, those applications.
-- Existing runtime/ZIP tooling: `scripts/build_windows_preview.ps1`,
-  `scripts/source_tools.sh windows-release assemble|verify` (Rust:
-  `native/source_tools/src/windows_assemble.rs`, `windows_release.rs`).
-  `-ResumePackaging` requires verified reusable inputs; `-RebuildRuntime` retains
-  compiler objects. The builder's default clean path is not routine maintenance.
+- Windows release build: `scripts/build_windows_release_exact.sh` (Linux cross build from the
+  patched kernel; `windows-release assemble-exact|verify-exact`, Rust:
+  `native/source_tools/src/windows_exact.rs`). The legacy `windows-release verify`
+  (`windows_release.rs`) still checks already published legacy packages.
 - Bootstrap source: `packaging/windows/portable/`. Build a Windows stub and a host
   packer from the same source. The portable executable's `release-orchestrate`
   subcommand (`packaging/windows/portable/src/portable_exe_orchestration.rs`,

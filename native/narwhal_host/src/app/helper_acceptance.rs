@@ -433,11 +433,12 @@ fn retired_app_drawn_patch_is_absent_from_all_runtime_build_paths() {
     for path in [
         "blender_patches/app_drawn.patch",
         "blender_patches/apply_app_drawn.py",
+        // The legacy Windows preview builder was retired with the Python-hosted bundle.
+        "scripts/build_windows_preview.ps1",
     ] {
         assert!(!root.join(path).exists(), "retired patch restored: {path}");
     }
     for path in [
-        "scripts/build_windows_preview.ps1",
         "native/source_tools/src/linux_release.rs",
         "native/source_tools/src/source_sets.rs",
         "native/source_tools/src/publication.json",

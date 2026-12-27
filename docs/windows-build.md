@@ -193,23 +193,14 @@ After restarting, run the collector again and return the new collection ZIP.
 
 ## Build a new engineering candidate
 
-The fresh report determines the exact bootstrap route. When Visual Studio C++, Git, CMake,
-Ninja, long paths, free disk and a pagefile are ready, download
-[`scripts/build_windows_preview.ps1`](../scripts/build_windows_preview.ps1) to the Desktop and run:
-
-```powershell
-Set-Location ([Environment]::GetFolderPath('Desktop'))
-$Revision = "PASTE_THE_40_CHARACTER_PUBLIC_SOURCE_COMMIT"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_windows_preview.ps1 `
-  -NarwhalRevision $Revision `
-  -Version 0.4.7
-```
-
-It builds the native host `narwhal-host.exe` (features exact + dialogs), the welcome supervisor
-and the native cores with Rust/MSVC; no runtime interpreter is built, bundled or executed. Return
-the ZIP files it names; `scripts/source_tools.sh windows-release verify` (Rust:
-`native/source_tools/src/windows_release.rs`) qualifies the package. The shipping 0.4.7 ZIP passed those gates as recorded above; that result does not certify a newly assembled candidate. The Blender-based Windows
-runtime builder was deleted with the Blender host (gate 51).
+Windows release candidates are built on Linux from the patched kernel only: see
+"Exact native host release (built on Linux)" below. The former native-Windows MSVC preview
+builder (`scripts/build_windows_preview.ps1`, `windows-release assemble`) was retired with the
+legacy Python-hosted bundle; `scripts/source_tools.sh windows-release verify` (Rust:
+`native/source_tools/src/windows_release.rs`) still verifies already published legacy packages.
+The shipping 0.4.7 ZIP passed those gates as recorded above;
+that result does not certify a newly assembled candidate.
+The Blender-based Windows runtime builder was deleted with the Blender host (gate 51).
 
 Code signing is a separate release credential. An unsigned preview can be tested, but Windows SmartScreen may warn when it is launched.
 
@@ -248,7 +239,4 @@ shortcut and `.3dm` open command start `app\runtime\windows-x86_64\bin\narwhal-w
 `scripts/qualify_windows_installer.sh` installs it silently in a private prefix, starts that
 target (geometry core resolved, host preflight passes), uninstalls and fails on anything left.
 
-Not done: the legacy
-`windows-release assemble`/`verify` format is not produced (it requires the document-observer
-`.pyd` paired with a qualified Windows Python host, i.e. the retired Blender-era payload);
-MSVC, code signing, physical-GPU acceptance, byte reproducibility across build directories.
+Not done: MSVC, code signing, physical-GPU acceptance, byte reproducibility across build directories.

@@ -65,7 +65,7 @@ impl TempFixture {
         fs::write(&core, b"core packaging fixture").unwrap();
         let receipt = directory.join("build.json");
         let native_sources: Map<String, Value> =
-            narwhal_source_tools::windows_assemble::OBSERVER_ABI_SOURCES
+            narwhal_source_tools::observer_stage::OBSERVER_ABI_SOURCES
                 .iter()
                 .map(|rel| {
                     let path = source.join(rel);
@@ -705,7 +705,7 @@ fn observer_stage_cli_validates_and_stages_end_to_end() {
     let fx = TempFixture::new();
     let (directory, core) = fx.windows_pair();
     let arg = |p: &Path| p.to_string_lossy().into_owned();
-    let run = |args: &[String]| narwhal_source_tools::windows_assemble::observer_stage_main(args);
+    let run = |args: &[String]| narwhal_source_tools::observer_stage::observer_stage_main(args);
     let stage = |app: &Path, sdk: &str| {
         run(&[
             "stage".into(),

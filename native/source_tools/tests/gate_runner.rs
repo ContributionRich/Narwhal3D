@@ -566,7 +566,7 @@ fn lean_skips_selects_exactly_the_reviewed_suites() {
         (
             "full",
             "packaging",
-            "packaging: assemble Windows release",
+            "Rust platform-core Windows release",
             false,
         ),
         ("lean", "mirror-build", "anything", true),
@@ -578,7 +578,7 @@ fn lean_skips_selects_exactly_the_reviewed_suites() {
         (
             "lean",
             "packaging",
-            "packaging: assemble Windows release",
+            "Rust platform-core Windows release",
             true,
         ),
         (

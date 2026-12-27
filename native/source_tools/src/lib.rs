@@ -14,6 +14,7 @@ pub mod linux_native_build;
 pub mod linux_native_host;
 pub mod linux_release;
 pub mod memory_bound;
+pub mod observer_stage;
 pub mod occt_patches;
 pub mod pdf_bundle;
 pub mod pe_appicon;

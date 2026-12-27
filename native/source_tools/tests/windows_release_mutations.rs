@@ -1,4 +1,4 @@
-//! Real mutants of the Rust Windows release verifier and assembler (the port of
+//! Real mutants of the Rust Windows release verifier and the document observer staging (the port of
 //! the inspect/patch mutants the Python suites ran). Each mutant must turn the
 //! unit tests RED, and the restored source must pass again.
 mod mutation_build;
@@ -54,25 +54,15 @@ const MUTANTS: &[(&str, &str, &str)] = &[
         "if false && receipt != expected {",
     ),
     (
-        "windows_assemble.rs",
+        "observer_stage.rs",
         "|| record[\"host\"][\"sha256\"] != json!(host_hash)",
         "|| false",
-    ),
-    (
-        "windows_assemble.rs",
-        "parts.contains(&\"..\") || parts.is_empty()",
-        "parts.is_empty()",
     ),
     // A3: the native host must carry the exact + dialogs release marker.
     (
         "windows_release.rs",
         "\"narwhal-host.exe\" if !contains(&data, HOST_BUILD_FEATURES_MARKER) => {",
         "\"narwhal-host.exe\" if false => {",
-    ),
-    (
-        "windows_assemble.rs",
-        "if !contains(&data, HOST_BUILD_FEATURES_MARKER) {",
-        "if false {",
     ),
     // A3: a stale Blender runtime is refused, not merely no longer required.
     (
@@ -107,8 +97,9 @@ fn windows_release_guards_are_red_then_restored_green() {
             "--target-dir",
             &target.display().to_string(),
             "--lib",
-            "windows_release::tests::",
             "--",
+            "windows_release::tests::",
+            "observer_stage::tests::",
             // Reads the whole repository, which the scratch copy does not hold.
             "--skip",
             "pinned_protocols_are_those_of_their_producers",

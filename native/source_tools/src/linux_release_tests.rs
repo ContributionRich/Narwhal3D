@@ -6,9 +6,9 @@
 //! Tests named `repo_*` read the checkout and are skipped by the mutation copy.
 use super::*;
 use crate::linux_assemble::*;
+use crate::observer_stage::{stage_observer, validate_observer, OBSERVER_SDIST};
 use crate::release_common::ui_core_exports;
 use crate::ui_core_probe::*;
-use crate::windows_assemble::{stage_observer, validate_observer, OBSERVER_SDIST};
 use std::cell::RefCell;
 use std::os::unix::fs::symlink;
 
@@ -1434,7 +1434,7 @@ fn appimage_checksum_and_name_are_exact() {
 
 fn observer_fixture(root: &Path) -> (PathBuf, PathBuf, Value) {
     let source = root.join("source");
-    for path in crate::windows_assemble::OBSERVER_COMPACT_SOURCES {
+    for path in crate::observer_stage::OBSERVER_COMPACT_SOURCES {
         put(&source.join(path), path.as_bytes());
     }
     put(&source.join("native/application_core/src/lib.rs"), b"core");
@@ -1466,7 +1466,7 @@ fn observer_fixture(root: &Path) -> (PathBuf, PathBuf, Value) {
     let core = put(&native.join(SO), b"core library");
     let digest = |p: &Path| sha256_file(p).unwrap();
     let host = "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4";
-    let native_sources: Map<String, Value> = crate::windows_assemble::OBSERVER_ABI_SOURCES
+    let native_sources: Map<String, Value> = crate::observer_stage::OBSERVER_ABI_SOURCES
         .iter()
         .map(|p| (p.to_string(), json!(digest(&source.join(p)))))
         .collect();
@@ -1490,7 +1490,7 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
     write(&record);
     validate_observer(&source, &native, PLATFORM, None, None).unwrap();
     let library_sha = sha(b"observer");
-    let checks: Map<String, Value> = crate::windows_assemble::OBSERVER_LIFETIME_CHECKS
+    let checks: Map<String, Value> = crate::observer_stage::OBSERVER_LIFETIME_CHECKS
         .iter()
         .map(|(k, v)| (k.to_string(), json!(v)))
         .collect();
@@ -1519,7 +1519,7 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
     write(&damaged);
     err(validate_observer(&source, &native, PLATFORM, None, None));
     let mut sources = Map::new();
-    let mut paths: Vec<String> = crate::windows_assemble::OBSERVER_COMPACT_SOURCES
+    let mut paths: Vec<String> = crate::observer_stage::OBSERVER_COMPACT_SOURCES
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -1596,7 +1596,7 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
 fn repo_compact_closure_is_the_declared_module_tree_of_this_checkout() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().unwrap();
-    let closure = crate::windows_assemble::compact_closure(&root).unwrap();
+    let closure = crate::observer_stage::compact_closure(&root).unwrap();
     let tracked = std::process::Command::new("git")
         .args([
             "-C",
@@ -1609,7 +1609,7 @@ fn repo_compact_closure_is_the_declared_module_tree_of_this_checkout() {
         ])
         .output()
         .unwrap();
-    let mut expected: Vec<String> = crate::windows_assemble::OBSERVER_COMPACT_SOURCES
+    let mut expected: Vec<String> = crate::observer_stage::OBSERVER_COMPACT_SOURCES
         .iter()
         .map(|s| s.to_string())
         .chain(

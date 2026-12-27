@@ -2,10 +2,10 @@
 //! spike/test_windows_release.py and the Windows halves of the release suites).
 //! `tests/windows_release_mutations.rs` recompiles real faults against these.
 use super::*;
-use crate::windows_assemble::*;
+use crate::windows_assemble::{application_core_inputs, civil, write_zip};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
-use std::process::Command;
+use std::path::PathBuf;
 
 fn scratch() -> Scratch {
     Scratch::new(&std::env::temp_dir(), "nw-windows-release-test-").unwrap()
@@ -17,6 +17,33 @@ fn put(path: &Path, data: &[u8]) -> PathBuf {
 }
 fn sha(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
+}
+
+/// Test fixture: the manifest record a packager writes for one native component, which
+/// `verify_native_component` must accept. (The legacy assembler that produced these was
+/// retired; the legacy verifier is still used by the portable EXE orchestration.)
+fn native_record(package: &Path, source_root: &Path, name: &str) -> R<Value> {
+    let path = package.join(native_component_path(name));
+    if !is_regular(&path) {
+        return Err(format!("missing regular native component {name}"));
+    }
+    let mut record = Map::new();
+    record.insert("size".into(), json!(fs::metadata(&path).unwrap().len()));
+    record.insert("sha256".into(), json!(sha256_file(&path)?));
+    let extra = match name {
+        "narwhal_ui_core.dll" => ui_core_record(package, source_root)?,
+        "narwhal_pure_core.dll" => pure_core_record(&path)?,
+        "narwhal_application_core.dll" => {
+            let identity = verify_application_core_identity(&path)?;
+            json!({"abi": APPLICATION_CORE_ABI, "history_abi": APPLICATION_CORE_HISTORY_ABI,
+                   "machine": identity.machine, "exports": identity.exports})
+        }
+        other => panic!("fixture does not build {other}"),
+    };
+    if let Value::Object(map) = extra {
+        record.extend(map);
+    }
+    Ok(Value::Object(record))
 }
 
 /// Synthetic mapped PE32+ DLL: real export RVAs, ordinals, constant-return
@@ -300,34 +327,6 @@ fn application_core_native_record_and_manifest_branch() {
             );
         }
     }
-}
-
-#[test]
-fn source_replacement_preserves_generated_libraries_and_copies_license() {
-    let dir = scratch();
-    let (source, package) = (dir.0.join("source"), dir.0.join("package"));
-    put(&source.join("narwhal3d/__init__.py"), b"# source");
-    for name in ["launch", "licenses"] {
-        fs::create_dir_all(source.join(name)).unwrap();
-    }
-    for name in SOURCE_FILES {
-        put(&source.join(name), b"source");
-    }
-    put(
-        &source.join("native/application_core/OPENNURBS_LICENSE"),
-        b"maintained license",
-    );
-    let app = put(&package.join(APPLICATION_CORE_ADJACENT), &app_pe(&[], &[]));
-    let ui = put(&package.join(UI_CORE_ADJACENT), b"ui library");
-    put(&package.join("app/narwhal3d/stale.py"), b"stale");
-    replace_public_source(&package, &source).unwrap();
-    assert_eq!(fs::read(&app).unwrap(), app_pe(&[], &[]));
-    assert_eq!(fs::read(&ui).unwrap(), b"ui library");
-    assert!(!package.join("app/narwhal3d/stale.py").exists());
-    assert_eq!(
-        fs::read(package.join("app").join(APPLICATION_CORE_LICENSE)).unwrap(),
-        b"maintained license"
-    );
 }
 
 #[test]
@@ -1025,8 +1024,7 @@ fn package_completeness_contract() {
             "narwhal-host.exe",
         ])
     );
-    assert_eq!(SOURCE_DIRECTORIES, ["narwhal3d", "launch", "licenses"]);
-    assert_eq!(SOURCE_ROOTS, SOURCE_DIRECTORIES);
+    assert_eq!(SOURCE_ROOTS, ["narwhal3d", "launch", "licenses"]);
     assert_eq!(
         SOURCE_FILES,
         [
@@ -1043,8 +1041,13 @@ fn package_completeness_contract() {
     assert_eq!(FORMAT, "portable-zip");
     assert_eq!(PLATFORM, "windows-x86_64");
     let cli = include_str!("windows_assemble.rs");
-    for flag in ["\"--exact-save-helper-dir\"", "\"--engineering-zip\""] {
-        assert!(cli.contains(flag), "{flag}");
+    // The legacy Python-hosted assembler was retired; only the exact assembler builds.
+    for flag in [
+        "\"--exact-save-helper-dir\"",
+        "\"--engineering-zip\"",
+        "\"assemble\" =>",
+    ] {
+        assert!(!cli.contains(flag), "{flag}");
     }
     // The Blender-era document observer left the release with its host.
     assert!(!cli.contains("\"--document-observer-dir\""));
@@ -1136,352 +1139,6 @@ fn directory_verification_binds_helper_and_every_component() {
 // ---------------- assembler ----------------
 
 #[test]
-fn launcher_version_identity() {
-    let dir = scratch();
-    let launcher = put(
-        &dir.0.join("Narwhal3D.exe"),
-        &[
-            b"MZ".to_vec(),
-            utf16le("NARWHAL3D_VERSION"),
-            utf16le("NARWHAL3D_PACKAGE_PATH"),
-            utf16le("0.4.6"),
-        ]
-        .concat(),
-    );
-    validate_launcher_version(&launcher, "0.4.6").unwrap();
-    assert!(validate_launcher_version(&launcher, "0.4.4").is_err());
-    assert!(validate_preview_version("0.4.6").is_ok());
-    assert!(validate_preview_version("0.4.6-rc.1").is_ok());
-    for bad in ["0.5.0", "1.0.0", "0.4.06", "0.4", "0.4.6\n", "0.4.6-"] {
-        assert!(validate_preview_version(bad).is_err(), "{bad:?}");
-    }
-}
-
-fn public_source(root: &Path) -> PathBuf {
-    let source = root.join("source");
-    put(&source.join("narwhal3d/__init__.py"), b"# public source\n");
-    fs::create_dir_all(source.join("launch")).unwrap();
-    fs::create_dir_all(source.join("licenses")).unwrap();
-    put(
-        &source.join("native/application_core/OPENNURBS_LICENSE"),
-        b"ordinal license\n",
-    );
-    for name in SOURCE_FILES {
-        put(&source.join(name), format!("{name}\n").as_bytes());
-    }
-    source
-}
-
-#[test]
-fn source_package_private_payload_is_refused_not_deleted() {
-    let dir = scratch();
-    let source = public_source(&dir.0);
-    validate_source_package(&source).unwrap();
-    for payload in [
-        "kernel/bin/helper.exe",
-        "kernel/bin/nested/helper.exe",
-        EXCLUDED_SOURCE_FILE,
-    ] {
-        let poisoned = put(&source.join("narwhal3d").join(payload), b"private payload");
-        assert!(
-            validate_source_package(&source).is_err(),
-            "accepted {payload}"
-        );
-        fs::remove_file(&poisoned).unwrap();
-    }
-    let poisoned = put(
-        &source.join("narwhal3d/kernel/bin/helper.exe"),
-        b"private payload",
-    );
-    assert!(replace_public_source(&dir.0.join("poisoned-package"), &source).is_err());
-    assert!(poisoned.exists(), "source payload must not be deleted");
-}
-
-#[test]
-fn forbidden_payload_removal_keeps_kernel_bin_and_drops_caches() {
-    let dir = scratch();
-    let package = &dir.0.join("package");
-    let kept = put(&package.join("app/narwhal3d/kernel/bin/keep.exe"), b"MZ");
-    let pyc = put(
-        &package.join("app/narwhal3d/__pycache__/x.cpython-313.pyc"),
-        b"x",
-    );
-    let pdb = put(&package.join("runtime/blender.PDB"), b"x");
-    let tool = put(&package.join("runtime/makesdna.exe"), b"x");
-    remove_forbidden_payload(package).unwrap();
-    assert!(
-        kept.is_file(),
-        "kernel/bin payload is no longer silently deleted"
-    );
-    assert!(!pyc.exists() && !pyc.parent().unwrap().exists() && !pdb.exists() && !tool.exists());
-}
-
-fn helper_dir(root: &Path) -> (PathBuf, Value, Vec<u8>) {
-    let helper = root.join("helper");
-    let bytes = [b"MZ".as_slice(), EXACT_SAVE_PROTOCOL.as_bytes(), b" helper"].concat();
-    put(&helper.join(EXACT_SAVE_HELPER_NAME), &bytes);
-    put(
-        &helper.join(EXACT_SAVE_LICENSE_NAME),
-        b"openNURBS license\n",
-    );
-    let record = json!({"size": bytes.len(), "sha256": sha(&bytes),
-                        "license_sha256": sha(b"openNURBS license\n"), "protocol": null});
-    (helper, record, bytes)
-}
-
-#[test]
-fn exact_save_helper_installation() {
-    let dir = scratch();
-    let (helper, record, bytes) = helper_dir(&dir.0);
-    let installed = dir.0.join("installed");
-    fs::create_dir_all(installed.join("app")).unwrap();
-    install_exact_save_helper(&installed, &helper, &record).unwrap();
-    assert_eq!(fs::read(installed.join(EXACT_SAVE_HELPER)).unwrap(), bytes);
-    assert_eq!(
-        fs::read(installed.join(EXACT_SAVE_LICENSE)).unwrap(),
-        b"openNURBS license\n"
-    );
-    let stale = dir.0.join("stale-package");
-    put(&stale.join("app/narwhal3d/kernel/bin/stale.exe"), b"MZ");
-    assert!(install_exact_save_helper(&stale, &helper, &record).is_err());
-    let mismatched = dir.0.join("mismatched");
-    fs::create_dir_all(mismatched.join("app")).unwrap();
-    let mut wrong = record.clone();
-    wrong["sha256"] = json!("0".repeat(64));
-    assert!(install_exact_save_helper(&mismatched, &helper, &wrong).is_err());
-    put(
-        &helper.join(EXACT_SAVE_HELPER_NAME),
-        b"not a Windows program",
-    );
-    assert!(validate_exact_save_helper(&helper)
-        .unwrap_err()
-        .contains("not a Windows executable"));
-    put(&helper.join(EXACT_SAVE_HELPER_NAME), b"MZ");
-    fs::remove_file(helper.join(EXACT_SAVE_LICENSE_NAME)).unwrap();
-    assert!(validate_exact_save_helper(&helper).is_err());
-}
-
-#[test]
-fn exact_save_helper_executes_under_wine_when_available() {
-    let available = |tool: &str| {
-        Command::new("sh")
-            .args(["-c", &format!("command -v {tool}")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !available("x86_64-w64-mingw32-g++") || !available("wine") {
-        println!("SKIP wine execution of the exact-save helper (mingw or wine unavailable)");
-        return;
-    }
-    let dir = scratch();
-    // Private prefix: never the user's default, never desktop associations.
-    std::env::set_var("WINEPREFIX", dir.0.join("wine-prefix"));
-    std::env::set_var("WINEDEBUG", "-all");
-    std::env::set_var("WINEDLLOVERRIDES", "winemenubuilder.exe=d");
-    let build = |name: &str, body: &str| -> PathBuf {
-        let folder = dir.0.join(name);
-        put(&folder.join("helper.cpp"), body.as_bytes());
-        let status = Command::new("x86_64-w64-mingw32-g++")
-            .args([
-                "-O2",
-                "-static",
-                "-static-libgcc",
-                "-static-libstdc++",
-                "-o",
-            ])
-            .arg(folder.join(EXACT_SAVE_HELPER_NAME))
-            .arg(folder.join("helper.cpp"))
-            .status()
-            .unwrap();
-        assert!(status.success());
-        put(&folder.join(EXACT_SAVE_LICENSE_NAME), b"license\n");
-        folder
-    };
-    let good = build("wine", "#include <cstdio>\n#include <cstring>\nint main(int argc, char** argv) {\n  if (argc == 2 && std::strcmp(argv[1], \"--version\") == 0) {\n    std::puts(\"brep_writer ONBREP 1 opennurbs 8\");\n    return 0;\n  }\n  return 2;\n}\n");
-    let record = validate_exact_save_helper(&good).unwrap();
-    let wrong = build(
-        "wrong",
-        "#include <cstdio>\nint main() { std::puts(\"not the helper\"); return 0; }\n",
-    );
-    let refused = validate_exact_save_helper(&wrong);
-    let _ = Command::new("wineserver").arg("-k").status();
-    // A host whose wine cannot start a program reports None (not executed), never a protocol.
-    if record["protocol"].is_null() {
-        println!("SKIP wine could not execute the helper on this host");
-        return;
-    }
-    assert_eq!(
-        record["protocol"],
-        json!("brep_writer ONBREP 1 opennurbs 8")
-    );
-    assert!(refused.is_err());
-}
-
-fn observer_fixture(root: &Path, platform_host: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let source = root.join("source");
-    for (relative, data) in [
-        (
-            "native/document_observer/observer.cpp",
-            b"observer\n".as_slice(),
-        ),
-        ("narwhal3d/native_object_registry.py", b"registry\n"),
-        ("narwhal3d/native_document_observer.py", b"loader\n"),
-    ] {
-        put(&source.join(relative), data);
-    }
-    let native = root.join("runtime-bin");
-    let core = put(&native.join("narwhal_application_core.dll"), b"core");
-    let observer = root.join("stage-input");
-    put(
-        &observer.join("_narwhal_document_observer.pyd"),
-        b"observer-pyd",
-    );
-    let receipt = json!({
-        "upstream_sdist_sha256": OBSERVER_SDIST, "scope": "fixture", "pid": 1,
-        "source_sha256": sha(b"observer\n"),
-        "host": {"version": "8.35.0", "sha256": platform_host,
-                 "cache_tag": "cpython-313", "soabi": "cp313-win_amd64", "extension": "fixture"},
-        "entries": [{"label": "control", "status": "GREEN", "sha256": sha(b"observer-pyd"), "library": "x"},
-                    {"label": "restored", "status": "GREEN", "sha256": sha(b"observer-pyd"), "library": "x"}],
-        "integration": {"loader": {"status": "GREEN"}, "registry": {"status": "GREEN"},
-                        "core_sha256": sha(b"core"), "adapter_sha256": sha(b"registry\n"),
-                        "loader_sha256": sha(b"loader\n")},
-    });
-    put(&observer.join("build.json"), receipt.to_string().as_bytes());
-    (source, native, observer, core)
-}
-
-#[test]
-fn observer_staging_is_platform_bound_and_relocation_safe() {
-    let dir = scratch();
-    let windows_host = OBSERVER_HOSTS[1].1;
-    let (source, native, observer, core) = observer_fixture(&dir.0, windows_host);
-    let app = dir.0.join("app");
-    let record = stage_observer(
-        &source,
-        &native,
-        &app,
-        PLATFORM,
-        Some(&observer),
-        Some(&core),
-    )
-    .unwrap();
-    assert_eq!(record["sha256"], json!(sha(b"observer-pyd")));
-    let staged = app.join("narwhal3d/native/document-observer");
-    assert_eq!(
-        fs::read(staged.join("_narwhal_document_observer.pyd")).unwrap(),
-        b"observer-pyd"
-    );
-    let build: Value =
-        serde_json::from_slice(&fs::read(staged.join("build.json")).unwrap()).unwrap();
-    assert!(build.get("pid").is_none() && build.get("scope").is_none());
-    assert_eq!(build["host"]["sha256"], json!(windows_host));
-    assert!(build["host"].get("extension").is_none());
-    assert_eq!(
-        build["entries"][0],
-        json!({"label": "control", "status": "GREEN", "sha256": sha(b"observer-pyd")})
-    );
-    assert!(
-        stage_observer(
-            &source,
-            &native,
-            &app,
-            PLATFORM,
-            Some(&observer),
-            Some(&core)
-        )
-        .is_err(),
-        "destination exists"
-    );
-    // The staged platform is load-bearing: a Linux stage of the Windows pair is refused.
-    let wrong = dir.0.join("wrong-app");
-    assert!(stage_observer(
-        &source,
-        &native,
-        &wrong,
-        "linux-x86_64",
-        Some(&observer),
-        Some(&core)
-    )
-    .is_err());
-    assert!(!wrong.join("narwhal3d/native/document-observer").exists());
-    put(&core, b"other core");
-    assert!(stage_observer(
-        &source,
-        &native,
-        &dir.0.join("app2"),
-        PLATFORM,
-        Some(&observer),
-        Some(&core)
-    )
-    .is_err());
-    put(&core, b"core");
-    put(
-        &source.join("narwhal3d/native_document_observer.py"),
-        b"edited loader\n",
-    );
-    assert!(stage_observer(
-        &source,
-        &native,
-        &dir.0.join("app3"),
-        PLATFORM,
-        Some(&observer),
-        Some(&core)
-    )
-    .is_err());
-}
-
-#[test]
-fn assembler_no_longer_stages_the_observer() {
-    let text = include_str!("windows_assemble.rs");
-    let body = &text[text.find("pub fn assemble(").unwrap()..];
-    let body = &body[..body.find("\n}\n").unwrap()];
-    assert!(
-        !body.contains("observer"),
-        "assemble still stages the retired observer"
-    );
-}
-
-#[test]
-fn manifest_records_helper_and_exclusions() {
-    let dir = scratch();
-    let source = public_source(&dir.0);
-    put(
-        &source.join("packaging/windows/narwhal3d_launcher.c"),
-        b"// launcher\n",
-    );
-    let pkg = dir.0.join("manifest-package");
-    put(
-        &pkg.join(native_component_path("narwhal-host.exe")),
-        b"host",
-    );
-    put(&pkg.join("Narwhal3D.exe"), b"launcher");
-    let (_, exact, _) = helper_dir(&dir.0);
-    write_manifest(&pkg, &source, "0.4.10", &"a".repeat(40), Map::new(), &exact).unwrap();
-    let manifest: Value = serde_json::from_slice(&fs::read(pkg.join(MANIFEST)).unwrap()).unwrap();
-    assert_eq!(manifest["native_components"], json!({}));
-    assert_eq!(manifest["exact_save_helper"], exact);
-    assert_eq!(
-        manifest["excluded_components"],
-        json!(["optional-converters", "installer-file-associations"])
-    );
-    assert_eq!(
-        manifest["validation"],
-        json!({"windows_packaged_native_host": true,
-        "physical_gpu_real_window": false, "code_signed": false})
-    );
-    assert_eq!(manifest["host_binary_sha256"], json!(sha(b"host")));
-    assert!(manifest.get("runtime_source_revision").is_none());
-    assert!(manifest.get("runtime_binary_sha256").is_none());
-    assert_eq!(manifest["inventory"], json!(inventory(&pkg).unwrap()));
-    assert!(manifest["inventory"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|i| i["path"] != json!(MANIFEST)));
-}
-
-#[test]
 fn public_source_comparison_exempts_only_packaged_only_files() {
     let dir = scratch();
     let root = &dir.0;
@@ -1558,8 +1215,6 @@ fn zip_confinement_crc_and_deterministic_writer() {
         fs::read(&again).unwrap(),
         "deterministic"
     );
-    let root = safe_extract(&output, &dir.0.join("out")).unwrap();
-    assert_eq!(fs::read(root.join("a/b.txt")).unwrap(), b"nested");
     let write_raw = |name: &str, entries: &[(&str, bool)]| -> PathBuf {
         let path = dir.0.join(name);
         let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
@@ -1577,14 +1232,11 @@ fn zip_confinement_crc_and_deterministic_writer() {
     };
     let traversal = write_raw("bad.zip", &[("../escape.txt", false)]);
     assert!(safe_zip_members(&mut open_zip(&traversal).unwrap(), "Package").is_err());
-    assert!(safe_extract(&traversal, &dir.0.join("x")).is_err());
     // Inside the expected root, so only the ".." component check refuses it.
     let inner = write_raw("inner.zip", &[("Package/../escape.txt", false)]);
     assert!(safe_zip_members(&mut open_zip(&inner).unwrap(), "Package").is_err());
     let link = write_raw("link.zip", &[("Package/link", true)]);
     assert!(safe_zip_members(&mut open_zip(&link).unwrap(), "Package").is_err());
-    let two = write_raw("two.zip", &[("A/x", false), ("B/y", false)]);
-    assert!(safe_extract(&two, &dir.0.join("y")).is_err());
     let stored = {
         let path = dir.0.join("stored.zip");
         let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
@@ -1609,31 +1261,12 @@ fn zip_confinement_crc_and_deterministic_writer() {
 }
 
 #[test]
-fn assembler_self_check_and_helpers() {
-    self_check().unwrap();
+fn release_helpers_and_document_core_aggregate() {
     assert_eq!(normalized(b"a\r\nb\r\n"), b"a\nb\n");
     assert_eq!(normalized(b"a\rb"), b"a\rb");
     assert_eq!(suffix(".gitignore"), "");
     assert_eq!(suffix("x.PDB"), ".PDB");
     let dir = scratch();
-    let site = dir.0.join("site");
-    put(
-        &site.join("rhino3dm-8.35.0.dist-info/METADATA"),
-        b"Metadata-Version: 2.1\nName: rhino3dm\nVersion: 8.35.0\n",
-    );
-    put(
-        &site.join("cadquery_ocp_novtk-8.dist-info/METADATA"),
-        b"Name: cadquery_ocp_novtk\nVersion: 8.0.1.0.0\nVersion: 9\n",
-    );
-    assert_eq!(
-        metadata_version(&site, "rhino3dm").as_deref(),
-        Some("8.35.0")
-    );
-    assert_eq!(
-        metadata_version(&site, "cadquery-ocp-novtk").as_deref(),
-        Some("8.0.1.0.0")
-    );
-    assert_eq!(metadata_version(&site, "cadquery-ocp-proxy"), None);
     let crate_ = dir.0.join("native/document_core");
     put(&crate_.join("src/main.rs"), b"fn main(){}");
     put(&crate_.join("Cargo.toml"), b"[package]");
@@ -1704,8 +1337,13 @@ fn pinned_protocols_are_those_of_their_producers() {
 #[test]
 fn windows_release_cli_has_no_observer_stage() {
     let dir = scratch();
-    let (source, native, observer, core) = observer_fixture(&dir.0, OBSERVER_HOSTS[1].1);
     let arg = |p: &Path| p.to_string_lossy().into_owned();
+    let (source, native, observer, core) = (
+        dir.0.join("s"),
+        dir.0.join("n"),
+        dir.0.join("o"),
+        dir.0.join("c"),
+    );
     let app = dir.0.join("app");
     let code = crate::windows_assemble::main(&[
         "stage-observer".into(),
@@ -1754,61 +1392,4 @@ fn native_host_component_requires_the_release_feature_marker() {
     release.extend_from_slice(HOST_BUILD_FEATURES_MARKER);
     put(&path, &release);
     verify_native_component(root, root, "narwhal-host.exe", &record(&release)).unwrap();
-}
-
-#[test]
-fn assembler_stages_only_a_release_native_host() {
-    let dir = scratch();
-    let package = dir.0.join("pkg");
-    let host = dir.0.join("narwhal-host.exe");
-    put(&host, b"ELF NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;");
-    assert!(crate::windows_assemble::copy_native_host(&package, &host)
-        .unwrap_err()
-        .contains("not a Windows executable"));
-    put(&host, b"MZ NARWHAL_HOST_BUILD_FEATURES_V1=dialogs;");
-    assert!(crate::windows_assemble::copy_native_host(&package, &host)
-        .unwrap_err()
-        .contains("exact + dialogs"));
-    assert!(!package
-        .join(native_component_path("narwhal-host.exe"))
-        .exists());
-    let mut good = b"MZ ".to_vec();
-    good.extend_from_slice(HOST_BUILD_FEATURES_MARKER);
-    put(&host, &good);
-    crate::windows_assemble::copy_native_host(&package, &host).unwrap();
-    assert_eq!(
-        fs::read(package.join(native_component_path("narwhal-host.exe"))).unwrap(),
-        good
-    );
-}
-
-#[test]
-fn assembler_refuses_an_engineering_zip_with_a_blender_runtime() {
-    let text = include_str!("windows_assemble.rs");
-    let body = &text[text.find("pub fn assemble(").unwrap()..];
-    let body = &body[..body.find("\n}\n").unwrap()];
-    let refusal = body.find("package.join(RETIRED_RUNTIME_DIR)").unwrap();
-    assert!(refusal < body.find("let build = ||").unwrap());
-    assert!(body.find("copy_native_host(&package").unwrap() > refusal);
-    assert!(text.contains("\"--native-host\""));
-}
-
-#[test]
-fn windows_builder_builds_the_release_native_host_not_blender() {
-    let script =
-        fs::read_to_string(repository().join("scripts/build_windows_preview.ps1")).unwrap();
-    let lower = script.to_ascii_lowercase();
-    for retired in ["blender", "bootstrap.py", "python.exe", "pip"] {
-        assert!(!lower.contains(retired), "builder still mentions {retired}");
-    }
-    for needed in [
-        "Build-Crate \"narwhal_host\" @(\"--features\", \"exact,dialogs\")",
-        "if ($HostFeatures -ne $HostReleaseMarker)",
-        "\"--build-features\"",
-        std::str::from_utf8(HOST_BUILD_FEATURES_MARKER).unwrap(),
-        "narwhal-host.exe",
-        "--native-host",
-    ] {
-        assert!(script.contains(needed), "builder lacks {needed}");
-    }
 }
