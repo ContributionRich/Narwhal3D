@@ -537,6 +537,22 @@ impl KeyChord {
         Ok(())
     }
 
+    /// The chord that resolves to `pressed` on `platform`: what a recorder saves. Ctrl
+    /// (Cmd on macOS) becomes `Primary`, so the shortcut also works on the other platforms.
+    pub fn from_pressed(pressed: ResolvedChord, platform: Platform) -> Self {
+        let mac = platform == Platform::MacOs;
+        Self {
+            modifiers: Modifiers {
+                primary: if mac { pressed.meta } else { pressed.ctrl },
+                ctrl: mac && pressed.ctrl,
+                alt: pressed.alt,
+                shift: pressed.shift,
+                meta: !mac && pressed.meta,
+            },
+            key: pressed.key,
+        }
+    }
+
     /// Resolve abstract modifiers to the physical ones on `platform`.
     pub fn resolve(self, platform: Platform) -> ResolvedChord {
         let m = self.modifiers;
@@ -709,6 +725,14 @@ impl Binding {
         self
     }
 
+    /// What runs: the command with its arguments, as typed on the command line.
+    pub fn line(&self) -> String {
+        match self.arguments.as_deref().map(str::trim) {
+            Some(a) if !a.is_empty() => format!("{} {a}", self.command),
+            _ => self.command.clone(),
+        }
+    }
+
     /// The first document-validation error, for the single-error mutation API.
     fn validate_one(&self) -> Result<(), KeymapError> {
         self.validate(&[]).into_iter().next().map_or(Ok(()), Err)
@@ -825,11 +849,20 @@ impl Preset {
                 ("global", "Primary+V", "Paste"),
                 ("global", "Primary+X", "Cut"),
                 ("global", "Primary+J", "Join"),
+                ("global", "Primary+Alt+W", "SetDisplayMode Wireframe"),
+                ("global", "Primary+Alt+S", "SetDisplayMode Shaded"),
+                ("global", "Primary+Alt+R", "SetDisplayMode Rendered"),
+                ("global", "Primary+Alt+G", "SetDisplayMode Ghosted"),
+                ("global", "Primary+Alt+X", "SetDisplayMode XRay"),
                 ("global", "F1", "Help"),
                 ("global", "F8", "Ortho"),
+                ("global", "F9", "Snap"),
                 ("global", "F10", "PointsOn"),
                 ("global", "F11", "PointsOff"),
                 ("global", "Delete", "Delete"),
+                ("viewport", "Primary+A", "SelAll"),
+                ("viewport", "Home", "UndoView"),
+                ("viewport", "End", "RedoView"),
             ],
             Self::Classic => &[
                 ("global", "Primary+S", "Save"),
@@ -882,11 +915,15 @@ impl Preset {
             let context = Context::parse(context).ok_or_else(|| KeymapError::InvalidContext {
                 text: context.to_string(),
             })?;
-            bindings.push(Binding::new(
-                context,
-                KeyChord::parse(chord)?,
-                command.to_string(),
-            ));
+            let (command, arguments) = match command.split_once(' ') {
+                Some((command, arguments)) => (command, Some(arguments)),
+                None => (command, None),
+            };
+            let binding = Binding::new(context, KeyChord::parse(chord)?, command);
+            bindings.push(match arguments {
+                Some(a) => binding.with_arguments(a),
+                None => binding,
+            });
         }
         Ok(KeymapDocument {
             version: KEYMAP_VERSION,

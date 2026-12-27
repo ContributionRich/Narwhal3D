@@ -194,8 +194,17 @@ impl App {
         &mut self,
         labels: Vec<String>,
         actions: Vec<Action>,
-        look: crate::ui::MenuLook,
+        mut look: crate::ui::MenuLook,
     ) -> Changed {
+        // The user's keymap, when there is one, says which keys a row has.
+        if let Some(keys) = &self.hud.chrome_state.accels {
+            for (action, shown) in actions.iter().zip(&mut look.shortcuts) {
+                if let Action::Run(command) = action {
+                    let own = keys.get(&command.to_ascii_lowercase());
+                    *shown = own.cloned().unwrap_or_default();
+                }
+            }
+        }
         let at = self.cursor.map_or([0.0, 0.0], |(x, y)| [x, y]);
         let s = self.hud.chrome_state.scale;
         let at = crate::ui::menu_fit(at, &labels, self.width, self.height, s, &look);

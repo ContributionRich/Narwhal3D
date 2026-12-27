@@ -129,6 +129,28 @@ pub fn routing_mods(m: ModifiersState) -> u32 {
         | (if m.super_key() { OSKEY } else { 0 })
 }
 
+/// The key and modifiers of a press for the user's keymap: the physical key, whatever the
+/// layout prints on it. `None`: a modifier alone, or a key no shortcut can have.
+pub fn pressed_chord(p: &Press) -> Option<narwhal_ui_core::user_keymap::ResolvedChord> {
+    use narwhal_ui_core::user_keymap as uk;
+    let key = match (effective(p), p.physical) {
+        (Key::Named(NamedKey::Delete), _) => uk::KeyCode::Named(uk::NamedKey::Delete),
+        (_, PhysicalKey::Code(KeyCode::NumpadEnter)) => uk::KeyCode::Named(uk::NamedKey::Enter),
+        (_, PhysicalKey::Code(c)) => uk::KeyCode::parse(&format!("{c:?}"))?,
+        // A key the system gives no position for: what it means.
+        (Key::Named(n), _) => uk::KeyCode::parse(&format!("{n:?}"))?,
+        (Key::Character(c), _) => uk::KeyCode::parse(&c)?,
+        _ => return None,
+    };
+    Some(uk::ResolvedChord {
+        ctrl: p.mods.control_key(),
+        alt: p.mods.alt_key(),
+        shift: p.mods.shift_key(),
+        meta: p.mods.super_key(),
+        key,
+    })
+}
+
 /// `NARWHAL_LOG_KEYS` is set (and not "0").
 pub fn logging() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -154,10 +176,17 @@ pub fn describe(p: &Press, handler: &str, focus: &str) -> String {
 /// line...), else the routed key. Returns what changed and the handler that took it.
 pub fn press(app: &mut App, p: &Press) -> (Changed, String) {
     let key = effective(p);
-    if let Some(name) = shortcut_name(&key) {
-        if let Some(c) = app.shortcut(&name, shortcut_mods(p.mods)) {
-            return (c, format!("shortcut {name}"));
+    let chord = pressed_chord(p);
+    if app.keyboard_recording() {
+        return (app.record_shortcut(chord), "shortcut recorder".into());
+    }
+    let name = shortcut_name(&key).unwrap_or_default();
+    if app.has_user_keymap() {
+        if let Some(c) = chord.and_then(|k| app.user_shortcut(k, &name, shortcut_mods(p.mods))) {
+            return (c, "user shortcut".into());
         }
+    } else if let Some(c) = app.shortcut(&name, shortcut_mods(p.mods)) {
+        return (c, format!("shortcut {name}"));
     }
     let (k, mut text) = route_key(&key, p.text.as_deref());
     // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
@@ -193,7 +222,7 @@ pub(crate) fn press_key(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::press_key as press;
     use super::*;
     use crate::app::tests::{app, typed};

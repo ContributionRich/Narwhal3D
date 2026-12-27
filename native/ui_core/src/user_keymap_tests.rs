@@ -4,7 +4,7 @@
 use crate::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
 use crate::user_keymap::{
     modifier_tokens, modifiers_from_host_bits, os_reserved, Binding, Context, KeyChord, KeyCode,
-    KeymapDocument, KeymapError, Modifiers, NamedKey, Platform, Preset, Punctuation,
+    KeymapDocument, KeymapError, Modifiers, NamedKey, Platform, Preset, Punctuation, ResolvedChord,
     KEYMAP_VERSION, MAX_ARGUMENT_BYTES, MAX_COMMAND_BYTES,
 };
 
@@ -32,13 +32,16 @@ const PRESET_CATALOG: &[&str] = &[
     "PointsOn",
     "Print",
     "Redo",
+    "RedoView",
     "Rotate",
     "Save",
     "Scale",
     "SelAll",
+    "SetDisplayMode",
     "Show",
     "Snap",
     "Undo",
+    "UndoView",
 ];
 
 fn chord(text: &str) -> KeyChord {
@@ -594,4 +597,67 @@ fn host_shortcuts_flag_os_reserved_chords() {
         linux[0].os_reserved,
         Some("the system Close Window shortcut")
     );
+}
+
+/// A recorded press is saved with Primary for Ctrl (Cmd on macOS) and resolves back to
+/// exactly the keys that were pressed, on the platform they were pressed on.
+#[test]
+fn a_recorded_press_resolves_back_to_itself() {
+    for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+        for bits in 0..16u8 {
+            let pressed = ResolvedChord {
+                ctrl: bits & 1 != 0,
+                alt: bits & 2 != 0,
+                shift: bits & 4 != 0,
+                meta: bits & 8 != 0,
+                key: KeyCode::Letter(b'K'),
+            };
+            let saved = KeyChord::from_pressed(pressed, platform);
+            assert_eq!(saved.resolve(platform), pressed, "{platform:?} {bits}");
+            assert_eq!(KeyChord::parse(&saved.text()), Ok(saved));
+        }
+    }
+    let ctrl_k = chord("Ctrl+K").resolve(Platform::Windows);
+    assert_eq!(
+        KeyChord::from_pressed(ctrl_k, Platform::Windows),
+        chord("Primary+K")
+    );
+    assert_eq!(
+        KeyChord::from_pressed(ctrl_k, Platform::MacOs),
+        chord("Ctrl+K")
+    );
+}
+
+/// The Narwhal Default keymap has every shortcut the app runs without a keymap.
+#[test]
+fn the_default_keymap_has_every_built_in_shortcut() {
+    use crate::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_SHIFT, SHORTCUTS};
+    let keymap = Preset::NarwhalDefault.document().unwrap();
+    let mut seen = 0;
+    for s in SHORTCUTS.iter() {
+        let (Some(command), "narwhal.run_command") = (s.command, s.idname) else {
+            continue;
+        };
+        let mut text = String::new();
+        for (bit, name) in [
+            (MOD_CTRL, "Primary+"),
+            (MOD_ALT, "Alt+"),
+            (MOD_SHIFT, "Shift+"),
+        ] {
+            if s.mods & bit != 0 {
+                text += name;
+            }
+        }
+        text += if s.key == "DEL" { "Delete" } else { s.key };
+        let wanted = chord(&text);
+        assert!(
+            keymap
+                .bindings
+                .iter()
+                .any(|b| b.chord == wanted && b.line() == command),
+            "{text} runs {command}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 20, "{seen} shortcuts compared");
 }

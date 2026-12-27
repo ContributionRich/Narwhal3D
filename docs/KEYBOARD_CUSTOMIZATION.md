@@ -1,7 +1,9 @@
 # Keyboard shortcut customization
 
-Status: native data model implemented (`native/ui_core/src/user_keymap.rs`); the
-Settings > Keyboard UI, the C ABI export and host keymap application are follow-ups.
+Status: implemented in the native host. The data model is
+`native/ui_core/src/user_keymap.rs`, the window
+`native/host_chrome/src/panels/keyboard_dialog.rs`, and saving, loading and key presses
+are `native/narwhal_host/src/app/keymap.rs`. The Blender-hosted app has no such window.
 
 ## Goals
 
@@ -111,6 +113,26 @@ recorder shows the reason and lets the user decide, except where the platform
 cannot deliver the key at all. Cmd+Q for Exit is the platform Quit convention
 and stays in the default preset.
 
+## In the native host
+
+`Options` > `Keyboard...` opens the list of every command. OK saves the keymap and uses it
+from the next key press; Cancel changes nothing.
+
+- **File:** `keymap.json` in the folder of the preferences file, written whole or not at
+  all. A file that cannot be used is named on the command line with the reason and is not
+  changed; the built-in shortcuts work. Saving a new keymap renames the old file to
+  `keymap.json.unreadable` first.
+- **Without a keymap,** or with exactly Narwhal Default, the built-in shortcuts run as
+  before. Any other keymap replaces all of them. Ctrl+M (maximize the viewport) is no
+  command and keeps working until the keymap uses it.
+- **Contexts:** the window calls them `Always` (`global`), `No command running`
+  (`viewport`) and `During a command` (`active-command`).
+- **The command line comes first.** Enter and Esc never run a shortcut. While the line
+  holds text, or a command runs, letters, digits, the editing keys and Ctrl+A/C/V/X/Y/Z
+  stay with the line; a `During a command` shortcut may take one only on an empty line.
+- **Physical keys:** a shortcut belongs to a key's position. On a QWERTZ or AZERTY
+  keyboard the window shows the letter a US keyboard has there.
+
 ## Presets
 
 | Preset | Character |
@@ -145,15 +167,15 @@ and the operator pages linked below.
 ## Conflict handling
 
 A conflict is two bindings in the same context whose chords resolve to the same
-physical modifiers and key on the current platform. The Settings list shows each
-conflict with both commands and offers **Reassign** (record a new chord for one
-row) or **Cancel** (keep both, with the active-command/viewport/global precedence
-deciding at runtime). Filters: All, Unassigned, Conflicts.
+physical modifiers and key on the current platform. The list shows each
+conflict in red. Recording a chord that another command has asks first: **Reassign**
+takes it from that command, **Keep** changes nothing. An imported file may hold
+conflicts; then the first binding of the narrowest context runs. Filters: All, Unassigned, Conflicts.
 
 ## Tests
 
 `cargo +1.95.0 test --manifest-path native/ui_core/Cargo.toml --locked --lib user_keymap`
-runs 26 tests: chord round-trip and refusals, printable-key rule, Primary
+runs the model tests: chord round-trip and refusals, printable-key rule, Primary
 resolution on all three platforms, macOS glyph display, physical keys, JSON
 round-trip and strict parse errors, catalog validation, per-context and
 per-platform conflicts, preset validity/uniqueness/no reserved chords, the
@@ -161,16 +183,11 @@ verified Blender bindings, OS-reserved chords and their host-shortcut flags,
 unassigned/conflict filters, host modifier-bit mapping, edit-helper parity with
 the parser, limits and a stable exported JSON golden.
 
-Not runnable here: the Settings > Keyboard host UI, persistence across restarts,
-runtime preset switching in the application, and the packaged ui-core gate
-(Linux). They remain required before the feature is user-visible.
+The window's own tests are in `keyboard_dialog.rs`; `app/keymap_tests.rs` of
+`narwhal_host` drives it with key events: a restart, switching presets, damaged files,
+typing, contexts, import and export.
 
 ## Follow-ups
 
-1. C ABI export (`narwhal_ui_keymap_*`) and the Python ctypes adapter.
-2. Settings > Keyboard panel: searchable registry list, recorder, conflict
-   dialog, filters, import/export, preset picker.
-3. Persistence through `preferences.py` in the user config directory.
-4. Apply the active keymap to Blender keymaps at registration and on change.
-5. Per-context activation in the input router.
-6. Workspace documents embed the active keymap id (Workspaces workstream).
+1. Labels from the active keyboard layout instead of the US one.
+2. Workspace documents embed the active keymap id (Workspaces workstream).

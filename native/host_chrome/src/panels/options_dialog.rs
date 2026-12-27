@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Options window: the application settings that exist (the Python app's
 //! `NARWHAL_OT_options_dialog`). Built: Files > AutoSave -- "Save every (minutes,
-//! 0 = off)" (0..=1440) and "Recovery copies to keep" (1..=1000). No other Options
-//! page is built or shown. Tab moves between the fields; Enter / OK applies; Esc /
+//! 0 = off)" (0..=1440) and "Recovery copies to keep" (1..=1000), and the button of the
+//! keyboard shortcuts (`keyboard_dialog`). No other Options page is built or shown. Tab moves between the fields; Enter / OK applies; Esc /
 //! Cancel changes nothing. Layout is OURS.
 
 use super::dialog::{button, DialogInput, DialogKey, Outcome};
@@ -13,6 +13,7 @@ use narwhal_ui_core::theme::ThemeId;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OptionsHit {
     Field(usize),
+    Keyboard,
     Ok,
     Cancel,
     Card,
@@ -90,6 +91,7 @@ impl OptionsDialog {
                     Outcome::Pending
                 }
                 Some(OptionsHit::Ok) => self.ok(),
+                Some(OptionsHit::Keyboard) => Outcome::Keyboard,
                 Some(OptionsHit::Cancel) => Outcome::Cancelled,
                 _ => Outcome::Pending,
             },
@@ -239,6 +241,19 @@ impl OptionsDialog {
             font,
             s,
         )?;
+        let kw = measure("Keyboard...", font) + 20.0 * s;
+        let keys = [x0, ok[1], x0 + kw, ok[3]];
+        button(
+            l,
+            t,
+            keys,
+            false,
+            self.hover == Some(OptionsHit::Keyboard),
+            "Keyboard...",
+            font,
+            s,
+        )?;
+        hits.push((keys, OptionsHit::Keyboard));
         hits.push((cancel, OptionsHit::Cancel));
         hits.push((ok, OptionsHit::Ok));
         self.hits = hits;
