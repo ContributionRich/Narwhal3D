@@ -765,6 +765,10 @@ mod tests {
         let mut a = app();
         a.load_prefs(prefs.clone());
         a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        // Opening the session normalises the file in the background (load_prefs -> sync);
+        // that write lands before the baseline, or it races every comparison below.
+        a.sync();
+        a.wait_for_prefs_writer();
         let saved = a.ai_config.clone();
         let file = std::fs::read_to_string(&prefs).unwrap();
         let n = objects(&a);
@@ -788,6 +792,7 @@ mod tests {
             assert_eq!(a.ai_config, saved, "{cancel:?} keeps the saved settings");
             assert_eq!(p.model, saved.model, "{cancel:?} discards the typed model");
             assert_eq!(p.include_document, saved.include_selection);
+            a.wait_for_prefs_writer();
             assert_eq!(std::fs::read_to_string(&prefs).unwrap(), file);
             assert_eq!(objects(&a), n);
         }
