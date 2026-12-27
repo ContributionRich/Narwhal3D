@@ -1058,6 +1058,13 @@ impl Worker {
     }
 }
 
+fn union(a: (P3, P3), b: (P3, P3)) -> (P3, P3) {
+    (
+        [0, 1, 2].map(|i| a.0[i].min(b.0[i])),
+        [0, 1, 2].map(|i| a.1[i].max(b.1[i])),
+    )
+}
+
 /// Display data per solid object, keyed by object id, for one view scale.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
@@ -1073,6 +1080,8 @@ pub struct Cache {
     prepared: Option<Prepared>,
     /// Background jobs in flight: the source, scale bits and generation each will fill.
     pending: HashMap<Key, (Source, u64, u64)>,
+    /// Facts read before the first display ([`Cache::measure`]), for the next update.
+    measured: HashMap<Source, Arc<Facts>>,
 }
 
 impl Cache {
@@ -1090,6 +1099,57 @@ impl Cache {
         } else {
             units_per_pixel
         }
+    }
+
+    /// The bounds of everything `doc` draws, from the stored geometry and without a display
+    /// mesh: what the scale of its exact solids depends on. `None` when it holds no exact
+    /// solid, whose display alone needs them. The facts read here serve the next
+    /// [`Cache::update`], so a recipe is not replayed again.
+    pub fn measure(&mut self, doc: &Document) -> Option<(P3, P3)> {
+        fn solids<'a>(g: &'a Geometry, out: &mut Vec<&'a Source>) {
+            match g {
+                Geometry::Solid(s) => out.push(s),
+                Geometry::Instance(parts) => parts.iter().for_each(|(p, _)| solids(p, out)),
+                _ => {}
+            }
+        }
+        let mut sources = Vec::new();
+        doc.objects
+            .iter()
+            .for_each(|o| solids(&o.geometry, &mut sources));
+        if sources.is_empty() {
+            return None;
+        }
+        for s in sources {
+            if !self.measured.contains_key(s) {
+                let built = built_in(doc, s);
+                let facts = Arc::new(solid_facts_with(s, built.as_deref()));
+                self.measured.insert(s.clone(), facts);
+            }
+        }
+        doc.objects
+            .iter()
+            .filter_map(|o| self.measured_bounds(&o.geometry))
+            .reduce(union)
+    }
+
+    fn measured_bounds(&self, g: &Geometry) -> Option<(P3, P3)> {
+        match g {
+            Geometry::Solid(s) => self.measured.get(s).and_then(|f| f.bounds),
+            Geometry::Instance(parts) => parts
+                .iter()
+                .filter_map(|(p, _)| self.measured_bounds(p))
+                .reduce(union),
+            _ => crate::geom::bounds(g),
+        }
+    }
+
+    /// The facts of `source`: those [`Cache::measure`] read, else read now.
+    fn facts_of(&self, source: &Source, built: Option<&[u8]>) -> Arc<Facts> {
+        self.measured
+            .get(source)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(solid_facts_with(source, built)))
     }
 
     /// Hands worker-tessellated displays to the next [`Cache::update`] (one use).
@@ -1344,8 +1404,9 @@ impl Cache {
                     }
                     let edges = match self.members.get(source) {
                         Some((_, e, _)) => e.clone(),
-                        None => Arc::new(solid_facts(source)),
+                        None => self.facts_of(source, None),
                     };
+                    crate::tess::count_built(&o.id);
                     let display = tessellate(&id, source, self.units_per_pixel).map(Arc::new);
                     self.members.insert(source.clone(), (display, edges, bits));
                     changed = true;
@@ -1379,15 +1440,17 @@ impl Cache {
             let built = built_in(doc, source);
             let built = built.as_deref();
             if stale_edges {
-                let facts = Arc::new(solid_facts_with(source, built));
+                let facts = self.facts_of(source, built);
                 self.edges.insert(o.id, (source.clone(), facts));
             }
+            crate::tess::count_built(&o.id);
             let display = tessellate_with(&o.id_string(), source, built, self.units_per_pixel);
             let display = display.map(Arc::new);
             self.map.insert(o.id, (source.clone(), display, bits));
             changed = true;
         }
         self.prepared = None;
+        self.measured.clear();
         let before = self.map.len();
         self.map.retain(|id, _| live.contains(id));
         self.edges.retain(|id, _| live.contains(id));

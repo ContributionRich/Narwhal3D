@@ -595,6 +595,21 @@ pub fn trimmed_face(
 /// OURS: refinement passes toward the screen tolerance (each at most halves edges).
 pub const TRIM_MAX_PASSES: usize = 12;
 
+/// The name of the thread that built each display mesh, by object (tests).
+#[cfg(test)]
+pub(crate) static BUILT: std::sync::Mutex<std::collections::BTreeMap<[u8; 16], Vec<String>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Notes that this thread builds a display mesh for object `id` (tests).
+pub(crate) fn count_built(_id: &[u8; 16]) {
+    #[cfg(test)]
+    {
+        let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+        let thread = std::thread::current().name().unwrap_or("").to_string();
+        built.entry(*_id).or_default().push(thread);
+    }
+}
+
 /// Builds the shaded display mesh. NURBS faces are view-independent; exact solids use
 /// their OCCT display from `exact` (trimmed faces, holes included).
 /// `tol` is the display tolerance in world units (the view's pixel tolerance at the
@@ -611,16 +626,16 @@ pub enum Part<'a> {
     Geometry(&'a Geometry),
 }
 
-fn parts<'a>(
-    doc: &'a Document,
-    exact: &'a crate::exact::Cache,
-) -> impl Iterator<Item = (u32, Part<'a>, Option<[u8; 4]>)> {
+/// A part of the object with this index and id, and its colour.
+type Drawn<'a> = (u32, &'a [u8; 16], Part<'a>, Option<[u8; 4]>);
+
+fn parts<'a>(doc: &'a Document, exact: &'a crate::exact::Cache) -> impl Iterator<Item = Drawn<'a>> {
     flatten(doc).into_iter().map(move |(owner, id, g, tint)| {
         let part = match g {
             Geometry::Solid(s) => Part::Exact(exact.get(id).or_else(|| exact.member(s))),
             _ => Part::Geometry(g),
         };
-        (owner, part, tint)
+        (owner, id, part, tint)
     })
 }
 
@@ -628,7 +643,7 @@ fn parts<'a>(
 /// shared, other geometry copied, so the display worker can tessellate while the
 /// document changes on the event loop (OURS).
 pub struct Snapshot {
-    items: Vec<(u32, SnapPart, Option<[u8; 4]>)>,
+    items: Vec<(u32, [u8; 16], SnapPart, Option<[u8; 4]>)>,
 }
 
 enum SnapPart {
@@ -647,19 +662,19 @@ impl Snapshot {
                     }
                     _ => SnapPart::Geometry(g.clone()),
                 };
-                (owner, part, tint)
+                (owner, *id, part, tint)
             })
             .collect();
         Self { items }
     }
 
-    fn parts(&self) -> impl Iterator<Item = (u32, Part<'_>, Option<[u8; 4]>)> {
-        self.items.iter().map(|(o, p, t)| {
+    fn parts(&self) -> impl Iterator<Item = Drawn<'_>> {
+        self.items.iter().map(|(o, id, p, t)| {
             let part = match p {
                 SnapPart::Exact(d) => Part::Exact(d.as_deref()),
                 SnapPart::Geometry(g) => Part::Geometry(g),
             };
-            (*o, part, *t)
+            (*o, id, part, *t)
         })
     }
 
@@ -674,13 +689,10 @@ impl Snapshot {
     }
 }
 
-fn shade_parts<'a>(
-    parts: impl Iterator<Item = (u32, Part<'a>, Option<[u8; 4]>)>,
-    tol: f64,
-) -> Shaded {
+fn shade_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, tol: f64) -> Shaded {
     let _t = crate::perf::span("rt:shade");
     let mut out = Shaded::default();
-    for (owner, part, tint) in parts {
+    for (owner, id, part, tint) in parts {
         match part {
             Part::Exact(d) => {
                 if let Some(d) = d {
@@ -690,6 +702,7 @@ fn shade_parts<'a>(
                 }
             }
             Part::Geometry(Geometry::Brep { faces, .. }) => {
+                count_built(id);
                 for face in faces {
                     shade_face(face, tol, owner, &mut out);
                 }
@@ -748,10 +761,7 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
     wires_parts(parts(doc, exact), pixels_per_unit)
 }
 
-fn wires_parts<'a>(
-    parts: impl Iterator<Item = (u32, Part<'a>, Option<[u8; 4]>)>,
-    pixels_per_unit: f64,
-) -> Wires {
+fn wires_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, pixels_per_unit: f64) -> Wires {
     let _t = crate::perf::span("rt:wires");
     let mut out = Wires {
         offsets: vec![0],
@@ -764,7 +774,7 @@ fn wires_parts<'a>(
             out.owner.push(owner);
         }
     };
-    for (owner, part, tint) in parts {
+    for (owner, _, part, tint) in parts {
         match part {
             Part::Geometry(Geometry::Curve(c)) => {
                 push(sample_curve(c, pixels_per_unit), owner, &mut out)

@@ -528,7 +528,7 @@ impl Authority {
                 continue;
             }
             let mut o = o.clone();
-            o.attributes.mode = mode;
+            set_mode(&mut o, mode);
             changed.push(o);
         }
         if changed.is_empty() {
@@ -552,7 +552,7 @@ impl Authority {
                 let o = self.doc.object(*id)?;
                 (o.attributes.mode != *m).then(|| {
                     let mut o = o.clone();
-                    o.attributes.mode = *m;
+                    set_mode(&mut o, *m);
                     o
                 })
             })
@@ -2010,6 +2010,13 @@ pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {
             .map(|i| (i, 0)),
     );
     rows
+}
+
+/// Gives `o` an object mode. A file keeps hidden and not visible as one, so an object
+/// that was hidden when it was read has to become visible again as well.
+fn set_mode(o: &mut hd::Object, mode: u8) {
+    o.attributes.mode = mode;
+    o.attributes.visible = mode != hd::MODE_HIDDEN;
 }
 
 /// Row-major 4x4 taking world-XY at `base` onto `plane`'s axes at `to`
