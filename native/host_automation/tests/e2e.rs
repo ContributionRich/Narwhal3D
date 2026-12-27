@@ -2108,6 +2108,24 @@ fn block_refusals_name_the_block_and_change_nothing() {
         assert_eq!(ask(&mut r, rid, make("Nut", &free)).0, code);
         r.doc.undo().unwrap();
     }
+    // The object itself locked or hidden, on a visible, unlocked layer.
+    let free_id = Id::parse_uuid(&free).unwrap();
+    for (rid, locked, code) in [
+        ("x7", true, "object_locked"),
+        ("x8", false, "object_hidden"),
+    ] {
+        let mut o = r.doc.object(free_id).unwrap().clone();
+        if locked {
+            o.attributes.set_locked(true).unwrap();
+        } else {
+            o.attributes.set_hidden(true).unwrap();
+        }
+        let mut tx = r.doc.begin("mode");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        assert_eq!(ask(&mut r, rid, make("Nut", &free)).0, code);
+        r.doc.undo().unwrap();
+    }
     assert_eq!(r.doc.undo_count(), undos);
     assert_eq!(r.doc.blocks().len(), 1);
 }
