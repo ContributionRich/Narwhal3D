@@ -79,6 +79,9 @@ mod mesh_polyline;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
+// Ribbon (#1459): a child module, so it shares this module's running-tool state.
+#[path = "ribbon.rs"]
+mod ribbon;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -124,6 +127,7 @@ pub(super) enum Kind {
     Fair,
     Bend,
     PointsFromUV,
+    Ribbon,
     SelChain,
     Symmetry,
     ExtendSrf,
@@ -148,7 +152,7 @@ pub(super) enum Kind {
     DeleteFaces,
 }
 
-const NAMES: [(&str, Kind); 59] = [
+const NAMES: [(&str, Kind); 60] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -185,6 +189,7 @@ const NAMES: [(&str, Kind); 59] = [
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
     ("PointsFromUV", Kind::PointsFromUV),
+    ("Ribbon", Kind::Ribbon),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
@@ -284,6 +289,8 @@ pub(super) struct Running {
     moved: insert_moved::Session,
     /// PointsFromUV's surface, options and points.
     points_uv: points_uv::Session,
+    /// Ribbon's options.
+    ribbon: ribbon::Session,
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     /// MeshTorus' answers and options.
@@ -757,6 +764,7 @@ impl Kind {
             Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
             Kind::InsertControlPoint => r.moved.options(),
+            Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -922,6 +930,8 @@ impl Kind {
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
+            // NEW (OURS prompts, #1459).
+            Kind::Ribbon => ribbon::prompt(r),
             Kind::Align => align::prompt(r.first.is_some(), r.align_mode),
             Kind::Dir => r
                 .dir
@@ -1004,7 +1014,7 @@ impl Kind {
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
-            || (self == Kind::SetPt && r.first.is_some())
+            || (matches!(self, Kind::SetPt | Kind::Ribbon) && r.first.is_some())
             || (self == Kind::Bend && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
@@ -1118,6 +1128,7 @@ impl App {
             moved: Default::default(),
             points_uv: Default::default(),
             mesh_torus: Default::default(),
+            ribbon: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
             extend_srf: Default::default(),
@@ -1149,6 +1160,10 @@ impl App {
             Kind::Fair if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.fair_begin(ids));
+            }
+            Kind::Ribbon if ids.len() == 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.ribbon_begin(&ids));
             }
             Kind::CrvSeam if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -1288,6 +1303,7 @@ impl App {
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
             }
+            Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
             _ => Vec::new(),
         }
     }
@@ -1469,6 +1485,7 @@ impl App {
             || r.kind == Kind::InsertLineIntoCrv
             || r.kind == Kind::SrfSeam
             || r.kind == Kind::SelChain
+            || r.kind == Kind::Ribbon
             || r.kind == Kind::RailRevolve
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
@@ -1649,6 +1666,7 @@ impl App {
             Kind::Align => self.align_run(Some(q)),
             Kind::SetPt => self.set_pt_run(q),
             Kind::Bend => self.bend_point(q),
+            Kind::Ribbon => self.ribbon_run(q),
             _ => quiet(),
         }
     }
@@ -1725,6 +1743,7 @@ impl App {
                 self.extract_from(ids[0])
             }
             Kind::Fair => self.fair_begin(ids),
+            Kind::Ribbon => self.ribbon_begin(&ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
@@ -1797,6 +1816,9 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
+        }
+        if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
+            return self.ribbon_width(width);
         }
         if kind == Kind::PointsFromUV && !r.points_uv.wants_face() {
             return self.points_uv_input(&text);
@@ -2099,6 +2121,13 @@ impl App {
             (Kind::SetPt, _) => {
                 if let Err(e) = r.set_pt.set(opt, value) {
                     return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Ribbon, _) => {
+                if let Err(e) = r.ribbon.set(opt, value) {
+                    return self.curve_tool_say(format!("Ribbon: {e}"), false);
                 }
                 self.ask_curve_tool();
                 quiet()
