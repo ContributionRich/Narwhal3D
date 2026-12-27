@@ -36,6 +36,9 @@ mod center_mark_cmd;
 // RemoveControlPoint (#1291): a child module, so it shares this module's running-tool state.
 #[path = "remove_point.rs"]
 mod remove_point;
+// MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
+#[path = "mesh_polyline.rs"]
+mod mesh_polyline;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -79,6 +82,7 @@ pub(super) enum Kind {
     Symmetry,
     ExtendSrf,
     CenterMark,
+    MeshPolyline,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -88,7 +92,7 @@ pub(super) enum Kind {
     Reparameterize,
 }
 
-const NAMES: [(&str, Kind); 42] = [
+const NAMES: [(&str, Kind); 43] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -124,6 +128,7 @@ const NAMES: [(&str, Kind); 42] = [
     ("Symmetry", Kind::Symmetry),
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
+    ("MeshPolyline", Kind::MeshPolyline),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -774,6 +779,8 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.prompt(r.first.is_some()),
             // OURS prompt (#1428).
             Kind::CenterMark => "Select circles or arcs for center marks:",
+            // OURS prompt (#1455).
+            Kind::MeshPolyline => "Select closed polylines to mesh:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -988,6 +995,7 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.extend_srf_object(&ids));
             }
+            Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -1432,6 +1440,7 @@ impl App {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
             }
+            Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
