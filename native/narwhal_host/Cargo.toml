@@ -15,6 +15,11 @@ path = "src/main.rs"
 name = "narwhal_host"
 path = "src/lib.rs"
 
+[[bench]]
+name = "open_save"
+path = "benches/open_save/main.rs"
+harness = false
+
 [dependencies]
 narwhal-platform-host = { path = "../platform_host" }
 bytemuck = { version = "=1.25.2", features = ["derive"] }

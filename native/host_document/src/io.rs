@@ -168,17 +168,8 @@ impl Document {
             out.objects.insert(*id, copy);
         }
         let (overrides, _) = out.save_overrides(false)?;
-        let tmp = PathBuf::from(format!(
-            "{}.saving-{}.tmp",
-            path.display(),
-            std::process::id()
-        ));
-        if let Err(e) = out.write_3dm(&tmp, &overrides) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
+        out.write_3dm(path, &overrides).map_err(|e| {
+            let e = e.message();
             Error::new(format!("could not export {}: {e}", path.display()))
         })?;
         Ok(format!(
@@ -450,6 +441,54 @@ fn latin1(name: &str) -> Result<Vec<u8>> {
                 "the name {name:?} is not Latin-1 (OBJ is written as Latin-1)"
             ))
         })
+}
+
+/// Removes the temporary file of a save that did not get to its end.
+struct Unfinished(PathBuf);
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `write` makes a new file beside `path`, which then takes its place in one step. When
+/// anything fails, what was at `path` stays as it is and no other file is left.
+pub(crate) fn replacing(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let failed = |e: std::io::Error| {
+        Error::new(format!(
+            "native write failed: {} could not be replaced: {e}",
+            path.display()
+        ))
+    };
+    // A link stays a link: the file it leads to is replaced.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).map_err(failed)?,
+        _ => path.to_path_buf(),
+    };
+    let old = std::fs::metadata(&target).ok().filter(|m| m.is_file());
+    let old = old.map(|m| m.permissions());
+    // Another file could take the place of one that must not be written.
+    if old.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(Error::new(
+            "native write failed: the file cannot be opened for writing: it is read-only",
+        ));
+    }
+    let mut name = target.clone().into_os_string();
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    name.push(format!(".saving-{}-{n}.tmp", std::process::id()));
+    let new = Unfinished(name.into());
+    write(&new.0)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&new.0)
+        .map_err(failed)?;
+    if let Some(p) = old {
+        file.set_permissions(p).map_err(failed)?;
+    }
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    std::fs::rename(&new.0, &target).map_err(failed)
 }
 
 /// The app writes into `<path>.saving-<pid>.tmp` and renames, so a failed export never
