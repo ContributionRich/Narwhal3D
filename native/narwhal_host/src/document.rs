@@ -92,6 +92,10 @@ pub struct Document {
     pub locked: std::collections::BTreeSet<[u8; 16]>,
     /// Picture objects (the Picture command): the image each shows on its rectangle.
     pub pictures: std::collections::BTreeMap<[u8; 16], std::sync::Arc<Picture>>,
+    /// The exact master of each recipe shown when the whole display was last read from the
+    /// document: checked to be what the recipe builds, and shared with the document. A
+    /// display made from it needs no replay (#1266); a recipe not in here is replayed.
+    pub masters: std::sync::Arc<std::collections::HashMap<String, std::sync::Arc<[u8]>>>,
 }
 
 /// A Picture's image as drawn: RGBA8 rows (top row first) on the rectangle whose

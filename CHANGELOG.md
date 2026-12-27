@@ -4,6 +4,7 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **Opening exact solids is faster (native host, #1266):** each stored recipe is rebuilt once when a file is opened, instead of four times (`.narwhal`) or five (`.3dm`), and not again when the view scale changes. `cargo bench --features exact --bench open_solids` measures it on 300 solids.
 - **DeleteFaces (native host):** picked faces are removed from exact solids, polysurfaces and meshes in one Undo step. What is left of a solid is its own exact faces (a cylinder's side stays one cylindrical face) and becomes an open polysurface; picking every face deletes the object; a remainder that is no single shell stays as separate exact surfaces. SubD and face-loop picking are not implemented yet (#1484).
 - **GCon (native host):** two curves picked near their meeting ends report the end distance, the tangent difference in degrees, both radii of curvature and whether the curves are G0, G1 or G2, evaluated on the exact curves. The document does not change; G3 and G4 are not implemented yet (#1485).
 - **MeshEllipsoid and MeshTruncatedCone (native host):** closed polygon meshes with every vertex on the typed ellipsoid (centre and three axes) or truncated cone (base and top circles), with vertical and around face counts, in one Undo step. Other construction modes are not implemented yet (#1486, #1487).

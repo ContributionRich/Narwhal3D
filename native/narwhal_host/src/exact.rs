@@ -10,6 +10,7 @@
 //! Built without the `exact` feature (no OCCT), every solid refuses by name instead of
 //! drawing something else.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,11 +61,38 @@ pub struct Display {
 
 /// Tessellates one solid for display at `units_per_pixel` (a conservative lower bound
 /// over the solid's visible extent).
-#[cfg(feature = "exact")]
 pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Display, String> {
+    tessellate_with(id, source, None, units_per_pixel)
+}
+
+/// The exact bytes of `source`: `built` when its master is at hand (the document's
+/// [`Document::masters`]), else a recipe is replayed.
+fn bytes_of<'a>(source: &'a Source, built: Option<&'a [u8]>) -> Result<Cow<'a, [u8]>, String> {
+    match (source, built) {
+        (Source::Master(b), _) => Ok(Cow::Borrowed(b)),
+        (Source::Recipe(_), Some(b)) => Ok(Cow::Borrowed(b)),
+        (Source::Recipe(json), None) => replay(json).map(Cow::Owned),
+    }
+}
+
+/// The master `doc` holds for `source`, if it is a recipe with one.
+fn built_in(doc: &Document, source: &Source) -> Option<Arc<[u8]>> {
+    match source {
+        Source::Recipe(json) => doc.masters.get(json).cloned(),
+        Source::Master(_) => None,
+    }
+}
+
+#[cfg(feature = "exact")]
+fn tessellate_with(
+    id: &str,
+    source: &Source,
+    built: Option<&[u8]>,
+    units_per_pixel: f64,
+) -> Result<Display, String> {
     use narwhal_host_scene::{Master, Scene, View};
     count_tessellation();
-    let bytes = brep_bytes(source)?;
+    let bytes = bytes_of(source, built)?;
     let begun = Instant::now();
     let master = Master::from_bytes(id, &bytes).map_err(|e| e.0)?;
     let mut scene = Scene::load(vec![master]).map_err(|e| e.0)?;
@@ -707,7 +735,12 @@ pub fn replay(_json: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(feature = "exact"))]
-pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<Display, String> {
+fn tessellate_with(
+    _id: &str,
+    _source: &Source,
+    _built: Option<&[u8]>,
+    _units_per_pixel: f64,
+) -> Result<Display, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
 }
 
@@ -823,8 +856,13 @@ impl Default for Inspection {
 /// Measures [`Facts`] (for the thread that keeps them: the display worker, or the UI
 /// thread only where displays are made synchronously).
 pub fn solid_facts(source: &Source) -> Facts {
+    solid_facts_with(source, None)
+}
+
+/// [`solid_facts`] from the bytes `built` when the master of `source` is at hand.
+fn solid_facts_with(source: &Source, built: Option<&[u8]>) -> Facts {
     // One replay of a recipe serves all three (MEASURED kk union: ~0.7 s per replay).
-    let bytes = match brep_bytes(source) {
+    let bytes = match bytes_of(source, built) {
         Ok(b) => b,
         Err(e) => {
             return Facts {
@@ -913,8 +951,11 @@ impl Prepared {
         for o in &doc.objects {
             match &o.geometry {
                 Geometry::Solid(source) => {
-                    let edges = Arc::new(solid_facts(source));
-                    let d = tessellate(&o.id_string(), source, units_per_pixel).map(Arc::new);
+                    let built = built_in(doc, source);
+                    let built = built.as_deref();
+                    let edges = Arc::new(solid_facts_with(source, built));
+                    let d = tessellate_with(&o.id_string(), source, built, units_per_pixel);
+                    let d = d.map(Arc::new);
                     p.solids.push((source.clone(), d, edges));
                 }
                 Geometry::Instance(parts) => {
@@ -948,6 +989,8 @@ struct Job {
     key: Key,
     name: String,
     source: Source,
+    /// The master of `source`, when the document holds it.
+    built: Option<Arc<[u8]>>,
     units_per_pixel: f64,
     generation: u64,
     edges: bool,
@@ -990,9 +1033,13 @@ impl Worker {
                     if current != Some(job.generation) {
                         continue;
                     }
-                    let edges = job.edges.then(|| Arc::new(solid_facts(&job.source)));
+                    let built = job.built.as_deref();
+                    let edges = job
+                        .edges
+                        .then(|| Arc::new(solid_facts_with(&job.source, built)));
                     let display =
-                        tessellate(&job.name, &job.source, job.units_per_pixel).map(Arc::new);
+                        tessellate_with(&job.name, &job.source, built, job.units_per_pixel)
+                            .map(Arc::new);
                     let d = Done {
                         key: job.key,
                         source: job.source,
@@ -1198,7 +1245,14 @@ impl Cache {
         self.update_in(doc, units_per_pixel, None)
     }
 
-    fn submit(&mut self, w: &Worker, key: Key, name: String, source: &Source, edges: bool) {
+    fn submit(
+        &mut self,
+        w: &Worker,
+        key: Key,
+        name: String,
+        (source, built): (&Source, Option<Arc<[u8]>>),
+        edges: bool,
+    ) {
         let bits = self.units_per_pixel.to_bits();
         if matches!(self.pending.get(&key), Some((s, b, _)) if s == source && *b == bits) {
             return;
@@ -1213,6 +1267,7 @@ impl Cache {
             key,
             name,
             source: source.clone(),
+            built,
             units_per_pixel: self.units_per_pixel,
             generation,
             edges,
@@ -1272,7 +1327,7 @@ impl Cache {
                     let id = format!("{}-member", o.id_string());
                     if let Some(w) = worker {
                         let edges = !self.members.contains_key(source);
-                        self.submit(w, key, id, source, edges);
+                        self.submit(w, key, id, (source, None), edges);
                         continue;
                     }
                     let edges = match self.members.get(source) {
@@ -1305,14 +1360,18 @@ impl Cache {
             }
             let stale_edges = !matches!(self.edges.get(&o.id), Some((s, _)) if s == source);
             if let Some(w) = worker {
-                self.submit(w, key, o.id_string(), source, stale_edges);
+                let solid = (source, built_in(doc, source));
+                self.submit(w, key, o.id_string(), solid, stale_edges);
                 continue;
             }
+            let built = built_in(doc, source);
+            let built = built.as_deref();
             if stale_edges {
-                self.edges
-                    .insert(o.id, (source.clone(), Arc::new(solid_facts(source))));
+                let facts = Arc::new(solid_facts_with(source, built));
+                self.edges.insert(o.id, (source.clone(), facts));
             }
-            let display = tessellate(&o.id_string(), source, self.units_per_pixel).map(Arc::new);
+            let display = tessellate_with(&o.id_string(), source, built, self.units_per_pixel);
+            let display = display.map(Arc::new);
             self.map.insert(o.id, (source.clone(), display, bits));
             changed = true;
         }
