@@ -245,6 +245,7 @@ pub mod sweep_plan;
 pub mod symmetry;
 pub mod tangent_circle;
 pub mod tangent_pair;
+pub mod taper;
 pub mod tapered_smooth_corners;
 pub mod text_annotation;
 pub mod transform_normal;
