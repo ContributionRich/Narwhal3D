@@ -1896,3 +1896,282 @@ fn served_reads_are_in_the_catalog_and_the_manifest() {
         }
     }
 }
+
+fn block_step(action: Value) -> Value {
+    step("k", "Block", true, Value::Null, action)
+}
+
+fn create_block(r: &mut Rig, rid: &str, name: &str, base: [f64; 3], ids: &[&str]) -> Value {
+    let done = r.model(
+        rid,
+        block_step(json!({"op":"create_block","name":name,"object_ids":ids,"base_point":base})),
+        true,
+    );
+    assert_eq!(done["is_error"], false, "{done}");
+    done["output"]["block"].clone()
+}
+
+fn insert_block(r: &mut Rig, rid: &str, name: &str, point: [f64; 3], scale: [f64; 3]) -> Value {
+    let done = r.model(
+        rid,
+        block_step(json!({"op":"insert_block","definition":name,"point":point,
+            "rotation_degrees":0,"axis":[0,0,1],"scale":scale})),
+        true,
+    );
+    assert_eq!(done["is_error"], false, "{done}");
+    done["output"]["block"].clone()
+}
+
+fn page(r: &mut Rig, tool: &str, key: &str) -> Vec<Value> {
+    r.ok(tool, json!({"offset":0,"limit":32}))[key]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn matrix(v: &Value) -> [[f64; 4]; 4] {
+    serde_json::from_value(v.clone()).unwrap()
+}
+
+/// #1260 acceptance 1: nested blocks read back as a definition tree with instance counts.
+#[test]
+fn blocks_list_returns_the_definition_tree_and_instance_counts() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let b1 = new_box(&mut r, "r1", [0.0; 3]);
+    let inner = create_block(&mut r, "r2", "Inner", [0.0; 3], &[&b1]);
+    let b2 = new_box(&mut r, "r3", [20.0, 0.0, 0.0]);
+    let i1 = inner["instance_id"].as_str().unwrap().to_string();
+    let undos = r.doc.undo_count();
+    let outer = create_block(&mut r, "r4", "Outer", [1.0, 2.0, 3.0], &[&i1, &b2]);
+    assert_eq!(r.doc.undo_count(), undos + 1, "one Undo record");
+    assert_eq!(outer["member_ids"], json!([i1, b2]));
+    insert_block(&mut r, "r5", "Outer", [50.0, 0.0, 0.0], [1.0; 3]);
+    insert_block(&mut r, "r6", "Inner", [60.0, 0.0, 0.0], [1.0; 3]);
+
+    let defs = page(&mut r, "narwhal.blocks", "definitions");
+    assert_eq!(defs.len(), 2, "{defs:?}");
+    let by = |n: &str| defs.iter().find(|d| d["name"] == n).unwrap().clone();
+    let (i, o) = (by("Inner"), by("Outer"));
+    assert_eq!(i["definition_id"], inner["definition_id"]);
+    assert_eq!(i["member_count"], 1);
+    assert_eq!(i["member_ids"], json!([b1]));
+    assert_eq!(i["base_point"], json!([0.0, 0.0, 0.0]));
+    assert_eq!(i["nested"], json!([]));
+    assert_eq!(
+        (&i["instance_count"], &i["nested_instance_count"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(o["member_count"], 2);
+    assert_eq!(
+        o["nested"],
+        json!([{"definition_id":inner["definition_id"],"name":"Inner","count":1}])
+    );
+    assert_eq!(
+        (&o["instance_count"], &o["nested_instance_count"]),
+        (&json!(2), &json!(0))
+    );
+
+    let instances = page(&mut r, "narwhal.block_instances", "instances");
+    assert_eq!(instances.len(), 4, "{instances:?}");
+    let nested = instances
+        .iter()
+        .find(|x| x["object_id"] == i1.as_str())
+        .unwrap();
+    assert_eq!(nested["member_of_definition_id"], outer["definition_id"]);
+    // The nested instance moved by -base into Outer's coordinates.
+    assert_eq!(
+        matrix(&nested["transform"]),
+        [
+            [1., 0., 0., -1.],
+            [0., 1., 0., -2.],
+            [0., 0., 1., -3.],
+            [0., 0., 0., 1.]
+        ]
+    );
+    let placed = instances
+        .iter()
+        .find(|x| x["object_id"] == outer["instance_id"])
+        .unwrap();
+    assert_eq!(placed["member_of_definition_id"], Value::Null);
+    assert_eq!(placed["definition_name"], "Outer");
+    assert_eq!(
+        matrix(&placed["transform"]),
+        [
+            [1., 0., 0., 1.],
+            [0., 1., 0., 2.],
+            [0., 0., 1., 3.],
+            [0., 0., 0., 1.]
+        ]
+    );
+}
+
+/// #1260 acceptance 2: the placement is written exactly and read back to 1e-12, also
+/// after a .3dm save and reopen; one Undo takes the instance out again.
+#[test]
+fn inserting_an_instance_writes_the_exact_transform() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let b = new_box(&mut r, "r1", [0.0; 3]);
+    create_block(&mut r, "r2", "Bolt", [0.0; 3], &[&b]);
+    let (point, degrees, axis, scale) = (
+        [1.25, -2.5, 7.0],
+        33.0_f64,
+        [1.0, 1.0, 1.0],
+        [2.0, 3.0, 0.5],
+    );
+    // Independent expectation: the rotation by its unit quaternion.
+    let n = 3.0_f64.sqrt();
+    let (w, s) = (
+        (degrees.to_radians() / 2.0).cos(),
+        (degrees.to_radians() / 2.0).sin(),
+    );
+    let (x, y, z) = (s * axis[0] / n, s * axis[1] / n, s * axis[2] / n);
+    let rot = [
+        [
+            1. - 2. * (y * y + z * z),
+            2. * (x * y - w * z),
+            2. * (x * z + w * y),
+        ],
+        [
+            2. * (x * y + w * z),
+            1. - 2. * (x * x + z * z),
+            2. * (y * z - w * x),
+        ],
+        [
+            2. * (x * z - w * y),
+            2. * (y * z + w * x),
+            1. - 2. * (x * x + y * y),
+        ],
+    ];
+    let check = |m: [[f64; 4]; 4]| {
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((m[i][j] - rot[i][j] * scale[j]).abs() <= 1e-12, "{m:?}");
+            }
+            assert!((m[i][3] - point[i]).abs() <= 1e-12, "{m:?}");
+        }
+        assert_eq!(m[3], [0., 0., 0., 1.]);
+    };
+    let undos = r.doc.undo_count();
+    let done = r.model(
+        "r3",
+        block_step(
+            json!({"op":"insert_block","definition":"Bolt","point":point,
+            "rotation_degrees":degrees,"axis":axis,"scale":scale}),
+        ),
+        true,
+    );
+    assert_eq!(done["is_error"], false, "{done}");
+    assert_eq!(r.doc.undo_count(), undos + 1, "one Undo record");
+    let block = done["output"]["block"].clone();
+    check(matrix(&block["transform"]));
+    let read = |r: &mut Rig| {
+        page(r, "narwhal.block_instances", "instances")
+            .into_iter()
+            .find(|x| x["object_id"] == block["object_id"])
+    };
+    check(matrix(&read(&mut r).unwrap()["transform"]));
+
+    let dir = Scratch::new("blocks");
+    let path = dir.0.join("blocks.3dm");
+    r.doc.save_3dm(&path).unwrap();
+    let reopened = Document::open_3dm(&path).unwrap();
+    let id = Id::parse_uuid(block["object_id"].as_str().unwrap()).unwrap();
+    let x = reopened
+        .object(id)
+        .unwrap()
+        .geometry
+        .instance
+        .clone()
+        .unwrap()
+        .xform;
+    check([0, 1, 2, 3].map(|i| [0, 1, 2, 3].map(|j| x[i * 4 + j])));
+
+    r.doc.undo().unwrap();
+    assert!(read(&mut r).is_none());
+}
+
+/// #1260 acceptance 4: a missing definition is refused by name before review; so are
+/// block creations that would take a used name or an unavailable object.
+#[test]
+fn block_refusals_name_the_block_and_change_nothing() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let b = new_box(&mut r, "r1", [0.0; 3]);
+    create_block(&mut r, "r2", "Bolt", [0.0; 3], &[&b]);
+    let free = new_box(&mut r, "r3", [20.0, 0.0, 0.0]);
+    let undos = r.doc.undo_count();
+    let ask = |r: &mut Rig, rid: &str, action: Value| {
+        let v = r.ok(
+            "narwhal.model",
+            json!({"request_id":rid,"batch":block_step(action)}),
+        );
+        assert_eq!(v["status"], "refused", "{v}");
+        assert!(r.auto.pending_review().is_none());
+        (
+            v["code"].as_str().unwrap().to_string(),
+            v["name"].as_str().unwrap().to_string(),
+        )
+    };
+    let insert = json!({"op":"insert_block","definition":"Nut","point":[0,0,0],
+        "rotation_degrees":0,"axis":[0,0,1],"scale":[1,1,1]});
+    assert_eq!(
+        ask(&mut r, "x1", insert),
+        ("block_definition_not_found".into(), "Nut".into())
+    );
+    let make = |name: &str, id: &str| json!({"op":"create_block","name":name,"object_ids":[id],"base_point":[0,0,0]});
+    for (rid, action, code) in [
+        ("x2", make("BOLT", &free), "block_name_conflict"),
+        ("x3", make("Nut", &b), "object_is_block_member"),
+        (
+            "x4",
+            make("Nut", "00000000-0000-0000-0000-00000000beef"),
+            "object_not_found",
+        ),
+    ] {
+        assert_eq!(ask(&mut r, rid, action).0, code);
+    }
+    let layer = r.doc.layers()[0].clone();
+    for (rid, locked, visible, code) in [
+        ("x5", true, true, "object_locked"),
+        ("x6", false, false, "object_hidden"),
+    ] {
+        let mut tx = r.doc.begin("layer");
+        tx.set_layer(narwhal_host_document::Layer {
+            locked,
+            visible,
+            ..layer.clone()
+        })
+        .unwrap();
+        tx.commit();
+        assert_eq!(ask(&mut r, rid, make("Nut", &free)).0, code);
+        r.doc.undo().unwrap();
+    }
+    // The object itself locked or hidden, on a visible, unlocked layer.
+    let free_id = Id::parse_uuid(&free).unwrap();
+    for (rid, locked, code) in [
+        ("x7", true, "object_locked"),
+        ("x8", false, "object_hidden"),
+    ] {
+        let mut o = r.doc.object(free_id).unwrap().clone();
+        if locked {
+            o.attributes.set_locked(true).unwrap();
+        } else {
+            o.attributes.set_hidden(true).unwrap();
+        }
+        let mut tx = r.doc.begin("mode");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        assert_eq!(ask(&mut r, rid, make("Nut", &free)).0, code);
+        r.doc.undo().unwrap();
+    }
+    assert_eq!(r.doc.undo_count(), undos);
+    assert_eq!(r.doc.blocks().len(), 1);
+}

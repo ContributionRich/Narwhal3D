@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 35] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 37] = [
     "undo",
     "undo_to",
     "point",
@@ -54,6 +54,8 @@ const EXPECTED_BATCH_ACTIONS: [&str; 35] = [
     "attributes",
     "create_layer",
     "update_layer",
+    "insert_block",
+    "create_block",
     "document_settings",
     "create_group",
     "update_group",
@@ -89,6 +91,8 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Bevel { .. } => "bevel",
         Action::Thickness { .. } => "thickness",
         Action::Outline { .. } => "outline",
+        Action::InsertBlock { .. } => "insert_block",
+        Action::CreateBlock { .. } => "create_block",
         Action::DocumentSettings { .. } => "document_settings",
         Action::OffsetCurve { .. } => "offset_curve",
         Action::SplitCurve { .. } => "split_curve",
@@ -286,6 +290,18 @@ fn sample_actions() -> Vec<Action> {
         },
         Action::Ungroup {
             group_id: UUID_A.into(),
+        },
+        Action::InsertBlock {
+            definition: "Bolt".into(),
+            point: [1.0, 2.0, 3.0],
+            rotation_degrees: 90.0,
+            axis: [0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        },
+        Action::CreateBlock {
+            name: "Bolt".into(),
+            object_ids: vec![UUID_A.into(), UUID_B.into()],
+            base_point: [0.0, 0.0, 0.0],
         },
         Action::DocumentSettings {
             unit_system: Some("Inches".into()),
@@ -612,7 +628,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 49] = [
+    let expected_agent_tools: [&str; 51] = [
         "narwhal_application_info",
         "narwhal_context_pack",
         "narwhal_document_summary",
@@ -624,6 +640,8 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_object_attributes",
         "narwhal_sub_objects",
         "narwhal_history",
+        "narwhal_blocks",
+        "narwhal_block_instances",
         "narwhal_workspace",
         "narwhal_components",
         "narwhal_operations",

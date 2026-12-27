@@ -110,6 +110,7 @@ fn catalog_mcp_and_capability_manifest_gate_narwhal_view() {
             history: false,
             object_attributes: false,
             sub_objects: false,
+            blocks: false,
         }))
         .unwrap();
     let no_hook_entry = no_hook_manifest["entries"]

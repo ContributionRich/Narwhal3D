@@ -196,6 +196,8 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "attributes",
         "create_layer",
         "update_layer",
+        "insert_block",
+        "create_block",
         "document_settings",
         "create_group",
         "update_group",
@@ -282,6 +284,8 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
                 | "create_group"
                 | "update_group"
                 | "ungroup"
+                | "insert_block"
+                | "create_block"
                 | "document_settings"
         );
         assert_eq!(variant["separate_batch_only"], expected, "{op}");
@@ -307,6 +311,27 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
         batch_json(json!([box_step, group_step])).validate(0.001),
         Err("create_group_must_be_separate_batch")
     );
+    for (action, code) in [
+        (
+            json!({"op":"insert_block","definition":"Bolt","point":[0,0,0],"rotation_degrees":0,
+                "axis":[0,0,1],"scale":[1,1,1]}),
+            "insert_block_must_be_separate_batch",
+        ),
+        (
+            json!({"op":"create_block","name":"Bolt","base_point":[0,0,0],
+                "object_ids":["00000000-0000-0000-0000-000000000001"]}),
+            "create_block_must_be_separate_batch",
+        ),
+    ] {
+        let step = json!({"id":"k","name":"K","publish":true,"replace":null,"action":action});
+        assert_eq!(batch_json(json!([step.clone()])).validate(0.001), Ok(()));
+        let box_step = json!({"id":"b","name":"B","publish":true,"replace":null,
+            "action":{"op":"box","origin":[0,0,0],"size":[1,1,1]}});
+        assert_eq!(
+            batch_json(json!([box_step, step])).validate(0.001),
+            Err(code)
+        );
+    }
     let undo_step = json!({"id":"u","name":"U","publish":true,"replace":null,
         "action":{"op":"undo"}});
     let box_step = json!({"id":"b","name":"B","publish":true,"replace":null,
@@ -664,7 +689,7 @@ fn manifest_entries_cover_agent_surface_exactly() {
     let agent_defs = catalog::agent_definitions();
     let agent_names: Vec<&str> = agent_defs.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, agent_names);
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 51);
     // No arbitrary command surface is exposed.
     assert!(
         !names

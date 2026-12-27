@@ -244,8 +244,8 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 49);
-        assert_eq!(inspect.len(), 30); // + narwhal_reconcile_resume (read-only report)
+        assert_eq!(normal.len(), 51);
+        assert_eq!(inspect.len(), 32); // + narwhal_reconcile_resume (read-only report)
         for read_tool in [
             "narwhal_application_info",
             "narwhal_document_summary",
@@ -257,6 +257,8 @@ mod tests {
             "narwhal_object_attributes",
             "narwhal_sub_objects",
             "narwhal_history",
+            "narwhal_blocks",
+            "narwhal_block_instances",
             "narwhal_workspace",
             "narwhal_components",
             "narwhal_operations",
@@ -328,7 +330,7 @@ mod tests {
             assert_eq!(refusal["view_mutated"], false);
             assert_eq!(refusal["refused_tool"], effectful.0);
             assert_eq!(refusal["refused_effect"], effectful.1.as_str());
-            assert_eq!(refusal["allowed_read_tools"].as_array().unwrap().len(), 30);
+            assert_eq!(refusal["allowed_read_tools"].as_array().unwrap().len(), 32);
         }
         assert_eq!(
             validate_call_for_intent(TurnIntent::Inspect, "narwhal_nonexistent"),

@@ -392,3 +392,60 @@ fn undo_to_receipt_must_name_the_approved_step_and_one_direction() {
         );
     }
 }
+
+/// #1260: a block receipt must name the approved block, members and placement.
+#[test]
+fn block_receipts_must_match_the_approved_action() {
+    let id = |n: u8| format!("00000000-0000-0000-0000-{n:012x}");
+    let batch = |action: serde_json::Value| -> narwhal_automation::modeling::Batch {
+        serde_json::from_value(
+            serde_json::json!({"label":"K","steps":[{"id":"k","name":"K",
+            "publish":true,"replace":null,"action":action}]}),
+        )
+        .unwrap()
+    };
+    let insert = batch(serde_json::json!({"op":"insert_block","definition":"Bolt",
+        "point":[1,2,3],"rotation_degrees":0,"axis":[0,0,1],"scale":[2,2,2]}));
+    let good = serde_json::json!({"applied":true,"objects":[],"block":{"step":"k",
+        "definition_id":id(1),"definition_name":"Bolt","object_id":id(2),
+        "transform":[[2,0,0,1],[0,2,0,2],[0,0,2,3],[0,0,0,1]]}});
+    assert_eq!(insert.check_output(&good, 0.001), Ok(()));
+    let make = batch(serde_json::json!({"op":"create_block","name":"Bolt",
+        "object_ids":[id(3), id(4)],"base_point":[1,2,3]}));
+    let made = serde_json::json!({"applied":true,"objects":[],"block":{"step":"k",
+        "definition_id":id(1),"name":"Bolt","member_ids":[id(3), id(4)],"member_count":2,
+        "instance_id":id(5),"base_point":[1.0,2.0,3.0],
+        "transform":[[1,0,0,1],[0,1,0,2],[0,0,1,3],[0,0,0,1]]}});
+    assert_eq!(make.check_output(&made, 0.001), Ok(()));
+    for (batch, receipt, key, wrong) in [
+        (&insert, &good, "definition_name", serde_json::json!("Nut")),
+        (&insert, &good, "step", serde_json::json!("z")),
+        (
+            &insert,
+            &good,
+            "transform",
+            serde_json::json!([
+                [2, 0, 0, 1.000001],
+                [0, 2, 0, 2],
+                [0, 0, 2, 3],
+                [0, 0, 0, 1]
+            ]),
+        ),
+        (&make, &made, "member_ids", serde_json::json!([id(3)])),
+        (&make, &made, "name", serde_json::json!("Nut")),
+        (
+            &make,
+            &made,
+            "transform",
+            serde_json::json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]),
+        ),
+    ] {
+        let mut bad = receipt.clone();
+        bad["block"][key] = wrong;
+        assert_eq!(
+            batch.check_output(&bad, 0.001),
+            Err("modeling_block_unverified"),
+            "{key}"
+        );
+    }
+}

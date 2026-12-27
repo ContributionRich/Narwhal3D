@@ -314,6 +314,8 @@ fn is_invalid_arguments(code: &str) -> bool {
             | "group_member_limit"
             | "attributes_require_existing_replacement"
             | "create_group_must_be_separate_batch"
+            | "insert_block_must_be_separate_batch"
+            | "create_block_must_be_separate_batch"
             | "update_group_must_be_separate_batch"
             | "ungroup_must_be_separate_batch"
             | "create_layer_must_be_separate_batch"

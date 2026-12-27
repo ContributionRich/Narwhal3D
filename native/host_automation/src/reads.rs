@@ -351,6 +351,7 @@ pub(crate) fn read(
                         history: true,
                         object_attributes: true,
                         sub_objects: true,
+                        blocks: true,
                         show_panel: true,
                         // Save/open/import (PR #1160) are not served by this host yet.
                         file_actions: false,
@@ -361,6 +362,7 @@ pub(crate) fn read(
                         history: true,
                         object_attributes: true,
                         sub_objects: true,
+                        blocks: true,
                         ..HostHooks::metadata_only()
                     }
                 },
@@ -700,6 +702,104 @@ pub(crate) fn sub_objects(
     out["units"] = json!(unit_name(doc.units().0));
     out["provenance"]["geometry_measured"] = json!(true);
     Ok(out)
+}
+
+/// Most member IDs and nested definitions listed on one block definition row.
+pub const MAX_BLOCK_ROW_MEMBERS: usize = 64;
+pub const MAX_BLOCK_ROW_NESTED: usize = 32;
+
+/// `narwhal.blocks` / `narwhal.block_instances` (#1260). A definition's members are stored
+/// relative to its base point, so the base point in definition coordinates is the origin and
+/// each instance's transform carries the placement.
+pub(crate) fn blocks(
+    tool: &str,
+    narwhal_automation::catalog::validate_read(tool, args)?;
+    let ids = doc.object_ids();
+    if ids.len() as u64 > MAX_SCAN {
+        return Err("scan_limit");
+    }
+    let definitions = doc.blocks();
+    let name_of = |id: Id| {
+        definitions
+            .iter()
+            .find(|b| b.id == id)
+            .map(|b| text(&b.name))
+    };
+    let member_of: std::collections::HashMap<Id, Id> = definitions
+        .iter()
+        .flat_map(|b| b.members.iter().map(move |m| (*m, b.id)))
+        .collect();
+    // Every instance in the document, with the definition it is a member of (if any).
+    let instances: Vec<(&Object, Id, [f64; 16])> = ids
+        .iter()
+        .filter_map(|id| doc.object(*id))
+        .filter_map(|o| {
+            let i = o.geometry.instance.as_ref()?;
+            Some((o, i.definition, i.xform))
+        })
+        .collect();
+    if tool == "narwhal.block_instances" {
+        return Ok(page(
+            "instances",
+            "host_document_block_instances",
+            instances.len(),
+            args,
+            &|i| {
+                let (o, definition, x) = &instances[i];
+                json!({"object_id":o.id.to_uuid_string(),
+                    "definition_id":definition.to_uuid_string(),
+                    "definition_name":name_of(*definition),
+                    "name":text(&o.attributes.name),
+                    "layer_index":layer_index(doc, o.attributes.layer),
+                    "member_of_definition_id":member_of.get(&o.id).map(Id::to_uuid_string),
+                    "transform":[x[0..4], x[4..8], x[8..12], x[12..16]]})
+            },
+        ));
+    }
+    Ok(page(
+        "definitions",
+        "host_document_block_definitions",
+        definitions.len(),
+        args,
+        &|i| {
+            let b = &definitions[i];
+            let mut nested: Vec<(Id, usize)> = Vec::new();
+            let (mut top, mut inside) = (0usize, 0usize);
+            for (o, definition, _) in &instances {
+                if *definition == b.id {
+                    if member_of.contains_key(&o.id) {
+                        inside += 1;
+                    } else {
+                        top += 1;
+                    }
+                }
+                if member_of.get(&o.id) == Some(&b.id) {
+                    match nested.iter_mut().find(|n| n.0 == *definition) {
+                        Some(n) => n.1 += 1,
+                        None => nested.push((*definition, 1)),
+                    }
+                }
+            }
+            let members: Vec<String> = b
+                .members
+                .iter()
+                .take(MAX_BLOCK_ROW_MEMBERS)
+                .map(Id::to_uuid_string)
+                .collect();
+            let children: Vec<Value> = nested
+                .iter()
+                .take(MAX_BLOCK_ROW_NESTED)
+                .map(|(id, count)| {
+                    json!({"definition_id":id.to_uuid_string(),"name":name_of(*id),"count":count})
+                })
+                .collect();
+            json!({"definition_id":b.id.to_uuid_string(),"name":text(&b.name),
+                "member_count":b.members.len(),"base_point":[0.0, 0.0, 0.0],
+                "member_ids":members,"members_truncated":b.members.len() > MAX_BLOCK_ROW_MEMBERS,
+                "nested":children,"nested_truncated":nested.len() > MAX_BLOCK_ROW_NESTED,
+                "instance_count":top,"nested_instance_count":inside})
+        },
+    ))
 }
 
 /// EXTENSION (#1258): most records returned per list.

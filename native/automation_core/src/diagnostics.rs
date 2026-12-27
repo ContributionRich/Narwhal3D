@@ -269,6 +269,8 @@ fn safe_code(code: &str) -> &'static str {
         "duplicate_layer_name" => "duplicate_layer_name",
         "modeling_layer_unverified" => "modeling_layer_unverified",
         "create_group_must_be_separate_batch" => "create_group_must_be_separate_batch",
+        "insert_block_must_be_separate_batch" => "insert_block_must_be_separate_batch",
+        "create_block_must_be_separate_batch" => "create_block_must_be_separate_batch",
         "update_group_must_be_separate_batch" => "update_group_must_be_separate_batch",
         "ungroup_must_be_separate_batch" => "ungroup_must_be_separate_batch",
         "duplicate_group_member" => "duplicate_group_member",

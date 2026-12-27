@@ -84,6 +84,100 @@ pub fn framing(bounds: Vec<[[f64; 3]; 2]>, projection: [f64; 2]) -> Result<Value
 }
 
 pub const MAX_STEPS: usize = 48;
+/// Longest block definition name an `insert_block` action may name.
+pub const MAX_BLOCK_NAME: usize = 256;
+/// Most objects one `create_block` action takes.
+pub const MAX_BLOCK_SOURCES: usize = 64;
+
+/// Row-major 4x4: scale about `center`, rotate by `degrees` about `axis` through `center`,
+/// then translate by `t` (the `transform` action; `insert_block` uses a zero center).
+pub fn transform_matrix(
+    t: [f64; 3],
+    s: [f64; 3],
+    c: [f64; 3],
+    degrees: f64,
+    axis: [f64; 3],
+) -> [f64; 16] {
+    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let (x, y, z) = if len > 0.0 {
+        (axis[0] / len, axis[1] / len, axis[2] / len)
+    } else {
+        (0.0, 0.0, 1.0)
+    };
+    let (sn, cs) = degrees.to_radians().sin_cos();
+    let v = 1.0 - cs;
+    let r = [
+        [cs + x * x * v, x * y * v - z * sn, x * z * v + y * sn],
+        [y * x * v + z * sn, cs + y * y * v, y * z * v - x * sn],
+        [z * x * v - y * sn, z * y * v + x * sn, cs + z * z * v],
+    ];
+    // M = T * R' * S' where S' scales about c and R' rotates about c:
+    // p -> c + R (diag(s) (p - c)) + t
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        let mut off = c[i] + t[i];
+        for j in 0..3 {
+            m[i * 4 + j] = r[i][j] * s[j];
+            off -= r[i][j] * s[j] * c[j];
+        }
+        m[i * 4 + 3] = off;
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// The receipt of `insert_block` / `create_block` against the approved action: the names,
+/// the members and the placement the document holds.
+fn check_block_receipt(step: &Step, output: &Value) -> Result<(), &'static str> {
+    const BAD: &str = "modeling_block_unverified";
+    if output["applied"] != true || output["objects"] != json!([]) {
+        return Err("modeling_receipt_invalid");
+    }
+    let block = &output["block"];
+    let id_ok = |key: &str| block[key].as_str().is_some_and(canonical_non_nil_uuid);
+    let actual: [[f64; 4]; 4] =
+        serde_json::from_value(block["transform"].clone()).map_err(|_| BAD)?;
+    let expected = match &step.action {
+        Action::InsertBlock {
+            definition,
+            point,
+            rotation_degrees,
+            axis,
+            scale,
+        } => {
+            if block["definition_name"] != *definition || !id_ok("object_id") {
+                return Err(BAD);
+            }
+            transform_matrix(*point, *scale, [0.0; 3], *rotation_degrees, *axis)
+        }
+        Action::CreateBlock {
+            name,
+            object_ids,
+            base_point,
+        } => {
+            let members: Vec<String> = object_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+            if block["name"] != *name
+                || block["member_ids"] != json!(members)
+                || block["member_count"] != json!(members.len())
+                || block["base_point"] != json!(base_point)
+                || !id_ok("instance_id")
+            {
+                return Err(BAD);
+            }
+            transform_matrix(*base_point, [1.0; 3], [0.0; 3], 0.0, [0.0, 0.0, 1.0])
+        }
+        _ => return Err(BAD),
+    };
+    let close = actual
+        .iter()
+        .flatten()
+        .zip(expected)
+        .all(|(a, e)| (a - e).abs() <= 1e-12 * e.abs().max(1.0));
+    if block["step"] != step.id || !id_ok("definition_id") || !close {
+        return Err(BAD);
+    }
+    Ok(())
+}
 pub const MAX_GROUP_MEMBERS: usize = 64;
 pub const GROUP_IDENTITY_SCOPE: &str = "stable_uuid_not_name_or_index";
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
@@ -312,6 +406,20 @@ pub enum Action {
     Ungroup {
         group_id: String,
     },
+    /// Place a new instance of an existing block definition (#1260).
+    InsertBlock {
+        definition: String,
+        point: [f64; 3],
+        rotation_degrees: f64,
+        axis: [f64; 3],
+        scale: [f64; 3],
+    },
+    /// Make a block definition of existing objects; one instance takes their place (#1260).
+    CreateBlock {
+        name: String,
+        object_ids: Vec<String>,
+        base_point: [f64; 3],
+    },
     DocumentSettings {
         #[serde(default)]
         unit_system: Option<String>,
@@ -401,6 +509,8 @@ impl Step {
                     | Action::CreateGroup { .. }
                     | Action::UpdateGroup { .. }
                     | Action::Ungroup { .. }
+                    | Action::InsertBlock { .. }
+                    | Action::CreateBlock { .. }
                     | Action::DocumentSettings { .. }
             )
     }
@@ -452,6 +562,8 @@ impl Action {
             Self::Command { .. } => "command",
             Self::UpdateGroup { .. } => "update_group",
             Self::Ungroup { .. } => "ungroup",
+            Self::InsertBlock { .. } => "insert_block",
+            Self::CreateBlock { .. } => "create_block",
             Self::DocumentSettings { .. } => "document_settings",
         }
     }
@@ -503,7 +615,9 @@ impl Action {
             Self::Boolean { left, right, .. } => vec![left, right],
             Self::Loft { sections } => sections.iter().map(String::as_str).collect(),
             Self::Join { sources } => sources.iter().map(String::as_str).collect(),
-            Self::CreateGroup { object_ids, .. } => object_ids.iter().map(String::as_str).collect(),
+            Self::CreateGroup { object_ids, .. } | Self::CreateBlock { object_ids, .. } => {
+                object_ids.iter().map(String::as_str).collect()
+            }
             Self::Command { objects, .. } => objects.iter().map(String::as_str).collect(),
             Self::UpdateGroup { add, remove, .. } => add
                 .iter()
@@ -785,6 +899,32 @@ impl Action {
                     && unique_disjoint_uuids(add, remove)
             }
             Self::Ungroup { group_id } => non_nil_uuid(group_id),
+            Self::InsertBlock {
+                definition,
+                point,
+                rotation_degrees,
+                axis,
+                scale,
+            } => {
+                !definition.is_empty()
+                    && definition.len() <= MAX_BLOCK_NAME
+                    && !definition.chars().any(char::is_control)
+                    && vector(point)
+                    && bounded(*rotation_degrees)
+                    && direction(axis)
+                    && scale.iter().all(|v| positive(*v, 0.))
+            }
+            Self::CreateBlock {
+                name,
+                object_ids,
+                base_point,
+            } => {
+                valid_group_name(name)
+                    && (1..=MAX_BLOCK_SOURCES).contains(&object_ids.len())
+                    && object_ids.iter().all(|id| non_nil_uuid(id))
+                    && unique_disjoint_uuids(object_ids, &[])
+                    && vector(base_point)
+            }
             Self::DocumentSettings {
                 unit_system,
                 scale_geometry,
@@ -936,6 +1076,19 @@ impl Batch {
             && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
         {
             return Err("document_settings_must_be_separate_batch");
+        }
+        for (code, block) in [
+            ("insert_block_must_be_separate_batch", "insert_block"),
+            ("create_block_must_be_separate_batch", "create_block"),
+        ] {
+            if self.steps.iter().any(|s| s.action.op_name() == block)
+                && !matches!(
+                    self.steps.as_slice(),
+                    [step] if step.publish && step.replace.is_none()
+                )
+            {
+                return Err(code);
+            }
         }
         let mut ids = HashSet::new();
         let mut array_ids = HashSet::new();
@@ -1172,6 +1325,14 @@ impl Batch {
             } else {
                 Err("modeling_receipt_invalid")
             };
+        }
+        if let [step] = self.steps.as_slice()
+            && matches!(
+                step.action,
+                Action::InsertBlock { .. } | Action::CreateBlock { .. }
+            )
+        {
+            return check_block_receipt(step, output);
         }
         if self.steps.len() == 1
             && let Action::CreateLayer {
@@ -3245,6 +3406,17 @@ pub fn schema() -> Value {
             json!({"group_id":{"type":"string","format":"uuid"}}),
         ),
         (
+            "insert_block",
+            json!({"definition":{"type":"string","minLength":1,"maxLength":MAX_BLOCK_NAME},
+            "point":point,"rotation_degrees":{"type":"number"},"axis":point,"scale":point}),
+        ),
+        (
+            "create_block",
+            json!({"name":{"type":"string","minLength":1,"maxLength":96},
+            "object_ids":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"maxItems":MAX_BLOCK_SOURCES,"uniqueItems":true},
+            "base_point":point}),
+        ),
+        (
             "document_settings",
             json!({
                 "unit_system":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"Target fixed-scale UnitSystem name (e.g. Millimeters, Centimeters, Meters, Inches, Feet). Non-unit placeholders (None, Unset) and CustomUnits are refused."},
@@ -3282,6 +3454,16 @@ pub fn schema() -> Value {
         if op == "ungroup" {
             variant["description"] = json!(
                 "Detach all members of one existing non-empty group by stable group_id in its own single-step batch (publish=true, replace=null). Retains the empty group-table row to avoid index-shift hazards until Purge Groups; unknown or already-empty groups are refused."
+            );
+        }
+        if op == "insert_block" {
+            variant["description"] = json!(
+                "Place one instance of an existing block definition (name from narwhal_blocks) on the current layer in its own single-step batch (publish=true, replace=null). The placement is translate(point) * rotate(rotation_degrees about axis) * scale(scale); scale is positive. Unknown definition names are refused."
+            );
+        }
+        if op == "create_block" {
+            variant["description"] = json!(
+                "Make a new block definition of 1-64 existing objects in its own single-step batch (publish=true, replace=null). base_point becomes the definition's origin; the objects become definition members and one instance at base_point takes their place. Geometry stays exact. Taken names and locked, hidden or member objects are refused."
             );
         }
         if op == "document_settings" {
@@ -3375,7 +3557,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots; exact offset_curve/split_curve/trim_curve preserve exact NURBS for curved sources (polyline outputs only for polyline inputs; inexact offsets refused). Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. UndoTo: single-step publish=true,replace=null; step_id from narwhal_history; own records only. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots; exact offset_curve/split_curve/trim_curve preserve exact NURBS for curved sources (polyline outputs only for polyline inputs; inexact offsets refused). Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. UndoTo: single-step publish=true,replace=null; step_id from narwhal_history; own records only. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. InsertBlock/CreateBlock: single-step publish=true,replace=null; definitions from narwhal_blocks. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]
