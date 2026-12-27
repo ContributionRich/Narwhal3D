@@ -4,10 +4,7 @@
 //! (#91), InsertLineIntoCrv (#1368), CrvSeam (#91), SrfSeam (#1372), MergeCrv (#1211),
 //! JoinCopy and Align (#94, in `align.rs`), Connect (#1435) and Smash (#1432, in
 //! `connect_smash.rs`).
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
-//! SrfSeam (#1372), Weight (#1441), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
-//! SrfSeam (#1372), SetPt (#1431), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
-//! SrfSeam (#1372), Fair (#1434), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
+//! Weight (#1441), SetPt (#1431) and Fair (#1434).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -104,7 +101,7 @@ pub(super) enum Kind {
     Reparameterize,
 }
 
-const NAMES: [(&str, Kind); 42] = [
+const NAMES: [(&str, Kind); 45] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -1151,6 +1148,7 @@ impl App {
         }
         if r.kind == Kind::Weight {
             return Some(self.weight_prompt());
+        }
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
         }
@@ -1228,6 +1226,8 @@ impl App {
             return self.insert_control_point_click(id, x, y);
         }
         if r.kind == Kind::Weight {
+            return quiet();
+        }
         if r.kind == Kind::Fair && r.first.is_some() {
             return quiet();
         }
@@ -1531,7 +1531,6 @@ impl App {
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
-            Kind::Align => {
             Kind::Align | Kind::SetPt => {
                 r.first = Some(ids[0]);
                 r.set = ids;
@@ -1872,6 +1871,11 @@ impl App {
             (Kind::Align, _) => self.align_option(opt, value),
             (Kind::SetPt, _) => {
                 if let Err(e) = r.set_pt.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::Fair, _) => {
                 if let Err(e) = r.fair.set(value) {
                     return self.curve_tool_say(e, false);
