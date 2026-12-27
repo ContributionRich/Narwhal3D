@@ -340,6 +340,13 @@ struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4
 // the centre line.
 struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32> };
 @vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
+  return line(p, q, side, c);
+}
+// A Gumball move drag's moved wires: the unmoved wire quads under `u.model`.
+@vertex fn vs_line_model(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
+  return line((u.model * vec4<f32>(p, 1.0)).xyz, (u.model * vec4<f32>(q, 1.0)).xyz, side, c);
+}
+fn line(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>) -> L {
   var o: L;
   o.color = c;
   let halfw = u.vp.z;
@@ -790,6 +797,7 @@ struct SilhouetteSig {
     forward: [u32; 3],
     parallel: bool,
     generation: u64,
+    moving: bool,
 }
 
 pub struct Renderer {
@@ -870,6 +878,34 @@ pub struct Renderer {
     preview_uniforms: wgpu::Buffer,
     preview_bind: wgpu::BindGroup,
     preview_model: Option<[f64; 16]>,
+    /// A Gumball move drag's wires: `moved_wires` drawn under `moving` (1 px, through
+    /// faces) with their own uniforms.
+    lines_model: wgpu::RenderPipeline,
+    moved_uniforms: wgpu::Buffer,
+    moved_bind: wgpu::BindGroup,
+    /// The selected objects' wires in the selection colour, built with every upload (the
+    /// drag proxy is ready before a Gumball drag starts).
+    moved_wires: Option<Buffer>,
+    /// A Gumball move drag (world matrix, row-major): the selection's faces (the shaded
+    /// buffer after `shaded_split`) and `moved_wires` draw under it, and every other
+    /// display of the selection is hidden -- no upload at the drag's start or per move.
+    moving: Option<[f64; 16]>,
+    /// Whether `moving` also draws `moved_wires` (tests compare the faces alone).
+    pub(crate) draw_moved_wires: bool,
+    /// Per wire buffer, the vertex runs of unselected owners (drawn while `moving`).
+    wire_runs: WireRuns,
+    /// The shadow hulls are on the display worker ([`Renderer::take_build`]).
+    caches_away: bool,
+    /// Builds begun (each upload's sequence number).
+    build_seq: u64,
+    /// `moving` ends when the build with this sequence number (or later) lands.
+    end_moving_at: Option<u64>,
+    /// The selection the last committed upload was built for.
+    uploaded_selection: Vec<u32>,
+    /// Uploads committed since the renderer was made (tests).
+    pub builds_committed: u64,
+    /// Uploads built on the calling (event-loop) thread since the renderer was made.
+    pub ui_builds: u64,
     origin: P3,
     shaded: Option<Buffer>,
     /// Wires coloured for shaded views and for wireframe views (per-pane display mode),
@@ -999,6 +1035,20 @@ impl Renderer {
                 resource: preview_uniforms.as_entire_binding(),
             }],
         });
+        let moved_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("moved wires"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let moved_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: moved_uniforms.as_entire_binding(),
+            }],
+        });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layout)],
@@ -1105,7 +1155,8 @@ impl Renderer {
         // Wires: anti-aliased screen-space quads (blended), depth-tested unless X-Ray.
         let line_attrs =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
-        let aa_lines_with = |depth: bool,
+        let aa_lines_with = |vs: &str,
+                             depth: bool,
                              compare: wgpu::CompareFunction,
                              fragment: &str,
                              blend: wgpu::BlendState,
@@ -1115,7 +1166,7 @@ impl Renderer {
                 layout: Some(&pl),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some("vs_line"),
+                    entry_point: Some(vs),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<LineVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
@@ -1154,6 +1205,7 @@ impl Renderer {
         };
         let aa_lines = |depth: bool, compare: wgpu::CompareFunction| {
             aa_lines_with(
+                "vs_line",
                 depth,
                 compare,
                 "fs_line",
@@ -1163,6 +1215,16 @@ impl Renderer {
         };
         let lines = aa_lines(true, wgpu::CompareFunction::LessEqual);
         let lines_through = aa_lines(false, wgpu::CompareFunction::Always);
+        // A Gumball move drag's moved wires: the selection's own wires under `u.model`,
+        // through every face (as the overlay band they replace).
+        let lines_model = aa_lines_with(
+            "vs_line_model",
+            false,
+            wgpu::CompareFunction::Always,
+            "fs_line",
+            wgpu::BlendState::ALPHA_BLENDING,
+            wgpu::ColorWrites::ALL,
+        );
         // Selected edges where another object's faces are in FRONT of them: their
         // coverage is MARKED in the target's alpha (the minimum, so coincident edges --
         // a box's front and back edges in a parallel view -- count once), then
@@ -1173,6 +1235,7 @@ impl Renderer {
             operation: wgpu::BlendOperation::Min,
         };
         let lines_hidden = aa_lines_with(
+            "vs_line",
             false,
             wgpu::CompareFunction::Greater,
             "fs_line_mark",
@@ -1424,6 +1487,19 @@ impl Renderer {
             preview_uniforms,
             preview_bind,
             preview_model: None,
+            lines_model,
+            moved_uniforms,
+            moved_bind,
+            moved_wires: None,
+            moving: None,
+            draw_moved_wires: true,
+            wire_runs: Default::default(),
+            caches_away: false,
+            build_seq: 0,
+            end_moving_at: None,
+            uploaded_selection: Vec::new(),
+            builds_committed: 0,
+            ui_builds: 0,
             origin: [0.0; 3],
             shaded: None,
             preview: None,
@@ -1437,30 +1513,14 @@ impl Renderer {
     }
 
     fn upload<T: Pod>(gpu: &Gpu, vertices: &[T]) -> Option<Buffer> {
-        (!vertices.is_empty()).then(|| Buffer {
-            buffer: gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents: bytemuck::cast_slice(vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-            count: vertices.len() as u32,
-        })
+        upload_on(&gpu.device, vertices)
     }
 
     /// Marks the selected owners (call before [`Renderer::set_scene`] and
     /// [`Renderer::set_wires`]): their faces are drawn after the others' so their
     /// edges hidden behind OTHER objects can show dimmed.
     pub fn set_selection(&mut self, selected: &[u32]) {
-        self.selected_owner.clear();
-        for &o in selected {
-            let o = o as usize;
-            if self.selected_owner.len() <= o {
-                self.selected_owner.resize(o + 1, false);
-            }
-            self.selected_owner[o] = true;
-        }
+        self.selected_owner = selected_owners(selected);
     }
 
     /// Uploads the shaded mesh; `origin` is the scene centre.
@@ -1477,42 +1537,28 @@ impl Renderer {
     /// edges a scan of its triangles finds -- so only skipped or mixed owners are scanned
     /// (MEASURED 200 objects, all selected: the scan was ~37 ms per scene upload).
     pub fn set_selected_outline(&mut self, shaded: &Shaded, selected: &[u32], colors: &[[f32; 4]]) {
-        let mut scan = Vec::new();
+        let (outline, work) = selected_outline_part(
+            &self.outline_cache,
+            &self.mixed_owner,
+            shaded,
+            selected,
+            colors,
+            self.origin,
+        );
         self.outline_generation += 1;
-        self.selected_outline.clear();
-        for &o in selected {
-            let Some(&color) = colors.get(o as usize) else {
-                continue;
-            };
-            if color[3] <= 0.0 {
-                continue;
-            }
-            if self.outline_cache.owners.contains_key(&o) && !self.mixed_owner.contains(&o) {
-                self.selected_outline
-                    .push(SelectedOutline::Cached(o, color));
-            } else {
-                scan.push(o);
-                self.selected_outline
-                    .push(SelectedOutline::Scanned(Vec::new(), color));
-            }
-        }
-        if scan.is_empty() {
-            return;
-        }
-        let (groups, work) = selected_outline_groups(shaded, &scan, colors, self.origin);
         self.selected_outline_work += work;
-        let mut groups = groups.into_iter();
-        for e in &mut self.selected_outline {
-            if let SelectedOutline::Scanned(edges, _) = e {
-                *edges = groups.next().map(|(g, _)| g).unwrap_or_default();
-            }
-        }
+        self.selected_outline = outline;
     }
 
     /// The selected objects' non-crease outline edges with their colours, in selection
-    /// order.
+    /// order (none while a Gumball move drag draws the selection moved).
     fn selected_edges(&self) -> impl Iterator<Item = (&OutlineEdge, [f32; 4])> {
-        self.selected_outline.iter().flat_map(move |e| {
+        let shown = if self.moving.is_some() {
+            &[][..]
+        } else {
+            &self.selected_outline[..]
+        };
+        shown.iter().flat_map(move |e| {
             let (edges, color): (&[OutlineEdge], _) = match e {
                 SelectedOutline::Cached(o, c) => (
                     self.outline_cache
@@ -1537,85 +1583,40 @@ impl Renderer {
         colors: &[[f32; 4]],
         skip: &[bool],
     ) {
-        self.origin = origin;
-        let (_, changed) = self.hull_cache.update(shaded);
-        if changed || self.shadow_origin != origin {
-            self.shadow_origin = origin;
+        let _t = crate::perf::span("up:scene");
+        let part = scene_part(
+            &mut self.outline_cache,
+            &mut self.hull_cache,
+            origin,
+            shaded,
+            colors,
+            skip,
+            &self.selected_owner,
+        );
+        self.commit_scene(gpu, part);
+    }
+
+    /// Takes a scene built off the renderer ([`scene_part`]): only GPU buffers are made.
+    fn commit_scene(&mut self, gpu: &Gpu, mut p: ScenePart) {
+        self.origin = p.origin;
+        if p.shadow_changed || self.shadow_origin != p.origin {
+            self.shadow_origin = p.origin;
             self.shadow_dirty.set(true);
         }
-        let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
-        let mut sel_v = Vec::new();
-        self.glass_tris.clear();
-        let (mut v_owner, mut sel_owner, mut glass_owner) = (Vec::new(), Vec::new(), Vec::new());
-        let mut glass_set = std::collections::HashSet::new();
-        for (k, t) in shaded.triangles.iter().enumerate() {
-            if skip.get(shaded.owner[k] as usize) == Some(&true) {
-                continue;
-            }
-            let c = tinted(owner_color(colors, shaded.owner[k]), shaded.tint.get(k));
-            let tri = t.map(|i| {
-                let n = shaded.normals[i as usize];
-                Vertex {
-                    pos: f32v(shaded.positions[i as usize], origin),
-                    normal: [n[0] as f32, n[1] as f32, n[2] as f32],
-                    color: c,
-                }
-            });
-            if c[3] < 1.0 {
-                self.glass_tris.push(tri);
-                glass_owner.push(shaded.owner[k]);
-                glass_set.insert(shaded.owner[k]);
-            } else if self.selected_owner.get(shaded.owner[k] as usize) == Some(&true) {
-                sel_v.extend(tri);
-                sel_owner.push(shaded.owner[k]);
-            } else {
-                v.extend(tri);
-                v_owner.push(shaded.owner[k]);
-            }
-        }
-        self.shaded_split = v.len() as u32;
-        v.extend(sel_v);
-        self.shaded = Self::upload(gpu, &v);
-        self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-        self.mixed_owner = v_owner
-            .iter()
-            .chain(&sel_owner)
-            .filter(|o| glass_set.contains(*o))
-            .copied()
-            .collect();
-        v_owner.extend(sel_owner);
-        v_owner.extend(glass_owner);
-        let (opaque, glass) = (&self.opaque_tris, &self.glass_tris);
-        self.outline_cache.rebuild(&owner_groups(&v_owner), |i| {
-            opaque.get(i).unwrap_or_else(|| &glass[i - opaque.len()])
-        });
-        self.outline_generation += 1;
         let outline_len = self.outline_cache.len();
-        self.outline_buffer = (outline_len > 0).then(|| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("outline"),
-                size: (outline_len * 2 * std::mem::size_of::<Vertex>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        let all = self.opaque_tris.len() + self.glass_tris.len();
-        self.ghost_buffer = (all > 0).then(|| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ghosted"),
-                size: (all * 3 * std::mem::size_of::<Vertex>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        self.glass_buffer = (!self.glass_tris.is_empty()).then(|| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("glass"),
-                size: (self.glass_tris.len() * 3 * std::mem::size_of::<Vertex>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
+        let b = p
+            .buffers
+            .take()
+            .unwrap_or_else(|| scene_buffers(&gpu.device, &p, outline_len));
+        self.shaded_split = p.split;
+        self.shaded = b.shaded;
+        self.opaque_tris = p.opaque_tris;
+        self.glass_tris = p.glass_tris;
+        self.mixed_owner = p.mixed_owner;
+        self.outline_generation += 1;
+        self.outline_buffer = b.outline;
+        self.ghost_buffer = b.ghost;
+        self.glass_buffer = b.glass;
     }
 
     /// Uploads the Picture rectangles and their images (after [`Renderer::set_scene`],
@@ -1736,6 +1737,7 @@ impl Renderer {
     /// Uploads a drag's shaded preview: in each owning object's own colour from `colors` (a
     /// Gumball move, as today's moving display) or, without, the selection yellow (OURS).
     pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded, colors: Option<&[[f32; 4]]>) {
+        let _t = crate::perf::span("up:preview");
         let mut v = Vec::with_capacity(preview.triangles.len() * 3);
         for (k, t) in preview.triangles.iter().enumerate() {
             let color = colors
@@ -1768,29 +1770,24 @@ impl Renderer {
         shaded: &[[f32; 4]],
         wireframe: &[[f32; 4]],
     ) {
-        // The shaded-colour quads are built once: dimmed below for the hidden selected
-        // edges, then faded for the shaded views (the same values the separate builds had).
-        let mut v = aa_wire_vertices(wires, shaded, self.origin);
-        self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
-        self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
+        let _t = crate::perf::span("up:wires");
+        let p = wires_part(wires, shaded, wireframe, self.origin, &self.selected_owner);
+        self.commit_wires(gpu, p);
+    }
+
+    fn commit_wires(&mut self, gpu: &Gpu, mut p: WiresPart) {
+        let b = p
+            .buffers
+            .take()
+            .unwrap_or_else(|| wire_buffers(&gpu.device, &p));
+        self.wires_ink = b.ink;
+        self.wires_wireframe = b.wireframe;
         self.wires_rendered = None;
-        // The selected objects' wires again, dimmed, for where others hide them.
-        let (mut k, mut out) = (0, Vec::new());
-        for (i, &o) in wires.owner.iter().enumerate() {
-            let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
-            let n = 6 * b.saturating_sub(a + 1);
-            if self.selected_owner.get(o as usize) == Some(&true) {
-                out.extend(v[k..k + n].iter().map(|lv| {
-                    let mut lv = *lv;
-                    lv.color[3] *= SELECTED_HIDDEN_ALPHA;
-                    lv
-                }));
-            }
-            k += n;
-        }
-        self.hidden_selected = Self::upload(gpu, &out);
-        v = solid_edges_faded(v, wires);
-        self.wires = Self::upload(gpu, &v);
+        self.hidden_selected = b.hidden_selected;
+        self.wires = b.wires;
+        self.moved_wires = b.moved;
+        self.wire_runs.wires = p.runs;
+        self.wire_runs.rendered.clear();
     }
 
     /// Rendered mode's wires: those of the owners `keep` marks (curves), in `colors`
@@ -1803,11 +1800,31 @@ impl Renderer {
         colors: &[[f32; 4]],
         keep: &[bool],
     ) {
-        // Only the kept owners' quads are built (the same values as building all).
-        let out = aa_wire_vertices_where(wires, colors, self.origin, |o| {
-            keep.get(o as usize).copied().unwrap_or(false)
-        });
-        self.wires_rendered = Self::upload(gpu, &out);
+        let _t = crate::perf::span("up:rwires");
+        let (v, runs) = rendered_part(wires, colors, self.origin, keep, &self.selected_owner);
+        self.wires_rendered = Self::upload(gpu, &v);
+        self.wire_runs.rendered = runs;
+    }
+
+    /// A Gumball move drag: the selection draws under the world matrix `m` (row-major)
+    /// and nowhere else; None ends it. No upload (the drag proxy -- the selection's faces
+    /// and wires -- is built with every upload).
+    pub fn set_moving(&mut self, m: Option<[f64; 16]>) {
+        self.moving = m;
+        self.end_moving_at = None;
+    }
+
+    /// The running Gumball move's matrix ([`Renderer::set_moving`]).
+    pub fn moving(&self) -> Option<[f64; 16]> {
+        self.moving
+    }
+
+    /// Ends a Gumball move drag when the next upload (one begun after this call) lands:
+    /// an applied move keeps drawing moved until its result is drawn, never at its start.
+    pub fn end_moving_after_next_build(&mut self) {
+        if self.moving.is_some() {
+            self.end_moving_at = Some(self.build_seq + 1);
+        }
     }
 
     /// Clears the target and draws one view.
@@ -1855,6 +1872,7 @@ impl Renderer {
         depth: &wgpu::TextureView,
         clear: bool,
     ) {
+        let _t = crate::perf::span("view");
         let o = self.origin;
         let shift = [
             1.0, 0.0, 0.0, o[0], 0.0, 1.0, 0.0, o[1], 0.0, 0.0, 1.0, o[2], 0.0, 0.0, 0.0, 1.0,
@@ -1926,6 +1944,27 @@ impl Renderer {
             gpu.queue
                 .write_buffer(&self.preview_uniforms, 0, bytemuck::bytes_of(&moved));
         }
+        if let Some(m) = &self.moving {
+            let (model, normal_model) = shifted_model(m, o);
+            let moved = Uniforms {
+                model,
+                normal_model,
+                ..u
+            };
+            gpu.queue
+                .write_buffer(&self.preview_uniforms, 0, bytemuck::bytes_of(&moved));
+            // The moved wires are 1 physical px (the overlay band they replace).
+            let mut thin = moved;
+            thin.viewport[2] = 0.5;
+            gpu.queue
+                .write_buffer(&self.moved_uniforms, 0, bytemuck::bytes_of(&thin));
+        }
+        // A Gumball move drag: the selection's faces (after the split) draw moved only.
+        let still = if self.moving.is_some() {
+            self.shaded_split
+        } else {
+            u32::MAX
+        };
         // Transparent faces back to front from this view's eye (shifted coordinates).
         let ghosted = matches!(mode, Mode::Ghosted | Mode::XRay);
         let ghost_alpha = if mode == Mode::XRay {
@@ -1965,7 +2004,8 @@ impl Renderer {
                     // MEASURED ui.py set_display_mode (Ghosted): `show_xray`, every
                     // face at `xray_alpha` 0.5. OURS: faces blend back to front (sorted
                     // per view) and keep their own lower alpha.
-                    sorted.extend_from_slice(&self.opaque_tris);
+                    let n = (still as usize / 3).min(self.opaque_tris.len());
+                    sorted.extend_from_slice(&self.opaque_tris[..n]);
                     for t in &mut sorted {
                         for v in t.iter_mut() {
                             v.color[3] = v.color[3].min(ghost_alpha);
@@ -2079,6 +2119,7 @@ impl Renderer {
             forward: cam.forward().map(|v| (v as f32).to_bits()),
             parallel: cam.parallel,
             generation: self.outline_generation,
+            moving: self.moving.is_some(),
         };
         let cached = self
             .silhouettes
@@ -2090,7 +2131,7 @@ impl Renderer {
             b
         } else {
             let built = ((mode == Mode::Wireframe && self.outline_cache.len() > 0)
-                || !self.selected_outline.is_empty())
+                || (!self.selected_outline.is_empty() && self.moving.is_none()))
             .then(|| {
                 self.silhouette_builds.set(self.silhouette_builds.get() + 1);
                 let eye = [
@@ -2264,28 +2305,31 @@ impl Renderer {
                     pass.set_pipeline(&self.lit);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
                     pass.draw(0..split, 0..1);
-                    if let Some(h) = &self.hidden_selected {
-                        pass.set_pipeline(&self.lines_hidden);
-                        pass.set_vertex_buffer(0, h.buffer.slice(..));
-                        pass.draw(0..h.count, 0..1);
-                        pass.set_pipeline(&self.hidden_resolve);
-                        pass.draw(0..3, 0..1);
-                        pass.set_pipeline(&self.lit);
-                        pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    if self.moving.is_none() {
+                        if let Some(h) = &self.hidden_selected {
+                            pass.set_pipeline(&self.lines_hidden);
+                            pass.set_vertex_buffer(0, h.buffer.slice(..));
+                            pass.draw(0..h.count, 0..1);
+                            pass.set_pipeline(&self.hidden_resolve);
+                            pass.draw(0..3, 0..1);
+                            pass.set_pipeline(&self.lit);
+                            pass.set_vertex_buffer(0, s.buffer.slice(..));
+                        }
+                        pass.draw(split..s.count, 0..1);
                     }
-                    pass.draw(split..s.count, 0..1);
                 }
                 (Mode::Rendered, Some(s)) => {
                     pass.set_pipeline(&self.white);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..s.count, 0..1);
+                    pass.draw(0..s.count.min(still), 0..1);
                 }
                 _ => {}
             }
             // MEASURED ground shadow: Rendered only, visible from above the shared
             // world ground plane; alpha blended and depth-tested, never depth-writing.
             if mode == Mode::Rendered {
-                if self.shadow_dirty.replace(false) {
+                // Hulls on the display worker: the last shadow stays until they return.
+                if !self.caches_away && self.shadow_dirty.replace(false) {
                     let batch = self.hull_cache.last();
                     let o = self.shadow_origin;
                     *self.shadow.borrow_mut() = batch.positions.first().and_then(|p| {
@@ -2333,7 +2377,7 @@ impl Renderer {
                 if let Some(b) = &self.wires {
                     pass.set_pipeline(&self.lines_through);
                     pass.set_vertex_buffer(0, b.buffer.slice(..));
-                    pass.draw(0..b.count, 0..1);
+                    self.draw_wires(&mut pass, b, &self.wire_runs.wires);
                 }
             }
             if let Some((b, n)) = glass {
@@ -2398,6 +2442,17 @@ impl Renderer {
                 pass.draw(0..p.count, 0..1);
                 pass.set_bind_group(0, &self.bind, &[]);
             }
+            // A Gumball move drag: the selection's own faces under the drag matrix.
+            if let (Some(_), Some(s)) = (&self.moving, &self.shaded) {
+                let split = self.shaded_split.min(s.count);
+                if split < s.count {
+                    pass.set_pipeline(&self.lit_model);
+                    pass.set_bind_group(0, &self.preview_bind, &[]);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    pass.draw(split..s.count, 0..1);
+                    pass.set_bind_group(0, &self.bind, &[]);
+                }
+            }
             // NEW X-Ray: every edge and curve shows through every face (Ghosted: only the
             // visible ones here; its hidden ones were drawn under the faces).
             pass.set_pipeline(if mode == Mode::XRay {
@@ -2405,15 +2460,14 @@ impl Renderer {
             } else {
                 &self.lines
             });
-            let wires = match mode {
-                Mode::Shaded | Mode::Ghosted | Mode::XRay => &self.wires,
-                Mode::Technical | Mode::Pen | Mode::Artistic => &None,
-                Mode::Wireframe => &self.wires_wireframe,
-                Mode::Rendered => &self.wires_rendered,
+            let (wires, runs) = match mode {
+                Mode::Shaded | Mode::Ghosted | Mode::XRay => (&self.wires, &self.wire_runs.wires),
+                Mode::Technical | Mode::Pen | Mode::Artistic => (&None, &self.wire_runs.wires),
+                Mode::Wireframe => (&self.wires_wireframe, &self.wire_runs.wires),
+                Mode::Rendered => (&self.wires_rendered, &self.wire_runs.rendered),
             };
             if let Some(b) = wires {
-                pass.set_vertex_buffer(0, b.buffer.slice(..));
-                pass.draw(0..b.count, 0..1);
+                self.draw_wires(&mut pass, b, runs);
             }
             if let Some(b) = &silhouette {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
@@ -2436,8 +2490,34 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buffer.buffer.slice(..));
                 pass.draw(0..buffer.count, 0..1);
             }
+            // The moved wires last, through everything (as the overlay band they replace).
+            if let (Some(_), Some(b), true) =
+                (&self.moving, &self.moved_wires, self.draw_moved_wires)
+            {
+                pass.set_pipeline(&self.lines_model);
+                pass.set_bind_group(0, &self.moved_bind, &[]);
+                pass.set_vertex_buffer(0, b.buffer.slice(..));
+                pass.draw(0..b.count, 0..1);
+            }
         }
         gpu.queue.submit([enc.finish()]);
+    }
+
+    /// A wire buffer: whole, or (a Gumball move drag) only the unselected owners' runs.
+    fn draw_wires(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        b: &Buffer,
+        runs: &[std::ops::Range<u32>],
+    ) {
+        pass.set_vertex_buffer(0, b.buffer.slice(..));
+        if self.moving.is_some() {
+            for r in runs {
+                pass.draw(r.start.min(b.count)..r.end.min(b.count), 0..1);
+            }
+        } else {
+            pass.draw(0..b.count, 0..1);
+        }
     }
 }
 
@@ -2549,9 +2629,10 @@ fn owner_groups(owners: &[u32]) -> Vec<(u32, Vec<usize>)> {
 /// matched across owners in the scene's order, so a manifold scene's edges equal
 /// [`outline_edges`] over every triangle (MEASURED 200 solids arriving one at a time:
 /// rebuilding all edges per arrival was O(N^2) work on the UI thread).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct OutlineCache {
-    owners: std::collections::HashMap<u32, OwnerOutline>,
+    /// Shared (Arc): a copy for the display worker costs a map of pointers.
+    owners: std::collections::HashMap<u32, std::sync::Arc<OwnerOutline>>,
     /// The owners in scene order.
     order: Vec<u32>,
     /// Edges closed across two owners.
@@ -2590,14 +2671,14 @@ impl OutlineCache {
                     }
                     let mut open: Vec<_> = open.into_iter().collect();
                     open.sort_by_key(|(_, (_, seq))| *seq);
-                    OwnerOutline {
+                    std::sync::Arc::new(OwnerOutline {
                         tris: idx
                             .iter()
                             .map(|&i| tris(i).map(|v| (v.pos, v.normal)))
                             .collect(),
                         closed,
                         open: open.into_iter().map(|(k, (e, _))| (k, e)).collect(),
-                    }
+                    })
                 }
             };
             self.order.push(*owner);
@@ -2797,6 +2878,591 @@ fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> 
         }
     }
     v
+}
+
+/// Everything a scene upload reads from the scene, owned ([`crate::Scene::upload_input`]),
+/// so the CPU half of the upload can run on the display worker ([`BuildWorker`]).
+#[derive(Clone)]
+pub struct UploadInput {
+    pub origin: P3,
+    pub shaded: std::sync::Arc<Shaded>,
+    pub wires: std::sync::Arc<Wires>,
+    pub selected: Vec<u32>,
+    /// Per object: face colour in the renderer's display mode.
+    pub face_colors: Vec<[f32; 4]>,
+    /// Per object: faces left out (Pictures, a drag's hidden objects).
+    pub skip: Vec<bool>,
+    /// Per object: the selected outline's colour.
+    pub outline_colors: Vec<[f32; 4]>,
+    /// Per object: wire colours for the shaded and the wireframe views.
+    pub wire_shaded: Vec<[f32; 4]>,
+    pub wire_wireframe: Vec<[f32; 4]>,
+    /// Per object: a curve (Rendered views draw only curve wires).
+    pub curves: Vec<bool>,
+}
+
+/// An upload's CPU work, taken from the renderer with the caches it updates
+/// ([`Renderer::begin_build`]); [`build`] it anywhere, then [`Renderer::commit`] it.
+pub struct BuildJob {
+    input: UploadInput,
+    outline: OutlineCache,
+    hull: crate::shadow::HullCache,
+    /// Make the GPU buffers in the build too (on the worker: the commit only swaps).
+    device: Option<wgpu::Device>,
+    seq: u64,
+}
+
+/// A built upload: every vertex array, ready for [`Renderer::commit`] (GPU buffers only).
+pub struct SceneBuild {
+    selected: Vec<u32>,
+    selected_owner: Vec<bool>,
+    outline: OutlineCache,
+    hull: crate::shadow::HullCache,
+    scene: ScenePart,
+    selected_outline: Vec<SelectedOutline>,
+    selected_outline_work: u64,
+    wires: WiresPart,
+    rendered: (Vec<LineVertex>, Vec<std::ops::Range<u32>>),
+    rendered_buffer: Option<Option<Buffer>>,
+    seq: u64,
+}
+
+/// The CPU half of an upload (no GPU): what [`Renderer::upload_now`] did on the event
+/// loop, in the same order, so a worker's build draws the same pixels.
+pub fn build(job: BuildJob) -> SceneBuild {
+    let _t = crate::perf::span("build");
+    let BuildJob {
+        input: i,
+        mut outline,
+        mut hull,
+        device,
+        seq,
+    } = job;
+    let selected_owner = selected_owners(&i.selected);
+    let scene = scene_part(
+        &mut outline,
+        &mut hull,
+        i.origin,
+        &i.shaded,
+        &i.face_colors,
+        &i.skip,
+        &selected_owner,
+    );
+    let (selected_outline, selected_outline_work) = selected_outline_part(
+        &outline,
+        &scene.mixed_owner,
+        &i.shaded,
+        &i.selected,
+        &i.outline_colors,
+        i.origin,
+    );
+    let wires = wires_part(
+        &i.wires,
+        &i.wire_shaded,
+        &i.wire_wireframe,
+        i.origin,
+        &selected_owner,
+    );
+    let rendered = rendered_part(
+        &i.wires,
+        &i.wire_shaded,
+        i.origin,
+        &i.curves,
+        &selected_owner,
+    );
+    let mut scene = scene;
+    let mut wires = wires;
+    let mut rendered = rendered;
+    let mut rendered_buffer = None;
+    if let Some(device) = &device {
+        let _b = crate::perf::span("w:buffers");
+        scene.buffers = Some(scene_buffers(device, &scene, outline.len()));
+        scene.vertices = Vec::new();
+        wires.buffers = Some(wire_buffers(device, &wires));
+        (wires.wires, wires.ink, wires.wireframe) = (Vec::new(), Vec::new(), Vec::new());
+        (wires.hidden_selected, wires.moved) = (Vec::new(), Vec::new());
+        rendered_buffer = Some(upload_on(device, &rendered.0));
+        rendered.0 = Vec::new();
+    }
+    SceneBuild {
+        selected: i.selected,
+        selected_owner,
+        outline,
+        hull,
+        scene,
+        selected_outline,
+        selected_outline_work,
+        wires,
+        rendered,
+        rendered_buffer,
+        seq,
+    }
+}
+
+impl Renderer {
+    /// Uploads `input` now (built on this thread).
+    pub fn upload_now(&mut self, gpu: &Gpu, input: UploadInput) {
+        self.ui_builds += 1;
+        let job = self.begin_build(input);
+        self.commit(gpu, build(job));
+    }
+
+    /// Takes the caches an upload updates, with its input (the renderer keeps drawing
+    /// its current buffers; the last shadow stays until [`Renderer::commit`]).
+    pub fn begin_build(&mut self, input: UploadInput) -> BuildJob {
+        self.caches_away = true;
+        self.build_seq += 1;
+        BuildJob {
+            seq: self.build_seq,
+            input,
+            outline: self.outline_cache.clone(),
+            hull: std::mem::take(&mut self.hull_cache),
+            device: None,
+        }
+    }
+
+    /// Swaps in a built upload: GPU buffers are made from its arrays (no CPU building).
+    pub fn commit(&mut self, gpu: &Gpu, b: SceneBuild) {
+        let _t = crate::perf::span("commit");
+        self.caches_away = false;
+        self.selected_owner = b.selected_owner;
+        self.uploaded_selection = b.selected;
+        self.outline_cache = b.outline;
+        self.hull_cache = b.hull;
+        self.commit_scene(gpu, b.scene);
+        self.outline_generation += 1;
+        self.selected_outline_work += b.selected_outline_work;
+        self.selected_outline = b.selected_outline;
+        self.commit_wires(gpu, b.wires);
+        self.wires_rendered = b
+            .rendered_buffer
+            .unwrap_or_else(|| Self::upload(gpu, &b.rendered.0));
+        self.wire_runs.rendered = b.rendered.1;
+        self.builds_committed += 1;
+        if self.end_moving_at.is_some_and(|s| b.seq >= s) {
+            self.moving = None;
+            self.end_moving_at = None;
+        }
+    }
+
+    /// The scene centre the GPU coordinates are relative to.
+    pub fn origin(&self) -> P3 {
+        self.origin
+    }
+
+    /// The selection the last committed upload was built for.
+    pub fn uploaded_selection(&self) -> &[u32] {
+        &self.uploaded_selection
+    }
+
+    /// A build is out on the display worker.
+    pub fn building(&self) -> bool {
+        self.caches_away
+    }
+}
+
+/// The display worker (OURS): builds uploads ([`build`]) and display tessellations off
+/// the event loop. One job at a time; the window keeps drawing its current buffers until
+/// a result is committed (double-buffered: the old buffers show until the new are ready).
+pub struct BuildWorker {
+    device: wgpu::Device,
+    jobs: std::sync::mpsc::Sender<WorkerJob>,
+    done: std::sync::mpsc::Receiver<WorkerDone>,
+    /// Jobs sent and not yet taken back.
+    pub in_flight: usize,
+}
+
+/// A display-worker job: run on the worker, its result taken back on the event loop.
+pub type WorkerJob = Box<dyn FnOnce() -> WorkerDone + Send>;
+
+/// A display worker's result.
+pub enum WorkerDone {
+    Upload(Box<SceneBuild>),
+    Display(Box<crate::DisplayDone>),
+}
+
+impl BuildWorker {
+    pub fn spawn(gpu: &Gpu) -> Result<Self, String> {
+        let (jobs, rx) = std::sync::mpsc::channel::<WorkerJob>();
+        let (tx, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("display-build".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    if tx.send(job()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("display worker: {e}"))?;
+        Ok(Self {
+            device: gpu.device.clone(),
+            jobs,
+            done,
+            in_flight: 0,
+        })
+    }
+
+    /// Builds `job` on the worker.
+    pub fn send_upload(&mut self, mut job: BuildJob) {
+        job.device = Some(self.device.clone());
+        self.send(Box::new(move || WorkerDone::Upload(Box::new(build(job)))));
+    }
+
+    pub fn send(&mut self, job: WorkerJob) {
+        if self.jobs.send(job).is_ok() {
+            self.in_flight += 1;
+        }
+    }
+
+    /// A finished job, if any (never waits).
+    pub fn try_take(&mut self) -> Option<WorkerDone> {
+        let d = self.done.try_recv().ok()?;
+        self.in_flight -= 1;
+        Some(d)
+    }
+
+    /// Waits for the next finished job (tests, and a flush before a drag).
+    pub fn take(&mut self) -> Option<WorkerDone> {
+        if self.in_flight == 0 {
+            return None;
+        }
+        let d = self.done.recv().ok()?;
+        self.in_flight -= 1;
+        Some(d)
+    }
+}
+
+/// A vertex buffer of `vertices` (None: empty), made on any thread.
+fn upload_on<T: Pod>(device: &wgpu::Device, vertices: &[T]) -> Option<Buffer> {
+    (!vertices.is_empty()).then(|| Buffer {
+        buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+        count: vertices.len() as u32,
+    })
+}
+
+/// A scene upload's face buffers ([`ScenePart`]).
+struct SceneBuffers {
+    shaded: Option<Buffer>,
+    outline: Option<wgpu::Buffer>,
+    ghost: Option<wgpu::Buffer>,
+    glass: Option<wgpu::Buffer>,
+}
+
+fn scene_buffers(device: &wgpu::Device, p: &ScenePart, outline_len: usize) -> SceneBuffers {
+    let scratch = |label, n: usize| {
+        (n > 0).then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (n * std::mem::size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })
+    };
+    SceneBuffers {
+        shaded: upload_on(device, &p.vertices),
+        outline: scratch("outline", outline_len * 2),
+        ghost: scratch("ghosted", (p.opaque_tris.len() + p.glass_tris.len()) * 3),
+        glass: scratch("glass", p.glass_tris.len() * 3),
+    }
+}
+
+/// A scene upload's wire buffers ([`WiresPart`]).
+struct WireBuffers {
+    wires: Option<Buffer>,
+    ink: Option<Buffer>,
+    wireframe: Option<Buffer>,
+    hidden_selected: Option<Buffer>,
+    moved: Option<Buffer>,
+}
+
+fn wire_buffers(device: &wgpu::Device, p: &WiresPart) -> WireBuffers {
+    WireBuffers {
+        wires: upload_on(device, &p.wires),
+        ink: upload_on(device, &p.ink),
+        wireframe: upload_on(device, &p.wireframe),
+        hidden_selected: upload_on(device, &p.hidden_selected),
+        moved: upload_on(device, &p.moved),
+    }
+}
+
+/// Per owner index: selected.
+fn selected_owners(selected: &[u32]) -> Vec<bool> {
+    let mut out = Vec::new();
+    for &o in selected {
+        let o = o as usize;
+        if out.len() <= o {
+            out.resize(o + 1, false);
+        }
+        out[o] = true;
+    }
+    out
+}
+
+/// The vertex runs of `buffer` (polylines in order, six vertices per segment, those
+/// `keep` accepts) whose owner is not selected: what a Gumball move drag still draws.
+fn unselected_runs(
+    wires: &Wires,
+    selected_owner: &[bool],
+    keep: impl Fn(u32) -> bool,
+) -> Vec<std::ops::Range<u32>> {
+    let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+    let mut at = 0u32;
+    for k in 0..wires.owner.len() {
+        let o = wires.owner[k];
+        if !keep(o) {
+            continue;
+        }
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        let n = 6 * b.saturating_sub(a + 1) as u32;
+        if n == 0 {
+            continue;
+        }
+        if selected_owner.get(o as usize) != Some(&true) {
+            match runs.last_mut() {
+                Some(r) if r.end == at => r.end = at + n,
+                _ => runs.push(at..at + n),
+            }
+        }
+        at += n;
+    }
+    runs
+}
+
+/// Per wire buffer, [`unselected_runs`].
+#[derive(Clone, Debug, Default, PartialEq)]
+struct WireRuns {
+    /// `wires` and `wires_wireframe` (the same polylines).
+    wires: Vec<std::ops::Range<u32>>,
+    rendered: Vec<std::ops::Range<u32>>,
+}
+
+/// A scene upload's faces, built off the renderer (CPU only).
+pub struct ScenePart {
+    origin: P3,
+    shadow_changed: bool,
+    vertices: Vec<Vertex>,
+    split: u32,
+    opaque_tris: Vec<[Vertex; 3]>,
+    glass_tris: Vec<[Vertex; 3]>,
+    mixed_owner: std::collections::HashSet<u32>,
+    /// Made on the display worker (None: [`Renderer::commit`] makes them).
+    buffers: Option<SceneBuffers>,
+}
+
+/// The faces of `shaded` for upload (the opaque unselected first, then the opaque
+/// selected; glass apart), updating the outline and shadow caches.
+fn scene_part(
+    outline: &mut OutlineCache,
+    hull: &mut crate::shadow::HullCache,
+    origin: P3,
+    shaded: &Shaded,
+    colors: &[[f32; 4]],
+    skip: &[bool],
+    selected_owner: &[bool],
+) -> ScenePart {
+    let shadow_changed = {
+        let _h = crate::perf::span("sc:shadow");
+        hull.update(shaded).1
+    };
+    let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
+    let mut sel_v = Vec::new();
+    let mut glass_tris = Vec::new();
+    let (mut v_owner, mut sel_owner, mut glass_owner) = (Vec::new(), Vec::new(), Vec::new());
+    let mut glass_set = std::collections::HashSet::new();
+    for (k, t) in shaded.triangles.iter().enumerate() {
+        if skip.get(shaded.owner[k] as usize) == Some(&true) {
+            continue;
+        }
+        let c = tinted(owner_color(colors, shaded.owner[k]), shaded.tint.get(k));
+        let tri = t.map(|i| {
+            let n = shaded.normals[i as usize];
+            Vertex {
+                pos: f32v(shaded.positions[i as usize], origin),
+                normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                color: c,
+            }
+        });
+        if c[3] < 1.0 {
+            glass_tris.push(tri);
+            glass_owner.push(shaded.owner[k]);
+            glass_set.insert(shaded.owner[k]);
+        } else if selected_owner.get(shaded.owner[k] as usize) == Some(&true) {
+            sel_v.extend(tri);
+            sel_owner.push(shaded.owner[k]);
+        } else {
+            v.extend(tri);
+            v_owner.push(shaded.owner[k]);
+        }
+    }
+    let split = v.len() as u32;
+    v.extend(sel_v);
+    let opaque_tris: Vec<[Vertex; 3]> = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let mixed_owner = v_owner
+        .iter()
+        .chain(&sel_owner)
+        .filter(|o| glass_set.contains(*o))
+        .copied()
+        .collect();
+    v_owner.extend(sel_owner);
+    v_owner.extend(glass_owner);
+    {
+        let _o = crate::perf::span("sc:outline");
+        let (opaque, glass) = (&opaque_tris, &glass_tris);
+        outline.rebuild(&owner_groups(&v_owner), |i| {
+            opaque.get(i).unwrap_or_else(|| &glass[i - opaque.len()])
+        });
+    }
+    ScenePart {
+        origin,
+        shadow_changed,
+        vertices: v,
+        split,
+        opaque_tris,
+        glass_tris,
+        mixed_owner,
+        buffers: None,
+    }
+}
+
+/// [`Renderer::set_selected_outline`] off the renderer: the selected owners' outlines
+/// (cached owners by reference) and the triangles scanned.
+fn selected_outline_part(
+    cache: &OutlineCache,
+    mixed: &std::collections::HashSet<u32>,
+    shaded: &Shaded,
+    selected: &[u32],
+    colors: &[[f32; 4]],
+    origin: P3,
+) -> (Vec<SelectedOutline>, u64) {
+    let mut scan = Vec::new();
+    let mut out = Vec::new();
+    for &o in selected {
+        let Some(&color) = colors.get(o as usize) else {
+            continue;
+        };
+        if color[3] <= 0.0 {
+            continue;
+        }
+        if cache.owners.contains_key(&o) && !mixed.contains(&o) {
+            out.push(SelectedOutline::Cached(o, color));
+        } else {
+            scan.push(o);
+            out.push(SelectedOutline::Scanned(Vec::new(), color));
+        }
+    }
+    if scan.is_empty() {
+        return (out, 0);
+    }
+    let (groups, work) = selected_outline_groups(shaded, &scan, colors, origin);
+    let mut groups = groups.into_iter();
+    for e in &mut out {
+        if let SelectedOutline::Scanned(edges, _) = e {
+            *edges = groups.next().map(|(g, _)| g).unwrap_or_default();
+        }
+    }
+    (out, work)
+}
+
+/// A scene upload's wires, built off the renderer (CPU only).
+pub struct WiresPart {
+    wires: Vec<LineVertex>,
+    ink: Vec<Vertex>,
+    wireframe: Vec<LineVertex>,
+    hidden_selected: Vec<LineVertex>,
+    moved: Vec<LineVertex>,
+    runs: Vec<std::ops::Range<u32>>,
+    buffers: Option<WireBuffers>,
+}
+
+fn wires_part(
+    wires: &Wires,
+    shaded: &[[f32; 4]],
+    wireframe: &[[f32; 4]],
+    origin: P3,
+    selected_owner: &[bool],
+) -> WiresPart {
+    let is_selected = |o: u32| selected_owner.get(o as usize) == Some(&true);
+    // The shaded-colour quads are built once: dimmed below for the hidden selected
+    // edges, then faded for the shaded views (the same values the separate builds had).
+    let v = aa_wire_vertices(wires, shaded, origin);
+    let ink = wire_vertices(wires, shaded, origin);
+    let wireframe = aa_wire_vertices(wires, wireframe, origin);
+    // The selected objects' wires again, dimmed, for where others hide them.
+    let (mut k, mut hidden_selected) = (0, Vec::new());
+    for (i, &o) in wires.owner.iter().enumerate() {
+        let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
+        let n = 6 * b.saturating_sub(a + 1);
+        if is_selected(o) {
+            hidden_selected.extend(v[k..k + n].iter().map(|lv| {
+                let mut lv = *lv;
+                lv.color[3] *= SELECTED_HIDDEN_ALPHA;
+                lv
+            }));
+        }
+        k += n;
+    }
+    WiresPart {
+        wires: solid_edges_faded(v, wires),
+        ink,
+        wireframe,
+        hidden_selected,
+        moved: moved_wire_vertices(wires, origin, is_selected),
+        runs: unselected_runs(wires, selected_owner, |_| true),
+        buffers: None,
+    }
+}
+
+/// The selected owners' wires in the selection colour, as a Gumball move drag draws
+/// them (today's overlay band: MEASURED `draw_command_preview`, fully SELECTED).
+fn moved_wire_vertices(
+    wires: &Wires,
+    origin: P3,
+    selected: impl Fn(u32) -> bool,
+) -> Vec<LineVertex> {
+    let mut v = Vec::new();
+    for k in 0..wires.owner.len() {
+        if !selected(wires.owner[k]) {
+            continue;
+        }
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        for s in a..b.saturating_sub(1) {
+            let (p, q) = (
+                f32v(wires.points[s], origin),
+                f32v(wires.points[s + 1], origin),
+            );
+            for side in AA_LINE_CORNERS {
+                let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                v.push(LineVertex {
+                    pos,
+                    other,
+                    side,
+                    color: SELECTED,
+                });
+            }
+        }
+    }
+    v
+}
+
+fn rendered_part(
+    wires: &Wires,
+    colors: &[[f32; 4]],
+    origin: P3,
+    keep: &[bool],
+    selected_owner: &[bool],
+) -> (Vec<LineVertex>, Vec<std::ops::Range<u32>>) {
+    let kept = |o: u32| keep.get(o as usize).copied().unwrap_or(false);
+    // Only the kept owners' quads are built (the same values as building all).
+    (
+        aa_wire_vertices_where(wires, colors, origin, kept),
+        unselected_runs(wires, selected_owner, kept),
+    )
 }
 
 /// The grid's pipelines (depth-tested / see-through x multiply / additive), uniform
@@ -3399,3 +4065,7 @@ mod outline_tests;
 #[cfg(test)]
 #[path = "render_perf_tests.rs"]
 mod perf_tests;
+
+#[cfg(test)]
+#[path = "render_worker_tests.rs"]
+mod worker_tests;

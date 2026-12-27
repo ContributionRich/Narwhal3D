@@ -430,6 +430,64 @@ mod window {
         /// The viewports' image between chrome-only frames (None: the surface cannot
         /// be a copy destination, so every frame draws the scene).
         cache: Option<narwhal_host::SceneCache>,
+        /// Builds uploads off the event loop (a real session; None: built here).
+        builder: Option<narwhal_host::render::BuildWorker>,
+        /// An upload was asked for while one was building: built again when it lands.
+        upload_pending: bool,
+    }
+
+    /// Uploads the scene: built on the display worker when there is one (the current
+    /// buffers keep drawing until it lands, [`finish_builds`]), else here.
+    fn upload_live(live: &mut Live, scene: &narwhal_host::Scene) {
+        let Some(w) = &mut live.builder else {
+            scene.upload(&live.gpu, &mut live.renderer);
+            return;
+        };
+        if live.renderer.building() {
+            live.upload_pending = true;
+            return;
+        }
+        let job = live
+            .renderer
+            .begin_build(scene.upload_input(live.renderer.mode));
+        w.send_upload(job);
+        // The transient previews are not built on the worker (a drag's shows at once).
+        scene.upload_previews(&live.gpu, &mut live.renderer);
+    }
+
+    /// Commits the display worker's finished builds (waiting for every one when `wait`);
+    /// true when one landed.
+    fn finish_builds(live: &mut Live, scene: &mut narwhal_host::Scene, wait: bool) -> bool {
+        use narwhal_host::render::WorkerDone;
+        let mut landed = false;
+        loop {
+            let Some(w) = &mut live.builder else {
+                return landed;
+            };
+            let Some(d) = (if wait { w.take() } else { w.try_take() }) else {
+                return landed;
+            };
+            match d {
+                WorkerDone::Upload(b) => {
+                    let origin = live.renderer.origin();
+                    live.renderer.commit(&live.gpu, *b);
+                    scene.upload_pictures(&live.gpu, &mut live.renderer);
+                    if live.renderer.origin() != origin {
+                        scene.upload_previews(&live.gpu, &mut live.renderer);
+                    }
+                    landed = true;
+                }
+                WorkerDone::Display(d) => {
+                    if scene.take_display(*d) {
+                        live.upload_pending = true;
+                    }
+                }
+            }
+            if live.upload_pending && !live.renderer.building() {
+                live.upload_pending = false;
+                upload_live(live, scene);
+            }
+        }
     }
 
     /// The system clipboard (arboard), falling back to an in-process one.
@@ -679,6 +737,31 @@ mod window {
                         .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
+                if std::mem::take(&mut self.app.scene.moving_dirty) {
+                    // A Gumball move drawn by the renderer: the selection it hides and
+                    // moves must be the one its buffers were built for.
+                    let moving = self.app.scene.moving;
+                    if moving.is_some()
+                        && (live.renderer.building()
+                            || live.renderer.uploaded_selection() != self.app.scene.selected)
+                    {
+                        finish_builds(live, &mut self.app.scene, true);
+                        if live.renderer.uploaded_selection() != self.app.scene.selected {
+                            self.app.scene.upload(&live.gpu, &mut live.renderer);
+                        }
+                    }
+                    let applied = c.upload || c.geometry || self.app.scene.upload_dirty;
+                    if moving.is_none() && applied {
+                        // An applied move: drawn moved until its result is uploaded.
+                        live.renderer.end_moving_after_next_build();
+                    } else {
+                        live.renderer.set_moving(moving);
+                    }
+                    if let Some(cache) = &mut live.cache {
+                        cache.invalidate();
+                    }
+                    live.window.request_redraw();
+                }
                 if std::mem::take(&mut self.app.scene.preview_matrix_dirty) {
                     // A Gumball move: only the moved preview's matrix (no upload).
                     if let Some(cache) = &mut live.cache {
@@ -694,7 +777,7 @@ mod window {
                         cache.invalidate();
                     }
                     live.renderer.mode = self.app.mode;
-                    self.app.scene.upload(&live.gpu, &mut live.renderer);
+                    upload_live(live, &self.app.scene);
                 }
                 if c.redraw || c.upload || c.geometry {
                     live.window.request_redraw();
@@ -723,9 +806,11 @@ mod window {
         }
 
         fn redraw(&mut self) {
+            let _t = narwhal_host::perf::span("frame");
             if let Some(live) = &mut self.live {
-                if self.app.scene.refresh_wires() {
-                    self.app.scene.upload(&live.gpu, &mut live.renderer);
+                // (With a display worker the rescaled display is built there first.)
+                if self.app.scene.refresh_wires() && !self.app.scene.background_builds {
+                    upload_live(live, &self.app.scene);
                     if let Some(c) = &mut live.cache {
                         c.invalidate();
                     }
@@ -736,6 +821,7 @@ mod window {
                     eprintln!("[narwhal-host] GPU out of memory: scene cache dropped");
                     live.cache = None;
                 }
+                let _a = narwhal_host::perf::span("acquire");
                 let frame = match live.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -744,6 +830,7 @@ mod window {
                         return;
                     }
                 };
+                drop(_a);
                 let view = frame.texture.create_view(&Default::default());
                 let viewport = frame.texture.create_view(&wgpu::TextureViewDescriptor {
                     format: live.config.view_formats.first().copied(),
@@ -764,6 +851,7 @@ mod window {
                         .draw(&live.gpu, &live.renderer, &viewport, &live.depth),
                 }
                 let (w, h) = (live.config.width, live.config.height);
+                let _p = narwhal_host::perf::span("overlay");
                 if let Err(e) = live
                     .overlay
                     .paint(&live.gpu, &mut self.app.hud, &view, w, h)
@@ -771,7 +859,10 @@ mod window {
                     eprintln!("[narwhal-host] {e}");
                     self.error.get_or_insert(e);
                 }
+                drop(_p);
+                let _q = narwhal_host::perf::span("present");
                 live.gpu.queue.present(frame);
+                drop(_q);
                 self.presented += 1;
                 // I-F10: the IME candidate window follows the command line's caret
                 // (a focused panel field keeps the platform default: not placed yet).
@@ -796,6 +887,7 @@ mod window {
         /// The AI link is serviced every loop turn; while one is attached the loop wakes
         /// at least every 50 ms (OURS) so requests are answered without input events.
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            let _t = narwhal_host::perf::span("idle");
             if let Some(until) = self.refocus_until {
                 if Instant::now() >= until {
                     self.refocus_until = None;
@@ -883,7 +975,8 @@ mod window {
                 self.apply(Changed {
                     redraw: true,
                     geometry: false,
-                    upload: true,
+                    // With a display worker the new display is built there first.
+                    upload: !self.app.scene.background_builds,
                 });
             }
             if self.app.scene.exact_busy() {
@@ -916,6 +1009,25 @@ mod window {
                     geometry: false,
                     upload: false,
                 });
+            }
+            // Uploads built on the display worker swap in as they land.
+            if let Some(live) = &mut self.live {
+                if let Some(w) = &mut live.builder {
+                    if let Some(job) = self.app.scene.display_job() {
+                        w.send(job);
+                    }
+                }
+                if finish_builds(live, &mut self.app.scene, false) {
+                    if let Some(c) = &mut live.cache {
+                        c.invalidate();
+                    }
+                    live.window.request_redraw();
+                }
+                if live.builder.as_ref().is_some_and(|w| w.in_flight > 0) {
+                    el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                        Instant::now() + std::time::Duration::from_millis(4),
+                    ));
+                }
             }
         }
 
@@ -1030,6 +1142,19 @@ mod window {
             let mut renderer = Renderer::new(&gpu, srgb_view.unwrap_or(format));
             renderer.mode = self.app.mode;
             self.app.scene.upload(&gpu, &mut renderer);
+            let builder = if self.app.scene.background_builds {
+                match narwhal_host::render::BuildWorker::spawn(&gpu) {
+                    Ok(w) => Some(w),
+                    Err(e) => {
+                        // Never silently: built on this thread instead.
+                        eprintln!("narwhal-host: {e}; uploads build on the event loop");
+                        self.app.scene.background_builds = false;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let depth = depth_view(&gpu, config.width, config.height);
             self.live = Some(Live {
                 window,
@@ -1040,6 +1165,8 @@ mod window {
                 overlay,
                 depth,
                 cache: copy_in.then(narwhal_host::SceneCache::default),
+                builder,
+                upload_pending: false,
             });
         }
 
@@ -1054,6 +1181,13 @@ mod window {
 
     impl Win {
         fn handle(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            let _t = narwhal_host::perf::span(match &event {
+                WindowEvent::CursorMoved { .. } => "motion",
+                WindowEvent::MouseInput { .. } => "button",
+                WindowEvent::MouseWheel { .. } | WindowEvent::KeyboardInput { .. } => "ev",
+                WindowEvent::RedrawRequested => "rr",
+                _ => "win",
+            });
             if let Some(c) = self.app.file_event(&event) {
                 self.apply(c);
                 return;
@@ -1316,6 +1450,10 @@ mod window {
             if let Err(e) = app.scene.tessellate_in_background() {
                 eprintln!("narwhal: {e}");
             }
+            // Uploads and display re-tessellations build on the display worker; a
+            // Gumball move is drawn by the renderer (no upload per drag).
+            app.scene.background_builds = true;
+            app.scene.gpu_drag = true;
             app.queue_startup(narwhal_host::app::startup_jobs(file, &settings));
             app.autosave_settings = Some(settings);
             // D13: Save writes on a worker thread (today's save_queue.install).

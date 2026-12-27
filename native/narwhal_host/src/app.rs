@@ -3826,7 +3826,7 @@ impl App {
             self.hud.completions = completions;
         }
         self.sync_cplane();
-        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&*self.scene.shaded);
         self.hud.view_cubes = self
             .scene
             .visible_views()
@@ -6852,7 +6852,7 @@ impl App {
     /// curve pick radius first (OURS: points as curves), then wires and faces.
     pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
         let cam = self.view_camera(x, y)?;
-        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&*self.scene.shaded);
         let point = self
             .scene
             .doc
@@ -9202,7 +9202,12 @@ impl App {
                 }
             }
             // The preview: the selection's display wires under the running matrix.
-            if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
+            if let Some(g) = self
+                .gum
+                .as_ref()
+                .filter(|g| g.moved && !(self.scene.drawn_moving && g.extrude.is_none() && !g.copy))
+            {
+                // (A move the renderer draws: its wires are drawn moved on the GPU.)
                 let moving = g.extrude.is_none() && !g.copy;
                 let w = &self.scene.wires;
                 let selected = crate::preview::Owners::new(&self.scene.selected);
@@ -13110,6 +13115,46 @@ mod gumball_wiring {
         assert!(!a.scene.preview.triangles.is_empty());
         a.release(x + 40.0, y);
         assert!(a.scene.drag_hidden.is_empty() && !a.scene.preview_colored);
+    }
+
+    /// With the renderer drawing the move (the live window), the same drag hides and
+    /// moves the selection by a matrix only: no upload at its start, no triangles taken,
+    /// and its wires drawn moved by the renderer instead of the overlay.
+    #[test]
+    fn a_renderer_drawn_gumball_move_uploads_nothing() {
+        let mut a = four_views();
+        a.scene.gpu_drag = true;
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.scene.upload_dirty = false;
+        a.press_with(x, y, false, false);
+        a.cursor(x + 40.0, y);
+        assert!(a.scene.drawn_moving, "the renderer draws the move");
+        assert!(!a.scene.upload_dirty, "the drag's start re-uploaded");
+        assert!(a.scene.preview.triangles.is_empty(), "triangles were taken");
+        assert!(
+            a.hud.marks.moved.is_empty(),
+            "the overlay drew the moved wires too"
+        );
+        let first = a.scene.moving.expect("a drag matrix");
+        assert!(a.scene.moving_dirty);
+        a.scene.moving_dirty = false;
+        a.cursor(x + 60.0, y);
+        assert!(a.scene.moving_dirty && a.scene.moving != Some(first));
+        assert!(!a.scene.upload_dirty);
+        a.release(x + 60.0, y);
+        assert!(!a.scene.drawn_moving && a.scene.moving.is_none());
     }
 
     /// MEASURED ui.py gumball_frame (parity gum/kinds): one widget for every pane,

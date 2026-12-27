@@ -109,7 +109,7 @@ impl App {
             Err(e) => return self.mesh_boundary_say(&e),
         };
         let ray = cam.ray(x, y);
-        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&*self.scene.shaded);
         let mut near = Vec::new();
         for (mesh, m) in meshes.iter().enumerate() {
             for e in m.edges.iter() {

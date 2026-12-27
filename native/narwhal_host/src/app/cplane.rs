@@ -974,7 +974,9 @@ mod tests {
         close(f[2], [0.0, 1.0, 0.0]);
         close(f[3], [0.0, 0.0, 1.0]);
         // Destroy all display triangles: the same topology query must still be exact.
-        a.scene.shaded.triangles.clear();
+        std::sync::Arc::make_mut(&mut a.scene.shaded)
+            .triangles
+            .clear();
         let id = u128::from_le_bytes(original.id);
         let Geometry::Solid(s) = &original.geometry else {
             panic!("solid");

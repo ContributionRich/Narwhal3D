@@ -81,8 +81,8 @@ fn grid(side: usize) -> App {
             t.extend([[s, e, n + e], [s, n + e, n + s]]);
             t.extend([[2 * n, e, s], [2 * n + 1, n + s, n + e]]);
         }
-        a.scene.shaded.push_mesh(&v, &t, k as u32);
-        let w = &mut a.scene.wires;
+        std::sync::Arc::make_mut(&mut a.scene.shaded).push_mesh(&v, &t, k as u32);
+        let w = std::sync::Arc::make_mut(&mut a.scene.wires);
         for z in [0.0, 3.0] {
             let mut line = ring(z);
             line.push(line[0]);
