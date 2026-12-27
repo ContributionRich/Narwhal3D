@@ -1977,6 +1977,13 @@ impl Document {
         occt::compound_parts(&placed, format)
     }
 
+    /// The top-level children of the BinTools compound `bytes` (a Boolean's separate
+    /// solids), each alone at the default format; empty when `bytes` is no compound.
+    /// Exact: each child is the shape's own OCCT sub-shape.
+    pub fn compound_children(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
+        occt::compound_parts(bytes, occt::DEFAULT_BINTOOLS_FORMAT)
+    }
+
     /// A prepared object as the replacement for object `id`: same id and attributes.
     /// Commit with `Transaction::replace_object` for one Undo.
     pub fn place_replacement(&self, id: Id, p: PreparedObject) -> Result<Object> {

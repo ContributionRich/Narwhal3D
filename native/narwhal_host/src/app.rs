@@ -55,6 +55,7 @@ pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
 mod boolean_bg_tests;
+mod boss;
 mod crv_along;
 mod curv_graph;
 #[cfg(all(test, feature = "exact"))]
@@ -62,6 +63,7 @@ mod exact_bg_tests;
 mod exactcmds;
 mod facecmds;
 mod fillholes;
+mod fin;
 mod fit_crv;
 mod frame_boxes;
 mod help_options;
@@ -71,9 +73,11 @@ mod insert;
 #[cfg(all(test, feature = "exact"))]
 mod interaction_kernel_tests;
 mod intersect;
+mod intersect_self;
 mod layercmds;
 mod layers_edit;
 mod library;
+mod match_props;
 mod measure;
 mod merge_srf;
 mod mesh_boundary;
@@ -970,7 +974,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 215] = [
+pub const HOST_RUN_COMMANDS: [&str; 219] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -988,6 +992,10 @@ pub const HOST_RUN_COMMANDS: [&str; 215] = [
     "RemapCPlane",
     "MakeHole",
     "RoundHole",
+    "Boss",
+    "Fin",
+    "IntersectSelf",
+    "MatchProperties",
     "SimplifyCrv",
     "MoveHole",
     "CopyHole",
@@ -1242,7 +1250,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 225] = [
+pub const HOST_DISPATCH_KEYS: [&str; 226] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1289,6 +1297,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 225] = [
     // OffsetNormal, started by name (catalog::HOST_ONLY).
     "offsetnormal",
     "roundhole",
+    // Curve > Curve from objects > Intersect self (#1462).
+    "intersectself",
     "simplifycrv",
     "movehole",
     "filletsrf",

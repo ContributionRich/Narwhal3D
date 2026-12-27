@@ -306,6 +306,8 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
             "BooleanDifference",
             "BooleanIntersection",
             "BooleanUnion",
+            // Boss (#1461): a host-run command since c-cmds-25.
+            "Boss",
             "BoundingBox",
             "Box"
         ]
