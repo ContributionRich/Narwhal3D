@@ -233,6 +233,25 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_face_split_v1(
+            input: *const u8,
+            length: usize,
+            face: u32,
+            point: *const f64,
+            direction: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_shape_common_v1(
+            a: *const u8,
+            a_length: usize,
+            b: *const u8,
+            b_length: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_part_transform_v1(
             input: *const u8,
             length: usize,
@@ -665,6 +684,7 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             1 => "those faces have no border edges",
             2 => "that face is already untrimmed (or cannot be rebuilt on its surface)",
             3 => "there are no adjacent coplanar faces to merge",
+            8 => "those faces are not two adjacent planar faces on one plane (or, with MergeAllCoplanar, the face has no planar neighbour on its plane)",
             5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
         }));
@@ -721,6 +741,82 @@ pub fn silhouette(bytes: &[u8], direction: [f64; 3], format: u32) -> Result<Vec<
 }
 #[cfg(not(has_geometry_core))]
 pub fn silhouette(_: &[u8], _: [f64; 3], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Runs a two-pass geometry_core call; `refused` names its `-7` refusal.
+#[cfg(has_geometry_core)]
+fn refusable_two_pass(call: impl Fn(*mut u8, usize) -> i64, refused: &str) -> Result<Vec<u8>> {
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(refused));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+
+/// SplitFace: face `face` of a master split in place by its isocurves through `point`
+/// (geometry_core `face_split_v1`, see `Document::face_split_iso`). Counted as a measure.
+#[cfg(has_geometry_core)]
+pub fn face_split(
+    bytes: &[u8],
+    face: u32,
+    point: [f64; 3],
+    direction: u32,
+    format: u32,
+) -> Result<Vec<u8>> {
+    count_measure();
+    refusable_two_pass(
+        |out, capacity| unsafe {
+            sys::narwhal_geometry_core_face_split_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                face,
+                point.as_ptr(),
+                direction,
+                format,
+                out,
+                capacity,
+            )
+        },
+        "the isocurve there does not divide that face (pick a point on the face; a ruling of a \
+         closed side cannot split it)",
+    )
+}
+#[cfg(not(has_geometry_core))]
+pub fn face_split(_: &[u8], _: u32, _: [f64; 3], _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// CutVolume: the exact common part of two masters (geometry_core `shape_common_v1`).
+/// Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn shape_common(a: &[u8], b: &[u8], format: u32) -> Result<Vec<u8>> {
+    count_measure();
+    refusable_two_pass(
+        |out, capacity| unsafe {
+            sys::narwhal_geometry_core_shape_common_v1(
+                a.as_ptr(),
+                a.len(),
+                b.as_ptr(),
+                b.len(),
+                format,
+                out,
+                capacity,
+            )
+        },
+        "they have no common volume",
+    )
+}
+#[cfg(not(has_geometry_core))]
+pub fn shape_common(_: &[u8], _: &[u8], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

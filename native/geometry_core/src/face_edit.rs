@@ -39,6 +39,9 @@ pub const OP_LOOP_EDGES: u32 = 6;
 /// UnrollSrf: the picked faces (all when none) developed isometrically into the XY plane,
 /// side by side `limit` apart, as one compound of planar faces.
 pub const OP_UNROLL: u32 = 7;
+/// MergeCoplanarFace: the two picked faces (planar, one plane, sharing an edge) merged into
+/// one; with `limit > 0` the one picked face's whole connected same-plane region.
+pub const OP_MERGE_PICKED: u32 = 8;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -73,7 +76,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_UNROLL).contains(&op)
+        || !(OP_BORDER..=OP_MERGE_PICKED).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -183,6 +186,153 @@ pub unsafe extern "C" fn narwhal_geometry_core_silhouette_v1(
 }
 
 extern "C" {
+    fn narwhal_occt_adapter_face_split(
+        input: *const u8,
+        length: usize,
+        face: u32,
+        point: *const f64,
+        direction: u32,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_shape_common(
+        a: *const u8,
+        a_length: usize,
+        b: *const u8,
+        b_length: usize,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+}
+
+/// The adapter's two-pass status as a core return (as `face_edit_v1`).
+fn two_pass(status: i32, required: usize, capacity: usize) -> i64 {
+    if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+        if required > MAX_BUFFER_BYTES {
+            ERROR_LIMIT_EXCEEDED
+        } else {
+            required as i64
+        }
+    } else if status == ADAPTER_BUFFER_TOO_SMALL {
+        ERROR_BUFFER_TOO_SMALL
+    } else {
+        adapter_error(status)
+    }
+}
+
+/// SplitFace (OURS, `cpp/face_edit.inc`): face `face` (0-based `TopExp::MapShapes(TopAbs_FACE)`
+/// order) of the master `input` split in place along its own surface's isocurve(s) through
+/// the point nearest `point[0..3]` (`direction` 0 U, 1 V, 2 both), written as BinTools at
+/// `format` (1..=4). `ERROR_POLICY_REFUSED`: the point is off the face, the isocurve does
+/// not divide it, another face would be cut, or the result would be invalid or less closed.
+/// Two-pass buffer contract as `face_edit_v1`.
+/// # Safety
+/// `input` readable for `length` bytes, `point` for 3 f64; `output` writable for
+/// `capacity` bytes; the spans must not overlap.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_face_split_v1(
+    input: *const u8,
+    length: usize,
+    face: u32,
+    point: *const f64,
+    direction: u32,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(point, 3)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+        || direction > 2
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let p = unsafe { [*point, *point.add(1), *point.add(2)] };
+    if p.iter().any(|v| !v.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_face_split(
+                input,
+                length,
+                face,
+                p.as_ptr(),
+                direction,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        two_pass(status, required, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// CutVolume (OURS, `cpp/face_edit.inc`): the exact common part (BRepAlgoAPI_Common) of the
+/// masters `a` and `b` (BinTools), written as BinTools at `format` (1..=4).
+/// `ERROR_POLICY_REFUSED`: they have no common part. Two-pass buffer contract as `face_edit_v1`.
+/// # Safety
+/// `a` readable for `a_length` bytes, `b` for `b_length`; `output` writable for `capacity`
+/// bytes; the output must not overlap either input.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_common_v1(
+    a: *const u8,
+    a_length: usize,
+    b: *const u8,
+    b_length: usize,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if a_length == 0
+        || b_length == 0
+        || a_length > MAX_BUFFER_BYTES
+        || b_length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(a, a_length)
+        || !span_metadata_is_valid(b, b_length)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(a, a_length, output, capacity)
+        || spans_overlap(b, b_length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_shape_common(
+                a,
+                a_length,
+                b,
+                b_length,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        two_pass(status, required, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+extern "C" {
     #[cfg(any(test, feature = "test-fixtures"))]
     fn narwhal_occt_adapter_face_edit_fixture(
         kind: u32,
@@ -192,7 +342,7 @@ extern "C" {
     ) -> i32;
 }
 
-/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=12, see
+/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=14, see
 /// `cpp/face_edit.inc`). Returns the byte count (with `capacity == 0`: the size needed) or
 /// a negative core error.
 /// # Safety
@@ -204,7 +354,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 12 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 14 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
@@ -396,6 +546,198 @@ mod tests {
         assert_eq!(merged[AIRTIGHT], 1.0);
     }
 
+    fn split(b: &[u8], face: u32, p: [f64; 3], direction: u32) -> Result<Vec<u8>, i64> {
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_face_split_v1(
+                b.as_ptr(),
+                b.len(),
+                face,
+                p.as_ptr(),
+                direction,
+                3,
+                out,
+                cap,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    fn common(a: &[u8], b: &[u8]) -> Result<Vec<u8>, i64> {
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_shape_common_v1(
+                a.as_ptr(),
+                a.len(),
+                b.as_ptr(),
+                b.len(),
+                3,
+                out,
+                cap,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    fn is_at_x(s: &[f64], lo: f64, hi: f64) -> bool {
+        (s[15] - lo).abs() < 1e-9 && (s[18] - hi).abs() < 1e-9
+    }
+
+    #[test]
+    fn merge_picked_merges_only_the_two_top_faces() {
+        let pair = fixture(0);
+        assert_eq!(summary(&pair)[FACES], 10.0);
+        let left = face_where(&pair, |s| is_top(s, 1.0) && is_at_x(s, 0.0, 1.0));
+        let right = face_where(&pair, |s| is_top(s, 1.0) && is_at_x(s, 1.0, 2.0));
+        let s = summary(&edit(&pair, OP_MERGE_PICKED, &[left, right], 0.0).unwrap());
+        assert_eq!(
+            (s[FACES], s[PLANE], s[AIRTIGHT]),
+            (9.0, 9.0, 1.0),
+            "only the top merged"
+        );
+        assert!((s[VOLUME] - 2.0).abs() < 1e-9, "{}", s[VOLUME]);
+        // The same pair in the other order merges the same way.
+        let s = summary(&edit(&pair, OP_MERGE_PICKED, &[right, left], 0.0).unwrap());
+        assert_eq!(s[FACES], 9.0);
+        // A face and one on another plane (the bottom, the far end) is refused.
+        let bottom = face_where(&pair, |s| is_top(s, 0.0) && is_at_x(s, 1.0, 2.0));
+        let end = face_where(&pair, |s| is_at_x(s, 2.0, 2.0));
+        for other in [bottom, end] {
+            assert_eq!(
+                edit(&pair, OP_MERGE_PICKED, &[left, other], 0.0),
+                Err(ERROR_POLICY_REFUSED)
+            );
+        }
+        // One face is not a pair; MergeAllCoplanar needs a neighbour on the plane.
+        assert_eq!(
+            edit(&pair, OP_MERGE_PICKED, &[left], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            edit(&pair, OP_MERGE_PICKED, &[end], 1.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        // Curved faces never merge, even two on one cylinder.
+        let stacked = fixture(5);
+        let low = face_where(&stacked, |s| s[CYLINDER] == 1.0 && (s[17]).abs() < 1e-9);
+        let high = face_where(&stacked, |s| {
+            s[CYLINDER] == 1.0 && (s[17] - 2.0).abs() < 1e-9
+        });
+        assert_eq!(
+            edit(&stacked, OP_MERGE_PICKED, &[low, high], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            edit(&stacked, OP_MERGE_PICKED, &[low], 1.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        // MergeAllCoplanar: the connected same-plane region of the picked face only.
+        let s = summary(&edit(&pair, OP_MERGE_PICKED, &[bottom], 1.0).unwrap());
+        assert_eq!((s[FACES], s[AIRTIGHT]), (9.0, 1.0));
+    }
+
+    #[test]
+    fn merge_picked_refuses_two_coplanar_faces_that_share_no_edge() {
+        // A 3x1x1 bar with a slot across its middle top: its two top faces lie on one plane
+        // (z = 1) but do not touch.
+        let slotted = fixture(13);
+        let left = face_where(&slotted, |s| is_top(s, 1.0) && is_at_x(s, 0.0, 1.0));
+        let right = face_where(&slotted, |s| is_top(s, 1.0) && is_at_x(s, 2.0, 3.0));
+        assert_eq!(
+            edit(&slotted, OP_MERGE_PICKED, &[left, right], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            edit(&slotted, OP_MERGE_PICKED, &[left], 1.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    #[test]
+    fn split_face_cuts_only_the_picked_face_and_stays_airtight() {
+        let drilled = fixture(2);
+        let s0 = summary(&drilled);
+        let top = face_where(&drilled, |s| is_top(s, 4.0));
+        // U isocurve (constant v) away from the hole: two pieces.
+        let s = summary(&split(&drilled, top, [0.5, 0.5, 4.0], 0).unwrap());
+        assert_eq!(
+            (s[FACES], s[PLANE], s[CYLINDER], s[AIRTIGHT]),
+            (s0[FACES] + 1.0, s0[PLANE] + 1.0, 1.0, 1.0)
+        );
+        assert!((s[VOLUME] - s0[VOLUME]).abs() < 1e-9);
+        // Both directions: four pieces.
+        let s = summary(&split(&drilled, top, [0.5, 0.5, 4.0], 2).unwrap());
+        assert_eq!((s[FACES], s[AIRTIGHT]), (s0[FACES] + 3.0, 1.0));
+        // Through the hole: the isocurve is cut to the face, still two pieces.
+        let s = summary(&split(&drilled, top, [2.0, 2.0 + 1.5, 4.0], 0).unwrap());
+        assert_eq!((s[FACES], s[AIRTIGHT]), (s0[FACES] + 1.0, 1.0));
+        // A point off the face is refused.
+        assert_eq!(
+            split(&drilled, top, [0.5, 0.5, 3.0], 0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    #[test]
+    fn split_face_cuts_its_isocurves_to_the_face_and_leaves_a_coplanar_neighbour() {
+        // The L top's isocurves through (0.5, 1.5) run on across the square beside it, on
+        // the same plane: only the L is cut (into four), the square stays one face.
+        let ell = fixture(14);
+        let s0 = summary(&ell);
+        let top = face_where(&ell, |s| is_top(s, 1.0) && is_at_x(s, 0.0, 2.0));
+        let s = summary(&split(&ell, top, [0.5, 1.5, 1.0], 2).unwrap());
+        assert_eq!((s[FACES], s[AIRTIGHT]), (s0[FACES] + 3.0, 1.0));
+        assert!((s[VOLUME] - 4.0).abs() < 1e-9, "{}", s[VOLUME]);
+    }
+    #[test]
+    fn split_face_of_a_cylinder_side_by_its_circle_but_not_its_ruling() {
+        let cyl = fixture(10);
+        let side = face_where(&cyl, |s| s[CYLINDER] == 1.0);
+        let s = summary(&split(&cyl, side, [1.0, 0.0, 1.5], 0).unwrap());
+        assert_eq!(
+            (s[FACES], s[CYLINDER], s[PLANE], s[AIRTIGHT]),
+            (4.0, 2.0, 2.0, 1.0)
+        );
+        assert!(
+            (s[VOLUME] - 3.0 * std::f64::consts::PI).abs() < 1e-9,
+            "{}",
+            s[VOLUME]
+        );
+        // A ruling of the closed side does not divide it.
+        assert_eq!(
+            split(&cyl, side, [1.0, 0.0, 1.5], 1),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            split(&cyl, 99, [1.0, 0.0, 1.5], 0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    #[test]
+    fn shape_common_is_the_exact_overlap_volume() {
+        // A radius-1 cylinder (z 0..3) on the corner of the 4x4x4 box: a quarter cylinder.
+        let s = summary(&common(&fixture(10), &fixture(2)).unwrap());
+        let quarter = std::f64::consts::PI / 4.0 * 3.0;
+        assert!(
+            (s[VOLUME] - quarter).abs() < 1e-9,
+            "{} vs {quarter}",
+            s[VOLUME]
+        );
+        assert_eq!(s[AIRTIGHT], 1.0);
+        // The torus (R 5, r 1) and the cylinder do not meet: no common part.
+        assert_eq!(common(&fixture(9), &fixture(10)), Err(ERROR_POLICY_REFUSED));
+    }
     #[test]
     fn merge_coplanar_never_merges_curved_faces() {
         let stacked = fixture(5);

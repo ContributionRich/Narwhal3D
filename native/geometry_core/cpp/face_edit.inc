@@ -27,7 +27,10 @@
 //   radial lines and circular arcs, any other trim is refused. Every other surface is
 //   refused (double curvature: sphere, torus; free-form developables: not implemented yet).
 //   Each developed face must keep its area (1e-9 relative) and be valid.
+// * op 8 MERGE_PICKED (MergeCoplanarFace): two picked adjacent faces on one plane merged,
+//   or (limit > 0) the connected same-plane region of one picked face; see below.
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <gp_Cone.hxx>
@@ -472,6 +475,79 @@ TopoDS_Shape face_edit_loop_edges(const TopoDS_Shape& source, const std::uint32_
   return out;
 }
 
+// The plane of a planar face, or false.
+bool face_edit_plane(const TopoDS_Face& face, gp_Pln& plane) {
+  BRepAdaptor_Surface s(face, false);
+  if (s.GetType() != GeomAbs_Plane) return false;
+  plane = s.Plane();
+  return true;
+}
+
+// Two planes are one plane (either orientation) within `tol`.
+bool face_edit_same_plane(const gp_Pln& a, const gp_Pln& b, double tol) {
+  if (!a.Axis().Direction().IsParallel(b.Axis().Direction(), 1e-9)) return false;
+  return a.Distance(b.Location()) <= tol && b.Distance(a.Location()) <= tol;
+}
+
+// op 8 MERGE_PICKED (MergeCoplanarFace): the picked faces merged into one. `picks` is two
+// faces that must be planar, on one plane and share an edge; or (`region`) one face, and
+// every planar face on its plane connected to it through shared edges joins. Every edge
+// that is not shared by two faces of that set is kept (with its vertices), so nothing
+// outside the set changes. The face count must drop by exactly the set size less one: a
+// pair on two planes or apart (nothing same-domain to unify) and curved faces are refused,
+// as is an invalid or less closed result.
+TopoDS_Shape face_edit_merge_picked(const TopoDS_Shape& source,
+                                    const TopTools_IndexedMapOfShape& faces,
+                                    const std::vector<std::uint32_t>& picks, bool region) {
+  if (region ? picks.size() != 1 : picks.size() != 2) throw FaceEditRefusal{};
+  const TopoDS_Face first = TopoDS::Face(faces(static_cast<int>(picks[0]) + 1));
+  gp_Pln plane;
+  if (!face_edit_plane(first, plane)) throw FaceEditRefusal{};
+  const double tol = std::max(1e-7, 10.0 * BRep_Tool::Tolerance(first));
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  TopTools_IndexedMapOfShape set;
+  set.Add(first);
+  auto joins = [&](const TopoDS_Face& f) {
+    gp_Pln p;
+    return face_edit_plane(f, p) && face_edit_same_plane(plane, p, tol);
+  };
+  if (region) {
+    for (int k = 1; k <= set.Extent(); ++k) {
+      for (TopExp_Explorer e(set(k), TopAbs_EDGE); e.More(); e.Next()) {
+        const int i = edge_faces.FindIndex(e.Current());
+        if (i == 0) continue;
+        for (TopTools_ListIteratorOfListOfShape it(edge_faces(i)); it.More(); it.Next())
+          if (!set.Contains(it.Value()) && joins(TopoDS::Face(it.Value()))) set.Add(it.Value());
+      }
+    }
+  } else {
+    set.Add(faces(static_cast<int>(picks[1]) + 1));
+  }
+  if (set.Extent() < 2) throw FaceEditRefusal{};
+  ShapeUpgrade_UnifySameDomain unify(source, true, true, false);
+  for (int i = 1; i <= edge_faces.Extent(); ++i) {
+    bool inner = edge_faces(i).Extent() == 2;
+    for (TopTools_ListIteratorOfListOfShape it(edge_faces(i)); it.More() && inner; it.Next())
+      inner = set.Contains(it.Value());
+    if (inner && !BRep_Tool::Degenerated(TopoDS::Edge(edge_faces.FindKey(i)))) continue;
+    unify.KeepShape(edge_faces.FindKey(i));
+    for (TopExp_Explorer v(edge_faces.FindKey(i), TopAbs_VERTEX); v.More(); v.Next())
+      unify.KeepShape(v.Current());
+  }
+  unify.Build();
+  const TopoDS_Shape result = unify.Shape();
+  TopTools_IndexedMapOfShape after;
+  TopExp::MapShapes(result, TopAbs_FACE, after);
+  if (after.Extent() != faces.Extent() - set.Extent() + 1 ||
+      face_edit_curved(result) != face_edit_curved(source) ||
+      !BRepCheck_Analyzer(result, true).IsValid() ||
+      face_edit_free_edges(result) > face_edit_free_edges(source))
+    throw FaceEditRefusal{};
+  return result;
+}
+
+
 TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
                                  const std::uint32_t* picked, std::size_t count, double limit) {
   exact_shape_budget(source);
@@ -487,17 +563,154 @@ TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
     case 3: return face_edit_merge_coplanar(source, faces);
     case 4: return face_edit_remove_holes(source, faces, picks, limit);
     case 7: return face_edit_unroll(faces, picks, limit);
+    case 8: return face_edit_merge_picked(source, faces, picks, limit > 0.0);
     default: throw std::invalid_argument("face edit op");
   }
 }
+
+// Edges bounding one face, a seam (an edge its one face uses twice) not counted.
+int face_split_open_edges(const TopoDS_Shape& shape) {
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  int open = 0;
+  for (int i = 1; i <= edge_faces.Extent(); ++i) {
+    const TopoDS_Edge& e = TopoDS::Edge(edge_faces.FindKey(i));
+    if (BRep_Tool::Degenerated(e) || edge_faces(i).Extent() != 1) continue;
+    if (!BRep_Tool::IsClosed(e, TopoDS::Face(edge_faces(i).First()))) ++open;
+  }
+  return open;
+}
+
+// OURS: SplitFace by isocurves. Face `face` (0-based TopExp::MapShapes(TopAbs_FACE) order) of
+// the master is split, in place, along the isocurve(s) of its own surface through the point
+// nearest `point` on it: direction 0 the U isocurve (constant v), 1 the V isocurve
+// (constant u), 2 both. Each tool is the isocurve over the face's UV bounds cut to the face
+// (BRepAlgoAPI_Common: so a coplanar neighbour is never cut), and the master is split by
+// them with BRepAlgoAPI_Splitter: every piece keeps the face's own surface. Refused
+// (FaceEditRefusal) when the point is not on the face, the isocurve does not divide the
+// face (a ruling of a closed cylinder side: the face stays one), or the result is invalid
+// or less closed than the input (a seam is not an open edge).
+TopoDS_Shape face_split_candidate(const TopoDS_Shape& source, std::uint32_t index,
+                                  const gp_Pnt& point, std::uint32_t direction) {
+  exact_shape_budget(source);
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(source, TopAbs_FACE, faces);
+  if (index >= static_cast<std::uint32_t>(faces.Extent())) throw FaceEditRefusal{};
+  const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(index) + 1));
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+  if (surface.IsNull()) throw FaceEditRefusal{};
+  double u0, u1, v0, v1;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  const double tolerance = std::max(1e-6, BRep_Tool::Tolerance(face) * 10.0);
+  GeomAPI_ProjectPointOnSurf project(point, surface, u0, u1, v0, v1);
+  if (project.NbPoints() < 1 || project.LowerDistance() > tolerance) throw FaceEditRefusal{};
+  double u, v;
+  project.LowerDistanceParameters(u, v);
+  TopTools_ListOfShape tools;
+  auto add = [&](const Handle(Geom_Curve)& iso, double a, double b) {
+    BRepBuilderAPI_MakeEdge edge(iso, a, b);
+    if (!edge.IsDone()) throw FaceEditRefusal{};
+    BRepAlgoAPI_Common inside(edge.Edge(), face);
+    if (!inside.IsDone() || inside.HasErrors()) throw FaceEditRefusal{};
+    for (TopExp_Explorer e(inside.Shape(), TopAbs_EDGE); e.More(); e.Next())
+      tools.Append(e.Current());
+  };
+  if (direction != 1) add(surface->VIso(v), u0, u1);
+  if (direction != 0) add(surface->UIso(u), v0, v1);
+  if (tools.IsEmpty()) throw FaceEditRefusal{};
+  BRepAlgoAPI_Splitter splitter;
+  TopTools_ListOfShape arguments;
+  arguments.Append(source);
+  splitter.SetArguments(arguments);
+  splitter.SetTools(tools);
+  splitter.Build();
+  if (!splitter.IsDone() || splitter.HasErrors()) throw FaceEditRefusal{};
+  int pieces = 0;
+  for (TopTools_ListIteratorOfListOfShape it(splitter.Modified(face)); it.More(); it.Next())
+    if (it.Value().ShapeType() == TopAbs_FACE) ++pieces;
+  TopoDS_Shape result = splitter.Shape();
+  // The splitter wraps its one argument's split in a compound.
+  if (result.ShapeType() == TopAbs_COMPOUND && source.ShapeType() != TopAbs_COMPOUND) {
+    TopoDS_Iterator child(result);
+    if (child.More()) {
+      const TopoDS_Shape one = child.Value();
+      child.Next();
+      if (!child.More()) result = one;
+    }
+  }
+  TopTools_IndexedMapOfShape after;
+  TopExp::MapShapes(result, TopAbs_FACE, after);
+  if (pieces < 2 || after.Extent() != faces.Extent() - 1 + pieces ||
+      !BRepCheck_Analyzer(result, true).IsValid() ||
+      face_split_open_edges(result) > face_split_open_edges(source))
+    throw FaceEditRefusal{};
+  return result;
+}
+
+// OURS: CutVolume's common part: BRepAlgoAPI_Common of two closed solids (exact; the
+// caller measures its volume). No common part is refused (FaceEditRefusal); a failed
+// Boolean is a kernel failure.
+TopoDS_Shape shape_common_candidate(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  exact_shape_budget(a);
+  exact_shape_budget(b);
+  BRepAlgoAPI_Common common(a, b);
+  if (!common.IsDone() || common.HasErrors()) throw Standard_Failure("common");
+  if (!TopExp_Explorer(common.Shape(), TopAbs_FACE).More()) throw FaceEditRefusal{};
+  return common.Shape();
+}
 }  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_face_split(
+    const std::uint8_t* input, std::size_t length, std::uint32_t face, const double* point,
+    std::uint32_t direction, std::uint32_t format, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || point == nullptr || direction > 2 ||
+      required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const TopoDS_Shape out = face_split_candidate(deserialize_shape(input, length), face,
+                                                  gp_Pnt(point[0], point[1], point[2]),
+                                                  direction);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+extern "C" std::int32_t narwhal_occt_adapter_shape_common(
+    const std::uint8_t* a, std::size_t a_length, const std::uint8_t* b, std::size_t b_length,
+    std::uint32_t format, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (a == nullptr || a_length == 0 || b == nullptr || b_length == 0 || required == nullptr ||
+      (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const TopoDS_Shape out =
+        shape_common_candidate(deserialize_shape(a, a_length), deserialize_shape(b, b_length));
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
 
 extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     const std::uint8_t* input, std::size_t length, std::uint32_t op, const std::uint32_t* picked,
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 7)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 8)
     return kInvalidArgument;
   *required = 0;
   try {
@@ -693,6 +906,9 @@ extern "C" std::int32_t narwhal_occt_adapter_silhouette(
 // kind 8: a radius-2 sphere at the origin. kind 9: a torus R=5 r=1 about Z at the origin.
 // kind 10: a radius-1 cylinder solid on Z, z 0..3. kind 11: a cone, base radius 2 at z=0,
 //          apex at (0,0,4). kind 12: a radius-1 disk face on XY with a radius-0.25 hole.
+// kind 13: a 3x1x1 box with a slot x 1..2, z 0.5..1 across its top (two top faces apart).
+// kind 14: a 2x2x1 L-shaped prism fused (not unified) with the 1x1x1 box in its notch
+//          (x, y 1..2): the top is an L face and a square on one plane.
 // kind 7: each box of kind 0 drilled by a radius-0.25 hole at (1,0.5) BEFORE the fuse: the
 //         wall is several faces on one cylinder (the merge must keep both).
 extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kind,
@@ -773,6 +989,18 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
         shape = first(cut(disk, drill(0.0, 0.0, 0.25, -1.0, 2.0)), TopAbs_FACE);
         break;
       }
+      case 14: {
+        const TopoDS_Shape ell = cut(BRepPrimAPI_MakeBox(2.0, 2.0, 1.0).Shape(),
+                                     BRepPrimAPI_MakeBox(gp_Pnt(1.0, 1.0, -1.0), 2.0, 2.0, 3.0).Shape());
+        shape = first(fuse(ell, BRepPrimAPI_MakeBox(gp_Pnt(1.0, 1.0, 0.0), 1.0, 1.0, 1.0).Shape()),
+                      TopAbs_SOLID);
+        break;
+      }
+      case 13:
+        shape = first(cut(BRepPrimAPI_MakeBox(3.0, 1.0, 1.0).Shape(),
+                          BRepPrimAPI_MakeBox(gp_Pnt(1.0, -1.0, 0.5), 1.0, 3.0, 1.0).Shape()),
+                      TopAbs_SOLID);
+        break;
       default: return kInvalidArgument;
     }
     std::ostringstream stream(std::ios::out | std::ios::binary);
