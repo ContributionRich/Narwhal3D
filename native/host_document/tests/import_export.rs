@@ -5,8 +5,8 @@ mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::testing::{records, write_fixture, write_structures_fixture};
 use narwhal_host_document::{
-    geometry_core_available, Document, Id, IgesImportOptions, IgesOptions, Master, MESH_DERIVED,
-    MODE_BLOCK_MEMBER, REPRESENTATION_KEY, SOURCE_OBJECT, UNITS_INCHES,
+    geometry_core_available, iges_read, Document, Id, IgesImportOptions, IgesOptions, Master,
+    MESH_DERIVED, MODE_BLOCK_MEMBER, REPRESENTATION_KEY, SOURCE_OBJECT, UNITS_INCHES,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -1228,7 +1228,7 @@ fn iges_import_makes_exact_masters_in_one_record() {
     let layer = doc.current_layer();
     let mut tx = doc.begin("Import");
     let (made, message) = tx
-        .import_iges(&file, layer, &IgesImportOptions::default())
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
         .unwrap();
     tx.commit();
     assert_eq!(
@@ -1268,7 +1268,7 @@ fn iges_import_scales_to_the_document_and_open_takes_the_units_of_the_file() {
     let import = |doc: &mut Document, options: &IgesImportOptions, file: &std::path::Path| {
         let layer = doc.current_layer();
         let mut tx = doc.begin("Import");
-        let done = tx.import_iges(file, layer, options).unwrap();
+        let done = tx.import_iges(file, layer, options, &iges_read).unwrap();
         tx.commit();
         done
     };
@@ -1365,7 +1365,7 @@ fn iges_levels_become_layers_with_their_numbers_when_asked() {
             open: false,
         };
         let mut tx = doc.begin("Import");
-        let (ids, _) = tx.import_iges(&file, layer, &options).unwrap();
+        let (ids, _) = tx.import_iges(&file, layer, &options, &iges_read).unwrap();
         tx.commit();
         let names: Vec<&str> = ids
             .iter()
@@ -1385,7 +1385,7 @@ fn iges_levels_become_layers_with_their_numbers_when_asked() {
     let layer = doc.current_layer();
     let mut tx = doc.begin("Import");
     let (ids, _) = tx
-        .import_iges(&file, layer, &IgesImportOptions::default())
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
         .unwrap();
     tx.commit();
     let layer = doc.object(ids[0]).unwrap().attributes.layer;
@@ -1413,7 +1413,7 @@ fn iges_import_joins_composite_curves_and_reports_what_is_left_out() {
     let layer = doc.current_layer();
     let mut tx = doc.begin("Import");
     let (ids, message) = tx
-        .import_iges(&file, layer, &IgesImportOptions::default())
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
         .unwrap();
     tx.commit();
     assert_eq!(
@@ -1437,7 +1437,7 @@ fn iges_import_joins_composite_curves_and_reports_what_is_left_out() {
     ] {
         let mut tx = doc.begin("Import");
         let e = tx
-            .import_iges(&path, layer, &IgesImportOptions::default())
+            .import_iges(&path, layer, &IgesImportOptions::default(), &iges_read)
             .unwrap_err();
         tx.cancel();
         assert!(e.message().starts_with(said), "{e}");
@@ -1457,8 +1457,9 @@ fn iges_inserts_as_a_block_in_the_units_of_the_document() {
     let mut doc = Document::new().unwrap();
     let units = doc.units();
     let identity: [f64; 16] = std::array::from_fn(|i| f64::from(i % 5 == 0));
+    let other = doc.iges_document(&file, &iges_read).unwrap();
     let mut tx = doc.begin("Insert");
-    let ids = tx.insert_file(&file, Some(("part", identity))).unwrap();
+    let ids = tx.insert_document(other, Some(("part", identity))).unwrap();
     tx.commit();
     assert_eq!((ids.len(), doc.units()), (1, units));
     assert_eq!(doc.blocks()[0].name, "part");
@@ -1489,7 +1490,7 @@ fn iges_import_names_an_invalid_solid() {
     let layer = doc.current_layer();
     let mut tx = doc.begin("Import");
     let (made, message) = tx
-        .import_iges(&file, layer, &IgesImportOptions::default())
+        .import_iges(&file, layer, &IgesImportOptions::default(), &iges_read)
         .unwrap();
     tx.commit();
     let faces = |id: &Id| -> u64 {

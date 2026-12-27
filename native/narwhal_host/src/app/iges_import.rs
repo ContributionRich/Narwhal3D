@@ -207,6 +207,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// SplitMix64: the same damage on every run.
+    struct Seeded(u64);
+    impl Seeded {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+    }
+
+    /// `whole` cut short, or with one to eight bytes overwritten.
+    fn damaged(whole: &[u8], seed: u64) -> Vec<u8> {
+        let mut r = Seeded(seed);
+        let mut out = whole.to_vec();
+        if seed.is_multiple_of(4) {
+            out.truncate(r.below(whole.len()));
+        } else {
+            for _ in 0..=r.below(8) {
+                let at = r.below(out.len());
+                out[at] = if r.below(4) > 0 {
+                    b"0123456789 ,;.-DPGST"[r.below(20)]
+                } else {
+                    r.below(256) as u8
+                };
+            }
+        }
+        out
+    }
+
+    /// A fault of the IGES reader would end this test's process. NARWHAL_IGES_DAMAGED: how
+    /// many copies of each file to try.
+    #[test]
+    fn a_damaged_file_is_refused_or_partly_imported() {
+        if !linked() {
+            return;
+        }
+        let copies = std::env::var("NARWHAL_IGES_DAMAGED")
+            .map_or(150, |n| n.parse::<u64>().expect("a number"));
+        let d = scratch("iges-damaged");
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n4,5,0\n6\nSelAll\n");
+        let block = d.join("box.igs");
+        typed(&mut a, &format!("IGESExport\n{}\n", block.display()));
+        assert!(last(&a).starts_with("Exported 1 object(s)"), "{}", last(&a));
+        let file = d.join("damaged.igs");
+        let (mut read, mut refused, mut stopped) = (0, 0, 0);
+        for whole in [block, cylinder(&d, "Millimeters", false)] {
+            let whole = std::fs::read(whole).unwrap();
+            for seed in 0..copies {
+                std::fs::write(&file, damaged(&whole, seed)).unwrap();
+                let mut a = app();
+                typed(&mut a, &format!("IGESImport\n{}\n", file.display()));
+                let said = last(&a);
+                if said.starts_with("Imported ") {
+                    read += 1;
+                    assert!(doc(&a).objects().count() > 0, "{seed}: {said}");
+                } else {
+                    refused += 1;
+                    stopped += u32::from(said.contains("the IGES reader stopped on it"));
+                    assert!(
+                        said.starts_with("IGESImport: ")
+                            && said.contains("damaged.igs")
+                            && !said.contains("cap_"),
+                        "{seed}: {said}"
+                    );
+                    assert_eq!(doc(&a).objects().count(), 0, "{seed}: {said}");
+                }
+            }
+        }
+        println!("{read} read, {refused} refused, {stopped} of them by a fault in the worker");
+        assert!(read > 0 && refused > 0);
+        // The next file is read as if nothing had happened.
+        let mut a = app();
+        typed(
+            &mut a,
+            &format!("IGESImport\n{}\n", d.join("box.igs").display()),
+        );
+        assert!((volume(&a) / 120.0 - 1.0).abs() < 1e-9, "{}", last(&a));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn cancel_at_any_prompt_changes_nothing() {
         let (mut a, asked) = chooser_app(vec![None]);

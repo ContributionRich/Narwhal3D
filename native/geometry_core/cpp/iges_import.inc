@@ -7,9 +7,17 @@
 #include <IGESBasic_Group.hxx>
 #include <IGESControl_Controller.hxx>
 #include <IGESData_LevelListEntity.hxx>
+#include <IGESSolid_EdgeList.hxx>
+#include <IGESSolid_Loop.hxx>
+#include <IGESSolid_ManifoldSolid.hxx>
+#include <IGESSolid_VertexList.hxx>
 #include <Interface_Check.hxx>
 #include <Interface_Protocol.hxx>
-#include <Interface_ShareFlags.hxx>
+#include <Message.hxx>
+#include <Message_Messenger.hxx>
+#include <Message_Printer.hxx>
+#include <Interface_EntityIterator.hxx>
+#include <Interface_Graph.hxx>
 #include <Transfer_TransientProcess.hxx>
 #include <XSControl_TransferReader.hxx>
 #include <XSControl_WorkSession.hxx>
@@ -27,6 +35,21 @@ struct IgesContinuity {
     Interface_Static::SetIVal(key, 0);
   }
   ~IgesContinuity() { Interface_Static::SetIVal(key, saved); }
+};
+
+// OCCT writes the number of loaded entities to the standard output, which belongs to the
+// program (a worker process replies on it).
+struct IgesQuiet {
+  std::vector<std::pair<Handle(Message_Printer), Message_Gravity>> saved;
+  IgesQuiet() {
+    for (const Handle(Message_Printer)& printer : Message::DefaultMessenger()->Printers()) {
+      saved.emplace_back(printer, printer->GetTraceLevel());
+      printer->SetTraceLevel(static_cast<Message_Gravity>(Message_Fail + 1));
+    }
+  }
+  ~IgesQuiet() {
+    for (const auto& [printer, level] : saved) printer->SetTraceLevel(level);
+  }
 };
 
 // The blob `Reader` in src/iges_import.rs decodes: 8-byte native integers and doubles.
@@ -62,10 +85,98 @@ bool iges_is_content(const int type) {
   return (type >= 100 && type < 300 && type != 124) || type == 430;
 }
 
+// What OCCT neither refuses on load nor checks in its transfer: a solid without an outer shell
+// (a reference to another type), an index past the end of an edge or vertex list.
+bool iges_refers_past_end(const Handle(IGESData_IGESEntity)& entity) {
+  const auto vertex = [](const Handle(IGESSolid_VertexList)& list, const int index) {
+    return !list.IsNull() && index >= 1 && index <= list->NbVertices();
+  };
+  if (const auto solid = Handle(IGESSolid_ManifoldSolid)::DownCast(entity); !solid.IsNull()) {
+    return solid->Shell().IsNull();
+  }
+  if (const auto edges = Handle(IGESSolid_EdgeList)::DownCast(entity); !edges.IsNull()) {
+    for (int i = 1; i <= edges->NbEdges(); ++i) {
+      if (!vertex(edges->StartVertexList(i), edges->StartVertexIndex(i)) ||
+          !vertex(edges->EndVertexList(i), edges->EndVertexIndex(i))) {
+        return true;
+      }
+    }
+  }
+  if (const auto loop = Handle(IGESSolid_Loop)::DownCast(entity); !loop.IsNull()) {
+    for (int i = 1; i <= loop->NbEdges(); ++i) {
+      const int index = loop->ListIndex(i);
+      const auto edges = Handle(IGESSolid_EdgeList)::DownCast(loop->Edge(i));
+      const bool found = edges.IsNull()
+                             ? vertex(Handle(IGESSolid_VertexList)::DownCast(loop->Edge(i)), index)
+                             : index >= 1 && index <= edges->NbEdges();
+      if (!found) return true;
+    }
+  }
+  return false;
+}
+
+// Which entities refer to which, by number.
+struct IgesReferences {
+  std::vector<std::vector<int>> to;
+  // The entities nothing refers to, and one for each closed path that is not below another.
+  std::vector<int> roots;
+  // Transferable: loaded without an error, and so is all that the entity refers to. OCCT's
+  // transfer reads some references without a check, so one that is missing, or that leads
+  // back to the entity itself, would end the process.
+  std::vector<bool> sound;
+
+  IgesReferences(const Handle(IGESData_IGESModel)& model,
+                 const Handle(Interface_Protocol)& protocol)
+      : to(model->NbEntities() + 1), sound(to.size()) {
+    const Interface_Graph graph(model, protocol);
+    std::vector<std::vector<int>> from(to.size());
+    std::vector<std::size_t> open(to.size());
+    std::vector<int> ready;
+    for (int i = 1; i <= model->NbEntities(); ++i) {
+      Interface_EntityIterator found = graph.Shareds(model->Entity(i));
+      for (found.Start(); found.More(); found.Next()) {
+        const int n = model->Number(found.Value());
+        if (n < 1) continue;
+        to[i].push_back(n);
+        from[n].push_back(i);
+      }
+      open[i] = to[i].size();
+      if (open[i] == 0) ready.push_back(i);
+    }
+    // From the entities without references upwards: one on a closed path is never reached.
+    while (!ready.empty()) {
+      const int i = ready.back();
+      ready.pop_back();
+      if (model->IsErrorEntity(i) || iges_refers_past_end(model->Entity(i))) continue;
+      sound[i] = true;
+      for (const int user : from[i]) {
+        if (--open[user] == 0) ready.push_back(user);
+      }
+    }
+    std::vector<bool> reached(to.size());
+    for (const bool closed : {false, true}) {
+      for (int i = 1; i <= model->NbEntities(); ++i) {
+        if (reached[i] || (!closed && !from[i].empty())) continue;
+        roots.push_back(i);
+        std::vector<int> waiting{i};
+        while (!waiting.empty()) {
+          const int n = waiting.back();
+          waiting.pop_back();
+          if (reached[n]) continue;
+          reached[n] = true;
+          waiting.insert(waiting.end(), to[n].begin(), to[n].end());
+        }
+      }
+    }
+  }
+};
+
 struct IgesEntities {
   Handle(IGESData_IGESModel) model;
   Handle(XSControl_TransferReader) transfer;
+  const IgesReferences& references;
   std::vector<Handle(IGESData_IGESEntity)> found;
+  std::vector<Handle(IGESData_IGESEntity)> damaged;
   std::map<int, int> left_out;  // type, count
   std::set<int> seen;
 
@@ -79,7 +190,7 @@ struct IgesEntities {
       if (const auto group = Handle(IGESBasic_Group)::DownCast(entity); !group.IsNull()) {
         for (int i = group->NbEntities(); i >= 1; --i) waiting.push_back(group->Entity(i));
       } else if (transfer->Recognize(entity)) {
-        found.push_back(entity);
+        (references.sound[model->Number(entity)] ? found : damaged).push_back(entity);
       } else if (iges_is_content(entity->TypeNumber())) {
         ++left_out[entity->TypeNumber()];
       }
@@ -179,6 +290,7 @@ struct IgesPieces {
 
 std::string iges_import(const char* const path, const double wanted_mm) {
   const IgesContinuity continuity;
+  const IgesQuiet quiet;
   IGESControl_Reader reader;
   if (reader.ReadFile(path) != IFSelect_RetDone) iges_refuse("it could not be read as IGES");
   const Handle(IGESData_IGESModel) model = reader.IGESModel();
@@ -196,23 +308,24 @@ std::string iges_import(const char* const path, const double wanted_mm) {
   const double unit_mm = same ? file_mm : wanted_mm;
   header.SetCascadeUnit(unit_mm);
 
-  IgesEntities entities{model, reader.WS()->TransferReader(), {}, {}, {}};
+  const IgesReferences references(model, reader.WS()->Protocol());
+  IgesEntities entities{model, reader.WS()->TransferReader(), references, {}, {}, {}, {}};
   std::map<int, std::string> names;
-  const Interface_ShareFlags shared(model, reader.WS()->Protocol());
   for (int i = 1; i <= model->NbEntities(); ++i) {
     const Handle(IGESData_IGESEntity) entity = model->Entity(i);
     if (const auto name = Handle(IGESAppli_LevelFunction)::DownCast(entity);
         !name.IsNull() && !name->FuncDescription().IsNull()) {
       names.emplace(iges_level(name), name->FuncDescription()->ToCString());
     }
-    if (!shared.IsShared(entity)) entities.add(entity);
   }
+  for (const int i : references.roots) entities.add(model->Entity(i));
 
   IgesPieces pieces;
   std::map<int, int> failed;  // directory number, type
   const auto fail = [&](const Handle(IGESData_IGESEntity)& entity) {
     if (!entity.IsNull()) failed.emplace(2 * model->Number(entity) - 1, entity->TypeNumber());
   };
+  for (const Handle(IGESData_IGESEntity)& entity : entities.damaged) fail(entity);
   for (const Handle(IGESData_IGESEntity)& entity : entities.found) {
     bool exact = false;
     try {

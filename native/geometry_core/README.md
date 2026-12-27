@@ -586,6 +586,12 @@ spline, and OCCT does not scale their distance, so they are in `failed` (as a bo
 the unit changes). A file without a known unit is refused. A refusal is -7 with
 `{"object": null, "reason": text}` in `detail`.
 
+An entity that was loaded with an error, that refers to one or to itself, or that has an index past
+the end of an edge or vertex list, is in `failed` without a transfer. That may not cover every fault
+of OCCT's reader on a damaged file, and a fault ends the process. A file of unknown origin should
+therefore be read in a worker process. `narwhal_host` does so (`src/supervised.rs`:
+`narwhal-converter-supervisor`, 120 s, 8 GiB) and refuses the file by name after a fault.
+
 ## Document masters for the native host (additive ABI-4 exports)
 
 `src/document_master.rs` + `cpp/document_master.inc` serve `native/host_document`, which

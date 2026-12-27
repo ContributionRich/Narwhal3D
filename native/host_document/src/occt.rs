@@ -1308,14 +1308,12 @@ fn path_text(path: &std::path::Path) -> Result<std::ffi::CString> {
     std::ffi::CString::new(raw).map_err(|_| Error::new("bad path"))
 }
 
-/// An IGES file's header record and its exact pieces, lengths in units of `unit_mm`
-/// millimetres (0: the unit of the file). The error is geometry_core's refusal:
-/// `{"object": null, "reason": text}`.
+/// geometry_core's packed record of an IGES file ([`iges_unpack`]), lengths in units of
+/// `unit_mm` millimetres (0: the unit of the file). The error is geometry_core's refusal:
+/// `{"object": null, "reason": text}`. OCCT may fault on a damaged file, which ends the
+/// calling process: an application calls this in a worker process.
 #[cfg(has_geometry_core)]
-pub fn iges_import(
-    path: &std::path::Path,
-    unit_mm: f64,
-) -> std::result::Result<(Value, Vec<Vec<u8>>), String> {
+pub fn iges_read(path: &std::path::Path, unit_mm: f64) -> std::result::Result<Vec<u8>, String> {
     let path = path_text(path).map_err(|e| e.message().to_string())?;
     let mut detail = [0u8; 1024];
     let mut call = |out: *mut u8, capacity: usize| {
@@ -1342,14 +1340,16 @@ pub fn iges_import(
     if call(out.as_mut_ptr(), out.len())? != out.len() {
         return Err("IGES import: the result size changed".into());
     }
-    unpack_import_with_header(&out).ok_or_else(|| "IGES import: malformed piece list".into())
+    Ok(out)
 }
 #[cfg(not(has_geometry_core))]
-pub fn iges_import(
-    _: &std::path::Path,
-    _: f64,
-) -> std::result::Result<(Value, Vec<Vec<u8>>), String> {
+pub fn iges_read(_: &std::path::Path, _: f64) -> std::result::Result<Vec<u8>, String> {
     Err(NOT_BUILT.into())
+}
+
+/// The header record and the exact pieces packed by [`iges_read`].
+pub fn iges_unpack(packed: &[u8]) -> std::result::Result<(Value, Vec<Vec<u8>>), String> {
+    unpack_import_with_header(packed).ok_or_else(|| "IGES import: malformed piece list".into())
 }
 
 /// A STEP file's top-level pieces (solids, shells, faces, edges) as exact BinTools shapes,
@@ -1370,7 +1370,6 @@ pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
 pub(crate) fn unpack_import(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(unpack_import_with_header(bytes)?.1)
 }
-#[cfg(has_geometry_core)]
 fn unpack_import_with_header(bytes: &[u8]) -> Option<(Value, Vec<Vec<u8>>)> {
     let h = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
     let header: serde_json::Value =

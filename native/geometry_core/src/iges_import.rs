@@ -581,6 +581,33 @@ mod tests {
     }
 
     #[test]
+    fn an_entity_with_damaged_references_is_named_and_not_transferred() {
+        let whole = String::from_utf8(export("solids", BOX, "MM")).unwrap();
+        let line = iges("2,2HMM", "1.E-3", &[(110, 0, 0, "0.,0.,0.,1.,0.,0.")]);
+        assert_eq!(import(&line, 1.0).header["failed"], json!([]));
+        // The solid is D1, its shell D3 with the faces D5, D45, ...; one
+        // reference is bad: to an entity that is not there, to one of another type, to itself.
+        for (good, bad, failed) in [
+            ("186,3,1,0;  ", "186,999,1,0;", json!([186, 1])),
+            ("186,3,1,0;", "186,1,1,0;", json!([186, 1])),
+            ("514,6,5,0,45,", "514,6,5,0,99,", json!([186, 1])),
+            ("514,6,5,0,45,", "514,6,5,0,03,", json!([186, 1])),
+            ("510,7,1,1,15;", "510,7,1,1,05;", json!([186, 1])),
+            // Edge 99 of twelve, vertex 9 of eight.
+            ("508,4,0,17,1,0,0,0,", "508,4,0,17,99,0,0,", json!([186, 1])),
+            ("504,12,19,21,1,", "504,12,19,21,9,", json!([186, 1])),
+        ] {
+            assert_eq!(whole.matches(good).count(), 1, "{good}");
+            let width = good.len();
+            let bad = format!("{bad:<width$}");
+            let got = import(whole.replace(good, &bad).as_bytes(), 1.0);
+            let named = got.header["failed"].as_array().unwrap();
+            assert!(named.contains(&failed), "{bad}: {}", got.header);
+            assert!(!got.kinds().contains(&"solids"), "{bad}: {}", got.header);
+        }
+    }
+
+    #[test]
     fn the_c_abi_is_two_pass_and_validates_its_spans() {
         let file = Scratch::new(&export("solids", BOX, "MM"));
         let name = file.name();

@@ -177,6 +177,11 @@ impl Document {
     }
 }
 
+/// Reads the IGES file at a path, lengths in units of so many millimetres (0: the unit of the
+/// file), as geometry_core's packed record: [`crate::iges_read`], or the same call made in a
+/// worker process, which contains a fault of OCCT on a damaged file.
+pub type IgesReader<'a> = &'a dyn Fn(&Path, f64) -> std::result::Result<Vec<u8>, String>;
+
 /// How an IGES import names layers and treats the document's units.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IgesImportOptions {
@@ -185,12 +190,6 @@ pub struct IgesImportOptions {
     /// Open: the document takes the unit and the tolerance of the file. Otherwise both stay
     /// and the geometry is scaled to the document's unit.
     pub open: bool,
-}
-
-pub(crate) fn is_iges(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ["igs", "iges"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// OURS: the tolerance taken from a file, in units of `unit_mm` millimetres: at least 1e-6
@@ -269,14 +268,14 @@ impl Document {
     }
 
     /// The IGES file at `path` as a document of its own in this document's units, for Insert.
-    pub fn iges_document(&self, path: &Path) -> Result<Document> {
+    pub fn iges_document(&self, path: &Path, read: IgesReader) -> Result<Document> {
         let mut other = Document::new()?;
         let layer = other.current_layer();
         let mut t = other.begin("Import");
         let (units, tolerance) = self.units();
         t.set_unit_system(units, false, self.custom_unit_scale()?, None)?;
         t.set_tolerance(tolerance)?;
-        t.import_iges(path, layer, &IgesImportOptions::default())?;
+        t.import_iges(path, layer, &IgesImportOptions::default(), read)?;
         t.commit();
         Ok(other)
     }
@@ -310,6 +309,7 @@ impl Transaction<'_> {
         path: &Path,
         layer: Id,
         options: &IgesImportOptions,
+        read: IgesReader,
     ) -> Result<(Vec<Id>, String)> {
         let name = crate::dxf_import::basename(path);
         let wanted = if options.open {
@@ -317,11 +317,13 @@ impl Transaction<'_> {
         } else {
             self.document().unit_mm()?
         };
-        let (header, pieces) = occt::iges_import(path, wanted).map_err(|detail| {
-            let v: Value = serde_json::from_str(&detail).unwrap_or(Value::Null);
-            let reason = v["reason"].as_str().unwrap_or(&detail);
-            Error::new(format!("refused: {name}: {reason}"))
-        })?;
+        let (header, pieces) = read(path, wanted)
+            .and_then(|packed| occt::iges_unpack(&packed))
+            .map_err(|detail| {
+                let v: Value = serde_json::from_str(&detail).unwrap_or(Value::Null);
+                let reason = v["reason"].as_str().unwrap_or(&detail);
+                Error::new(format!("refused: {name}: {reason}"))
+            })?;
         let bad = || Error::new("IGES import: malformed result");
         let file_unit = (1..=10)
             .find(|u| step_unit(*u).ok() == header["file_unit"].as_str())

@@ -826,7 +826,7 @@ impl Authority {
     ) -> Result<(usize, String), String> {
         let layer = self.layer()?;
         let mut t = self.doc.begin("Import");
-        match t.import_iges(path, layer, options) {
+        match t.import_iges(path, layer, options, &crate::supervised::read_iges) {
             Ok((ids, message)) => {
                 t.commit();
                 Ok((ids.len(), message))
@@ -1004,8 +1004,14 @@ impl Authority {
         if !has_ext(path, &["igs", "iges"]) {
             return Self::open(path).map(|(_, shown)| shown);
         }
-        let doc = self.doc.iges_document(path);
-        display_cache(&doc.map_err(|e| e.message().to_string())?)
+        display_cache(&self.iges_document(path)?)
+    }
+
+    /// The IGES file at `path` in this document's units, read in the supervised worker.
+    fn iges_document(&self, path: &Path) -> Result<hd::Document, String> {
+        self.doc
+            .iges_document(path, &crate::supervised::read_iges)
+            .map_err(|e| e.message().to_string())
     }
 
     /// Insert a .3dm/.narwhal/IGES file as a new block definition named after the file, with one
@@ -1023,8 +1029,18 @@ impl Authority {
             .and_then(|s| s.to_str())
             .ok_or("refused: the file name is not text")?
             .to_string();
+        let iges = if has_ext(path, &["igs", "iges"]) {
+            Some(self.iges_document(path)?)
+        } else {
+            None
+        };
         let mut t = self.doc.begin("Insert");
-        match t.insert_file(path, Some((&name, xform))) {
+        let block = Some((name.as_str(), xform));
+        let done = match iges {
+            Some(other) => t.insert_document(other, block),
+            None => t.insert_file(path, block),
+        };
+        match done {
             Ok(_) => {
                 t.commit();
                 Ok(name)

@@ -6,6 +6,9 @@
 //! (`narwhal-converter-supervisor --serve`) and lease (`application_core::run_leased`),
 //! with this binary itself as the worker (`--geometry-worker`). There is no in-process
 //! fallback: without a supervisor the recipe is refused by name.
+//!
+//! IGES files (#970) are read by the same worker: OCCT's reader may fault on a damaged file,
+//! and a fault, a deadline or the memory limit there is a refusal here.
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -15,6 +18,9 @@ use std::path::{Path, PathBuf};
 const TIMEOUT_MS: u64 = 30_000;
 const MEMORY_MIB: u64 = 4096;
 const MAX_INPUT: usize = 32 * 1024 * 1024;
+/// OURS. Shorter in the unit tests: some damaged files are read without end.
+const IGES_TIMEOUT_MS: u64 = if cfg!(test) { 10_000 } else { 120_000 };
+const IGES_MEMORY_MIB: u64 = 8192;
 /// geometry_core `REPLAY_FLAG_SUPERVISED`.
 pub const REPLAY_FLAG_SUPERVISED: u32 = 1;
 pub const WORKER_ARG: &str = "--geometry-worker";
@@ -101,10 +107,35 @@ pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
     if recipe.len() > MAX_INPUT {
         return Err("supervised replay: the recipe is too large".into());
     }
-    let supervisor = supervisor().ok_or(
-        "exact Cap / tapered extrusion needs the geometry supervisor \
-         (narwhal-converter-supervisor), which was not found",
-    )?;
+    leased(
+        "exact Cap / tapered extrusion",
+        (TIMEOUT_MS, MEMORY_MIB),
+        |dir| std::fs::write(dir.join("recipe.json"), recipe),
+        |dir| {
+            let out = std::fs::read(dir.join("result.brep")).map_err(|e| e.to_string())?;
+            if out.is_empty() || out.len() > MAX_INPUT {
+                return Err("supervised replay: the result size is out of range".into());
+            }
+            Ok(out)
+        },
+    )
+    .map_err(|e| format!("supervised replay: {e}"))
+}
+
+/// Runs one request in the worker: `input` fills the request directory, `output` reads the
+/// result from it.
+fn leased(
+    what: &str,
+    (timeout_ms, memory_mib): (u64, u64),
+    input: impl FnOnce(&Path) -> std::io::Result<()>,
+    output: impl FnOnce(&Path) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let supervisor = supervisor().ok_or_else(|| {
+        format!(
+            "{what} needs the geometry supervisor \
+             (narwhal-converter-supervisor), which was not found"
+        )
+    })?;
     let worker = worker().ok_or("the supervised geometry worker executable was not found")?;
     let dir = std::env::temp_dir().join(format!(
         "narwhal-geometry-{}-{}",
@@ -113,9 +144,9 @@ pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    std::fs::create_dir(&dir).map_err(|e| format!("supervised replay: {e}"))?;
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let result = (|| -> Result<Vec<u8>, String> {
-        std::fs::write(dir.join("recipe.json"), recipe).map_err(|e| e.to_string())?;
+        input(&dir).map_err(|e| e.to_string())?;
         // The supervisor clears the environment: pass only what the worker needs to load.
         let environment: BTreeMap<String, String> = ["LD_LIBRARY_PATH", "NARWHAL_OCCT_LIB_DIR"]
             .iter()
@@ -123,20 +154,76 @@ pub fn replay(recipe: &str) -> Result<Vec<u8>, String> {
             .collect();
         narwhal_application_core::run_leased(
             &supervisor.to_string_lossy(),
-            TIMEOUT_MS,
-            MEMORY_MIB,
+            timeout_ms,
+            memory_mib,
             environment,
             vec![worker.to_string_lossy().into_owned(), WORKER_ARG.into()],
             &dir.to_string_lossy(),
         )?;
-        let out = std::fs::read(dir.join("result.brep")).map_err(|e| e.to_string())?;
-        if out.is_empty() || out.len() > MAX_INPUT {
-            return Err("supervised replay: the result size is out of range".into());
-        }
-        Ok(out)
+        output(&dir)
     })();
     let _ = std::fs::remove_dir_all(&dir);
-    result.map_err(|e| format!("supervised replay: {e}"))
+    result
+}
+
+/// `host_document`'s IGES reader ([`narwhal_host_document::IgesReader`]) in the supervised
+/// worker: a file OCCT faults on, there or in the display of what was read, is refused.
+pub fn read_iges(path: &Path, unit_mm: f64) -> Result<Vec<u8>, String> {
+    leased(
+        "reading IGES",
+        (IGES_TIMEOUT_MS, IGES_MEMORY_MIB),
+        |dir| {
+            // A copy: the worker reads one fixed name, whatever bytes are in the path.
+            std::fs::copy(path, dir.join(IGES_INPUT))?;
+            std::fs::write(dir.join("unit_mm"), unit_mm.to_string())
+        },
+        |dir| std::fs::read(dir.join("result.iges")).map_err(|e| e.to_string()),
+    )
+    .map_err(|e| iges_refusal(&e))
+}
+
+const IGES_INPUT: &str = "input.igs";
+
+/// The reason to show for a failed lease: geometry_core's own refusal as it stands, else what
+/// ended the worker.
+fn iges_refusal(error: &str) -> String {
+    if error == "cap_timeout" || error == "cap_supervisor_timeout" {
+        return format!(
+            "the file is damaged or too large: it was not read within {} s",
+            IGES_TIMEOUT_MS / 1000
+        );
+    }
+    match error.strip_prefix("cap_worker_refused: ") {
+        Some(own) if serde_json::from_str::<Value>(own).is_ok_and(|v| v["reason"].is_string()) => {
+            own.into()
+        }
+        Some(why) => {
+            format!("the file is damaged or too large: the IGES reader stopped on it ({why})")
+        }
+        None => error.into(),
+    }
+}
+
+/// The worker's side of [`read_iges`].
+fn serve_iges(dir: &Path) -> Result<(), String> {
+    use narwhal_host_document as hd;
+    let unit = std::fs::read_to_string(dir.join("unit_mm")).map_err(|e| e.to_string())?;
+    let unit = unit.parse().map_err(|_| "bad length unit")?;
+    let packed = hd::iges_read(&dir.join(IGES_INPUT), unit)?;
+    // What the host does next with the pieces, done here first: a damaged shape that OCCT
+    // can write may still end the process when it is measured or meshed.
+    let shown = hd::Document::new()
+        .and_then(|d| d.iges_document(Path::new(IGES_INPUT), &|_, _| Ok(packed.clone())));
+    if let Ok(doc) = shown {
+        let _ = crate::authority::display_cache(&doc);
+        for master in doc.objects().filter_map(|o| o.master.as_ref()) {
+            let bound = |i: usize| master.summary["bounds"][i].as_f64().unwrap_or(0.0);
+            let size = (0..3).map(|i| bound(i + 3) - bound(i)).fold(1e-3, f64::max);
+            let source = crate::exact::Source::Master(master.bintools.to_vec());
+            let _ = crate::exact::tessellate("", &source, size / 1000.0);
+        }
+    }
+    std::fs::write(dir.join("result.iges"), packed).map_err(|e| e.to_string())
 }
 
 /// The worker loop (`narwhal-host --geometry-worker`): one request directory per stdin
@@ -150,6 +237,9 @@ pub fn serve() -> ! {
         let Ok(line) = line else { break };
         let dir = PathBuf::from(line.trim_end());
         let done = (|| -> Result<(), String> {
+            if dir.join(IGES_INPUT).exists() {
+                return serve_iges(&dir);
+            }
             let recipe =
                 std::fs::read_to_string(dir.join("recipe.json")).map_err(|e| e.to_string())?;
             let bytes = crate::exact::replay_flags(&recipe, REPLAY_FLAG_SUPERVISED)?;
@@ -182,5 +272,17 @@ mod tests {
         ));
         assert!(!needs_supervision(r#"{"kind":"extrusion","draft":0}"#));
         assert!(!needs_supervision(r#"{"kind":"box","name":"cap"}"#));
+    }
+
+    #[test]
+    fn an_iges_refusal_names_its_reason() {
+        let own = r#"{"object":null,"reason":"it could not be read as IGES"}"#;
+        assert_eq!(iges_refusal(&format!("cap_worker_refused: {own}")), own);
+        assert_eq!(
+            iges_refusal("cap_worker_refused: signal 11"),
+            "the file is damaged or too large: the IGES reader stopped on it (signal 11)"
+        );
+        assert!(iges_refusal("cap_timeout").ends_with("within 10 s"));
+        assert_eq!(iges_refusal("no supervisor"), "no supervisor");
     }
 }
