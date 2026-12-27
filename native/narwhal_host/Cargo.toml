@@ -86,3 +86,8 @@ dialogs = ["dep:rfd", "dep:narwhal-platform-core"]
 codegen-units = 1
 lto = "thin"
 strip = "symbols"
+
+[[bench]]
+name = "frame_time"
+path = "benches/frame_time/main.rs"
+harness = false
