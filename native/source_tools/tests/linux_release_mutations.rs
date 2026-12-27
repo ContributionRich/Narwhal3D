@@ -39,7 +39,7 @@ const MUTANTS: &[(&str, &str, &str)] = &[
     ("linux_release.rs", "|| value == \"..\" || parts.contains(&\"..\")", ""),
     ("ui_core_probe.rs", "(39, 56), (40, 55)", "(40, 56)"),
     ("ui_core_probe.rs", "if identity != &Value::Object(ui_core_identity()) {", "if false {"),
-    ("windows_assemble.rs", "if platform != \"linux-x86_64\" || proof != &expected {", "if platform != \"linux-x86_64\" {"),
+    ("observer_stage.rs", "if platform != \"linux-x86_64\" || proof != &expected {", "if platform != \"linux-x86_64\" {"),
     (
         "linux_assemble.rs",
         "    for name in PACKAGED_ACCELERATORS {\n        copy_file(",

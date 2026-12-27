@@ -91,8 +91,11 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
         !root.join("blender_patches").exists(),
         "retired runtime patch directory restored"
     );
+    assert!(
+        !root.join("scripts/build_windows_preview.ps1").exists(),
+        "retired legacy Windows builder restored"
+    );
     for file in [
-        "scripts/build_windows_preview.ps1",
         "native/source_tools/src/audit.json",
         "native/source_tools/src/publication.json",
         "native/source_tools/src/source_sets.rs",

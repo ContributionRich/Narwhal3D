@@ -247,15 +247,18 @@ macros say exactly 8.0.1.
 `NARWHAL_OCCT_LIB_DIR` is also mandatory. On Unix, `build.rs` invokes system `c++`
 and `ar`, archives the private adapter, and links exact absolute OCCT shared-library
 paths. Toolkits are resolved by stable prefixes such as `libTKBin`, so the
-source-built patched kernel (`tools/occt-patched/lib`) and the hashed Windows wheel
-DLL names both resolve; missing or ambiguous matches abort the build.
+source-built patched kernel (`tools/occt-patched/lib`) and hashed DLL names both resolve; missing or ambiguous matches abort the build.
 
-For `x86_64-pc-windows-msvc`, the same builder uses `cl.exe`, `lib.exe /BREPRO`, and
-`dumpbin.exe` from the active Visual Studio x64 environment. The pinned Windows OCP
-wheel intentionally contains hashed OCCT DLLs but no import libraries, so the builder
-reads each DLL's named export table, sorts and deduplicates it, writes a deterministic
-`.def`, and generates the required import library with MSVC itself. It never accepts an
-unversioned system OCCT SDK. The public C/C++ header is compiled and linked against
+The Windows release target is `x86_64-pc-windows-gnu`: `scripts/cross_build_windows_exact.sh`
+(in `scripts/windows-cross.Containerfile`) cross-compiles the patched kernel with MinGW-w64 and
+`build.rs` links its static OCCT archives into `narwhal_geometry_core.dll`
+(`-DNARWHAL_OCCT_PATCHED=1`), so no OCCT DLL ships beside it.
+
+For `x86_64-pc-windows-msvc` (not used for releases), the same builder uses `cl.exe`,
+`lib.exe /BREPRO`, and `dumpbin.exe` from the active Visual Studio x64 environment. Given OCCT
+DLLs without import libraries, it reads each DLL's named export table, sorts and deduplicates it,
+writes a deterministic `.def`, and generates the import library with MSVC itself. It never
+accepts an unversioned system OCCT SDK. The public C/C++ header is compiled and linked against
 both static and shared smoke providers on Windows as it is on Unix.
 
 The produced shared library contains the relocatable runtime path `$ORIGIN/occt`.
@@ -286,11 +289,9 @@ Linux release outputs are
 `native/geometry_core/target/release/libnarwhal_geometry_core.so` and
 `native/geometry_core/target/release/libnarwhal_geometry_core.a`.
 
-The Windows release output is
-`native/geometry_core/target/x86_64-pc-windows-msvc/release/narwhal_geometry_core.dll`.
-The Windows package still builds against the pinned OCP wheel's OCCT DLLs; replacing
-them with a Windows build of the patched kernel is a separate, documented step that
-has not been done yet. The Winboat acceptance build executes ABI 4
+The Windows release output is `narwhal_geometry_core.dll` for `x86_64-pc-windows-gnu`, built
+from the patched kernel (`scripts/build_windows_release_exact.sh`, see `docs/windows-build.md`).
+The Winboat acceptance build executes ABI 4
 against a real BinTools box, moves a face, decodes the result through OCCT, and requires
 one valid airtight solid before packaging succeeds.
 

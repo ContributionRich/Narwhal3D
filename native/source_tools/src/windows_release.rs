@@ -1,5 +1,6 @@
 //! Windows x86_64 portable prerelease verification (formerly
-//! `scripts/verify_windows_release.py`). Assembly lives in `windows_assemble`.
+//! `scripts/verify_windows_release.py`). The legacy assembler was retired; the exact
+//! release lives in `windows_exact`.
 //!
 //! Every check here is cross-host static evidence: PE headers, export/import
 //! tables, hashes and manifest records. Semantic execution of the native
@@ -11,7 +12,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::OnceLock,
 };
 
@@ -241,11 +242,6 @@ pub const WELCOME_MARKERS: [&[u8]; 7] = [
     b"Update ZIP expands beyond the safe limit",
 ];
 pub const EXCLUDED_COMPONENTS: [&str; 2] = ["optional-converters", "installer-file-associations"];
-pub const EXPECTED_DISTRIBUTIONS: [(&str, &str); 3] = [
-    ("rhino3dm", "8.35.0"),
-    ("cadquery-ocp-novtk", "8.0.1.0.0"),
-    ("cadquery-ocp-proxy", "8.0.1.0.0"),
-];
 
 pub fn ui_core_source_path() -> String {
     format!(
@@ -1087,38 +1083,6 @@ pub fn verify_runtime_appicon(path: &Path, source_root: &Path) -> R<()> {
     pe_appicon::dispatch(&json!({"path": path.to_string_lossy(),
                                  "root": source_root.to_string_lossy()}))
     .map(|_| ())
-}
-
-pub fn metadata_version(site: &Path, distribution: &str) -> Option<String> {
-    let wanted = distribution.to_lowercase().replace('_', "-");
-    let mut entries: Vec<PathBuf> = fs::read_dir(site)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.to_string_lossy().ends_with(".dist-info"))
-        .collect();
-    entries.sort();
-    for dir in entries {
-        let Ok(bytes) = fs::read(dir.join("METADATA")) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let mut fields: BTreeMap<&str, &str> = BTreeMap::new();
-        for line in text.lines() {
-            if let Some((key, value)) = line.split_once(": ") {
-                if (key == "Name" || key == "Version") && !fields.contains_key(key) {
-                    fields.insert(key, value);
-                }
-            }
-        }
-        if fields
-            .get("Name")
-            .map(|n| n.to_lowercase().replace('_', "-"))
-            == Some(wanted.clone())
-        {
-            return fields.get("Version").map(|v| v.to_string());
-        }
-    }
-    None
 }
 
 /// `verify_document_core.source_aggregate`: path NUL sha256 LF over the crate. One

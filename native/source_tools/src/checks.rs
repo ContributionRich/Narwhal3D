@@ -601,10 +601,12 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
                 "docs/images/workspace-dark.png",
                 "docs/images/bugreport.png",
                 "scripts/collect_windows_build_info.ps1",
-                "scripts/build_windows_preview.ps1",
+                "scripts/build_windows_release_exact.sh",
                 "native/source_tools/src/release_common.rs",
                 "native/source_tools/src/windows_release.rs",
                 "native/source_tools/src/windows_assemble.rs",
+                "native/source_tools/src/windows_exact.rs",
+                "native/source_tools/src/observer_stage.rs",
                 "native/source_tools/src/linux_release.rs",
                 "native/source_tools/src/linux_assemble.rs",
             ]

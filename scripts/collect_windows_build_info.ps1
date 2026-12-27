@@ -263,9 +263,6 @@ if (-not $SkipNetworkChecks) {
 $Dependencies = @(
     Network-Info "Narwhal 3D source revision" ("https://github.com/ContributionRich/Narwhal3D/archive/" + $NarwhalRevision + ".zip")
     Network-Info "Blender source revision" ("https://projects.blender.org/blender/blender/archive/" + $BlenderRevision + ".zip")
-    Network-Info "rhino3dm 8.35.0 cp313 win_amd64" "https://files.pythonhosted.org/packages/de/17/735bc8a95a5667b091c7e8f77e8ba54871cbdd99569609f72f01bb7789e9/rhino3dm-8.35.0-cp313-cp313-win_amd64.whl"
-    Network-Info "cadquery-ocp-novtk 8.0.1.0.0 cp313 win_amd64" "https://files.pythonhosted.org/packages/d7/b9/e350209cc87210df5f989ffc5d19cae8c499d69bca9cb36ec770be6cd9c7/cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-win_amd64.whl"
-    Network-Info "cadquery-ocp-proxy 8.0.1.0.0" "https://files.pythonhosted.org/packages/15/36/4a8dbfdf4ab61a7841c36398615c6ab3d3c932d4254b978963690650feea/cadquery_ocp_proxy-8.0.1.0.0-py3-none-any.whl"
     Network-Info "TraceDraw corrected Windows evaluation build" "https://github.com/igtoth/tracedraw/releases/download/nightly/tracedraw-0.4.0-dev.48c2e40-windows-x86_64-portable.zip"
 )
 

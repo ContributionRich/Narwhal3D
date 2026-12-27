@@ -98,7 +98,7 @@ case "$NW_GATE_PROFILE" in
 esac
 LEAN_SKIP_GROUPS=" mirror-build "
 LEAN_SMOKE_GROUPS=" gui gui-heavy "
-LEAN_SKIP_LABELS=$'packaging: assemble Windows release\npreflight: Windows build contracts\nRust platform-core Windows release\nRust platform-core Linux release\nsource-tools Rust release-qualification contracts'
+LEAN_SKIP_LABELS=$'preflight: Windows build contracts\nRust platform-core Windows release\nRust platform-core Linux release\nsource-tools Rust release-qualification contracts'
 LEAN_SMOKE_LABELS=$'Rust UI-core pre-GUI source binding'
 lean_skips() {
     local label=$1 group=${GATE_CURRENT:-}
@@ -247,7 +247,6 @@ fi
 gate_group packaging --uses heavy
 run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
 run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
-run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
 run "public project organization" scripts/source_tools.sh project
