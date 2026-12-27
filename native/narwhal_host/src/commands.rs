@@ -415,6 +415,11 @@ impl Runner {
         self.active.as_ref().map(|a| a.prompt.as_str())
     }
 
+    /// The live FilletEdge / ChamferEdge session's state.
+    pub fn bevel_state(&self) -> Option<narwhal_command_core::engine::BevelStateSnapshot> {
+        self.active.as_ref()?.session.bevel_state().ok()
+    }
+
     /// The kind of input the running command is prompting for.
     pub fn step_kind(&self) -> Option<StepKind> {
         self.active

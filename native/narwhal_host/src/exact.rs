@@ -192,6 +192,58 @@ pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// One face's boundary (geometry_core `face_edge_descriptors_v2`): the solid's edge count
+/// and `(edge id, EDGE_FLAG_* flags)` per boundary edge of the 1-based `face`, tangent up
+/// to `angle` radians. `None` when the solid has no such face.
+#[cfg(feature = "exact")]
+pub fn face_edges(source: &Source, face: u32, angle: f64) -> Result<FaceEdges, String> {
+    let bytes = match source {
+        Source::Recipe(json) => replay(json)?,
+        Source::Master(b) => b.clone(),
+    };
+    extern "C" {
+        fn narwhal_geometry_core_face_edge_descriptors_v2(
+            data: *const u8,
+            length: usize,
+            face_index: u32,
+            angle_radians: f64,
+            out: *mut i64,
+            capacity: usize,
+        ) -> i64;
+    }
+    let call = |out: *mut i64, cap: usize| unsafe {
+        narwhal_geometry_core_face_edge_descriptors_v2(
+            bytes.as_ptr(),
+            bytes.len(),
+            face,
+            angle,
+            out,
+            cap,
+        )
+    };
+    let rows = call(std::ptr::null_mut(), 0);
+    if !(0..=1_000_000).contains(&rows) {
+        return Err(format!("the face's edges could not be read ({rows})"));
+    }
+    if rows == 0 {
+        return Ok(None);
+    }
+    let mut out = vec![0i64; 2 + 2 * rows as usize];
+    if call(out.as_mut_ptr(), out.len()) != rows {
+        return Err("the face's edges changed size".into());
+    }
+    let pairs = out[2..].chunks(2).map(|p| (p[0] as u32, p[1] as u32));
+    Ok(Some((out[1] as u32, pairs.collect())))
+}
+
+/// [`face_edges`]' answer.
+pub type FaceEdges = Option<(u32, Vec<(u32, u32)>)>;
+
+#[cfg(not(feature = "exact"))]
+pub fn face_edges(_: &Source, _: u32, _: f64) -> Result<FaceEdges, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 /// Every unique edge of a solid as its EXACT NURBS curve (geometry_core
 /// `edge_curves_v1` on the replayed BinTools shape), in openNURBS conventions
 /// (homogeneous CVs, `order + count - 2` knots). What object snaps use on solids.

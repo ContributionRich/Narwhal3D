@@ -116,6 +116,8 @@ int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, 
 int64_t narwhal_geometry_core_shape_facts_v1(const uint8_t*, size_t, uint64_t*);
 int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*, size_t);
 int64_t narwhal_geometry_core_face_edge_descriptors_v1(const uint8_t*, size_t, uint32_t, int64_t*, size_t);
+/* v1 with the tangency angle in radians (0..pi): (brep, len, 1-based face, angle, out, capacity). */
+int64_t narwhal_geometry_core_face_edge_descriptors_v2(const uint8_t*, size_t, uint32_t, double, int64_t*, size_t);
 int64_t narwhal_geometry_core_nearest_face_v1(const uint8_t*, size_t, uint32_t, const double*, double*);
 int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, double*, size_t);
 /* One compound holding BinTools shapes: input = repeated [u64 LE length][BinTools bytes];

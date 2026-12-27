@@ -1454,14 +1454,15 @@ extern "C" std::int32_t narwhal_occt_adapter_minimum_distance(const std::uint8_t
 }
 
 // occt_backend.face_edge_descriptors: the edges of the face_index-th unique face of a copy of
-// `shape` with BRepLib::EncodeRegularity applied, in that face's TopExp_Explorer order.
+// `shape` with BRepLib::EncodeRegularity applied at `angle` radians, in that face's
+// TopExp_Explorer order.
 // out[0] = unique face count, out[1] = unique edge count, then (edge id, flags) per edge with
 // flags bit 0 = seam or degenerate, bit 1 = G1-or-better continuity between two distinct
 // faces. *required = edge rows (0 when face_index is out of range; the header still says
 // why); kBufferTooSmall when capacity < 2 + 2 * rows.
 extern "C" std::int32_t narwhal_occt_adapter_face_edge_descriptors(
-    const std::uint8_t* data, std::size_t length, std::uint32_t face_index, std::int64_t* out,
-    std::size_t capacity, std::size_t* required) noexcept {
+    const std::uint8_t* data, std::size_t length, std::uint32_t face_index, double angle,
+    std::int64_t* out, std::size_t capacity, std::size_t* required) noexcept {
   if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
     return kInvalidArgument;
   }
@@ -1473,7 +1474,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edge_descriptors(
   }
   try {
     const TopoDS_Shape copied = BRepBuilderAPI_Copy(shape, true).Shape();
-    BRepLib::EncodeRegularity(copied);
+    BRepLib::EncodeRegularity(copied, angle);
     ShapeMap faces, edges;
     map_shapes(copied, TopAbs_FACE, faces);
     map_shapes(copied, TopAbs_EDGE, edges);

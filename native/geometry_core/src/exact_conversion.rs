@@ -116,6 +116,7 @@ extern "C" {
         data: *const u8,
         length: usize,
         face_index: u32,
+        angle: f64,
         out: *mut i64,
         capacity: usize,
         required: *mut usize,
@@ -1221,6 +1222,37 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edge_descriptors_v1(
     out: *mut i64,
     capacity: usize,
 ) -> i64 {
+    // `BRepLib::EncodeRegularity`'s own default angle.
+    unsafe { face_edge_descriptors(data, length, face_index, 1.0e-10, out, capacity) }
+}
+
+/// [`narwhal_geometry_core_face_edge_descriptors_v1`] with the angle (radians) up to which
+/// the two faces of an edge count as tangent.
+/// # Safety
+/// `data` readable for `length` bytes, `out` writable for `capacity` i64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_edge_descriptors_v2(
+    data: *const u8,
+    length: usize,
+    face_index: u32,
+    angle_radians: f64,
+    out: *mut i64,
+    capacity: usize,
+) -> i64 {
+    if !(0.0..=std::f64::consts::PI).contains(&angle_radians) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    unsafe { face_edge_descriptors(data, length, face_index, angle_radians, out, capacity) }
+}
+
+unsafe fn face_edge_descriptors(
+    data: *const u8,
+    length: usize,
+    face_index: u32,
+    angle: f64,
+    out: *mut i64,
+    capacity: usize,
+) -> i64 {
     if length == 0 || length > MAX_BUFFER_BYTES {
         return ERROR_LIMIT_EXCEEDED;
     }
@@ -1236,6 +1268,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edge_descriptors_v1(
                 data,
                 length,
                 face_index,
+                angle,
                 ptr::null_mut(),
                 0,
                 &mut rows,
@@ -1255,6 +1288,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edge_descriptors_v1(
                 data,
                 length,
                 face_index,
+                angle,
                 values.as_mut_ptr(),
                 values.len(),
                 &mut again,
@@ -2577,6 +2611,31 @@ mod tests {
         };
         assert_eq!(again, n);
         (n, out)
+    }
+
+    #[test]
+    fn face_edge_descriptors_v2_takes_the_tangency_angle() {
+        let boxed = replayed(r#"{"kind":"box","dx":10,"dy":8,"dz":6}"#);
+        let flags = |angle: f64| {
+            let mut out = [-9i64; 10];
+            let rows = unsafe {
+                narwhal_geometry_core_face_edge_descriptors_v2(
+                    boxed.as_ptr(),
+                    boxed.len(),
+                    1,
+                    angle,
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            (rows, [out[3], out[5], out[7], out[9]])
+        };
+        // A box's faces meet at 90 degrees.
+        assert_eq!(flags(1f64.to_radians()), (4, [0; 4]));
+        assert_eq!(flags(95f64.to_radians()), (4, [2; 4]));
+        for bad in [-1.0, 4.0, f64::NAN] {
+            assert_eq!(flags(bad).0, ERROR_INVALID_ARGUMENT);
+        }
     }
 
     #[test]

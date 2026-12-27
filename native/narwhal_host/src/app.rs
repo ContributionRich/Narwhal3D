@@ -62,6 +62,7 @@ mod cut_plane;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
+mod face_edges;
 mod facecmds;
 mod fillholes;
 mod fin;
@@ -7887,6 +7888,8 @@ impl App {
             },
             Click::Viewport if self.picking_move_part().is_some() => self.move_part_click(x, y),
             Click::Viewport if self.picking_cut_part() => self.cut_part_click(x, y),
+||||||| d731b84e
+            Click::Viewport if self.picking_bevel_face() => self.bevel_face_click(x, y),
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
                     // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
