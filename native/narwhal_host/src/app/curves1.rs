@@ -740,7 +740,6 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
-            Kind::SrfPtGrid => srf_pt_grid::options(r),
             Kind::MeshTorus => r.mesh_torus.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
@@ -939,7 +938,11 @@ impl Kind {
                 ""
             }
             // Its prompt has numbers in it (`curve_tool_prompt`).
-            Kind::SrfPtGrid | Kind::SrfControlPtGrid | Kind::Weight | Kind::PointsFromUV | Kind::MeshTorus => "",
+            Kind::SrfPtGrid
+            | Kind::SrfControlPtGrid
+            | Kind::Weight
+            | Kind::PointsFromUV
+            | Kind::MeshTorus => "",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
         }
     }
@@ -1282,7 +1285,6 @@ impl App {
             Some(r) if r.kind.is_grid() => srf_pt_grid::wires(r),
             Some(r) if r.kind == Kind::PointsFromUV => r.points_uv.wires(0.1),
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
-            Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
             }
@@ -1489,7 +1491,6 @@ impl App {
                 let id = r.first.expect("polysurface chosen");
                 self.points_uv_place(id, q)
             }
-            Kind::SrfPtGrid => self.srf_pt_grid_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
@@ -1910,7 +1911,6 @@ impl App {
                 quiet()
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
-            (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
