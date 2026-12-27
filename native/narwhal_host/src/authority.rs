@@ -783,9 +783,13 @@ impl Authority {
         let step = has_ext(path, &["step", "stp"]);
         let mesh = has_ext(path, &["stl", "obj"]);
         let vector = has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]);
+        if has_ext(path, &["igs", "iges"]) {
+            let options = hd::IgesImportOptions::default();
+            return self.import_iges(path, &options).map(|(n, _message)| n);
+        }
         if !step && !mesh && !vector && !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
-                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, SVG, PDF, AI, CDR v15 curve subset, .3dm and .narwhal are)",
+                "refused: importing {} is not implemented yet (STEP, IGES, STL, OBJ, DXF, SVG, PDF, AI, CDR v15 curve subset, .3dm and .narwhal are)",
                 path.display()
             ));
         }
@@ -805,6 +809,27 @@ impl Authority {
             Ok(ids) => {
                 t.commit();
                 Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// Import an IGES file as exact geometry (#970) as ONE Undo step: how many objects
+    /// arrived, and host_document's message.
+    pub fn import_iges(
+        &mut self,
+        path: &Path,
+        options: &hd::IgesImportOptions,
+    ) -> Result<(usize, String), String> {
+        let layer = self.layer()?;
+        let mut t = self.doc.begin("Import");
+        match t.import_iges(path, layer, options) {
+            Ok((ids, message)) => {
+                t.commit();
+                Ok((ids.len(), message))
             }
             Err(e) => {
                 t.cancel();
@@ -974,13 +999,22 @@ impl Authority {
         }
     }
 
-    /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
+    /// The display data of the file Insert would read, for its preview.
+    pub fn insert_shown(&self, path: &Path) -> Result<crate::document::Document, String> {
+        if !has_ext(path, &["igs", "iges"]) {
+            return Self::open(path).map(|(_, shown)| shown);
+        }
+        let doc = self.doc.iges_document(path);
+        display_cache(&doc.map_err(|e| e.message().to_string())?)
+    }
+
+    /// Insert a .3dm/.narwhal/IGES file as a new block definition named after the file, with one
     /// instance placed by `xform` (row-major 4x4: the Insert prompts' point, scale and
     /// rotation). ONE Undo step. Returns the block name.
     pub fn insert(&mut self, path: &Path, xform: [f64; 16]) -> Result<String, String> {
-        if !has_ext(path, &["3dm", "narwhal"]) {
+        if !has_ext(path, &["3dm", "narwhal", "igs", "iges"]) {
             return Err(format!(
-                "refused: Insert reads .3dm and .narwhal files, not {}",
+                "refused: Insert reads .3dm, .narwhal and IGES files, not {}",
                 path.display()
             ));
         }

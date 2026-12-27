@@ -18,7 +18,7 @@
 //!   Enter keeps it.
 //! * OptionsImport / OptionsExport: the Alias scope only (the command catalog's alias
 //!   table), the same `alias=macro` text and atomic import as `alias_table.py`.
-use super::{iges_export, App, Changed};
+use super::{iges_export, iges_import, App, Changed};
 use narwhal_command_core::layer_commands as lc;
 use narwhal_command_core::other_commands::mode_plan as mp;
 use narwhal_command_core::protocol::{
@@ -40,6 +40,7 @@ pub(super) enum Kind {
     OptionsImport,
     OptionsExport,
     IgesExport,
+    IgesImport,
     ShowSelected,
     UnlockSelected,
     SetLayerToObject,
@@ -48,7 +49,7 @@ pub(super) enum Kind {
     SelLayerNumber,
 }
 
-const KINDS: [(&str, Kind); 16] = [
+const KINDS: [(&str, Kind); 17] = [
     ("SetSnap", Kind::SetSnap),
     ("SetOrtho", Kind::SetOrtho),
     ("ProjectOsnap", Kind::ProjectOsnap),
@@ -59,6 +60,7 @@ const KINDS: [(&str, Kind); 16] = [
     ("OptionsImport", Kind::OptionsImport),
     ("OptionsExport", Kind::OptionsExport),
     (iges_export::NAME, Kind::IgesExport),
+    (iges_import::NAME, Kind::IgesImport),
     ("ShowSelected", Kind::ShowSelected),
     ("UnlockSelected", Kind::UnlockSelected),
     ("SetLayerToObject", Kind::SetLayerToObject),
@@ -128,7 +130,12 @@ fn descriptor(
     }))
 }
 
-fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
+fn protocol(
+    kind: Kind,
+    name: &str,
+    iges: &hd::IgesOptions,
+    iges_import: &hd::IgesImportOptions,
+) -> Protocol {
     use StepKind::{Objects, ObjectsMulti, Text};
     let toggles = |a: &str, b: &str| vec![mode(a), mode(b), mode("Toggle")];
     match kind {
@@ -182,6 +189,14 @@ fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
             name,
             &[(iges_export::PROMPT, Text)],
             iges_export::option_specs(iges),
+            0,
+            false,
+            false,
+        ),
+        Kind::IgesImport => descriptor(
+            name,
+            &[(iges_export::PROMPT, Text)],
+            iges_import::option_specs(iges_import),
             0,
             false,
             false,
@@ -328,7 +343,7 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
-        let mut proto = protocol(kind, name, &self.iges);
+        let mut proto = protocol(kind, name, &self.iges, &self.iges_import);
         let selection = self.nzc_ctx_selection();
         let ctx = Context {
             selection: &selection,
@@ -412,6 +427,13 @@ impl App {
         } else {
             quiet()
         }
+    }
+
+    /// The end after `App::exchange`, which already refreshed the document and selected what
+    /// arrived; another refresh here would drop that selection.
+    fn nzc_file_read(&mut self, done: Result<String, String>) -> Changed {
+        let changed = done.is_ok();
+        self.nzc_end(Some(done.unwrap_or_else(|e| e)), changed)
     }
 
     pub(super) fn nzc_cancel(&mut self) -> Changed {
@@ -503,6 +525,20 @@ impl App {
                 }
             };
         }
+        if r.kind == Kind::IgesImport && text.is_empty() && !r.proto.has_pending_option() {
+            return match self.iges_import_choose() {
+                Ok(Some(path)) => {
+                    let done = self.iges_read(path);
+                    self.nzc_file_read(done)
+                }
+                Ok(None) => self.nzc_cancel(),
+                Err(e) => {
+                    self.hud.cmd.message(format!("{}: {e}", iges_import::NAME));
+                    self.nzc_ask();
+                    quiet()
+                }
+            };
+        }
         let (mut step, event) = r.proto.feed_text_with_option_event(line, &ctx);
         match event {
             Some(OptionEvent::Set(o, v)) if r.kind == Kind::IgesExport => {
@@ -511,6 +547,10 @@ impl App {
                     step.message = Some(refused);
                 }
                 self.nzc = Some(r);
+                self.nzc_step(step)
+            }
+            Some(OptionEvent::Set(_, Value::Text(v))) if r.kind == Kind::IgesImport => {
+                self.iges_import.append_level = v == iges_import::YES;
                 self.nzc_step(step)
             }
             Some(OptionEvent::Set(o, Value::Text(v)))
@@ -642,6 +682,10 @@ impl App {
                 .iges_write_typed(&text_arg(&p, 0))
                 .map(|m| (m, false))
                 .map_err(|e| format!("{name}: {e}")),
+            Kind::IgesImport => {
+                let done = self.iges_read_typed(&text_arg(&p, 0));
+                return self.nzc_file_read(done);
+            }
             Kind::ShowSelected | Kind::UnlockSelected => {
                 let ids: Vec<hd::Id> = names_arg(&p, 0)
                     .iter()

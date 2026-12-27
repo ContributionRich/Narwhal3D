@@ -25,6 +25,7 @@ pub mod freeform;
 pub mod freeform_math;
 pub mod height_field;
 pub mod iges;
+pub mod iges_import;
 pub mod join;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod local_move_oracle;
@@ -539,6 +540,7 @@ pub extern "C" fn narwhal_geometry_core_capabilities() -> u64 {
         | recipe::CAPABILITY
         | step::CAPABILITY
         | iges::CAPABILITY
+        | iges_import::CAPABILITY
 }
 
 fn session_import_impl(input: *const u8, input_length: usize, output_handle: *mut u64) -> i32 {
@@ -1509,6 +1511,7 @@ mod tests {
             include_str!("../cpp/exact_conversion.inc"),
             include_str!("../cpp/step_adapter.inc"),
             include_str!("../cpp/iges_adapter.inc"),
+            include_str!("../cpp/iges_import.inc"),
         ];
         let calls: usize = sources
             .iter()
@@ -1862,7 +1865,7 @@ mod tests {
     #[test]
     fn reports_version_capabilities_and_layouts() {
         assert_eq!(narwhal_geometry_core_abi_version(), 4);
-        assert_eq!(narwhal_geometry_core_capabilities(), 0b11_1111_1111_1111);
+        assert_eq!(narwhal_geometry_core_capabilities(), 0b111_1111_1111_1111);
         assert_ne!(narwhal_geometry_core_capabilities() & step::CAPABILITY, 0);
         assert_ne!(narwhal_geometry_core_capabilities() & recipe::CAPABILITY, 0);
         assert_eq!(size_of::<surfacing::SweepReport>(), 48);

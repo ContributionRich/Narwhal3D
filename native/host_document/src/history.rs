@@ -1814,7 +1814,8 @@ impl<'a> Transaction<'a> {
         Ok((ids, got.summary(path, got.items.len())))
     }
 
-    /// Insert another .3dm/.narwhal: its objects as loose objects (`as_block` None) or as
+    /// Insert another .3dm/.narwhal, or an IGES file scaled to this document's units
+    /// ([`Document::iges_document`]): its objects as loose objects (`as_block` None) or as
     /// a new block definition named `name` with one instance placed by row-major `xform`.
     /// OURS (our documented rule): objects keep their layers by full path (missing layers
     /// are created with the file's settings); groups are not carried; a material or
@@ -1865,7 +1866,11 @@ impl<'a> Transaction<'a> {
         as_block: Option<(&str, [f64; 16])>,
         layers_by_name: bool,
     ) -> Result<(Vec<Id>, u32)> {
-        let other = crate::io::open_any(path)?;
+        let other = if crate::iges::is_iges(path) {
+            self.doc.iges_document(path)?
+        } else {
+            crate::io::open_any(path)?
+        };
         self.insert_document_full(other, as_block, layers_by_name)
     }
 
