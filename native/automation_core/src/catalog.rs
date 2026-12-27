@@ -89,7 +89,7 @@ pub const READS: [(&str, &str, &str); 20] = [
     (
         "narwhal.events_since",
         "narwhal_events_since",
-        "Read what changed after a feed revision: objects added, changed or deleted, layers added, changed or deleted, selection changes, commands started or ended. Start with revision 0, then pass the revision of the last reply; more=true means that a next page is ready. status resync_required means that events were lost: read the document again and go on from the revision it gives.",
+        "Read what changed after a feed revision: objects added, changed or deleted, layers added, changed or deleted, selection changes, commands started or ended. Start with revision 0, then pass the revision of the last reply; more=true means that a next page is ready. status resync_required means that events were lost (or that the app restarted: pass back the session of the last reply to find out): read the document again and go on from the revision and session it gives.",
     ),
     (
         "narwhal.events_wait",
@@ -412,14 +412,19 @@ pub fn schema(name: &str) -> Value {
             json!({"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"kind":{"type":"string","enum":["faces","edges","vertices"]},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":32}},"required":["object_id","kind","offset","limit"],"additionalProperties":false})
         }
         "narwhal.events_since" => {
-            json!({"type":"object","properties":{"revision":{"type":"integer","minimum":0}},"required":["revision"],"additionalProperties":false})
+            json!({"type":"object","properties":{"revision":{"type":"integer","minimum":0},"session":{"type":"string","minLength":36,"maxLength":36}},"required":["revision"],"additionalProperties":false})
         }
         "narwhal.events_wait" => {
-            json!({"type":"object","properties":{"revision":{"type":"integer","minimum":0},"timeout_ms":{"type":"integer","minimum":0,"maximum":MAX_EVENT_WAIT_MS}},"required":["revision","timeout_ms"],"additionalProperties":false})
+            json!({"type":"object","properties":{"revision":{"type":"integer","minimum":0},"timeout_ms":{"type":"integer","minimum":0,"maximum":MAX_EVENT_WAIT_MS},"session":{"type":"string","minLength":36,"maxLength":36}},"required":["revision","timeout_ms"],"additionalProperties":false})
         }
         "narwhal.ui_state" => crate::ui_state::ui_state_schema(),
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
     }
+}
+/// The optional `session` of a change-feed read: the id an earlier reply gave.
+fn event_session_ok(args: &Map<String, Value>) -> bool {
+    args.get("session")
+        .is_none_or(|s| s.as_str().is_some_and(|s| s.len() == 36))
 }
 pub fn uuid(id: &str) -> bool {
     id.len() == 36
@@ -489,10 +494,13 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                 .unwrap_or(false)
         }
         "narwhal.events_since" => {
-            args.len() == 1 && args.get("revision").is_some_and(Value::is_u64)
+            args.len() == 1 + usize::from(args.contains_key("session"))
+                && event_session_ok(args)
+                && args.get("revision").is_some_and(Value::is_u64)
         }
         "narwhal.events_wait" => {
-            args.len() == 2
+            args.len() == 2 + usize::from(args.contains_key("session"))
+                && event_session_ok(args)
                 && args.get("revision").is_some_and(Value::is_u64)
                 && args
                     .get("timeout_ms")

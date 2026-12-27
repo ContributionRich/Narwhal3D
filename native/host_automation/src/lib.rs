@@ -366,7 +366,8 @@ impl HostAutomation {
             return Ok(self.feed.wait(args, std::time::Instant::now()));
         }
         let since = args["revision"].as_u64().unwrap_or_default();
-        Ok(Some(self.feed.since(since)))
+        let session = args.get("session").and_then(Value::as_str);
+        Ok(Some(self.feed.since(since, session)))
     }
 
     fn dispatch(
