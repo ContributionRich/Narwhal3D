@@ -18,6 +18,16 @@
 //! an edge or meet another feature) is refused and nothing changes; a CopyHole that cuts
 //! nothing is refused; CopyHole's copies are committed together at Enter; its
 //! FromLastPoint / UseLastDistance / UseLastDirection options are not implemented yet.
+//!
+//! MirrorHole and RotateHole (NEW, OURS): the picked holes (Enter ends the picking), then
+//! the mirror axis start and end, or the rotation centre and an angle (typed degrees, or
+//! two reference points). The mirror plane holds the axis and the hole direction, the
+//! rotation is about the hole direction (positive counter-clockwise seen from outside the
+//! face). A round tool is symmetric about its own axis, so mirroring or rotating it about
+//! a plane / axis PARALLEL to that axis is exactly a translation of the tool: the recipe
+//! keeps proper (non-reflecting) placements. `Copy=Yes` subtracts the moved copies and
+//! keeps the originals (one copy per run). Holes along different directions are refused
+//! (not implemented yet).
 use super::{App, Changed};
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -41,6 +51,12 @@ pub(super) struct State {
     pub from: Option<P3>,
     /// CopyHole: the copy targets so far.
     pub to: Vec<P3>,
+    /// MirrorHole / RotateHole: the hole picking was ended by Enter.
+    pub done: bool,
+    /// MirrorHole / RotateHole: Copy=Yes.
+    pub copy: bool,
+    /// RotateHole: the typed angle (degrees).
+    pub angle: Option<f64>,
 }
 
 /// One recorded hole tool in a recipe tree.
@@ -288,6 +304,116 @@ pub(super) fn copied(
     Ok(out)
 }
 
+/// The common hole direction of `holes`, refused when they differ.
+fn common_axis(tools: &[Tool], holes: &[usize]) -> Result<P3, String> {
+    let first = holes
+        .first()
+        .and_then(|k| tools.get(*k))
+        .ok_or("no hole picked")?;
+    for k in holes {
+        let t = tools.get(*k).ok_or("the hole is no longer in the recipe")?;
+        if len(cross(t.axis, first.axis)) > TOL {
+            return Err("holes along different directions: not implemented yet".into());
+        }
+    }
+    Ok(first.axis)
+}
+
+/// MirrorHole: the per-hole world translation that mirrors each of `holes` across the
+/// plane through `p0`-`p1` holding the hole direction (exact for a round tool, see the
+/// module doc).
+pub(super) fn mirror_vectors(
+    tools: &[Tool],
+    holes: &[usize],
+    p0: P3,
+    p1: P3,
+) -> Result<Vec<P3>, String> {
+    let a = common_axis(tools, holes)?;
+    let t = in_plane(sub(p1, p0), a);
+    let scale = len(sub(p1, p0)).max(1.0);
+    if len(t) <= TOL * scale {
+        return Err("the mirror axis has no length across the face".into());
+    }
+    let n = cross(t, a);
+    let n = mulv(n, 1.0 / len(n));
+    Ok(holes
+        .iter()
+        .map(|k| mulv(n, -2.0 * dot(sub(tools[*k].origin, p0), n)))
+        .collect())
+}
+
+/// RotateHole: the per-hole world translation that rotates each of `holes` by `deg`
+/// degrees about the line through `c` along the hole direction (counter-clockwise seen
+/// from outside the face: about minus the hole axis, which points into the solid).
+pub(super) fn rotate_vectors(
+    tools: &[Tool],
+    holes: &[usize],
+    c: P3,
+    deg: f64,
+) -> Result<Vec<P3>, String> {
+    let a = common_axis(tools, holes)?;
+    let u = mulv(a, -1.0);
+    let (s, co) = deg.to_radians().sin_cos();
+    Ok(holes
+        .iter()
+        .map(|k| {
+            let d = in_plane(sub(tools[*k].origin, c), a);
+            // Rodrigues with d perpendicular to u.
+            let r = [0, 1, 2].map(|i| d[i] * co + cross(u, d)[i] * s);
+            sub(r, d)
+        })
+        .collect())
+}
+
+/// RotateHole: the signed angle (degrees) from `r1` to `r2` about `c`, seen as in
+/// [`rotate_vectors`].
+pub(super) fn reference_angle(
+    tools: &[Tool],
+    holes: &[usize],
+    c: P3,
+    r1: P3,
+    r2: P3,
+) -> Result<f64, String> {
+    let a = common_axis(tools, holes)?;
+    let (d1, d2) = (in_plane(sub(r1, c), a), in_plane(sub(r2, c), a));
+    if len(d1) <= TOL || len(d2) <= TOL {
+        return Err("a reference point is on the rotation centre".into());
+    }
+    let u = mulv(a, -1.0);
+    Ok(dot(cross(d1, d2), u).atan2(dot(d1, d2)).to_degrees())
+}
+
+/// The tree with each tool `holes[i]` moved by world `vs[i]`.
+pub(super) fn moved_each(
+    tree: &Value,
+    tools: &[Tool],
+    holes: &[usize],
+    vs: &[P3],
+) -> Result<Value, String> {
+    let mut out = tree.clone();
+    for (&k, v) in holes.iter().zip(vs) {
+        out = moved(&out, tools, &[k], *v)?;
+    }
+    Ok(out)
+}
+
+/// The tree minus a copy of each tool `holes[i]` moved by world `vs[i]`.
+pub(super) fn copied_each(
+    tree: &Value,
+    tools: &[Tool],
+    holes: &[usize],
+    vs: &[P3],
+) -> Result<Value, String> {
+    let mut out = tree.clone();
+    for (&k, v) in holes.iter().zip(vs) {
+        // The copy is taken from the ORIGINAL tree: `out` is re-rooted by each copy.
+        let one = copied(tree, tools, &[k], &[*v])?;
+        let copy = one.get("b").cloned().ok_or("the copied hole is missing")?;
+        out = serde_json::json!({"kind": "boolean", "op": "DIFFERENCE", "a": out, "b": copy});
+    }
+    Ok(out)
+}
+
 /// The MoveHole / CopyHole result check (OURS, see the module doc) of the exact volumes
 /// and face counts before and after.
 pub(super) fn check(
@@ -340,8 +466,39 @@ pub(super) fn hole_result(copy: bool, old: &str, new: Value) -> Result<Geometry,
     Ok(Geometry::Solid(crate::exact::Source::Recipe(new)))
 }
 
+/// MirrorHole / RotateHole (the hole picking ends at Enter).
+pub(super) fn turn_cmd(name: &str) -> bool {
+    matches!(name, "MirrorHole" | "RotateHole")
+}
+
+/// The prompt of a MirrorHole / RotateHole step.
+fn turn_prompt(name: &str, s: &State) -> String {
+    let copy = format!(" ( Copy={} )", if s.copy { "Yes" } else { "No" });
+    let verb = if name == "MirrorHole" {
+        "mirror"
+    } else {
+        "rotate"
+    };
+    if s.holes.is_empty() {
+        return format!("Select the hole to {verb} (click its edge or centre){copy}");
+    }
+    if !s.done && s.from.is_none() {
+        return format!("Select another hole. Press Enter when done{copy}");
+    }
+    match (name, s.from.is_some(), s.to.len()) {
+        ("MirrorHole", false, _) => format!("Start of mirror axis{copy}"),
+        ("MirrorHole", true, _) => format!("End of mirror axis{copy}"),
+        (_, false, _) => format!("Center of rotation{copy}"),
+        (_, true, 0) => format!("Angle or first reference point{copy}"),
+        _ => format!("Second reference point{copy}"),
+    }
+}
+
 /// The prompt of a MoveHole / CopyHole step.
 pub(super) fn prompt(name: &str, s: &State) -> String {
+    if turn_cmd(name) {
+        return turn_prompt(name, s);
+    }
     let verb = if name == "CopyHole" { "copy" } else { "move" };
     if s.from.is_none() {
         if s.holes.is_empty() {
@@ -391,6 +548,20 @@ impl App {
     /// A point while a MoveHole / CopyHole runs: a hole, the base point or a target.
     pub(super) fn hole_point(&mut self, name: &'static str, solid: &str, q: P3) -> Changed {
         let mut st = self.shapec_hole_state().unwrap_or_default();
+        if turn_cmd(name) && (st.done || st.from.is_some()) {
+            if st.from.is_none() {
+                st.from = Some(q);
+            } else {
+                st.to.push(q);
+            }
+            let ready =
+                st.from.is_some() && st.to.len() == if name == "MirrorHole" { 1 } else { 2 };
+            self.shapec_hole_set(st);
+            if ready {
+                return self.hole_commit(name, solid);
+            }
+            return self.shapec_reask_quiet();
+        }
         if st.from.is_none() {
             let found = self.hole_tree(solid).and_then(|(_, tree)| {
                 let ts = tools(&tree)?;
@@ -437,23 +608,79 @@ impl App {
 
     /// Enter while a MoveHole / CopyHole runs.
     pub(super) fn hole_enter(&mut self, name: &'static str, solid: &str) -> Changed {
-        let st = self.shapec_hole_state().unwrap_or_default();
+        let mut st = self.shapec_hole_state().unwrap_or_default();
+        if turn_cmd(name) && !st.done && st.from.is_none() && !st.holes.is_empty() {
+            st.done = true;
+            self.shapec_hole_set(st);
+            return self.shapec_reask_quiet();
+        }
         if name == "CopyHole" && !st.to.is_empty() {
             return self.hole_commit(name, solid);
         }
         self.shapec_hole_end(format!("{name} cancelled"))
     }
 
+    /// A typed word while a MoveHole / CopyHole / MirrorHole / RotateHole runs: the
+    /// Copy option and RotateHole's typed angle; anything else is not implemented yet.
+    pub(super) fn hole_word(&mut self, name: &'static str, solid: &str, word: &str) -> Changed {
+        let mut st = self.shapec_hole_state().unwrap_or_default();
+        if turn_cmd(name) {
+            let w = word.to_ascii_lowercase();
+            let copy = match w.as_str() {
+                "copy" => Some(!st.copy),
+                "copy=yes" => Some(true),
+                "copy=no" => Some(false),
+                _ => None,
+            };
+            if let Some(c) = copy {
+                st.copy = c;
+                self.shapec_hole_set(st);
+                return self.shapec_reask_quiet();
+            }
+            if name == "RotateHole" && st.from.is_some() && st.to.is_empty() {
+                if let Ok(d) = word.trim().parse::<f64>() {
+                    if d.is_finite() {
+                        st.angle = Some(d);
+                        self.shapec_hole_set(st);
+                        return self.hole_commit(name, solid);
+                    }
+                }
+            }
+        }
+        self.hud
+            .cmd
+            .message(format!("{name}: {word}: not implemented yet"));
+        self.shapec_reask_quiet()
+    }
+
     /// Builds the edited recipe and commits it (on a worker in a live session) as ONE
     /// Undo record.
     fn hole_commit(&mut self, name: &'static str, solid: &str) -> Changed {
         let st = self.shapec_hole_state().unwrap_or_default();
-        let copy = name == "CopyHole";
+        let turn = turn_cmd(name);
+        let copy = name == "CopyHole" || (turn && st.copy);
         let built = self.hole_tree(solid).and_then(|(old, tree)| {
             let ts = tools(&tree)?;
             let from = st.from.ok_or("no base point")?;
             let vs: Vec<P3> = st.to.iter().map(|t| sub(*t, from)).collect();
-            let new = if copy {
+            let new = if turn {
+                let each = if name == "MirrorHole" {
+                    let end = *st.to.first().ok_or("no mirror axis end")?;
+                    mirror_vectors(&ts, &st.holes, from, end)?
+                } else {
+                    let deg = match (st.angle, &st.to[..]) {
+                        (Some(d), _) => d,
+                        (None, [r1, r2]) => reference_angle(&ts, &st.holes, from, *r1, *r2)?,
+                        _ => return Err("no rotation angle".into()),
+                    };
+                    rotate_vectors(&ts, &st.holes, from, deg)?
+                };
+                if copy {
+                    copied_each(&tree, &ts, &st.holes, &each)?
+                } else {
+                    moved_each(&tree, &ts, &st.holes, &each)?
+                }
+            } else if copy {
                 copied(&tree, &ts, &st.holes, &vs)?
             } else {
                 moved(&tree, &ts, &st.holes, vs[0])?
@@ -469,7 +696,7 @@ impl App {
             Ok(b) => b,
             Err(e) => return self.shapec_hole_end(format!("{name}: {e}")),
         };
-        let n = if copy { st.to.len() } else { 1 };
+        let n = if name == "CopyHole" { st.to.len() } else { 1 };
         let color = self
             .scene
             .doc
@@ -478,7 +705,15 @@ impl App {
             .find(|o| o.id_string() == solid)
             .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
         let solid = solid.to_string();
-        let msg = if copy {
+        let msg = if turn {
+            let done = match (name, copy) {
+                (_, true) => "copied",
+                ("MirrorHole", _) => "mirrored",
+                _ => "rotated",
+            };
+            let plural = if holes == 1 { "" } else { "s" };
+            format!("{name}: {holes} hole{plural} {done}")
+        } else if copy {
             format!("CopyHole: {n} cop{} made", if n == 1 { "y" } else { "ies" })
         } else {
             format!(
@@ -578,6 +813,79 @@ mod tests {
             o,
             vec![[97.0, 7.0, 12.0], [97.0, 5.0, 12.0], [97.0, 3.0, 12.0]]
         );
+    }
+
+    #[test]
+    fn mirror_and_rotate_are_exact_in_plane_translations() {
+        // Holes along -Z (into the solid) at (3, 3) and (7, 7).
+        let t = diff(diff(bx(), cyl(1.0, 3.0, 3.0)), cyl(2.0, 7.0, 7.0));
+        let ts = tools(&t).unwrap();
+        // Mirror across x = 5 (the axis typed at any heights: projected).
+        let v = mirror_vectors(&ts, &[0, 1], [5.0, 0.0, 0.0], [5.0, 4.0, 9.0]).unwrap();
+        assert_eq!(v, vec![[-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+        let m = moved_each(&t, &ts, &[0, 1], &v).unwrap();
+        let o: Vec<P3> = tools(&m).unwrap().iter().map(|t| t.origin).collect();
+        assert_eq!(o, vec![[3.0, 7.0, 12.0], [7.0, 3.0, 12.0]]);
+        assert!(mirror_vectors(&ts, &[0], [5.0, 5.0, 0.0], [5.0, 5.0, 9.0]).is_err());
+        // Rotate (7, 7) by 90 about (5, 5): counter-clockwise seen from +Z (outside).
+        let r = rotate_vectors(&ts, &[0], [5.0, 5.0, 0.0], 90.0).unwrap()[0];
+        let want = [-4.0, 0.0, 0.0];
+        assert!((0..3).all(|i| (r[i] - want[i]).abs() < 1e-12), "{r:?}");
+        let deg = reference_angle(&ts, &[0], [5.0, 5.0, 0.0], [6.0, 5.0, 3.0], [5.0, 9.0, 0.0]);
+        assert!((deg.unwrap() - 90.0).abs() < 1e-12);
+        // Copies keep the originals; each copy is placed from the ORIGINAL tree.
+        let c = copied_each(&t, &ts, &[0, 1], &v).unwrap();
+        let mut o: Vec<(P3, f64)> = tools(&c)
+            .unwrap()
+            .iter()
+            .map(|t| (t.origin, t.radius))
+            .collect();
+        o.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // Each copy keeps ITS hole's radius (1 from (3, 3), 2 from (7, 7)).
+        assert_eq!(
+            o,
+            vec![
+                ([3.0, 3.0, 12.0], 1.0),
+                ([3.0, 7.0, 12.0], 2.0),
+                ([7.0, 3.0, 12.0], 1.0),
+                ([7.0, 7.0, 12.0], 2.0)
+            ]
+        );
+        // Holes along different directions are refused.
+        let mut side = cyl(1.0, 3.0, 3.0);
+        side["xform"] = json!([0., 0., 1., -2., 0., 1., 0., 5., -1., 0., 0., 5., 0., 0., 0., 1.]);
+        let ts2 = tools(&diff(diff(bx(), cyl(1.0, 3.0, 3.0)), side)).unwrap();
+        assert!(
+            mirror_vectors(&ts2, &[0, 1], [5.0, 0.0, 0.0], [5.0, 4.0, 0.0])
+                .unwrap_err()
+                .contains("not implemented yet")
+        );
+    }
+
+    #[test]
+    fn turn_prompts_follow_the_steps() {
+        let mut s = State::default();
+        assert!(prompt("MirrorHole", &s).starts_with("Select the hole to mirror"));
+        s.holes = vec![0];
+        assert_eq!(
+            prompt("RotateHole", &s),
+            "Select another hole. Press Enter when done ( Copy=No )"
+        );
+        s.done = true;
+        assert_eq!(prompt("MirrorHole", &s), "Start of mirror axis ( Copy=No )");
+        s.copy = true;
+        assert_eq!(prompt("RotateHole", &s), "Center of rotation ( Copy=Yes )");
+        s.from = Some([0.0; 3]);
+        assert_eq!(
+            prompt("RotateHole", &s),
+            "Angle or first reference point ( Copy=Yes )"
+        );
+        s.to = vec![[1.0, 0.0, 0.0]];
+        assert_eq!(
+            prompt("RotateHole", &s),
+            "Second reference point ( Copy=Yes )"
+        );
+        assert_eq!(prompt("MirrorHole", &s), "End of mirror axis ( Copy=Yes )");
     }
 
     #[test]
@@ -694,6 +1002,85 @@ mod app_tests {
         let h = 1.0 / 59f64.to_radians().tan();
         let want = 1000.0 - 2.0 * (PI * 4.0 + PI * h / 3.0);
         assert!((s["volume"].as_f64().unwrap() - want).abs() < 1e-6, "{s:?}");
+    }
+
+    /// MirrorHole / RotateHole: the wall is still ONE cylinder face about the new axis,
+    /// volume and faces unchanged, ONE Undo record; Copy=Yes keeps the original.
+    #[test]
+    fn mirror_and_rotate_hole_are_exact_in_one_undo() {
+        let mut a = app();
+        drilled(&mut a, "Through=Yes");
+        let before = summary(&a);
+        let n = undos(&a);
+        typed(&mut a, "MirrorHole\n5,5,10\n\n6,0,10\n6,10,10\n");
+        assert!(
+            said(&a, "MirrorHole: 1 hole mirrored"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let s = summary(&a);
+        assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 1}), "{s:?}");
+        assert!((s["volume"].as_f64().unwrap() - before["volume"].as_f64().unwrap()).abs() < 1e-6);
+        assert_eq!(undos(&a), n + 1);
+        let c = wall_axis(&a, [7.5, 5.0, 5.0]).expect("the mirrored wall");
+        assert!(
+            (c[0] - 7.0).abs() < 1e-9 && (c[1] - 5.0).abs() < 1e-9,
+            "{c:?}"
+        );
+
+        a.scene.selected = vec![0];
+        // About (7, 3): (7, 5) by 90 counter-clockwise seen from the top -> (5, 3).
+        typed(&mut a, "RotateHole\n7,5,10\n\n7,3,10\n90\n");
+        assert!(
+            said(&a, "RotateHole: 1 hole rotated"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = wall_axis(&a, [5.5, 3.0, 5.0]).expect("the rotated wall");
+        assert!(
+            (c[0] - 5.0).abs() < 1e-9 && (c[1] - 3.0).abs() < 1e-9,
+            "{c:?}"
+        );
+        assert_eq!(undos(&a), n + 2);
+
+        // Copy=Yes by reference points (90 again): (5, 3) -> (7, 5), both kept.
+        a.scene.selected = vec![0];
+        typed(
+            &mut a,
+            "RotateHole\nCopy\n5,3,10\n\n7,3,10\n5,3,10\n7,5,10\n",
+        );
+        assert!(
+            said(&a, "RotateHole: 1 hole copied"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let s = summary(&a);
+        assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 2}), "{s:?}");
+        assert_eq!(s["airtight"], true);
+        assert!((s["volume"].as_f64().unwrap() - (1000.0 - 2.0 * PI * 10.0)).abs() < 1e-6);
+        assert_eq!(undos(&a), n + 3, "ONE Undo record each");
+        typed(&mut a, "Undo\nUndo\nUndo\n");
+        assert_eq!(summary(&a), before);
+    }
+
+    /// A mirror off the face is refused; an unknown option says not implemented yet.
+    #[test]
+    fn mirror_hole_refusals_change_nothing() {
+        let mut a = app();
+        drilled(&mut a, "Through=Yes");
+        let (before, n) = (summary(&a), undos(&a));
+        typed(&mut a, "MirrorHole\n5,5,10\nFoo\n\n9.5,0,10\n9.5,10,10\n");
+        assert!(said(&a, "MirrorHole: Foo: not implemented yet"));
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.starts_with("MirrorHole: the moved hole would leave")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((summary(&a), undos(&a)), (before, n));
     }
 
     /// A move off the face edge, a copy into empty space and an OCCT master are refused

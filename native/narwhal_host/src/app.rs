@@ -56,6 +56,7 @@ mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
 mod boolean_bg_tests;
 mod boss;
+mod convert;
 mod crv_along;
 mod curv_graph;
 #[cfg(all(test, feature = "exact"))]
@@ -979,7 +980,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 231] = [
+pub const HOST_RUN_COMMANDS: [&str; 235] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1004,6 +1005,10 @@ pub const HOST_RUN_COMMANDS: [&str; 231] = [
     "SimplifyCrv",
     "MoveHole",
     "CopyHole",
+    "MirrorHole",
+    "RotateHole",
+    "ExtendDynamic",
+    "Convert",
     "ShowDir",
     "FilletSrf",
     "ChamferSrf",
@@ -1267,7 +1272,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 235] = [
+pub const HOST_DISPATCH_KEYS: [&str; 239] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1325,6 +1330,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 235] = [
     "networksrf",
     "extrudecrvalongcrv",
     "copyhole",
+    "mirrorhole",
+    "rotatehole",
+    "extenddynamic",
+    "convert",
     "showdir",
     "showdiroff",
     "curvaturegraph",
@@ -5113,6 +5122,27 @@ impl App {
         // catalog entry (the catalog's rows are measured from the reference app's own
         // command sources), so the catalog cannot resolve them -- and it must not get
         // the chance first, or its prefix match would start `ExtrudeCrv` for `Extrude`.
+        if word
+            .trim_start_matches(['_', '-'])
+            .eq_ignore_ascii_case("ExtendDynamic")
+        {
+            // ExtendDynamic (#1497, OURS): Extend's own dynamic extend -- no
+            // boundary step, so the selection is not taken as boundaries; then the curve
+            // near the end to extend and the end point or a typed length, with Extend's
+            // Type and Join options and exact output (ONE Undo record).
+            self.runner.selection = Vec::new();
+            let step = self
+                .runner
+                .start_native(narwhal_command_core::engine::CommandId::Extend, "Extend")
+                .expect("start_native always starts");
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            let step = self.runner.feed(Input::Enter);
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            self.hud.cmd.set_last("ExtendDynamic");
+            return changed;
+        }
         if let Some((id, n)) = by_name_command(word) {
             self.runner.selection = self.selection_names();
             let step = self
@@ -11872,6 +11902,54 @@ mod command_breadth {
         assert!(
             near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [5.0, 0.0, 0.0]),
             "{p:?}"
+        );
+    }
+
+    /// ExtendDynamic (#1497): Extend's dynamic step at once -- a preselected curve is not
+    /// taken as a boundary; the curve, then a typed length: one exact longer line
+    /// (Join=Merge) in ONE Undo record; an option it lacks says not implemented yet.
+    #[test]
+    fn extend_dynamic_extends_by_a_typed_length_exactly() {
+        let (mut b, l) = with_line();
+        b.scene.selected = vec![0];
+        let u = undos(&b);
+        typed(&mut b, "ExtendDynamic\n");
+        assert_eq!(
+            b.runner.prompt(),
+            Some("Select curve to extend ( Type=Natural  Join=Merge ):"),
+            "{:?}",
+            b.hud.cmd.transcript()
+        );
+        typed(&mut b, &format!("{l}\n2\n"));
+        assert!(
+            b.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|t| t.starts_with("Extended ")),
+            "{:?}",
+            b.hud.cmd.transcript()
+        );
+        assert_eq!(b.scene.doc.objects.len(), 1, "{:?}", b.hud.cmd.transcript());
+        let (p, _) = curve(&b, 0);
+        assert!(
+            near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [5.0, 0.0, 0.0])
+                || near(p[0], [-1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [3.0, 0.0, 0.0]),
+            "{p:?}"
+        );
+        assert!(p.iter().all(|q| q[1].abs() < 1e-12 && q[2].abs() < 1e-12));
+        assert_eq!(undos(&b), u + 1);
+        typed(&mut b, "Undo\n");
+        let (p, _) = curve(&b, 0);
+        assert!(near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [3.0, 0.0, 0.0]));
+        // The toolbar macro form.
+        let (mut c, _) = with_line();
+        typed(&mut c, "_ExtendDynamic\n_Type=_Natural\n");
+        assert_eq!(
+            c.runner.prompt(),
+            Some("Select curve to extend ( Type=Natural  Join=Merge ):"),
+            "{:?}",
+            c.hud.cmd.transcript()
         );
     }
 

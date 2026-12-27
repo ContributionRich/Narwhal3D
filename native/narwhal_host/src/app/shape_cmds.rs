@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 21] = [
+pub(super) const NAMES: [&str; 24] = [
     "NetworkSrf",
     "CurvatureGraph",
     "CurvatureGraphOff",
@@ -42,9 +42,12 @@ pub(super) const NAMES: [&str; 21] = [
     "SimplifyCrv",
     "MoveHole",
     "CopyHole",
+    "MirrorHole",
+    "RotateHole",
     "ShowDir",
     "ShowDirOff",
     "FitCrv",
+    "Convert",
     "Boss",
     "Fin",
     "IntersectSelf",
@@ -54,7 +57,7 @@ pub(super) const NAMES: [&str; 21] = [
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
 fn hole_cmd(name: &str) -> bool {
-    matches!(name, "MoveHole" | "CopyHole")
+    matches!(name, "MoveHole" | "CopyHole" | "MirrorHole" | "RotateHole")
 }
 
 /// FilletSrf / ChamferSrf (`srf_fillet`): pick two surfaces with their side points.
@@ -114,6 +117,7 @@ pub(super) struct Sticky {
     depth: Option<f64>,
     srf: super::srf_fillet::Sticky,
     fit: super::fit_crv::Sticky,
+    convert: super::convert::Sticky,
     along: super::crv_along::Sticky,
     boss: super::boss::Sticky,
     fin: super::fin::Sticky,
@@ -128,6 +132,7 @@ impl Default for Sticky {
             depth: None,
             srf: Default::default(),
             fit: Default::default(),
+            convert: Default::default(),
             along: Default::default(),
             boss: Default::default(),
             fin: Default::default(),
@@ -426,7 +431,7 @@ impl App {
             match name {
                 "FilletCorners" => Stage::Radius,
                 "RemapCPlane" => Stage::Target,
-                "FitCrv" => Stage::Fit,
+                "FitCrv" | "Convert" => Stage::Fit,
                 _ => Stage::Solid,
             }
         };
@@ -486,6 +491,14 @@ impl App {
                 "Select curves to fit {}. Press Enter when done",
                 self.fit_options(r)
             ),
+            ("Convert", Stage::Objects) => format!(
+                "Select curves to convert {}. Press Enter when done",
+                self.convert_options(r)
+            ),
+            ("Convert", Stage::Fit) => format!(
+                "Convert options {}. Press Enter to convert:",
+                self.convert_options(r)
+            ),
             (_, Stage::Fit) => format!("Fit options {}. Press Enter to fit:", self.fit_options(r)),
             ("Boss", Stage::Objects) => format!(
                 "Select closed planar curves for the bosses {}. Press Enter when done",
@@ -525,7 +538,7 @@ impl App {
                 super::crv_along::options(&self.shapec_sticky.along)
             ),
             ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
-            ("MoveHole" | "CopyHole", Stage::Solid) => "Select the solid with the hole".to_string(),
+            (n, Stage::Solid) if hole_cmd(n) => "Select the solid with the hole".to_string(),
             (n, Stage::Hole) => super::move_hole::prompt(n, &r.hole),
             (n, Stage::Srf) => super::srf_fillet::prompt(n, r.srf.len(), &self.shapec_sticky.srf),
             (_, Stage::Solid) => "Select the solid to cut".to_string(),
@@ -540,6 +553,43 @@ impl App {
         };
         self.sync();
         self.hud.cmd.message(text);
+    }
+
+    fn convert_options(&self, r: &Running) -> String {
+        let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
+        super::convert::options(&self.shapec_sticky.convert, tolerance)
+    }
+
+    /// One Convert option line, then the prompt again.
+    fn shapec_convert_option(&mut self, word: &str) -> Changed {
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        if let Err(e) =
+            super::convert::set_option(word, &mut self.shapec_sticky.convert, &mut r.tolerance)
+        {
+            self.hud.cmd.message(format!("Convert: {e}"));
+        }
+        self.shapec_ask();
+        quiet()
+    }
+
+    /// Convert on the picked curves, ending the command.
+    fn shapec_convert(&mut self) -> Changed {
+        let Some(r) = &self.shapec else {
+            return Changed::default();
+        };
+        let picked = r.picked.clone();
+        let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
+        match self.convert_curves(&picked, self.shapec_sticky.convert, tolerance) {
+            Ok(lines) => {
+                for l in lines {
+                    self.hud.cmd.message(l);
+                }
+                self.shapec_end(String::new(), true)
+            }
+            Err(e) => self.shapec_end(format!("Convert: {e}; nothing changed"), false),
+        }
     }
 
     fn fit_options(&self, r: &Running) -> String {
@@ -641,6 +691,9 @@ impl App {
                 if !word.is_empty() && name == "FitCrv" {
                     return self.shapec_fit_option(word);
                 }
+                if !word.is_empty() && name == "Convert" {
+                    return self.shapec_convert_option(word);
+                }
                 if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") {
                     return self.shapec_own_option(name, word);
                 }
@@ -690,7 +743,7 @@ impl App {
                 r.stage = match name {
                     "FilletCorners" => Stage::Radius,
                     "RemapCPlane" => Stage::Target,
-                    "FitCrv" => Stage::Fit,
+                    "FitCrv" | "Convert" => Stage::Fit,
                     _ => Stage::Solid,
                 };
                 if r.stage == Stage::Solid {
@@ -744,6 +797,13 @@ impl App {
                 }
             }
             Stage::Fit => {
+                if name == "Convert" {
+                    return if word.is_empty() {
+                        self.shapec_convert()
+                    } else {
+                        self.shapec_convert_option(word)
+                    };
+                }
                 if word.is_empty() {
                     self.shapec_fit()
                 } else {
@@ -831,11 +891,7 @@ impl App {
                 if let Some(p) = super::round_hole::typed_point(word) {
                     return self.hole_point(name, &solid, p);
                 }
-                self.hud
-                    .cmd
-                    .message(format!("{name}: {word}: not implemented yet"));
-                self.shapec_ask();
-                quiet()
+                self.hole_word(name, &solid, word)
             }
             Stage::Depth => {
                 if word.is_empty() {
@@ -1663,6 +1719,8 @@ impl App {
             .and_then(|o| self.layer_id_of(hd::Id(o.id)));
         let cmd = match name {
             "CopyHole" => HostCmd::CopyHole,
+            "MirrorHole" => HostCmd::MirrorHole,
+            "RotateHole" => HostCmd::RotateHole,
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,

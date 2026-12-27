@@ -217,7 +217,46 @@ fn holed(a: &mut App, k: f64, cmd: &str) {
         ),
     );
     a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
-    typed(a, &format!("{cmd}\n5,5,10\n5,5,10\n"));
+    if cmd.ends_with("Hole") {
+        typed(a, &format!("{cmd}\n5,5,10\n5,5,10\n"));
+    }
+}
+
+/// RotateHole up to the angle: the hole, Enter, the centre (5, 3).
+fn rotate_hole(a: &mut App, k: f64) {
+    holed(a, k, "");
+    typed(a, "RotateHole\n5,5,10\n\n5,3,10\n");
+}
+
+/// MirrorHole up to the axis end: the hole, Enter, the axis start (6, 0).
+fn mirror_hole(a: &mut App, k: f64) {
+    holed(a, k, "");
+    typed(a, "MirrorHole\n5,5,10\n\n6,0,10\n");
+}
+
+#[test]
+fn a_live_rotate_hole_runs_on_its_worker() {
+    same_as_synchronous(rotate_hole, "90\n", 1.4375, "RotateHole: 1 hole rotated");
+}
+
+#[test]
+fn a_live_mirror_hole_runs_on_its_worker() {
+    same_as_synchronous(
+        mirror_hole,
+        "6,10,10\n",
+        1.5625,
+        "MirrorHole: 1 hole mirrored",
+    );
+}
+
+#[test]
+fn esc_cancels_a_running_mirror_hole() {
+    esc_cancels(
+        mirror_hole,
+        "6,10,10\n",
+        1.6875,
+        "MirrorHole cancelled: nothing changed",
+    );
 }
 
 fn move_hole(a: &mut App, k: f64) {
