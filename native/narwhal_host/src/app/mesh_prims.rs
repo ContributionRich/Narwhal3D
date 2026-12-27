@@ -34,7 +34,7 @@ pub(super) const MAX_COUNT: u32 = 10_000;
 
 /// A welded mesh: quads, and triangles as `[a, b, c, c]`.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Mesh {
+pub(crate) struct Mesh {
     pub vertices: Vec<P3>,
     pub faces: Vec<[u32; 4]>,
 }
@@ -52,6 +52,22 @@ impl Mesh {
                 }
             })
             .collect()
+    }
+
+    /// THE add path every mesh primitive shares (MeshPlane / Cylinder / Cone, MeshTorus,
+    /// MeshPolyline, MeshEllipsoid, MeshTruncatedCone): the quads as the object's own
+    /// archive WITH its face and vertex normals, and the display triangles (each quad split
+    /// along its first diagonal).
+    pub fn stored(self) -> Result<(std::sync::Arc<[u8]>, Geometry), String> {
+        let archive =
+            narwhal_host_document::build::mesh_with_vertex_normals(&self.vertices, &self.faces)
+                .map_err(|e| e.message().trim().to_string())?;
+        let triangles = self.triangles();
+        let shown = Geometry::Mesh {
+            vertices: self.vertices,
+            triangles,
+        };
+        Ok((archive, shown))
     }
 
     /// Edges used by exactly one face (each face's edges counted once).
@@ -565,26 +581,24 @@ impl App {
 
     /// Stores the mesh (its quads as the object's own archive) as ONE Undo record.
     fn mesh_prim_store(&mut self, name: &'static str, m: Mesh) -> Changed {
-        let archive = match narwhal_host_document::build::mesh(&m.vertices, &m.faces) {
-            Ok(a) => a,
-            Err(e) => return self.curve_tool_end(format!("{name}: {}", e.message()), false),
-        };
+        match self.mesh_add(name, m) {
+            Ok(()) => self.curve_tool_end(format!("Created {name}"), true),
+            Err(e) => self.curve_tool_end(format!("{name}: {e}"), false),
+        }
+    }
+
+    /// The App half of the shared add path ([`Mesh::stored`]): ONE named mesh object, ONE
+    /// Undo record.
+    pub(super) fn mesh_add(&mut self, name: &'static str, m: Mesh) -> Result<(), String> {
+        let (archive, shown) = m.stored()?;
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_archives = vec![archive].into();
         }
-        let triangles = m.triangles();
-        let shown = Geometry::Mesh {
-            vertices: m.vertices,
-            triangles,
-        };
         let made = self.add_named(name, vec![shown], vec![None]);
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_archives.clear();
         }
-        match made {
-            Ok(_) => self.curve_tool_end(format!("Created {name}"), true),
-            Err(e) => self.curve_tool_end(format!("{name}: {e}"), false),
-        }
+        made.map(|_| ())
     }
 }
 
@@ -750,6 +764,43 @@ mod flow_tests {
         let id = narwhal_host_document::Id(a.scene.doc.objects.last().unwrap().id);
         let auth = a.history.authority.as_ref().expect("document");
         auth.doc.mesh_face_counts(id).unwrap()
+    }
+
+    /// The shared add path (#1451-#1453, #1486, #1487 follow-up): every mesh primitive
+    /// stores unit vertex normals, one per vertex, beside the quads it displays.
+    #[test]
+    fn every_mesh_primitive_stores_vertex_normals() {
+        for (input, name) in [
+            ("MeshPlane\nXCount=2\nYCount=2\n0,0,0\n4,4,0\n", "MeshPlane"),
+            ("MeshCylinder\nAroundFaces=8\n0,0,0\n2\n5\n", "MeshCylinder"),
+            ("MeshCone\nAroundFaces=6\n0,0,0\n3\n4\n", "MeshCone"),
+            (
+                "MeshEllipsoid\n1,2,3\n4,2,3\n1,4,3\n1\n4\n8\n",
+                "MeshEllipsoid1",
+            ),
+            (
+                "MeshTruncatedCone\n0,0,0\n3\n0,0,4\n1\n2\n6\n",
+                "MeshTruncatedCone1",
+            ),
+        ] {
+            let mut a = app();
+            typed(&mut a, input);
+            assert_eq!(last(&a), format!("Created {name}"));
+            let (v, _) = mesh(&a);
+            let id = narwhal_host_document::Id(a.scene.doc.objects.last().unwrap().id);
+            let auth = a.history.authority.as_ref().expect("document");
+            let bytes = auth.doc.geometry_archive(id).unwrap();
+            let parts = narwhal_host_document::testing::mesh_parts(&bytes).unwrap();
+            assert_eq!(
+                parts.normals.len(),
+                v.len(),
+                "{name}: one normal per vertex"
+            );
+            for n in &parts.normals {
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                assert!((l - 1.0).abs() < 1e-6, "{name}: {n:?}");
+            }
+        }
     }
 
     #[test]

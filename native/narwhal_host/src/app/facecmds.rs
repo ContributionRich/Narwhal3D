@@ -371,7 +371,8 @@ const OP_LOOP_EDGES: u32 = 6;
 ///   sphere great circles, an on-axis torus's two circles, cut to each face, and the edges
 ///   where a face toward the camera meets one that is not), on the current layer.
 ///
-/// OURS (reported): Untrim on a polysurface face, Untrim `All=Yes`, Silhouette
+/// OURS (reported): Untrim on a polysurface face only takes a loop no other face shares;
+/// Untrim `All=Yes`, Silhouette
 /// `InternalEdges=Yes`, perspective views and outlines that are no analytic curve (a torus
 /// seen off its axis, freeform faces) say "not implemented yet"; meshes are refused.
 impl App {
@@ -426,11 +427,10 @@ impl App {
                 "Untrim: {label} is not a surface with an exact master -- pick another edge"
             ));
         };
-        if face_count(master) != 1 {
-            return self.exc_say(format!(
-                "Untrim: {label} is a polysurface; untrimming one of its faces is not \
-                 implemented yet -- pick an edge of a single surface"
-            ));
+        // A polysurface face too: the kernel refuses a loop another face shares an edge
+        // (or, for an outer loop, a vertex) of, and replaces the face in place otherwise.
+        if face_count(master) == 0 {
+            return self.exc_say(format!("Untrim: {label} has no faces -- pick another edge"));
         }
         let (bytes, format) = match a.doc.master_source(id, "Untrim") {
             Ok(s) => s,
@@ -1189,11 +1189,42 @@ mod tests {
         assert_eq!(doc(&a).undo_count(), undos);
         typed(&mut a, "Untrim\nAll=Yes\n");
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
-        // A polysurface face is not implemented yet.
+        // A face of a closed solid shares every edge: refused by name, nothing recorded.
         let (mut a, id) = with_fixture(2, false);
+        let undos = doc(&a).undo_count();
         typed(&mut a, "Untrim\n");
         a.untrim_pick(id, 0);
-        assert!(last(&a).contains("is a polysurface"), "{}", last(&a));
+        assert!(
+            last(&a).contains("not a trim of one surface"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), undos);
+    }
+
+    /// Untrim on a POLYSURFACE face (#1439 follow-up): the hole of the holed square joined
+    /// to a plain square closes, both faces kept and still joined, in one Undo record; the
+    /// edges of the outer loops (which share the joining edge) are refused.
+    #[test]
+    fn untrim_closes_a_hole_in_a_polysurface_face_and_keeps_the_join() {
+        let ok = untrimmable(13);
+        assert_eq!(ok.len(), 1, "only the hole edge: {ok:?}");
+        let (mut a, id) = with_fixture(13, false);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "Untrim\n");
+        a.untrim_pick(id, ok[0]);
+        assert!(
+            last(&a).starts_with("Untrim: removed a trim from"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1, "one Undo record");
+        let s = summary(&a, id);
+        assert_eq!(s["face_types"], json!({"PLANE": 2}));
+        assert_eq!(s["bounds"], json!([-2.0, -2.0, 0.0, 6.0, 2.0, 0.0]));
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).undo_count(), undos);
+        assert_eq!(summary(&a, id)["face_types"], json!({"PLANE": 2}));
     }
 
     fn view(a: &mut App, name: &str) {

@@ -4790,21 +4790,16 @@ impl App {
                         F::Quad(q) => q,
                     })
                     .collect();
-                let archive = narwhal_host_document::build::mesh(&mesh.vertices, &faces)
-                    .map_err(|e| e.message().to_string())?;
+                // The shared mesh add path: quads with vertex normals.
+                let (archive, shown) = curves1::mesh_prims::Mesh {
+                    vertices: mesh.vertices,
+                    faces,
+                }
+                .stored()?;
                 if let Some(a) = h.authority.as_mut() {
                     a.pending_archives = vec![archive].into();
                 }
-                let triangles = mesh.triangles();
-                let made = label(
-                    Geometry::Mesh {
-                        vertices: mesh.vertices,
-                        triangles,
-                    },
-                    h,
-                    doc,
-                    base,
-                );
+                let made = label(shown, h, doc, base);
                 if let Some(a) = h.authority.as_mut() {
                     a.pending_archives.clear();
                 }

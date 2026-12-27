@@ -67,13 +67,14 @@ impl App {
             let faces: Vec<[u32; 4]> = (mesh.triangles.iter())
                 .map(|t| [t[0], t[1], t[2], t[2]])
                 .collect();
-            let archive = hd::build::mesh_with_vertex_normals(&points, &faces);
-            archives.push(archive.map_err(|e| e.message().trim().to_string())?);
             triangles += faces.len();
-            shown.push(Geometry::Mesh {
+            let (archive, mesh_shown) = super::mesh_prims::Mesh {
                 vertices: points.clone(),
-                triangles: mesh.triangles,
-            });
+                faces,
+            }
+            .stored()?;
+            archives.push(archive);
+            shown.push(mesh_shown);
             taken.push((name, points));
         }
         for (inner, p) in &taken {
