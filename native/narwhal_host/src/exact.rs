@@ -988,6 +988,20 @@ impl Cache {
             .and_then(|(d, _, _)| d.as_ref().ok().map(|d| d.as_ref()))
     }
 
+    /// [`Cache::get`], shared (a display snapshot for the display worker).
+    pub fn get_shared(&self, id: &[u8; 16]) -> Option<Arc<Display>> {
+        self.map
+            .get(id)
+            .and_then(|(_, d, _)| d.as_ref().ok().cloned())
+    }
+
+    /// [`Cache::member`], shared.
+    pub fn member_shared(&self, source: &Source) -> Option<Arc<Display>> {
+        self.members
+            .get(source)
+            .and_then(|(d, _, _)| d.as_ref().ok().cloned())
+    }
+
     pub fn get(&self, id: &[u8; 16]) -> Option<&Display> {
         self.map
             .get(id)

@@ -28,6 +28,7 @@ pub mod keys;
 pub mod layout;
 pub mod load_open;
 pub mod mouse;
+pub mod perf;
 pub mod pick;
 pub mod pick_index;
 pub mod preflight;
@@ -58,11 +59,21 @@ pub struct PreparedDisplay {
     ppu: f64,
 }
 
+/// A display tessellation made on the display worker ([`Scene::poll_display`]).
+pub struct DisplayDone {
+    shaded: Shaded,
+    wires: Wires,
+    ppu: f64,
+    /// The `shaded_generation` it was asked for (a later rebuild makes it stale).
+    generation: u64,
+}
+
 /// A loaded document with its display data and view.
 pub struct Scene {
     pub doc: Document,
-    pub shaded: Shaded,
-    pub wires: Wires,
+    /// Shared (Arc): an upload built on the display worker reads them without a copy.
+    pub shaded: std::sync::Arc<Shaded>,
+    pub wires: std::sync::Arc<Wires>,
     /// The viewports, in layout order: Top (top-left), Perspective (top-right), Front
     /// (bottom-left), Right (bottom-right) -- MEASURED `ui._assign_four_views`.
     pub views: Vec<View>,
@@ -108,6 +119,28 @@ pub struct Scene {
     pub(crate) exact_swapped: Option<std::time::Instant>,
     /// Batches of background displays swapped in (tests).
     pub exact_swaps: u64,
+    /// A Gumball move drag may be drawn by the renderer itself ([`Renderer::set_moving`]):
+    /// the live window sets it. Off, the drag hides the selection with an upload and
+    /// draws a CPU-moved preview (and the overlay its wires).
+    pub gpu_drag: bool,
+    /// The renderer draws the running Gumball move (`moving`): the selection is hidden
+    /// and moved by it, not by an upload.
+    pub drawn_moving: bool,
+    /// The running Gumball move's world matrix for the renderer (`drawn_moving`).
+    pub moving: Option<[f64; 16]>,
+    /// `moving` changed since the renderer last took it.
+    pub moving_dirty: bool,
+    /// The live window builds uploads (and display re-tessellations) on its display
+    /// worker ([`render::BuildWorker`]).
+    pub background_builds: bool,
+    /// A display re-tessellation (at this wire density) to make on the display worker.
+    pub display_wanted: Option<f64>,
+    /// One is on the worker now (the next waits for it).
+    pub display_in_flight: bool,
+    /// The wire density last asked of the worker (None: the current one).
+    asked_ppu: Option<f64>,
+    /// Shaded meshes and wires built on this thread (tests: none during a zoom or drag).
+    pub ui_tessellations: u64,
 }
 
 /// One viewport: its title and camera (whose `x0, y0, width, height` is its rect).
@@ -259,8 +292,8 @@ impl Scene {
             })
             .collect();
         let mut scene = Self {
-            shaded,
-            wires,
+            shaded: std::sync::Arc::new(shaded),
+            wires: std::sync::Arc::new(wires),
             doc,
             views,
             active: 1,
@@ -283,6 +316,15 @@ impl Scene {
             exact_swap_pending: false,
             exact_swapped: None,
             exact_swaps: 0,
+            gpu_drag: false,
+            drawn_moving: false,
+            moving: None,
+            moving_dirty: false,
+            background_builds: false,
+            display_wanted: None,
+            display_in_flight: false,
+            asked_ppu: None,
+            ui_tessellations: 0,
         };
         scene.layout_views();
         if let Some((lo, hi)) = framing_bounds(&scene.doc, &scene.shaded, &scene.wires) {
@@ -656,7 +698,12 @@ impl Scene {
         }
         self.exact_swap_pending = false;
         self.exact_swapped = Some(now);
-        self.redisplay();
+        if self.background_builds {
+            // Shaded and wires are rebuilt on the display worker ([`Scene::display_job`]).
+            self.display_wanted = Some(self.asked_ppu.unwrap_or(self.wire_ppu));
+        } else {
+            self.redisplay();
+        }
         self.exact_swaps += 1;
         true
     }
@@ -672,21 +719,37 @@ impl Scene {
     }
 
     fn redisplay(&mut self) {
+        self.ui_tessellations += 1;
+        let _t = crate::perf::span("retess");
         let ppu = self.wire_ppu;
-        self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
+        self.shaded = std::sync::Arc::new(tess::shade(
+            &self.doc,
+            &self.exact,
+            crate::exact::TOLERANCE_PX / ppu,
+        ));
         self.shaded_generation += 1;
-        self.wires = tess::wires(&self.doc, ppu, &self.exact);
+        self.wires = std::sync::Arc::new(tess::wires(&self.doc, ppu, &self.exact));
         self.upload_dirty = true;
     }
 
     fn retessellate(&mut self) {
+        self.asked_ppu = None;
+        self.display_wanted = None;
+        self.ui_tessellations += 1;
+        let _t = crate::perf::span("retess");
+        let _u = crate::perf::span("rt:exact");
         let upp = self.exact_units_per_pixel();
         self.exact
             .update_in(&self.doc, upp, self.exact_worker.as_ref());
+        drop(_u);
         let ppu = self.wire_density();
-        self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
+        self.shaded = std::sync::Arc::new(tess::shade(
+            &self.doc,
+            &self.exact,
+            crate::exact::TOLERANCE_PX / ppu,
+        ));
         self.shaded_generation += 1;
-        self.wires = tess::wires(&self.doc, ppu, &self.exact);
+        self.wires = std::sync::Arc::new(tess::wires(&self.doc, ppu, &self.exact));
         self.wire_ppu = ppu;
     }
 
@@ -746,9 +809,9 @@ impl Scene {
         self.doc = doc;
         self.selected.clear();
         self.exact = p.exact;
-        self.shaded = p.shaded;
+        self.shaded = std::sync::Arc::new(p.shaded);
         self.shaded_generation += 1;
-        self.wires = p.wires;
+        self.wires = std::sync::Arc::new(p.wires);
         self.wire_ppu = p.ppu;
         self.upload_dirty = true;
     }
@@ -784,9 +847,19 @@ impl Scene {
     /// rebuilt.
     pub fn refresh_wires(&mut self) -> bool {
         let ppu = self.max_ppu();
-        let ratio = ppu / self.wire_ppu;
+        let ratio = ppu / self.asked_ppu.unwrap_or(self.wire_ppu);
         if !(1.0 / WIRE_REBUILD_FACTOR..=WIRE_REBUILD_FACTOR).contains(&ratio) {
-            self.retessellate();
+            if self.background_builds {
+                // A view rescale: exact solids rescale on their worker; shaded and wires
+                // on the display worker (the current display draws until then).
+                let upp = self.exact_units_per_pixel();
+                self.exact
+                    .update_in(&self.doc, upp, self.exact_worker.as_ref());
+                self.asked_ppu = Some(ppu);
+                self.display_wanted = Some(ppu);
+            } else {
+                self.retessellate();
+            }
             return true;
         }
         false
@@ -975,7 +1048,23 @@ impl Scene {
     }
 
     pub fn upload(&self, gpu: &Gpu, renderer: &mut Renderer) {
-        let hidden = preview::Owners::new(&self.drag_hidden);
+        let _t = crate::perf::span("upload");
+        let input = self.upload_input(renderer.mode);
+        renderer.upload_now(gpu, input);
+        self.upload_pictures(gpu, renderer);
+        self.upload_previews(gpu, renderer);
+    }
+
+    /// What an upload reads from the scene (owned: it may be built on the display
+    /// worker, [`render::BuildWorker`]). Faces are coloured for display `mode`.
+    pub fn upload_input(&self, mode: Mode) -> render::UploadInput {
+        // A Gumball move the renderer draws hides the selection itself: no upload hides it.
+        let drag_hidden: &[u32] = if self.drawn_moving {
+            &[]
+        } else {
+            &self.drag_hidden
+        };
+        let hidden = preview::Owners::new(drag_hidden);
         let skip: Vec<bool> = self
             .doc
             .objects
@@ -984,21 +1073,35 @@ impl Scene {
             .map(|(k, o)| self.doc.pictures.contains_key(&o.id) || hidden.contains(k as u32))
             .collect();
         let hide = |mut c: Vec<[f32; 4]>| {
-            for &k in &self.drag_hidden {
+            for &k in drag_hidden {
                 if let Some(c) = c.get_mut(k as usize) {
                     c[3] = 0.0;
                 }
             }
             c
         };
-        renderer.set_selection(&self.selected);
-        renderer.set_scene_skipping(
-            gpu,
-            self.centre(),
-            &self.shaded,
-            &self.colors(renderer.mode, false),
-            &skip,
-        );
+        let wire_shaded = hide(self.colors(Mode::Shaded, true));
+        render::UploadInput {
+            origin: self.centre(),
+            shaded: self.shaded.clone(),
+            wires: self.wires.clone(),
+            selected: self.selected.clone(),
+            face_colors: self.colors(mode, false),
+            skip,
+            outline_colors: wire_shaded.clone(),
+            wire_wireframe: hide(self.colors(Mode::Wireframe, true)),
+            wire_shaded,
+            curves: self
+                .doc
+                .objects
+                .iter()
+                .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
+                .collect(),
+        }
+    }
+
+    /// The Picture rectangles (after the scene upload, whose origin they share).
+    pub fn upload_pictures(&self, gpu: &Gpu, renderer: &mut Renderer) {
         let pictures: Vec<&document::Picture> = self
             .doc
             .objects
@@ -1006,30 +1109,44 @@ impl Scene {
             .filter_map(|o| self.doc.pictures.get(&o.id).map(|p| &**p))
             .collect();
         renderer.set_pictures(gpu, &pictures);
-        renderer.set_selected_outline(
-            &self.shaded,
-            &self.selected,
-            &hide(self.colors(Mode::Shaded, true)),
-        );
-        renderer.set_wires(
-            gpu,
-            &self.wires,
-            &hide(self.colors(Mode::Shaded, true)),
-            &hide(self.colors(Mode::Wireframe, true)),
-        );
-        let curves: Vec<bool> = self
-            .doc
-            .objects
-            .iter()
-            .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
-            .collect();
-        renderer.set_rendered_wires(
-            gpu,
-            &self.wires,
-            &hide(self.colors(Mode::Shaded, true)),
-            &curves,
-        );
-        self.upload_previews(gpu, renderer);
+    }
+
+    /// Swaps in a display tessellation made on the display worker; false when the
+    /// display was rebuilt since it was asked for (stale: dropped).
+    /// The display re-tessellation wanted, as a display-worker job (None: none wanted,
+    /// or one is in flight). Its input is a snapshot (exact displays shared).
+    pub fn display_job(&mut self) -> Option<render::WorkerJob> {
+        if self.display_in_flight {
+            return None;
+        }
+        let ppu = self.display_wanted.take()?;
+        self.display_in_flight = true;
+        let snapshot = tess::Snapshot::new(&self.doc, &self.exact);
+        let generation = self.shaded_generation;
+        Some(Box::new(move || {
+            let _t = crate::perf::span("w:retess");
+            render::WorkerDone::Display(Box::new(DisplayDone {
+                shaded: snapshot.shade(crate::exact::TOLERANCE_PX / ppu),
+                wires: snapshot.wires(ppu),
+                ppu,
+                generation,
+            }))
+        }))
+    }
+
+    pub fn take_display(&mut self, d: DisplayDone) -> bool {
+        self.display_in_flight = false;
+        if d.generation != self.shaded_generation {
+            return false;
+        }
+        self.shaded = std::sync::Arc::new(d.shaded);
+        self.wires = std::sync::Arc::new(d.wires);
+        self.wire_ppu = d.ppu;
+        if self.asked_ppu == Some(d.ppu) {
+            self.asked_ppu = None;
+        }
+        self.shaded_generation += 1;
+        true
     }
 
     /// Upload only disposable helper layers after pointer motion (no geometry rebuild).
@@ -1057,11 +1174,55 @@ impl Scene {
     }
 
     /// Hides `owners` from the main draw until cleared (a Gumball move drag).
+    /// With [`Scene::gpu_drag`], hiding exactly the selection (a Gumball move) is left to
+    /// the renderer when it can draw it ([`Scene::renderer_can_move`]): no upload.
     pub fn set_drag_hidden(&mut self, owners: Vec<u32>) {
-        if self.drag_hidden != owners {
-            self.drag_hidden = owners;
+        if self.drag_hidden == owners {
+            return;
+        }
+        let drawn = self.gpu_drag
+            && !owners.is_empty()
+            && owners == self.selected
+            && self.renderer_can_move();
+        let was = self.drawn_moving;
+        if was && !drawn {
+            self.moving = None;
+            self.moving_dirty = true;
+        }
+        // The renderer hid (or will hide) them itself: nothing to re-upload.
+        let uploaded = drawn || (was && owners.is_empty());
+        self.drawn_moving = drawn;
+        self.drag_hidden = owners;
+        if !uploaded {
             self.upload_dirty = true;
         }
+    }
+
+    /// The renderer can draw the selection moved and hide it everywhere else: every
+    /// visible pane in a mode that draws faces from the split shaded buffer (the line
+    /// modes and Wireframe also outline every owner), and no selected Picture,
+    /// see-through object or tinted block member (those draw apart from the split).
+    pub fn renderer_can_move(&self) -> bool {
+        let modes_ok = self.visible_views().into_iter().all(|k| {
+            matches!(
+                self.views[k].mode,
+                Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay
+            )
+        });
+        let selected = preview::Owners::new(&self.selected);
+        let plain = self.selected.iter().all(|&k| {
+            self.doc
+                .objects
+                .get(k as usize)
+                .is_some_and(|o| o.color[3] == 255 && !self.doc.pictures.contains_key(&o.id))
+        });
+        let untinted = self
+            .shaded
+            .owner
+            .iter()
+            .zip(&self.shaded.tint)
+            .all(|(o, t)| t.is_none() || !selected.contains(*o));
+        modes_ok && plain && untinted
     }
 
     /// Sets the drag preview (empty: none).
@@ -1075,6 +1236,13 @@ impl Scene {
     /// `m`. The triangles are taken (and uploaded) once per drag; later moves only mark
     /// [`Scene::preview_matrix_dirty`].
     pub fn set_moved_preview(&mut self, owners: &[u32], m: &[f64; 16]) {
+        if self.drawn_moving {
+            if self.moving != Some(*m) {
+                self.moving = Some(*m);
+                self.moving_dirty = true;
+            }
+            return;
+        }
         if self
             .preview
             .moved(&self.shaded, self.shaded_generation, owners, m)

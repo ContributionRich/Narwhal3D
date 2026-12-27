@@ -600,29 +600,111 @@ pub const TRIM_MAX_PASSES: usize = 12;
 /// `tol` is the display tolerance in world units (the view's pixel tolerance at the
 /// finest visible scale): curved trimmed faces refine until within it.
 pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
+    shade_parts(parts(doc, exact), tol)
+}
+
+/// One drawn geometry ([`flatten`]) as display reads it: an exact solid by its display
+/// (None: not displayable yet), anything else by its geometry.
+#[derive(Clone, Copy)]
+pub enum Part<'a> {
+    Exact(Option<&'a crate::exact::Display>),
+    Geometry(&'a Geometry),
+}
+
+fn parts<'a>(
+    doc: &'a Document,
+    exact: &'a crate::exact::Cache,
+) -> impl Iterator<Item = (u32, Part<'a>, Option<[u8; 4]>)> {
+    flatten(doc).into_iter().map(move |(owner, id, g, tint)| {
+        let part = match g {
+            Geometry::Solid(s) => Part::Exact(exact.get(id).or_else(|| exact.member(s))),
+            _ => Part::Geometry(g),
+        };
+        (owner, part, tint)
+    })
+}
+
+/// What a display tessellation ([`shade`], [`wires`]) reads, owned: exact displays are
+/// shared, other geometry copied, so the display worker can tessellate while the
+/// document changes on the event loop (OURS).
+pub struct Snapshot {
+    items: Vec<(u32, SnapPart, Option<[u8; 4]>)>,
+}
+
+enum SnapPart {
+    Exact(Option<std::sync::Arc<crate::exact::Display>>),
+    Geometry(Geometry),
+}
+
+impl Snapshot {
+    pub fn new(doc: &Document, exact: &crate::exact::Cache) -> Self {
+        let items = flatten(doc)
+            .into_iter()
+            .map(|(owner, id, g, tint)| {
+                let part = match g {
+                    Geometry::Solid(s) => {
+                        SnapPart::Exact(exact.get_shared(id).or_else(|| exact.member_shared(s)))
+                    }
+                    _ => SnapPart::Geometry(g.clone()),
+                };
+                (owner, part, tint)
+            })
+            .collect();
+        Self { items }
+    }
+
+    fn parts(&self) -> impl Iterator<Item = (u32, Part<'_>, Option<[u8; 4]>)> {
+        self.items.iter().map(|(o, p, t)| {
+            let part = match p {
+                SnapPart::Exact(d) => Part::Exact(d.as_deref()),
+                SnapPart::Geometry(g) => Part::Geometry(g),
+            };
+            (*o, part, *t)
+        })
+    }
+
+    /// [`shade`] of the snapshot.
+    pub fn shade(&self, tol: f64) -> Shaded {
+        shade_parts(self.parts(), tol)
+    }
+
+    /// [`wires`] of the snapshot.
+    pub fn wires(&self, pixels_per_unit: f64) -> Wires {
+        wires_parts(self.parts(), pixels_per_unit)
+    }
+}
+
+fn shade_parts<'a>(
+    parts: impl Iterator<Item = (u32, Part<'a>, Option<[u8; 4]>)>,
+    tol: f64,
+) -> Shaded {
+    let _t = crate::perf::span("rt:shade");
     let mut out = Shaded::default();
-    for (owner, id, geometry, tint) in flatten(doc) {
-        match geometry {
-            Geometry::Solid(s) => {
-                if let Some(d) = exact.get(id).or_else(|| exact.member(s)) {
+    for (owner, part, tint) in parts {
+        match part {
+            Part::Exact(d) => {
+                if let Some(d) = d {
                     for f in &d.faces {
                         out.push_mesh(&f.vertices, &f.triangles, owner);
                     }
                 }
             }
-            Geometry::Brep { faces, .. } => {
+            Part::Geometry(Geometry::Brep { faces, .. }) => {
                 for face in faces {
                     shade_face(face, tol, owner, &mut out);
                 }
             }
-            Geometry::Mesh {
+            Part::Geometry(Geometry::Mesh {
                 vertices,
                 triangles,
-            } => out.push_mesh(vertices, triangles, owner),
-            Geometry::Curve(_)
-            | Geometry::Point(_)
-            | Geometry::Instance(_)
-            | Geometry::Annotation { .. } => {}
+            }) => out.push_mesh(vertices, triangles, owner),
+            Part::Geometry(
+                Geometry::Curve(_)
+                | Geometry::Point(_)
+                | Geometry::Instance(_)
+                | Geometry::Annotation { .. }
+                | Geometry::Solid(_),
+            ) => {}
         }
         out.tint.resize(out.owner.len(), tint);
     }
@@ -663,6 +745,14 @@ pub fn shade_face(face: &crate::document::Face, tol: f64, owner: u32, out: &mut 
 /// Builds the wires at the current view's density: curves, brep edges, and an exact
 /// solid's OCCT edges and trimmed isocurves.
 pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) -> Wires {
+    wires_parts(parts(doc, exact), pixels_per_unit)
+}
+
+fn wires_parts<'a>(
+    parts: impl Iterator<Item = (u32, Part<'a>, Option<[u8; 4]>)>,
+    pixels_per_unit: f64,
+) -> Wires {
+    let _t = crate::perf::span("rt:wires");
     let mut out = Wires {
         offsets: vec![0],
         ..Default::default()
@@ -674,16 +764,18 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             out.owner.push(owner);
         }
     };
-    for (owner, id, geometry, tint) in flatten(doc) {
-        match geometry {
-            Geometry::Curve(c) => push(sample_curve(c, pixels_per_unit), owner, &mut out),
-            Geometry::Brep { edges, .. } => {
+    for (owner, part, tint) in parts {
+        match part {
+            Part::Geometry(Geometry::Curve(c)) => {
+                push(sample_curve(c, pixels_per_unit), owner, &mut out)
+            }
+            Part::Geometry(Geometry::Brep { edges, .. }) => {
                 for e in edges {
                     push(sample_curve(e, pixels_per_unit), owner, &mut out);
                 }
             }
-            Geometry::Solid(s) => {
-                if let Some(d) = exact.get(id).or_else(|| exact.member(s)) {
+            Part::Exact(d) => {
+                if let Some(d) = d {
                     // MEASURED (parity pair shade/kinds, every mode): today draws a
                     // solid's real edges only -- no isocurves, and no seam (a closed face's
                     // u = 0 / 2 pi edge, as on a sphere or cylinder side).
@@ -695,16 +787,16 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     }
                 }
             }
-            Geometry::Annotation { lines, strokes, .. } => {
+            Part::Geometry(Geometry::Annotation { lines, strokes, .. }) => {
                 for l in lines.iter().chain(strokes) {
                     push(l.clone(), owner, &mut out);
                 }
             }
             // A mesh's wires are its edges, each once (shared edges are not doubled).
-            Geometry::Mesh {
+            Part::Geometry(Geometry::Mesh {
                 vertices,
                 triangles,
-            } => {
+            }) => {
                 let mut seen = std::collections::BTreeSet::new();
                 for t in triangles {
                     for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -720,11 +812,11 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     }
                 }
             }
-            Geometry::Point(_) | Geometry::Instance(_) => {}
+            Part::Geometry(Geometry::Point(_) | Geometry::Instance(_) | Geometry::Solid(_)) => {}
         }
         out.tint.resize(out.owner.len(), tint);
         out.solid_edge
-            .resize(out.owner.len(), matches!(geometry, Geometry::Solid(_)));
+            .resize(out.owner.len(), matches!(part, Part::Exact(_)));
     }
     out
 }
