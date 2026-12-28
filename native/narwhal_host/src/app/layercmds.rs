@@ -35,6 +35,8 @@ const OP_GET_USER_TEXT: u32 = 100;
 const OP_GET_DOCUMENT_USER_TEXT: u32 = 101;
 
 const NEW_NAME: &str = "Name of the new layer (Enter for the next free name):";
+/// -Layer: Enter ends it, creating nothing (the Layers panel is the plain Layer).
+const LAYER_NAME: &str = "Name of the new layer (Enter to end):";
 const PICK_TARGET: &str = "Select object on the target layer:";
 
 #[cfg(test)]
@@ -101,7 +103,7 @@ fn start(word: &str) -> Option<Running> {
             0,
             protocol(
                 "Layer",
-                &[(NEW_NAME, Text)],
+                &[(LAYER_NAME, Text)],
                 vec![text_opt("Rename"), text_opt("Current"), text_opt("Delete")],
                 0,
             ),
@@ -203,6 +205,18 @@ impl App {
 
     /// Starts one of this module's commands by name.
     pub(super) fn layc_command(&mut self, word: &str) -> Option<Changed> {
+        // Layer IS the Layers panel: typed plain it shows and focuses the panel and
+        // asks nothing; the dashed -Layer is the command-line form.
+        let bare = word.trim_start_matches(['_', '!']);
+        if bare.eq_ignore_ascii_case("Layer") {
+            self.hud.cmd.set_last("Layer");
+            self.show_dock(narwhal_host_chrome::DockTab::Layers);
+            self.sync();
+            return Some(Changed {
+                redraw: true,
+                ..Default::default()
+            });
+        }
         let mut run = start(word)?;
         let name = run.name;
         self.hud.cmd.set_last(name);
@@ -296,13 +310,13 @@ impl App {
             self.layc_ask();
             return quiet();
         }
-        // Enter at a name prompt: the next free name (Layer, DupLayer's new name), or
+        // -Layer is not here: Enter at its name prompt ends it, and nothing is made.
+        // Enter at a name prompt: the next free name (DupLayer's new name), or
         // CopyToLayer's `SelectObject=<name>` target.
         let enter_default = text.is_empty()
             && !pending
             && kind == Some(StepKind::Text)
-            && (r.name == "Layer"
-                || r.op == OP_GET_DOCUMENT_USER_TEXT
+            && (r.op == OP_GET_DOCUMENT_USER_TEXT
                 || (r.op == OP_GET_USER_TEXT && r.proto.args.len() == 1)
                 || (r.name == "DupLayer" && r.proto.args.len() == 1)
                 || (r.name == "CopyToLayer" && r.picked.is_some()));
@@ -848,47 +862,64 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");
         let n = steps(&a);
+        let layers = |a: &App| doc(a).layers().len();
+        let count = layers(&a);
+        // Plain Layer is the Layers panel: it shows and focuses it, and asks nothing.
+        a.hud.chrome_state.dock_tab = narwhal_host_chrome::DockTab::Display;
+        a.set_dock_open(false);
         typed(&mut a, "Layer\n");
+        assert_eq!(a.prompt(), "Command:");
+        assert_eq!(
+            a.hud.chrome_state.dock_tab,
+            narwhal_host_chrome::DockTab::Layers
+        );
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!((layers(&a), steps(&a)), (count, n), "nothing created");
+        typed(&mut a, "-Layer\n");
         assert!(
-            last(&a).starts_with("Name of the new layer (Enter for the next free name) ( Rename"),
+            last(&a).starts_with("Name of the new layer (Enter to end) ( Rename"),
             "{}",
             last(&a)
         );
+        // A reflex Enter ends -Layer and creates nothing.
         typed(&mut a, "\n");
+        assert_eq!(a.prompt(), "Command:");
+        assert_eq!((layers(&a), steps(&a)), (count, n), "nothing created");
+        typed(&mut a, "-Layer\nLayer 01\n");
         assert!(
-            last(&a).starts_with("Created layer 'Layer 0"),
+            last(&a).starts_with("Created layer 'Layer 01'"),
             "{}",
             last(&a)
         );
         assert_eq!(steps(&a), n + 1, "one Undo step");
-        typed(&mut a, "Layer\nParts\n");
+        typed(&mut a, "-Layer\nParts\n");
         assert!(
             last(&a).starts_with("Created layer 'Parts'"),
             "{}",
             last(&a)
         );
-        typed(&mut a, "Layer\nparts\n");
+        typed(&mut a, "-Layer\nparts\n");
         assert_eq!(
             last(&a),
             "a layer named 'parts' already exists (names must be unique)"
         );
-        typed(&mut a, "Layer\nRename\nParts->Bodies\n");
+        typed(&mut a, "-Layer\nRename\nParts->Bodies\n");
         assert_eq!(last(&a), "Renamed layer 'Parts' to 'Bodies'");
-        typed(&mut a, "Layer\nCurrent\nBodies\n");
+        typed(&mut a, "-Layer\nCurrent\nBodies\n");
         assert_eq!(last(&a), "Bodies is the current layer");
-        typed(&mut a, "Layer\nDelete\nBodies\n");
+        typed(&mut a, "-Layer\nDelete\nBodies\n");
         assert_eq!(
             last(&a),
             "Bodies is the current layer -- make another layer current first"
         );
         let first = doc(&a).layers()[0].name.clone();
-        typed(&mut a, "Layer\nCurrent\nLayer 01\n");
-        typed(&mut a, &format!("Layer\nDelete\n{first}\n"));
+        typed(&mut a, "-Layer\nCurrent\nLayer 01\n");
+        typed(&mut a, &format!("-Layer\nDelete\n{first}\n"));
         assert_eq!(
             last(&a),
             format!("{first} has 1 object(s) on it -- delete or move them first")
         );
-        typed(&mut a, "Layer\nDelete\nBodies\n");
+        typed(&mut a, "-Layer\nDelete\nBodies\n");
         assert_eq!(last(&a), "Deleted layer \"Bodies\"");
         assert!(a.history.undo(&mut a.scene.doc));
         assert!(doc(&a).layers().iter().any(|l| l.name == "Bodies"));
@@ -897,11 +928,11 @@ mod tests {
     #[test]
     fn match_copy_to_and_dup_layer_keep_exact_solids_in_one_undo() {
         let mut a = app();
-        typed(&mut a, "Layer\nParts\n");
-        typed(&mut a, "Layer\nCurrent\nParts\n");
+        typed(&mut a, "-Layer\nParts\n");
+        typed(&mut a, "-Layer\nCurrent\nParts\n");
         typed(&mut a, "Line\n20,0,0\n21,0,0\n");
         let first = doc(&a).layers()[0].name.clone();
-        typed(&mut a, &format!("Layer\nCurrent\n{first}\n"));
+        typed(&mut a, &format!("-Layer\nCurrent\n{first}\n"));
         typed(&mut a, "Box\n0,0,0\n3,4,0\n12\n");
         let boxed = a.scene.doc.objects.len() - 1;
         let box_id = hd::Id(a.scene.doc.objects[boxed].id);

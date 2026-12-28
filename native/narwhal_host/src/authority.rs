@@ -389,17 +389,17 @@ impl Authority {
         Ok(name)
     }
 
-    /// Ungroup: every group holding one of `ids` is dissolved (its members leave it and
-    /// the group is deleted), as ONE Undo step. Returns how many groups went.
+    /// Ungroup: one level. Each of `ids` leaves its OUTERMOST group (the one added last;
+    /// UngroupAll removes the nested ones too), which is dissolved (its members leave it
+    /// and the group is deleted), as ONE Undo step. Returns how many groups went.
     pub fn ungroup(&mut self, ids: &[hd::Id]) -> Result<usize, String> {
         let mut groups: Vec<hd::Id> = Vec::new();
         for id in ids {
-            for g in self
+            let outer = self
                 .doc
                 .object(*id)
-                .map(|o| o.attributes.groups.clone())
-                .unwrap_or_default()
-            {
+                .and_then(|o| o.attributes.groups.last().copied());
+            if let Some(g) = outer {
                 if !groups.contains(&g) {
                     groups.push(g);
                 }

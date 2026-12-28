@@ -153,7 +153,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("IsolateLock", "Lock all objects except the selected ones."),
     ("Join", "Join curves that touch end-to-end into a polyline or polycurve, and surfaces/polysurfaces that share edges into a polysurface or solid."),
     ("JoinCopy", "Join copies of curves and surfaces, keeping the originals."),
-    ("Layer", "Create a layer (type a name, or Enter for the next 'Layer NN'); Rename OldName->NewName; Current <name>."),
+    ("Layer", "Show the Layers panel; -Layer types a name to create a layer, or Rename OldName->NewName, Current <name>, Delete <name>."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),

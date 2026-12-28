@@ -207,6 +207,8 @@ fn selection_commands_prompt_for_objects_then_run() {
             | "TriangulateMesh"
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
             "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",
+            "Group" => "Grouped 1 objects as Group01",
+            "Ungroup" => "Removed 0 group(s)",
             _ => "Flipped 1 curve(s)",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");
@@ -224,20 +226,78 @@ fn selection_commands_prompt_for_objects_then_run() {
     assert!(!t.contains("select objects first"), "{t}");
 }
 
-/// Group and Ungroup have no select step in today's app: they refuse in its words.
+/// Group and Ungroup with nothing selected ask for objects; Esc cancels and changes
+/// nothing (no group, no Undo step).
 #[test]
-fn group_and_ungroup_refuse_like_today() {
+fn group_and_ungroup_ask_for_objects_and_esc_cancels() {
     let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+    a.scene.selected.clear();
+    a.sync();
+    let groups = |a: &App| a.history.authority.as_ref().unwrap().doc.groups().len();
+    let u = a.history.authority.as_ref().unwrap().doc.undo_count();
+    typed(&mut a, "Group\n");
+    assert_eq!(a.prompt(), "Select objects to group:");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(last(&a), "Group cancelled");
+    typed(&mut a, "Ungroup\n");
+    assert_eq!(a.prompt(), "Select objects to ungroup:");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(last(&a), "Ungroup cancelled");
+    assert_eq!(a.prompt(), "Command:");
+    assert_eq!(
+        (
+            groups(&a),
+            a.history.authority.as_ref().unwrap().doc.undo_count()
+        ),
+        (0, u)
+    );
+}
+
+/// Ungroup removes one level: grouping a group nests it, and Ungroup takes away only
+/// the outer group (one Undo step); UngroupAll is what removes the nested one too.
+#[test]
+fn ungroup_removes_only_the_outermost_group() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+    typed(&mut a, "Line\n0,1,0\n5,1,0\n");
+    typed(&mut a, "Line\n0,2,0\n5,2,0\n");
+    let member_groups = |a: &App, k: usize| {
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
+        doc.object(id).unwrap().attributes.groups.len()
+    };
+    a.scene.selected = vec![0, 1];
+    typed(&mut a, "Group\n");
+    a.scene.selected = vec![0, 1, 2];
     typed(&mut a, "Group\n");
     assert_eq!(
-        last(&a),
-        "Group: select the objects to group first (nothing is selected)"
+        (member_groups(&a, 0), member_groups(&a, 2)),
+        (2, 1),
+        "{:?}",
+        transcript(&a)
     );
+    let u = a.history.authority.as_ref().unwrap().doc.undo_count();
+    a.scene.selected = vec![0, 1, 2];
     typed(&mut a, "Ungroup\n");
+    assert_eq!(last(&a), "Removed 1 group(s)");
     assert_eq!(
-        last(&a),
-        "Ungroup: select the objects to ungroup first (nothing is selected)"
+        a.history.authority.as_ref().unwrap().doc.undo_count(),
+        u + 1,
+        "one Undo step"
     );
+    assert_eq!(
+        (
+            member_groups(&a, 0),
+            member_groups(&a, 1),
+            member_groups(&a, 2)
+        ),
+        (1, 1, 0),
+        "the inner group survives"
+    );
+    a.scene.selected = vec![0];
+    typed(&mut a, "Ungroup\n");
+    assert_eq!((member_groups(&a, 0), member_groups(&a, 1)), (0, 0));
 }
 
 /// Fresh-eyes #8: an exact typed Options + Enter opens the Options window (a native
@@ -451,4 +511,39 @@ fn first_transform_pick_snaps_to_the_selected_box_corner() {
             &t[t.len().saturating_sub(4)..]
         );
     }
+}
+
+/// MEASURED shortcut rows: Ctrl+G groups, Ctrl+Shift+G ungroups, Ctrl+H hides,
+/// Ctrl+Alt+H shows, Ctrl+L locks, Ctrl+Alt+L unlocks; Ctrl+Alt+G is still Ghosted.
+#[test]
+fn group_hide_and_lock_shortcuts_run_their_commands() {
+    use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_SHIFT};
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+    typed(&mut a, "Line\n0,1,0\n5,1,0\n");
+    let groups = |a: &App| a.history.authority.as_ref().unwrap().doc.groups().len();
+    a.scene.selected = vec![0, 1];
+    a.shortcut("G", MOD_CTRL).expect("Ctrl+G");
+    assert_eq!(groups(&a), 1, "{:?}", transcript(&a));
+    a.scene.selected = vec![0, 1];
+    a.shortcut("G", MOD_CTRL | MOD_SHIFT).expect("Ctrl+Shift+G");
+    assert_eq!(last(&a), "Removed 1 group(s)");
+    a.scene.selected = vec![0];
+    a.shortcut("H", MOD_CTRL).expect("Ctrl+H");
+    assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", transcript(&a));
+    a.shortcut("H", MOD_CTRL | MOD_ALT).expect("Ctrl+Alt+H");
+    assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", transcript(&a));
+    a.scene.selected = vec![1];
+    a.shortcut("L", MOD_CTRL).expect("Ctrl+L");
+    assert_eq!(a.scene.doc.locked.len(), 1, "{:?}", transcript(&a));
+    a.shortcut("L", MOD_CTRL | MOD_ALT).expect("Ctrl+Alt+L");
+    assert!(a.scene.doc.locked.is_empty(), "{:?}", transcript(&a));
+    assert_eq!(
+        input::native_shortcut("L", MOD_CTRL | MOD_SHIFT),
+        Some("UnlockSelected")
+    );
+    assert_eq!(
+        input::shortcut_command("G", MOD_CTRL | MOD_ALT),
+        Some("SetDisplayMode Ghosted")
+    );
 }

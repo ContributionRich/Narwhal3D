@@ -43,6 +43,9 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "ShrinkTrimmedSrf",
         "Select trimmed surfaces or polysurfaces to shrink:",
     ),
+    // Group: MEASURED prompt (help Group); Ungroup: OURS prompt in the same words.
+    ("Group", "Select objects to group:"),
+    ("Ungroup", "Select objects to ungroup:"),
 ];
 
 fn redraw() -> Changed {
