@@ -46,10 +46,7 @@ fn centre_radius_preview_lies_in_the_cplane_through_the_cursor() {
 
 #[test]
 fn two_point_preview_is_the_diameter_circle() {
-    let s = run(vec![
-        Input::Text("2Point".into()),
-        Input::Point([0.0, 0.0, 0.0]),
-    ]);
+    let s = run(vec![Input::Text("2Point"), Input::Point([0.0, 0.0, 0.0])]);
     let w = s.dynamic_preview(Some([0.0, 0.0, 6.0])).expect("preview");
     assert_eq!(w.len(), 1);
     assert_ring(&w[0], [0.0, 0.0, 3.0], 3.0, "2Point");
@@ -58,7 +55,7 @@ fn two_point_preview_is_the_diameter_circle() {
 #[test]
 fn three_point_preview_passes_through_all_three() {
     let s = run(vec![
-        Input::Text("3Point".into()),
+        Input::Text("3Point"),
         Input::Point([-5.0, 0.0, 0.0]),
         Input::Point([5.0, 0.0, 0.0]),
     ]);
