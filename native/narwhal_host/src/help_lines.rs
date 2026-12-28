@@ -185,6 +185,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("RotateCamera", "Turn the active view about its camera: Left, Right, Up, Down."),
     ("RotateHole", "Rotate round holes of a solid about a centre on their face, exactly."),
     ("NamedCPlane", "Manage the Named CPlanes list: save the active viewport's construction plane under a name and restore it later. (SaveAs / Restore / Rename / Delete / List / Sort implemented.)"),
+    ("NamedPosition", "Save where objects are under a name and move them back later; also rename, delete and list."),
     ("NetworkSrf", "Build one exact NURBS surface through a network of curves crossing in two directions (Gordon surface, passes through every curve)."),
     ("New", "Start a new, empty model."),
     ("Offset", "Offset a curve by a distance."),
