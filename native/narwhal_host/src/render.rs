@@ -714,8 +714,11 @@ impl Gpu {
         .map_err(|e| format!("no GPU adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("narwhal-host"),
-            required_limits:
-                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            required_limits: wgpu::Limits {
+                // The default is 256 MB; the triangles of 2,000 solids can be more (#1264).
+                max_buffer_size: adapter.limits().max_buffer_size,
+                ..wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+            },
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU device: {e}"))?;
@@ -4536,3 +4539,7 @@ mod perf_tests;
 #[cfg(all(test, feature = "exact"))]
 #[path = "render_worker_tests.rs"]
 mod worker_tests;
+
+#[cfg(test)]
+#[path = "render_frame_tests.rs"]
+mod frame_tests;
