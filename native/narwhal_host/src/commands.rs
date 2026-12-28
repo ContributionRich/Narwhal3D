@@ -335,6 +335,8 @@ pub struct Runner {
     options: StickyStore,
     /// Circle or Arc ended at `Tangent`, which the host runs, with Arc's `Radius`.
     tangent: Option<(&'static str, Option<f64>)>,
+    /// Line ended at one of its host curve modes (`LINE_HOST_MODES`).
+    line_mode: Option<&'static str>,
 }
 
 impl Default for Runner {
@@ -388,7 +390,13 @@ impl Runner {
             extrude_distance: 0.0,
             options: StickyStore::new(),
             tangent: None,
+            line_mode: None,
         }
+    }
+
+    /// The Line curve mode handed to the host, if Line just ended at one.
+    pub fn take_line_mode(&mut self) -> Option<&'static str> {
+        self.line_mode.take()
     }
 
     /// The command that handed `Tangent` to the host, and the radius it had.
@@ -434,6 +442,49 @@ impl Runner {
         self.active
             .as_ref()
             .and_then(|a| a.session.protocol().current_kind())
+    }
+
+    /// Whether the running command is asking for a point (a fixed point step, or
+    /// the next of a variable count of points).
+    pub fn point_prompt(&self) -> bool {
+        let Some(a) = self.active.as_ref() else {
+            return false;
+        };
+        let protocol = a.session.protocol();
+        match protocol.current_kind() {
+            Some(k) => k == StepKind::Point,
+            None => protocol.descriptor().variable_points,
+        }
+    }
+
+    /// Whether the running command would refuse `text` as an answer (a private trial
+    /// feed: the session is not changed). A refusal leaves the step where it was with
+    /// a message and no effect.
+    pub fn refuses_text(&self, text: &str) -> bool {
+        let Some(a) = self.active.as_ref() else {
+            return false;
+        };
+        let before = a.session.protocol();
+        let (args, index) = (before.args.len(), before.step_index);
+        match a.session.feed(
+            self.request + 1,
+            self.revision,
+            Input::Text(text),
+            &Context {
+                selection: &self.selection,
+                cplane: self.cplane,
+                ..Default::default()
+            },
+        ) {
+            Ok((session, reply)) => {
+                let after = session.protocol();
+                reply.effect.is_none()
+                    && !reply.message.is_empty()
+                    && after.args.len() == args
+                    && after.step_index == index
+            }
+            Err(_) => true,
+        }
     }
 
     /// A solid primitive's (or Cylinder's / Fillet Dynamic=Yes's) display-only wireframe at
@@ -1202,6 +1253,20 @@ impl Runner {
                         return step;
                     }
                     None => {}
+                }
+                // Line's curve modes the host runs (not Normal, which stays refused).
+                let low = what.to_lowercase();
+                let host_mode = (e == Error::Unsupported && !low.is_empty() && a.name == "Line")
+                    .then(|| {
+                        ["Perpendicular", "Tangent", "Extension"]
+                            .into_iter()
+                            .find(|m| m.to_lowercase().starts_with(&low))
+                    })
+                    .flatten();
+                if let Some(mode) = host_mode {
+                    self.line_mode = Some(mode);
+                    self.active = None;
+                    return step;
                 }
                 step.messages.push(error_text(e, &what));
             }

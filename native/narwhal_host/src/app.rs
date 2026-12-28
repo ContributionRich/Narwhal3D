@@ -87,6 +87,7 @@ mod keymap_tests;
 mod layercmds;
 mod layers_edit;
 mod library;
+mod line_modes;
 mod line_through_pt;
 mod match_props;
 mod measure;
@@ -101,6 +102,7 @@ mod netsrf;
 mod nzcmds;
 mod objcmds;
 mod parts;
+mod pick_constraint;
 mod picture;
 mod place_cmds;
 mod popup_keys;
@@ -306,6 +308,8 @@ pub struct App {
     pub(crate) snap_cache: std::cell::RefCell<snap::SnapCache>,
     /// `Tangent` of Circle and Arc.
     tangent: Option<tangent::Running>,
+    /// Line's host-run curve modes (`line_modes`).
+    line_mode: Option<line_modes::Running>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -450,6 +454,8 @@ pub struct App {
     seen_selection: Vec<String>,
     /// Shift is held (Gumball: Scale3D, 45 degree rotate steps).
     pub shift: bool,
+    /// A typed distance / `<angle` lock at the current point prompt (`pick_constraint`).
+    pick_lock: Option<pick_constraint::PickLock>,
     /// A running Gumball drag.
     gum: Option<GumDrag>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
@@ -2116,6 +2122,7 @@ impl App {
             center_mark_options: Default::default(),
             crv_tool: None,
             tangent: None,
+            line_mode: None,
             #[cfg(test)]
             prompts_seen: Vec::new(),
             #[cfg(test)]
@@ -2202,6 +2209,7 @@ impl App {
             prev_selection: Vec::new(),
             seen_selection: Vec::new(),
             shift: false,
+            pick_lock: None,
             gum: None,
             gum_typed: None,
             gum_alt: None,
@@ -3635,6 +3643,11 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
+        let hit = self.snapped_free(x, y);
+        self.pick_locked(x, y, hit)
+    }
+
+    fn snapped_free(&self, x: f64, y: f64) -> Option<Snapped> {
         #[cfg(test)]
         self.snap_searches.set(self.snap_searches.get() + 1);
         let mut planar_camera = *self.view_camera(x, y)?;
@@ -4013,6 +4026,7 @@ impl App {
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.tangent.is_some()
+            || self.line_mode.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some()
             || self.objc.is_some()
@@ -4928,6 +4942,13 @@ impl App {
         }
         if let Some((what, radius)) = self.runner.take_tangent() {
             self.tangent_start(what, radius);
+        }
+        if let Some(mode) = self
+            .runner
+            .take_line_mode()
+            .and_then(line_modes::Mode::from_name)
+        {
+            self.line_mode_start(mode);
         }
         if let Some(effect) = step.effect {
             let effect = self.edge_owners(effect);
@@ -6347,6 +6368,7 @@ impl App {
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.tangent.is_some()
+            || self.line_mode.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some();
         other.then(|| "A command".to_string())
@@ -6605,6 +6627,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.line_mode.is_some() => {
+                self.hud.cmd.clear();
+                self.line_mode_input(&line)
+            }
             Action::Run(line) if self.tangent.is_some() => {
                 self.hud.cmd.clear();
                 self.tangent_input(&line)
@@ -6774,7 +6800,23 @@ impl App {
             }
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
-                    let default = line.is_empty().then(|| self.enter_default()).flatten();
+                    let locked = match self.pick_lock_typed(&line) {
+                        pick_constraint::Typed::Pass => None,
+                        pick_constraint::Typed::Held(msg) => {
+                            if let Some(msg) = msg {
+                                self.hud.cmd.message(msg);
+                            }
+                            return Changed {
+                                redraw: true,
+                                ..Default::default()
+                            };
+                        }
+                        pick_constraint::Typed::Place(p) => Some(p),
+                    };
+                    let locked = locked
+                        .or_else(|| line.is_empty().then(|| self.pick_lock_enter()).flatten());
+                    let default =
+                        locked.or_else(|| line.is_empty().then(|| self.enter_default()).flatten());
                     let set_step = self.runner.step_kind() == Some(StepKind::ObjectsMulti)
                         && default.is_none();
                     if set_step
@@ -6865,6 +6907,7 @@ impl App {
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_escape(),
             Action::Cancel if self.tangent.is_some() => self.tangent_cancel(),
+            Action::Cancel if self.line_mode.is_some() => self.line_mode_cancel(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             // Esc retires every private intake: the next typed command is a command.
@@ -8139,6 +8182,7 @@ impl App {
                 c
             }
             Click::Viewport if self.tangent.is_some() => self.tangent_click(x, y),
+            Click::Viewport if self.line_mode.is_some() => self.line_mode_click(x, y),
             Click::Viewport if self.crv3.is_some() => {
                 let c = self.curve3_click(x, y);
                 self.sync();
