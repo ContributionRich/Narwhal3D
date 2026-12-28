@@ -43,6 +43,7 @@ const PICK_TARGET: &str = "Select object on the target layer:";
 pub(super) fn names() -> Vec<&'static str> {
     vec![
         "Layer",
+        "Properties",
         "MatchLayer",
         "CopyToLayer",
         "DupLayer",
@@ -211,6 +212,20 @@ impl App {
         if bare.eq_ignore_ascii_case("Layer") {
             self.hud.cmd.set_last("Layer");
             self.show_dock(narwhal_host_chrome::DockTab::Layers);
+            self.sync();
+            return Some(Changed {
+                redraw: true,
+                ..Default::default()
+            });
+        }
+        // Properties IS the Properties panel (the Object Properties menu row runs it):
+        // it shows and focuses the panel for the selection and asks nothing.
+        if bare
+            .trim_start_matches('-')
+            .eq_ignore_ascii_case("Properties")
+        {
+            self.hud.cmd.set_last("Properties");
+            self.show_dock(narwhal_host_chrome::DockTab::Properties);
             self.sync();
             return Some(Changed {
                 redraw: true,
@@ -855,6 +870,82 @@ mod tests {
         typed(&mut a, &format!("GetUserText\n{name}\nOther\n"));
         assert_eq!(last(&a), "GetUserText: Other = None");
         assert_eq!(steps(&a), n, "queries are not Undo steps");
+    }
+
+    #[test]
+    fn layer_menu_sublayer_select_copy_and_duplicate_rows() {
+        use narwhal_ui_core::layer_popup::MenuItem as M;
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Line\n0,1,0\n1,1,0\n");
+        a.layer_menu(1, M::NewSublayer);
+        let layers = |a: &App| doc(a).layers().len();
+        assert_eq!(layers(&a), 2);
+        a.scene.selected = vec![1];
+        a.layer_menu(2, M::ChangeObjectLayer);
+        assert_eq!(layer_of(&a, 1), doc(&a).layers()[1].name);
+        // Select Objects: this layer only; Select Sublayer Objects: and its sublayers.
+        a.scene.selected.clear();
+        a.layer_menu(1, M::SelectObjects);
+        assert_eq!(a.scene.selected.len(), 1);
+        a.scene.selected.clear();
+        a.layer_menu(1, M::SelectSublayerObjects);
+        assert_eq!(a.scene.selected.len(), 2);
+        // Copy Objects to Layer: refuses an empty selection; copies as ONE Undo step.
+        a.scene.selected.clear();
+        let n = steps(&a);
+        a.layer_menu(2, M::CopyObjectsToLayer);
+        assert_eq!(last(&a), "Copy Objects to Layer: select objects first");
+        assert_eq!(steps(&a), n);
+        a.scene.selected = vec![0];
+        let objs = |a: &App| doc(a).objects().count();
+        a.layer_menu(2, M::CopyObjectsToLayer);
+        assert_eq!((objs(&a), steps(&a)), (3, n + 1), "{}", last(&a));
+        let sub = doc(&a).layers()[1].id;
+        assert_eq!(
+            doc(&a)
+                .objects()
+                .filter(|o| o.attributes.layer == sub)
+                .count(),
+            2
+        );
+        assert_eq!(
+            layer_of(&a, 0),
+            doc(&a).layers()[0].name,
+            "the original stays"
+        );
+        assert_eq!(a.scene.selected.len(), 1, "the selection stays");
+        // Duplicate Layer: attributes only; ...and Objects: its objects too.
+        a.layer_menu(2, M::DuplicateLayer);
+        assert_eq!((layers(&a), objs(&a), steps(&a)), (3, 3, n + 2));
+        a.layer_menu(2, M::DuplicateLayerAndObjects);
+        assert_eq!((layers(&a), objs(&a), steps(&a)), (4, 5, n + 3));
+    }
+
+    #[test]
+    fn properties_shows_the_properties_panel_and_asks_nothing() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let n = steps(&a);
+        a.hud.chrome_state.dock_tab = narwhal_host_chrome::DockTab::Layers;
+        a.set_dock_open(false);
+        typed(&mut a, "Properties\n");
+        assert_eq!(a.prompt(), "Command:");
+        assert_eq!(
+            a.hud.chrome_state.dock_tab,
+            narwhal_host_chrome::DockTab::Properties
+        );
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(steps(&a), n, "not an Undo step");
+        assert!(
+            !a.hud
+                .cmd
+                .transcript()
+                .join("\n")
+                .contains("Unknown command"),
+            "{}",
+            a.hud.cmd.transcript().join("\n")
+        );
     }
 
     #[test]

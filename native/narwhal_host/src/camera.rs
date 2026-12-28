@@ -104,6 +104,35 @@ pub const NAMED_VIEWS: [NamedView; 4] = [
     },
 ];
 
+/// The world Bottom, Back and Left views (help SetView World: parallel views of the
+/// opposite sides): Top turned half a turn about world X, Front and Right half a turn
+/// about world Z. DERIVED rotations; OURS: each keeps the CPlane of its opposite view
+/// (SetView keeps the active view's CPlane anyway). Not in [`NAMED_VIEWS`], which lists
+/// only the default viewports' views.
+pub const OPPOSITE_VIEWS: [NamedView; 3] = [
+    NamedView {
+        name: "Bottom",
+        rotation: [0.0, 1.0, 0.0, 0.0],
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_TOP,
+    },
+    NamedView {
+        name: "Back",
+        rotation: [0.0, 0.0, 0.7071, 0.7071],
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_FRONT,
+    },
+    NamedView {
+        name: "Left",
+        rotation: [0.5, 0.5, -0.5, -0.5],
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_RIGHT,
+    },
+];
+
 /// ui_core navigation actions (`NavAction` codes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
@@ -252,10 +281,12 @@ impl Camera {
         }
     }
 
-    /// A default named view (`Top`, `Front`, `Right`, `Perspective`), case-insensitive.
+    /// A default named view (`Top`, `Front`, `Right`, `Perspective`) or a world opposite
+    /// view (`Bottom`, `Back`, `Left`), case-insensitive.
     pub fn named(name: &str, width: f64, height: f64) -> Option<Self> {
         let v = NAMED_VIEWS
             .iter()
+            .chain(OPPOSITE_VIEWS.iter())
             .find(|v| v.name.eq_ignore_ascii_case(name))?;
         let n = v.rotation.iter().map(|c| c * c).sum::<f64>().sqrt();
         Some(Self {

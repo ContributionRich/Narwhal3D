@@ -48,6 +48,11 @@ pub enum MenuItem {
     OneLayerOn,
     Delete,
     Rename,
+    /// Host Layers-panel rows (not in this picker's [`MENU`]).
+    SelectSublayerObjects,
+    CopyObjectsToLayer,
+    DuplicateLayer,
+    DuplicateLayerAndObjects,
 }
 
 /// The implemented entries, in the reference application's order.

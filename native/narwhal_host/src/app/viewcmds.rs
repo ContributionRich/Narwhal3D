@@ -12,7 +12,8 @@
 //!   mesh. `Dynamic` is the interactive drag zoom (`ZoomCmd._begin_dynamic`): hold the
 //!   left button in a viewport and drag up/down (pure_core `dynamic_zoom_step`, the
 //!   function today's app calls); release or Enter ends it, Esc restores the start view.
-//!   A press in another viewport restarts from that viewport.
+//!   A press in another viewport restarts from that viewport. `In` / `Out` zoom the
+//!   active view one wheel step; `Factor <n>` divides its distance by `n` (help Zoom).
 //! * `Plan` -- the active view looks straight down its CPlane Z in parallel
 //!   projection, screen X along CPlane X (pure_core `cplane_plan_quaternion`), target at
 //!   the CPlane origin, the zoom distance kept.
@@ -116,10 +117,12 @@ impl App {
             return None;
         }
         self.hud.cmd.set_last("Zoom");
-        let options = ["Extents", "Selected", "All", "1to1", "Dynamic"];
+        let options = [
+            "Extents", "Selected", "All", "1to1", "Dynamic", "Factor", "In", "Out",
+        ];
         let mut every = false;
         let mut msg = None;
-        for w in words {
+        while let Some(w) = words.next() {
             let w = w.trim_start_matches('_');
             let hits: Vec<&str> = options
                 .iter()
@@ -148,6 +151,30 @@ impl App {
                 }
                 "1to1" => {
                     msg = Some(self.zoom_1to1(every));
+                    break;
+                }
+                // Help Zoom: In / Out zoom the active view one step (the wheel's step,
+                // OURS: View Options' scale factor is not modelled); Factor > 1 zooms
+                // in, between 0 and 1 out, by that amount.
+                "In" | "Out" => {
+                    let k = if option == "In" { 1.0 } else { -1.0 };
+                    let pane = self.scene.active;
+                    self.scene.views[pane].camera.zoom(k);
+                    msg = Some(format!("Zoom {option}"));
+                    break;
+                }
+                "Factor" => {
+                    let f = words.next().and_then(|t| t.parse::<f64>().ok());
+                    msg = Some(match f {
+                        Some(f) if f.is_finite() && f > 0.0 => {
+                            let pane = self.scene.active;
+                            self.scene.views[pane].camera.distance /= f;
+                            format!("Zoom Factor {f}")
+                        }
+                        _ => "Zoom Factor: type a factor greater than 0 on the line \
+                              (Zoom Factor 2); the factor prompt is not implemented yet"
+                            .into(),
+                    });
                     break;
                 }
                 _ => {
@@ -391,6 +418,35 @@ mod tests {
         let ppu = a.scene.camera().pixels_per_unit();
         assert!((ppu - 96.0 / 25.4).abs() < 1e-9, "{ppu}");
         assert_eq!(a.scene.doc.objects.len(), 2, "view only");
+    }
+
+    /// Zoom In / Out: one wheel step on the active view; Factor 2 halves the distance,
+    /// 0.5 doubles it; a missing or non-positive factor changes nothing.
+    #[test]
+    fn zoom_in_out_and_factor() {
+        let mut a = app();
+        let d0 = a.scene.camera().distance;
+        let other = (0..a.scene.views.len())
+            .find(|&i| i != a.scene.active)
+            .unwrap();
+        let o0 = a.scene.views[other].camera;
+        typed(&mut a, "Zoom In\n");
+        assert_eq!(last(&a), "Zoom In");
+        let d1 = a.scene.camera().distance;
+        assert!(d1 < d0, "{d1} < {d0}");
+        typed(&mut a, "Zoom Out\n");
+        assert!((a.scene.camera().distance - d0).abs() < 1e-9 * d0);
+        typed(&mut a, "Zoom Factor 2\n");
+        assert_eq!(last(&a), "Zoom Factor 2");
+        assert!((a.scene.camera().distance - d0 / 2.0).abs() < 1e-9 * d0);
+        typed(&mut a, "Zoom Factor 0.5\n");
+        assert!((a.scene.camera().distance - d0).abs() < 1e-9 * d0);
+        for bad in ["Zoom Factor\n", "Zoom Factor 0\n", "Zoom Factor -3\n"] {
+            typed(&mut a, bad);
+            assert!(last(&a).contains("greater than 0"), "{bad}: {}", last(&a));
+            assert!((a.scene.camera().distance - d0).abs() < 1e-9 * d0, "{bad}");
+        }
+        assert_eq!(a.scene.views[other].camera, o0, "only the active view");
     }
 
     /// Zoom Dynamic: a left drag in the pane scales its distance by pure_core's step;

@@ -1028,7 +1028,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 275] = [
+pub const HOST_RUN_COMMANDS: [&str; 276] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1275,6 +1275,7 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "CageEdit",
     "NamedCPlane",
     "Layer",
+    "Properties",
     "MatchLayer",
     "CopyToLayer",
     "DupLayer",
@@ -1364,7 +1365,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 274] = [
+pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1630,6 +1631,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 274] = [
     "gumballalignment",
     "hyperbola",
     "layer",
+    "properties",
     "namedcplane",
     "parabola3pt",
     "plan",
@@ -2682,7 +2684,7 @@ impl App {
     /// The viewport commands: `MaxViewport` (toggle, MEASURED help: maximizes the active
     /// viewport), `4View` (MEASURED help: the first run shows the four viewports at the
     /// same size, the next restores the default view angles and CPlanes) and
-    /// `SetView [World] Top|Front|Right|Perspective` (sets the active view's direction
+    /// `SetView [World] Top|Bottom|Front|Back|Right|Left|Perspective` (sets the active view's direction
     /// and projection; the CPlane stays, as the help says for Perspective -- OURS for
     /// the others, whose CPlane reset is an option not modelled here).
     fn view_command(&mut self, line: &str) -> Option<Result<(), String>> {
@@ -2733,10 +2735,11 @@ impl App {
         }
         let Some(v) = crate::camera::NAMED_VIEWS
             .iter()
+            .chain(crate::camera::OPPOSITE_VIEWS.iter())
             .find(|v| v.name.eq_ignore_ascii_case(view))
         else {
             return Some(Err(format!(
-                "SetView: type \"SetView World Top|Front|Right|Perspective\" ({} is not implemented in the native host yet)",
+                "SetView: type \"SetView World Top|Bottom|Front|Back|Right|Left|Perspective\" ({} is not implemented in the native host yet)",
                 if view.is_empty() { "the interactive prompt" } else { view }
             )));
         };
@@ -3329,19 +3332,39 @@ impl App {
             // The Python app's layer menu "Select Objects": selects the objects on
             // this layer that can be picked (shown, unlocked; layer and parents on and
             // unlocked) -- added to the selection.
-            MenuItem::SelectObjects => {
+            // "Select Sublayer Objects" (help: this layer and its sub-layers): the same
+            // filter over the layer's whole subtree.
+            MenuItem::SelectObjects | MenuItem::SelectSublayerObjects => {
                 let Some(a) = self.history.authority.as_ref() else {
                     return Changed::default();
+                };
+                let deep = item == MenuItem::SelectSublayerObjects;
+                let under = |mut l: narwhal_host_document::Id| {
+                    let mut seen = 0;
+                    while l != narwhal_host_document::Id::NIL && seen < 4096 {
+                        if l == id {
+                            return true;
+                        }
+                        if !deep {
+                            return false;
+                        }
+                        l = a
+                            .doc
+                            .layer(l)
+                            .map_or(narwhal_host_document::Id::NIL, |x| x.parent);
+                        seen += 1;
+                    }
+                    false
                 };
                 let pick: Vec<[u8; 16]> = a
                     .doc
                     .objects()
                     .filter(|o| {
-                        o.attributes.layer == id
+                        under(o.attributes.layer)
                             && o.attributes.visible
                             && o.attributes.mode == 0
-                            && crate::authority::layer_shown(&a.doc, id)
-                            && !crate::authority::layer_locked(&a.doc, id)
+                            && crate::authority::layer_shown(&a.doc, o.attributes.layer)
+                            && !crate::authority::layer_locked(&a.doc, o.attributes.layer)
                     })
                     .map(|o| o.id.0)
                     .collect();
@@ -3415,11 +3438,67 @@ impl App {
                     .map(|n| format!("Moved {n} object(s) to layer {name:?}"));
                 return self.keep_selection_after_edit(done);
             }
+            // "Copy Objects to Layer" (help: copies the selected objects to the layer):
+            // exact copies (master and recipe kept) as ONE Undo step; the originals
+            // stay selected.
+            MenuItem::CopyObjectsToLayer => {
+                let ids = self.selected_ids();
+                if ids.is_empty() {
+                    self.hud
+                        .cmd
+                        .message("Copy Objects to Layer: select objects first".to_string());
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let copies: Result<Vec<_>, String> = ids
+                    .iter()
+                    .map(|&i| a.doc.duplicate_object(i).map_err(|e| e.to_string()))
+                    .collect();
+                let done = copies.and_then(|copies| {
+                    let n = copies.len();
+                    let mut tx = a.doc.begin("Copy Objects to Layer");
+                    for mut o in copies {
+                        o.attributes.layer = id;
+                        tx.add_object(o).map_err(|e| e.to_string())?;
+                    }
+                    tx.commit();
+                    Ok(format!("Copied {n} object(s) to layer {name:?}"))
+                });
+                return self.keep_selection_after_edit(done);
+            }
+            // "Duplicate Layer" (help: the layer with its attributes) and "Duplicate
+            // Layer and Objects" (with all of its objects): ONE Undo step each.
+            MenuItem::DuplicateLayer | MenuItem::DuplicateLayerAndObjects => {
+                let objects = item == MenuItem::DuplicateLayerAndObjects;
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let made = {
+                    let mut tx = a.doc.begin("Duplicate Layer");
+                    let made = tx.duplicate_layer_with(id, objects);
+                    if made.is_ok() {
+                        tx.commit();
+                    }
+                    made
+                };
+                let done = made.map_err(|e| e.to_string()).map(|new| {
+                    let copy = a.doc.layer(new).map(|l| l.name.clone()).unwrap_or_default();
+                    format!("Duplicated layer {name:?} as {copy:?}")
+                });
+                return self.after_layer_edit(done);
+            }
             _ => {}
         }
         let a = self.history.authority.as_mut().expect("layer_of found one");
         let done = match item {
-            MenuItem::SelectObjects | MenuItem::OneLayerOn | MenuItem::ChangeObjectLayer => {
+            MenuItem::SelectObjects
+            | MenuItem::SelectSublayerObjects
+            | MenuItem::OneLayerOn
+            | MenuItem::ChangeObjectLayer
+            | MenuItem::CopyObjectsToLayer
+            | MenuItem::DuplicateLayer
+            | MenuItem::DuplicateLayerAndObjects => {
                 unreachable!("handled above")
             }
             MenuItem::NewLayer => a
@@ -10588,12 +10667,30 @@ pub(crate) mod tests {
             crate::camera::CPLANE_FRONT,
             "the CPlane stays"
         );
-        typed(&mut a, "SetView Bottom\n");
+        typed(&mut a, "SetView TwoPointPerspective\n");
         assert!(
-            last(&a).contains("Bottom is not implemented"),
+            last(&a).contains("TwoPointPerspective is not implemented"),
             "{}",
             last(&a)
         );
+        // World Bottom / Back / Left: parallel, looking along +Z / -Y / +X, with the
+        // screen's right along +X / -X / -Y; the CPlane stays.
+        for (name, fwd, right) in [
+            ("Bottom", [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ("Back", [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]),
+            ("Left", [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        ] {
+            typed(&mut a, &format!("SetView World {name}\n"));
+            let v = &a.scene.views[2];
+            assert_eq!(v.name, name);
+            assert!(v.camera.parallel, "{name}");
+            assert_eq!(v.camera.cplane, crate::camera::CPLANE_FRONT, "{name}");
+            let (f, r) = (v.camera.forward(), v.camera.view_axes()[0]);
+            for k in 0..3 {
+                assert!((f[k] - fwd[k]).abs() < 1e-9, "{name} forward {f:?}");
+                assert!((r[k] - right[k]).abs() < 1e-9, "{name} right {r:?}");
+            }
+        }
         // 4View (not maximized) restores the default angles, projections and CPlanes.
         a.scene.views[2].camera.orbit(30.0, 10.0);
         typed(&mut a, "4View\n");
