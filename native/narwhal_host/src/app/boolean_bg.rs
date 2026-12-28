@@ -326,6 +326,11 @@ impl App {
     }
 
     /// The released drag the running Gumball move job applies when it finishes.
+    /// The released drag a running Gumball move job applies (drawn meanwhile).
+    pub(super) fn job_gumball(&self) -> Option<&GumDrag> {
+        self.exact_job.as_ref()?.gum.as_deref()
+    }
+
     pub(super) fn set_job_gumball(&mut self, g: GumDrag) {
         if let Some(job) = self.exact_job.as_mut() {
             job.gum = Some(Box::new(g));
