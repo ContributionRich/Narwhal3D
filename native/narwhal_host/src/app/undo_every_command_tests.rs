@@ -24,7 +24,7 @@ fn state(a: &App) -> State {
     // construction planes themselves are compared, not those entries.
     let text: Vec<_> = d
         .document_text_entries()
-        .into_iter()
+        .iter()
         .filter(|e| !format!("{e:?}").contains("Narwhal3D:Viewport"))
         .collect();
     let planes: Vec<_> = a.scene.views.iter().map(|v| v.camera.cplane).collect();
