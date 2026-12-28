@@ -76,6 +76,8 @@ pub(super) fn names() -> Vec<&'static str> {
 pub(super) struct Sticky {
     helix: f64,
     spiral: [f64; 2],
+    /// InterpCrv Degree and Knots (0 Uniform, 1 Chord, 2 SqrtChrd), remembered across runs.
+    interp: (i64, u8),
 }
 
 impl Default for Sticky {
@@ -83,6 +85,7 @@ impl Default for Sticky {
         Self {
             helix: 1.0,
             spiral: [1.0, 0.0],
+            interp: (3, 1),
         }
     }
 }
@@ -350,13 +353,43 @@ fn rational_quadratic(p: [P3; 3], w: f64) -> NurbsCurve {
     }
 }
 
+/// MEASURED InterpCrv option names; Knots choices spelled as the help spells them.
+const KNOTS: [&str; 3] = ["Uniform", "Chord", "SqrtChrd"];
+
+fn interp_options(close: bool) -> Vec<OptionSpec> {
+    let mut v = vec![number("Degree", 3.0), enumerated("Knots", &KNOTS, "Chord")];
+    if close {
+        v.push(mode("Close"));
+    }
+    v.push(mode("Undo"));
+    v
+}
+
+/// The running InterpCrv's (Degree, Knots style).
+fn interp_settings(p: &Protocol) -> (i64, u8) {
+    let degree = match p.option_value("Degree") {
+        Some(Value::Number(d)) => *d as i64,
+        _ => 3,
+    };
+    let style = match p.option_value("Knots") {
+        Some(Value::Text(t)) => KNOTS.iter().position(|k| k == t).unwrap_or(1) as u8,
+        _ => 1,
+    };
+    (degree, style)
+}
+
+fn set_interp_settings(p: &mut Protocol, degree: i64, style: u8) {
+    p.set_option_value("Degree", Value::Number(degree as f64));
+    p.set_option_value("Knots", Value::Text(KNOTS[style as usize].into()));
+}
+
 fn new_protocol(kind: Kind) -> Protocol {
     let desc = match kind {
         Kind::InterpCrv => descriptor(
             "InterpCrv",
             &[("Start of curve:", StepKind::Point)],
             true,
-            vec![mode("Close"), mode("Undo")],
+            interp_options(true),
         ),
         Kind::Helix => descriptor("Helix", &HELIX_STEPS, false, coil_options(false)),
         Kind::Spiral => descriptor("Spiral", &SPIRAL_STEPS, false, coil_options(true)),
@@ -475,13 +508,48 @@ fn interp_error(points: &[P3], code: i32, closed: bool) -> String {
 /// `bridge.make_interpolated_curve(points, 3, closed=...)` (Chord knots): the exact cubic
 /// THROUGH the points, openNURBS knots (the full vector's ends dropped).
 pub(super) fn interpolated(points: &[P3], closed: bool) -> Result<NurbsCurve, String> {
+    interpolated_with(points, closed, 3, 1)
+}
+
+/// Why InterpCrv cannot build `degree` (closed or open), or None when it can.
+fn degree_refusal(degree: i64, closed: bool) -> Option<String> {
+    if degree < 1 {
+        return Some(format!(
+            "InterpCrv: Degree must be at least 1 (got {degree})"
+        ));
+    }
+    if degree % 2 == 0 {
+        return Some(format!(
+            "InterpCrv: Degree {degree} is not implemented yet; the exact interpolation \
+             builds odd degrees only"
+        ));
+    }
+    if closed && degree != 3 {
+        return Some(format!(
+            "InterpCrv: a closed curve at Degree {degree} is not implemented yet; closed \
+             curves are built at Degree 3"
+        ));
+    }
+    None
+}
+
+/// InterpCrv's Degree and Knots (0 Uniform, 1 Chord, 2 SqrtChrd). Even degrees and closed
+/// curves at a degree other than 3 are refused by name: the exact solver does not build them.
+fn interpolated_with(
+    points: &[P3],
+    closed: bool,
+    degree: i64,
+    style: u8,
+) -> Result<NurbsCurve, String> {
     use narwhal_pure_core::interpolate as ip;
-    const CHORD: u8 = 1;
+    if let Some(e) = degree_refusal(degree, closed) {
+        return Err(e);
+    }
     let r = if closed {
         let pts = ip::normalize_closed_polyline(points);
-        ip::solve_closed(pts, CHORD).map_err(|c| interp_error(pts, c, true))
+        ip::solve_closed(pts, style).map_err(|c| interp_error(pts, c, true))
     } else {
-        ip::solve_open(points, 3, CHORD).map_err(|c| interp_error(points, c, false))
+        ip::solve_open(points, degree as usize, style).map_err(|c| interp_error(points, c, false))
     };
     let (ctrl, knots, p) = r?;
     Ok(curve(p + 1, knots[1..knots.len() - 1].to_vec(), &ctrl))
@@ -602,9 +670,11 @@ impl Running {
                     "InterpCrv",
                     &[("Start of curve:", StepKind::Point)],
                     true,
-                    vec![mode("Undo")],
+                    interp_options(false),
                 ));
                 let _ = p.begin(&Context::default());
+                let (degree, style) = interp_settings(&self.proto);
+                set_interp_settings(&mut p, degree, style);
                 p.prompt_with_base(Some(base))
             }
             _ => {
@@ -987,6 +1057,10 @@ impl App {
             vertex: false,
             hyperbola: cm_center(),
         };
+        if kind == Kind::InterpCrv {
+            let (degree, style) = self.crv3_sticky.interp;
+            set_interp_settings(&mut r.proto, degree, style);
+        }
         if kind == Kind::HandleCurve {
             match hcs::HandleCurveSessionV1::new(0, false, false, TOLERANCE) {
                 Ok((s, _)) => r.hc = Some(s),
@@ -1191,7 +1265,8 @@ impl App {
         if pts.len() < 2 {
             return self.curve3_end(Some("Need at least 2 points".into()), false);
         }
-        match interpolated(&pts, closed) {
+        let (degree, style) = interp_settings(&self.crv3.as_ref().expect("running").proto);
+        match interpolated_with(&pts, closed, degree, style) {
             Err(e) => self.curve3_end(Some(e), false),
             Ok(c) => match self.curve3_add(vec![("InterpCrv", Geometry::Curve(c))]) {
                 Ok(n) => self.curve3_end(Some(format!("Created {}", n[0])), true),
@@ -1648,6 +1723,16 @@ impl App {
             Kind::InterpCrv => {
                 let (step, event) = r.proto.feed_text_with_option_event(line, &ctx);
                 return match event {
+                    Some(OptionEvent::Set(name, _)) if name == "Degree" || name == "Knots" => {
+                        let (degree, style) = interp_settings(&r.proto);
+                        if let Some(e) = degree_refusal(degree, false) {
+                            let (d0, s0) = self.crv3_sticky.interp;
+                            set_interp_settings(&mut r.proto, d0, s0);
+                            return self.curve3_say(Some(e));
+                        }
+                        self.crv3_sticky.interp = (degree, style);
+                        self.curve3_say(step.message)
+                    }
                     Some(OptionEvent::Mode(m)) if m == "Undo" => {
                         let msg = if r.proto.args.pop().is_none() {
                             "InterpCrv: there is no point to undo".to_string()
@@ -2084,11 +2169,12 @@ impl App {
                 let n = through.len() - 1;
                 let picks = &through[..n];
                 let last = through[n];
+                let (degree, style) = interp_settings(&r.proto);
                 match narwhal_pure_core::preview_compute_interpcrv::interpcrv_preview_packet(
                     picks,
                     last,
-                    3,
-                    1,
+                    degree as i32,
+                    style,
                     INTERP_SAMPLES,
                 ) {
                     Ok(p) => Some(p.rows()),
@@ -2254,13 +2340,16 @@ mod tests {
     fn interpcrv_passes_through_its_points_open_and_closed() {
         let mut a = four_views();
         typed(&mut a, "InterpCrv\n");
-        assert_eq!(last(&a), "Start of curve ( Undo ):");
+        assert_eq!(last(&a), "Start of curve ( Degree=3  Knots=Chord  Undo ):");
         typed(&mut a, "0,0,0\n4,3,0\n");
-        assert_eq!(last(&a), "Next point. Press Enter when done ( Undo ):");
+        assert_eq!(
+            last(&a),
+            "Next point. Press Enter when done ( Degree=3  Knots=Chord  Undo ):"
+        );
         typed(&mut a, "8,-1,0\n");
         assert_eq!(
             last(&a),
-            "Next point. Press Enter when done ( Close  Undo ):"
+            "Next point. Press Enter when done ( Degree=3  Knots=Chord  Close  Undo ):"
         );
         typed(&mut a, "Undo\n");
         assert!(said(&a, "InterpCrv: removed the last point (2 left)"));
@@ -2293,6 +2382,59 @@ mod tests {
             last(&a)
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    #[test]
+    fn interpcrv_degree_and_knots_are_remembered_and_built_exactly() {
+        let mut a = four_views();
+        typed(&mut a, "InterpCrv\nDegree\n1\nKnots\nUniform\n");
+        assert_eq!(
+            last(&a),
+            "Start of curve ( Degree=1  Knots=Uniform  Undo ):"
+        );
+        typed(&mut a, "0,0,0\n4,3,0\n8,-1,0\n\n");
+        let c = curve_at(&a, 0);
+        // Degree 1 through three points: the polyline itself, uniform knots.
+        assert_eq!((c.order, c.cvs.len() / 4), (2, 3));
+        assert_eq!(c.knots, vec![0.0, 0.5, 1.0]);
+        // Remembered on the next run; the preview follows the degree (straight segments).
+        typed(&mut a, "InterpCrv\n");
+        assert_eq!(
+            last(&a),
+            "Start of curve ( Degree=1  Knots=Uniform  Undo ):"
+        );
+        typed(&mut a, "0,0,0\n4,3,0\n");
+        let rows = a.curve3_preview([8.0, -1.0, 0.0]).unwrap();
+        let pts: Vec<P3> = rows.into_iter().flatten().collect();
+        assert!(pts.iter().all(|p| {
+            let on_a = (p[0] <= 4.0 + 1e-9) && (p[1] - 0.75 * p[0]).abs() < 1e-9;
+            let on_b = (p[0] >= 4.0 - 1e-9) && (p[1] - (3.0 - (p[0] - 4.0))).abs() < 1e-9;
+            on_a || on_b
+        }));
+        // An even degree is refused by name and the remembered one kept.
+        typed(&mut a, "Degree\n2\n");
+        assert!(said(
+            &a,
+            "InterpCrv: Degree 2 is not implemented yet; the exact \
+             interpolation builds odd degrees only"
+        ));
+        assert_eq!(
+            last(&a),
+            "Next point. Press Enter when done ( Degree=1  Knots=Uniform  Undo ):"
+        );
+        typed(&mut a, "\u{1b}");
+        // Degree 3 with SqrtChrd knots: the cubic through its points. Spans 1, 4, 9, 16 give
+        // sqrt-chord parameters 0, .1, .3, .6, 1 and the one interior knot their mean 1/3
+        // (Chord would give 2/9, Uniform 1/2).
+        typed(&mut a, "InterpCrv\nDegree\n3\nKnots\nSqrtChrd\n");
+        typed(&mut a, "0,0,0\n1,0,0\n1,4,0\n10,4,0\n10,20,0\n\n");
+        let c = curve_at(&a, 1);
+        assert_eq!((c.order, c.cvs.len() / 4), (4, 5));
+        for p in [[0.0, 0.0, 0.0], [1.0, 4.0, 0.0], [10.0, 20.0, 0.0]] {
+            assert!(on_curve(&c, p) < 1e-2, "{p:?}");
+        }
+        assert!((c.knots[3] - 1.0 / 3.0).abs() < 1e-12, "{:?}", c.knots);
+        assert_eq!(a.crv3_sticky.interp, (3, 2));
     }
 
     #[test]
