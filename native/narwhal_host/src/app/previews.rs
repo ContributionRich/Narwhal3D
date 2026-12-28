@@ -755,6 +755,48 @@ mod tests {
         assert!((max[2] - 2.0).abs() < 1e-6, "extruded to {max:?}");
     }
 
+    /// ExtrudeSrf's distance follows the pointer along the surface normal: the surface
+    /// ghosts at the cursor's height before the click, and the click sets the distance.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrudesrf_distance_follows_the_pointer_with_a_ghost() {
+        let mut a = four_views();
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        if a.hud.flag("grid_snap") {
+            a.hud.toggle("grid_snap");
+        }
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let c = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
+        a.scene.selected = vec![1];
+        typed(&mut a, "ExtrudeSrf\n");
+        a.scene.active = 1;
+        // The distance rides the surface normal through the surface's frame point.
+        let (o, z) = a.runner.axis_constraint().expect("the distance axis");
+        assert!(
+            (z[2] - 1.0).abs() < 1e-12 && o[2].abs() < 1e-12,
+            "{o:?} {z:?}"
+        );
+        let top = [o[0], o[1], 2.0];
+        let px = persp_px(&a, top);
+        a.cursor(px.0, px.1);
+        // The disc's rim ghosts lifted by that distance.
+        let (x, y) = persp_px(&a, [1.0, 0.0, 2.0]);
+        let ghost_at = |a: &crate::app::App| {
+            a.hud.marks.ghost.iter().any(|s| {
+                s.iter()
+                    .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5)
+            })
+        };
+        assert!(ghost_at(&a), "no ghost at {}", a.prompt());
+        pointer_click(&mut a, px);
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let (_, max) = crate::geom::bounds(&a.scene.doc.objects.last().unwrap().geometry).unwrap();
+        assert!((max[2] - 2.0).abs() < 1e-6, "extruded to {max:?}");
+    }
+
     /// Owner bug: object snaps stopped once a curve was started. Every next point of
     /// Line / Polyline / Curve must still snap (today's app: `snap_at` on every hover).
     #[test]

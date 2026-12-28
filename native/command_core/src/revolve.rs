@@ -129,6 +129,13 @@ pub fn descriptor() -> Arc<Descriptor> {
                     },
                     toggle("SplitAtTangents"),
                     toggle("Deformable"),
+                    // MEASURED (help): No starts the revolve at the profile (0 degrees)
+                    // without asking; Yes (OURS default, the earlier behaviour) asks.
+                    OptionSpec {
+                        name: "AskForStartAngle".into(),
+                        kind: OptionKind::Toggle,
+                        default: Some(Value::Bool(true)),
+                    },
                 ],
                 preselect_names: 1,
                 cancel_on_empty_set: false,
@@ -272,7 +279,27 @@ impl RevolveState {
             Input::Enter => self.text(protocol, "", ctx),
             Input::Text(t) | Input::TextWithCursor(t, _) => self.text(protocol, t, ctx),
         };
-        Ok(self.commit_full_circle(protocol, step))
+        let step = self.commit_full_circle(protocol, step);
+        Ok(Self::skip_start_angle(protocol, step))
+    }
+
+    /// AskForStartAngle=No: the start angle is 0 and its prompt is never shown.
+    fn skip_start_angle(protocol: &mut Protocol, step: Step) -> Step {
+        if !matches!(
+            protocol.option_value("AskForStartAngle"),
+            Some(Value::Bool(false))
+        ) || protocol.has_pending_option()
+            || step.next != crate::protocol::Next::Continue
+            || protocol.step_index != STEP_START_ANGLE
+            || protocol.args.len() != STEP_START_ANGLE
+        {
+            return step;
+        }
+        let mut next = protocol.advance_arg(Arg::Number(0.0));
+        if next.message.is_none() {
+            next.message = step.message;
+        }
+        next
     }
 
     /// MEASURED `RevolveCmd._feed`: with FullCircle chosen, the axis completing commits.
