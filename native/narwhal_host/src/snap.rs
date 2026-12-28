@@ -43,6 +43,8 @@ pub struct Modes {
     pub grid: bool,
     pub ortho: bool,
     pub grid_spacing: f64,
+    /// The Ortho step in degrees (OrthoAngle; default 90: the CPlane axes).
+    pub ortho_angle: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -472,7 +474,14 @@ pub fn snap_cached(
         } else if modes.ortho {
             // Along the CPlane axis the cursor moved furthest on, through `base`.
             let r = [p[0] - base[0], p[1] - base[1], p[2] - base[2]];
-            let axis = if dot(r, ax).abs() >= dot(r, ay).abs() {
+            let step = modes.ortho_angle;
+            let axis = if step.is_finite() && step > 0.0 && step != 90.0 {
+                // The nearest multiple of the ortho angle from the CPlane X axis.
+                let (u, v) = (dot(r, ax), dot(r, ay));
+                let k = (v.atan2(u).to_degrees() / step).round() * step;
+                let (s, c) = k.to_radians().sin_cos();
+                [0, 1, 2].map(|i| ax[i] * c + ay[i] * s)
+            } else if dot(r, ax).abs() >= dot(r, ay).abs() {
                 ax
             } else {
                 ay
@@ -529,6 +538,7 @@ mod tests {
         grid: true,
         ortho: false,
         grid_spacing: 1.0,
+        ortho_angle: 90.0,
     };
 
     #[test]
@@ -666,5 +676,41 @@ mod tests {
             (p[0] - p[1]).abs() < 1e-9 && (p[0] - 3.95).abs() < 1e-6,
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn ortho_angle_restricts_to_its_multiples() {
+        let c = camera();
+        let (x, y) = project(&c, [2.3, 5.6, 0.0]).unwrap();
+        let at = |step: f64| {
+            let m = Modes {
+                ortho: true,
+                ortho_angle: step,
+                ..Modes::default()
+            };
+            snap(
+                &c,
+                &doc(),
+                &Default::default(),
+                None,
+                x,
+                y,
+                m,
+                (Some([0.0; 3]), None),
+                &Default::default(),
+            )
+            .unwrap()
+            .point
+        };
+        // 67.7 degrees from X: the 30-degree step lands on 60, the cursor projected.
+        let p = at(30.0);
+        let t = 2.3 * 0.5 + 5.6 * 0.75f64.sqrt();
+        assert!(
+            (p[0] - t * 0.5).abs() < 1e-6 && (p[1] - t * 0.75f64.sqrt()).abs() < 1e-6,
+            "{p:?}"
+        );
+        // The default 90 keeps the CPlane axis.
+        let p = at(90.0);
+        assert!(p[0] == 0.0 && (p[1] - 5.6).abs() < 1e-6, "{p:?}");
     }
 }

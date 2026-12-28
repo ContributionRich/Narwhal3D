@@ -50,6 +50,7 @@ fn compare(a: &App, cache: &mut snap::SnapCache, base: Option<[f64; 3]>) -> usiz
         grid: false,
         ortho: false,
         grid_spacing: 1.0,
+        ortho_angle: 90.0,
     };
     let s = &a.scene;
     let mut hits = 0;

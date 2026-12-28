@@ -331,6 +331,8 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
+    /// The Ortho step in degrees (OrthoAngle; session setting, default 90).
+    ortho_angle: f64,
     /// SetActiveViewport / SetMaximizedViewport / SwapView / PerspectiveAngle waiting.
     vpc: Option<viewport_cmds::Running>,
     /// RotateView's sticky Angle in degrees.
@@ -1031,7 +1033,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 278] = [
+pub const HOST_RUN_COMMANDS: [&str; 280] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1280,6 +1282,8 @@ pub const HOST_RUN_COMMANDS: [&str; 278] = [
     "CageEdit",
     "NamedCPlane",
     "NamedView",
+    "OrthoAngle",
+    "SetPlanar",
     "Layer",
     "MatchLayer",
     "CopyToLayer",
@@ -2167,6 +2171,7 @@ impl App {
             curv_graph: Default::default(),
             selc: None,
             setc: None,
+            ortho_angle: 90.0,
             vpc: None,
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
@@ -3632,6 +3637,7 @@ impl App {
             // off while held when on); it only ever acts with a previous point.
             ortho: self.hud.flag("ortho") != self.shift,
             grid_spacing: self.scene.views[self.scene.active].grid.snap_spacing,
+            ortho_angle: self.ortho_angle,
         }
     }
 
@@ -12133,6 +12139,7 @@ pub(crate) mod tests {
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
+            ortho_angle: 90.0,
         };
         let s = snap::snap(
             a.scene.camera(),
@@ -15826,6 +15833,7 @@ mod exact_solids {
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
+            ortho_angle: 90.0,
         };
         let at = |a: &App, m: narwhal_host_snaps::Mode, near: P3| {
             let mut s = narwhal_host_snaps::Settings::default();
@@ -16476,6 +16484,7 @@ mod exact_solids {
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
+            ortho_angle: 90.0,
         };
         let mut s = narwhal_host_snaps::Settings::default();
         s.only(m);
@@ -19897,6 +19906,7 @@ mod layers_acceptance {
                 grid: false,
                 ortho: false,
                 grid_spacing: 1.0,
+                ortho_angle: 90.0,
             },
             (None, None),
             &a.osnap,

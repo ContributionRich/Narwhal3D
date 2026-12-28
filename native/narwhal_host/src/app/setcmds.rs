@@ -37,6 +37,8 @@ use std::sync::Arc;
 
 pub(super) enum Running {
     Align,
+    /// OrthoAngle: `Ortho angle <current>:`.
+    OrthoAngle,
     /// NamedCPlane: the option waiting for its value.
     Named(Option<&'static str>),
     /// -NamedView (`named_view`): the option waiting for its value, and Rename's old name.
@@ -59,6 +61,7 @@ pub(super) fn names() -> Vec<&'static str> {
         "GumballAlignment",
         "NamedCPlane",
         "NamedView",
+        "OrthoAngle",
     ]
 }
 
@@ -218,6 +221,11 @@ impl App {
             self.setc_ask();
             return Some(quiet());
         }
+        if name == "OrthoAngle" {
+            self.setc = Some(Running::OrthoAngle);
+            self.setc_ask();
+            return Some(quiet());
+        }
         if name == "GumballAlignment" {
             self.setc = Some(Running::Align);
             self.setc_ask();
@@ -255,6 +263,9 @@ impl App {
             Some(Running::Named(None)) => {
                 "NamedCPlane ( SaveAs  Restore  Rename  Delete  Sort  List ):".to_string()
             }
+            Some(Running::OrthoAngle) => {
+                format!("Ortho angle <{}>:", format_num(self.ortho_angle))
+            }
             Some(Running::Align) => format!(
                 "Gumball alignment <{}> ( CPlane  Object  World  View  Cycle ):",
                 align_name(self.gum_menu.align)
@@ -278,6 +289,7 @@ impl App {
     pub(super) fn setc_cancel(&mut self) -> Changed {
         let name = match self.setc.take() {
             Some(Running::Align) => "GumballAlignment",
+            Some(Running::OrthoAngle) => "OrthoAngle",
             Some(Running::Named(_)) => "NamedCPlane",
             Some(Running::NamedView(..)) => "NamedView",
             Some(Running::Grid { .. }) => "Grid",
@@ -291,6 +303,28 @@ impl App {
 
     pub(super) fn setc_input(&mut self, line: &str) -> Changed {
         match self.setc.as_mut() {
+            Some(Running::OrthoAngle) => {
+                let text = line.trim();
+                if !text.is_empty() {
+                    match text.parse::<f64>() {
+                        // OURS: the step must divide a turn into at least two parts.
+                        Ok(v) if v.is_finite() && v > 0.0 && v <= 180.0 => {
+                            self.setc = None;
+                            self.ortho_angle = v;
+                        }
+                        _ => {
+                            self.hud
+                                .cmd
+                                .message("Ortho angle must be more than 0 and at most 180.");
+                            self.setc_ask();
+                            return quiet();
+                        }
+                    }
+                }
+                self.setc = None;
+                self.sync();
+                quiet()
+            }
             Some(Running::NamedView(pending, old)) => {
                 let text = line.trim().to_string();
                 let option = match pending.take() {
@@ -749,13 +783,14 @@ impl App {
     }
 }
 
-fn names_all() -> [&'static str; 5] {
+fn names_all() -> [&'static str; 6] {
     [
         "Grid",
         "SnapSize",
         "GumballAlignment",
         "NamedCPlane",
         "NamedView",
+        "OrthoAngle",
     ]
 }
 
@@ -928,5 +963,32 @@ mod tests {
         typed(&mut a, "SnapSize\n-1\n");
         assert!(last(&a).starts_with("SnapSize:"), "{}", last(&a));
         assert!(a.scene.views.iter().all(|v| v.grid.snap_spacing == 2.0));
+    }
+
+    #[test]
+    fn ortho_angle_prompts_validates_and_reaches_ortho() {
+        let mut a = app();
+        let n = a.history.authority.as_ref().map(|x| x.doc.undo_count());
+        typed(&mut a, "OrthoAngle\n");
+        assert_eq!(last(&a), "Ortho angle <90>:");
+        typed(&mut a, "45\n");
+        assert!(a.setc.is_none());
+        assert_eq!(a.modes().ortho_angle, 45.0, "the ortho step");
+        typed(&mut a, "OrthoAngle\n");
+        assert_eq!(last(&a), "Ortho angle <45>:");
+        // Enter keeps the shown value.
+        typed(&mut a, "\n");
+        assert_eq!(a.modes().ortho_angle, 45.0);
+        // Invalid input says why, keeps the value and asks again.
+        typed(&mut a, "OrthoAngle\n0\n");
+        assert!(a.setc.is_some());
+        assert_eq!(a.modes().ortho_angle, 45.0);
+        typed(&mut a, "30\n");
+        assert_eq!(a.modes().ortho_angle, 30.0);
+        assert_eq!(
+            a.history.authority.as_ref().map(|x| x.doc.undo_count()),
+            n,
+            "not an Undo step"
+        );
     }
 }
