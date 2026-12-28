@@ -4,7 +4,8 @@
 //! object"): each takes its own reference picks, then either hands the command a
 //! point (Between), sets the base point for the next pick (From), or constrains the
 //! next pick to a tracking line (Along, AlongParallel, PerpFrom, TangentFrom) or to
-//! one curve (OnCrv). The reference is spent by the command's next pick.
+//! one curve (OnCrv), one surface face (OnSrf) or one mesh (OnMesh). The reference is
+//! spent by the command's next pick.
 //!
 //! Every location is exact: tracking lines come from picked points and the curve's own
 //! NURBS derivative; OnCrv evaluates the curve itself. Nothing here edits geometry.
@@ -22,10 +23,12 @@ pub enum RefKind {
     PerpFrom,
     TangentFrom,
     OnCrv,
+    OnSrf,
+    OnMesh,
 }
 
 impl RefKind {
-    pub const ALL: [RefKind; 7] = [
+    pub const ALL: [RefKind; 9] = [
         RefKind::Along,
         RefKind::AlongParallel,
         RefKind::Between,
@@ -33,6 +36,8 @@ impl RefKind {
         RefKind::PerpFrom,
         RefKind::TangentFrom,
         RefKind::OnCrv,
+        RefKind::OnSrf,
+        RefKind::OnMesh,
     ];
     /// The help's name.
     pub const fn label(self) -> &'static str {
@@ -44,10 +49,13 @@ impl RefKind {
             RefKind::PerpFrom => "PerpFrom",
             RefKind::TangentFrom => "TangentFrom",
             RefKind::OnCrv => "OnCrv",
+            RefKind::OnSrf => "OnSrf",
+            RefKind::OnMesh => "OnMesh",
         }
     }
     /// The help's long and short names, case-insensitive ("AlongParallel (AlongP)",
-    /// "PerpendicularFrom (PerpFrom)", "TangentFrom (TanFrom)", "OnCurve (OnCrv)").
+    /// "PerpendicularFrom (PerpFrom)", "TangentFrom (TanFrom)", "OnCurve (OnCrv)",
+    /// "OnSurface (OnSrf)", "OnMesh").
     pub fn parse(name: &str) -> Option<RefKind> {
         let n = name.trim().to_ascii_lowercase();
         Some(match n.as_str() {
@@ -58,6 +66,8 @@ impl RefKind {
             "perpendicularfrom" | "perpfrom" => RefKind::PerpFrom,
             "tangentfrom" | "tanfrom" => RefKind::TangentFrom,
             "oncurve" | "oncrv" => RefKind::OnCrv,
+            "onsurface" | "onsrf" => RefKind::OnSrf,
+            "onmesh" => RefKind::OnMesh,
             _ => return None,
         })
     }
@@ -72,6 +82,10 @@ pub enum Need {
     Curve,
     /// A point on the chosen curve.
     OnCurve,
+    /// A surface face to be clicked (OnSrf); the host keeps the face.
+    Surface,
+    /// A mesh to be clicked (OnMesh); the host keeps the mesh.
+    Mesh,
     /// Nothing more: the command's next pick is constrained ([`RefSnap::constrain`]).
     Track,
 }
@@ -95,6 +109,8 @@ pub struct RefSnap {
     kind: RefKind,
     picks: Vec<P3>,
     curve: Option<Curve>,
+    /// OnSrf / OnMesh: the host has the chosen object.
+    object: bool,
     /// The tracking line: origin and unit direction.
     line: Option<(P3, P3)>,
     /// The CPlane normal (PerpFrom's perpendicular lies in the CPlane).
@@ -112,6 +128,7 @@ impl RefSnap {
             kind,
             picks: Vec::new(),
             curve: None,
+            object: false,
             line: None,
             normal: cplane_normal,
         }
@@ -129,6 +146,8 @@ impl RefSnap {
                 Need::Curve
             }
             RefKind::PerpFrom | RefKind::TangentFrom if self.line.is_none() => Need::OnCurve,
+            RefKind::OnSrf if !self.object => Need::Surface,
+            RefKind::OnMesh if !self.object => Need::Mesh,
             _ => Need::Track,
         }
     }
@@ -147,6 +166,8 @@ impl RefSnap {
             (RefKind::AlongParallel, _) if n == 1 => "End of base line",
             (RefKind::AlongParallel, _) => "Start of parallel tracking line",
             (RefKind::OnCrv, _) => "Select curve for OnCrv",
+            (RefKind::OnSrf, _) => "Select surface for OnSrf",
+            (RefKind::OnMesh, _) => "Select mesh for OnMesh",
             (_, Need::Curve) => "Select curve",
             (RefKind::PerpFrom, _) => "Point on curve to track perpendicular from",
             (_, _) => "Point on curve to track tangent from",
@@ -198,6 +219,16 @@ impl RefSnap {
             Fed::More
         }
     }
+    /// The surface face (OnSrf) or mesh (OnMesh) was chosen; the host constrains the
+    /// next pick to it (an exact ray hit; a miss cannot be picked).
+    pub fn set_object(&mut self) -> Fed {
+        if matches!(self.kind, RefKind::OnSrf | RefKind::OnMesh) {
+            self.object = true;
+            Fed::Tracking
+        } else {
+            Fed::More
+        }
+    }
     pub fn curve(&self) -> Option<&Curve> {
         self.curve.as_ref()
     }
@@ -230,6 +261,9 @@ impl RefSnap {
         project: &dyn Fn(P3) -> Option<[f64; 2]>,
         mouse: [f64; 2],
     ) -> Option<P3> {
+        if matches!(self.kind, RefKind::OnSrf | RefKind::OnMesh) {
+            return None;
+        }
         if self.need() == Need::OnCurve || self.kind == RefKind::OnCrv {
             return self
                 .curve

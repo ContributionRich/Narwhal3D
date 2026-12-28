@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One-shot reference snaps: Between, From, Along, AlongParallel, PerpFrom,
-//! TangentFrom, OnCrv (help `user_interface/object_snaps`).
+//! TangentFrom, OnCrv, OnSrf, OnMesh (help `user_interface/object_snaps`).
 use narwhal_host_snaps::{Curve, Fed, Need, RefKind, RefSnap};
 
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
@@ -148,4 +148,27 @@ fn on_crv_tracks_the_curve_itself() {
     assert_eq!(r.need(), Need::Track);
     let p = r.constrain(([0.0; 3], Z), None, &top, [0.0, -5.0]).unwrap();
     assert!(close(p, [0.0, 2.0, 0.0]), "{p:?}");
+}
+
+#[test]
+fn on_srf_and_on_mesh_take_one_object_then_track_it() {
+    assert_eq!(RefKind::parse("OnSurface"), Some(RefKind::OnSrf));
+    assert_eq!(RefKind::parse("onmesh"), Some(RefKind::OnMesh));
+    for (k, need, prompt) in [
+        (RefKind::OnSrf, Need::Surface, "Select surface for OnSrf"),
+        (RefKind::OnMesh, Need::Mesh, "Select mesh for OnMesh"),
+    ] {
+        let mut r = RefSnap::new(k, Z);
+        assert_eq!(r.need(), need);
+        assert_eq!(r.prompt(), Some(prompt));
+        assert!(r.feed_point([0.0; 3]).is_err());
+        assert_eq!(r.set_object(), Fed::Tracking);
+        assert_eq!(r.need(), Need::Track);
+        assert_eq!(r.prompt(), None);
+        // The host constrains to its object; the pure line logic does not apply.
+        let ray = ([0.0, 0.0, 5.0], [0.0, 0.0, -1.0]);
+        assert_eq!(r.constrain(ray, Some([1.0; 3]), &top, [0.0, 0.0]), None);
+    }
+    // A curve reference is not completed by an object.
+    assert_eq!(RefSnap::new(RefKind::OnCrv, Z).set_object(), Fed::More);
 }
