@@ -221,6 +221,17 @@ impl PolygonState {
         }
     }
 
+    /// Take a remembered `NumSides` option value (seeded from the previous committed
+    /// polygon); an invalid value is reset to the default.
+    pub(crate) fn sync_num_sides(&mut self, protocol: &mut Protocol) {
+        let count = match protocol.option_value_at(OPT_NUM_SIDES) {
+            Some(Value::Number(v)) => validate_num_sides(*v).unwrap_or(DEFAULT_NUM_SIDES),
+            _ => DEFAULT_NUM_SIDES,
+        };
+        self.num_sides = count;
+        protocol.set_option_value_at(OPT_NUM_SIDES, Value::Number(count as f64));
+    }
+
     fn apply_num_sides(&mut self, protocol: &mut Protocol, value: f64) -> Step {
         match validate_num_sides(value) {
             Ok(count) => {

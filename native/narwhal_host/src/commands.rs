@@ -665,6 +665,14 @@ impl Runner {
                 session = s;
             }
         }
+        // The factor last used by this Scale command is its next Enter default.
+        if let (Some([f, _]), CommandId::Scale | CommandId::Scale2D | CommandId::Scale1D) =
+            (remembered, id)
+        {
+            if let Ok(s) = session.set_scale_sticky(f) {
+                session = s;
+            }
+        }
         self.active = Some(Active {
             name,
             session,
@@ -696,7 +704,7 @@ impl Runner {
                     Payload::CreatePrimitive(r) => r.sticky,
                     Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
                     Payload::CreateCircle(..) => a.session.circle_remembers().map(|r| [r, 0.0]),
-                    _ => None,
+                    _ => a.session.scale_remembers().map(|f| [f, 0.0]),
                 };
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
@@ -1458,6 +1466,69 @@ mod tests {
             "{:?}",
             s.messages
         );
+    }
+
+    /// The factor an applied Scale used is that command's next Enter default; Esc or an
+    /// unapplied scale leaves it, and Scale2D keeps its own.
+    #[test]
+    fn scale_remembers_the_applied_factor_as_its_enter_default() {
+        let scale_by = |r: &mut Runner, typed: Option<&str>, apply: bool| {
+            r.selection = vec!["o".into()];
+            r.start("Scale");
+            r.feed(Input::Text("0,0,0"));
+            let prompt = r.prompt().unwrap().to_string();
+            let s = match typed {
+                Some(t) => r.feed(Input::Text(t)),
+                None => r.feed(Input::Enter),
+            };
+            let Some(Effect::Transform { m, .. }) = s.effect else {
+                panic!("no transform: {:?}", s.messages)
+            };
+            if apply {
+                r.applied("o", true);
+            } else {
+                r.failed("nope");
+            }
+            (prompt, m)
+        };
+        let mut r = Runner::new();
+        let (prompt, m) = scale_by(&mut r, None, true);
+        assert!(
+            prompt.starts_with("Scale factor or first reference point ("),
+            "{prompt}"
+        );
+        assert_eq!(m, crate::geom::from_columns(scaling_columns(1.0)));
+        let (_, m) = scale_by(&mut r, Some("2.5"), true);
+        assert_eq!(m, crate::geom::from_columns(scaling_columns(2.5)));
+        let (prompt, m) = scale_by(&mut r, None, true);
+        assert!(
+            prompt.starts_with("Scale factor or first reference point <2.5> ("),
+            "{prompt}"
+        );
+        assert_eq!(m, crate::geom::from_columns(scaling_columns(2.5)));
+        // A scale that was not applied is not remembered.
+        scale_by(&mut r, Some("7"), false);
+        let (prompt, _) = scale_by(&mut r, None, true);
+        assert!(prompt.contains("<2.5>"), "{prompt}");
+        // Reference points: 1 -> 3 is a factor of 3.
+        r.selection = vec!["o".into()];
+        r.start("Scale");
+        r.feed(Input::Text("0,0,0"));
+        r.feed(Input::Text("1,0,0"));
+        let s = r.feed(Input::Text("3,0,0"));
+        assert!(s.effect.is_some(), "{:?}", s.messages);
+        r.applied("o", true);
+        let (prompt, _) = scale_by(&mut r, None, true);
+        assert!(prompt.contains("<3>"), "{prompt}");
+        // Scale2D does not share Scale's factor.
+        r.selection = vec!["o".into()];
+        r.start("Scale2D");
+        r.feed(Input::Text("0,0,0"));
+        assert!(!r.prompt().unwrap().contains('<'), "{:?}", r.prompt());
+    }
+
+    fn scaling_columns(f: f64) -> [[f64; 3]; 4] {
+        [[f, 0.0, 0.0], [0.0, f, 0.0], [0.0, 0.0, f], [0.0; 3]]
     }
 
     /// Runs on some host path other than a `command_core` session: the app's own
