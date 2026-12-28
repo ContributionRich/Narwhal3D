@@ -65,7 +65,6 @@ mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
 mod face_split_merge;
-mod split_edge;
 mod facecmds;
 mod fillholes;
 mod fin;
@@ -121,6 +120,7 @@ mod simplify_crv;
 #[cfg(test)]
 mod snap_cache_tests;
 mod solid_cmds;
+mod split_edge;
 mod srf_blend;
 mod srf_extrusions;
 mod srf_fillet;

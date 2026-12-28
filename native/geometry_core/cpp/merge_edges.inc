@@ -325,3 +325,27 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_count(const std::uint8_t* inpu
     return -1;
   }
 }
+
+// Test support: how many edges of the wires of a BinTools shape do not start, as stored, where
+// the edge before them ends (cyclic; 0: every wire is stored in walking order), or -1.
+extern "C" std::int32_t narwhal_occt_adapter_wire_order_breaks(const std::uint8_t* input,
+                                                              std::size_t length) noexcept {
+  if (input == nullptr || length == 0) return -1;
+  try {
+    TopTools_IndexedMapOfShape wires;
+    TopExp::MapShapes(deserialize_shape(input, length), TopAbs_WIRE, wires);
+    std::int32_t breaks = 0;
+    for (int i = 1; i <= wires.Extent(); ++i) {
+      std::vector<TopoDS_Edge> edges;
+      for (TopoDS_Iterator it(wires(i).Oriented(TopAbs_FORWARD)); it.More(); it.Next())
+        edges.push_back(TopoDS::Edge(it.Value()));
+      for (std::size_t k = 0; k < edges.size(); ++k) {
+        const TopoDS_Edge& next = edges[(k + 1) % edges.size()];
+        if (!TopExp::LastVertex(edges[k], true).IsSame(TopExp::FirstVertex(next, true))) ++breaks;
+      }
+    }
+    return breaks;
+  } catch (...) {
+    return -1;
+  }
+}

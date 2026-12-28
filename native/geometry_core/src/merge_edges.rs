@@ -216,6 +216,7 @@ mod tests {
 
     extern "C" {
         fn narwhal_occt_adapter_edge_count(input: *const u8, length: usize) -> i32;
+        fn narwhal_occt_adapter_wire_order_breaks(input: *const u8, length: usize) -> i32;
     }
 
     fn fixture(kind: u32) -> Vec<u8> {
@@ -444,6 +445,14 @@ mod tests {
         assert!((s0[21] - s1[21]).abs() <= 1e-9 * s0[21].abs(), "volume");
         assert_eq!(parts(after, 2).len(), parts(before, 2).len() + added);
         assert_eq!(parts(after, 3).len(), parts(before, 3).len() + added);
+        let breaks =
+            |b: &[u8]| unsafe { narwhal_occt_adapter_wire_order_breaks(b.as_ptr(), b.len()) };
+        assert!(breaks(before) >= 0);
+        assert_eq!(
+            breaks(before),
+            breaks(after),
+            "the pieces are in walking order"
+        );
     }
 
     #[test]
