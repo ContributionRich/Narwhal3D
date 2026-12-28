@@ -135,6 +135,7 @@ pub mod mesh_quads;
 pub mod mesh_sphere;
 pub mod mesh_torus;
 mod metadata_ffi;
+pub mod move_uvn;
 pub mod nearest;
 pub mod nearest_primitive;
 pub mod nearest_record;
