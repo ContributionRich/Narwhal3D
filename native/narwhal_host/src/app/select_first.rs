@@ -43,6 +43,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "ShrinkTrimmedSrf",
         "Select trimmed surfaces or polysurfaces to shrink:",
     ),
+    // OURS prompt (#1529).
+    ("RefreshShade", "Select objects to refresh shading:"),
 ];
 
 fn redraw() -> Changed {
