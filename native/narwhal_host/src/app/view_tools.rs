@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn the_drag_plane_decides_where_a_drag_point_is() {
         let mut a = app();
-        let cam = a.scene.camera().clone();
+        let cam = *a.scene.camera();
         let (x, y) = (cam.x0 + cam.width * 0.3, cam.y0 + cam.height * 0.4);
         // The test camera's CPlane is world XY, so CPlane and World agree; View differs.
         let p = a.drag_point(&cam, x, y).unwrap();
