@@ -132,7 +132,7 @@ impl App {
             return true;
         };
         let cam = self.scene.views[view].camera;
-        if let Some(start) = snap::plane_point(&cam, x, y) {
+        if let Some(start) = self.drag_point(&cam, x, y) {
             self.grip_drag = Some(GripDrag {
                 view,
                 press: [x, y],
@@ -144,18 +144,26 @@ impl App {
         true
     }
 
-    /// Pointer motion during a grip drag (on the drag view's construction plane;
-    /// a snap under the cursor in that view wins).
+    /// Pointer motion during a grip drag (on the DragMode plane, the construction plane by
+    /// default; a snap under the cursor in that view wins).
     pub(super) fn grip_motion(&mut self, x: f64, y: f64) {
         let snapped = self
             .snapped(x, y)
             .filter(|_| self.scene.view_at(x, y) == self.grip_drag.as_ref().map(|g| g.view))
+            // Off the CPlane (DragMode World / View) only an object snap wins: the grid
+            // and the bare cursor point lie on the CPlane, not on the drag plane.
+            .filter(|s| {
+                self.drag_plane == super::view_tools::DragPlane::CPlane
+                    || matches!(s.kind, Some(snap::SnapKind::Osnap(_)))
+            })
             .map(|s| s.point);
-        let Some(g) = self.grip_drag.as_mut() else {
+        let Some(view) = self.grip_drag.as_ref().map(|g| g.view) else {
             return;
         };
-        let cam = self.scene.views[g.view].camera;
-        if let Some(p) = snapped.or_else(|| snap::plane_point(&cam, x, y)) {
+        let cam = self.scene.views[view].camera;
+        let p = snapped.or_else(|| self.drag_point(&cam, x, y));
+        let g = self.grip_drag.as_mut().expect("checked");
+        if let Some(p) = p {
             g.now = p;
         }
         if !narwhal_ui_core::selection_gesture::is_click(g.press[0], g.press[1], x, y) {
@@ -514,7 +522,7 @@ mod tests {
         );
     }
 
-    fn top_line() -> App {
+    pub(super) fn top_line() -> App {
         let mut a = four_views();
         a.scene.active = 0;
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
@@ -525,7 +533,7 @@ mod tests {
         a
     }
 
-    fn at(a: &App, p: P3) -> (f64, f64) {
+    pub(super) fn at(a: &App, p: P3) -> (f64, f64) {
         snap::project(&a.scene.views[0].camera, p).unwrap()
     }
 
@@ -873,6 +881,40 @@ mod tests {
                 crate::app::HOST_DISPATCH_KEYS.contains(&n.to_lowercase().as_str()),
                 "{n}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod drag_mode_tests {
+    use super::tests::{at, top_line};
+
+    /// DragMode (#1528): a grip drag moves on the DragMode plane. The Top view's CPlane
+    /// is lifted to z = 5: CPlane drags there, World on z = 0.
+    #[test]
+    fn a_grip_drag_runs_on_the_drag_mode_plane() {
+        for (mode, z) in [
+            (super::super::view_tools::DragPlane::CPlane, 5.0),
+            (super::super::view_tools::DragPlane::World, 0.0),
+        ] {
+            let mut a = top_line();
+            let (x, y) = at(&a, [2.0, 0.0, 0.0]);
+            a.click(x, y);
+            let k = a.scene.active;
+            a.scene.views[k].camera.cplane[0][2] = 5.0;
+            a.drag_plane = mode;
+            let (px, py) = at(&a, [4.0, 0.0, 0.0]);
+            a.press_with(px, py, false, false);
+            let g = a.grip_drag.clone().expect("a grip drag");
+            assert!(
+                (g.start[2] - z).abs() < 1e-9,
+                "{mode:?} start {:?}",
+                g.start
+            );
+            let (mx, my) = at(&a, [5.0, 1.0, 0.0]);
+            a.grip_motion(mx, my);
+            let g = a.grip_drag.clone().unwrap();
+            assert!((g.now[2] - z).abs() < 1e-9, "{mode:?} now {:?}", g.now);
         }
     }
 }

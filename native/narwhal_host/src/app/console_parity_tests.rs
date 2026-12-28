@@ -207,6 +207,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             | "TriangulateMesh"
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
             "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",
+            "RefreshShade" => "Refreshed the shading of 1 object",
             _ => "Flipped 1 curve(s)",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

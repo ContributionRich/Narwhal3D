@@ -155,6 +155,8 @@ pub struct View {
     /// This pane's Grid settings (the Grid / SnapSize commands): the drawn grid and
     /// the grid-snap spacing.
     pub grid: narwhal_ui_core::grid_settings::GridSettings,
+    /// LockViewport (#1527): view manipulations are refused in this pane.
+    pub locked: bool,
 }
 
 impl View {
@@ -291,6 +293,7 @@ impl Scene {
                 camera: Camera::named(n, width, height).expect("a default named view"),
                 mode: Mode::Shaded,
                 grid: Default::default(),
+                locked: false,
             })
             .collect();
         let mut scene = Self {
@@ -571,6 +574,7 @@ impl Scene {
                     camera,
                     mode: v.mode.unwrap_or(current),
                     grid: Default::default(),
+                    locked: false,
                 }
             })
             .collect();
@@ -604,6 +608,7 @@ impl Scene {
                 camera: Camera::named(n, w, h).expect("a default named view"),
                 mode,
                 grid: Default::default(),
+                locked: false,
             })
             .collect();
         self.rects = rects;

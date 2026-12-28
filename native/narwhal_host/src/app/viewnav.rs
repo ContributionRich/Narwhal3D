@@ -25,6 +25,9 @@ impl App {
 
     /// One step `(dx, dy)` (pixels, y down) of a navigation drag of `button`.
     pub fn nav_drag(&mut self, button: Button, dx: f64, dy: f64, mods: u32) -> Changed {
+        if self.view_locked(self.scene.active) {
+            return Changed::default();
+        }
         let nav = self.nav_action(button, mods);
         let pivot = match nav {
             Nav::Rotate => self.rotate_pivot(),
@@ -101,6 +104,9 @@ impl App {
         // MEASURED today (QA run6 views/viewport_menus 03, mouse/buttons_nav 05-07,
         // wheel over an inactive pane's title): the wheel zooms the pane under the
         // cursor -- its title chip included -- and never makes it the active pane.
+        if self.view_locked(k) {
+            return Changed::default();
+        }
         let cam = &mut self.scene.views[k].camera;
         match scroll_action(mods) {
             Nav::Zoom => cam.zoom_at(x, y, notches),

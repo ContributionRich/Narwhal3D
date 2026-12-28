@@ -127,6 +127,7 @@ mod status_menus;
 mod symmetry;
 mod tangent;
 mod tracecmd;
+mod view_tools;
 mod viewcmds;
 mod viewhist;
 mod viewport_cmds;
@@ -323,6 +324,9 @@ pub struct App {
     setc: Option<setcmds::Running>,
     /// SetActiveViewport / SetMaximizedViewport / SwapView / PerspectiveAngle waiting.
     vpc: Option<viewport_cmds::Running>,
+    /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
+    drag_plane: view_tools::DragPlane,
+    dragmode_wait: bool,
     zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     cagec: Option<cagecmds::Running>,
@@ -999,7 +1003,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 265] = [
+pub const HOST_RUN_COMMANDS: [&str; 269] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1152,6 +1156,10 @@ pub const HOST_RUN_COMMANDS: [&str; 265] = [
     "SynchronizeCPlanes",
     "RotateCamera",
     "ExtractMeshEdges",
+    "LockViewport",
+    "DragMode",
+    "RefreshShade",
+    "ClearAllMeshes",
     "Lines",
     "EvaluatePt",
     "CloseCrv",
@@ -1324,7 +1332,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 265] = [
+pub const HOST_DISPATCH_KEYS: [&str; 269] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1517,6 +1525,11 @@ pub const HOST_DISPATCH_KEYS: [&str; 265] = [
     "rotatecamera",
     // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
     "extractmeshedges",
+    // #1527-#1530 (`view_tools`).
+    "lockviewport",
+    "dragmode",
+    "refreshshade",
+    "clearallmeshes",
     "pointsoff",
     "pointson",
     "project",
@@ -2106,6 +2119,8 @@ impl App {
             selc: None,
             setc: None,
             vpc: None,
+            drag_plane: Default::default(),
+            dragmode_wait: false,
             zoomdyn: None,
             layc: None,
             nzc: None,
@@ -3986,6 +4001,7 @@ impl App {
             || self.selc.is_some()
             || self.setc.is_some()
             || self.vpc.is_some()
+            || self.dragmode_wait
             || self.layc.is_some()
             || self.zoomdyn.is_some()
             || self.nzc.is_some()
@@ -4141,7 +4157,12 @@ impl App {
         }
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
             // The title follows the camera (see `Camera::label`).
-            slot.1 = self.scene.views[k].camera.label().to_string();
+            let v = &self.scene.views[k];
+            slot.1 = v.camera.label().to_string();
+            if v.locked {
+                // LockViewport (#1527): the title says so.
+                slot.1.push_str(" (Locked)");
+            }
         }
         marks.maximized = self.scene.maximized;
         self.viewport_tabs(&mut marks);
@@ -5125,6 +5146,9 @@ impl App {
             self.hud.cmd.message(help);
         }
         if let Some(c) = self.select_first(line) {
+            return c;
+        }
+        if let Some(c) = self.view_tools_command(line) {
             return c;
         }
         if let Some(result) = self.subobject_filter_command(line) {
@@ -6304,6 +6328,7 @@ impl App {
             || self.shapec.is_some()
             || self.setc.is_some()
             || self.vpc.is_some()
+            || self.dragmode_wait
             || self.zoomdyn.is_some()
             || self.layc.is_some()
             || self.cagec.is_some()
@@ -6590,6 +6615,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.dragmode_wait => {
+                self.hud.cmd.clear();
+                let c = self.dragmode_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tracing.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.trace_input(&line);
@@ -6834,6 +6865,7 @@ impl App {
             Action::Cancel if self.shapec.is_some() => self.shapec_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
             Action::Cancel if self.vpc.is_some() => self.vpc_cancel(),
+            Action::Cancel if self.dragmode_wait => self.dragmode_cancel(),
             Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.cagec.is_some() => self.cagec_cancel(),

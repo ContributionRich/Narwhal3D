@@ -1026,6 +1026,18 @@ impl Cache {
             .map(|(_, f)| f.as_ref())
     }
 
+    /// RefreshShade / ClearAllMeshes (#1529, #1530): drops the displays (and exact edge
+    /// facts) of these objects, so the next update tessellates them again from their exact
+    /// source. The number of objects that had a display.
+    pub fn forget(&mut self, ids: &[[u8; 16]]) -> usize {
+        let mut n = 0;
+        for id in ids {
+            n += usize::from(self.map.remove(id).is_some());
+            self.edges.remove(id);
+        }
+        n
+    }
+
     /// A solid's exact edge curves (empty when they could not be read).
     pub fn edges(&self, id: &[u8; 16]) -> &[crate::document::NurbsCurve] {
         self.edges.get(id).map_or(&[], |(_, e)| e.curves.as_slice())
