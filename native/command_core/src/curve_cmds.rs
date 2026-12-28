@@ -149,9 +149,17 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 name: "Curve".into(),
                 steps: Vec::new(),
                 variable_points: true,
+                // Documented: Degree, PersistentClose, AutoClose, Close, Sharp, Undo.
                 options: vec![
-                    choice("Degree", &["2", "3"], "3"),
+                    degree(),
+                    option(
+                        "PersistentClose",
+                        OptionKind::Toggle,
+                        Some(Value::Bool(false)),
+                    ),
+                    option("AutoClose", OptionKind::Toggle, Some(Value::Bool(true))),
                     mode("Close"),
+                    mode("Sharp"),
                     mode("Undo"),
                 ],
                 preselect_names: 0,
@@ -285,6 +293,8 @@ pub struct CurveState {
     pub constraint: Option<(String, u8)>,
     /// CurveThroughPolyline's SubCrv picker was entered (`subcrv_enter`).
     pub subcrv: bool,
+    /// `Curve`'s last accepted Degree (a refused value restores it).
+    pub degree: f64,
 }
 
 impl Default for CurveState {
@@ -295,6 +305,7 @@ impl Default for CurveState {
             apex_first: false,
             constraint: None,
             subcrv: false,
+            degree: 3.0,
         }
     }
 }
@@ -345,8 +356,19 @@ pub fn curve_prompt(protocol: &Protocol) -> String {
         1 => "Next point:",
         _ => "Next point. Press Enter when done:",
     };
-    let shown: &[usize] = if n >= 3 { &[0, 1, 2] } else { &[0, 2] };
+    let shown: &[usize] = if n >= 3 {
+        &[0, 1, 2, 3, 4, 5]
+    } else {
+        &[0, 1, 2, 5]
+    };
     protocol.prompt_with_base_and_options(Some(base), Some(shown))
+}
+
+/// The highest degree `Curve` builds (documented NURBS limit).
+pub const CURVE_MAX_DEGREE: f64 = 11.0;
+
+fn curve_flag(protocol: &Protocol, name: &str) -> bool {
+    matches!(protocol.option_value(name), Some(Value::Bool(true)))
 }
 
 /// MEASURED `ConicCmd.RHO_PROMPT`.
@@ -532,16 +554,36 @@ impl CurveState {
                 protocol.feed_text_with_option_event(strip(t), ctx)
             }
         };
-        if let Some(OptionEvent::Mode(name)) = event {
-            return Ok(self.on_mode(protocol, &name));
+        match event {
+            Some(OptionEvent::Mode(name)) => return Ok(self.on_mode(protocol, &name)),
+            Some(OptionEvent::Set(name, Value::Number(v))) if name == "Degree" => {
+                if !(v.fract() == 0.0 && (1.0..=CURVE_MAX_DEGREE).contains(&v)) {
+                    protocol.set_option_value("Degree", Value::Number(self.degree));
+                    return Ok(Step::stay(Some(
+                        "Curve: Degree must be a whole number from 1 to 11".into(),
+                    )));
+                }
+                self.degree = v;
+                return Ok(step);
+            }
+            _ => {}
         }
         if step.next == Next::Execute {
+            if curve_flag(protocol, "PersistentClose") && points(protocol).len() >= 3 {
+                // Documented: the curve stays closed (smoothly) while points are added.
+                let first = points(protocol)[0];
+                protocol.args.push(Arg::Point(first));
+                self.closed = true;
+            }
             return Ok(finish(protocol));
         }
         if step.next == Next::Continue && protocol.args.len() == before + 1 {
-            // Base `Command.on_point` with `autoclose = True`.
+            // Base `Command.on_point` with `autoclose = True` (the AutoClose toggle).
             let pts = points(protocol);
-            if pts.len() >= 4 && text::dist(pts[0], pts[pts.len() - 1]) <= self.tolerance {
+            if curve_flag(protocol, "AutoClose")
+                && pts.len() >= 4
+                && text::dist(pts[0], pts[pts.len() - 1]) <= self.tolerance
+            {
                 self.closed = true;
                 return Ok(finish(protocol));
             }
@@ -569,6 +611,17 @@ impl CurveState {
                 let first = points(protocol)[0];
                 protocol.args.push(Arg::Point(first));
                 self.closed = true;
+                finish(protocol)
+            }
+            "Sharp" => {
+                // Documented: closes with a kink -- a NON-periodic curve whose last
+                // control point is the start.
+                if protocol.args.len() < 3 {
+                    return Step::stay(Some("Curve: Sharp needs at least three points".into()));
+                }
+                let first = points(protocol)[0];
+                protocol.args.push(Arg::Point(first));
+                self.closed = false;
                 finish(protocol)
             }
             other => Step::stay(Some(format!(
@@ -695,10 +748,11 @@ pub fn payload(
     }
     if c == CommandId::Curve {
         let mut pts = points(protocol);
-        r.degree = if text_opt(protocol, "Degree", "3") == "2" {
-            2
-        } else {
-            3
+        r.degree = match protocol.option_value("Degree") {
+            Some(Value::Number(v)) if v.fract() == 0.0 && (1.0..=CURVE_MAX_DEGREE).contains(v) => {
+                *v as i64
+            }
+            _ => return Err("Curve: Degree must be a whole number from 1 to 11".into()),
         };
         if state.closed {
             // MEASURED `CurveCmd.execute`: the periodic curve from the UNIQUE points.
