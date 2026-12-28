@@ -444,7 +444,7 @@ fn point_to_segment_dist(p: P3, a: P3, b: P3) -> f64 {
 }
 
 /// Closest point on triangle `(a, b, c)` to point `p` (Ericson Voronoi regions).
-fn closest_point_on_triangle(p: P3, a: P3, b: P3, c: P3) -> P3 {
+pub(crate) fn closest_point_on_triangle(p: P3, a: P3, b: P3, c: P3) -> P3 {
     let ab = sub(b, a);
     let ac = sub(c, a);
     let ap = sub(p, a);
