@@ -142,6 +142,15 @@ fn iso(s: &NurbsSurface, dir: usize, at: f64) -> Option<Vec<f64>> {
     Some(cvs)
 }
 
+/// Exact point and first partial derivatives `(S, Su, Sv)` of a NURBS surface at `(u, v)`.
+pub(super) fn surface_derivs(s: &NurbsSurface, u: f64, v: f64) -> Option<(P3, P3, P3)> {
+    let ucv = iso(s, 0, v)?;
+    let [p, du] = Nurbs::new(s.order[0], &s.knots[0], &ucv, s.rational)?.point_and_tangent(u);
+    let vcv = iso(s, 1, u)?;
+    let [_, dv] = Nurbs::new(s.order[1], &s.knots[1], &vcv, s.rational)?.point_and_tangent(v);
+    Some((p, du, dv))
+}
+
 /// Exact point and unnormalised normal `du x dv` of a NURBS surface at `(u, v)`.
 pub(super) fn surface_frame(s: &NurbsSurface, u: f64, v: f64) -> Option<(P3, P3)> {
     let ucv = iso(s, 0, v)?;

@@ -28,7 +28,11 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 27] = [
+pub(super) const NAMES: [&str; 31] = [
+    "ArraySrf",
+    "Bounce",
+    "ContinueCurve",
+    "MoveCrv",
     "CutPlane",
     "NetworkSrf",
     "CurvatureGraph",
@@ -100,12 +104,16 @@ pub(super) enum Stage {
     Height,
     /// CutPlane (`cut_plane`): the start, then the end, of each cutting line.
     Cut,
+    /// ArraySrf / Bounce / ContinueCurve / MoveCrv (`step_cmds`): their own steps.
+    Step,
 }
 
 pub(super) struct Running {
-    name: &'static str,
+    pub(super) name: &'static str,
     stage: Stage,
-    picked: Vec<String>,
+    pub(super) picked: Vec<String>,
+    /// ArraySrf / Bounce / ContinueCurve / MoveCrv: their step state.
+    pub(super) step: super::step_cmds::State,
     /// RemapCPlane: the source CPlane (active when the command started).
     source: [P3; 4],
     copy: bool,
@@ -134,6 +142,7 @@ pub(super) struct Sticky {
     boss: super::boss::Sticky,
     fin: super::fin::Sticky,
     matchp: super::match_props::Sticky,
+    pub(super) step: super::step_cmds::Sticky,
 }
 
 impl Default for Sticky {
@@ -150,6 +159,7 @@ impl Default for Sticky {
             fin: Default::default(),
             // OURS: every MatchProperties toggle on.
             matchp: [true; 8],
+            step: Default::default(),
         }
     }
 }
@@ -426,6 +436,9 @@ impl App {
         if name == "LineThroughPt" && !picked.is_empty() {
             return Some(self.shapec_line_through(picked));
         }
+        if super::step_cmds::is_step(name) {
+            return Some(self.step_begin(name, picked));
+        }
         let mut solid = None;
         let stage = if srf_cmd(name) {
             Stage::Srf
@@ -463,6 +476,7 @@ impl App {
             srf: Vec::new(),
             tolerance: None,
             cut: None,
+            step: Default::default(),
         });
         if self
             .shapec
@@ -476,9 +490,13 @@ impl App {
         Some(quiet())
     }
 
-    fn shapec_ask(&mut self) {
+    pub(super) fn shapec_ask(&mut self) {
         let Some(r) = &self.shapec else { return };
         let text = match (r.name, &r.stage) {
+            (n, Stage::Objects) if super::step_cmds::is_step(n) => {
+                super::step_cmds::objects_prompt(n, &self.shapec_sticky.step)
+            }
+            (n, Stage::Step) => super::step_cmds::prompt(n, &r.step, &self.shapec_sticky.step),
             ("ExtrudeCrvAlongCrv", Stage::Objects) => format!(
                 "Select curves to extrude {}. Press Enter when done",
                 super::crv_along::options(&self.shapec_sticky.along)
@@ -656,7 +674,39 @@ impl App {
         }
     }
 
-    fn shapec_end(&mut self, msg: String, changed: bool) -> Changed {
+    /// ArraySrf / Bounce (objects first, a preselection taken) or ContinueCurve /
+    /// MoveCrv (their curve step first) (`step_cmds`).
+    fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
+        let takes_objects = matches!(name, "ArraySrf" | "Bounce");
+        let stage = if takes_objects && picked.is_empty() {
+            Stage::Objects
+        } else {
+            Stage::Step
+        };
+        let mut step = super::step_cmds::State::default();
+        step.ask = super::step_cmds::first_ask(name);
+        self.shapec = Some(Running {
+            name,
+            stage,
+            picked: if takes_objects { picked } else { Vec::new() },
+            source: self.scene.camera().cplane,
+            copy: false,
+            solid: None,
+            drilled: Vec::new(),
+            hole: Default::default(),
+            srf: Vec::new(),
+            tolerance: None,
+            cut: None,
+            step,
+        });
+        if !takes_objects {
+            self.scene.selected.clear();
+        }
+        self.shapec_ask();
+        quiet()
+    }
+
+    pub(super) fn shapec_end(&mut self, msg: String, changed: bool) -> Changed {
         self.shapec = None;
         self.shapec_layer = None;
         if !msg.is_empty() {
@@ -715,6 +765,7 @@ impl App {
     /// The kind of input the running command takes (clicks route by it).
     pub(super) fn shapec_step_kind(&self) -> Option<StepKind> {
         Some(match self.shapec.as_ref()?.stage {
+            Stage::Step => super::step_cmds::kind(&self.shapec.as_ref()?.step.ask),
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
             Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf | Stage::Cut => StepKind::Point,
@@ -759,6 +810,19 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if !word.is_empty() && super::step_cmds::is_step(name) {
+                    let ask = r.step.ask.clone();
+                    let msg = match super::step_cmds::option(name, &ask, word, &mut self.shapec_sticky.step) {
+                        Ok(true) => String::new(),
+                        Ok(false) => format!("{name}: pick objects, then Enter"),
+                        Err(e) => e,
+                    };
+                    if !msg.is_empty() {
+                        self.hud.cmd.message(msg);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() && name == "FitCrv" {
                     return self.shapec_fit_option(word);
                 }
@@ -784,6 +848,12 @@ impl App {
                 }
                 if r.picked.is_empty() {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
+                }
+                if super::step_cmds::is_step(name) {
+                    r.stage = Stage::Step;
+                    r.step.ask = super::step_cmds::first_ask(name);
+                    self.shapec_ask();
+                    return quiet();
                 }
                 if name == "SimplifyCrv" {
                     let picked = r.picked.clone();
@@ -828,6 +898,7 @@ impl App {
                 self.shapec_ask();
                 quiet()
             }
+            Stage::Step => self.step_input(word),
             Stage::Radius => {
                 let radius = if word.is_empty() {
                     self.shapec_sticky.radius
@@ -1093,6 +1164,7 @@ impl App {
                 Some(p) => self.shapec_cut_point(p.point),
                 None => Changed::default(),
             },
+            Stage::Step => self.step_click(x, y),
             Stage::Radius | Stage::Fit | Stage::Height => Changed::default(),
         }
     }
