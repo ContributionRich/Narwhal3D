@@ -574,6 +574,31 @@ fn created_layer_message(
     )
 }
 
+/// Revolve's profile turned by the start angle about the revolve axis (exact).
+fn revolve_start_profile(
+    doc: &crate::document::Document,
+    name: &str,
+    start_deg: f64,
+    origin: [f64; 3],
+    axis: [f64; 3],
+) -> Result<serde_json::Value, String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{name}: no longer in the document"))?;
+    let Geometry::Curve(c) = &o.geometry else {
+        return Err(format!("{name}: not a curve"));
+    };
+    let mut g = Geometry::Curve(c.clone());
+    let m = narwhal_host_gumball::rotation(start_deg.to_radians(), axis, origin);
+    geom::transform(&mut g, &m)?;
+    let Geometry::Curve(c) = g else {
+        return Err(format!("{name}: not a curve"));
+    };
+    Ok(curve_profile(&c))
+}
+
 /// The named curve as a geometry_core recipe profile (`{"ctype": "nurbs", ...}`):
 /// its exact NURBS form (openNURBS knots, Euclidean poles, weights).
 fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json::Value, String> {
@@ -4777,14 +4802,15 @@ impl App {
             }
             Effect::Revolve(r) => {
                 let a = &r.angles;
-                // OURS: a start angle other than 0 is not carried by the recipe yet.
-                if a.start_deg.abs() > 1e-12 {
-                    return Err("Revolve: a non-zero start angle is not implemented in the \
-                                native host yet"
-                        .into());
-                }
                 let axis = [0, 1, 2].map(|i| r.axis[1][i] - r.axis[0][i]);
-                let profile = profile_of(doc, &r.name)?;
+                // The sweep from `start` to `start + revolution` is the profile turned
+                // exactly (an affine map of its homogeneous CVs) by `start` about the
+                // same right-handed axis, then revolved by `revolution`.
+                let profile = if a.start_deg.abs() > 1e-12 {
+                    revolve_start_profile(doc, &r.name, a.start_deg, r.axis[0], axis)?
+                } else {
+                    profile_of(doc, &r.name)?
+                };
                 let made = exact_solid(
                     "revolve",
                     serde_json::json!({"kind": "revolve", "profile": profile,
@@ -16857,6 +16883,31 @@ mod exact_solids {
         // A line parallel to the axis revolves to an analytic CYLINDER face.
         assert_eq!(v["profile"]["ctype"], "polyline");
         assert_eq!(face_types(&a), vec![1]);
+    }
+
+    /// A start angle turns the profile about the axis before it revolves: from 90 to
+    /// 180 degrees about +Z, the line at x = 3 starts at y = 3 (exact, one face).
+    #[test]
+    fn revolve_honours_the_start_angle() {
+        let mut a = app();
+        typed(&mut a, "Line\n3,0,0\n3,0,4\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Revolve\n0,0,0\n0,0,1\n90\n90\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(
+            (v["kind"].as_str(), v["angle"].as_f64()),
+            (Some("revolve"), Some(90.0))
+        );
+        assert_eq!(faces, 1);
+        let text = v["profile"].to_string();
+        let pts = &v["profile"]["points"];
+        let p0: Vec<f64> = (0..3)
+            .map(|i| pts[0][i].as_f64().unwrap_or(f64::NAN))
+            .collect();
+        assert!(
+            p0[0].abs() < 1e-12 && (p0[1] - 3.0).abs() < 1e-12 && p0[2].abs() < 1e-12,
+            "{text}"
+        );
     }
 
     /// MEASURED (pairs gumball_drag at scale 1.0, cylinder_mouse at 2560 x 1348): today's

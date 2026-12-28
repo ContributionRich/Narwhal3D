@@ -1279,11 +1279,11 @@ impl Runner {
                     }
                     None => {}
                 }
-                // Line's curve modes the host runs (not Normal, which stays refused).
+                // Line's curve modes the host runs.
                 let low = what.to_lowercase();
                 let host_mode = (e == Error::Unsupported && !low.is_empty() && a.name == "Line")
                     .then(|| {
-                        ["Perpendicular", "Tangent", "Extension"]
+                        ["Perpendicular", "Tangent", "Extension", "Normal"]
                             .into_iter()
                             .find(|m| m.to_lowercase().starts_with(&low))
                     })
@@ -1329,7 +1329,10 @@ mod tests {
         let mut r = Runner::new();
         r.start("Line");
         let s = r.feed(Input::Text("Normal"));
-        assert_eq!(s.messages, vec!["Normal: not implemented yet".to_string()]);
+        assert!(s.messages.is_empty(), "{:?}", s.messages);
+        assert_eq!(r.line_mode, Some("Normal"));
+        r.line_mode = None;
+        r.start("Line");
         r.feed(Input::Text("BothSides"));
         assert!(r.prompt().unwrap().contains("BothSides=Yes"));
         let s = r.feed(Input::Cancel);
