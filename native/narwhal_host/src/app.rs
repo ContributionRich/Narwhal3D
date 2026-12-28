@@ -98,6 +98,7 @@ mod meshcmds;
 mod moments;
 mod move_bg;
 mod move_hole;
+mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
@@ -332,6 +333,8 @@ pub struct App {
     setc: Option<setcmds::Running>,
     /// SetActiveViewport / SetMaximizedViewport / SwapView / PerspectiveAngle waiting.
     vpc: Option<viewport_cmds::Running>,
+    /// RotateView's sticky Angle in degrees.
+    rotate_view_angle: f64,
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
     dragmode_wait: bool,
@@ -1028,7 +1031,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 275] = [
+pub const HOST_RUN_COMMANDS: [&str; 278] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1187,6 +1190,8 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "Isometric",
     "SynchronizeCPlanes",
     "RotateCamera",
+    "RotateView",
+    "Pan",
     "ExtractMeshEdges",
     "LockViewport",
     "DragMode",
@@ -1274,6 +1279,7 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "GumballAlignment",
     "CageEdit",
     "NamedCPlane",
+    "NamedView",
     "Layer",
     "MatchLayer",
     "CopyToLayer",
@@ -1364,7 +1370,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 274] = [
+pub const HOST_DISPATCH_KEYS: [&str; 277] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1562,6 +1568,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 274] = [
     "isometric",
     "synchronizecplanes",
     "rotatecamera",
+    "rotateview",
+    "pan",
     // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
     "extractmeshedges",
     // #1527-#1530 (`view_tools`).
@@ -1631,6 +1639,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 274] = [
     "hyperbola",
     "layer",
     "namedcplane",
+    "namedview",
     "parabola3pt",
     "plan",
     "projectosnap",
@@ -2159,6 +2168,7 @@ impl App {
             selc: None,
             setc: None,
             vpc: None,
+            rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
             zoomdyn: None,

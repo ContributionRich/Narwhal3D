@@ -39,6 +39,8 @@ pub(super) enum Running {
     Align,
     /// NamedCPlane: the option waiting for its value.
     Named(Option<&'static str>),
+    /// -NamedView (`named_view`): the option waiting for its value, and Rename's old name.
+    NamedView(Option<&'static str>, Option<String>),
     Grid {
         proto: Protocol,
         valid: GridSettings,
@@ -51,7 +53,13 @@ pub(super) enum Running {
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
-    vec!["Grid", "SnapSize", "GumballAlignment", "NamedCPlane"]
+    vec![
+        "Grid",
+        "SnapSize",
+        "GumballAlignment",
+        "NamedCPlane",
+        "NamedView",
+    ]
 }
 
 const NAMED_OPTIONS: [&str; 6] = ["SaveAs", "Restore", "Rename", "Delete", "Sort", "List"];
@@ -200,6 +208,11 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
+        if name == "NamedView" {
+            self.setc = Some(Running::NamedView(None, None));
+            self.setc_ask();
+            return Some(quiet());
+        }
         if name == "NamedCPlane" {
             self.setc = Some(Running::Named(None));
             self.setc_ask();
@@ -237,6 +250,7 @@ impl App {
 
     fn setc_ask(&mut self) {
         let text = match &self.setc {
+            Some(Running::NamedView(o, old)) => super::named_view::prompt(*o, old.as_deref()),
             Some(Running::Named(Some(o))) => format!("{o}:"),
             Some(Running::Named(None)) => {
                 "NamedCPlane ( SaveAs  Restore  Rename  Delete  Sort  List ):".to_string()
@@ -265,6 +279,7 @@ impl App {
         let name = match self.setc.take() {
             Some(Running::Align) => "GumballAlignment",
             Some(Running::Named(_)) => "NamedCPlane",
+            Some(Running::NamedView(..)) => "NamedView",
             Some(Running::Grid { .. }) => "Grid",
             Some(Running::SnapSize { .. }) => "SnapSize",
             None => "",
@@ -276,6 +291,53 @@ impl App {
 
     pub(super) fn setc_input(&mut self, line: &str) -> Changed {
         match self.setc.as_mut() {
+            Some(Running::NamedView(pending, old)) => {
+                let text = line.trim().to_string();
+                let option = match pending.take() {
+                    Some(o) => o,
+                    None if text.is_empty() => {
+                        self.setc = None;
+                        self.sync();
+                        return quiet();
+                    }
+                    None => {
+                        let w = text.to_ascii_lowercase();
+                        let hits: Vec<&'static str> = super::named_view::OPTIONS
+                            .into_iter()
+                            .filter(|o| o.to_ascii_lowercase().starts_with(&w))
+                            .collect();
+                        let [o] = hits[..] else {
+                            self.hud.cmd.message(format!(
+                                "NamedView: unknown option {}",
+                                narwhal_command_core::text::repr(&text)
+                            ));
+                            self.setc_ask();
+                            return quiet();
+                        };
+                        if o != "List" {
+                            *pending = Some(o);
+                            self.setc_ask();
+                            return quiet();
+                        }
+                        o
+                    }
+                };
+                if option == "Rename" && old.is_none() {
+                    *old = Some(text);
+                    *pending = Some(option);
+                    self.setc_ask();
+                    return quiet();
+                }
+                let (value, new) = match old.take() {
+                    Some(o) => (o, text),
+                    None => (text, String::new()),
+                };
+                self.setc = None;
+                let msg = self.named_view(option, &value, &new);
+                self.hud.cmd.message(msg);
+                self.sync();
+                quiet()
+            }
             Some(Running::Named(pending)) => {
                 let text = line.trim();
                 let (option, value) = match pending.take() {
@@ -687,8 +749,14 @@ impl App {
     }
 }
 
-fn names_all() -> [&'static str; 4] {
-    ["Grid", "SnapSize", "GumballAlignment", "NamedCPlane"]
+fn names_all() -> [&'static str; 5] {
+    [
+        "Grid",
+        "SnapSize",
+        "GumballAlignment",
+        "NamedCPlane",
+        "NamedView",
+    ]
 }
 
 #[cfg(test)]
