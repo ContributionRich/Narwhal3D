@@ -999,7 +999,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 265] = [
+pub const HOST_RUN_COMMANDS: [&str; 266] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1140,6 +1140,7 @@ pub const HOST_RUN_COMMANDS: [&str; 265] = [
     "Points",
     "PointsFromUV",
     "PolygonCount",
+    "PointDeviation",
     "TiltView",
     "ShowEnds",
     "MeshPolyline",
@@ -4285,6 +4286,16 @@ impl App {
                         if let Some(seg) = clip(cam, a, b) {
                             marks.preview.push(seg);
                         }
+                    }
+                }
+            }
+        }
+        // PointDeviation's hairs, each in the colour of its band, in every view.
+        for (color, [p, q]) in self.point_deviation_hairs() {
+            for cam in &cams {
+                if let (Some(a), Some(b)) = (snap::project(cam, p), snap::project(cam, q)) {
+                    if let Some(seg) = clip(cam, a, b) {
+                        marks.hairs.push((color, seg));
                     }
                 }
             }

@@ -565,6 +565,8 @@ pub struct Marks {
     pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
+    /// Coloured one-pixel measuring lines (PointDeviation).
+    pub hairs: Vec<(Rgba, [(f64, f64); 2])>,
     /// A Gumball move drag's moved wires, in the selection colour. MEASURED today's
     /// `_gumball_defer` (parity gum/drag 07-mid-drag): the moved object keeps its own
     /// selected (yellow) edges while it moves.
@@ -2326,6 +2328,9 @@ impl HostUi {
             crate::render::SELECTED.map(|v| v as f64),
         )?;
         segment_lines(&mut l, &self.marks.preview, h, token("PREVIEW"))?;
+        for (color, segment) in &self.marks.hairs {
+            segment_lines(&mut l, std::slice::from_ref(segment), h, *color)?;
+        }
         l.line_width(s)?;
         l.line_smooth(false)?;
         for ((x, y), c, text) in &self.marks.labels {
