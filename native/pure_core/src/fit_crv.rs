@@ -8,6 +8,7 @@
 //!
 //! OURS: at most [`MAX_POINTS`] control points. [`fit_crv`] does not keep kinks, so a curve
 //! with a sharp corner is refused at a small tolerance; [`fit_crv_keeping_kinks`] keeps them.
+use crate::detmath::DetMath;
 use crate::nearest::{self, Nurbs};
 use crate::rebuild_curve::{rebuild_curve, Rebuilt, MAX_DEGREE};
 
@@ -286,7 +287,7 @@ fn turn(cvs: &[f64], a: usize, b: usize, c: usize) -> Option<f64> {
         return None;
     }
     let cos = (l[0] * m[0] + l[1] * m[1] + l[2] * m[2]) / (ll * ml);
-    Some(cos.clamp(-1.0, 1.0).acos())
+    Some(cos.clamp(-1.0, 1.0).dacos())
 }
 
 /// Does a closed, clamped curve turn by more than `angle` radians where its end meets its

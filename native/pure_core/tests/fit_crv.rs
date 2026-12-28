@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! FitCrv's math: tolerance, end points and refusals.
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::fit_crv::{fit_crv, fit_crv_keeping_kinks, kinks, FitError};
 use narwhal_pure_core::nearest::Nurbs;
 
@@ -128,7 +129,7 @@ fn turn_deg(cvs: &[f64], k: usize) -> f64 {
     let m = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
     let dot = l[0] * m[0] + l[1] * m[1] + l[2] * m[2];
     let n = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    (dot / (n(l) * n(m))).clamp(-1.0, 1.0).acos().to_degrees()
+    (dot / (n(l) * n(m))).clamp(-1.0, 1.0).dacos().to_degrees()
 }
 
 /// The index of the CV at `point` (exactly), if any.

@@ -2371,7 +2371,14 @@ impl App {
         // help line shows instead.
         let mut changed = self.run_name(key);
         if changed.geometry {
+            // A command that keeps its selection (Flip) asked the next rebuild to keep
+            // it; the chrome input that ran this rebuilds once more, so the request
+            // stands for that rebuild too (as for the typed command).
+            let keeps = !self.scene.keep_after_rebuild.is_empty();
             self.scene.rebuild();
+            if keeps {
+                self.scene.keep_after_rebuild = self.scene.selected_ids();
+            }
             changed.upload = true;
         }
         self.sync();
