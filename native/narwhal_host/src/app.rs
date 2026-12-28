@@ -57,6 +57,8 @@ mod boolean_bg;
 mod boolean_bg_tests;
 mod boss;
 mod convert;
+#[cfg(all(test, feature = "exact"))]
+mod copy_source_tests;
 mod crv_along;
 mod curv_graph;
 mod cut_plane;
@@ -95,8 +97,6 @@ mod meshcmds;
 mod moments;
 mod move_bg;
 mod move_hole;
-#[cfg(all(test, feature = "exact"))]
-mod copy_source_tests;
 mod netsrf;
 mod nzcmds;
 mod objcmds;

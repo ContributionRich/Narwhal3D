@@ -763,8 +763,7 @@ impl Authority {
         for g in &groups {
             gids.push(t.add_group(g).map_err(err)?);
         }
-        let mut fresh: std::collections::HashMap<(hd::Id, [u64; 16]), hd::Id> =
-            Default::default();
+        let mut fresh: std::collections::HashMap<(hd::Id, [u64; 16]), hd::Id> = Default::default();
         let mut taken: std::collections::HashSet<String> = t
             .document()
             .groups()

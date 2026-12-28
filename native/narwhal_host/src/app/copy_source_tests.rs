@@ -29,7 +29,10 @@ fn setup() -> (App, Vec<hd::Id>) {
         .unwrap();
     }
     // Both sources in ONE group: each copy set must be a NEW group of its own.
-    let objs: Vec<hd::Object> = ids.iter().map(|i| au.doc.object(*i).unwrap().clone()).collect();
+    let objs: Vec<hd::Object> = ids
+        .iter()
+        .map(|i| au.doc.object(*i).unwrap().clone())
+        .collect();
     au.step("g", |t| {
         let g = t.add_group("Group01")?;
         for mut o in objs {
@@ -49,7 +52,13 @@ fn shape(d: &hd::Document, o: &hd::Object) -> String {
     match &o.master {
         Some(m) => {
             let s = &m.summary;
-            format!("{} {:?} {:?} {:?}", o.geometry.class, s.get("face_types"), s.get("bounds"), s.get("volume"))
+            format!(
+                "{} {:?} {:?} {:?}",
+                o.geometry.class,
+                s.get("face_types"),
+                s.get("bounds"),
+                s.get("volume")
+            )
         }
         None => format!(
             "{} {}",
@@ -64,7 +73,9 @@ fn want(d: &hd::Document, src: hd::Id, m: &[f64; 16]) -> String {
     match &t.master {
         Some(_) => shape(d, &t),
         None => match &t.geometry.payload {
-            hd::Payload::Archive(b) => format!("{} {}", t.geometry.class, hd::testing::sha256_hex(b)),
+            hd::Payload::Archive(b) => {
+                format!("{} {}", t.geometry.class, hd::testing::sha256_hex(b))
+            }
             hd::Payload::Source => panic!("no archive"),
         },
     }
@@ -90,19 +101,40 @@ fn check(a: &mut App, ids: &[hd::Id], m: &[f64; 16], n: usize) {
         if s.geometry.class == "ON_Brep" {
             // A solid copy is replayed from its transformed recipe: same exact shape
             // (bounds, volume) as its source moved, not byte-equal archives.
-            let (got, exp) = (d.exact_bounds(c.id).unwrap(), d.placement_bounds_in(*src, m).unwrap());
+            let (got, exp) = (
+                d.exact_bounds(c.id).unwrap(),
+                d.placement_bounds_in(*src, m).unwrap(),
+            );
             for i in 0..6 {
-                assert!((got[i] - exp[i]).abs() < 1e-9, "source {k}: bounds {got:?} vs {exp:?}");
+                assert!(
+                    (got[i] - exp[i]).abs() < 1e-9,
+                    "source {k}: bounds {got:?} vs {exp:?}"
+                );
             }
-            let vol = |id| hd::brep_signed_volume(&d.geometry_archive(id).unwrap()).unwrap().abs();
+            let vol = |id| {
+                hd::brep_signed_volume(&d.geometry_archive(id).unwrap())
+                    .unwrap()
+                    .abs()
+            };
             assert!((vol(c.id) - vol(*src)).abs() < 1e-9, "source {k}: volume");
         } else {
-            assert_eq!(shape(&d, c), want(&d, *src, m), "source {k}: exact geometry");
+            assert_eq!(
+                shape(&d, c),
+                want(&d, *src, m),
+                "source {k}: exact geometry"
+            );
         }
-        assert_eq!(d.layer_full_path(c.attributes.layer), Some(format!("Src{k}")), "layer {k}");
+        assert_eq!(
+            d.layer_full_path(c.attributes.layer),
+            Some(format!("Src{k}")),
+            "layer {k}"
+        );
         assert_eq!(c.attributes.color, s.attributes.color, "colour {k}");
         assert_eq!(c.attributes.color_source, s.attributes.color_source);
-        assert_eq!(c.attributes.user_strings, s.attributes.user_strings, "user text {k}");
+        assert_eq!(
+            c.attributes.user_strings, s.attributes.user_strings,
+            "user text {k}"
+        );
     }
     // Groups: the copies form ONE new group, the sources keep theirs.
     let src_groups = &d.object(ids[0]).unwrap().attributes.groups;
@@ -144,7 +176,11 @@ fn copy_of_a_mixed_selection_copies_each_source_with_its_attributes() {
     let before = a.history.authority.as_ref().unwrap().doc.undo_count();
     a.scene.selected = vec![0, 1];
     typed(&mut a, "Copy\n0,0,0\n0,50,0\n\n");
-    assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), before + 1, "ONE Undo record");
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().doc.undo_count(),
+        before + 1,
+        "ONE Undo record"
+    );
     check(&mut a, &ids, &geom::translation([0.0, 50.0, 0.0]), 0);
 }
 
