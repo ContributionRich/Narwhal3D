@@ -39,7 +39,7 @@ use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
-    Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionHit, OptionKind,
+    strip, Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionHit, OptionKind,
     OptionSpec, Protocol, Step, StepKind, Value,
 };
 use crate::rectangle::{self, RectangleState};
@@ -1185,7 +1185,10 @@ impl CommandId {
                 .get_or_init(|| {
                     Arc::new(Descriptor {
                         name: "BooleanUnion".into(),
-                        steps: vec![("Select objects to union:".into(), StepKind::ObjectsMulti)],
+                        steps: vec![(
+                            "Select surfaces or polysurfaces to union:".into(),
+                            StepKind::ObjectsMulti,
+                        )],
                         variable_points: false,
                         options: vec![OptionSpec {
                             name: "DeleteInput".into(),
@@ -1241,11 +1244,11 @@ impl CommandId {
                         name: "BooleanIntersection".into(),
                         steps: vec![
                             (
-                                "Select the first set of objects:".into(),
+                                "Select first set of surfaces or polysurfaces:".into(),
                                 StepKind::ObjectsMulti,
                             ),
                             (
-                                "Select the second set of objects:".into(),
+                                "Select second set of surfaces or polysurfaces:".into(),
                                 StepKind::ObjectsMulti,
                             ),
                         ],
@@ -2839,7 +2842,7 @@ impl Session {
             pipe: pipe::PipeState::default(),
             revolve: revolve::RevolveState::default(),
             array: array::ArrayState::default(),
-            array_polar: array_polar::ArrayPolarState,
+            array_polar: array_polar::ArrayPolarState::default(),
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
             offset: offset::OffsetState::default(),
@@ -6788,6 +6791,32 @@ impl Session {
             }
             return Ok((next, reply));
         }
+        // DOCUMENTED (command help, BooleanIntersection): the first prompt takes "the first
+        // set of objects or a set of intersecting objects"; Enter with no second set
+        // intersects the first set's own members when it holds two or more.
+        if self.command == Some(CommandId::BooleanIntersection)
+            && next.protocol.step_index == 1
+            && next.protocol.pending_multi().is_empty()
+            && ctx.selection.is_empty()
+            && match input {
+                Input::Enter => true,
+                Input::Text(t) | Input::TextWithCursor(t, _) => strip(t).is_empty(),
+                _ => false,
+            }
+        {
+            let mut first: Vec<&String> = Vec::new();
+            if let Some(Arg::Names(names)) = next.protocol.args.first() {
+                for n in names {
+                    if !first.contains(&n) {
+                        first.push(n);
+                    }
+                }
+            }
+            if first.len() >= 2 {
+                let step = next.protocol.advance_arg(Arg::Names(Vec::new()));
+                return Ok(next.after(request, step));
+            }
+        }
         if self.command == Some(CommandId::ArrayLinear) {
             let step = next.array_linear.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -8333,13 +8362,52 @@ impl Session {
         )
     }
 
+    /// `ArrayPolar` with `Rotate=No` at the accept step: the selection whose bounding-box
+    /// centre the host must report ([`Self::set_array_polar_pivot`]); `None` otherwise.
+    pub fn array_polar_pivot_wanted(&self) -> Option<Vec<String>> {
+        if self.state != State::Active
+            || self.command != Some(CommandId::ArrayPolar)
+            || !self.array_polar.wants_pivot(&self.protocol)
+        {
+            return None;
+        }
+        Some(self.array_polar.snapshot(&self.protocol).names)
+    }
+
+    /// The selection's bounding-box centre for `ArrayPolar Rotate=No`.
+    pub fn set_array_polar_pivot(&mut self, pivot: [f64; 3]) {
+        if self.command == Some(CommandId::ArrayPolar) {
+            self.array_polar.set_pivot(pivot);
+        }
+    }
+
+    /// `ArrayPolar` at "Press Enter to accept" with `Preview=Yes`: the selection's names
+    /// and every copy's row-major 3x4 transform (DOCUMENTED Preview); `None` elsewhere.
+    pub fn array_polar_preview(&self) -> Option<(Vec<String>, Vec<array_polar::Rows3x4>)> {
+        if self.state != State::Active
+            || self.command != Some(CommandId::ArrayPolar)
+            || self.protocol.has_pending_option()
+            || !array_polar::ArrayPolarState::previews(&self.protocol)
+        {
+            return None;
+        }
+        match self
+            .array_polar
+            .payload(&self.protocol, self.cplane.z)
+            .ok()?
+        {
+            Payload::CreateArrayPolar(r) => Some((r.names, r.transforms)),
+            _ => None,
+        }
+    }
+
     /// `Array` at "Press Enter to accept": the selection's names and the copy offsets
     /// the preview draws them at (MEASURED `preview.preview_array`); `None` elsewhere.
     pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
         if self.state != State::Active || self.command != Some(CommandId::Array) {
             return None;
         }
-        if self.array.role(&self.protocol) != array::Role::Accept {
+        if !self.array.previews(&self.protocol) {
             return None;
         }
         let axes = [self.cplane.x, self.cplane.y, self.cplane.z];

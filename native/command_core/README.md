@@ -495,15 +495,15 @@ is refused and asked for again. `nc_session_rectangle_state` stays `NC_UNSUPPORT
 
 MEASURED from `commands.py` (`_BooleanCmd`, `BooleanUnionCmd`, `BooleanDifferenceCmd`,
 `BooleanIntersectionCmd`):
-- `BooleanUnion` (20): one `OBJECTS_MULTI` step "Select objects to union:", `preselect_names = 1`,
+- `BooleanUnion` (20): one `OBJECTS_MULTI` step "Select surfaces or polysurfaces to union:", `preselect_names = 1`,
   `cancel_on_empty_set = false`, option `DeleteInput=Yes`.
 - `BooleanDifference` (21): two `OBJECTS_MULTI` steps ("Select surfaces or polysurfaces to
   subtract from:" / "... to subtract with:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
   options `DeleteInput=Yes` and `DeleteCutters=No`. Setting `DeleteCutters=Yes` while
   `DeleteInput=No` is refused without mutating `DeleteCutters`
   ("BooleanDifference: DeleteCutters requires DeleteInput=Yes").
-- `BooleanIntersection` (22): two `OBJECTS_MULTI` steps ("Select the first set of objects:" /
-  "Select the second set of objects:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+- `BooleanIntersection` (22): two `OBJECTS_MULTI` steps ("Select first set of surfaces or polysurfaces:" /
+  "Select second set of surfaces or polysurfaces:"; Enter with no second set intersects a first set of two or more), `preselect_names = 1`, `cancel_on_empty_set = false`,
   option `DeleteInput=Yes`.
 
 | input / outcome | result |

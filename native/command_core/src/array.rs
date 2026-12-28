@@ -142,6 +142,80 @@ pub struct ArrayState {
     roles: Vec<Role>,
     spacings: [Option<f64>; 3],
     corner: Option<[f64; 3]>,
+    /// DOCUMENTED `Mode=Fill`: the spacing options are the distance the copies fill.
+    fill: bool,
+    /// DOCUMENTED `Preview` (default Yes).
+    preview: bool,
+    /// An accept-step value option waiting for its value.
+    pending: Option<AcceptOption>,
+}
+
+/// DOCUMENTED (command help, Array): the options at "Press Enter to accept".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptOption {
+    Mode,
+    XNumber,
+    YNumber,
+    ZNumber,
+    XSpacing,
+    YSpacing,
+    ZSpacing,
+    Preview,
+}
+
+impl AcceptOption {
+    pub const ALL: [Self; 8] = [
+        Self::Mode,
+        Self::XNumber,
+        Self::YNumber,
+        Self::ZNumber,
+        Self::XSpacing,
+        Self::YSpacing,
+        Self::ZSpacing,
+        Self::Preview,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mode => "Mode",
+            Self::XNumber => "XNumber",
+            Self::YNumber => "YNumber",
+            Self::ZNumber => "ZNumber",
+            Self::XSpacing => "XSpacing",
+            Self::YSpacing => "YSpacing",
+            Self::ZSpacing => "ZSpacing",
+            Self::Preview => "Preview",
+        }
+    }
+
+    /// The unique option `word` abbreviates (case-insensitive prefix), or why not.
+    fn find(word: &str) -> Result<Self, String> {
+        let w = word.to_ascii_lowercase();
+        if let Some(o) = Self::ALL
+            .iter()
+            .find(|o| o.name().to_ascii_lowercase() == w)
+        {
+            return Ok(*o);
+        }
+        let hits: Vec<Self> = Self::ALL
+            .iter()
+            .copied()
+            .filter(|o| o.name().to_ascii_lowercase().starts_with(&w))
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!("{NAME}: press Enter to accept")),
+            _ => Err(format!("{NAME}: {word:?} is ambiguous")),
+        }
+    }
+
+    fn axis(self) -> usize {
+        match self {
+            Self::XNumber | Self::XSpacing => 0,
+            Self::YNumber | Self::YSpacing => 1,
+            _ => 2,
+        }
+    }
 }
 
 impl Default for ArrayState {
@@ -158,6 +232,157 @@ impl ArrayState {
             roles: vec![Role::Select, Role::CountX, Role::CountY, Role::CountZ],
             spacings: [None; 3],
             corner: None,
+            fill: false,
+            preview: true,
+            pending: None,
+        }
+    }
+
+    /// `Preview=Yes` at the accept step, with no value sub-prompt open.
+    pub fn previews(&self, protocol: &Protocol) -> bool {
+        self.preview && self.pending.is_none() && self.role(protocol) == Role::Accept
+    }
+
+    /// The value an accept option shows (and its sub-prompt's Enter default).
+    fn option_value(&self, o: AcceptOption) -> String {
+        let counts = self.counts.unwrap_or(self.last);
+        match o {
+            AcceptOption::Mode => (if self.fill { "Fill" } else { "UnitCell" }).into(),
+            AcceptOption::Preview => (if self.preview { "Yes" } else { "No" }).into(),
+            AcceptOption::XNumber | AcceptOption::YNumber | AcceptOption::ZNumber => {
+                counts[o.axis()].to_string()
+            }
+            _ => {
+                let i = o.axis();
+                let s = self.spacings[i].unwrap_or(0.0);
+                let n = f64::from(counts[i]);
+                text::format_g(if self.fill { s * (n - 1.0).max(0.0) } else { s })
+            }
+        }
+    }
+
+    /// The accept prompt with its options (OURS layout: every option on one line).
+    fn accept_label(&self) -> String {
+        if let Some(o) = self.pending {
+            return format!("{} <{}>:", o.name(), self.option_value(o));
+        }
+        let opts: Vec<String> = AcceptOption::ALL
+            .iter()
+            .map(|&o| format!("{}={}", o.name(), self.option_value(o)))
+            .collect();
+        format!("{} ( {} ):", &ACCEPT[..ACCEPT.len() - 1], opts.join("  "))
+    }
+
+    /// A typed accept-step line: an option, `Option=value`, or a pending option's value.
+    fn accept_text(&mut self, raw: &str, ctx: &Context<'_>) -> Step {
+        if let Some(o) = self.pending.take() {
+            if raw.is_empty() {
+                return Step::stay(None);
+            }
+            return self.set_option(o, raw, ctx);
+        }
+        let (word, value) = match raw.split_once('=') {
+            Some((w, v)) => (w.trim(), Some(v.trim())),
+            None => (raw, None),
+        };
+        let o = match AcceptOption::find(word) {
+            Ok(o) => o,
+            Err(why) => return Step::stay(Some(why)),
+        };
+        match (o, value) {
+            (AcceptOption::Mode, None) => {
+                self.fill = !self.fill;
+                Step::stay(None)
+            }
+            (AcceptOption::Preview, None) => {
+                self.preview = !self.preview;
+                Step::stay(None)
+            }
+            (_, None) => {
+                self.pending = Some(o);
+                Step::stay(None)
+            }
+            (_, Some(v)) => self.set_option(o, v, ctx),
+        }
+    }
+
+    fn set_option(&mut self, o: AcceptOption, value: &str, ctx: &Context<'_>) -> Step {
+        let yes_no = |v: &str| match v.to_ascii_lowercase().as_str() {
+            "yes" | "y" | "true" => Some(true),
+            "no" | "n" | "false" => Some(false),
+            _ => None,
+        };
+        match o {
+            AcceptOption::Mode => match value.to_ascii_lowercase().as_str() {
+                v if "unitcell".starts_with(v) && !v.is_empty() => self.fill = false,
+                v if "fill".starts_with(v) && !v.is_empty() => self.fill = true,
+                _ => return Step::stay(Some(format!("{NAME}: Mode is UnitCell or Fill"))),
+            },
+            AcceptOption::Preview => match yes_no(value) {
+                Some(b) => self.preview = b,
+                None => return Step::stay(Some(format!("{NAME}: Preview is Yes or No"))),
+            },
+            AcceptOption::XNumber | AcceptOption::YNumber | AcceptOption::ZNumber => {
+                let v = match text::parse_number(value, ctx.model_unit) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return Step::stay(Some(format!("{} is not a number", text::repr(value))))
+                    }
+                };
+                if v != v.trunc() || v < 1.0 || v > f64::from(u32::MAX) {
+                    return Step::stay(Some("Number must be bigger than or equal to 1".into()));
+                }
+                self.set_count(o.axis(), v as u32);
+            }
+            _ => {
+                let v = match text::parse_number(value, ctx.model_unit) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return Step::stay(Some(format!("{} is not a number", text::repr(value))))
+                    }
+                };
+                let i = o.axis();
+                let n = f64::from(self.counts.unwrap_or(self.last)[i]);
+                let v = if self.fill {
+                    if n < 2.0 {
+                        return Step::stay(Some(format!(
+                            "{NAME}: Fill needs more than one copy along that axis"
+                        )));
+                    }
+                    v / (n - 1.0)
+                } else {
+                    v
+                };
+                match validate_spacing(v) {
+                    Ok(v) => self.spacings[i] = Some(v),
+                    Err(e) => return Step::stay(Some(refusal(e))),
+                }
+            }
+        }
+        Step::stay(None)
+    }
+
+    /// A count changed at the accept step. `Mode=Fill` keeps the filled distance (the
+    /// spacing divides it again); a newly arrayed axis takes the measured spacing default,
+    /// else (OURS) the first spacing in force.
+    fn set_count(&mut self, i: usize, n: u32) {
+        let mut counts = self.counts.unwrap_or(self.last);
+        let old = counts[i];
+        counts[i] = n;
+        if self.fill && old > 1 && n > 1 {
+            if let Some(s) = self.spacings[i] {
+                self.spacings[i] = Some(s * f64::from(old - 1) / f64::from(n - 1));
+            }
+        }
+        self.counts = Some(counts);
+        self.last = counts;
+        if n > 1 && self.spacings[i].is_none() {
+            let axis = [SpacingAxis::X, SpacingAxis::Y, SpacingAxis::Z][i];
+            let [sx, sy, _] = self.spacings;
+            self.spacings[i] =
+                resolve_default_spacing(counts[0], counts[1], counts[2], axis, sx, sy)
+                    .ok()
+                    .or_else(|| self.spacings.iter().flatten().next().copied());
         }
     }
 
@@ -192,6 +417,9 @@ impl ArrayState {
             .roles
             .iter()
             .map(|&role| {
+                if role == Role::Accept {
+                    return (self.accept_label(), role.kind());
+                }
                 let label = role.label();
                 let default = match role {
                     Role::CountX | Role::CountY | Role::CountZ => {
@@ -264,8 +492,8 @@ impl ArrayState {
                 }
                 step
             }
-            Role::Accept if raw.is_empty() => Step::execute(),
-            Role::Accept => Step::stay(Some(format!("{NAME}: press Enter to accept"))),
+            Role::Accept if raw.is_empty() && self.pending.is_none() => Step::execute(),
+            Role::Accept => self.accept_text(raw, ctx),
             _ if raw.is_empty() => match self.spacing_default(role) {
                 Some(v) => self.spacing(protocol, role, v),
                 None => Self::cancel(),
@@ -401,6 +629,9 @@ impl ArrayState {
         let [nx, ny, nz] = counts;
         if u64::from(nx) * u64::from(ny) * u64::from(nz) < 2 {
             return Err("Array: 1 x 1 x 1 is only the original -- nothing was created".into());
+        }
+        if (0..3).any(|i| counts[i] > 1 && self.spacings[i].is_none()) {
+            return Err(refusal(ArrayLinearError::ZeroSpacing));
         }
         let s = self.spacings.map(|v| v.unwrap_or(0.0));
         let offsets = compute_linear_offsets(counts, s, ctx_axes).map_err(refusal)?;
