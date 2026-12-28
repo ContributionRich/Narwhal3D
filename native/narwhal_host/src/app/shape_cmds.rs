@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 27] = [
+pub(super) const NAMES: [&str; 28] = [
     "CutPlane",
     "NetworkSrf",
     "CurvatureGraph",
@@ -47,6 +47,7 @@ pub(super) const NAMES: [&str; 27] = [
     "CopyHole",
     "MirrorHole",
     "RotateHole",
+    "ArrayHole",
     "ShowDir",
     "ShowDirOff",
     "FitCrv",
@@ -60,7 +61,10 @@ pub(super) const NAMES: [&str; 27] = [
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
 fn hole_cmd(name: &str) -> bool {
-    matches!(name, "MoveHole" | "CopyHole" | "MirrorHole" | "RotateHole")
+    matches!(
+        name,
+        "MoveHole" | "CopyHole" | "MirrorHole" | "RotateHole" | "ArrayHole"
+    )
 }
 
 /// ExtractCurvatureGraph / CreateUVCrv (`graph_uv`): pick objects, then they run.
@@ -195,7 +199,7 @@ fn unit(a: P3) -> P3 {
     mul(a, 1.0 / len(a))
 }
 
-fn py_g(v: f64) -> String {
+pub(super) fn py_g(v: f64) -> String {
     narwhal_pure_core::coords_message::py_format_g(if v == 0.0 { 0.0 } else { v })
 }
 
@@ -1823,6 +1827,7 @@ impl App {
             "CopyHole" => HostCmd::CopyHole,
             "MirrorHole" => HostCmd::MirrorHole,
             "RotateHole" => HostCmd::RotateHole,
+            "ArrayHole" => HostCmd::ArrayHole,
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,

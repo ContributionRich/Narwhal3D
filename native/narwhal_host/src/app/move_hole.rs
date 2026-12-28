@@ -40,7 +40,7 @@ const IDENTITY: M4 = [
 ];
 
 /// Coaxiality / equal-radius tolerance (relative, unit vectors and model units).
-const TOL: f64 = 1e-7;
+pub(super) const TOL: f64 = 1e-7;
 
 /// MoveHole / CopyHole state of a run.
 #[derive(Clone, Debug, Default)]
@@ -57,6 +57,8 @@ pub(super) struct State {
     pub copy: bool,
     /// RotateHole: the typed angle (degrees).
     pub angle: Option<f64>,
+    /// ArrayHole: the counts, direction and spacings (`array_hole`).
+    pub array: super::array_hole::Grid,
 }
 
 /// One recorded hole tool in a recipe tree.
@@ -76,23 +78,23 @@ pub(super) struct Tool {
     pub radius: f64,
 }
 
-fn sub(a: P3, b: P3) -> P3 {
+pub(super) fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn mulv(a: P3, s: f64) -> P3 {
+pub(super) fn mulv(a: P3, s: f64) -> P3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn dot(a: P3, b: P3) -> f64 {
+pub(super) fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: P3, b: P3) -> P3 {
+pub(super) fn cross(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn len(a: P3) -> f64 {
+pub(super) fn len(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
 
@@ -194,9 +196,7 @@ fn walk(
         if op == "DIFFERENCE" {
             let mut p = path.clone();
             p.push("b");
-            if let Some(t) = tool_at(b, m, p)? {
-                out.push(t);
-            }
+            cut_tools(b, m, &mut p, out)?;
         } else {
             path.push("b");
             walk(b, m, path, out)?;
@@ -207,6 +207,29 @@ fn walk(
         path.push("a");
         walk(a, m, path, out)?;
         path.pop();
+    }
+    Ok(())
+}
+
+/// The round tools of a subtracted node: the node itself, or the members of a UNION (as
+/// ArrayHole records its copies).
+fn cut_tools(
+    node: &Value,
+    parent: M4,
+    path: &mut Vec<&'static str>,
+    out: &mut Vec<Tool>,
+) -> Result<(), String> {
+    if let Some(t) = tool_at(node, parent, path.clone())? {
+        out.push(t);
+    } else if kind(node) == "boolean" && node["op"] == "UNION" {
+        let m = mul4(&parent, &xform_of(node)?);
+        for side in ["b", "a"] {
+            if let Some(n) = node.get(side) {
+                path.push(side);
+                cut_tools(n, m, path, out)?;
+                path.pop();
+            }
+        }
     }
     Ok(())
 }
@@ -293,15 +316,77 @@ pub(super) fn copied(
     for v in vs {
         for &k in holes {
             let t = tools.get(k).ok_or("the hole is no longer in the recipe")?;
-            let mut copy = node_mut(&mut tree.clone(), &t.path)
-                .ok_or("the hole is no longer in the recipe")?
-                .clone();
-            copy["xform"] = serde_json::json!(t.world.to_vec());
-            translate_node(&mut copy, in_plane(*v, t.axis))?;
+            let copy = placed(tree, t, *v)?;
             out = serde_json::json!({"kind": "boolean", "op": "DIFFERENCE", "a": out, "b": copy});
         }
     }
     Ok(out)
+}
+
+/// A copy of the tool `t` of `tree` in world placement, moved by world `v` (projected
+/// perpendicular to the hole axis).
+pub(super) fn placed(tree: &Value, t: &Tool, v: P3) -> Result<Value, String> {
+    let mut copy = t
+        .path
+        .iter()
+        .try_fold(tree, |n, k| n.get(*k))
+        .ok_or("the hole is no longer in the recipe")?
+        .clone();
+    copy["xform"] = serde_json::json!(t.world.to_vec());
+    translate_node(&mut copy, in_plane(v, t.axis))?;
+    Ok(copy)
+}
+
+/// The tree without the tools `holes`: a boolean left with one operand becomes that
+/// operand, in its place. `None` when nothing is left or a placement is malformed.
+pub(super) fn without(tree: &Value, tools: &[Tool], holes: &[usize]) -> Option<Value> {
+    fn prune(node: &Value, path: &mut Vec<&'static str>, gone: &[&[&str]]) -> Option<Value> {
+        if gone.contains(&path.as_slice()) {
+            return None;
+        }
+        if kind(node) != "boolean" {
+            return Some(node.clone());
+        }
+        let mut side = |k: &'static str| {
+            path.push(k);
+            let n = node.get(k).and_then(|n| prune(n, path, gone));
+            path.pop();
+            n
+        };
+        match (side("a"), side("b")) {
+            (Some(a), Some(b)) => {
+                let mut out = node.clone();
+                out["a"] = a;
+                out["b"] = b;
+                Some(out)
+            }
+            (Some(mut one), None) | (None, Some(mut one)) => {
+                let m = mul4(&xform_of(node).ok()?, &xform_of(&one).ok()?);
+                one["xform"] = serde_json::json!(m.to_vec());
+                Some(one)
+            }
+            (None, None) => None,
+        }
+    }
+    let gone: Vec<&[&str]> = holes
+        .iter()
+        .filter_map(|k| tools.get(*k))
+        .map(|t| t.path.as_slice())
+        .collect();
+    prune(tree, &mut Vec::new(), &gone)
+}
+
+/// The hole of `tree` picked at `q` (see [`pick`]); a tree without round holes is refused.
+pub(super) fn hole_at(tree: &Value, q: P3) -> Result<Option<Vec<usize>>, String> {
+    let ts = tools(tree)?;
+    if ts.iter().all(|t| t.cone) {
+        return Err(
+            "has no hole cut by a recorded cylinder tool -- moving such \
+                    holes is not implemented yet"
+                .into(),
+        );
+    }
+    Ok(pick(&ts, q))
 }
 
 /// The common hole direction of `holes`, refused when they differ.
@@ -499,6 +584,9 @@ pub(super) fn prompt(name: &str, s: &State) -> String {
     if turn_cmd(name) {
         return turn_prompt(name, s);
     }
+    if name == super::array_hole::NAME {
+        return super::array_hole::prompt(!s.holes.is_empty(), &s.array);
+    }
     let verb = if name == "CopyHole" { "copy" } else { "move" };
     if s.from.is_none() {
         if s.holes.is_empty() {
@@ -547,6 +635,9 @@ impl App {
 
     /// A point while a MoveHole / CopyHole runs: a hole, the base point or a target.
     pub(super) fn hole_point(&mut self, name: &'static str, solid: &str, q: P3) -> Changed {
+        if name == super::array_hole::NAME {
+            return self.array_hole_point(solid, q);
+        }
         let mut st = self.shapec_hole_state().unwrap_or_default();
         if turn_cmd(name) && (st.done || st.from.is_some()) {
             if st.from.is_none() {
@@ -563,17 +654,9 @@ impl App {
             return self.shapec_reask_quiet();
         }
         if st.from.is_none() {
-            let found = self.hole_tree(solid).and_then(|(_, tree)| {
-                let ts = tools(&tree)?;
-                if ts.iter().all(|t| t.cone) {
-                    return Err(
-                        "has no hole cut by a recorded cylinder tool -- moving such \
-                                holes is not implemented yet"
-                            .into(),
-                    );
-                }
-                Ok(pick(&ts, q))
-            });
+            let found = self
+                .hole_tree(solid)
+                .and_then(|(_, tree)| hole_at(&tree, q));
             match found {
                 Ok(Some(h)) => {
                     if h.iter().all(|k| st.holes.contains(k)) {
@@ -608,6 +691,9 @@ impl App {
 
     /// Enter while a MoveHole / CopyHole runs.
     pub(super) fn hole_enter(&mut self, name: &'static str, solid: &str) -> Changed {
+        if name == super::array_hole::NAME {
+            return self.array_hole_enter(solid);
+        }
         let mut st = self.shapec_hole_state().unwrap_or_default();
         if turn_cmd(name) && !st.done && st.from.is_none() && !st.holes.is_empty() {
             st.done = true;
@@ -623,6 +709,9 @@ impl App {
     /// A typed word while a MoveHole / CopyHole / MirrorHole / RotateHole runs: the
     /// Copy option and RotateHole's typed angle; anything else is not implemented yet.
     pub(super) fn hole_word(&mut self, name: &'static str, solid: &str, word: &str) -> Changed {
+        if name == super::array_hole::NAME {
+            return self.array_hole_word(solid, word);
+        }
         let mut st = self.shapec_hole_state().unwrap_or_default();
         if turn_cmd(name) {
             let w = word.to_ascii_lowercase();
