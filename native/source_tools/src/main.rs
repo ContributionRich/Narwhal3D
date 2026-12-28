@@ -123,6 +123,9 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("windows-release") {
         std::process::exit(windows_assemble::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("macos-release") {
+        std::process::exit(narwhal_source_tools::macos_release::main(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("json-check") {
         std::process::exit(narwhal_source_tools::strict_json::check_files_cli(
             &args[1..],
