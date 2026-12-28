@@ -76,6 +76,9 @@ mod gcon;
 // ShowEnds (#1457): a child module, so it shares this module's running-tool state.
 #[path = "show_ends.rs"]
 mod show_ends;
+// PointDeviation (#1536): a child module, so it shares this module's running-tool state.
+#[path = "point_deviation.rs"]
+pub(crate) mod point_deviation;
 // RemoveMultiKnot (#91): a child module, so it shares this module's running-tool state.
 #[path = "remove_multi_knot.rs"]
 mod remove_multi_knot;
@@ -155,6 +158,7 @@ pub(super) enum Kind {
     ExtractMeshEdges,
     TiltView,
     ShowEnds,
+    PointDeviation,
     MeshPolyline,
     MeshTorus,
     MergeSrf,
@@ -175,7 +179,7 @@ pub(super) enum Kind {
     Face3D,
 }
 
-const NAMES: [(&str, Kind); 66] = [
+const NAMES: [(&str, Kind); 67] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -224,6 +228,7 @@ const NAMES: [(&str, Kind); 66] = [
     ("ExtractMeshEdges", Kind::ExtractMeshEdges),
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
+    ("PointDeviation", Kind::PointDeviation),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshTorus", Kind::MeshTorus),
     ("MergeSrf", Kind::MergeSrf),
@@ -335,6 +340,8 @@ pub(super) struct Running {
     tilt: Option<tilt_view::Session>,
     /// ShowEnds' curves and what is shown of them.
     show_ends: show_ends::Session,
+    /// PointDeviation's points, limits and hairs.
+    point_deviation: point_deviation::Session,
     /// CenterMark's options.
     cmark: center_mark_cmd::Options,
     /// MergeSrf: its options and the document's tolerance.
@@ -800,6 +807,7 @@ impl Kind {
             Kind::TiltView => tilt_view::options(r),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::ShowEnds => r.show_ends.options(),
+            Kind::PointDeviation => r.point_deviation.options(r.document_tolerance),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
             Kind::Face3D => r.face3d.options(),
@@ -951,6 +959,8 @@ impl Kind {
             Kind::TiltView => tilt_view::prompt(r),
             // OURS prompts (#1457).
             Kind::ShowEnds => r.show_ends.prompt(),
+            // OURS prompts (#1536).
+            Kind::PointDeviation => r.point_deviation.prompt(),
             // OURS prompt (#1455).
             Kind::MeshPolyline => "Select closed polylines to mesh:",
             // NEW (OURS prompt, #1214).
@@ -1198,6 +1208,7 @@ impl App {
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
             show_ends: Default::default(),
+            point_deviation: Default::default(),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
@@ -1262,6 +1273,10 @@ impl App {
             Kind::ShowEnds if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.show_ends_objects(&ids));
+            }
+            Kind::PointDeviation if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.point_deviation_objects(&ids));
             }
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
             Kind::MeshFromLines if !ids.is_empty() => {
@@ -1505,6 +1520,9 @@ impl App {
             return quiet();
         }
         if r.kind == Kind::ShowEnds && !r.show_ends.picks() {
+            return quiet();
+        }
+        if r.kind == Kind::PointDeviation && !r.point_deviation.picks() {
             return quiet();
         }
         if let (Kind::RemoveKnot, Some(id)) = (r.kind, r.first) {
@@ -1772,6 +1790,7 @@ impl App {
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
+            Kind::PointDeviation => self.point_deviation_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
@@ -1896,6 +1915,15 @@ impl App {
         }
         if kind == Kind::ShowEnds && self.show_ends_goes_back(&text) {
             return self.show_ends_input(&text);
+        }
+        if kind == Kind::PointDeviation {
+            let picks = self
+                .crv_tool
+                .as_ref()
+                .is_some_and(|r| r.point_deviation.picks());
+            if !picks || (text.is_empty() && self.scene.selected.is_empty()) {
+                return self.point_deviation_input(&text);
+            }
         }
         let r = self.crv_tool.as_ref().expect("running");
         if kind == Kind::Fair && r.first.is_some() {
@@ -2022,6 +2050,7 @@ impl App {
                 quiet()
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
+            (Kind::PointDeviation, _) => self.point_deviation_option(opt, value),
             (Kind::MeshFromLines, _) => {
                 if let Err(e) = r.mesh_from_lines.set(opt, value) {
                     return self.curve_tool_say(e, false);

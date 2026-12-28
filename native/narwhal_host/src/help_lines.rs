@@ -218,6 +218,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("PointsOff", "Turn off the display of control points."),
     ("PointsOn", "Display the control points of the selected objects."),
     ("Polygon", "Draw a regular polygon. Set NumSides, then pick its center and corner."),
+    ("PointDeviation", "Measure the distances from point objects to curves, surfaces and solids."),
     ("PolygonCount", "Report how many polygons the selected meshes have."),
     ("Polyline", "Draw a polyline. Enter points; empty input finishes."),
     ("Print", "Print the active viewport as vectors to PDF, AI, SVG, DXF, or CDR. Press Enter to choose the file."),
