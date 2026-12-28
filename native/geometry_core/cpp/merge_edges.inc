@@ -11,6 +11,10 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <NCollection_DataMap.hxx>
+#include <Precision.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <algorithm>
 
 namespace {
 struct MergeEdgesRefusal {};
@@ -80,6 +84,169 @@ extern "C" std::int32_t narwhal_occt_adapter_merge_edges(
     return copy_serialized(stream.str(), output, capacity, required);
   } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
   } catch (const MergeEdgesRefusal&) { return kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// OURS: SplitEdge, the inverse of MergeEdge. One edge is divided at picked points: every piece
+// is a copy of the edge (the same 3D curve and the same pcurves) with a shorter parameter
+// range, and takes the place of the edge, in walking order, in every wire that has it (both
+// uses of a seam). Surfaces, curves, the other edges and the face order are untouched.
+namespace {
+struct SplitEdgeRefusal {};
+
+// What became of a picked point (`statuses`).
+constexpr std::uint8_t kSplitPointUsed = 0;
+constexpr std::uint8_t kSplitPointAtEnd = 1;
+constexpr std::uint8_t kSplitPointOffEdge = 2;
+constexpr std::uint8_t kSplitPointRepeated = 3;
+
+// `shape` with `edge` replaced by `pieces` (given for the FORWARD edge) in every container.
+// Shapes without the edge are returned as they are; `done` keeps shared sub-shapes shared.
+TopoDS_Shape with_split_edge(const TopoDS_Shape& shape, const TopoDS_Edge& edge,
+                             const std::vector<TopoDS_Edge>& pieces,
+                             NCollection_DataMap<TopoDS_Shape, TopoDS_Shape,
+                                                 TopTools_ShapeMapHasher>& done) {
+  if (shape.ShapeType() == TopAbs_EDGE || shape.ShapeType() == TopAbs_VERTEX) return shape;
+  if (done.IsBound(shape)) return done.Find(shape).Oriented(shape.Orientation());
+  const TopoDS_Shape forward = shape.Oriented(TopAbs_FORWARD);
+  std::vector<TopoDS_Shape> children;
+  bool changed = false;
+  for (TopoDS_Iterator it(forward); it.More(); it.Next()) {
+    const TopoDS_Shape& child = it.Value();
+    if (child.IsSame(edge)) {
+      changed = true;
+      const TopAbs_Orientation orientation = child.Orientation();
+      for (std::size_t i = 0; i < pieces.size(); ++i) {
+        const std::size_t k = orientation == TopAbs_REVERSED ? pieces.size() - 1 - i : i;
+        children.push_back(pieces[k].Oriented(orientation));
+      }
+      continue;
+    }
+    children.push_back(with_split_edge(child, edge, pieces, done));
+    changed = changed || !children.back().IsSame(child);
+  }
+  TopoDS_Shape result = forward;
+  if (changed) {
+    BRep_Builder builder;
+    result = forward.EmptyCopied();
+    if (shape.ShapeType() == TopAbs_FACE)
+      builder.NaturalRestriction(TopoDS::Face(result),
+                                 BRep_Tool::NaturalRestriction(TopoDS::Face(forward)));
+    for (const TopoDS_Shape& child : children) builder.Add(result, child);
+    result.Closed(shape.Closed());
+  }
+  done.Bind(shape, result);
+  return result.Oriented(shape.Orientation());
+}
+
+TopoDS_Shape split_edge_candidate(const TopoDS_Shape& source, std::uint32_t index,
+                                  const double* points, std::size_t count, double tolerance,
+                                  std::uint8_t* statuses) {
+  exact_shape_budget(source);
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(source, TopAbs_EDGE, edges);
+  if (index >= static_cast<std::uint32_t>(edges.Extent())) throw SplitEdgeRefusal{};
+  const TopoDS_Edge edge =
+      TopoDS::Edge(edges(static_cast<int>(index) + 1).Oriented(TopAbs_FORWARD));
+  // One range for the 3D curve and every pcurve is what lets a parameter divide them all.
+  if (BRep_Tool::Degenerated(edge) || !BRep_Tool::IsGeometric(edge) ||
+      !BRep_Tool::SameParameter(edge) || !BRep_Tool::SameRange(edge))
+    throw SplitEdgeRefusal{};
+  double first = 0.0, last = 0.0;
+  const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+  TopoDS_Vertex start, end;
+  TopExp::Vertices(edge, start, end);
+  if (curve.IsNull() || start.IsNull() || end.IsNull()) throw SplitEdgeRefusal{};
+  const double reach = std::max(tolerance, Precision::Confusion());
+  std::vector<double> at;
+  bool off = false;
+  for (std::size_t i = 0; i < count; ++i) {
+    const gp_Pnt point(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+    double best = first, distance = point.Distance(curve->Value(first));
+    const auto nearer = [&](double t, double d) {
+      if (d < distance) { best = t; distance = d; }
+    };
+    nearer(last, point.Distance(curve->Value(last)));
+    const GeomAPI_ProjectPointOnCurve foot(point, curve, first, last);
+    if (foot.NbPoints() > 0) nearer(foot.LowerDistanceParameter(), foot.LowerDistance());
+    const gp_Pnt on = curve->Value(best);
+    statuses[i] = kSplitPointUsed;
+    if (distance > reach) {
+      statuses[i] = kSplitPointOffEdge;
+      off = true;
+    } else if (on.Distance(BRep_Tool::Pnt(start)) <= reach ||
+               on.Distance(BRep_Tool::Pnt(end)) <= reach) {
+      statuses[i] = kSplitPointAtEnd;
+    } else if (std::any_of(at.begin(), at.end(),
+                           [&](double t) { return on.Distance(curve->Value(t)) <= reach; })) {
+      statuses[i] = kSplitPointRepeated;
+    } else {
+      at.push_back(best);
+    }
+  }
+  if (off || at.empty()) throw SplitEdgeRefusal{};
+  std::sort(at.begin(), at.end());
+
+  BRep_Builder builder;
+  std::vector<TopoDS_Edge> pieces;
+  TopoDS_Vertex from = start;
+  double low = first;
+  for (std::size_t i = 0; i <= at.size(); ++i) {
+    const double high = i < at.size() ? at[i] : last;
+    TopoDS_Vertex to = end;
+    if (i < at.size())
+      builder.MakeVertex(to, curve->Value(high),
+                         std::max(BRep_Tool::Tolerance(edge), Precision::Confusion()));
+    TopoDS_Edge piece = TopoDS::Edge(edge.EmptyCopied());
+    builder.Add(piece, from.Oriented(TopAbs_FORWARD));
+    builder.Add(piece, to.Oriented(TopAbs_REVERSED));
+    builder.Range(piece, low, high);
+    pieces.push_back(piece);
+    from = to;
+    low = high;
+  }
+
+  NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> done;
+  const TopoDS_Shape result = with_split_edge(source, edge, pieces, done);
+  BRepTools::Clean(result);
+  TopTools_IndexedDataMapOfShapeListOfShape faces_before, faces_after;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, faces_before);
+  TopExp::MapShapesAndUniqueAncestors(result, TopAbs_EDGE, TopAbs_FACE, faces_after);
+  const int added = static_cast<int>(at.size());
+  for (const TopoDS_Edge& piece : pieces) {
+    if (!faces_after.Contains(piece) ||
+        faces_after.FindFromKey(piece).Extent() != faces_before.FindFromKey(edge).Extent())
+      throw SplitEdgeRefusal{};
+  }
+  if (count_sub(result, TopAbs_EDGE) != edges.Extent() + added ||
+      count_sub(result, TopAbs_VERTEX) != count_sub(source, TopAbs_VERTEX) + added ||
+      count_sub(result, TopAbs_FACE) != count_sub(source, TopAbs_FACE) ||
+      !BRepCheck_Analyzer(result, true).IsValid())
+    throw SplitEdgeRefusal{};
+  return result;
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_split_edge(
+    const std::uint8_t* input, std::size_t length, std::uint32_t edge, const double* points,
+    std::size_t count, double tolerance, std::uint32_t format, std::uint8_t* statuses,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || points == nullptr || count == 0 || statuses == nullptr ||
+      required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  std::fill_n(statuses, count, kSplitPointUsed);
+  try {
+    const TopoDS_Shape split = split_edge_candidate(deserialize_shape(input, length), edge, points,
+                                                    count, tolerance, statuses);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(split, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const SplitEdgeRefusal&) { return kPolicyRefused;
   } catch (const std::invalid_argument&) { return kMalformedBrep;
   } catch (const Standard_Failure&) { return kKernelFailure;
   } catch (...) { return kUnexpectedFailure; }

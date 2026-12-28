@@ -65,6 +65,7 @@ mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
 mod face_split_merge;
+mod split_edge;
 mod facecmds;
 mod fillholes;
 mod fin;
@@ -999,7 +1000,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 265] = [
+pub const HOST_RUN_COMMANDS: [&str; 266] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1012,6 +1013,7 @@ pub const HOST_RUN_COMMANDS: [&str; 265] = [
     // MergeCoplanarFace, SplitFace, CutVolume (#1503-#1505): `face_split_merge`.
     "MergeCoplanarFace",
     "SplitFace",
+    "SplitEdge",
     "CutVolume",
     "Connect",
     "GCon",
@@ -1324,7 +1326,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 265] = [
+pub const HOST_DISPATCH_KEYS: [&str; 266] = [
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1352,6 +1354,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 265] = [
     "mergeallcoplanarfaces",
     "mergecoplanarface",
     "splitface",
+    "splitedge",
     "untrim",
     "silhouette",
     "connect",
@@ -6063,6 +6066,13 @@ impl App {
                     if let Some(s) = snap::project(cam, *v).filter(|s| inside(*s)) {
                         marks.part_points.push(s);
                     }
+                }
+            }
+        }
+        for cam in cams {
+            for v in self.split_edge_picked() {
+                if let Some(s) = snap::project(cam, *v).filter(|s| cam.contains(s.0, s.1)) {
+                    marks.part_points.push(s);
                 }
             }
         }

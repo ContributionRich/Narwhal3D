@@ -257,6 +257,10 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
  * shell master, BinTools at format 1..4; kept faces untouched; invalid results refused (-7). */
 int64_t narwhal_geometry_core_delete_faces_v1(const uint8_t*, size_t, const uint32_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_merge_edges_v1(const uint8_t*, size_t, uint32_t, uint32_t, uint32_t, uint8_t*, size_t);
+/* SplitEdge (OURS): edge (0-based) of the master divided at points[0..count) (xyz, each within tolerance
+ * of the edge) into edges on the same curve; statuses[0..count): 0 used, 1 at an end of the edge, 2 off
+ * the edge, 3 repeated. Nothing to split, a point off the edge or an invalid result is refused (-7). */
+int64_t narwhal_geometry_core_split_edge_v1(const uint8_t*, size_t, uint32_t, const double*, size_t, double, uint32_t, uint8_t*, uint8_t*, size_t);
 /* Face edits (OURS): op 1 border edges, 2 untrim, 3 merge coplanar, 4 remove holes of faces[0..count),
  * 5 untrim the loop of edge faces[0], 6 that loop's edges
  * (0-based MapShapes order; limit = largest hole loop length, <= 0 all); BinTools at format 1..4; refusals -7. */

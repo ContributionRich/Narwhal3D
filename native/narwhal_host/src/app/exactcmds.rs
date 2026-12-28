@@ -53,9 +53,10 @@ pub(super) enum Kind {
     MergeCoplanarFace,
     SplitFace,
     CutVolume,
+    SplitEdge,
 }
 
-const NAMES: [(&str, Kind); 13] = [
+const NAMES: [(&str, Kind); 14] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("MergeEdge", Kind::MergeEdge),
@@ -69,6 +70,7 @@ const NAMES: [(&str, Kind); 13] = [
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
     ("SplitFace", Kind::SplitFace),
     ("CutVolume", Kind::CutVolume),
+    ("SplitEdge", Kind::SplitEdge),
 ];
 
 impl Kind {
@@ -114,6 +116,8 @@ pub(super) enum Step {
     /// CutVolume: the closed object, then the cutting box.
     CutObject,
     CutBox(hd::Id),
+    /// SplitEdge: the points on the picked edge.
+    EdgePoints,
 }
 
 pub(super) struct Running {
@@ -121,8 +125,10 @@ pub(super) struct Running {
     pub(super) step: Step,
     /// ExtractSrf: (object, 0-based face) picked.
     pub(super) faces: Vec<(hd::Id, u32)>,
-    /// MergeEdge: (object, 0-based edge) picked so far.
-    edges: Vec<(hd::Id, u32)>,
+    /// MergeEdge, SplitEdge: (object, 0-based edge) picked so far.
+    pub(super) edges: Vec<(hd::Id, u32)>,
+    /// SplitEdge: the points picked on the edge.
+    pub(super) points: Vec<P3>,
     /// Contour: the objects.
     pub(super) set: Vec<hd::Id>,
     copy: bool,
@@ -155,7 +161,7 @@ pub(super) fn edited() -> Changed {
     }
 }
 
-fn typed_point(text: &str) -> Option<P3> {
+pub(super) fn typed_point(text: &str) -> Option<P3> {
     let v: Vec<f64> = text
         .split(',')
         .filter_map(|t| t.trim().parse().ok())
@@ -255,6 +261,7 @@ impl App {
             step: Step::Objects,
             faces: Vec::new(),
             edges: Vec::new(),
+            points: Vec::new(),
             set: Vec::new(),
             copy: false,
             output_input: true,
@@ -297,6 +304,11 @@ impl App {
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
+            // NEW (#1534): one edge, then points on it.
+            Kind::SplitEdge => {
+                r.step = Step::Edges;
+                return Some(self.split_edge_start(r));
+            }
             Kind::Contour => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
@@ -335,6 +347,8 @@ impl App {
                  ( InternalEdges=No ):"
                     .into()
             }
+            Step::Edges if r.kind == Kind::SplitEdge => "Select edge to split:".into(),
+            Step::EdgePoints => "Points on edge to split. Press Enter when done:".into(),
             Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
             Step::Edges => "Select adjacent edge to merge:".into(),
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
@@ -346,7 +360,9 @@ impl App {
 
     pub(super) fn exc_step_kind(&self) -> Option<StepKind> {
         match self.exc.as_ref()?.step {
-            Step::Base | Step::Direction(_) | Step::SplitPoint(..) => Some(StepKind::Point),
+            Step::Base | Step::Direction(_) | Step::SplitPoint(..) | Step::EdgePoints => {
+                Some(StepKind::Point)
+            }
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
             Step::Faces | Step::Edges | Step::CutObject | Step::CutBox(_) => None,
@@ -406,6 +422,10 @@ impl App {
             return Changed::default();
         };
         match step {
+            Step::Edges if self.exc.as_ref().is_some_and(|r| r.kind == Kind::SplitEdge) => {
+                self.split_edge_click(x, y)
+            }
+            Step::EdgePoints => self.split_edge_point_click(x, y),
             Step::Edges => {
                 let hit = self.edge_at(x, y).and_then(|(name, i)| {
                     let o = self
@@ -520,6 +540,8 @@ impl App {
             return Changed::default();
         };
         match r.step {
+            Step::Edges if r.kind == Kind::SplitEdge => self.split_edge_input(text),
+            Step::EdgePoints => self.split_edge_input(text),
             Step::Edges => {
                 if r.kind == Kind::Untrim {
                     return self.untrim_input(text);
