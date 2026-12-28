@@ -1929,6 +1929,21 @@ impl Document {
         occt::merge_edges(bytes, a, b, format)
     }
 
+    /// SplitEdge (OURS): edge `edge` (0-based OCCT edge order) of the master `bytes` divided at
+    /// `points`, each within `tolerance` of the edge, and the number of edges it became
+    /// (geometry_core `split_edge_v1`; needs no document, so a WORKER runs it). Curves and
+    /// surfaces are unchanged. Give the result its document form with
+    /// [`Self::prepare_master_object`] and no recipe: a recipe would rebuild the undivided edge.
+    pub fn edge_split(
+        bytes: &[u8],
+        edge: u32,
+        points: &[[f64; 3]],
+        tolerance: f64,
+        format: u32,
+    ) -> Result<(Vec<u8>, usize)> {
+        occt::split_edge(bytes, edge, points, tolerance, format)
+    }
+
     /// Face-edit (OURS) input: object `id`'s exact master and the document's BinTools
     /// format; `command` names the refusal of an object without a master.
     pub fn master_source(&self, id: Id, command: &str) -> Result<(Arc<[u8]>, u32)> {

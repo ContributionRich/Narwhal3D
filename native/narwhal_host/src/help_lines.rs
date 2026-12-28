@@ -116,6 +116,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MergeEdge", "Join two adjacent edges of a face that form one smooth edge."),
     ("MergeAllCoplanarFaces", "Merge the adjacent faces of a polysurface that lie on one plane."),
     ("MergeCoplanarFace", "Merge two picked adjacent faces of a polysurface that lie on one plane (MergeAllCoplanar: the whole planar region)."),
+    ("SplitEdge", "Split an edge of a surface or polysurface into several edges at picked points."),
     ("SplitFace", "Split one face of a polysurface along its own isocurves through a picked point, exactly."),
     ("CutVolume", "Report the exact volume shared by a closed object and a box."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet."),

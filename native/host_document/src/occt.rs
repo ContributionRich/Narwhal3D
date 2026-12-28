@@ -214,6 +214,18 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_split_edge_v1(
+            input: *const u8,
+            length: usize,
+            edge: u32,
+            points: *const f64,
+            count: usize,
+            tolerance: f64,
+            format: u32,
+            statuses: *mut u8,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_face_edit_v1(
             input: *const u8,
             length: usize,
@@ -657,6 +669,58 @@ pub fn merge_edges(bytes: &[u8], a: u32, b: u32, format: u32) -> Result<Vec<u8>>
 }
 #[cfg(not(has_geometry_core))]
 pub fn merge_edges(_: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// SplitEdge (OURS): the master with edge `edge` (0-based OCCT edge order) divided at `points`
+/// and the number of edges it became (geometry_core `split_edge_v1`, see
+/// `Document::edge_split`). Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn split_edge(
+    bytes: &[u8],
+    edge: u32,
+    points: &[[f64; 3]],
+    tolerance: f64,
+    format: u32,
+) -> Result<(Vec<u8>, usize)> {
+    count_measure();
+    let mut statuses = vec![0u8; points.len()];
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_split_edge_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            edge,
+            points.as_ptr().cast(),
+            points.len(),
+            tolerance,
+            format,
+            statuses.as_mut_ptr(),
+            out,
+            capacity,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(if statuses.contains(&2) {
+            "a point is not on the edge"
+        } else if !statuses.is_empty() && statuses.iter().all(|s| *s == 1) {
+            "the points are ends of the edge already"
+        } else {
+            "the edge cannot be split there (the result would not be valid)"
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok((out, statuses.iter().filter(|s| **s == 0).count() + 1))
+}
+#[cfg(not(has_geometry_core))]
+pub fn split_edge(_: &[u8], _: u32, _: &[[f64; 3]], _: f64, _: u32) -> Result<(Vec<u8>, usize)> {
     Err(Error::new(NOT_BUILT))
 }
 
