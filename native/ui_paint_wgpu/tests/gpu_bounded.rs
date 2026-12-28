@@ -113,8 +113,8 @@ fn paints_reuse_one_vertex_buffer() {
 /// growth, the atlas filling up makes a paint lay everything out after a trim.
 #[test]
 fn glyph_atlas_stays_bounded_beside_kept_text() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    let dev = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = dev.painter(FontSet::bundled().expect("fonts"));
     let with_label = |k: usize| {
         let mut list = frame(k);
         list.ops.push(PaintOp::Rect {
@@ -134,21 +134,21 @@ fn glyph_atlas_stays_bounded_beside_kept_text() {
     };
     let mut kept = 0;
     for k in 0..40 {
-        let (_, st) = gpu
+        let (_, st) = dev
             .render(&mut painter, &with_label(k), [0.0, 0.0, 0.0, 1.0])
             .expect("paint");
         kept += (st.text_prepared < st.text_segments) as usize;
     }
     assert!(kept > 0, "fixture: the label is kept");
-    let Some(warm) = allocated(&gpu) else {
+    let Some(warm) = allocated(&dev) else {
         eprintln!("adapter has no allocator report: skipped");
         return;
     };
     for k in 40..400 {
-        gpu.render(&mut painter, &with_label(k), [0.0, 0.0, 0.0, 1.0])
+        dev.render(&mut painter, &with_label(k), [0.0, 0.0, 0.0, 1.0])
             .expect("paint");
     }
-    let after = allocated(&gpu).unwrap();
+    let after = allocated(&dev).unwrap();
     assert!(
         after <= warm + 16 * 1024 * 1024,
         "GPU memory grew from {warm} to {after} bytes over 360 frames"

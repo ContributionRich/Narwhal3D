@@ -992,7 +992,7 @@ impl Scene {
     /// ([`Renderer::redraw_view_grid`]); the other views keep their pixels.
     pub fn redraw_panes(
         &self,
-        gpu: &Gpu,
+        dev: &Gpu,
         renderer: &Renderer,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
@@ -1007,10 +1007,10 @@ impl Scene {
             .iter()
             .map(|&k| (self.views[k].camera, self.views[k].mode))
             .collect();
-        renderer.prepare_silhouettes(gpu, &cams);
+        renderer.prepare_silhouettes(dev, &cams);
         for k in ks {
             let v = &self.views[k];
-            renderer.redraw_view_grid(gpu, &v.camera, v.mode, v.grid_render(), target, depth);
+            renderer.redraw_view_grid(dev, &v.camera, v.mode, v.grid_render(), target, depth);
         }
     }
 

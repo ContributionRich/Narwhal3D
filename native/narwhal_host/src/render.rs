@@ -2042,7 +2042,7 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_view_grid(
         &self,
-        gpu: &Gpu,
+        dev: &Gpu,
         cam: &Camera,
         mode: Mode,
         grid_settings: GridSettings,
@@ -2050,7 +2050,7 @@ impl Renderer {
         depth: &wgpu::TextureView,
         clear: bool,
     ) {
-        self.draw_view_in(gpu, cam, mode, grid_settings, target, depth, clear, false);
+        self.draw_view_in(dev, cam, mode, grid_settings, target, depth, clear, false);
     }
 
     /// Redraws one pane of a picture this renderer drew last (the same `target`, with no
@@ -2060,14 +2060,14 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub fn redraw_view_grid(
         &self,
-        gpu: &Gpu,
+        dev: &Gpu,
         cam: &Camera,
         mode: Mode,
         grid_settings: GridSettings,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
-        self.draw_view_in(gpu, cam, mode, grid_settings, target, depth, false, true);
+        self.draw_view_in(dev, cam, mode, grid_settings, target, depth, false, true);
     }
 
     #[allow(clippy::too_many_arguments)]

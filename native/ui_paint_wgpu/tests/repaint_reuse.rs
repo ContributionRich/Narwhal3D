@@ -83,9 +83,9 @@ fn frame(turn: usize, readout: &str, rows: usize, cube_first: bool) -> PaintList
 
 #[test]
 fn a_repeated_paint_redoes_only_what_changed_and_looks_the_same() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let dev = OffscreenGpu::new().expect("offscreen adapter");
     let fonts = || FontSet::bundled().expect("fonts");
-    let mut kept = gpu.painter(fonts());
+    let mut kept = dev.painter(fonts());
     let clear = [0.05, 0.05, 0.05, 1.0];
     // (turn, readout, rows, cube first): orbit frames (the cube turns, the readout
     // changes or not), an identical frame, a row more and a row less (text segments and
@@ -104,9 +104,9 @@ fn a_repeated_paint_redoes_only_what_changed_and_looks_the_same() {
     let mut seen = Vec::new();
     for (k, &(turn, readout, rows, first)) in frames.iter().enumerate() {
         let list = frame(turn, readout, rows, first);
-        let (got, st) = gpu.render(&mut kept, &list, clear).expect("paint");
-        let mut fresh = gpu.painter(fonts());
-        let (want, full) = gpu.render(&mut fresh, &list, clear).expect("paint");
+        let (got, st) = dev.render(&mut kept, &list, clear).expect("paint");
+        let mut fresh = dev.painter(fonts());
+        let (want, full) = dev.render(&mut fresh, &list, clear).expect("paint");
         let differ = got
             .pixels
             .iter()
@@ -148,12 +148,12 @@ fn a_repeated_paint_redoes_only_what_changed_and_looks_the_same() {
 #[test]
 fn kept_text_is_laid_out_again_now_and_then() {
     const PARTIAL: usize = 64;
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    let dev = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = dev.painter(FontSet::bundled().expect("fonts"));
     let mut full = Vec::new();
     for k in 0..PARTIAL * 2 + 4 {
         let list = frame(k, &format!("x {k}"), 6, false);
-        let (_, st) = gpu.render(&mut painter, &list, [0.0; 4]).expect("paint");
+        let (_, st) = dev.render(&mut painter, &list, [0.0; 4]).expect("paint");
         if st.text_prepared == st.text_segments {
             full.push(k);
         }
@@ -163,8 +163,8 @@ fn kept_text_is_laid_out_again_now_and_then() {
 
 #[test]
 fn measured_widths_are_shaped_once() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    let dev = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = dev.painter(FontSet::bundled().expect("fonts"));
     let a = painter.measure(0, 12.0, "Perspective").unwrap();
     let shaped = painter.shapes();
     for _ in 0..10 {
@@ -185,7 +185,7 @@ fn measured_widths_are_shaped_once() {
     painter.set_metrics_hinting(true);
     let hinted = painter.measure(0, 12.0, "Perspective").unwrap();
     assert_eq!(painter.shapes(), shaped + 2);
-    let mut fresh = gpu.painter(FontSet::bundled().expect("fonts"));
+    let mut fresh = dev.painter(FontSet::bundled().expect("fonts"));
     fresh.set_metrics_hinting(true);
     assert_eq!(fresh.measure(0, 12.0, "Perspective").unwrap(), hinted);
 }
@@ -194,8 +194,8 @@ fn measured_widths_are_shaped_once() {
 /// measured before is shaped again after.
 #[test]
 fn changed_fonts_measure_again() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    let dev = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = dev.painter(FontSet::bundled().expect("fonts"));
     let a = painter.measure(0, 12.0, "Top").unwrap();
     let shaped = painter.shapes();
     let _ = painter.fonts_mut();

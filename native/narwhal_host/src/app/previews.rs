@@ -1009,16 +1009,16 @@ mod tests {
     }
 
     /// Reads a COPY_SRC texture back as RGBA8 rows (tests).
-    fn read_texture(gpu: &crate::render::Gpu, t: &wgpu::Texture) -> Vec<u8> {
+    fn read_texture(dev: &crate::render::Gpu, t: &wgpu::Texture) -> Vec<u8> {
         let (w, h) = (t.width(), t.height());
         let padded = (w * 4).div_ceil(256) * 256;
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = dev.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (padded * h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let mut enc = dev.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
             t.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -1031,9 +1031,9 @@ mod tests {
             },
             t.size(),
         );
-        gpu.queue.submit([enc.finish()]);
+        dev.queue.submit([enc.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        dev.device.poll(wgpu::PollType::wait_indefinitely()).ok();
         let data = buffer.slice(..).get_mapped_range().expect("mapped");
         (0..h as usize)
             .flat_map(|r| data[r * padded as usize..][..w as usize * 4].to_vec())
@@ -1063,21 +1063,21 @@ mod tests {
         // silhouettes, Shaded the hidden selected edges).
         a.scene.views[0].mode = crate::render::Mode::Wireframe;
         a.scene.views[2].mode = crate::render::Mode::Rendered;
-        let Ok(gpu) = Gpu::new(None, Gpu::instance()) else {
+        let Ok(dev) = Gpu::new(None, Gpu::instance()) else {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let format = crate::render::viewport_format(&gpu);
-        let mut renderer = crate::render::Renderer::new(&gpu, format);
+        let format = crate::render::viewport_format(&dev);
+        let mut renderer = crate::render::Renderer::new(&dev, format);
         let (w, h) = (1280u32, 800u32);
         a.resize(w, h);
-        a.scene.upload(&gpu, &mut renderer);
+        a.scene.upload(&dev, &mut renderer);
         // The whole redraws compared against go through their own renderer (its own
         // multisampled targets), so they leave `renderer` alone.
-        let mut wholes = crate::render::Renderer::new(&gpu, format);
-        a.scene.upload(&gpu, &mut wholes);
+        let mut wholes = crate::render::Renderer::new(&dev, format);
+        a.scene.upload(&dev, &mut wholes);
         let texture = || {
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
+            dev.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d {
                     width: w,
@@ -1094,15 +1094,15 @@ mod tests {
                 view_formats: &[],
             })
         };
-        let depth = crate::render::depth_view(&gpu, w, h);
+        let depth = crate::render::depth_view(&dev, w, h);
         let (target, whole) = (texture(), texture());
         let mut cache = crate::SceneCache::default();
-        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        cache.present(&a.scene, &dev, &renderer, &depth, &target, None);
         assert_eq!(cache.views_drawn, 4, "the first frame draws every view");
         let check = |a: &crate::app::App, cache_target: &wgpu::Texture, what: &str| {
             let mut fresh = crate::SceneCache::default();
-            fresh.present(&a.scene, &gpu, &wholes, &depth, &whole, None);
-            let (got, want) = (read_texture(&gpu, cache_target), read_texture(&gpu, &whole));
+            fresh.present(&a.scene, &dev, &wholes, &depth, &whole, None);
+            let (got, want) = (read_texture(&dev, cache_target), read_texture(&dev, &whole));
             let differ = got.iter().zip(&want).filter(|(x, y)| x != y).count();
             assert!(
                 differ == 0,
@@ -1120,19 +1120,19 @@ mod tests {
                 } else {
                     cam.zoom(1.0);
                 }
-                cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+                cache.present(&a.scene, &dev, &renderer, &depth, &target, None);
                 assert_eq!(cache.views_drawn - before, 1, "step {k}: pane {p} changed");
             }
             check(&a, &target, &format!("step {k}, panes {pane} and next"));
             // Another draw through `renderer`, into a smaller target (its multisampled
             // targets are made again): the next frame of `cache` cannot keep its other
             // panes.
-            let small = crate::render::Offscreen::new(&gpu, w / 2, h / 2);
+            let small = crate::render::Offscreen::new(&dev, w / 2, h / 2);
             a.scene
-                .draw(&gpu, &renderer, &small.color_view, &small.depth_view);
+                .draw(&dev, &renderer, &small.color_view, &small.depth_view);
             let before = cache.views_drawn;
             a.scene.views[pane].camera.orbit(-5.0, 0.0);
-            cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+            cache.present(&a.scene, &dev, &renderer, &depth, &target, None);
             assert_eq!(
                 cache.views_drawn - before,
                 4,
@@ -1142,7 +1142,7 @@ mod tests {
         }
         // A frame with no change draws nothing.
         let before = cache.views_drawn;
-        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        cache.present(&a.scene, &dev, &renderer, &depth, &target, None);
         assert_eq!(cache.views_drawn, before);
     }
 
