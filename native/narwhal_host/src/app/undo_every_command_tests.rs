@@ -200,8 +200,9 @@ fn fixture() -> App {
     a
 }
 
-/// Untrimmed surfaces, which no command draws without the exact kernel: `Sheet1` and
-/// `Sheet2` side by side, `Sheet3` above the first and the closed `Pipe1`.
+/// Surfaces which no command draws without the exact kernel: the untrimmed `Sheet1` and
+/// `Sheet2` side by side, `Sheet3` above the first and the closed `Pipe1`; and `Disc1`, a disc
+/// on a plane much larger than it.
 fn sheets(a: &mut App) {
     let flat = |x: f64, z: f64| {
         let cv = [[x, 10., z], [x, 13., z], [x + 3., 10., z], [x + 3., 13., z]];
@@ -229,6 +230,13 @@ fn sheets(a: &mut App) {
     }
     let around = [0., 0., 1., 1., 2., 2., 3., 3., 4., 4.];
     let pipe = hd::build::nurbs_surface(true, [3, 2], [9, 2], &cv, &around, &[0., 5.]).unwrap();
+    // The first height of the pipe is a circle about (12, 0); its poles, moved to (10, 11).
+    let rim: Vec<f64> = (cv.chunks(8))
+        .flat_map(|p| [p[0] - 2. * p[3], p[1] + 11. * p[3], p[2], p[3]])
+        .collect();
+    let rim = hd::build::nurbs_curve(3, true, 3, 9, &rim, &around).unwrap();
+    let disc = hd::build::planar_face(&rim, &[]).unwrap();
+    let disc = hd::testing::extended_surfaces(&disc, 10.0).unwrap();
     let auth = a.history.authority.as_mut().unwrap();
     let layer = auth.doc.layers()[0].id;
     for (name, bytes) in [
@@ -236,6 +244,7 @@ fn sheets(a: &mut App) {
         ("Sheet2", flat(3., 0.)),
         ("Sheet3", flat(0., 4.)),
         ("Pipe1", pipe),
+        ("Disc1", disc),
     ] {
         let mut object = auth.doc.new_object(bytes, layer).unwrap();
         object.attributes.name = name.into();
@@ -245,11 +254,14 @@ fn sheets(a: &mut App) {
 
 const FIXTURE: &str = include_str!("undo_fixture.txt");
 
-/// The object of that name; `*` is the newest one.
+/// The object of that name; `*` is the newest one that is shown.
 fn named(a: &App, name: &str) -> Option<[u8; 16]> {
     let d = &a.history.authority.as_ref().unwrap().doc;
     let o = match name {
-        "*" => d.objects().last(),
+        "*" => {
+            let shown = |id| a.scene.doc.objects.iter().any(|o| o.id == id);
+            d.objects().filter(|o| shown(o.id.0)).last()
+        }
         _ => d.objects().find(|o| o.attributes.name == name),
     };
     o.map(|o| o.id.0)
@@ -316,8 +328,9 @@ enum Kind {
     Edit,
     /// Changes nothing in the document and adds no Undo step.
     View,
-    /// Needs the exact kernel, which this build does not have: whatever it does has to
-    /// undo. With the kernel such a line is an [`Kind::Edit`] or a [`Kind::View`].
+    /// Needs the exact kernel (or the picture tracer), which this build does not have:
+    /// whatever it does has to undo. Where it is there, such a line is an [`Kind::Edit`] or
+    /// a [`Kind::View`] and has to make its Undo step.
     Exact,
     /// Not run, with the reason.
     Skip,
@@ -351,9 +364,16 @@ fn rows(text: &str) -> Vec<Row<'_>> {
             let (before, keys) = (before.trim(), keys.trim());
             let mut words = keys.split(';').map(str::trim);
             let first = words
-                .find(|w| !w.starts_with(['+', '=']))
+                .find(|w| !w.starts_with(['+', '=', '^']))
                 .unwrap_or_default();
             let name = first.split([' ', ':']).next().unwrap_or_default();
+            // TracePicture runs a program of its own, which is not built everywhere.
+            let kind = match kind {
+                Kind::Edit if name == "TracePicture" && !super::tracecmd::has_helper() => {
+                    Kind::Exact
+                }
+                k => k,
+            };
             Row {
                 kind,
                 name,
@@ -420,13 +440,16 @@ fn check(row: &Row) -> Found {
     if !row.before.is_empty() {
         run(a, &row.before.replace("$DIR", &dir.0));
     }
+    let mut wrong = Vec::new();
+    if asks(a) && row.kind != Kind::Exact {
+        wrong.push(format!("the setup still asks: {}", a.prompt()));
+    }
     // New objects are shown as they were drawn, later as the document has them: the same
     // shape, written another way.
     a.refresh_display().unwrap();
     let (before, n0) = (state(a), steps(a));
     let from = a.hud.cmd.transcript().len();
     run(a, &row.keys.replace("$DIR", &dir.0));
-    let mut wrong = Vec::new();
     if asks(a) {
         if row.kind != Kind::Exact {
             wrong.push(format!("still asks: {}", a.prompt()));
