@@ -59,7 +59,7 @@ body:
 
         - Implement the change in the Rust native host (`native/narwhal_host` and the crates under `native/`), with Rust tests.
 
-        - Do not add new Python or Blender-host code; the Python application accepts removals only.
+        - New code is Rust in the native host (`native/`); do not add new Python.
 
         - Show each new test failing against a deliberately broken behaviour, then passing once restored.
 
