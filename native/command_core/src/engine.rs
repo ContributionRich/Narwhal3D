@@ -352,6 +352,7 @@ impl CommandId {
                      show_name: &str,
                      size_name: &str|
          -> Arc<Descriptor> {
+            let handle_options = name == "FilletEdge";
             let option = |n: &str, kind: OptionKind, default: Option<Value>| OptionSpec {
                 name: n.into(),
                 kind,
@@ -409,19 +410,52 @@ impl CommandId {
                     option("TrimAndJoin", OptionKind::Toggle, Some(Value::Bool(true))),
                     mode("History"),
                     mode("SelectEdges"),
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    handle_options
+                        .then(|| {
+                            vec![
+                                // The handle-edit options (MEASURED live handle prompt). SetAll applies
+                                // one size to every handle; the others are refused by name.
+                                mode("AddHandle"),
+                                mode("CopyHandle"),
+                                option("SetAll", OptionKind::NumberValue, None),
+                                option("LinkHandles", OptionKind::Toggle, Some(Value::Bool(false))),
+                                option(
+                                    "RailType",
+                                    OptionKind::Enum(vec![
+                                        "RollingBall".into(),
+                                        "DistFromEdge".into(),
+                                        "DistBetweenRails".into(),
+                                    ]),
+                                    Some(Value::Text("RollingBall".into())),
+                                ),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
+                .collect(),
                 preselect_names: 0,
                 cancel_on_empty_set: false,
                 silent_empty_cancel: false,
                 mode_switches: Vec::new(),
                 // Step 0 (SELECT_EDGES): Show*, Next*, ChainEdges, FaceEdges,
                 // PreviousEdgeSelection, Preview, Edit.
-                // Step 1 (EDIT_HANDLES): Show*, Preview, TrimAndJoin, SelectEdges.
+                // Step 1 (EDIT_HANDLES): FilletEdge shows the MEASURED handle prompt
+                // (ShowRadius AddHandle CopyHandle SetAll LinkHandles RailType SelectEdges
+                // TrimAndJoin Preview); ChamferEdge keeps Show*, Preview, TrimAndJoin,
+                // SelectEdges.
                 // Steps 2-4: ChainEdges adds its options; FaceEdges keeps the sizes and Preview;
                 // Edit takes only an object.
                 step_options: vec![
                     vec![0, 1, 2, 8, 9, 10, 11],
-                    vec![0, 10, 12, 14],
+                    if handle_options {
+                        vec![0, 15, 16, 17, 18, 19, 14, 12, 10]
+                    } else {
+                        vec![0, 10, 12, 14]
+                    },
                     (0..=11).collect(),
                     vec![0, 1, 10],
                     Vec::new(),
@@ -6087,6 +6121,18 @@ impl Session {
 
     fn bevel_pending_prompt(&self) -> Option<String> {
         self.bevel.as_ref()?;
+        // OURS wording: SetAll's value prompt defaults to the next-edge size.
+        if self.protocol.pending_option_index() == Some(BEVEL_OPT_SET_ALL) {
+            let word = if self.is_chamfer() {
+                "distance"
+            } else {
+                "radius"
+            };
+            return Some(format!(
+                "New {word} for all handles <{}>:",
+                text::format_g(self.bevel_size())
+            ));
+        }
         if self.protocol.pending_option_index() == Some(BEVEL_OPT_SIZE) {
             let size_prompt = if self.is_chamfer() {
                 "Chamfer distance"
@@ -6417,6 +6463,17 @@ impl Session {
         if option == BEVEL_OPT_HISTORY {
             return Ok(format!("{cmd_name}: History is not implemented yet"));
         }
+        // Variable-radius handles are not built: refused by name, nothing changes.
+        if option == BEVEL_OPT_ADD_HANDLE || option == BEVEL_OPT_COPY_HANDLE {
+            let word = if option == BEVEL_OPT_ADD_HANDLE {
+                "AddHandle"
+            } else {
+                "CopyHandle"
+            };
+            return Ok(format!(
+                "{cmd_name}: the {word} option is not implemented yet"
+            ));
+        }
         if bevel.phase != BevelPhase::SelectEdges {
             return Ok(format!("{cmd_name}: choose SelectEdges first"));
         }
@@ -6489,6 +6546,33 @@ impl Session {
                         text::format_g(*v)
                     );
                 }
+            }
+            (BEVEL_OPT_SET_ALL, Value::Number(v)) => {
+                if !v.is_finite() || *v <= 0.0 {
+                    return format!(
+                        "{cmd_name}: the {size_word} must be positive and finite (got {})",
+                        text::format_g(*v)
+                    );
+                }
+                let Some(bevel) = self.bevel.as_mut() else {
+                    return String::new();
+                };
+                if bevel.phase != BevelPhase::EditHandles || bevel.edges.is_empty() {
+                    return format!("{cmd_name}: select edges before SetAll");
+                }
+                for entry in &mut bevel.edges {
+                    entry.1 = *v;
+                    entry.2 = *v;
+                }
+                return format!("{cmd_name}: all handles {size_word} {}", text::format_g(*v));
+            }
+            (BEVEL_OPT_LINK_HANDLES, Value::Bool(true)) => {
+                return format!("{cmd_name}: LinkHandles=Yes is not implemented yet -- kept No");
+            }
+            (BEVEL_OPT_RAIL_TYPE, Value::Text(t)) if t != "RollingBall" => {
+                return format!(
+                    "{cmd_name}: RailType={t} is not implemented yet -- kept RollingBall"
+                );
             }
             (BEVEL_OPT_TRIM, Value::Bool(false))
                 if self.bevel.as_ref().is_some_and(|b| b.editing) =>
@@ -7915,6 +7999,15 @@ impl Session {
             return vec![base];
         }
         let top = circle([c[0] + z[0] * h, c[1] + z[1] * h, c[2] + z[2] * h]);
+        // BothSides: the solid spans `-h..h`, so the preview's base is mirrored below.
+        let base = if matches!(
+            self.protocol.option_value("BothSides"),
+            Some(Value::Bool(true))
+        ) {
+            circle([c[0] - z[0] * h, c[1] - z[1] * h, c[2] - z[2] * h])
+        } else {
+            base
+        };
         let mut out = Vec::new();
         for i in [0, N / 4, N / 2, 3 * N / 4] {
             if let (Some(&b), Some(&t)) = (base.get(i), top.get(i)) {
@@ -9383,6 +9476,11 @@ const BEVEL_OPT_EDIT: usize = 11;
 const BEVEL_OPT_TRIM: usize = 12;
 const BEVEL_OPT_HISTORY: usize = 13;
 const BEVEL_OPT_SELECT_EDGES: usize = 14;
+const BEVEL_OPT_ADD_HANDLE: usize = 15;
+const BEVEL_OPT_COPY_HANDLE: usize = 16;
+const BEVEL_OPT_SET_ALL: usize = 17;
+const BEVEL_OPT_LINK_HANDLES: usize = 18;
+const BEVEL_OPT_RAIL_TYPE: usize = 19;
 const BEVEL_CONTINUITIES: [&str; 3] = ["Position", "Tangency", "Curvature"];
 const BEVEL_DIRECTIONS: [&str; 3] = ["Forward", "Backward", "Both"];
 
