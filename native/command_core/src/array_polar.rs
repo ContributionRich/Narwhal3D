@@ -10,7 +10,10 @@
 //! The host only copies the objects.
 
 use crate::engine::{Error, Input, Payload};
-use crate::protocol::{strip, Arg, Context, Descriptor, Protocol, Step, StepKind};
+use crate::protocol::{
+    strip, Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind,
+    Value,
+};
 use crate::text;
 use narwhal_pure_core::array_polar_spec::{
     compute_polar_steps, ArrayPolarError, ArrayPolarSpec, RotateMode,
@@ -26,6 +29,17 @@ pub const ACCEPT: &str = "Press Enter to accept:";
 /// MEASURED: Enter at the fill angle is a full turn.
 pub const DEFAULT_FILL: f64 = 360.0;
 
+/// DOCUMENTED (command help, ArrayPolar): the accept step's options. `Items` and `Angle`
+/// re-enter the count and the fill angle (OURS names); `StepAngle` is the angle between
+/// copies, `Rotate` turns the copies as they are arrayed, `ZOffset` lifts each copy along
+/// the axis, `Preview` draws the result before it is accepted.
+pub const OPTION_ITEMS: &str = "Items";
+pub const OPTION_STEP_ANGLE: &str = "StepAngle";
+pub const OPTION_ANGLE: &str = "Angle";
+pub const OPTION_ROTATE: &str = "Rotate";
+pub const OPTION_Z_OFFSET: &str = "ZOffset";
+pub const OPTION_PREVIEW: &str = "Preview";
+
 /// `NcArrayPolarState.flags`.
 pub const ARRAY_POLAR_HAS_CENTER: u32 = 1;
 pub const ARRAY_POLAR_HAS_COUNT: u32 = 2;
@@ -36,6 +50,9 @@ const STEP_CENTER: usize = 1;
 const STEP_COUNT: usize = 2;
 const STEP_FILL: usize = 3;
 const STEP_ACCEPT: usize = 4;
+
+/// A row-major 3x4 rigid transform.
+pub type Rows3x4 = [[f64; 4]; 3];
 
 /// One validated polar array: the objects and the row-major 3x4 rigid transform of every
 /// copy (the original excluded).
@@ -88,12 +105,50 @@ pub fn descriptor() -> Arc<Descriptor> {
                     (ACCEPT.into(), StepKind::Text),
                 ],
                 variable_points: false,
-                options: Vec::new(),
+                options: vec![
+                    OptionSpec {
+                        name: OPTION_ITEMS.into(),
+                        kind: OptionKind::NumberValue,
+                        default: None,
+                    },
+                    OptionSpec {
+                        name: OPTION_STEP_ANGLE.into(),
+                        kind: OptionKind::NumberValue,
+                        default: None,
+                    },
+                    OptionSpec {
+                        name: OPTION_ANGLE.into(),
+                        kind: OptionKind::NumberValue,
+                        default: None,
+                    },
+                    OptionSpec {
+                        name: OPTION_ROTATE.into(),
+                        kind: OptionKind::Toggle,
+                        default: Some(Value::Bool(true)),
+                    },
+                    OptionSpec {
+                        name: OPTION_Z_OFFSET.into(),
+                        kind: OptionKind::NumberValue,
+                        default: Some(Value::Number(0.0)),
+                    },
+                    OptionSpec {
+                        name: OPTION_PREVIEW.into(),
+                        kind: OptionKind::Toggle,
+                        default: Some(Value::Bool(true)),
+                    },
+                ],
                 preselect_names: 1,
                 cancel_on_empty_set: true,
                 silent_empty_cancel: false,
                 mode_switches: Vec::new(),
-                step_options: Vec::new(),
+                // The options belong to the accept step only.
+                step_options: vec![
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    vec![0, 1, 2, 3, 4, 5],
+                ],
             })
         })
         .clone()
@@ -110,7 +165,25 @@ fn refusal(error: ArrayPolarError) -> String {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ArrayPolarState;
+pub struct ArrayPolarState {
+    /// The selection's bounding-box centre the host reports for `Rotate=No` (the point
+    /// each unturned copy orbits; OURS: the help does not name the reference point).
+    pivot: Option<[f64; 3]>,
+}
+
+/// A count typed for `Items`: whole and at least 2 (the count step's own rules).
+fn check_items(v: f64) -> Result<f64, Option<String>> {
+    if !v.is_finite() || v != v.trunc() {
+        return Err(None);
+    }
+    if v < 2.0 {
+        return Err(Some("Number must be bigger than or equal to 2".into()));
+    }
+    if v > f64::from(u32::MAX) {
+        return Err(Some(refusal(ArrayPolarError::NonFiniteInput)));
+    }
+    Ok(v)
+}
 
 impl ArrayPolarState {
     pub fn feed(
@@ -119,7 +192,7 @@ impl ArrayPolarState {
         input: Input<'_>,
         ctx: &Context<'_>,
     ) -> Result<Step, Error> {
-        Ok(match input {
+        let step = match input {
             Input::Cancel => Step::finish(Some(format!("{NAME} cancelled"))),
             Input::Point(p) if protocol.step_index == STEP_CENTER => {
                 protocol.advance_arg(Arg::Point(p))
@@ -127,7 +200,100 @@ impl ArrayPolarState {
             Input::Point(_) | Input::CurvePoint(..) => return Err(Error::Malformed),
             Input::Enter => self.text(protocol, "", ctx),
             Input::Text(t) | Input::TextWithCursor(t, _) => self.text(protocol, t, ctx),
-        })
+        };
+        Self::sync(protocol);
+        Ok(step)
+    }
+
+    /// The host's `Rotate=No` reference point (the selection's bounding-box centre).
+    pub fn set_pivot(&mut self, pivot: [f64; 3]) {
+        self.pivot = Some(pivot);
+    }
+
+    /// `Rotate=No` at the accept step still waits for the host's reference point.
+    pub fn wants_pivot(&self, protocol: &Protocol) -> bool {
+        protocol.step_index == STEP_ACCEPT && !Self::rotate(protocol) && self.pivot.is_none()
+    }
+
+    /// Mirror the count and fill into the accept step's `Items`, `StepAngle`, `Angle`.
+    fn sync(protocol: &mut Protocol) {
+        let (Some(count), Some(fill)) = (
+            Self::number(protocol, STEP_COUNT),
+            Self::number(protocol, STEP_FILL),
+        ) else {
+            return;
+        };
+        protocol.set_option_value(OPTION_ITEMS, Value::Number(count));
+        protocol.set_option_value(OPTION_ANGLE, Value::Number(fill));
+        if let Ok(step) = narwhal_pure_core::array_polar_spec::step_angle_deg(count as usize, fill)
+        {
+            protocol.set_option_value(OPTION_STEP_ANGLE, Value::Number(step));
+        }
+    }
+
+    fn rotate(protocol: &Protocol) -> bool {
+        !matches!(
+            protocol.option_value(OPTION_ROTATE),
+            Some(Value::Bool(false))
+        )
+    }
+
+    /// `Preview=Yes` (the default) at the accept step.
+    pub fn previews(protocol: &Protocol) -> bool {
+        protocol.step_index == STEP_ACCEPT
+            && !matches!(
+                protocol.option_value(OPTION_PREVIEW),
+                Some(Value::Bool(false))
+            )
+    }
+
+    fn z_offset(protocol: &Protocol) -> f64 {
+        match protocol.option_value(OPTION_Z_OFFSET) {
+            Some(Value::Number(v)) => *v,
+            _ => 0.0,
+        }
+    }
+
+    /// An option typed at the accept step; a refused value restores the option's mirror.
+    fn accept_option(protocol: &mut Protocol, line: &str, ctx: &Context<'_>) -> Step {
+        let (step, event) = protocol.feed_text_with_option_event(line, ctx);
+        let Some(OptionEvent::Set(name, Value::Number(v))) = event else {
+            return step;
+        };
+        let count = Self::number(protocol, STEP_COUNT).unwrap_or(2.0);
+        let refused = |why: Option<String>| Step::stay(why);
+        match name.as_str() {
+            OPTION_ITEMS => match check_items(v) {
+                Ok(n) => protocol.args[STEP_COUNT] = Arg::Number(n),
+                Err(why) => return refused(why),
+            },
+            OPTION_ANGLE => {
+                if !v.is_finite() || v == 0.0 {
+                    return refused(Some(refusal(ArrayPolarError::ZeroFillAngle)));
+                }
+                protocol.args[STEP_FILL] = Arg::Number(v);
+            }
+            OPTION_STEP_ANGLE => {
+                if !v.is_finite() || v == 0.0 {
+                    return refused(Some(refusal(ArrayPolarError::ZeroFillAngle)));
+                }
+                // OURS: a step that closes the circle keeps the full turn (n copies over
+                // 360); any other step spans (n - 1) steps.
+                let full = (v.abs() * count - DEFAULT_FILL).abs() <= 1e-9;
+                let fill = if full {
+                    DEFAULT_FILL.copysign(v)
+                } else {
+                    v * (count - 1.0)
+                };
+                protocol.args[STEP_FILL] = Arg::Number(fill);
+            }
+            OPTION_Z_OFFSET if !v.is_finite() => {
+                protocol.set_option_value(OPTION_Z_OFFSET, Value::Number(0.0));
+                return refused(Some(format!("{} is not a number", text::format_g(v))));
+            }
+            _ => {}
+        }
+        step
     }
 
     fn text(&mut self, protocol: &mut Protocol, line: &str, ctx: &Context<'_>) -> Step {
@@ -157,7 +323,13 @@ impl ArrayPolarState {
                 Ok(v) if v.is_finite() => protocol.advance_arg(Arg::Number(v)),
                 _ => Step::stay(Some(format!("{} is not a number", text::repr(raw)))),
             },
-            STEP_ACCEPT if raw.is_empty() => Step::execute(),
+            STEP_ACCEPT if raw.is_empty() && !protocol.has_pending_option() => Step::execute(),
+            STEP_ACCEPT if protocol.has_pending_option() || protocol.matches_any_option(raw) => {
+                let step = Self::accept_option(protocol, line, ctx);
+                // A refused value: the mirrors return to the count and fill in force.
+                Self::sync(protocol);
+                step
+            }
             STEP_ACCEPT => Step::stay(Some(format!("{NAME}: press Enter to accept"))),
             _ => protocol.feed_text(line, ctx),
         }
@@ -198,18 +370,46 @@ impl ArrayPolarState {
         ) else {
             return Err(refusal(ArrayPolarError::NonFiniteInput));
         };
+        let rotate = if Self::rotate(protocol) {
+            RotateMode::Yes
+        } else {
+            match self.pivot {
+                Some(pivot) => RotateMode::No { pivot },
+                None => {
+                    return Err(format!(
+                        "{NAME}: Rotate=No needs the selection's centre, which this host does \
+                         not report. Nothing was created."
+                    ))
+                }
+            }
+        };
         let steps = compute_polar_steps(&ArrayPolarSpec {
             center,
             axis: normal,
             count: count as usize,
             fill_deg: fill,
-            rotate: RotateMode::Yes,
+            rotate,
         })
         .map_err(refusal)?;
+        // DOCUMENTED ZOffset: copy `i` moves `i * ZOffset` along the (unit) axis.
+        let z = Self::z_offset(protocol);
+        let len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        let lift = if z != 0.0 && len > 0.0 {
+            normal.map(|c| c / len * z)
+        } else {
+            [0.0; 3]
+        };
         let transforms = steps
             .iter()
             .skip(1)
-            .map(|s| [s.matrix[0], s.matrix[1], s.matrix[2]])
+            .map(|s| {
+                let mut m = [s.matrix[0], s.matrix[1], s.matrix[2]];
+                let i = s.index as f64;
+                for (row, l) in m.iter_mut().zip(lift) {
+                    row[3] += i * l;
+                }
+                m
+            })
             .collect();
         Ok(Payload::CreateArrayPolar(ArrayPolarRequest {
             names,

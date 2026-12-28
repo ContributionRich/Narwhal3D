@@ -133,6 +133,12 @@ fn same_as_synchronous(op: &str, master: bool, r: f64) {
         a.hud.cmd.transcript().last(),
         sync.hud.cmd.transcript().last()
     );
+    // The same selection after it: Union selects its result (DIFFERENCE is unchanged).
+    let ids = |x: &App| x.scene.selected_ids();
+    assert_eq!(ids(&a).len(), ids(&sync).len(), "selection after");
+    if op == "BooleanUnion" {
+        assert_eq!(ids(&a), vec![a.scene.doc.objects.last().unwrap().id]);
+    }
     // Its display came from the worker, identical to the synchronous one.
     for (o, s) in a.scene.doc.objects.iter().zip(&sync.scene.doc.objects) {
         assert_eq!(

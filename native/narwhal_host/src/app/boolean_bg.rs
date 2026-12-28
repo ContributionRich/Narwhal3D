@@ -134,6 +134,8 @@ pub(super) struct ExactJob {
     pub(super) swallowed_press: bool,
     /// The released drag a Gumball move job applies.
     gum: Option<Box<GumDrag>>,
+    /// The command's result is selected at commit ([`super::boolean_selects_result`]).
+    select_made: bool,
 }
 
 /// The operands of a Boolean effect grouped as it folds them (DIFFERENCE: each target
@@ -265,8 +267,12 @@ impl App {
         } else {
             "the exact result"
         };
+        let select_made = super::boolean_selects_result(&effect);
         if !self.spawn_exact_job(build, Commit::Command) {
             return Err(effect);
+        }
+        if let Some(job) = self.exact_job.as_mut() {
+            job.select_made = select_made;
         }
         self.hud
             .cmd
@@ -321,6 +327,7 @@ impl App {
             held: Vec::new(),
             swallowed_press: false,
             gum: None,
+            select_made: false,
         });
         true
     }
@@ -508,6 +515,16 @@ impl App {
                 let next = match done {
                     Ok((text, doc_changed)) => {
                         changed.geometry |= doc_changed;
+                        if job.select_made && doc_changed {
+                            self.scene.keep_after_rebuild = self
+                                .scene
+                                .doc
+                                .objects
+                                .iter()
+                                .filter(|o| !job.before.contains(&o.id))
+                                .map(|o| o.id)
+                                .collect();
+                        }
                         self.runner.applied(&text, doc_changed)
                     }
                     Err(reason) => self.runner.failed(&reason),

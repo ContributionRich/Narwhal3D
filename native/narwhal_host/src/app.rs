@@ -445,6 +445,12 @@ pub struct App {
     sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
+    /// After a Gumball drag in a live session: the moved selection (ids), the document
+    /// revision the drag left and the box centre the drag's transform carried. While a
+    /// moved solid's display facts are still on the worker, the Gumball stays there
+    /// instead of vanishing or hopping to a partial box (OURS: Rotate/Scale carry no
+    /// display facts across the move).
+    gum_carry: Option<(Vec<[u8; 16]>, u64, P3)>,
     /// The selection before the current one (SelPrev) and the current one.
     prev_selection: Vec<String>,
     seen_selection: Vec<String>,
@@ -2196,6 +2202,7 @@ impl App {
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
             last_created: Vec::new(),
+            gum_carry: None,
             prev_selection: Vec::new(),
             seen_selection: Vec::new(),
             shift: false,
@@ -4281,6 +4288,7 @@ impl App {
             }
             if snapped.is_some() {
                 wires.extend(self.array_ghost_wires());
+                wires.extend(self.array_polar_ghost_wires());
             }
             for cam in &cams {
                 for w in wires.iter().flat_map(|w| w.windows(2)) {
@@ -4402,6 +4410,29 @@ impl App {
                         .map(|p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
                         .collect(),
                 );
+            }
+        }
+        out
+    }
+
+    /// DOCUMENTED (ArrayPolar Preview): at "Press Enter to accept" the selection's
+    /// wireframes at every copy's transform (display only).
+    fn array_polar_ghost_wires(&self) -> Vec<Vec<P3>> {
+        let Some((names, transforms)) = self.runner.array_polar_preview() else {
+            return Vec::new();
+        };
+        let w = &self.scene.wires;
+        let mut out = Vec::new();
+        for (k, owner) in w.owner.iter().enumerate() {
+            let Some(o) = self.scene.doc.objects.get(*owner as usize) else {
+                continue;
+            };
+            if !names.contains(&o.id_string()) {
+                continue;
+            }
+            let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
+            for m in &transforms {
+                out.push(w.points[a..b].iter().map(|p| geom::apply(m, *p)).collect());
             }
         }
         out
@@ -4950,10 +4981,21 @@ impl App {
             // earlier selection selected.
             // Only Circle is measured; the others keep their current behaviour.
             let creates = matches!(&effect, Effect::Circle(..));
+            let selects_made = boolean_selects_result(&effect);
             let prior = self.scene.selected_ids();
             let done = self.perform(effect);
             if creates && matches!(&done, Ok((_, true))) && !prior.is_empty() {
                 self.scene.keep_after_rebuild = prior;
+            }
+            if selects_made && matches!(&done, Ok((_, true))) {
+                self.scene.keep_after_rebuild = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .filter(|o| !before.contains(&o.id))
+                    .map(|o| o.id)
+                    .collect();
             }
             if matches!(&done, Ok((_, true))) && !kept.is_empty() {
                 self.scene.keep_after_rebuild = self
@@ -4988,6 +5030,22 @@ impl App {
         }
         // ExtrudeCrv measures along the reference curve's plane normal (#bug: it used the
         // CPlane Z, so a Front-plane profile extruded within its own plane).
+        // ArrayPolar Rotate=No orbits the selection's bounding-box centre.
+        if let Some(names) = self.runner.array_polar_pivot_wanted() {
+            let rows: Vec<usize> = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| names.contains(&o.id_string()))
+                .map(|(k, _)| k)
+                .collect();
+            if let Some((lo, hi)) = self.view_bounds(&rows) {
+                self.runner
+                    .set_array_polar_pivot([0, 1, 2].map(|i| 0.5 * (lo[i] + hi[i])));
+            }
+        }
         if let Some(names) = self.runner.extrude_frame_wanted() {
             let (start, normal) = self.extrude_frame(&names);
             let next = self.runner.feed_extrude_frame(start, normal);
@@ -7333,6 +7391,7 @@ impl App {
             return self.parts_centre();
         }
         let mut waiting = false;
+        let mut unknown = false;
         let boxes: Vec<(P3, P3)> = self
             .scene
             .selected
@@ -7350,7 +7409,10 @@ impl App {
                             Some(f) => f.bounds,
                             // A live session: shown when the display worker has it
                             // ([`App::exact_arrived`]), never measured here.
-                            None if self.scene.exact_in_background() => None,
+                            None if self.scene.exact_in_background() => {
+                                unknown = true;
+                                None
+                            }
                             None => crate::exact::tight_bounds(s).ok(),
                         };
                         return world.map(|b| permuted_box(b, rows));
@@ -7389,6 +7451,17 @@ impl App {
                 })
             })
             .collect();
+        if waiting || unknown {
+            // The last Gumball drag's carried centre, while it still describes this
+            // selection in this document revision.
+            if let (Some((ids, rev, c)), Some(a)) =
+                (&self.gum_carry, self.history.authority.as_ref())
+            {
+                if *rev == a.doc.revision() && *ids == self.scene.selected_ids() {
+                    return Some(*c);
+                }
+            }
+        }
         if waiting {
             return axes.and_then(|ax| self.frame_boxes.borrow().last(&ax));
         }
@@ -9101,11 +9174,20 @@ impl App {
             self.history.set_label(&format!("Gumball {}", g.label));
         }
         let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
+        let o = self.gum_menu.offset;
+        let start = g.widget.frame.origin;
+        let carried = narwhal_host_gumball::apply(&g.total, [0, 1, 2].map(|i| start[i] - o[i]));
         let c = self.gumball_apply(g.total, copy, made);
         if let Some(l) = previous {
             self.history.set_label(&l);
         }
         let recorded = self.history.authority.as_ref().map(|a| a.doc.undo_count()) != undo_before;
+        self.gum_carry = match self.history.authority.as_ref() {
+            Some(a) if recorded && !copy => {
+                Some((self.scene.selected_ids(), a.doc.revision(), carried))
+            }
+            _ => None,
+        };
         #[cfg(test)]
         {
             self.gum_last = g.drag.total;
@@ -9561,6 +9643,18 @@ impl App {
             }
         }
     }
+}
+
+/// MEASURED (BooleanUnion) / DERIVED (BooleanIntersection, the same family): the result
+/// is selected after the command. BooleanDifference keeps its current behaviour.
+pub(crate) fn boolean_selects_result(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Boolean {
+            op: "UNION" | "INTERSECTION",
+            ..
+        }
+    )
 }
 
 #[cfg(test)]
@@ -13131,6 +13225,25 @@ mod command_breadth {
             assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
         }
         typed(&mut a, "Undo\n");
+        // The accept step previews the copies; Rotate=No translates them about the
+        // line's centre (2,0,0) without turning them, still ONE Undo.
+        let u = undos(&a);
+        typed(&mut a, &format!("ArrayPolar\n{l}\n\n0,0,0\n4\n360\n"));
+        assert_eq!(a.array_polar_ghost_wires().len(), 3, "a preview per copy");
+        typed(&mut a, "Rotate\n");
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Created 3 array element(s)");
+        assert_eq!(undos(&a), u + 1);
+        for k in 1..4 {
+            let (p, _) = curve(&a, k);
+            assert!((p[1][0] - p[0][0] - 2.0).abs() < 1e-9, "unturned: {p:?}");
+            assert!((p[1][1] - p[0][1]).abs() < 1e-9, "unturned: {p:?}");
+        }
+        let starts: Vec<P3> = (1..4).map(|k| curve(&a, k).0[0]).collect();
+        for q in [[-1.0, 2.0, 0.0], [-3.0, 0.0, 0.0], [-1.0, -2.0, 0.0]] {
+            assert!(starts.iter().any(|e| near(*e, q)), "{q:?} in {starts:?}");
+        }
+        typed(&mut a, "Undo\n");
         typed(&mut a, &format!("Array\n{l}\n\n2\n2\n1\n5\n5\n\n"));
         assert_eq!(last(&a), "Created 3 array element(s)");
         let ends: Vec<P3> = (1..4).map(|k| curve(&a, k).0[0]).collect();
@@ -15063,6 +15176,14 @@ mod exact_solids {
         assert!(last(&a).starts_with("Created "), "{}", last(&a));
         assert_eq!(undos(&a), n + 1);
         let made = last(&a)["Created ".len()..].trim().to_string();
+        // The result is selected after the command, and only the result.
+        let selected: Vec<String> = a
+            .scene
+            .selected
+            .iter()
+            .map(|&k| a.scene.doc.objects[k as usize].id_string())
+            .collect();
+        assert_eq!(selected, vec![made.clone()]);
         let (_, m) = held(&a, &made);
         // Box x in [8,12], y in [0,4], z in [1,3]: half the disc (y >= 0) times height 2.
         assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
@@ -15076,6 +15197,13 @@ mod exact_solids {
         typed(&mut a, &format!("BooleanUnion\n{bx}\n{cyl}\n\n"));
         assert!(last(&a).starts_with("Created "), "{}", last(&a));
         let made = last(&a)["Created ".len()..].trim().to_string();
+        let selected: Vec<String> = a
+            .scene
+            .selected
+            .iter()
+            .map(|&k| a.scene.doc.objects[k as usize].id_string())
+            .collect();
+        assert_eq!(selected, vec![made.clone()]);
         let (_, m) = held(&a, &made);
         assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
         let pi4 = std::f64::consts::PI * 4.0;

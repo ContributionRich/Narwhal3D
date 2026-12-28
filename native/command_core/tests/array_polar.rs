@@ -334,3 +334,116 @@ fn snapshot_flags_follow_the_answers() {
         (ARRAY_POLAR_HAS_FILL, 360.0)
     );
 }
+
+/// DOCUMENTED (command help): the accept step offers the count, the step angle, the fill
+/// angle, Rotate, ZOffset and Preview; each one re-runs the copies before Enter accepts.
+#[test]
+fn accept_step_options_recompute_the_copies() {
+    let mut d = Drive::new();
+    let r = d.run(&["0,0,0", "4", ""]);
+    assert_eq!(
+        r.prompt,
+        "Press Enter to accept ( Items=4  StepAngle=90  Angle=360  Rotate=Yes  ZOffset=0  \
+         Preview=Yes ):"
+    );
+    // Items=6 over the full turn: every 60 degrees.
+    let r = d.line("Items=6");
+    assert_eq!(r.transition, Transition::Prompt, "{}", r.message);
+    assert!(r.prompt.contains("Items=6  StepAngle=60  "), "{}", r.prompt);
+    // A count below 2 is refused and the count in force stays.
+    let r = d.line("Items=1");
+    assert_eq!(r.message, "Number must be bigger than or equal to 2");
+    assert!(r.prompt.contains("Items=6  "), "{}", r.prompt);
+    // StepAngle=30 with 6 items spans 150 degrees.
+    let r = d.line("StepAngle=30");
+    assert!(
+        r.prompt.contains("StepAngle=30  Angle=150  "),
+        "{}",
+        r.prompt
+    );
+    let r = d.line("");
+    let want = |v: [f64; 3]| v.map(|c: f64| (c * 1e9).round() / 1e9 + 0.0);
+    let h = 0.75f64.sqrt();
+    let mut expect: Vec<[f64; 3]> = [[h, 0.5], [0.5, h], [0.0, 1.0], [-0.5, h], [-h, 0.5]]
+        .iter()
+        .map(|c| want([c[0], c[1], 0.0]))
+        .collect();
+    expect.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(images(&r, [1.0, 0.0, 0.0]), expect);
+
+    // Angle=90 with 3 items, ZOffset=2: each copy lifts 2 more along the CPlane normal.
+    let mut d = Drive::new();
+    d.run(&["0,0,0", "3", ""]);
+    d.line("Angle=90");
+    let r = d.line("ZOffset=2");
+    assert!(r.prompt.contains("ZOffset=2  "), "{}", r.prompt);
+    let r = d.line("");
+    assert_eq!(
+        images(&r, [1.0, 0.0, 0.0]),
+        vec![
+            want([0.0, 1.0, 4.0]),
+            want([0.5f64.sqrt(), 0.5f64.sqrt(), 2.0])
+        ]
+    );
+}
+
+/// DOCUMENTED Rotate=No keeps each copy's orientation: a pure translation that orbits the
+/// selection's centre; without that centre the command refuses by name.
+#[test]
+fn rotate_no_translates_about_the_reported_centre() {
+    let mut d = Drive::new();
+    d.run(&["0,0,0", "4", ""]);
+    let r = d.line("Rotate");
+    assert!(r.prompt.contains("Rotate=No  "), "{}", r.prompt);
+    assert_eq!(
+        d.session.array_polar_pivot_wanted(),
+        Some(vec!["P0".into()])
+    );
+    let refused = d.session.clone();
+    let ctx = Context::default();
+    let (_, r2) = refused.feed(99, 0, Input::Enter, &ctx).unwrap();
+    assert_eq!(r2.transition, Transition::Cancelled);
+    assert!(r2.message.contains("Rotate=No needs"), "{}", r2.message);
+
+    d.session.set_array_polar_pivot([2.0, 0.0, 0.0]);
+    assert_eq!(d.session.array_polar_pivot_wanted(), None);
+    let r = d.line("");
+    let Payload::CreateArrayPolar(req) = &r.effect.as_ref().unwrap().payload else {
+        panic!()
+    };
+    for m in &req.transforms {
+        for (i, row) in m.iter().enumerate() {
+            for (j, &v) in row[..3].iter().enumerate() {
+                assert_eq!(v, if i == j { 1.0 } else { 0.0 }, "{m:?}");
+            }
+        }
+    }
+    // The centre (2,0,0) goes to (0,2,0), (-2,0,0), (0,-2,0).
+    let want = |v: [f64; 3]| v.map(|c: f64| (c * 1e9).round() / 1e9 + 0.0);
+    assert_eq!(
+        images(&r, [2.0, 0.0, 0.0]),
+        vec![
+            want([-2.0, 0.0, 0.0]),
+            want([0.0, -2.0, 0.0]),
+            want([0.0, 2.0, 0.0])
+        ]
+    );
+}
+
+/// The accept step previews the copies (Preview=Yes); Preview=No and other steps do not.
+#[test]
+fn accept_step_preview_follows_the_preview_option() {
+    let mut d = Drive::new();
+    d.run(&["0,0,0", "4"]);
+    assert!(
+        d.session.array_polar_preview().is_none(),
+        "not before accept"
+    );
+    d.line("");
+    let (names, xf) = d.session.array_polar_preview().unwrap();
+    assert_eq!((names, xf.len()), (vec!["P0".to_string()], 3));
+    d.line("Items=5");
+    assert_eq!(d.session.array_polar_preview().unwrap().1.len(), 4);
+    d.line("Preview=No");
+    assert!(d.session.array_polar_preview().is_none());
+}

@@ -5549,7 +5549,10 @@ fn boolean_union_preselection_typed_dedupe_options_and_outcomes() {
     // 2. Empty Enter stays on prompt ("Nothing selected"); toggle DeleteInput=No; typed accumulation.
     let (s, first) = create_bool(20, 10, &[]);
     assert_eq!(first.transition, 1);
-    assert_eq!(first.prompt, "Select objects to union ( DeleteInput=Yes ):");
+    assert_eq!(
+        first.prompt,
+        "Select surfaces or polysurfaces to union ( DeleteInput=Yes ):"
+    );
     let empty = feed(s, &input(1, 10, INPUT_ENTER)).unwrap();
     assert_eq!(
         (empty.transition, empty.message.as_str()),
@@ -5562,7 +5565,7 @@ fn boolean_union_preselection_typed_dedupe_options_and_outcomes() {
     );
     assert_eq!(
         toggled.prompt,
-        "Select objects to union ( DeleteInput=No ):"
+        "Select surfaces or polysurfaces to union ( DeleteInput=No ):"
     );
     let a = feed(s, &text(3, 10, "A")).unwrap();
     assert_eq!(a.message, "A added (1 so far) -- press Enter when done");
@@ -5719,7 +5722,7 @@ fn boolean_intersection_two_sets_dedupe_and_refusals() {
     assert_eq!(first.flags, REPLY_CLEAR_SELECTION);
     assert_eq!(
         first.prompt,
-        "Select the second set of objects ( DeleteInput=Yes ):"
+        "Select second set of surfaces or polysurfaces ( DeleteInput=Yes ):"
     );
     // Repeating the same object in set 2 leaves only 1 deduplicated operand -> refused.
     let refused = feed_enter_with(s, 1, 4, &["A"]).unwrap();
@@ -5744,6 +5747,26 @@ fn boolean_intersection_two_sets_dedupe_and_refusals() {
     assert_eq!(
         (done.transition, done.message.as_str()),
         (3, "Created Boolean1")
+    );
+    nc_session_destroy(s);
+}
+
+/// DOCUMENTED (command help): one set of intersecting objects, then Enter at the second
+/// prompt, intersects that set; a single object still waits for a second set.
+#[test]
+fn boolean_intersection_single_set_enter_intersects_its_members() {
+    let (s, first) = create_bool(22, 4, &["A", "B", "A"]);
+    assert_eq!(first.transition, 1);
+    let eff = feed_enter_with(s, 1, 4, &[]).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 24));
+    assert_eq!(effect_names(s, 1, eff.effect).unwrap(), vec!["A", "B"]);
+    nc_session_destroy(s);
+
+    let (s, _) = create_bool(22, 4, &["A"]);
+    let stay = feed_enter_with(s, 1, 4, &[]).unwrap();
+    assert_eq!(
+        (stay.transition, stay.effect, stay.message.as_str()),
+        (1, 0, "Nothing selected")
     );
     nc_session_destroy(s);
 }

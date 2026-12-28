@@ -452,3 +452,57 @@ fn interaction_frame_times() {
     });
     time("after move", 10.0, &mut a, &orbit);
 }
+
+/// A live Gumball Scale or Rotate drag of exact solids: after its worker commit, while
+/// the moved solids' displays are still on the display worker, the Gumball stays where
+/// the drag's transform carried it (it neither vanishes nor hops) and is the same frame
+/// once they arrive.
+#[test]
+fn a_live_gumball_scale_or_rotate_keeps_the_gumball_while_displays_compute() {
+    for kind in [
+        narwhal_host_gumball::KIND_SCALE,
+        narwhal_host_gumball::KIND_ROTATE,
+    ] {
+        let mut a = live();
+        select_all(&mut a);
+        let before = a.gumball_frame().expect("a gumball").0;
+        let w = a.gumball_widget(a.scene.active).expect("gumball");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == kind && h.axis == 2)
+            .or_else(|| w.handles.iter().find(|h| h.kind == kind))
+            .expect("handle");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(a.scene.camera(), line[line.len() / 2]).unwrap();
+        a.press_with(x, y, false, false);
+        for k in 1..=10 {
+            a.cursor(x + 6.0 * k as f64, y + 3.0 * k as f64);
+            a.sync();
+        }
+        a.release(x + 60.0, y + 30.0);
+        assert!(a.exact_job_running(), "the transform runs on its worker");
+        super::boolean_bg_tests::wait(&mut a);
+        let unknown = a.scene.selected.iter().any(|&k| {
+            let o = &a.scene.doc.objects[k as usize];
+            matches!(&o.geometry, Geometry::Solid(s) if a.scene.exact.facts(&o.id, s).is_none())
+        });
+        assert!(unknown, "kind {kind}: the displays are still computing");
+        let during = a.gumball_frame().expect("the Gumball stays visible").0;
+        settle(&mut a);
+        let after = a.gumball_frame().expect("a gumball").0;
+        let close = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-6);
+        if kind == narwhal_host_gumball::KIND_SCALE {
+            assert!(
+                close(during, after),
+                "kind {kind}: {during:?} hopped to {after:?}"
+            );
+        } else {
+            // A turn about the Gumball origin keeps the origin where it was.
+            assert!(
+                close(during, before),
+                "kind {kind}: {during:?} vs {before:?}"
+            );
+        }
+    }
+}

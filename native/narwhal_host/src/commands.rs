@@ -481,6 +481,31 @@ impl Runner {
         self.active.as_ref()?.session.array_preview_offsets()
     }
 
+    /// `ArrayPolar` at its accept step (Preview=Yes): the names and every copy's transform.
+    pub fn array_polar_preview(&self) -> Option<(Vec<String>, Vec<[f64; 16]>)> {
+        let (names, rows) = self.active.as_ref()?.session.array_polar_preview()?;
+        Some((
+            names,
+            rows.into_iter().map(crate::geom::from_rows).collect(),
+        ))
+    }
+
+    /// `ArrayPolar Rotate=No` waits for the selection's bounding-box centre.
+    pub fn array_polar_pivot_wanted(&self) -> Option<Vec<String>> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.array_polar_pivot_wanted()
+    }
+
+    /// Reports the selection's bounding-box centre for `ArrayPolar Rotate=No`.
+    pub fn set_array_polar_pivot(&mut self, pivot: [f64; 3]) {
+        if let Some(a) = self.active.as_mut() {
+            a.session.set_array_polar_pivot(pivot);
+        }
+    }
+
     /// Offset's live request at the side prompt (`Session::offset_preview_request`).
     pub fn offset_preview_request(
         &self,

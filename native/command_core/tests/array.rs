@@ -288,7 +288,9 @@ fn unit_cell_from_corners_typed_length_and_refusals() {
 fn accept_step_one_by_one_and_cplane_axes() {
     let mut d = Drive::new();
     d.run(&["2", "1", "1", "3"]);
-    assert_eq!(d.line("x").message, "Array: press Enter to accept");
+    assert_eq!(d.line("go").message, "Array: press Enter to accept");
+    // "x" abbreviates both XNumber and XSpacing.
+    assert_eq!(d.line("x").message, "Array: \"x\" is ambiguous");
     let mut d = Drive::new();
     let r = d.run(&["1", "1", "1", ""]);
     assert_eq!(r.transition, Transition::Cancelled);
@@ -400,4 +402,79 @@ fn c_abi_array_state_record() {
     assert_eq!((state.flags, state.counts), (0, [0; 3]));
     assert_eq!(std::mem::size_of::<ArrayStateRecord>(), 112);
     assert_eq!(nc_session_destroy(created.session), OK);
+}
+
+/// DOCUMENTED (command help, Array): the accept step offers Mode (UnitCell/Fill), the
+/// three counts, the three spacings and Preview; each one recomputes the copies.
+#[test]
+fn accept_step_options_recompute_the_offsets() {
+    let mut d = Drive::new();
+    let r = d.run(&["3", "1", "1", "5"]);
+    assert_eq!(
+        r.prompt,
+        "Press Enter to accept ( Mode=UnitCell  XNumber=3  YNumber=1  ZNumber=1  XSpacing=5  \
+         YSpacing=0  ZSpacing=0  Preview=Yes ):"
+    );
+    assert!(d.session.array_preview_offsets().is_some());
+    // XNumber=4 keeps the spacing; YNumber=2 takes the X spacing as its default.
+    d.line("XNumber=4");
+    let r = d.line("YNumber");
+    assert_eq!(r.prompt, "YNumber <1>:");
+    assert!(d.session.array_preview_offsets().is_none(), "sub-prompt");
+    let r = d.line("2");
+    assert!(r.prompt.contains("XNumber=4  YNumber=2  "), "{}", r.prompt);
+    assert!(r.prompt.contains("YSpacing=5  "), "{}", r.prompt);
+    d.line("YSpacing=2");
+    let r = d.line("");
+    let want: Vec<[f64; 3]> = {
+        let mut v = Vec::new();
+        for j in 0..2 {
+            for i in 0..4 {
+                if i + j > 0 {
+                    v.push([5.0 * i as f64, 2.0 * j as f64, 0.0]);
+                }
+            }
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    };
+    assert_eq!(offsets(&r), want);
+}
+
+/// DOCUMENTED Mode=Fill: the spacing is the distance the copies fill; more copies divide
+/// the same distance.
+#[test]
+fn fill_mode_keeps_the_distance_and_preview_no_hides_the_preview() {
+    let mut d = Drive::new();
+    d.run(&["3", "1", "1", "5"]);
+    let r = d.line("Mode");
+    assert!(r.prompt.contains("Mode=Fill  XNumber=3  "), "{}", r.prompt);
+    assert!(r.prompt.contains("XSpacing=10  "), "{}", r.prompt);
+    let r = d.line("XNumber=5");
+    assert!(r.prompt.contains("XSpacing=10  "), "{}", r.prompt);
+    let r = d.line("Preview=No");
+    assert!(r.prompt.ends_with("Preview=No ):"), "{}", r.prompt);
+    assert!(d.session.array_preview_offsets().is_none());
+    let r = d.line("XNumber=0");
+    assert_eq!(r.message, "Number must be bigger than or equal to 1");
+    assert_eq!(
+        d.session.clone().array_preview_offsets(),
+        None,
+        "Preview=No"
+    );
+    d.line("Preview=Yes");
+    let (_, o) = d.session.array_preview_offsets().unwrap();
+    assert_eq!(o.last(), Some(&[10.0, 0.0, 0.0]), "{o:?}");
+    // A typed fill distance is divided over the copies.
+    d.line("XSpacing=20");
+    let r = d.line("");
+    assert_eq!(
+        offsets(&r),
+        vec![
+            [5.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [15.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0]
+        ]
+    );
 }
