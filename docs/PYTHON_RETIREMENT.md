@@ -113,8 +113,9 @@ hints, not proof of a native replacement's completeness.
 `blender-inventory check` checks the committed per-file/symbol occurrence budget in
 `native/source_tools/fixtures/blender_inventory.json`. New sites fail even when an
 unrelated site is removed. Line movement alone is allowed. After a retirement,
-`blender-inventory refresh` must lower the baseline (stale budgets fail); CI also compares against the PR
-base, so refreshing cannot admit new sites or raise the budget. The initial baseline
+`blender-inventory refresh` must lower the baseline (stale budgets fail); `check --base REV`
+compares against a base revision, so refreshing cannot admit new sites or raise the budget
+(run locally; the Blender-era CI workflow was retired with Blender). The initial baseline
 bootstrap requires review. CI does not run Blender or need geometry libraries.
 
 Scope: all Git-tracked `.py`, `.pyi`, `.rs`, C/C++ headers/sources, `.patch`, `.sh`

@@ -71,7 +71,8 @@ an explicit timeout under the wrapper, checking admission/resources between
 bounded runs. No shared source or build directory is modified.
 
 `build-owned` invokes offline/locked `cargo rustc` for the geometry cdylib and
-exact host with explicit origin link flags, RELRO/NOW and a private Cargo target.
+release host (`--release --features exact,dialogs`, the shipped build) with explicit origin
+link flags, RELRO/NOW and a private Cargo target.
 Native OCCT's `.so`/`.so.8.0`/`.so.8.0.1` aliases would trip current geometry
 discovery. The xtask makes a private hash-verified one-name linker view of the
 unversioned toolkit files, leaving DT_SONAME intact. The original source-built

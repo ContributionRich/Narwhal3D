@@ -109,15 +109,12 @@ fn actual_cli_table_and_checked_baseline() {
     assert!(table.lines().last().unwrap().starts_with("TOTAL\t"));
 }
 #[test]
-fn workflow_runs_contracts_and_compares_pr_base() {
-    let workflow = fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.github/workflows/blender-inventory.yml"),
-    )
-    .unwrap();
-    assert!(workflow.contains("--test blender_inventory"));
-    assert!(workflow.contains("blender-inventory check --base"));
-    assert!(workflow.contains("fetch-depth: 0"));
+fn blender_era_ci_workflow_is_retired() {
+    // Blender is gone from the app; the budget stays a local `blender-inventory check`.
+    let workflows =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    assert!(workflows.join("linux-release.yml").is_file());
+    assert!(!workflows.join("blender-inventory.yml").exists());
 }
 #[test]
 fn retirements_must_lower_the_committed_budget() {

@@ -2,7 +2,7 @@
 //!
 //! Every binary is cross-built by maintainers (`scripts/cross_build_windows_exact.sh`,
 //! `scripts/build_windows_release_exact.sh`); nothing comes from a Windows machine and
-//! no interpreter is shipped. Layout (package root `Narwhal_3D-<v>-Windows-x86_64-exact`):
+//! no interpreter is shipped. Layout (package root `Narwhal_3D-<v>-Windows-x86_64`, the updater-matched asset name):
 //!
 //! | path | what |
 //! |---|---|
@@ -116,7 +116,7 @@ fn system_dll(name: &str) -> bool {
 }
 
 fn package_name(version: &str) -> String {
-    format!("Narwhal_3D-{version}-Windows-x86_64-exact")
+    format!("Narwhal_3D-{version}-Windows-x86_64")
 }
 
 /// Refuses anything an interpreter would load, and the retired Blender runtime.

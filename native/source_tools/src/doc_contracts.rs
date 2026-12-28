@@ -28,7 +28,7 @@ for (name,text) in [("technical reference",technical_reference.as_str()),("STATU
 let lower=text.to_lowercase();
 out.check(has(&lower,"0.4.7 appimage has been built and its inventory verified") && has(&lower,"290 bundled elfs") && has(&lower,"glibc 2.28") && has(&lower,"glibc 2.35") && has(&lower,"glibc 2.43") && has(&lower,"must not ship"),format!("{} records measured Linux portability and excludes development binaries",name));
 }
-out.check(has(&technical_reference,"extremely early prerelease") && has(&technical_reference,"frozen on the `0.4.x` line"),"technical reference pins the owner-required early-prerelease 0.4.x release line");
+out.check(has(&technical_reference,"extremely early prerelease") && has(&technical_reference,"on the `0.5.x` line") && !has(&technical_reference,"frozen on the `0.4.x` line"),"technical reference pins the owner-required early-prerelease 0.5.x release line");
 out.check(((1..11).collect::<Vec<_>>()).iter().all(|phase| has(&roadmap,format!("## Phase {} ",phase))),"the outcome roadmap contains all ten ordered phases");
 out.check(has(&roadmap,"Stable-release gates") && has(&roadmap,"Exact manufacturing geometry"),"the roadmap pins release and manufacturing-geometry gates");
 out.check((["Complete","Partial","Missing","Deferred"]).iter().all(|term| has(&gaps,term)),"the gaps inventory defines honest status categories");
