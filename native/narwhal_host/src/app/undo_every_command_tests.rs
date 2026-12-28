@@ -366,7 +366,9 @@ fn rows(text: &str) -> Vec<Row<'_>> {
             let first = words
                 .find(|w| !w.starts_with(['+', '=', '^']))
                 .unwrap_or_default();
-            let name = first.split([' ', ':']).next().unwrap_or_default();
+            // `-Layer` is `Layer` typed out, without its panel.
+            let name = first.trim_start_matches('-');
+            let name = name.split([' ', ':']).next().unwrap_or_default();
             // TracePicture runs a program of its own, which is not built everywhere.
             let kind = match kind {
                 Kind::Edit if name == "TracePicture" && !super::tracecmd::has_helper() => {
@@ -646,7 +648,7 @@ fn fifty_commands_in_a_row_undo_back_to_the_start() {
 /// `Point1` on a layer of its own, and what is shown.
 fn on_its_own_layer() -> (App, [u8; 16]) {
     let mut a = fixture();
-    run(&mut a, "Layer;L2;+Point1;ChangeLayer;L2");
+    run(&mut a, "-Layer;L2;+Point1;ChangeLayer;L2");
     let id = named(&a, "Point1").unwrap();
     (a, id)
 }

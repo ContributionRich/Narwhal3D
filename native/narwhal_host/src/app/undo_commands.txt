@@ -109,19 +109,19 @@ edit +Point1 Point2;Group >> +Point1 Point2;Ungroup
 edit +Point1 Point2;Group >> +Point1 Point2;UngroupAll
 edit +Point1;SetObjectName;Zed
 edit +Point1;Rename;Zed
-edit Layer;L2
-edit Layer;L2 >> Purge
-edit Layer;L2 >> +Point1;ChangeLayer;L2
-edit Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
-edit Layer;L2 >> +Point1;CopyToLayer;L2
-edit Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;OneLayerOff
-edit Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2
-edit Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
-edit Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
+edit -Layer;L2
+edit -Layer;L2 >> Purge
+edit -Layer;L2 >> +Point1;ChangeLayer;L2
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
+edit -Layer;L2 >> +Point1;CopyToLayer;L2
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;OneLayerOff
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
 edit CPlane;1,1,0
 edit NamedCPlane;SaveAs;Base
 edit LayerStateManager;Save;One
-edit LayerStateManager;Save;One;Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
+edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
 edit +Point1;NamedSelections;Save;One
 edit +Line1;SetUserText;Key;Value
 edit SetDocumentUserText;Key;Value
@@ -265,7 +265,7 @@ edit Line;-7,-10,0;-7,-8,0 >> Split;#Line1;;#Line3;
 edit Line;-9,-9,0;-12,-9,0 >> +Line1 Line3;MergeCrv
 edit +Point1 Point2;Group >> RemoveFromGroup;Group01;+Point1;
 edit +Point1;Lock >> +Point1;UnlockSelected
-edit Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;MatchLayer;@4,4,0
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;MatchLayer;@4,4,0
 edit Polyline;0,0,0;1,0,0;2,0,0;2,2,0; >> +Polyline1;ReducePolyline;
 exact Sweep1;#Line1;#Circle1;
 exact Line;-9,-7,0;-5,-7,0;Line;-9,-9,0;-9,-7,0 >> Sweep2;#Line1;#Line3;#Line4;
@@ -399,7 +399,10 @@ edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
 edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
 edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;
 edit Polyline;40,0,0;41,0,0;42,0,0; >> MoveCrv;#*;41.4,0,0;41.4,2,0
+view Layer
 view LockViewport
 view DragMode World
 view +Line1;RefreshShade
 view ClearAllMeshes
+view SelBox;-100,-100,0;100,100,0;50
+view SelVolumeSphere;0,0,0;50
