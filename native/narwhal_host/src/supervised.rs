@@ -96,6 +96,28 @@ fn worker() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Why no worker was found, and the remedy: a `cargo test --lib` run builds no
+/// `narwhal-host` binary, so a test harness finds none beside it unless the same
+/// profile and features were built (`cargo build --bins`) into the same target.
+fn worker_missing() -> String {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| {
+            let d = e.parent()?;
+            Some(
+                if d.ends_with("deps") { d.parent()? } else { d }
+                    .display()
+                    .to_string(),
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "the supervised geometry worker executable was not found (no narwhal-host in \
+         {beside}; build it with the same profile and features via `cargo build --bins`, \
+         or set NARWHAL_GEOMETRY_WORKER)"
+    )
+}
+
 /// MEASURED nothing: OURS. A file import may be large and slow, so its worker gets more
 /// time and memory than a recipe replay; a damaged file still ends only that worker.
 const IMPORT_TIMEOUT_MS: u64 = 300_000;
@@ -116,7 +138,7 @@ fn run(
     let supervisor = supervisor().ok_or(format!(
         "{what} needs the geometry supervisor (narwhal-converter-supervisor), which was not found"
     ))?;
-    let worker = worker().ok_or("the supervised geometry worker executable was not found")?;
+    let worker = worker().ok_or_else(worker_missing)?;
     let dir = std::env::temp_dir().join(format!(
         "narwhal-geometry-{}-{}",
         std::process::id(),
@@ -260,6 +282,18 @@ pub fn serve() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing worker says where it looked and how to build one (a `--lib` run builds
+    /// no host binary: eight exact tests failed with only "not found").
+    #[test]
+    fn a_missing_worker_names_the_directory_and_the_remedy() {
+        let m = worker_missing();
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe.parent().unwrap().parent().unwrap();
+        assert!(m.contains(&dir.display().to_string()), "{m}");
+        assert!(m.contains("cargo build --bins"), "{m}");
+        assert!(m.contains("NARWHAL_GEOMETRY_WORKER"), "{m}");
+    }
 
     #[test]
     fn supervision_is_needed_only_for_cap_and_draft() {
