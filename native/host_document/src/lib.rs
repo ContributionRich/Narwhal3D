@@ -2585,6 +2585,21 @@ impl Document {
         Ok(ffi::flip(&bytes)?.into())
     }
 
+    /// A one-face brep archive with its face's parameters changed exactly: U and V swapped
+    /// (`swap`) first, then U and / or V reversed (`ON_BrepFace::Transpose` / `Reverse`,
+    /// trims following). An open brep's normal turns with each change, as a surface's
+    /// does; a closed one stays outward. Additive (narwhal_host Dir UReverse / VReverse /
+    /// SwapUV).
+    pub fn brep_face_params_archive(
+        bytes: &[u8],
+        swap: bool,
+        u: bool,
+        v: bool,
+    ) -> Result<Arc<[u8]>> {
+        let ops = u32::from(swap) | u32::from(u) << 1 | u32::from(v) << 2;
+        Ok(ffi::brep_face_params(bytes, ops)?.into())
+    }
+
     /// A mesh object's vertices and faces (a triangle repeats its last index), as stored.
     /// Additive (narwhal_host UnifyMeshNormals, #1224).
     pub fn mesh_faces(&self, id: Id) -> Result<MeshFaces> {

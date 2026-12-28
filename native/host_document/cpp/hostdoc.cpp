@@ -994,6 +994,32 @@ uint8_t* nhd_brep_flip(const uint8_t* bytes, size_t n, size_t* size, char** erro
     return r;
 }
 
+// Additive (narwhal_host Dir UReverse / VReverse / SwapUV): a one-face brep with its face's
+// parameters changed exactly (ON_BrepFace::Transpose when bit 1 of `ops` is set, then
+// ON_BrepFace::Reverse(0) for bit 2 and Reverse(1) for bit 4; trims follow). Those keep the
+// face's orientation by toggling m_bRev; an open brep's face then gets its original m_bRev
+// back, so its normal turns with du x dv as a surface's does. A closed brep keeps its
+// outward orientation.
+uint8_t* nhd_brep_face_params(const uint8_t* bytes, size_t n, uint32_t ops, size_t* size,
+                              char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) throw std::runtime_error("not a brep");
+        if (b->m_F.Count() != 1) throw std::runtime_error("not a one-face brep");
+        ON_BrepFace& f = b->m_F[0];
+        const bool rev = f.m_bRev;
+        const bool solid = b->IsSolid();
+        if ((ops & 1) && !f.Transpose()) throw std::runtime_error("the face could not be transposed");
+        if ((ops & 2) && !f.Reverse(0)) throw std::runtime_error("the face U could not be reversed");
+        if ((ops & 4) && !f.Reverse(1)) throw std::runtime_error("the face V could not be reversed");
+        if (!solid) f.m_bRev = rev;
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
 // A mesh's vertices (u32 count, 3 f64 each) and faces (u32 count, 4 u32 each; a triangle
 // repeats its last index).
 uint8_t* nhd_mesh_faces_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {

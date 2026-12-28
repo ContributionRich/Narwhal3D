@@ -5785,7 +5785,7 @@ impl App {
 
     /// Status toggles (DisableOsnap, Ortho, Snap, Gumball), visibility swaps
     /// (HideSwap, LockSwap, Isolate, Unisolate; each ONE Undo step) and Flip (selected
-    /// curves reversed exactly, one Undo step).
+    /// curves, surfaces, polysurfaces, meshes and open solids flipped exactly, one Undo step).
     fn mode_command(&mut self, word: &str) -> Option<Changed> {
         let name = [
             "DisableOsnap",
@@ -5845,34 +5845,7 @@ impl App {
                 toggle(self, "gumball", "Gumball is");
                 Ok(String::new())
             }
-            "Flip" => {
-                let names: Vec<String> = self
-                    .scene
-                    .selected
-                    .iter()
-                    .filter_map(|&k| self.scene.doc.objects.get(k as usize))
-                    .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
-                    .map(|o| o.id_string())
-                    .collect();
-                if names.is_empty() {
-                    Err(
-                        "Flip: select curves first (flipping surface normals is not \
-                         supported by the native host yet)"
-                            .into(),
-                    )
-                } else {
-                    let keep = self.scene.selected.clone();
-                    let r = self.history.modify(&mut self.scene.doc, &names, |g| {
-                        if let Geometry::Curve(c) = g {
-                            *c = crate::authority::reversed(c);
-                        }
-                        Ok(())
-                    });
-                    self.scene.rebuild();
-                    self.scene.selected = keep;
-                    r.map(|n| format!("Flipped {n} curve(s)"))
-                }
-            }
+            "Flip" => self.flip_selection(),
             _ => self.swap_modes(name),
         };
         match done {

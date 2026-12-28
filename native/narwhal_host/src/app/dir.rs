@@ -10,7 +10,9 @@
 //!
 //! Undo: the whole Dir session is ONE record (Python opens it at the first flip and
 //! closes it when the command ends). The host keeps one record by undoing the session's
-//! record and recommitting every object flipped an odd number of times from its original.
+//! record and recommitting every object flipped an odd number of times from its original;
+//! a surface object's parameter changes (UReverse, VReverse, SwapUV and its normal flips)
+//! are kept as one net [`ParamState`] and replayed exactly from its original the same way.
 //!
 //! OURS (intended differences, reported):
 //! - A surface's normal flips by reversing its U parameter (exact; the host's document has
@@ -64,6 +66,9 @@ pub(super) struct Session {
     pub flipped: usize,
     /// Objects flipped an odd number of times (relative to the session's start).
     pub odd: Vec<hd::Id>,
+    /// Surface objects whose parameter directions the session changed (normal flips of a
+    /// surface object included), with their net change from the original.
+    pub params: Vec<(hd::Id, ParamState)>,
     /// The session's ONE Undo record exists.
     pub committed: bool,
 }
@@ -185,6 +190,104 @@ pub(super) fn u_reversed(s: &NurbsSurface) -> NurbsSurface {
     }
 }
 
+/// The same surface with its V parameter reversed: the normal flips, the shape is exact.
+pub(super) fn v_reversed(s: &NurbsSurface) -> NurbsSurface {
+    let [nu, nv] = s.count;
+    let mut cvs = Vec::with_capacity(s.cvs.len());
+    for i in 0..nu {
+        for j in (0..nv).rev() {
+            let k = (i * nv + j) * 4;
+            cvs.extend_from_slice(&s.cvs[k..k + 4]);
+        }
+    }
+    let (a, b) = (s.knots[1][0], s.knots[1][s.knots[1].len() - 1]);
+    NurbsSurface {
+        order: s.order,
+        count: s.count,
+        knots: [
+            s.knots[0].clone(),
+            s.knots[1].iter().rev().map(|k| a + b - k).collect(),
+        ],
+        cvs,
+        rational: s.rational,
+    }
+}
+
+/// The same surface with U and V exchanged (the CV grid transposed): the normal flips,
+/// the shape is exact.
+pub(super) fn uv_swapped(s: &NurbsSurface) -> NurbsSurface {
+    let [nu, nv] = s.count;
+    let mut cvs = Vec::with_capacity(s.cvs.len());
+    for j in 0..nv {
+        for i in 0..nu {
+            let k = (i * nv + j) * 4;
+            cvs.extend_from_slice(&s.cvs[k..k + 4]);
+        }
+    }
+    NurbsSurface {
+        order: [s.order[1], s.order[0]],
+        count: [nv, nu],
+        knots: [s.knots[1].clone(), s.knots[0].clone()],
+        cvs,
+        rational: s.rational,
+    }
+}
+
+/// A surface object's net parameter change in a Dir session, relative to its original:
+/// `swap` (U and V exchanged) first, then `u` / `v` reversed. Every operation composes
+/// into this form exactly, so the session's one Undo record replays it from the original.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ParamState {
+    pub swap: bool,
+    pub u: bool,
+    pub v: bool,
+}
+
+impl ParamState {
+    /// This state followed by `op` (`UReverse`, `VReverse` or `SwapUV`).
+    pub(super) fn then(self, op: &str) -> Self {
+        match op {
+            "UReverse" => Self { u: !self.u, ..self },
+            "VReverse" => Self { v: !self.v, ..self },
+            // swap . rev(u, v) = rev(v, u) . swap
+            _ => Self {
+                swap: !self.swap,
+                u: self.v,
+                v: self.u,
+            },
+        }
+    }
+
+    pub(super) fn identity(self) -> bool {
+        self == Self::default()
+    }
+
+    pub(super) fn apply(self, s: &NurbsSurface) -> NurbsSurface {
+        let mut s = if self.swap { uv_swapped(s) } else { s.clone() };
+        if self.u {
+            s = u_reversed(&s);
+        }
+        if self.v {
+            s = v_reversed(&s);
+        }
+        s
+    }
+}
+
+/// `params` with `op` applied to `id`'s state (an object back at its original drops out).
+fn param_then(params: &mut Vec<(hd::Id, ParamState)>, id: hd::Id, op: &str) {
+    let k = match params.iter().position(|p| p.0 == id) {
+        Some(k) => k,
+        None => {
+            params.push((id, ParamState::default()));
+            params.len() - 1
+        }
+    };
+    params[k].1 = params[k].1.then(op);
+    if params[k].1.identity() {
+        params.remove(k);
+    }
+}
 /// Points and directions at `fractions` (curves) or the `fractions` grid (faces).
 fn samples(
     g: &Geometry,
@@ -639,8 +742,157 @@ impl App {
         let (action, rows, msg) = self.dir().plan(DIR_OPTION, name);
         match action {
             DirAction::Flip => self.dir_flip(&rows),
+            DirAction::Param => self.dir_param(&rows, &msg),
             DirAction::Done => self.dir_end(msg),
             _ => self.curve_tool_say(msg, false),
+        }
+    }
+
+    /// `Flip` on the selection: curves reversed, surfaces and polysurfaces flipped, recipe
+    /// solids flipped where that does not turn a closed solid inward -- each exactly, as ONE
+    /// Undo step. Objects that cannot be flipped are named; the rest still flip
+    /// (MEASURED, commands/flip.htm: the command line reports the number flipped).
+    pub(super) fn flip_selection(&mut self) -> Result<String, String> {
+        self.ensure_authority()?;
+        let keep = self.selection_names();
+        let picked: Vec<(hd::Id, String, Geometry)> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| (hd::Id(o.id), o.id_string(), o.geometry.clone()))
+            .collect();
+        let mut lines = Vec::new();
+        let mut names = Vec::new();
+        let mut edits = Vec::new();
+        for (id, name, g) in picked {
+            let made = if matches!(g, Geometry::Mesh { .. }) {
+                self.flipped_mesh_archive(id).map(Some)
+            } else {
+                self.dir_flip_archive(id, &g)
+                    .and_then(|a| flipped(&g).map(|_| a))
+            };
+            match made {
+                Ok(archive) => {
+                    if let Some(bytes) = archive {
+                        edits.push((id.0, bytes));
+                    }
+                    names.push(name);
+                }
+                Err(e) => lines.push(format!("{}: {e}", self.label_of(id))),
+            }
+        }
+        if names.is_empty() {
+            return Err(if lines.is_empty() {
+                "Flip: select objects first".into()
+            } else {
+                lines.join("\n")
+            });
+        }
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits = edits;
+        }
+        let r = self.history.modify(&mut self.scene.doc, &names, |g| {
+            match g {
+                // The display triangles turn with the stored faces.
+                Geometry::Mesh { triangles, .. } => {
+                    for t in triangles.iter_mut() {
+                        t.swap(1, 2);
+                    }
+                }
+                _ => *g = flip(g, false)?.0,
+            }
+            Ok(())
+        });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+        }
+        self.scene.rebuild();
+        self.select_names(&keep);
+        // The caller rebuilds the scene for a changed document: the selection stays.
+        self.scene.keep_after_rebuild = self.scene.selected_ids();
+        let n = r?;
+        lines.insert(
+            0,
+            format!("Flipped {n} object{}", if n == 1 { "" } else { "s" }),
+        );
+        Ok(lines.join("\n"))
+    }
+
+    /// A mesh object's exact archive with every face running the other way round (vertices,
+    /// colours and texture data kept; stored normals follow).
+    fn flipped_mesh_archive(&self, id: hd::Id) -> Result<std::sync::Arc<[u8]>, String> {
+        let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+        let err = |e: hd::Error| e.message().trim().to_string();
+        let (_, faces) = doc.mesh_faces(id).map_err(err)?;
+        doc.turned_mesh_archive(id, &vec![true; faces.len()])
+            .map_err(err)
+    }
+
+    /// Is `id` a document brep of one face (a surface as the document stores it)?
+    fn one_face_brep(&self, id: hd::Id) -> bool {
+        matches!(self.geometry_of(id),
+            Some(Geometry::Brep { faces, edges }) if faces.len() == 1
+                && !crate::authority::surface_object(&faces, &edges))
+    }
+
+    /// Is `id` a surface object (one untrimmed face)?
+    fn is_surface_object(&self, id: hd::Id) -> bool {
+        matches!(self.geometry_of(id),
+            Some(Geometry::Brep { faces, edges }) if crate::authority::surface_object(&faces, &edges))
+    }
+
+    /// Reverses or swaps the parameter directions of the surfaces in `rows` (`op`:
+    /// UReverse, VReverse or SwapUV) exactly, inside the session's ONE Undo record; a
+    /// polysurface or solid is refused by name. OURS: the normal turns with each change
+    /// (it is du x dv), except on a closed one-face brep, which stays outward.
+    fn dir_param(&mut self, rows: &[usize], op: &str) -> Changed {
+        let word = match op {
+            "UReverse" => "U reversed",
+            "VReverse" => "V reversed",
+            _ => "U and V swapped",
+        };
+        let mut params = self.dir().params.clone();
+        let mut lines = Vec::new();
+        let mut ok = Vec::new();
+        for &row in rows {
+            let r = self.dir().rows[row].clone();
+            if self.is_surface_object(r.id) || self.one_face_brep(r.id) {
+                param_then(&mut params, r.id, op);
+                ok.push(row);
+                lines.push(format!("{}: {word}", r.name));
+            } else {
+                lines.push(format!(
+                    "{}: is a polysurface -- {op} applies to single surfaces",
+                    r.name
+                ));
+            }
+        }
+        if !ok.is_empty() {
+            let odd = self.dir().odd.clone();
+            if let Err(e) = self.dir_recommit(&odd, &params, None) {
+                return self.curve_tool_say(format!("Dir: {e}"), false);
+            }
+            let s = self.dir_mut();
+            s.params = params;
+            s.flipped += ok.len();
+            for &row in &ok {
+                let r = self.dir().rows[row].clone();
+                match self.dir_row(r.id, r.name.clone()) {
+                    Ok(new) => self.dir_mut().rows[row] = new,
+                    Err(e) => lines.push(format!("{}: {e}", r.name)),
+                }
+            }
+        }
+        let c = self.curve_tool_say(lines.join("\n"), false);
+        if ok.is_empty() {
+            c
+        } else {
+            Changed {
+                redraw: true,
+                geometry: true,
+                upload: true,
+            }
         }
     }
 
@@ -750,8 +1002,15 @@ impl App {
         }
         if !ok.is_empty() {
             let mut odd = self.dir().odd.clone();
+            let mut params = self.dir().params.clone();
             for &row in &ok {
                 let id = self.dir().rows[row].id;
+                // A surface object's normal flip is its U reversal: tracked with its other
+                // parameter changes, so the replay keeps their order exact.
+                if self.is_surface_object(id) {
+                    param_then(&mut params, id, "UReverse");
+                    continue;
+                }
                 match odd.iter().position(|o| *o == id) {
                     Some(k) => {
                         odd.remove(k);
@@ -762,7 +1021,7 @@ impl App {
             if let Some(a) = self.history.authority.as_mut() {
                 a.prepared_solids = prepared;
             }
-            let r = self.dir_recommit(&odd, display);
+            let r = self.dir_recommit(&odd, &params, display);
             if let Some(a) = self.history.authority.as_mut() {
                 a.prepared_solids.clear();
             }
@@ -771,6 +1030,7 @@ impl App {
             }
             let s = self.dir_mut();
             s.odd = odd;
+            s.params = params;
             s.flipped += ok.len();
             // Re-sample the flipped objects (their arrows turn round).
             for &row in &ok {
@@ -805,6 +1065,7 @@ impl App {
     fn dir_recommit(
         &mut self,
         odd: &[hd::Id],
+        params: &[(hd::Id, ParamState)],
         display: Option<crate::exact::Prepared>,
     ) -> Result<(), String> {
         if self.dir().committed {
@@ -815,7 +1076,7 @@ impl App {
             // tessellate the originals again only to drop them).
             self.dir_mut().committed = false;
         }
-        if odd.is_empty() {
+        if odd.is_empty() && params.is_empty() {
             if let Some(d) = display {
                 self.scene.exact.prefill(d);
             }
@@ -830,6 +1091,29 @@ impl App {
                 }
             }
         }
+        // One-face document breps: their face parameters change in the exact archive
+        // (after a flip, which commutes with them), and they draw as that archive decodes.
+        let mut shown: Vec<([u8; 16], Geometry)> = Vec::new();
+        for &(id, state) in params {
+            if !self.one_face_brep(id) {
+                continue;
+            }
+            let a = self.history.authority.as_ref().expect("ensured");
+            let err = |e: hd::Error| e.message().trim().to_string();
+            let start = match edits.iter().position(|e| e.0 == id.0) {
+                Some(k) => edits.swap_remove(k).1,
+                None => a.doc.geometry_archive(id).map_err(err)?,
+            };
+            let bytes =
+                hd::Document::brep_face_params_archive(&start, state.swap, state.u, state.v)
+                    .map_err(err)?;
+            let g = hd::display::decode(&bytes)
+                .ok()
+                .and_then(crate::authority::from_display)
+                .ok_or("the changed surface could not be drawn")?;
+            shown.push((id.0, g));
+            edits.push((id.0, bytes));
+        }
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_edits = edits;
         }
@@ -841,13 +1125,24 @@ impl App {
             .doc
             .objects
             .iter()
-            .filter(|o| odd.contains(&hd::Id(o.id)))
+            .filter(|o| odd.contains(&hd::Id(o.id)) || params.iter().any(|p| p.0 .0 == o.id))
             .map(|o| o.id_string())
             .collect();
-        let r = self.history.modify(&mut self.scene.doc, &names, |g| {
-            *g = flip(g, false)?.0;
-            Ok(())
-        });
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                if let Some((_, new)) = shown.iter().find(|s| s.0 == *id) {
+                    *g = new.clone();
+                    return Ok(());
+                }
+                match (params.iter().find(|p| p.0 .0 == *id), &mut *g) {
+                    (Some((_, state)), Geometry::Brep { faces, .. }) => {
+                        faces[0].surface = state.apply(&faces[0].surface);
+                    }
+                    _ => *g = flip(g, false)?.0,
+                }
+                Ok(())
+            });
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_edits.clear();
         }
@@ -945,7 +1240,10 @@ mod tests {
         typed(&mut a, &format!("{name}\n"));
         assert_eq!(start_x(&a), 10.0);
         typed(&mut a, "UReverse\n");
-        assert!(said(&a, "Dir: UReverse is not implemented yet"));
+        assert!(said(
+            &a,
+            "Dir: UReverse applies to surfaces -- none are selected"
+        ));
         typed(&mut a, "nothing\n");
         assert!(said(
             &a,
@@ -1189,5 +1487,318 @@ mod tests {
         assert!(said(&a, "Dir cancelled: the last flip was discarded"));
         assert!(a.crv_tool.is_none(), "Dir ended");
         assert_eq!(recipes(&a), original);
+    }
+
+    /// A surface whose U and V differ in order, count and knots (so every operation and
+    /// every wrong composition shows): bi-quadratic-by-cubic, rational, non-uniform.
+    fn lopsided() -> NurbsSurface {
+        let (nu, nv) = (3, 5);
+        let mut cvs = Vec::new();
+        for i in 0..nu {
+            for j in 0..nv {
+                let w = 1.0 + 0.1 * (i * nv + j) as f64;
+                cvs.extend_from_slice(&[
+                    i as f64 * w,
+                    (j * j) as f64 * w,
+                    (i + 2 * j) as f64 * w,
+                    w,
+                ]);
+            }
+        }
+        NurbsSurface {
+            order: [3, 4],
+            count: [nu, nv],
+            knots: [
+                vec![0.0, 0.0, 1.0, 1.0],
+                vec![0.0, 0.0, 0.0, 0.25, 2.0, 2.0, 2.0],
+            ],
+            cvs,
+            rational: true,
+        }
+    }
+
+    /// Any sequence of UReverse / VReverse / SwapUV composes into one ParamState that,
+    /// applied to the original, gives exactly the surface the steps give one at a time.
+    #[test]
+    fn param_states_compose_exactly() {
+        let s = lopsided();
+        let ops = ["UReverse", "VReverse", "SwapUV"];
+        let step = |s: &NurbsSurface, op: &str| match op {
+            "UReverse" => u_reversed(s),
+            "VReverse" => v_reversed(s),
+            _ => uv_swapped(s),
+        };
+        for code in 0..3usize.pow(5) {
+            let mut c = code;
+            let (mut stepped, mut state) = (s.clone(), ParamState::default());
+            for _ in 0..5 {
+                let op = ops[c % 3];
+                c /= 3;
+                stepped = step(&stepped, op);
+                state = state.then(op);
+                assert_eq!(state.apply(&s), stepped, "sequence {code}");
+            }
+        }
+        // Each operation is a real change and its own inverse.
+        for op in ops {
+            assert_ne!(step(&s, op), s, "{op}");
+            assert_eq!(step(&step(&s, op), op), s, "{op}");
+        }
+        assert_eq!(uv_swapped(&s).order, [4, 3]);
+        assert_eq!(uv_swapped(&s).count, [5, 3]);
+        // The shape is the same surface: a CV of the swapped grid is the transposed CV.
+        let t = uv_swapped(&s);
+        assert_eq!(
+            t.cvs[(4 * 3 + 2) * 4..(4 * 3 + 2) * 4 + 4],
+            s.cvs[(2 * 5 + 4) * 4..(2 * 5 + 4) * 4 + 4]
+        );
+        assert_eq!(v_reversed(&s).cvs[..4], s.cvs[4 * 4..5 * 4]);
+    }
+
+    /// The object with id `id`.
+    fn geometry(a: &App, id: [u8; 16]) -> Geometry {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id)
+            .expect("the object")
+            .geometry
+            .clone()
+    }
+
+    fn surface(a: &App, id: [u8; 16]) -> NurbsSurface {
+        match geometry(a, id) {
+            Geometry::Brep { faces, .. } => faces[0].surface.clone(),
+            g => panic!("{g:?}"),
+        }
+    }
+
+    fn id_of(a: &App, k: usize) -> [u8; 16] {
+        a.scene.doc.objects[k].id
+    }
+
+    /// The same surface up to a shift of each knot vector (the document reverses a face's
+    /// domain to [-b, -a], the bare-surface path to [a, b]): same orders, counts, control
+    /// points and knot spacing.
+    fn same_surface(got: &NurbsSurface, want: &NurbsSurface) -> bool {
+        let gaps = |k: &[f64]| k.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+        let close = |a: &[f64], b: &[f64]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
+        };
+        got.order == want.order
+            && got.count == want.count
+            && got.rational == want.rational
+            && close(&got.cvs, &want.cvs)
+            && (0..2).all(|d| close(&gaps(&got.knots[d]), &gaps(&want.knots[d])))
+    }
+
+    /// The face normal (du x dv, or its opposite on a reversed face) at the middle.
+    fn normal_z(a: &App, id: [u8; 16]) -> f64 {
+        let reversed = a
+            .face_reversed(hd::Id(id))
+            .first()
+            .copied()
+            .unwrap_or(false);
+        let s = surface(a, id);
+        let (u0, u1) = domain(&s, 0);
+        let (v0, v1) = domain(&s, 1);
+        let (_, n) = surface_frame(&s, (u0 + u1) / 2.0, (v0 + v1) / 2.0).expect("frame");
+        if reversed {
+            -n[2]
+        } else {
+            n[2]
+        }
+    }
+
+    /// Dir on one surface: UReverse, SwapUV, Flip and VReverse act exactly, in order, on
+    /// the stored surface too; the normal turns with each; one Undo returns the original.
+    #[test]
+    fn dir_reverses_and_swaps_a_surface_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let id = id_of(&a, 0);
+        let original = surface(&a, id);
+        assert!(normal_z(&a, id) > 0.0);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Dir\n");
+        let name = a.dir().rows[0].name.clone();
+        typed(&mut a, "UReverse\n");
+        assert!(
+            said(&a, &format!("{name}: U reversed")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let mut want = u_reversed(&original);
+        assert!(
+            same_surface(&surface(&a, id), &want),
+            "{:?}",
+            surface(&a, id)
+        );
+        assert!(normal_z(&a, id) < 0.0, "the normal turns with U");
+        typed(&mut a, "SwapUV\n");
+        assert!(said(&a, &format!("{name}: U and V swapped")));
+        want = uv_swapped(&want);
+        assert!(same_surface(&surface(&a, id), &want));
+        assert!(normal_z(&a, id) > 0.0);
+        typed(&mut a, "Flip\n");
+        assert!(normal_z(&a, id) < 0.0, "Flip still turns the normal");
+        assert!(
+            same_surface(&surface(&a, id), &want),
+            "a flip keeps the parameters"
+        );
+        typed(&mut a, "VReverse\n");
+        want = v_reversed(&want);
+        assert!(same_surface(&surface(&a, id), &want));
+        assert!(normal_z(&a, id) > 0.0);
+        assert!(!same_surface(&want, &original));
+        typed(&mut a, "\n");
+        assert!(
+            said(&a, "Dir: 4 objects flipped"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        a.refresh_display().unwrap();
+        assert!(same_surface(&surface(&a, id), &want), "stored as shown");
+        assert!(normal_z(&a, id) > 0.0);
+        typed(&mut a, "Undo\n");
+        assert_eq!(surface(&a, id), original, "one Undo for the session");
+        a.refresh_display().unwrap();
+        assert_eq!(surface(&a, id), original);
+    }
+
+    /// Dir on several objects: FlipU / FlipV / SwapUV act on every surface (a document
+    /// surface and a bare one, exactly) and name the solid they cannot change; UReverse
+    /// asks for FlipU.
+    #[test]
+    fn dir_flips_u_v_and_swaps_every_selected_surface() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        typed(&mut a, "Box\n10,0,0\n13,2,0\n4\n");
+        a.ensure_authority().unwrap();
+        let bare = Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: lopsided(),
+                planar: false,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        };
+        a.history.add(&mut a.scene.doc, bare).unwrap();
+        a.scene.rebuild();
+        let (p, b, q) = (id_of(&a, 0), id_of(&a, 1), id_of(&a, 2));
+        let (ps, qs) = (surface(&a, p), surface(&a, q));
+        assert_eq!(qs, lopsided());
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Dir\n");
+        let boxn = a
+            .dir()
+            .rows
+            .iter()
+            .find(|r| r.id.0 == b)
+            .unwrap()
+            .name
+            .clone();
+        typed(&mut a, "FlipU\n");
+        assert!(same_surface(&surface(&a, p), &u_reversed(&ps)));
+        assert_eq!(surface(&a, q), u_reversed(&qs), "the bare surface, exactly");
+        assert!(
+            said(
+                &a,
+                &format!("{boxn}: is a polysurface -- UReverse applies to single surfaces")
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "FlipV\n");
+        assert!(same_surface(&surface(&a, p), &v_reversed(&u_reversed(&ps))));
+        typed(&mut a, "SwapUV\n");
+        let want = uv_swapped(&v_reversed(&u_reversed(&qs)));
+        assert_eq!(surface(&a, q), want);
+        typed(&mut a, "UReverse\n");
+        assert!(said(
+            &a,
+            "Dir: UReverse applies to a single surface -- use FlipU"
+        ));
+        typed(&mut a, "\n");
+        a.refresh_display().unwrap();
+        assert_eq!(surface(&a, q), want, "the bare surface stored as shown");
+        typed(&mut a, "Undo\n");
+        assert_eq!((surface(&a, p), surface(&a, q)), (ps, qs));
+    }
+
+    /// Flip turns every kind it can -- curve, surface, mesh -- exactly, names the closed
+    /// solid it must leave alone, keeps the selection and is ONE Undo step.
+    #[test]
+    fn flip_turns_curves_surfaces_and_meshes_and_names_a_closed_solid() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        typed(&mut a, "Box\n10,0,0\n13,2,0\n4\n");
+        a.ensure_authority().unwrap();
+        let (vertices, faces) = (
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[0u32, 1, 2, 2]],
+        );
+        a.history.authority.as_mut().unwrap().pending_archive =
+            Some(hd::build::mesh(&vertices, &faces).unwrap());
+        let mesh = Geometry::Mesh {
+            vertices: vertices.to_vec(),
+            triangles: vec![[0, 1, 2]],
+        };
+        a.history.add(&mut a.scene.doc, mesh).unwrap();
+        a.scene.rebuild();
+        let ids: Vec<[u8; 16]> = (0..4).map(|k| id_of(&a, k)).collect();
+        let (line, plane, mesh_id) = (ids[0], ids[1], hd::Id(ids[3]));
+        let start = |a: &App| match geometry(a, line) {
+            Geometry::Curve(c) => nurbs(&c).unwrap().point(nurbs(&c).unwrap().domain().0)[0],
+            g => panic!("{g:?}"),
+        };
+        let mesh_z = |a: &App| {
+            let (v, f) = a
+                .history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .mesh_faces(mesh_id)
+                .unwrap();
+            let (p, q, r) = (
+                v[f[0][0] as usize],
+                v[f[0][1] as usize],
+                v[f[0][2] as usize],
+            );
+            (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        };
+        let shape = surface(&a, plane);
+        assert!(mesh_z(&a) > 0.0 && normal_z(&a, plane) > 0.0);
+        a.scene.selected = vec![0, 1, 2, 3];
+        typed(&mut a, "Flip\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Flipped 3 objects"), "{t}");
+        assert!(t.contains("closed solids cannot be flipped inward"), "{t}");
+        assert_eq!(start(&a), 10.0, "the curve is reversed");
+        assert!(normal_z(&a, plane) < 0.0, "the surface normal flips");
+        assert_eq!(surface(&a, plane), shape, "the surface itself is unchanged");
+        assert!(mesh_z(&a) < 0.0, "the stored mesh faces turn");
+        let mut selected: Vec<[u8; 16]> = a
+            .scene
+            .selected
+            .iter()
+            .map(|&k| id_of(&a, k as usize))
+            .collect();
+        selected.sort_unstable();
+        let mut all = ids.clone();
+        all.sort_unstable();
+        assert_eq!(selected, all, "the selection stays");
+        typed(&mut a, "Undo\n");
+        assert_eq!(start(&a), 0.0);
+        assert!(normal_z(&a, plane) > 0.0);
+        assert!(mesh_z(&a) > 0.0, "one Undo for all of them");
     }
 }

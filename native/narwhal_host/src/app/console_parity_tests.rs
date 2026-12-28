@@ -210,7 +210,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "RefreshShade" => "Refreshed the shading of 1 object",
             "Group" => "Grouped 1 objects as Group01",
             "Ungroup" => "Removed 0 group(s)",
-            _ => "Flipped 1 curve(s)",
+            _ => "Flipped 1 object",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");
     }

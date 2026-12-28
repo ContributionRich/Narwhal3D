@@ -7,6 +7,7 @@ const STAY: u8 = 0;
 const DONE: u8 = 1;
 const FLIP: u8 = 2;
 const CHOOSE: u8 = 3;
+const PARAM: u8 = 4;
 
 fn raw(phase: u32, flipped: usize, kinds: &[u8], text: &[u8], out: &mut [u8]) -> isize {
     unsafe {
@@ -83,14 +84,31 @@ fn options_flip_their_rows_or_refuse_by_name() {
         option(&[C, C], "FlipNormal"),
         says("Dir: FlipNormal applies to surfaces -- none are selected")
     );
-    for name in [
-        "UReverse", "VReverse", "SwapUV", "FlipU", "FlipV", "Mode", "NextMode",
-    ] {
+    for name in ["Mode", "NextMode"] {
         assert_eq!(
             option(&[S], name),
             says(&format!("Dir: {name} is not implemented yet"))
         );
     }
+    let param = |rows: &[usize], op: &str| (PARAM, rows.to_vec(), op.to_string());
+    assert_eq!(option(&[S], "UReverse"), param(&[0], "UReverse"));
+    assert_eq!(option(&[S], "VReverse"), param(&[0], "VReverse"));
+    assert_eq!(option(&[S], "SwapUV"), param(&[0], "SwapUV"));
+    assert_eq!(option(&[S, C, S], "FlipU"), param(&[0, 2], "UReverse"));
+    assert_eq!(option(&[C, S, S], "FlipV"), param(&[1, 2], "VReverse"));
+    assert_eq!(option(&[S, C, S], "SwapUV"), param(&[0, 2], "SwapUV"));
+    assert_eq!(
+        option(&[C], "UReverse"),
+        says("Dir: UReverse applies to surfaces -- none are selected")
+    );
+    assert_eq!(
+        option(&[C, C], "FlipV"),
+        says("Dir: FlipV applies to surfaces -- none are selected")
+    );
+    assert_eq!(
+        option(&[S, S], "UReverse"),
+        says("Dir: UReverse applies to a single surface -- use FlipU")
+    );
     assert_eq!(
         option(&[], "FlipAll"),
         says("Dir: select the objects first, then choose FlipAll")

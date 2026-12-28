@@ -7,15 +7,19 @@
 //! All or nothing: a picked object that is not a curve, or one curve with no fit within the
 //! tolerance, refuses the whole run by name. All curves of a run are ONE Undo record.
 //!
+//! AngleTolerance (MEASURED, commands/fitcrv.htm): a kink turning by more than it is kept
+//! as an exact kink ([`fit_crv_keeping_kinks`]); smaller kinks are refit smoothly.
+//!
 //! OURS (intended, reported): Degree starts at 3 and DeleteInput at Yes, both kept for the
-//! next run; Tolerance starts each run at the document tolerance. With DeleteInput=Yes a
+//! next run; Tolerance starts each run at the document tolerance; AngleTolerance follows the
+//! document angle tolerance until one is typed, then that value is kept for the next run. With DeleteInput=Yes a
 //! curve keeps its identity, layer and attributes; with No the new curve goes on the
 //! source curve's layer.
 use super::curves1::approx_deviation;
 use super::App;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_host_document as hd;
-use narwhal_pure_core::fit_crv::{fit_crv, FitError, MAX_POINTS};
+use narwhal_pure_core::fit_crv::{fit_crv_keeping_kinks, FitError, MAX_POINTS};
 use narwhal_pure_core::rebuild_curve::MAX_DEGREE;
 
 /// Options kept between runs.
@@ -23,6 +27,8 @@ use narwhal_pure_core::rebuild_curve::MAX_DEGREE;
 pub(super) struct Sticky {
     pub degree: usize,
     pub delete_input: bool,
+    /// AngleTolerance in degrees (none: the document's angle tolerance).
+    pub angle: Option<f64>,
 }
 
 impl Default for Sticky {
@@ -30,6 +36,7 @@ impl Default for Sticky {
         Self {
             degree: 3,
             delete_input: true,
+            angle: None,
         }
     }
 }
@@ -39,12 +46,13 @@ fn py_g(v: f64) -> String {
 }
 
 /// The option list shown in both prompts.
-pub(super) fn options(s: &Sticky, tolerance: f64) -> String {
+pub(super) fn options(s: &Sticky, tolerance: f64, angle: f64) -> String {
     format!(
-        "( Degree={}  Tolerance={}  DeleteInput={} )",
+        "( Degree={}  Tolerance={}  DeleteInput={}  AngleTolerance={} )",
         s.degree,
         py_g(tolerance),
-        if s.delete_input { "Yes" } else { "No" }
+        if s.delete_input { "Yes" } else { "No" },
+        py_g(angle)
     )
 }
 
@@ -67,6 +75,10 @@ pub(super) fn set_option(
             Ok(v) if v.is_finite() && v > 0.0 => *tolerance = Some(v),
             _ => return Err("Tolerance must be a positive number".into()),
         },
+        "angletolerance" => match value.parse::<f64>() {
+            Ok(v) if (0.0..=180.0).contains(&v) => s.angle = Some(v),
+            _ => return Err("AngleTolerance must be from 0 to 180 degrees".into()),
+        },
         "deleteinput" => match value.to_ascii_lowercase().as_str() {
             "" => s.delete_input = !s.delete_input,
             "yes" | "y" => s.delete_input = true,
@@ -84,6 +96,16 @@ impl App {
         super::effects_sweeps::refit_tolerance(self.history.authority.as_ref())
     }
 
+    /// The AngleTolerance a run uses (degrees): the typed one, else the document's.
+    pub(super) fn fit_angle(&self, s: &Sticky) -> f64 {
+        s.angle.unwrap_or_else(|| {
+            self.history
+                .authority
+                .as_ref()
+                .map_or(1.0, |a| a.doc.angle_tolerance_degrees())
+        })
+    }
+
     /// Refits the curves `names` (display names). `Ok`: the report lines.
     pub(super) fn fit_curves(
         &mut self,
@@ -91,6 +113,7 @@ impl App {
         s: Sticky,
         tolerance: f64,
     ) -> Result<Vec<String>, String> {
+        let angle = self.fit_angle(&s).to_radians();
         let mut made: Vec<([u8; 16], Geometry)> = Vec::new();
         let mut lines = Vec::new();
         for n in names {
@@ -102,18 +125,24 @@ impl App {
             let Geometry::Curve(c) = &o.geometry else {
                 return Err(format!("'{label}' is not a curve"));
             };
-            let f = fit_crv(c.order, &c.knots, &c.cvs, c.rational, s.degree, tolerance).map_err(
-                |e| match e {
-                    FitError::Unreachable { best } => format!(
-                        "'{label}' cannot be fitted within {} at degree {} with up to \
+            let f = fit_crv_keeping_kinks(
+                c.order, &c.knots, &c.cvs, c.rational, s.degree, tolerance, angle,
+            )
+            .map_err(|e| match e {
+                FitError::Unreachable { best } => format!(
+                    "'{label}' cannot be fitted within {} at degree {} with up to \
                          {MAX_POINTS} control points (closest: {})",
-                        py_g(tolerance),
-                        s.degree,
-                        py_g(best)
-                    ),
-                    _ => format!("'{label}' could not be measured"),
-                },
-            )?;
+                    py_g(tolerance),
+                    s.degree,
+                    py_g(best)
+                ),
+                FitError::LoneKink => format!(
+                    "'{label}' is closed with one kink sharper than AngleTolerance={} and \
+                         a smooth seam; keeping that kink is not implemented yet",
+                    py_g(angle.to_degrees())
+                ),
+                _ => format!("'{label}' could not be measured"),
+            })?;
             lines.push(format!(
                 "FitCrv: {label}: {} control points; {}",
                 f.point_count,
@@ -196,7 +225,10 @@ mod tests {
         let n = undos(&a);
         typed(&mut a, "FitCrv\n");
         assert!(
-            said(&a, "( Degree=3  Tolerance=0.01  DeleteInput=Yes )"),
+            said(
+                &a,
+                "( Degree=3  Tolerance=0.01  DeleteInput=Yes  AngleTolerance=1 )"
+            ),
             "{}",
             log(&a)
         );
@@ -288,9 +320,39 @@ mod tests {
         assert!(said(&a, "Tolerance must be a positive number"));
         assert!(said(&a, "\"Angle=1\" is not an option"));
         assert!(a.shapec.is_some());
-        typed(&mut a, "Tolerance=0.0001\n\n");
+        // A corner within AngleTolerance is refit smoothly: no fit at this tolerance.
+        typed(&mut a, "Tolerance=0.0001\nAngleTolerance=180\n\n");
         assert!(said(&a, "cannot be fitted within 0.0001"), "{}", log(&a));
         assert_eq!(undos(&a), n);
         assert_eq!([curve(&a, 0), curve(&a, 2)], shapes, "not even the circle");
+    }
+
+    /// AngleTolerance: a corner sharper than it stays an exact kink (the L fits within a
+    /// tight tolerance, through its corner); the typed value is kept for the next run.
+    #[test]
+    fn angle_tolerance_keeps_a_sharp_corner_as_a_kink() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n5,0,0\n5,5,0\n\n");
+        a.scene.selected = vec![0];
+        let n = undos(&a);
+        typed(&mut a, "FitCrv\nTolerance=0.0001\nAngleTolerance=10\n\n");
+        assert!(said(&a, "FitCrv: "), "{}", log(&a));
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        let c = curve(&a, 0);
+        assert_eq!(c.order, 4);
+        let corner = (0..c.cvs.len() / 4)
+            .find(|&i| c.cvs[i * 4..i * 4 + 3] == [5.0, 0.0, 0.0])
+            .expect("the corner is a control point");
+        let t = c.knots[corner];
+        assert_eq!(
+            c.knots.iter().filter(|&&u| u == t).count(),
+            3,
+            "a full-multiplicity knot: an exact kink"
+        );
+        a.scene.selected = vec![0];
+        typed(&mut a, "FitCrv\n");
+        assert!(said(&a, "AngleTolerance=10 )"), "{}", log(&a));
+        typed(&mut a, "AngleTolerance=200\n");
+        assert!(said(&a, "AngleTolerance must be from 0 to 180 degrees"));
     }
 }
