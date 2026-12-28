@@ -485,6 +485,11 @@ impl Protocol {
         self.pending_multi.extend(names.iter().cloned());
     }
 
+    /// Takes the last name typed into the object set (Join's Undo option).
+    pub fn pop_pending_multi(&mut self) -> Option<String> {
+        self.pending_multi.pop()
+    }
+
     pub(crate) fn clear_pending_multi(&mut self) {
         self.pending_multi.clear();
     }

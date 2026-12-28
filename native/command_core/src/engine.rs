@@ -2935,6 +2935,11 @@ impl Session {
         &self.protocol
     }
 
+    /// [`Protocol::pop_pending_multi`] on the running session.
+    pub fn pop_pending_multi(&mut self) -> Option<String> {
+        self.protocol.pop_pending_multi()
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

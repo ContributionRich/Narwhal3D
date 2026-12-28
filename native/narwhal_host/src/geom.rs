@@ -479,6 +479,52 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
     pts.into_iter().fold(None, merge_point)
 }
 
+/// Splits a clamped NURBS curve EXACTLY at `u`, an interior knot of full multiplicity
+/// (= degree): the knot vector and control points are partitioned, so both parts trace
+/// the original's points and keep its parameter. `None` when `u` is no such knot.
+pub fn split_at_full_knot(c: &NurbsCurve, u: f64) -> Option<(NurbsCurve, NurbsCurve)> {
+    let p = c.order.checked_sub(1).filter(|&p| p > 0)?;
+    let n = c.cvs.len() / 4;
+    let k = &c.knots;
+    if n < 2 || k.len() != n + p - 1 {
+        return None;
+    }
+    let tol = 1e-9 * (1.0 + k.iter().fold(0.0f64, |m, x| m.max(x.abs())));
+    let same = |x: f64| (x - u).abs() <= tol;
+    // A run K[t..t+p] of u strictly inside the domain is a C0 break at CV t.
+    let t = (p..n - 1).find(|&t| t + p < n && k[t..t + p].iter().all(|&x| same(x)))?;
+    if same(k[p - 1]) || same(k[n - 1]) || same(k[t - 1]) || (t + p < k.len() && same(k[t + p])) {
+        return None;
+    }
+    let left = NurbsCurve {
+        order: c.order,
+        knots: k[..t + p].to_vec(),
+        cvs: c.cvs[..(t + 1) * 4].to_vec(),
+        rational: c.rational,
+    };
+    let right = NurbsCurve {
+        order: c.order,
+        knots: k[t..].to_vec(),
+        cvs: c.cvs[t * 4..].to_vec(),
+        rational: c.rational,
+    };
+    Some((left, right))
+}
+
+/// The interior full-multiplicity knot values of a curve (its C0 break candidates).
+pub fn full_knots(c: &NurbsCurve) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut rest = c.clone();
+    let mut knots: Vec<f64> = c.knots.clone();
+    knots.dedup();
+    for u in knots {
+        if let Some((_, r)) = split_at_full_knot(&rest, u) {
+            out.push(u);
+            rest = r;
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;

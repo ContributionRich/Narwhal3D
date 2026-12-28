@@ -2303,6 +2303,91 @@ mod tests {
         );
     }
 
+    /// Explode of a joined polycurve gives back each exact segment (lines as lines, the
+    /// fillet arc as the same rational arc) in ONE Undo step; a circle is not exploded.
+    #[test]
+    fn explode_a_joined_polycurve_into_its_exact_segments_in_one_undo() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, &format!("Fillet\nRadius=2\n{l1}\n{l2}\n"));
+        let key = |p: &(Vec<P3>, Vec<f64>)| {
+            let mut v: Vec<String> =
+                p.0.iter()
+                    .zip(&p.1)
+                    .map(|(q, w)| {
+                        // within 1e-9; a shared joint CV may differ by an ulp, so -0 is 0
+                        format!("{:.9} {:.9} {:.9} {:.9}", q[0], q[1], q[2], w)
+                            .replace("-0.000000000", "0.000000000")
+                    })
+                    .collect();
+            v.sort();
+            v
+        };
+        let mut want: Vec<Vec<String>> = (0..3).map(|k| key(&curve(&a, k))).collect();
+        want.sort();
+        typed(&mut a, "SelAll\nJoin\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        typed(&mut a, "SelAll\nExplode\n");
+        assert!(
+            last(&a).contains("Exploded 1 object(s) into 3 segments"),
+            "{}",
+            last(&a)
+        );
+        let mut got: Vec<Vec<String>> = (0..3).map(|k| key(&curve(&a, k))).collect();
+        got.sort();
+        assert_eq!(got, want, "the segments come back exactly");
+        let orders: Vec<usize> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| match &o.geometry {
+                Geometry::Curve(c) => c.order,
+                _ => 0,
+            })
+            .collect();
+        assert_eq!(orders.iter().filter(|&&k| k == 2).count(), 2, "{orders:?}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "one Undo restores the polycurve"
+        );
+        let mut c = app();
+        typed(&mut c, "Circle\n0,0,0\n3\n");
+        typed(&mut c, "SelAll\nExplode\n");
+        assert_eq!(c.scene.doc.objects.len(), 1);
+        assert!(last(&c).contains("not exploded"), "{}", last(&c));
+    }
+
+    /// Join's Undo option takes back the LAST CLICKED object, not the last in the (sorted)
+    /// selection; with nothing picked it says so and the command keeps asking.
+    #[test]
+    fn join_undo_removes_the_last_clicked_object_from_the_set() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+        typed(&mut a, "Line\n2,0,0\n2,2,0\n");
+        typed(&mut a, "Line\n8,8,0\n9,9,0\n");
+        typed(&mut a, "SelNone\nJoin\nUndo\n");
+        assert!(
+            last(&a).contains("no selected object to undo"),
+            "{}",
+            last(&a)
+        );
+        let click = |a: &mut super::App, p: P3| {
+            let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+            a.click(x, y);
+        };
+        click(&mut a, [1.0, 0.0, 0.0]);
+        click(&mut a, [8.5, 8.5, 0.0]);
+        click(&mut a, [2.0, 1.0, 0.0]);
+        assert_eq!(a.scene.selected, vec![0, 1, 2]);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.selected, vec![0, 2], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "\n");
+        assert!(last(&a).contains("do not touch"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
     #[test]
     fn join_two_lines_is_one_polyline_and_apart_is_refused() {
         let (mut a, _, _) = corner();
