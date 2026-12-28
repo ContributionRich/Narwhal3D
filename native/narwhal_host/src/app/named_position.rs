@@ -538,6 +538,7 @@ mod tests {
         a.sync();
     }
 
+    #[cfg(feature = "exact")]
     fn face_types(a: &App, id: hd::Id) -> String {
         let m = doc(a)
             .object(id)
