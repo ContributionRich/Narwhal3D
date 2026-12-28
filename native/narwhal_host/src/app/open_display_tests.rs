@@ -200,11 +200,12 @@ fn in_two_passes(doc: &Document, cameras: &[crate::camera::Camera]) -> (Shaded, 
 #[test]
 fn exact_solids_are_displayed_as_in_two_passes() {
     let doc = solids(2);
+    let (lo, hi) = ([-3.0; 3], [9.0, 3.0, 3.0]);
     let mut scene = crate::Scene::new(Document::default(), 800.0, 600.0);
     for near in [false, true] {
         if near {
             for v in &mut scene.views {
-                v.camera.zoom_extents([-3.0; 3], [9.0, 3.0, 3.0]);
+                v.camera.zoom_extents(lo, hi);
             }
         }
         let cameras = scene.display_cameras();
@@ -219,6 +220,18 @@ fn exact_solids_are_displayed_as_in_two_passes() {
         assert_eq!(now.wires.points, wires.points, "near: {near}");
         assert_eq!(now.wires.offsets, wires.offsets, "near: {near}");
     }
+    // Closer still, a perspective view's scale follows from how near the bounds are. The
+    // meshes of the first pass lay inside the solids and so gave a slightly coarser one:
+    // now it is that of the true bounds, and the display is never coarser than it was.
+    let cameras = scene.display_cameras();
+    let mut camera = *cameras.iter().find(|c| !c.parallel).unwrap();
+    camera.distance = 8.5;
+    let now = crate::Scene::prepare_display(&doc, &[camera]);
+    let want = crate::exact::units_per_pixel(&camera, lo, hi);
+    let got = now.exact.units_per_pixel();
+    assert!((got / want - 1.0).abs() < 1e-3, "{got} {want}");
+    let (shaded, _) = in_two_passes(&doc, &[camera]);
+    assert!(now.shaded.positions.len() >= shaded.positions.len());
 }
 
 /// The bounds a solid's scale is taken from are those of all that is drawn.
