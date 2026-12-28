@@ -395,3 +395,11 @@ view RotateCamera 90
 view SynchronizeCPlanes
 edit +Curve1;Taper;-9,0,0;-3,0,0;2;1
 view Workspace List
+edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
+edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
+edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;
+edit Polyline;40,0,0;41,0,0;42,0,0; >> MoveCrv;#*;41.4,0,0;41.4,2,0
+view LockViewport
+view DragMode World
+view +Line1;RefreshShade
+view ClearAllMeshes
