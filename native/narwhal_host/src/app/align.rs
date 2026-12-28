@@ -8,8 +8,8 @@
 //! master and recipe move with the object) as ONE Undo record. Nothing moves along the
 //! frame's z axis.
 //!
-//! OURS: the prompts' wording; `AlignTo` defaults to CPlane; grouped objects align one by
-//! one. The point and grip options (ToCurve, ToLine, ToFitPlane, ToPlane, 3Points) are
+//! Objects sharing a group align as ONE object (one box, one offset), as the help says.
+//! OURS: the prompts' wording; `AlignTo` defaults to CPlane. The point and grip options (ToCurve, ToLine, ToFitPlane, ToPlane, 3Points) are
 //! refused by name: they are not implemented yet.
 use super::{edited, quiet, Kind, Running};
 use crate::app::{App, Changed};
@@ -125,9 +125,31 @@ impl App {
             let dot = |a: P3| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
             [dot(f[1]), dot(f[2])]
         });
-        let Some(offsets) = align_offsets(&bounds, mode, target) else {
+        // MEASURED help: "Groups are considered a single object" -- objects sharing a
+        // group are one box and move by one offset.
+        let units = group_units(&a.doc, &ids);
+        let count = units.iter().max().map_or(0, |m| m + 1);
+        let mut unit_bounds = vec![
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY
+            ];
+            count
+        ];
+        for (b, &u) in bounds.iter().zip(&units) {
+            for k in 0..3 {
+                unit_bounds[u][k] = unit_bounds[u][k].min(b[k]);
+                unit_bounds[u][k + 3] = unit_bounds[u][k + 3].max(b[k + 3]);
+            }
+        }
+        let Some(unit_offsets) = align_offsets(&unit_bounds, mode, target) else {
             return self.curve_tool_end("Align: invalid bounding box or location".into(), false);
         };
+        let offsets: Vec<[f64; 2]> = units.iter().map(|&u| unit_offsets[u]).collect();
         let moves: Vec<(hd::Id, P3)> = ids
             .iter()
             .zip(&offsets)
@@ -164,14 +186,48 @@ impl App {
             return self.curve_tool_end(format!("Align: {e}"), false);
         }
         let n = moves.len();
-        let msg = format!(
-            "Aligned {} object(s) ({}; moved {n})",
-            ids.len(),
-            mode.name()
-        );
+        let msg = format!("Aligned {} object(s) ({}; moved {n})", count, mode.name());
         let _ = self.curve_tool_end(msg, true);
         edited()
     }
+}
+
+/// Per id its alignment unit (0..): ids sharing any group are one unit, in first-seen
+/// order; an ungrouped object is its own unit.
+fn group_units(doc: &hd::Document, ids: &[hd::Id]) -> Vec<usize> {
+    let groups: Vec<Vec<hd::Id>> = ids
+        .iter()
+        .map(|id| {
+            doc.object(*id)
+                .map(|o| o.attributes.groups.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    // Union-find over the selection: two ids join when they share a group.
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for i in 0..ids.len() {
+        for j in 0..i {
+            if groups[i].iter().any(|g| groups[j].contains(g)) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                parent[ri] = rj;
+            }
+        }
+    }
+    let mut unit_of_root = std::collections::HashMap::new();
+    (0..ids.len())
+        .map(|i| {
+            let r = root(&mut parent, i);
+            let next = unit_of_root.len();
+            *unit_of_root.entry(r).or_insert(next)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -247,6 +303,29 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert!(near(bounds(&a, o[0])[4], 2.0), "{:?}", bounds(&a, o[0]));
         assert!(near(bounds(&a, o[1])[4], 5.0));
+    }
+
+    /// MEASURED help: a group is ONE object -- its members keep their relative layout and
+    /// the group's overall box is what aligns.
+    #[test]
+    fn a_group_aligns_as_one_object() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        typed(&mut a, "Circle\n6,3,0\n2\n");
+        typed(&mut a, "Circle\n20,0,0\n1\n");
+        let o = ids(&a);
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        typed(&mut a, "Group\n");
+        typed(&mut a, "SelCrv\nAlign\nl\n\n");
+        assert!(
+            said(&a, "Aligned 2 object(s) (Left; moved 1)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // The group's left edge (-1) is the overall left: neither member moves.
+        assert!(near(bounds(&a, o[0])[0], -1.0) && near(bounds(&a, o[1])[0], 4.0));
+        assert!(near(bounds(&a, o[2])[0], -1.0), "{:?}", bounds(&a, o[2]));
     }
 
     /// A picked (typed) location is the target; only the aligned coordinate changes.

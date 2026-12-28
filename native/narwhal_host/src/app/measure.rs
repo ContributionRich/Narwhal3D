@@ -50,9 +50,11 @@ pub(super) enum Tool {
     VolumeMoments,
     Hydrostatics,
     Domain,
+    /// Hatch's curve selection when nothing is preselected (annot.rs makes the hatch).
+    Hatch,
 }
 
-const NAMES: [(&str, Tool); 26] = [
+const NAMES: [(&str, Tool); 27] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -79,6 +81,7 @@ const NAMES: [(&str, Tool); 26] = [
     ("Hydrostatics", Tool::Hydrostatics),
     ("Domain", Tool::Domain),
     ("AreaMoments", Tool::AreaMoments),
+    ("Hatch", Tool::Hatch),
 ];
 
 /// A running tool.
@@ -178,6 +181,7 @@ impl Tool {
                 | Tool::VolumeMoments
                 | Tool::Hydrostatics
                 | Tool::Domain
+                | Tool::Hatch
         )
     }
 }
@@ -212,6 +216,8 @@ impl Pending {
 thread_local! {
     /// Area's sticky `Units` choice (Python `AreaCmd._sticky_units`), on the UI thread.
     static AREA_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
+    /// Volume's sticky `Units` choice (the same choices as Area, Liter included).
+    static VOLUME_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
 }
 
 /// Area's `Units` choices (Python `AreaCmd.UNIT_CHOICES`) with their plural names and
@@ -794,6 +800,7 @@ impl App {
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
             Tool::ExtractPt => "Select curves, surfaces, or meshes:",
             Tool::Domain => "Select curve or surface ( SubCrv ):",
+            Tool::Hatch => "Select closed planar curves:",
             Tool::VolumeMoments => {
                 "Select closed surfaces, polysurfaces, or meshes for volume moments calculation:"
             }
@@ -1209,7 +1216,9 @@ impl App {
                             }
                             Some((_, id)) => {
                                 let mut p = self.tooling.take().expect("running");
-                                p.objects.truncate(usize::from(p.second));
+                                if !p.second {
+                                    p.objects.clear();
+                                }
                                 p.objects.push(id);
                                 self.tool_finish(p)
                             }
@@ -1385,6 +1394,18 @@ impl App {
                     }
                 };
             }
+            (Tool::Volume, _) if option_parts(&text).0.eq_ignore_ascii_case("Units") => {
+                let v = option_parts(&text).1.unwrap_or_default();
+                match AREA_UNIT_CHOICES
+                    .iter()
+                    .find(|c| c.0.eq_ignore_ascii_case(&v))
+                {
+                    Some((name, ..)) => VOLUME_UNITS.with(|u| u.set(name)),
+                    None => self.hud.cmd.message(format!("Unknown answer \"{text}\"")),
+                }
+                self.ask_tool();
+                return quiet();
+            }
             (Tool::Volume, _) if !text.is_empty() => {
                 // Python VolumeCmd: the typed name is the solid.
                 return match self.object_named(&text) {
@@ -1474,7 +1495,7 @@ impl App {
                 quiet()
             }
             (Tool::Project, false) if p.loose => {
-                p.objects = vec![ids[0]];
+                p.objects = ids;
                 p.second = true;
                 self.scene.selected.clear();
                 self.ask_tool();
@@ -1482,7 +1503,6 @@ impl App {
             }
             (Tool::Project, true) => {
                 let mut p = self.tooling.take().expect("running");
-                p.objects.truncate(1);
                 p.objects.push(ids[0]);
                 self.tool_finish(p)
             }
@@ -1750,7 +1770,7 @@ impl App {
                     return quiet();
                 }
             },
-            Tool::Volume => self.volume_report(p.objects[0]),
+            Tool::Volume => self.volume_report(&p.objects, unit),
             Tool::AreaCentroid | Tool::VolumeCentroid => {
                 return self.centroid(&p.objects, p.tool == Tool::VolumeCentroid)
             }
@@ -1767,26 +1787,21 @@ impl App {
                 return self.intersect(&p.objects, p.copy, &extra);
             }
             Tool::Project => {
-                let target = if p.loose {
-                    p.objects.get(1).copied()
-                } else {
-                    None
+                // Loose: the inputs, then the target surface last.
+                let (inputs, target) = match (p.loose, p.objects.split_last()) {
+                    (true, Some((t, rest))) if !rest.is_empty() => (rest.to_vec(), Some(*t)),
+                    (true, _) => {
+                        self.hud.cmd.message(
+                            "Project: select a target surface for Loose projection".to_string(),
+                        );
+                        self.sync();
+                        return quiet();
+                    }
+                    (false, _) => (p.objects.clone(), None),
                 };
-                if p.loose && target.is_none() {
-                    self.hud.cmd.message(
-                        "Project: select a target surface for Loose projection".to_string(),
-                    );
-                    self.sync();
-                    return quiet();
-                }
-                return self.project(
-                    p.objects[0],
-                    p.view,
-                    p.delete_input,
-                    &p.output_layer,
-                    target,
-                );
+                return self.project(&inputs, p.view, p.delete_input, &p.output_layer, target);
             }
+            Tool::Hatch => return self.hatch_of(&p.objects),
             Tool::CrvStart => return self.curve_ends(&p.objects, false),
             Tool::CrvEnd => return self.curve_ends(&p.objects, true),
             Tool::ExtractControlPolygon => {
@@ -1905,23 +1920,70 @@ impl App {
         )
     }
 
-    fn volume_report(&self, id: hd::Id) -> String {
+    /// Volume of every selected object, accumulated (MEASURED help: multiple objects give
+    /// the cumulative volume), in the sticky `Units` choice; objects that are not closed
+    /// solids are named on their own lines and left out of the total.
+    fn volume_report(&self, ids: &[hd::Id], unit: &str) -> String {
+        let (mut total, mut err, mut count, mut notes) = (0.0, 0.0, 0, Vec::new());
+        for &id in ids {
+            match self.volume_one(id) {
+                Ok(r) => {
+                    total += r[0];
+                    err += r[1];
+                    count += 1;
+                }
+                Err(note) => notes.push(note),
+            }
+        }
+        if count == 0 {
+            return notes.join("\n");
+        }
+        let choice = VOLUME_UNITS.with(|u| u.get());
+        let model = {
+            let a = self.history.authority.as_ref().expect("ensured");
+            meters_per_unit(a.doc.units().0)
+        };
+        let (factor, suffix) = match AREA_UNIT_CHOICES.iter().find(|c| c.0 == choice) {
+            Some(("Liter", ..)) if model > 0.0 => (model.powi(3) * 1000.0, " liters".to_string()),
+            Some((_, name, m)) if *m > 0.0 && model > 0.0 => {
+                ((model / m).powi(3), format!(" cubic {name}"))
+            }
+            _ if unit.is_empty() => (1.0, String::new()),
+            _ => (1.0, format!(" cubic {unit}")),
+        };
+        let (total, err) = (total * factor, err * factor);
+        let line = if count == 1 {
+            measured("Volume", total, err) + &suffix
+        } else {
+            format!(
+                "{}{suffix} for {count} objects",
+                measured("Cumulative Volume", total, err)
+            )
+        };
+        std::iter::once(line)
+            .chain(notes)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// One object's exact volume and error bound, or the line naming why it has none.
+    fn volume_one(&self, id: hd::Id) -> Result<[f64; 2], String> {
         let name = self.label_of(id);
         match self.measure_one(id, true) {
-            Ok(r) => measured("Volume", r[0], r[1]),
+            Ok(r) => Ok([r[0], r[1]]),
             Err(e) if e == "not a closed solid" => {
-                match self.exact_shape(id).and_then(|b| mass(&b, false)) {
+                Err(match self.exact_shape(id).and_then(|b| mass(&b, false)) {
                     Ok(m) => format!(
                         "{name} is not a closed solid (open surface area: {})",
                         fmt_g(m[0].abs(), 6)
                     ),
                     Err(e) => format!("{name} is not a closed solid ({e})"),
-                }
+                })
             }
             Err(e) if e == "not a solid" || e == "open curve" => {
-                format!("No solid named '{name}'")
+                Err(format!("No solid named '{name}'"))
             }
-            Err(e) => format!("{name}: {e}"),
+            Err(e) => Err(format!("{name}: {e}")),
         }
     }
 
@@ -3054,6 +3116,39 @@ mod tests {
         let t = a.hud.cmd.transcript().join("\n");
         assert!(said(&a, "Cumulative length = 16.56637061"), "{t}");
         assert!(t.contains(" for 2 curves"), "{t}");
+    }
+
+    /// MEASURED help: several selected solids give ONE cumulative volume (not the first
+    /// object's), and the Units choice converts it (Liter included).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn volume_accumulates_every_selected_solid_with_units() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        typed(&mut a, "Box\n10,0,0\n13,4,0\n2\n");
+        let pi = std::f64::consts::PI;
+        let total = 20.0 * pi + 24.0;
+        select(&mut a, &[0, 1]);
+        typed(&mut a, "Volume\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(" for 2 objects"), "{t}");
+        assert!(
+            (number_after(&a, "Cumulative Volume = ") - total).abs() < 1e-6,
+            "{t}"
+        );
+        // Units=Liter in a millimetre model: 1 L = 1e6 mm^3.
+        a.scene.selected.clear();
+        typed(&mut a, "Volume\nUnits=Liter\n");
+        select(&mut a, &[0, 1]);
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(" liters for 2 objects"), "{t}");
+        assert!(
+            (number_after(&a, "Cumulative Volume = ") - total * 1e-6).abs() < 1e-12,
+            "{t}"
+        );
+        a.scene.selected.clear();
+        typed(&mut a, "Volume\nUnits=ModelUnits\n\u{1b}");
     }
 
     /// Area, Volume, VolumeCentroid and BoundingBox of an exact cylinder r=2 h=5, measured

@@ -305,13 +305,13 @@ impl App {
     /// Project object `id` onto the active CPlane; `Ok(message)` or the refusal.
     pub(super) fn project(
         &mut self,
-        id: hd::Id,
+        ids: &[hd::Id],
         view: bool,
         delete: bool,
         output_layer: &str,
         target: Option<hd::Id>,
     ) -> Changed {
-        let msg = self.project_inner(id, view, delete, output_layer, target);
+        let msg = self.project_inner(ids, view, delete, output_layer, target);
         let (Ok(m) | Err(m)) = &msg;
         self.hud.cmd.message(m.clone());
         self.sync();
@@ -322,14 +322,94 @@ impl App {
         }
     }
 
+    /// Every input projected (MEASURED help: each selected curve and point), ONE Undo
+    /// record; an input that cannot project is named and the others still project.
     fn project_inner(
         &mut self,
-        id: hd::Id,
+        ids: &[hd::Id],
         view: bool,
         delete: bool,
         output_layer: &str,
         target: Option<hd::Id>,
     ) -> Result<String, String> {
+        let mut made = Vec::new();
+        let mut notes = Vec::new();
+        for &id in ids {
+            match self.project_one(id, view, output_layer, target) {
+                Ok(m) => made.push((id, m)),
+                Err(e) => notes.push(e),
+            }
+        }
+        if made.is_empty() {
+            return Err(notes.join("\n"));
+        }
+        let remove: Vec<String> = if delete {
+            made.iter()
+                .map(|(id, _)| {
+                    self.scene
+                        .doc
+                        .objects
+                        .iter()
+                        .find(|o| o.id == id.0)
+                        .map(|o| o.id_string())
+                        .unwrap_or_default()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let attrs = self
+            .history
+            .named("Projection", made.iter().map(|(_, m)| m.1));
+        let shown: Vec<String> = attrs
+            .iter()
+            .map(|a| a.name.clone().unwrap_or_default())
+            .collect();
+        self.history.set_new_attrs(attrs, Vec::new());
+        let results = made.iter().map(|(_, m)| m.0.clone()).collect();
+        let done = self.history.replace(
+            &mut self.scene.doc,
+            &remove,
+            results,
+            crate::edit::DEFAULT_COLOR,
+        );
+        self.scene.rebuild();
+        done.map_err(|e| format!("Project: {e}"))?;
+        VIEW_DIRECTION.with(|v| v.set(view));
+        let extra = if delete { " (input deleted)" } else { "" };
+        let lines = made
+            .iter()
+            .zip(&shown)
+            .map(|((_, (_, _, loose, name)), shown)| match loose {
+                Some((t, Some(dev))) => format!(
+                    "Projected {name} onto {t} (Loose, approximate; max deviation {}) -> \
+                     {shown}{extra}",
+                    py_e3(*dev)
+                ),
+                Some((t, None)) => format!("Projected {name} onto {t} (Loose) -> {shown}{extra}"),
+                None => format!("Projected {name} onto the construction plane -> {shown}{extra}"),
+            });
+        Ok(lines.chain(notes).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// One input's projection: the geometry, its output layer, the Loose target's name and
+    /// deviation, and the input's name.
+    #[allow(clippy::type_complexity)]
+    fn project_one(
+        &self,
+        id: hd::Id,
+        view: bool,
+        output_layer: &str,
+        target: Option<hd::Id>,
+    ) -> Result<
+        (
+            Geometry,
+            Option<hd::Id>,
+            Option<(String, Option<f64>)>,
+            String,
+        ),
+        String,
+    > {
         let cam = self.scene.views[self.scene.active].camera;
         let plane = cam.cplane;
         let mode = if view {
@@ -447,49 +527,7 @@ impl App {
                 ))
             }
         };
-        let remove = if delete {
-            vec![self
-                .scene
-                .doc
-                .objects
-                .iter()
-                .find(|o| o.id == id.0)
-                .map(|o| o.id_string())
-                .unwrap_or_default()]
-        } else {
-            Vec::new()
-        };
-        let attrs = self.history.named("Projection", [layer]);
-        let shown = attrs[0].name.clone().unwrap_or_default();
-        self.history.set_new_attrs(attrs, Vec::new());
-        let made = self.history.replace(
-            &mut self.scene.doc,
-            &remove,
-            vec![result],
-            crate::edit::DEFAULT_COLOR,
-        );
-        self.scene.rebuild();
-        made.map_err(|e| format!("Project: {e}"))?;
-        VIEW_DIRECTION.with(|v| v.set(view));
-        let extra = if delete { " (input deleted)" } else { "" };
-        match loose {
-            Some((t, Some(dev))) => {
-                return Ok(format!(
-                    "Projected {name} onto {t} (Loose, approximate; max deviation {}) -> \
-                     {shown}{extra}",
-                    py_e3(dev)
-                ))
-            }
-            Some((t, None)) => {
-                return Ok(format!(
-                    "Projected {name} onto {t} (Loose) -> {shown}{extra}"
-                ))
-            }
-            None => {}
-        }
-        Ok(format!(
-            "Projected {name} onto the construction plane -> {shown}{extra}"
-        ))
+        Ok((result, layer, loose, name))
     }
 }
 
@@ -543,6 +581,38 @@ mod tests {
             a.hud.cmd.transcript()
         );
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// MEASURED help: EVERY selected curve and point is projected, as ONE Undo record.
+    #[test]
+    fn projects_every_selected_object_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,2,3\n4,6,8\n");
+        typed(&mut a, "Line\n0,0,7\n5,0,9\n");
+        typed(&mut a, "Point\n3,3,4\n");
+        let undo = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Project\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert_eq!(
+            t.matches(" onto the construction plane -> ").count(),
+            3,
+            "{t}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 6, "{t}");
+        let Geometry::Curve(c) = &a.scene.doc.objects[4].geometry else {
+            panic!("a curve")
+        };
+        assert_eq!(c.cvs, vec![0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0]);
+        assert!(
+            matches!(a.scene.doc.objects[5].geometry, Geometry::Point([x, y, z])
+            if x == 3.0 && y == 3.0 && z == 0.0)
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            undo + 1
+        );
     }
 
     /// Loose=Yes (Python `project_curve_loose`): the control points ray-projected onto

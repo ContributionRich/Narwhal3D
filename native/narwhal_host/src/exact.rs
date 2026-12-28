@@ -315,7 +315,46 @@ pub fn edge_curves_of(bytes: &[u8]) -> Result<Vec<crate::document::NurbsCurve>, 
     if call(out.as_mut_ptr(), out.len()) != n {
         return Err("the edge query changed size".into());
     }
-    let list: Vec<serde_json::Value> = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
+    Ok(edge_curves_indexed_of(&out)?
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect())
+}
+
+/// Every unique edge of a solid as `(edge id, exact curve)`: the id is the edge's 1-based
+/// unique-map position, the same id [`face_edges`] reports (DupBorder's naked edges).
+#[cfg(feature = "exact")]
+pub fn edge_curves_indexed(
+    source: &Source,
+) -> Result<Vec<(u32, crate::document::NurbsCurve)>, String> {
+    let bytes = brep_bytes(source)?;
+    count_tessellation();
+    extern "C" {
+        fn narwhal_geometry_core_edge_curves_v1(
+            data: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+    let call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_edge_curves_v1(bytes.as_ptr(), bytes.len(), out, cap)
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(format!("the solid's edges cannot be read ({n})"));
+    }
+    let mut out = vec![0u8; n as usize];
+    if call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the edge query changed size".into());
+    }
+    edge_curves_indexed_of(&out)
+}
+
+/// The `edge_curves_v1` JSON records as `(index, curve)`.
+#[cfg(feature = "exact")]
+fn edge_curves_indexed_of(out: &[u8]) -> Result<Vec<(u32, crate::document::NurbsCurve)>, String> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(out).map_err(|e| e.to_string())?;
     list.iter()
         .map(|e| {
             let f = |k: &str| -> Result<Vec<f64>, String> {
@@ -335,14 +374,51 @@ pub fn edge_curves_of(bytes: &[u8]) -> Result<Vec<crate::document::NurbsCurve>, 
                 }
                 cvs.push(*w);
             }
-            Ok(crate::document::NurbsCurve {
-                order: degree + 1,
-                knots: f("knots")?,
-                rational: weights.iter().any(|w| (w - 1.0).abs() > 1e-15),
-                cvs,
-            })
+            let index = e["index"].as_u64().ok_or("edge without index")? as u32;
+            Ok((
+                index,
+                crate::document::NurbsCurve {
+                    order: degree + 1,
+                    knots: f("knots")?,
+                    rational: weights.iter().any(|w| (w - 1.0).abs() > 1e-15),
+                    cvs,
+                },
+            ))
         })
         .collect()
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn edge_curves_indexed(
+    _source: &Source,
+) -> Result<Vec<(u32, crate::document::NurbsCurve)>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
+/// DupBorder's naked edge ids of a solid: edges bounding exactly ONE face that are not a
+/// seam or degenerate (a closed solid has none; an open cylinder's seam is not a border).
+pub fn naked_edge_ids(source: &Source) -> Result<Vec<u32>, String> {
+    let source = Source::Master(brep_bytes(source)?);
+    let mut uses: HashMap<u32, (usize, bool)> = HashMap::new();
+    let mut face = 1;
+    while let Some((_, rows)) = face_edges(&source, face, 1e-10)? {
+        let mut seen = std::collections::HashSet::new();
+        for (id, flags) in rows {
+            let e = uses.entry(id).or_insert((0, false));
+            if seen.insert(id) {
+                e.0 += 1;
+            }
+            e.1 |= flags & 1 != 0;
+        }
+        face += 1;
+    }
+    let mut ids: Vec<u32> = uses
+        .into_iter()
+        .filter(|&(_, (faces, seam))| faces == 1 && !seam)
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort_unstable();
+    Ok(ids)
 }
 
 /// A solid's exact axis-aligned bounds from its OCCT shape (geometry_core

@@ -408,7 +408,54 @@ impl App {
                     json!({"kind": "edge_surface", "curves": curves}),
                 )?]
             }
-            CommandId::DupEdge | CommandId::DupBorder => {
+            CommandId::DupBorder => {
+                // MEASURED help: the NAKED edges (bounding exactly one face) joined end to
+                // end into border curves, each segment exact; a closed solid has none.
+                // OutputLayer=Input puts each border on its input object's layer.
+                let input_layer = r.corners == "Input";
+                let tol = self
+                    .history
+                    .authority
+                    .as_ref()
+                    .map_or(0.001, |a| a.doc.units().1);
+                let mut names = r.names.clone();
+                names.sort();
+                names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                let mut made = Vec::new();
+                for n in &names {
+                    let Some(o) = doc.objects.iter().find(|o| o.id_string() == *n) else {
+                        continue;
+                    };
+                    let Geometry::Solid(src) = &o.geometry else {
+                        continue;
+                    };
+                    let naked = crate::exact::naked_edge_ids(src)?;
+                    let edges: Vec<NurbsCurve> = crate::exact::edge_curves_indexed(src)?
+                        .into_iter()
+                        .filter(|(id, _)| naked.contains(id))
+                        .map(|(_, c)| c)
+                        .collect();
+                    let layer = if input_layer {
+                        self.layer_id_of(narwhal_host_document::Id(o.id))
+                    } else {
+                        None
+                    };
+                    for m in super::effects_curves::join_chains(&edges, tol)
+                        .map_err(|e| format!("DupBorder: {e}"))?
+                    {
+                        made.push((m, layer));
+                    }
+                }
+                if made.is_empty() {
+                    return Err("DupBorder: the selected objects have no naked edges (a \
+                                closed solid has no border)"
+                        .into());
+                }
+                let n = made.len();
+                self.commit_exact_layered("DupBorder", &[], made)?;
+                return Ok((n.to_string(), true));
+            }
+            CommandId::DupEdge => {
                 // MEASURED `_selected_surface_edges`: the selection in sorted name order, the
                 // EXACT edges of each solid (curves and points have none), DupBorder keeping
                 // only the closed ones.
@@ -433,22 +480,16 @@ impl App {
                         None
                     };
                     for c in crate::exact::edge_curves(src)? {
-                        if r.command == CommandId::DupBorder && !closed(&c) {
-                            continue;
-                        }
                         curves.push(Geometry::Curve(c));
                         layers.push(layer);
                     }
                 }
                 if curves.is_empty() {
-                    return Err(if r.command == CommandId::DupEdge {
-                        "DupEdge: select a surface or polysurface first (a curve or point has \
-                         no edges to duplicate)"
-                    } else {
-                        "DupBorder: the selected surfaces have no closed boundary (a box's \
-                         edges are all open lines)"
-                    }
-                    .into());
+                    return Err(
+                        "DupEdge: select a surface or polysurface first (a curve or \
+                                point has no edges to duplicate)"
+                            .into(),
+                    );
                 }
                 let n = curves.len();
                 if input_layer {
@@ -1253,19 +1294,65 @@ mod tests {
         assert_eq!(last(&a), "Duplicate Edge -- 15 curve(s) from the selection");
         let edges = a.scene.doc.objects.len();
         assert_eq!(edges, 2 + 15);
+        // A closed solid has no naked edge: no border at all.
         typed(&mut a, &format!("DupBorder\n{cyl}\n{bx}\n\n"));
+        assert!(last(&a).contains("have no naked edges"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), edges);
+    }
+
+    /// The uncapped cylinder side: radius 2, 3 high, one face with a seam.
+    const OPEN_CYLINDER: &str = r#"{"kind":"extrusion","profile":{"ctype":"circle","radius":2,
+        "center":[0,0,0],"normal":[0,0,1]},"dir":[0,0,3],"both":false,"solid":false}"#;
+
+    /// MEASURED help: DupBorder duplicates the NAKED edges joined into borders. A planar
+    /// rectangle's four open lines are ONE closed border; an open cylinder gives its two
+    /// exact circles (never the seam); one Undo record.
+    #[test]
+    fn dupborder_joins_the_naked_edges_into_borders() {
+        let mut a = app();
+        let rect = solid(
+            &mut a,
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[4,0,0],[4,3,0],[0,3,0],[0,0,0]]}]]}"#,
+        );
+        typed(&mut a, &format!("DupBorder\n{rect}\n\n"));
+        assert_eq!(
+            last(&a),
+            "Duplicate Border -- 1 curve(s) from the selection"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let Geometry::Curve(c) = &a.scene.doc.objects[1].geometry else {
+            panic!("a curve")
+        };
+        let p = crate::tess::sample_curve(c, 0.0);
+        let (s, e) = (p[0], p[p.len() - 1]);
+        assert!(
+            (0..3).all(|k| (s[k] - e[k]).abs() < 1e-9),
+            "closed {s:?} {e:?}"
+        );
+        let corner = |q: [f64; 3]| p.iter().any(|x| (0..3).all(|k| (x[k] - q[k]).abs() < 1e-9));
+        assert!(corner([4.0, 0.0, 0.0]) && corner([4.0, 3.0, 0.0]) && corner([0.0, 3.0, 0.0]));
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+
+        let cyl = solid(&mut a, OPEN_CYLINDER);
+        typed(&mut a, &format!("DupBorder\n{cyl}\n\n"));
         assert_eq!(
             last(&a),
             "Duplicate Border -- 2 curve(s) from the selection"
         );
-        // The circles are exact rational curves, not polylines.
-        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
-            panic!("a curve")
-        };
-        assert!(c.order >= 3, "{c:?}");
-        typed(&mut a, &format!("DupBorder\n{bx}\n\n"));
-        assert!(last(&a).contains("have no closed boundary"), "{}", last(&a));
-        assert_eq!(a.scene.doc.objects.len(), edges + 2);
+        for o in &a.scene.doc.objects[2..] {
+            let Geometry::Curve(c) = &o.geometry else {
+                panic!("a curve")
+            };
+            // Exact rational circles of radius 2, not polylines or the seam line.
+            assert!(c.order >= 3 && c.rational, "{c:?}");
+            for q in crate::tess::sample_curve(c, 0.0) {
+                assert!(
+                    ((q[0] * q[0] + q[1] * q[1]).sqrt() - 2.0).abs() < 1e-9,
+                    "{q:?}"
+                );
+            }
+        }
     }
 
     /// MEASURED `_DupEdgesBase.execute`: OutputLayer=Input puts each edge curve on its
@@ -1274,7 +1361,7 @@ mod tests {
     fn dupedge_output_layer_input_uses_each_inputs_layer() {
         use narwhal_host_document as hd;
         let mut a = app();
-        let cyl = solid(&mut a, r#"{"kind":"cylinder","radius":2,"height":5}"#);
+        let cyl = solid(&mut a, OPEN_CYLINDER);
         let id = hd::Id(a.scene.doc.objects[0].id);
         let au = a.history.authority.as_mut().unwrap();
         let current = au.layer().unwrap();
