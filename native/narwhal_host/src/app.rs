@@ -6233,10 +6233,11 @@ impl App {
         use narwhal_command_core::selection as sel;
         let before = self.selection_names();
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
-        let (rows, _) = sel::select(command, facts, &before_ref)?;
+        let (rows, apply) = sel::select(command, facts, &before_ref)?;
         let shown = self.scene.doc.objects.len();
-        // SelVisible adds, as SelWindow and SelCrossing do; a type filter replaces.
-        if command != sel::SELECT_VISIBLE {
+        // SelVisible adds, as SelWindow and SelCrossing do; so does a type filter
+        // (APPLY_ADD: rows past the objects are the kept selection).
+        if command != sel::SELECT_VISIBLE && apply != sel::APPLY_ADD {
             self.scene.selected.clear();
         }
         let chosen = rows.iter().filter(|&&r| r < shown).map(|&r| r as u32);
@@ -12082,8 +12083,9 @@ mod command_breadth {
         typed(&mut a, "Point\n5,5,0\n");
         typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
         let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        // Each check starts from no selection: a type filter ADDS to the selection.
         let sel = |a: &mut App, cmd: &str| {
-            typed(a, &format!("{cmd}\n"));
+            typed(a, &format!("SelNone\n{cmd}\n"));
             let mut s = a.selection_names();
             s.sort();
             s
@@ -12101,6 +12103,11 @@ mod command_breadth {
         assert_eq!(sel(&mut a, "SelPt"), pick(&[3]));
         assert_eq!(sel(&mut a, "SelSrf"), pick(&[4]));
         assert_eq!(sel(&mut a, "SelPlanarSrf"), pick(&[4]));
+        // SelCrv after SelSrf keeps the surface and adds the curves.
+        typed(&mut a, "SelCrv\n");
+        let mut both = a.selection_names();
+        both.sort();
+        assert_eq!(both, pick(&[0, 1, 2, 4]));
         assert_eq!(sel(&mut a, "SelNone"), Vec::<String>::new());
         assert_eq!(sel(&mut a, "SelAll"), pick(&[0, 1, 2, 3, 4]));
         // Hidden and locked objects are skipped; Invert flips among the selectable.
@@ -12115,7 +12122,10 @@ mod command_breadth {
             .iter()
             .position(|o| o.id_string() == names[1])
             .unwrap() as _];
-        assert_eq!(sel(&mut a, "Invert"), pick(&[2, 4]));
+        typed(&mut a, "Invert\n");
+        let mut inv = a.selection_names();
+        inv.sort();
+        assert_eq!(inv, pick(&[2, 4]));
     }
 
     #[test]

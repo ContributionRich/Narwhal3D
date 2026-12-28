@@ -1,7 +1,7 @@
 //! Selection command family, first native slice (#223): SelAll, SelNone, Invert and
 //! the six object-type filters. Selection never writes the document, so these need
 //! no document adapter: the host reports one fact row per named document object, the
-//! policy here returns the ordered rows to select (REPLACE) and the report line, and
+//! policy here returns the ordered rows to select (a type filter ADDS) and the report line, and
 //! the host applies the selection in one place.
 //!
 //! Ported from `commands.py` `SelAllCmd`/`_SelKindCmd`/`_added_to_selection`/
@@ -368,7 +368,7 @@ impl ObjectFacts {
     }
 }
 
-/// The rows to select (replacing the selection) and how to apply them, or None for
+/// The rows to select and how to apply them (APPLY_ADD keeps the selection), or None for
 /// an unknown command.
 pub fn select(
     command: u32,
@@ -395,18 +395,21 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        c if is_type_filter(c)
-            || c == SELECT_BAD_OBJECTS
-            || c == SELECT_VISIBLE
-            || c == SELECT_CONTROLS =>
-        {
-            (
-                (0..objects.len())
-                    .filter(|&i| objects[i].selectable() && objects[i].matches(command))
-                    .collect(),
-                APPLY_DOCUMENT,
-            )
-        }
+        // A type filter adds to the selection ("N curves added to selection."): the
+        // current selection rides along as `before` rows, as for APPLY_ADD.
+        c if is_type_filter(c) => (
+            (0..objects.len())
+                .filter(|&i| objects[i].selectable() && objects[i].matches(command))
+                .chain((0..selected.len()).map(|i| objects.len() + i))
+                .collect(),
+            APPLY_ADD,
+        ),
+        c if c == SELECT_BAD_OBJECTS || c == SELECT_VISIBLE || c == SELECT_CONTROLS => (
+            (0..objects.len())
+                .filter(|&i| objects[i].selectable() && objects[i].matches(command))
+                .collect(),
+            APPLY_DOCUMENT,
+        ),
         SELECT_NON_MANIFOLD => (
             objects
                 .iter()

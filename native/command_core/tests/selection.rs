@@ -92,8 +92,26 @@ fn type_filters_classify_like_rhino3dm_and_skip_hidden_and_locked_objects() {
         names(&f, SELECT_POINTS, &[]).is_empty(),
         "the locked point is not selected"
     );
-    assert_eq!(select(SELECT_CURVES, &f, &[]).unwrap().1, APPLY_DOCUMENT);
+    assert_eq!(select(SELECT_CURVES, &f, &[]).unwrap().1, APPLY_ADD);
     assert!(select(42, &f, &[]).is_none());
+}
+
+/// MEASURED: a type filter reports "N ... added to selection.", and it adds: SelCrv
+/// after SelSrf keeps the surface (the kept selection rides as `before` rows).
+#[test]
+fn a_type_filter_adds_to_the_current_selection() {
+    let f = vec![
+        obj("line", OBJECT_CURVE, 0, 0),
+        obj("srf", OBJECT_BREP, 0, 1),
+    ];
+    let (rows, apply) = select(SELECT_CURVES, &f, &["srf"]).unwrap();
+    assert_eq!(apply, APPLY_ADD);
+    assert_eq!(rows, [0, 2], "the curve, then the kept surface");
+    let found = ["line", "srf"];
+    assert_eq!(
+        report(SELECT_CURVES, &f, &["srf"], &rows, &found).as_deref(),
+        Some("1 curve added to selection.")
+    );
 }
 
 #[test]
@@ -830,7 +848,7 @@ fn brep_closed_and_shape_facts_do_not_leak_into_the_curve_filters() {
         abi_filter(SELECT_CLOSED_CURVES),
         (
             vec!["circle".to_owned()],
-            APPLY_DOCUMENT,
+            APPLY_ADD,
             "1 curve added to selection.".to_owned()
         )
     );
@@ -842,10 +860,7 @@ fn selclosedsrf_takes_visible_unlocked_single_face_solids_only() {
     // unreadable IsSolid (badsrf) or the hidden sphere
     let (got, apply, fresh, again) = run_filter(SELECT_CLOSED_SURFACES);
     assert_eq!(got, ["sphere"]);
-    assert_eq!(
-        apply, APPLY_DOCUMENT,
-        "applied like SelSrf, no viewport needed"
-    );
+    assert_eq!(apply, APPLY_ADD, "added like SelSrf, no viewport needed");
     assert_eq!(fresh, "1 surface added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_CLOSED_SURFACES).2, fresh);
@@ -856,7 +871,7 @@ fn selopensrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_OPEN_SURFACES);
     // MEASURED: an uncapped extrusion (closed in one direction only) is an open surface
     assert_eq!(got, ["patch", "rect", "openext"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "2 surfaces, 1 extrusion added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_OPEN_SURFACES).2, fresh);
@@ -867,7 +882,7 @@ fn selclosedpolysrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_CLOSED_POLYSURFACES);
     // MEASURED: a capped extrusion is a closed polysurface
     assert_eq!(got, ["box", "ext"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "1 polysurface, 1 extrusion added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_CLOSED_POLYSURFACES).2, fresh);
@@ -877,7 +892,7 @@ fn selclosedpolysrf_filter_takes_only_its_visible_unlocked_objects() {
 fn selopenpolysrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_OPEN_POLYSURFACES);
     assert_eq!(got, ["tube"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "1 polysurface added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_OPEN_POLYSURFACES).2, fresh);
@@ -887,7 +902,7 @@ fn selopenpolysrf_filter_takes_only_its_visible_unlocked_objects() {
 fn selextrusion_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_EXTRUSIONS);
     assert_eq!(got, ["ext", "openext"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "2 extrusions added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_EXTRUSIONS).2, fresh);
@@ -897,7 +912,7 @@ fn selextrusion_filter_takes_only_its_visible_unlocked_objects() {
 fn selmesh_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_MESHES);
     assert_eq!(got, ["mesh"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "1 mesh added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_MESHES).2, fresh);
@@ -907,7 +922,7 @@ fn selmesh_filter_takes_only_its_visible_unlocked_objects() {
 fn selline_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_LINES);
     assert_eq!(got, ["line"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "1 curve added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_LINES).2, fresh);
@@ -917,7 +932,7 @@ fn selline_filter_takes_only_its_visible_unlocked_objects() {
 fn selpolyline_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_POLYLINES);
     assert_eq!(got, ["pline"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "1 curve added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_POLYLINES).2, fresh);
@@ -927,7 +942,7 @@ fn selpolyline_filter_takes_only_its_visible_unlocked_objects() {
 fn selplanarcrv_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_PLANAR_CURVES);
     assert_eq!(got, ["line", "pline", "circle"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "3 curves added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_PLANAR_CURVES).2, fresh);
@@ -937,7 +952,7 @@ fn selplanarcrv_filter_takes_only_its_visible_unlocked_objects() {
 fn selplanarsrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_PLANAR_SURFACES);
     assert_eq!(got, ["patch", "rect"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "2 surfaces added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_PLANAR_SURFACES).2, fresh);
@@ -947,7 +962,7 @@ fn selplanarsrf_filter_takes_only_its_visible_unlocked_objects() {
 fn seltrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_TRIMMED_SURFACES);
     assert_eq!(got, ["patch"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "1 surface added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_TRIMMED_SURFACES).2, fresh);
@@ -958,7 +973,7 @@ fn seluntrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_UNTRIMMED_SURFACES);
     // OURS: an extrusion's brep form is untrimmed, so the uncapped one is included
     assert_eq!(got, ["sphere", "rect", "openext"]);
-    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(apply, APPLY_ADD);
     assert_eq!(fresh, "2 surfaces, 1 extrusion added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_UNTRIMMED_SURFACES).2, fresh);

@@ -4,7 +4,9 @@
 //!
 //! Shortcuts come from ui_core's application table (`keymap_policy::SHORTCUTS`, the same
 //! one the Blender host registers): Ctrl+S Save, Ctrl+O Open, Ctrl+N New, Ctrl+Q Exit,
-//! Ctrl+Alt+W/S/R/G/X display modes, Ctrl+P, Ctrl+J, F1, F8, F10, F11, Delete. The keys
+//! Ctrl+Alt+W/S/R/G/X display modes, Ctrl+P, Ctrl+J, F1, F8, F10, F11, Delete; and the
+//! native table (`NATIVE_SHORTCUTS`): Ctrl+G/Ctrl+Shift+G group, Ctrl+H hide, Ctrl+L lock
+//! and their Show/Unlock forms. The keys
 //! that edit the command line (Ctrl+A/C/V/X, Ctrl+Z/Y Undo/Redo) stay the command line's,
 //! and Delete is the document's only when the command line is empty and idle (ui.py:10226).
 use super::{App, Changed};
@@ -21,6 +23,32 @@ pub fn shortcut_command(key: &str, mods: u32) -> Option<&'static str> {
         .iter()
         .find(|s| s.idname == "narwhal.run_command" && s.key == key && s.mods == mods)
         .and_then(|s| s.command)
+}
+
+/// Native-host shortcuts past the shared table (MEASURED, command reference shortcut
+/// rows): Ctrl+G Group, Ctrl+Shift+G Ungroup, Ctrl+H Hide, Ctrl+Alt+H Show,
+/// Ctrl+Shift+H ShowSelected, Ctrl+L Lock, Ctrl+Alt+L Unlock, Ctrl+Shift+L
+/// UnlockSelected. (Ctrl+Alt+G stays the Ghosted display mode.)
+const NATIVE_SHORTCUTS: [(&str, u32, &str); 8] = {
+    use narwhal_ui_core::keymap_policy::{MOD_ALT as A, MOD_CTRL as C, MOD_SHIFT as S};
+    [
+        ("G", C, "Group"),
+        ("G", C | S, "Ungroup"),
+        ("H", C, "Hide"),
+        ("H", C | A, "Show"),
+        ("H", C | S, "ShowSelected"),
+        ("L", C, "Lock"),
+        ("L", C | A, "Unlock"),
+        ("L", C | S, "UnlockSelected"),
+    ]
+};
+
+/// The native-host shortcut bound to `key` with exactly `mods`.
+pub fn native_shortcut(key: &str, mods: u32) -> Option<&'static str> {
+    NATIVE_SHORTCUTS
+        .iter()
+        .find(|(k, m, _)| *k == key && *m == mods)
+        .map(|(_, _, c)| *c)
 }
 
 fn redraw() -> Changed {
@@ -114,7 +142,7 @@ impl App {
         let command = if key == "F9" && mods == 0 {
             "Snap"
         } else {
-            shortcut_command(key, mods)?
+            shortcut_command(key, mods).or_else(|| native_shortcut(key, mods))?
         };
         self.run_shortcut(command)
     }
