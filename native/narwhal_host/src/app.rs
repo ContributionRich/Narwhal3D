@@ -30,6 +30,7 @@ mod clipboard;
 mod connect_smash;
 mod cplane;
 mod ctxmenu;
+mod cull_points;
 mod curve_boolean;
 mod curve_cmds;
 mod curves1;
@@ -437,6 +438,8 @@ pub struct App {
     /// HidePt: hidden control points (object id, point index, the object's point count
     /// when hidden). A changed point count voids an entry (`grips::point_hidden`).
     pub hidden_points: Vec<([u8; 16], usize, usize)>,
+    /// CullControlPolygon (#1538): the points on the far side of surfaces are hidden.
+    cull: cull_points::Cull,
     /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
     auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
     /// A running direct grip drag (`grips`).
@@ -1028,7 +1031,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 275] = [
+pub const HOST_RUN_COMMANDS: [&str; 276] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1284,6 +1287,7 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "SetOrtho",
     "ProjectOsnap",
     "SnapToLocked",
+    "CullControlPolygon",
     "Rename",
     "SetUserText",
     "SetDocumentUserText",
@@ -1364,7 +1368,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 274] = [
+pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1664,6 +1668,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 274] = [
     "showselected",
     "snapsize",
     "snaptolocked",
+    // CullControlPolygon (#1538): `cull_points`.
+    "cullcontrolpolygon",
     "splitdisjointmesh",
     "shrinktrimmedsrf",
     "tracepicture",
@@ -2215,6 +2221,7 @@ impl App {
             points_on: Vec::new(),
             sel_points: Vec::new(),
             hidden_points: Vec::new(),
+            cull: Default::default(),
             auto_points_off: Default::default(),
             grip_drag: None,
             gum_follow: None,
@@ -4149,7 +4156,8 @@ impl App {
                 // inside a polycurve's degree-1 segments), the rest in runs
                 // (pure_core split_polygon_runs).
                 let flat = self.flat_polygon_spans(id);
-                for line in self.control_polygon(id) {
+                let culled = self.culled_points(cam, id, &p);
+                for line in self.polygon_rows(id, p.len()) {
                     let runs = match &flat {
                         None => vec![[0, line.len() as u32]],
                         Some(f) => pd::split_polygon_runs(line.len(), false, f)
@@ -4157,15 +4165,17 @@ impl App {
                     };
                     for [start, len] in runs {
                         let run = &line[start as usize..(start + len) as usize];
-                        // The view clips the dashes; a point behind the eye breaks the run.
-                        marks.polygon.push((
-                            [cam.x0, cam.y0, cam.width, cam.height],
-                            run.iter().map(|w| snap::project(cam, *w)).collect(),
-                        ));
+                        for run in cull_points::shown_runs(run, &culled) {
+                            // The view clips the dashes; a point behind the eye breaks the run.
+                            marks.polygon.push((
+                                [cam.x0, cam.y0, cam.width, cam.height],
+                                run.iter().map(|&k| snap::project(cam, p[k])).collect(),
+                            ));
+                        }
                     }
                 }
                 for (k, q) in p.iter().enumerate() {
-                    if self.point_hidden(id, k) {
+                    if culled.contains(&k) || self.point_hidden(id, k) {
                         continue;
                     }
                     if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
@@ -8516,9 +8526,9 @@ impl App {
         }
     }
 
-    /// The control polygon: a curve's one polyline; a surface's rows and columns.
-    fn control_polygon(&self, id: &[u8; 16]) -> Vec<Vec<P3>> {
-        let p = self.control_points(id);
+    /// The control polygon as the numbers of its `n` control points: a curve's one
+    /// polyline; a surface's rows and columns.
+    fn polygon_rows(&self, id: &[u8; 16], n: usize) -> Vec<Vec<usize>> {
         let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
             self.scene
                 .doc
@@ -8526,19 +8536,27 @@ impl App {
                 .iter()
                 .find(|o| &o.id == id)
                 .and_then(|o| match &o.geometry {
-                    Geometry::Brep { faces, .. } if !p.is_empty() => Some(faces[0].surface.count),
+                    Geometry::Brep { faces, .. } if n > 0 => Some(faces[0].surface.count),
                     _ => None,
                 })
         });
         match count {
-            None => vec![p],
+            None => vec![(0..n).collect()],
             Some([nu, nv]) => {
-                let mut out: Vec<Vec<P3>> =
-                    (0..nu).map(|i| p[i * nv..(i + 1) * nv].to_vec()).collect();
-                out.extend((0..nv).map(|j| (0..nu).map(|i| p[i * nv + j]).collect()));
+                let mut out: Vec<Vec<usize>> =
+                    (0..nu).map(|i| (i * nv..(i + 1) * nv).collect()).collect();
+                out.extend((0..nv).map(|j| (0..nu).map(|i| i * nv + j).collect()));
                 out
             }
         }
+    }
+
+    #[cfg(test)]
+    fn control_polygon(&self, id: &[u8; 16]) -> Vec<Vec<P3>> {
+        let p = self.control_points(id);
+        let rows = self.polygon_rows(id, p.len());
+        let points = |r: Vec<usize>| r.into_iter().map(|k| p[k]).collect();
+        rows.into_iter().map(points).collect()
     }
 
     /// The control-polygon spans of `id` that lie on its curve, as grip-index pairs
@@ -8615,6 +8633,7 @@ impl App {
         } else {
             return None;
         };
+        self.cull.forget();
         if on {
             let mut ids = Vec::new();
             let (mut poly, mut skipped) = (0, 0);
@@ -8710,8 +8729,10 @@ impl App {
             [at[0].max(end[0]), at[1].max(end[1])],
         );
         for id in &self.shown_points() {
-            for (k, p) in self.control_points(id).iter().enumerate() {
-                if self.point_hidden(id, k) {
+            let points = self.control_points(id);
+            let culled = self.culled_points(&cam, id, &points);
+            for (k, p) in points.iter().enumerate() {
+                if culled.contains(&k) || self.point_hidden(id, k) {
                     continue;
                 }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {

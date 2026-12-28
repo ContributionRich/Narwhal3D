@@ -101,8 +101,10 @@ impl App {
         let cam = self.scene.views[self.scene.view_at(x, y)?].camera;
         let mut best: Option<(f64, ([u8; 16], usize))> = None;
         for id in self.shown_points() {
-            for (k, p) in self.control_points(&id).iter().enumerate() {
-                if self.point_hidden(&id, k) {
+            let points = self.control_points(&id);
+            let culled = self.culled_points(&cam, &id, &points);
+            for (k, p) in points.iter().enumerate() {
+                if culled.contains(&k) || self.point_hidden(&id, k) {
                     continue;
                 }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {

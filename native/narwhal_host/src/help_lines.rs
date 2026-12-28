@@ -62,6 +62,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("CurveThroughPolyline", "Create curves from the vertex points of selected polylines."),
     ("CurveThroughPt", "Create a curve from selected point objects, ignoring duplicates."),
     ("CurveThroughSrfControlPt", "Fit curves through a surface control polygon."),
+    ("CullControlPolygon", "Hide or show the control points on the far side of surfaces."),
     ("Cut", "Copy selected document objects to the clipboard, then delete them."),
     ("CutPlane", "Make exact planar surfaces through the selected objects along picked lines, perpendicular to the CPlane."),
     ("CurvatureGraph", "Show a persistent curvature comb on curves, evaluated on the exact curve (Scale, Density); CurvatureGraphOff hides it."),
