@@ -14,7 +14,7 @@ fn large_buffers_are_allowed_where_the_adapter_has_them() {
     let limit = dev.device.limits().max_buffer_size;
     assert_eq!(limit, dev.adapter().limits().max_buffer_size);
     let size = limit.min(300 << 20);
-    dev.device.create_buffer(&wgpu::BufferDescriptor {
+    let _buffer = dev.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size,
         usage: wgpu::BufferUsages::VERTEX,

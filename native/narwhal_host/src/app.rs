@@ -115,8 +115,6 @@ mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
 mod shape_cmds;
-mod step_cmds;
-mod step_geom;
 mod showdir;
 mod simplify_crv;
 #[cfg(test)]
@@ -126,6 +124,8 @@ mod srf_blend;
 mod srf_extrusions;
 mod srf_fillet;
 mod status_menus;
+mod step_cmds;
+mod step_geom;
 mod symmetry;
 mod tangent;
 mod tracecmd;
@@ -9449,16 +9449,13 @@ impl App {
         // A released move that runs on a worker still draws where its drag left it (the
         // selection is not moved until it commits: the unmoved frame made it jump back).
         let shown = self.gum.as_ref().or_else(|| self.job_gumball());
-        let hover_key = self
-            .cursor
-            .filter(|_| shown.is_none())
-            .and_then(|(x, y)| {
-                let k = self.scene.view_at(x, y)?;
-                let cam = &self.scene.views[k].camera;
-                let w = widget_in(k)?;
-                let i = crate::gumball::pick(cam, &w, [x, y])?;
-                Some((w.handles[i].kind, w.handles[i].axis))
-            });
+        let hover_key = self.cursor.filter(|_| shown.is_none()).and_then(|(x, y)| {
+            let k = self.scene.view_at(x, y)?;
+            let cam = &self.scene.views[k].camera;
+            let w = widget_in(k)?;
+            let i = crate::gumball::pick(cam, &w, [x, y])?;
+            Some((w.handles[i].kind, w.handles[i].axis))
+        });
         for k in self.scene.visible_views() {
             let cam = &self.scene.views[k].camera;
             let widget = match shown {

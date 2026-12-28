@@ -812,7 +812,12 @@ impl App {
                 }
                 if !word.is_empty() && super::step_cmds::is_step(name) {
                     let ask = r.step.ask.clone();
-                    let msg = match super::step_cmds::option(name, &ask, word, &mut self.shapec_sticky.step) {
+                    let msg = match super::step_cmds::option(
+                        name,
+                        &ask,
+                        word,
+                        &mut self.shapec_sticky.step,
+                    ) {
                         Ok(true) => String::new(),
                         Ok(false) => format!("{name}: pick objects, then Enter"),
                         Err(e) => e,

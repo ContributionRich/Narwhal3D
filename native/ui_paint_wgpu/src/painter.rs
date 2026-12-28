@@ -1319,7 +1319,11 @@ mod changed_range_tests {
     fn only_the_differing_words_are_written() {
         let held: Vec<u8> = (0..2000u32).map(|i| (i % 251) as u8).collect();
         assert_eq!(changed_range(&held, &held), None, "the same bytes");
-        assert_eq!(changed_range(&held, &held[..1000]), None, "a prefix it holds");
+        assert_eq!(
+            changed_range(&held, &held[..1000]),
+            None,
+            "a prefix it holds"
+        );
         let mut new = held.clone();
         new[1001] ^= 1;
         new[1603] ^= 1;

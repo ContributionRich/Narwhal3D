@@ -559,7 +559,13 @@ mod tests {
     #[test]
     fn a_ray_outside_the_trims_misses() {
         let mut f = plane(0.0, 10.0, 10.0);
-        let sq = [[0.4, 0.4, 0.0], [0.6, 0.4, 0.0], [0.6, 0.6, 0.0], [0.4, 0.6, 0.0], [0.4, 0.4, 0.0]];
+        let sq = [
+            [0.4, 0.4, 0.0],
+            [0.6, 0.4, 0.0],
+            [0.6, 0.6, 0.0],
+            [0.4, 0.6, 0.0],
+            [0.4, 0.4, 0.0],
+        ];
         f.uv_loops = vec![vec![crate::geom::polyline(&sq)]];
         assert!(ray_hit(&f, [1.0, 1.0, 5.0], [0.0, 0.0, -1.0], 1e-9).is_none());
         let h = ray_hit(&f, [5.0, 5.0, 5.0], [0.0, 0.0, -1.0], 1e-9).unwrap();

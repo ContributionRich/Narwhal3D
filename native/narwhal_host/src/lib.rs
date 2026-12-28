@@ -646,6 +646,7 @@ impl Scene {
                     camera: named.unwrap_or_else(perspective),
                     mode,
                     grid: Default::default(),
+                    locked: false,
                 }
             })
             .collect();
