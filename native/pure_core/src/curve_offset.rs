@@ -950,6 +950,40 @@ pub fn preview(
 
 pub const CAP_NAMES: [&str; 3] = ["None", "Flat", "Round"];
 
+/// The side `side` is on, decided as `pick_side` does. When one of the two offsets is refused
+/// the largest halved distance that both sides allow decides, so a refused side stays
+/// refused instead of becoming the other one.
+fn side_of(c: &Nc, distance: f64, side: P3, o: &Options) -> Result<f64, String> {
+    let mut d = distance;
+    for _ in 0..40 {
+        if let (Ok(a), Ok(b)) = (offset_curve(c, d, None, o), offset_curve(c, -d, None, o)) {
+            let first = gap(&a.objects, side) <= gap(&b.objects, side);
+            return Ok(if first { distance } else { -distance });
+        }
+        d *= 0.5;
+    }
+    // Neither side can be told: the reason `Offset` gives.
+    pick_side(c, distance, side, None, o)
+}
+
+/// One curve of `OffsetMultiple` (#1532): the offset `run` makes of it, to the side of a
+/// point or (`None`) to both sides. OURS: when the curve has no offset on the side of the
+/// point, that is the answer; `run` takes the other side then.
+pub fn one_of_several(
+    c: &Nc,
+    distance: f64,
+    side: Option<P3>,
+    o: &Options,
+) -> Result<Vec<Offsetted>, String> {
+    let made = match side {
+        Some(p) => vec![side_of(c, distance, p, o)?],
+        None => vec![distance, -distance],
+    };
+    made.into_iter()
+        .map(|d| offset_curve(c, d, None, o))
+        .collect()
+}
+
 /// `OffsetCmd.execute` after the curve is resolved: the side (or both sides), the caps and
 /// the result line.
 ///
