@@ -7991,7 +7991,7 @@ impl Session {
                 use crate::arc::ArcFlow;
                 Some(match (self.arc_flow, pts.len()) {
                     (_, 1) => vec![vec![first, cursor]],
-                    (ArcFlow::Center, 2) => {
+                    (ArcFlow::Center | ArcFlow::CenterLength, 2) => {
                         let d = flat(&[first, pts[1], cursor, self.cplane.z]);
                         match rows(8, &d, N, 0).and_then(|mut r| r.pop()) {
                             None => Vec::new(),

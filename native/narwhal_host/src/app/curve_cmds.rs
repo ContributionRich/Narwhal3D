@@ -801,6 +801,47 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 3);
     }
 
+    /// Curve's Degree 1..11, Sharp and PersistentClose commit exact NURBS, each one Undo.
+    #[test]
+    fn curve_degree_sharp_and_persistent_close_build_exact_curves() {
+        let mut a = app();
+        // Degree 5 from six points: one span, order 6.
+        typed(
+            &mut a,
+            "Curve\nDegree=5\n0,0,0\n1,0,0\n2,1,0\n3,0,0\n4,2,0\n5,0,0\n\n",
+        );
+        let c = last_curve(&a);
+        assert_eq!(c.order, 6, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(c.knots, vec![0., 0., 0., 0., 0., 1., 1., 1., 1., 1.]);
+        // Sharp: a non-periodic curve ending exactly on its start (a kink).
+        typed(&mut a, "Curve\nDegree=3\n0,0,0\n4,0,0\n4,4,0\nSharp\n");
+        let c = last_curve(&a);
+        assert_eq!(c.order, 4);
+        assert_eq!(c.cvs.len() / 4, 4);
+        assert_eq!(&c.cvs[12..15], &[0.0, 0.0, 0.0], "ends on the start");
+        assert_eq!(
+            c.knots,
+            vec![0., 0., 0., 1., 1., 1.],
+            "clamped, not periodic"
+        );
+        // Degree 1 + Close: the exact closed polyline.
+        typed(&mut a, "Curve\nDegree=1\n0,0,0\n4,0,0\n4,4,0\nClose\n");
+        let c = last_curve(&a);
+        assert_eq!(c.order, 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(c.cvs.len() / 4, 4);
+        assert_eq!(&c.cvs[12..15], &[0.0, 0.0, 0.0]);
+        // PersistentClose: Enter builds the periodic closed curve.
+        typed(
+            &mut a,
+            "Curve\nDegree=3\nPersistentClose=Yes\n0,0,0\n4,0,0\n4,4,0\n0,4,0\n\n",
+        );
+        let c = last_curve(&a);
+        assert_eq!(c.cvs.len() / 4, 7, "4 unique + 3 wrapped");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "one Undo per Curve");
+    }
+
     /// CurveThroughPt / CurveThroughPolyline (Python twins): distinct points, the
     /// exact interpolant through them, DeleteInput in the same record, refusals by name.
     #[test]

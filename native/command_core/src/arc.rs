@@ -33,11 +33,23 @@ use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
 
+/// The `Length` option's index in the descriptor (last).
+const OPT_LENGTH: usize = 10;
+
+impl ArcFlow {
+    /// The Center flow, with or without `Length` chosen.
+    pub fn is_center(self) -> bool {
+        matches!(self, ArcFlow::Center | ArcFlow::CenterLength)
+    }
+}
+
 /// Active native construction flow for `Arc`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArcFlow {
     #[default]
     Center,
+    /// `Center` after `Length` at its end step: the typed number is the arc length.
+    CenterLength,
     StartPoint,
     Direction,
     Midpoint,
@@ -80,12 +92,18 @@ pub fn descriptor() -> Arc<Descriptor> {
                 },
                 toggle("Counterclockwise"),
                 toggle("Clockwise"),
+                // Documented: the end step of the Center flow offers Length.
+                mode("Length"),
             ],
             preselect_names: 0,
             cancel_on_empty_set: false,
             silent_empty_cancel: false,
             mode_switches: Vec::new(),
-            step_options: Vec::new(),
+            step_options: vec![
+                (0..OPT_LENGTH).collect(),
+                (0..OPT_LENGTH).collect(),
+                (0..=OPT_LENGTH).collect(),
+            ],
         })
     })
     .clone()
@@ -95,6 +113,7 @@ pub fn descriptor() -> Arc<Descriptor> {
 pub fn step_prompt(flow: ArcFlow, step_index: usize) -> Option<&'static str> {
     let prompts: [&str; 3] = match flow {
         ArcFlow::Center => ["Center of arc:", "Start of arc:", "End point or angle:"],
+        ArcFlow::CenterLength => ["Center of arc:", "Start of arc:", "Arc length:"],
         ArcFlow::StartPoint => ["Start of arc:", "End of arc:", "Point on arc:"],
         ArcFlow::Direction => ["Start of arc:", "Direction at start:", "End of arc:"],
         ArcFlow::Midpoint => ["Midpoint of arc:", "End of arc:", "Point on arc:"],
@@ -135,6 +154,22 @@ pub fn handle_mode(flow: &mut ArcFlow, protocol: &mut Protocol, mode: &str) -> R
             clear_selection: false,
         });
     }
+    if mode == "Length" {
+        if *flow == ArcFlow::Center && protocol.step_index == 2 {
+            *flow = ArcFlow::CenterLength;
+            return Ok(refuse(
+                "Arc: type the arc length (negative sweeps the other way)".into(),
+            ));
+        }
+        let message = if !flow.is_center() {
+            "Arc: Length applies to the Center flow"
+        } else if *flow == ArcFlow::CenterLength {
+            "Arc: Length is already chosen; type the arc length"
+        } else {
+            "Arc: Length is chosen at the end point or angle prompt"
+        };
+        return Ok(refuse(message.into()));
+    }
     if mode == "ThroughPoint" {
         let message = if *flow != ArcFlow::StartPoint {
             "Arc: ThroughPoint follows StartPoint; choose StartPoint first"
@@ -171,6 +206,9 @@ pub fn handle_mode(flow: &mut ArcFlow, protocol: &mut Protocol, mode: &str) -> R
 /// MEASURED `ArcCmd._parse_distance`: an angle outside `(-360, 0) U (0, 360)` re-prompts
 /// step 2 without ending the command.
 pub fn validate_angle_step(flow: ArcFlow, protocol: &mut Protocol) -> Option<Step> {
+    if flow == ArcFlow::CenterLength {
+        return validate_length_step(protocol);
+    }
     if flow != ArcFlow::Center {
         return None;
     }
@@ -183,6 +221,27 @@ pub fn validate_angle_step(flow: ArcFlow, protocol: &mut Protocol) -> Option<Ste
                 clear_selection: false,
             });
         }
+    }
+    None
+}
+
+/// `Length`: a non-zero arc length shorter than the whole circle (OURS: a length of a
+/// full turn or more would be a closed circle, which is the Circle command's job).
+fn validate_length_step(protocol: &mut Protocol) -> Option<Step> {
+    let (Some(Arg::Point(c)), Some(Arg::Point(st)), Some(&Arg::Number(len))) = (
+        protocol.args.first(),
+        protocol.args.get(1),
+        protocol.args.get(2),
+    ) else {
+        return None;
+    };
+    let r = sub(*st, *c);
+    let r = dot(r, r).sqrt();
+    if !len.is_finite() || len == 0.0 || len.abs() >= 2.0 * PI * r {
+        protocol.retract();
+        return Some(refuse(
+            "Arc: the length must be non-zero and shorter than the full circle".into(),
+        ));
     }
     None
 }
@@ -224,7 +283,7 @@ pub fn guard_options(flow: ArcFlow, before: &Protocol, after: &mut Protocol, ste
         if !option_changed(before, after, name) {
             continue;
         }
-        if flow != ArcFlow::Center {
+        if !flow.is_center() {
             let previous = before
                 .option_value(name)
                 .cloned()
@@ -260,11 +319,12 @@ pub fn compute_arc(
     cplane_z: [f64; 3],
     clockwise: bool,
 ) -> Result<[[f64; 3]; 3], String> {
-    if clockwise && flow != ArcFlow::Center {
+    if clockwise && !flow.is_center() {
         return Err("Arc: Clockwise applies to the Center flow only".into());
     }
     let pts = match flow {
-        ArcFlow::Center => center_arc(args, cplane_z, clockwise)?,
+        ArcFlow::Center => center_arc(args, cplane_z, clockwise, false)?,
+        ArcFlow::CenterLength => center_arc(args, cplane_z, clockwise, true)?,
         ArcFlow::StartPoint => start_point_arc(args)?,
         ArcFlow::Direction => direction_arc(args)?,
         ArcFlow::Midpoint => midpoint_arc(args)?,
@@ -281,7 +341,12 @@ pub fn compute_arc(
     Ok(pts)
 }
 
-fn center_arc(args: &[Arg], z: [f64; 3], clockwise: bool) -> Result<[[f64; 3]; 3], String> {
+fn center_arc(
+    args: &[Arg],
+    z: [f64; 3],
+    clockwise: bool,
+    by_length: bool,
+) -> Result<[[f64; 3]; 3], String> {
     let (Some(Arg::Point(center)), Some(Arg::Point(start)), Some(end)) =
         (args.first(), args.get(1), args.get(2))
     else {
@@ -301,6 +366,15 @@ fn center_arc(args: &[Arg], z: [f64; 3], clockwise: bool) -> Result<[[f64; 3]; 3
     let u = [d0[0] / r, d0[1] / r, d0[2] / r];
     let v = cross(z, u);
     let phi = match end {
+        // Arc length along the radius at the start: sweep = length / r (exact).
+        Arg::Number(len) if by_length => {
+            if !(len.is_finite() && *len != 0.0 && len.abs() < 2.0 * PI * r) {
+                return Err(
+                    "Arc: the length must be non-zero and shorter than the full circle".into(),
+                );
+            }
+            len / r
+        }
         Arg::Number(deg) => deg.to_radians(),
         Arg::Point(end_pt) => {
             let de = sub(*end_pt, *center);
