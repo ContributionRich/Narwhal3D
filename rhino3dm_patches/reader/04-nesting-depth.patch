@@ -1,0 +1,49 @@
+--- a/opennurbs_archive.cpp
++++ b/opennurbs_archive.cpp
+@@ -5101,8 +5101,30 @@
+ }
+ 
+ 
++// Narwhal 3D: an object can contain objects (poly-curve segments, brep geometry, user data), and
++// each level is a recursive call, so the depth in a damaged file must not be limited only by the
++// size of the stack. The count is per thread because user data is read from archives of its own.
++static thread_local int Internal_object_read_depth = 0;
++
++class Internal_ObjectReadDepth
++{
++public:
++  Internal_ObjectReadDepth() { ++Internal_object_read_depth; }
++  ~Internal_ObjectReadDepth() { --Internal_object_read_depth; }
++  Internal_ObjectReadDepth(const Internal_ObjectReadDepth&) = delete;
++  Internal_ObjectReadDepth& operator=(const Internal_ObjectReadDepth&) = delete;
++  bool TooDeep() const { return Internal_object_read_depth > 64; }
++};
++
+ int ON_BinaryArchive::ReadObjectHelper( ON_Object** ppObject )
+ {
++  const Internal_ObjectReadDepth depth;
++  if (depth.TooDeep())
++  {
++    ON_ERROR("ON_BinaryArchive::ReadObject() objects are nested too deeply.");
++    return 0;
++  }
++
+   // returns 0: failure - unable to read object because of file IO problems
+   //         1: success
+   //         3: unable to read object because it's UUID is not registered
+--- a/opennurbs_xml.cpp
++++ b/opennurbs_xml.cpp
+@@ -3485,6 +3485,13 @@
+     return ReadError;
+   }
+ 
++  // Narwhal 3D: each level of nested XML nodes is a recursive call.
++  if (GetNestedDepth() > 256)
++  {
++    ON_ERROR("ON_XMLNode::ReadFromStream() nodes are nested too deeply.");
++    return ReadError;
++  }
++
+   CWarningHelper wh(bWarningsAsErrors);
+ 
+   Clear();

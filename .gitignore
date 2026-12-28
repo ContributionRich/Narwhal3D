@@ -33,6 +33,7 @@ __pycache__/
 *.3dm
 # small app-written test fixtures the native tests compare against
 !/native/host_document/tests/fixtures/*/*.3dm
+!/native/host_document/tests/data/fuzz/*.3dm
 *.blend
 *.blend[0-9]
 

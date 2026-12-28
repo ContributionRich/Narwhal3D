@@ -2956,6 +2956,14 @@ pub mod testing {
     pub fn reference_resave(src: &Path, dst: &Path) -> Result<()> {
         ffi::reference_resave(src, dst)
     }
+    /// Write a `.3dm` holding one line inside `levels` nested poly-curves.
+    pub fn write_nested_fixture(path: &Path, levels: u16) -> Result<()> {
+        ffi::write_nested_fixture(path, levels)
+    }
+    /// Whether openNURBS reads `levels` nested XML nodes (else they are refused).
+    pub fn reads_nested_xml(levels: u16) -> Result<bool> {
+        ffi::reads_nested_xml(levels)
+    }
     /// Write the audit fixture `.3dm`: a valid line (tag 1), an invalid NURBS curve (tag 2)
     /// and an instance of a missing block definition (tag 3).
     pub fn write_audit_fixture(path: &Path) -> Result<()> {

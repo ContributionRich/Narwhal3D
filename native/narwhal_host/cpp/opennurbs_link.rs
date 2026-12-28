@@ -74,6 +74,150 @@ fn emit_opennurbs_library(kind: &str, lib: &str) {
     }
 }
 
+/// The compiler options shared by the glue and the patched openNURBS sources.
+fn opennurbs_target_flags(target: &str) -> Vec<&'static str> {
+    if target.contains("windows") {
+        // Same configuration as the openNURBS build (scripts/build_opennurbs_cross.sh).
+        vec!["-UWIN32", "-DUNICODE", "-D_UNICODE", "-mcrtdll=ucrt"]
+    } else {
+        vec!["-fPIC"]
+    }
+}
+
+/// The prebuilt library with the patched reader objects.
+const OPENNURBS_PATCHED: &str = "nhopennurbs";
+
+fn run_opennurbs_tool(command: &mut std::process::Command, what: &str) {
+    let status = command
+        .status()
+        .unwrap_or_else(|e| panic!("{what}: {:?}: {e}", command.get_program()));
+    assert!(status.success(), "{what} failed");
+}
+
+/// Applies rhino3dm_patches/reader/*.patch (checks for damaged .3dm files) to copies of the
+/// openNURBS sources in OUT_DIR and compiles the changed files. The result is a copy of the
+/// prebuilt library in OUT_DIR, lib`OPENNURBS_PATCHED`.a, in which the stock objects of these
+/// files are replaced, so the checks do not depend on how that library was built or on the
+/// link order. The source tree and the prebuilt library are not modified.
+fn build_opennurbs_reader_patches(
+    tree: &std::path::Path,
+    prebuilt: &std::path::Path,
+    out: &std::path::Path,
+    target: &str,
+    host: &str,
+) {
+    use std::process::Command;
+    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo"));
+    let patches = manifest.join("../../rhino3dm_patches/reader");
+    println!("cargo:rerun-if-changed={}", patches.display());
+    let mut files: Vec<_> = std::fs::read_dir(&patches)
+        .unwrap_or_else(|e| panic!("{}: {e}", patches.display()))
+        .map(|entry| entry.expect("patch folder").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "patch"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no patches in {}", patches.display());
+    let stock = tree.join("src/lib/opennurbs");
+    let dir = out.join("opennurbs-reader");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("patched source folder");
+    let mut sources = std::collections::BTreeSet::new();
+    for file in &files {
+        println!("cargo:rerun-if-changed={}", file.display());
+        let text = std::fs::read_to_string(file).expect("read patch");
+        for name in text.lines().filter_map(|l| l.strip_prefix("+++ b/")) {
+            let name = name.split('\t').next().unwrap_or(name).trim();
+            if stock.join(name).is_file() && !dir.join(name).exists() {
+                std::fs::copy(stock.join(name), dir.join(name)).expect("copy openNURBS source");
+            }
+            if name.ends_with(".cpp") {
+                sources.insert(name.to_string());
+            }
+        }
+        // --fuzz=0: a patch for a different source revision is an error, not a guess.
+        let mut patch = Command::new("patch");
+        patch
+            .args(["-s", "-p1", "--fuzz=0", "-d"])
+            .arg(&dir)
+            .arg("-i")
+            .arg(file);
+        run_opennurbs_tool(&mut patch, &format!("applying {}", file.display()));
+    }
+    let cxx = opennurbs_tool("CXX", target, host);
+    let compile = |name: &str| {
+        let mut command = Command::new(&cxx);
+        command
+            .args(["-std=gnu++17", "-O2", "-c", "-w"])
+            .args(["-DMY_ZCALLOC", "-DON_CMAKE_BUILD"])
+            .args(["-DON_COMPILING_OPENNURBS", "-DZ_PREFIX"])
+            .args(opennurbs_target_flags(target));
+        if target.contains("windows") {
+            command.arg("-Wa,-mbig-obj");
+        }
+        // openNURBS error messages contain __FILE__: no build folder may be in the binary.
+        command
+            .arg(format!("-ffile-prefix-map={}=opennurbs", dir.display()))
+            .arg(format!("-ffile-prefix-map={}=opennurbs", stock.display()))
+            .arg(format!("-I{}", stock.display()))
+            .arg(format!("-I{}", stock.join("zlib").display()))
+            .arg(format!("-I{}", stock.join("android_uuid").display()))
+            .arg(dir.join(name))
+            .arg("-o")
+            .arg(dir.join(format!("{name}.o")));
+        run_opennurbs_tool(&mut command, &format!("compiling the patched {name}"));
+    };
+    let jobs = std::env::var("NUM_JOBS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let sources: Vec<String> = sources.into_iter().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(sources.len()) {
+            scope.spawn(|| {
+                while let Some(name) =
+                    sources.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    compile(name);
+                }
+            });
+        }
+    });
+    let lib = out.join(format!("lib{OPENNURBS_PATCHED}.a"));
+    std::fs::copy(prebuilt, &lib).expect("copy the openNURBS library");
+    let ar = opennurbs_tool("AR", target, host);
+    let listing = Command::new(&ar)
+        .arg("t")
+        .arg(&lib)
+        .output()
+        .expect("list the openNURBS library");
+    assert!(listing.status.success(), "listing {} failed", lib.display());
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    // CMake names an object `<source>.o`, or `<source>.obj` for Windows.
+    let stock_members: Vec<&str> = sources
+        .iter()
+        .map(|name| {
+            let mut members = listing.lines().map(str::trim).filter(|member| {
+                member
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| rest == ".o" || rest == ".obj")
+            });
+            match (members.next(), members.next()) {
+                (Some(member), None) => member,
+                _ => panic!("{name}: not exactly one object in {}", prebuilt.display()),
+            }
+        })
+        .collect();
+    let mut remove = Command::new(&ar);
+    remove.arg("d").arg(&lib).args(stock_members);
+    run_opennurbs_tool(&mut remove, "removing the stock openNURBS objects");
+    let mut add = Command::new(&ar);
+    add.arg("rs").arg(&lib);
+    add.args(sources.iter().map(|name| dir.join(format!("{name}.o"))));
+    run_opennurbs_tool(&mut add, "adding the patched openNURBS objects");
+}
+
 /// Compiles `source` into lib`archive`.a and emits the link lines. `tree` and `build` are
 /// NARWHAL_OPENNURBS_TREE / NARWHAL_OPENNURBS_BUILD.
 fn build_opennurbs_glue(
@@ -113,12 +257,7 @@ fn build_opennurbs_glue(
     let object = out.join(format!("{archive}.o"));
     let mut cxx = Command::new(opennurbs_tool("CXX", &target, &host));
     cxx.args(["-std=c++17", "-O2", "-c", "-w"]);
-    if target.contains("windows") {
-        // Same configuration as the openNURBS build (scripts/build_opennurbs_cross.sh).
-        cxx.args(["-UWIN32", "-DUNICODE", "-D_UNICODE", "-mcrtdll=ucrt"]);
-    } else {
-        cxx.arg("-fPIC");
-    }
+    cxx.args(opennurbs_target_flags(&target));
     let status = cxx
         .arg(format!("-I{}", tree.join("src/lib/opennurbs").display()))
         .arg(source)
@@ -150,7 +289,10 @@ fn build_opennurbs_glue(
     if LIBS_EMITTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    let prebuilt = build.join("libopennurbsStatic.a");
+    build_opennurbs_reader_patches(tree, &prebuilt, &out, &target, &host);
     for (kind, lib) in libs {
-        emit_opennurbs_library(kind, lib);
+        let patched = lib == "opennurbsStatic";
+        emit_opennurbs_library(kind, if patched { OPENNURBS_PATCHED } else { lib });
     }
 }

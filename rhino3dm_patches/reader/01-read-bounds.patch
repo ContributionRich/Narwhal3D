@@ -1,0 +1,1357 @@
+--- a/opennurbs_3dm_attributes.cpp
++++ b/opennurbs_3dm_attributes.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ #include "opennurbs_internal_defines.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+@@ -1024,6 +1025,7 @@
+                   m_dmref.Empty();
+                   int i_local, count=0;
+                   rc = file.ReadInt(&count);
++                  if (rc) rc = ON_ReadCountFits(file, count);
+                   if (rc && count > 0)
+                   {
+                     m_dmref.SetCapacity(count);
+--- a/opennurbs_3dm_settings.cpp
++++ b/opennurbs_3dm_settings.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ #include "opennurbs_internal_defines.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+@@ -5171,6 +5172,7 @@
+   str.Empty();
+   int len = 0;
+   bool rc = file.ReadInt( &len );
++  if (rc) rc = ON_ReadCountFits(file, len);
+   if (rc && len > 0) {
+     char* name = (char*)oncalloc( 1, len + 1);
+     rc = file.ReadString( len, name );
+@@ -5719,7 +5721,8 @@
+         ON__INT64 subvalue = 0;
+         int count, i;
+         rc = file.ReadInt(&count);
+-        m_views.Reserve(count);
++        if (rc) rc = ON_ReadCountFits(file, count);
++        if (rc) m_views.Reserve(count);
+         for ( i = 0; i < count && rc ; i++ ) 
+         {
+           rc = file.BeginRead3dmBigChunk( &subtcode, &subvalue );
+--- a/opennurbs_archive.cpp
++++ b/opennurbs_archive.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -1509,6 +1510,7 @@
+ {
+   ON__UINT32 ui32 = 0;
+   bool rc = ReadInt32(1,(ON__INT32*)&ui32);
++  if (rc) rc = ON_ReadCountFits(*this, ui32);
+   // Note that ui32 = number of elements in the string array, including
+   // the null terminator.  So ui32 should either be 0 or be >= 2.
+   // The string array elements can be chars or unsigned shorts;
+@@ -1559,6 +1561,7 @@
+ {
+   ON__UINT32 ui32 = 0;
+   bool rc = ReadInt32(1,(ON__INT32*)&ui32);
++  if (rc) rc = ON_ReadCountFits(*this, ui32);
+   // Note that ui32 = number of elements in the string array, including
+   // the null terminator.  So ui32 should either be 0 or be >= 2.
+   // The string array elements can be chars or unsigned shorts;
+@@ -1608,6 +1611,7 @@
+ {
+   ON__UINT32 ui32 = 0;
+   bool rc = ReadInt32(1,(ON__INT32*)&ui32);
++  if (rc) rc = ON_ReadCountFits(*this, ui32, 2);
+   // Note that ui32 = number of ON__UINT16 elements in the string array, 
+   // including the null terminator. So ui32 should either be 0 or >= 2.
+   if (rc)
+@@ -1893,6 +1897,7 @@
+   a.Empty();
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -1909,6 +1914,7 @@
+   a.Empty();
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -1925,6 +1931,7 @@
+   a.Empty();
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -1948,6 +1955,7 @@
+   ON_Layer* layer;
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -1978,6 +1986,7 @@
+   a.Empty();
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -1994,6 +2003,7 @@
+   a.Empty();
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -2010,6 +2020,7 @@
+   a.Empty();
+   int i, count;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc)
+   {
+     a.SetCapacity(count);
+@@ -2027,6 +2038,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2045,6 +2057,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2063,6 +2076,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 )
+   {
+     a.SetCapacity( count );
+@@ -2131,6 +2145,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2178,6 +2193,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadChar( count, a.Array() );
+@@ -2193,6 +2209,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt(&count);
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc && count > 0) {
+     a.SetCapacity(count);
+     rc = ReadChar(count, a.Array());
+@@ -2208,6 +2225,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadShort( count, a.Array() );
+@@ -2223,6 +2241,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadInt( count, a.Array() );
+@@ -2238,6 +2257,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt(&count);
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if (rc && count > 0) {
+     a.SetCapacity(count);
+     rc = ReadChar(count, a.Array());
+@@ -2253,6 +2273,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt(&count);
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if (rc && count > 0) {
+     a.SetCapacity(count);
+     rc = ReadShort(count, a.Array());
+@@ -2268,6 +2289,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt(&count);
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if (rc && count > 0) {
+     a.SetCapacity(count);
+     rc = ReadInt(count, a.Array());
+@@ -2283,6 +2305,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadFloat( count, a.Array() );
+@@ -2298,6 +2321,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( count, a.Array() );
+@@ -2313,6 +2337,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2330,6 +2355,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( 2*count, &a.Array()->x );
+@@ -2345,6 +2371,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( 3*count, &a.Array()->x );
+@@ -2360,6 +2387,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( 4*count, &a.Array()->x );
+@@ -2375,6 +2403,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( 2*count, &a.Array()->x );
+@@ -2390,6 +2419,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( 3*count, &a.Array()->x );
+@@ -2405,6 +2435,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2423,6 +2454,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadFloat( 2*count, &a.Array()->x );
+@@ -2438,6 +2470,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadFloat( 3*count, &a.Array()->x );
+@@ -2453,6 +2486,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadFloat( 4*count, &a.Array()->x );
+@@ -2468,6 +2502,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadFloat( 2*count, &a.Array()->x );
+@@ -2483,6 +2518,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count, sizeof(*a.Array()));
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadFloat( 3*count, &a.Array()->x );
+@@ -2499,6 +2535,7 @@
+   ON_UUID uuid;
+   int i, count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2522,6 +2559,7 @@
+   ON_UuidIndex idi;
+   int i, count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2546,6 +2584,7 @@
+   ON_UuidPtr idi;
+   int i, count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2627,6 +2666,7 @@
+   ON_LinetypeSegment seg;
+   int i, count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity( count );
+@@ -2720,6 +2760,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) {
+     a.SetCapacity( count );
+     rc = ReadDouble( 2*count, &a.Array()->k1 );
+@@ -2736,6 +2777,7 @@
+   a.Empty();
+   int count = 0;
+   bool rc = ReadInt( &count );
++  if (rc) rc = ON_ReadCountFits(*this, count);
+   if ( rc && count > 0 ) 
+   {
+     a.SetCapacity(count);
+@@ -5350,6 +5392,8 @@
+     // the memory buffer archive.
+     unsigned char stack_buffer[2048];
+     const size_t sizeof_buffer = (size_t)(length_TCODE_ANONYMOUS_CHUNK + 4 + SizeofChunkLength());
++    if (sizeof_buffer > ON_ReadBytesLeft(*this))
++      return false;
+     void* freeme = 0;
+     void* buffer = (sizeof_buffer <= sizeof(stack_buffer))
+                  ? &stack_buffer[0]
+@@ -6931,6 +6975,8 @@
+         c->m_do_crc32 = 0;
+         m_bDoChunkCRC = false;
+         size_t sizeof_goo = (size_t)c->Length();
++        if (sizeof_goo > ON_ReadBytesLeft(*this) + c->SizeofCRC())
++          return false;
+         goo.m_goo = (unsigned char*)onmalloc( sizeof_goo );
+         rc = ReadByte( sizeof_goo, goo.m_goo );
+       }
+@@ -8395,6 +8441,7 @@
+           int slength = 0;
+           char* s = 0;
+           if (rc) rc = ReadInt(&slength);
++          if (rc) rc = ON_ReadCountFits(*this, slength);
+           if (rc && slength > 0 ) {
+             s = (char*)onmalloc((slength+1)*sizeof(*s));
+             memset( s, 0, (slength+1)*sizeof(*s) );
+@@ -8409,6 +8456,7 @@
+           int i32 = 0;
+           if (rc) rc = ReadInt(&i32); // 0 in 1.x files
+           if (rc) rc = ReadInt(&slength);
++          if (rc) rc = ON_ReadCountFits(*this, slength);
+           if ( rc && slength > 0 ) 
+           {
+             s = (char*)onmalloc((slength+1)*sizeof(*s));
+@@ -8447,6 +8495,7 @@
+           rc = ReadInt( &prop.m_Notes.m_window_bottom );
+           if(!rc) break;
+           rc = ReadInt( &slength );
++          if (rc) rc = ON_ReadCountFits(*this, slength);
+           if(!rc) break;
+           if ( slength > 0 ) 
+           {
+@@ -12201,6 +12250,7 @@
+   int string_length = 0;
+   s.Empty();
+   bool rc = ReadInt( &string_length );
++  if (rc) rc = string_length >= 0 && ON_ReadCountFits(*this, string_length);
+   if (rc) {
+     s.ReserveArray(string_length+1);
+     rc = ReadChar( string_length, s.Array() );
+@@ -12401,6 +12451,8 @@
+         int sizeof_data = 0;
+         ReadInt(&sizeof_xid);
+         ReadInt(&sizeof_data);
++        if (sizeof_xid < 0 || sizeof_data < 0 || !ON_ReadCountFits(*this, (ON__INT64)sizeof_xid + sizeof_data))
++          break;
+         xid.SetLength(sizeof_xid);
+         ReadByte(sizeof_xid,xid.Array());
+         if ( !on_stricmp("RhHidePrevLayer",static_cast< const char* >(xid)) )
+@@ -13491,7 +13543,7 @@
+ {
+   char* cp = 0;
+   int j = 0;
+-  if( !archive.ReadInt( &j))
++  if( !archive.ReadInt( &j) || j < 0 || !ON_ReadCountFits(archive, j))
+     return false;
+   size_t sz = (j+1)*sizeof(cp[0]);
+   if( j > BUFLEN - 1 || !buffer )
+--- a/opennurbs_array.cpp
++++ b/opennurbs_array.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #include <unordered_map>
+ 
+@@ -1690,6 +1691,8 @@
+     unsigned int count = ON_UNSET_UINT_INDEX;
+     if (!archive.ReadInt(&count))
+       break;
++    if (!ON_ReadCountFits(archive, count))
++      break;
+     if ( ON_UNSET_UINT_INDEX == count )
+       break;
+     Reserve(count);    
+--- a/opennurbs_beziervolume.cpp
++++ b/opennurbs_beziervolume.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -86,6 +87,10 @@
+         break;
+       }
+ 
++      rc = ON_ReadCountFits(archive, (ON__INT64)order0 * order1 * order2, sizeof(double) * (ON__UINT64)dim);
++      if (!rc)
++        break;
++
+       rc = Create(dim,is_rat,order0,order1,order2);
+       if (!rc)
+         break;
+--- a/opennurbs_bitmap.cpp
++++ b/opennurbs_bitmap.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -677,7 +678,8 @@
+     const size_t sizeof_palette = ON_WindowsBitmapHelper_SizeofPalette(bmiHeader.biClrUsed, bmiHeader.biBitCount );
+     const size_t sizeof_image   = bmiHeader.biSizeImage;
+     
+-    m_bmi = ON_WindowsBitmapHelper_AllocBMI( sizeof_palette, sizeof_image );
++    if ((int)bmiHeader.biClrUsed >= 0 && ON_ReadCountFits(file, (ON__INT64)(sizeof_palette + sizeof_image)))
++      m_bmi = ON_WindowsBitmapHelper_AllocBMI( sizeof_palette, sizeof_image );
+ 
+     if ( !m_bmi )
+     {
+@@ -906,7 +908,8 @@
+     bmiHeader.biSize = sizeof(bmiHeader);
+     const size_t sizeof_palette = ON_WindowsBitmapHelper_SizeofPalette(bmiHeader.biClrUsed, bmiHeader.biBitCount );
+     const size_t sizeof_image   = bmiHeader.biSizeImage;
+-    m_bmi = ON_WindowsBitmapHelper_AllocBMI(sizeof_palette,sizeof_image);
++    if ((int)bmiHeader.biClrUsed >= 0 && ON_ReadInflatedSizeFits(file, (ON__UINT64)sizeof_palette + sizeof_image))
++      m_bmi = ON_WindowsBitmapHelper_AllocBMI(sizeof_palette,sizeof_image);
+     if ( !m_bmi )
+     {
+       rc = false;
+@@ -1250,6 +1253,11 @@
+ #pragma ON_PRAGMA_WARNING_DISABLE_CLANG("-Wdeprecated-declarations")
+       if (!file.ReadSize(&m_sizeof_buffer))
+         break;
++      if (m_sizeof_buffer > ON_ReadBytesLeft(file))
++      {
++        m_sizeof_buffer = 0;
++        break;
++      }
+ #pragma ON_PRAGMA_WARNING_POP
+       void* buffer = nullptr;
+       if (m_sizeof_buffer > 0)
+--- a/opennurbs_brep_io.cpp
++++ b/opennurbs_brep_io.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -369,7 +370,8 @@
+     if (rc) {
+       if ( major_version==1 ) {
+         if (rc) rc = file.ReadInt(&count);
+-        SetCapacity(count);
++        if (rc) rc = ON_ReadCountFits(file, count);
++        if (rc) SetCapacity(count);
+         for ( i = 0; i < count && rc ; i++ ) {
+           ON_BrepVertex& vertex = AppendNew();
+           rc = vertex.Read(file)?true:false;
+@@ -419,7 +421,8 @@
+     if (rc) {
+       if ( major_version==1 ) {
+         if (rc) rc = file.ReadInt(&count);
+-        SetCapacity(count);
++        if (rc) rc = ON_ReadCountFits(file, count);
++        if (rc) SetCapacity(count);
+         for ( i = 0; i < count && rc ; i++ ) {
+           ON_BrepEdge& edge = AppendNew();
+           rc = edge.Read(file) ? true : false;
+@@ -469,7 +472,8 @@
+     if (rc) {
+       if ( major_version==1 ) {
+         if (rc) rc = file.ReadInt(&count);
+-        SetCapacity(count);
++        if (rc) rc = ON_ReadCountFits(file, count);
++        if (rc) SetCapacity(count);
+         for ( i = 0; i < count && rc ; i++ ) {
+           ON_BrepTrim& trim = AppendNew();
+           rc = trim.Read(file)?true:false;
+@@ -530,7 +534,8 @@
+     if (rc) {
+       if ( major_version==1 ) {
+         if (rc) rc = file.ReadInt(&count);
+-        SetCapacity(count);
++        if (rc) rc = ON_ReadCountFits(file, count);
++        if (rc) SetCapacity(count);
+         for ( i = 0; i < count && rc ; i++ ) {
+           ON_BrepLoop& loop = AppendNew();
+           rc = loop.Read(file) ? true : false;
+@@ -581,7 +586,8 @@
+       if ( major_version==1 ) 
+       {
+         if (rc) rc = file.ReadInt(&count);
+-        SetCapacity(count);
++        if (rc) rc = ON_ReadCountFits(file, count);
++        if (rc) SetCapacity(count);
+         for ( i = 0; i < count && rc ; i++ ) 
+         {
+           ON_BrepFace& face = AppendNew();
+@@ -991,6 +997,10 @@
+     if (rc) 
+       rc = file.ReadPoint( m_bbox.m_max );
+ 
++    // A partially read brep has unset counts, indices and geometry pointers.
++    if (!rc)
++      return false;
++
+     // fill in missing information
+     ReadFillInMissingBoxes(*this);
+ 
+@@ -1200,9 +1210,15 @@
+   if (rc) rc = file.ReadInt( &edge_count );
+   if (rc) rc = file.ReadInt( &loop_count );
+   if (rc) rc = file.ReadInt( &trim_count );
++  if (rc) rc = ON_ReadCountFits(file, trim_count);
+ 
+   if ( face_count < 1 || edge_count < 1 || loop_count < 1 || trim_count < 1 )
+     rc = false;
++  if (rc) rc = ON_ReadCountFits(file, face_count);
++  if (rc) rc = ON_ReadCountFits(file, edge_count);
++  if (rc) rc = ON_ReadCountFits(file, loop_count);
++  if (!rc)
++    return false;
+ 
+   if (rc) rc = file.ReadInt( &outer_flag );
+   if (rc) rc = file.ReadPoint( m_bbox.m_min );
+@@ -1477,7 +1493,8 @@
+   int sz, i;
+ 
+   // 2d curve geometry
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   if ( sz < 1 ) {
+     return false;
+   }
+@@ -1487,7 +1504,8 @@
+   }
+ 
+   // 3d curve geomery
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   if ( sz < 1 ) {
+     return false;
+   }
+@@ -1497,7 +1515,8 @@
+   }
+ 
+   // surface geometry
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   if ( sz < 1 ) {
+     return false;
+   }
+@@ -1521,7 +1540,8 @@
+   // read topology
+ 
+   // vertices
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   m_V.Reserve(sz);
+   for ( i = 0; i < sz; i++ ) {
+     m_V.AppendNew();
+@@ -1529,7 +1549,8 @@
+   }
+ 
+   // edges
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   m_E.Reserve(sz);
+   for ( i = 0; i < sz; i++ ) {
+     m_E.AppendNew();
+@@ -1537,7 +1558,8 @@
+   }
+ 
+   // trims
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   m_T.Reserve(sz);
+   for ( i = 0; i < sz; i++ ) {
+     m_T.AppendNew();
+@@ -1545,7 +1567,8 @@
+   }
+ 
+   // loops
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   m_L.Reserve(sz);
+   for ( i = 0; i < sz; i++ ) {
+     m_L.AppendNew();
+@@ -1553,7 +1576,8 @@
+   }
+ 
+   // faces
+-  file.ReadInt( &sz );
++  if (!file.ReadInt( &sz ) || sz < 0 || !ON_ReadCountFits(file, sz))
++    return false;
+   m_F.Reserve(sz);
+   for ( i = 0; i < sz; i++ ) {
+     m_F.AppendNew();
+@@ -1578,7 +1602,8 @@
+   int i, count;
+ 
+   // 2d curves
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_C2.Reserve(count);
+   for ( i = 0; i < count; i++ ) 
+   {
+@@ -1593,7 +1618,8 @@
+   }
+ 
+   // 3d curves
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_C3.Reserve(count);
+   for ( i = 0; i < count; i++ ) 
+   {
+@@ -1608,7 +1634,8 @@
+   }
+ 
+   // untrimmed surfaces
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_S.Reserve(count);
+   for ( i = 0; i < count; i++ ) 
+   {
+@@ -1623,7 +1650,8 @@
+   }
+ 
+   // vertices
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_V.Reserve(count);
+   m_V.SetCount(count);
+   for ( i = 0; i < count; i++ ) 
+@@ -1632,31 +1660,34 @@
+   }
+ 
+   // edges
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_E.Reserve(count);
+   m_E.SetCount(count);
+   for ( i = 0; i < count; i++ ) 
+   {
+     ON_BrepEdge& edge = m_E[i];
+     edge.Read(file);
+-    edge.SetProxyCurve( edge.m_c3i >= 0 ? m_C3[edge.m_c3i] : 0 );
++    edge.SetProxyCurve( edge.m_c3i >= 0 && edge.m_c3i < m_C3.Count() ? m_C3[edge.m_c3i] : 0 );
+     edge.m_brep = this;
+   }
+ 
+   // trims
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_T.Reserve(count);
+   m_T.SetCount(count);
+   for ( i = 0; i < count; i++ ) 
+   {
+     m_T[i].Read(file);
+     ON_BrepTrim& trim = m_T[i];
+-    trim.SetProxyCurve( trim.m_c2i >= 0 ? m_C2[trim.m_c2i] : 0 );
++    trim.SetProxyCurve( trim.m_c2i >= 0 && trim.m_c2i < m_C2.Count() ? m_C2[trim.m_c2i] : 0 );
+     trim.m_brep = this;
+   }
+ 
+   // loops
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_L.Reserve(count);
+   m_L.SetCount(count);
+   for ( i = 0; i < count; i++ ) 
+@@ -1666,14 +1697,15 @@
+   }
+ 
+   // faces
+-  file.ReadInt( &count );
++  if (!file.ReadInt( &count ) || count < 0 || !ON_ReadCountFits(file, count))
++    return false;
+   m_F.Reserve(count);
+   m_F.SetCount(count);
+   for ( i = 0; i < count; i++ ) 
+   {
+     ON_BrepFace& face = m_F[i];
+     face.Read(file);
+-    face.SetProxySurface(face.m_si >= 0 ? m_S[face.m_si] : 0);
++    face.SetProxySurface(face.m_si >= 0 && face.m_si < m_S.Count() ? m_S[face.m_si] : 0);
+     face.m_brep = this;
+   }
+ 
+--- a/opennurbs_brep_region.cpp
++++ b/opennurbs_brep_region.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -483,7 +484,8 @@
+       rc = (1 == major_version);
+       if (!rc) break;
+       if (rc) rc = file.ReadInt(&count);
+-      SetCapacity(count);
++      if (rc) rc = ON_ReadCountFits(file, count);
++      if (rc) SetCapacity(count);
+       for ( i = 0; i < count && rc; i++ ) 
+       {
+         ON_BrepFaceSide& faceside = AppendNew();
+@@ -512,7 +514,8 @@
+       rc = (1 == major_version);
+       if (!rc) break;
+       if (rc) rc = file.ReadInt(&count);
+-      SetCapacity(count);
++      if (rc) rc = ON_ReadCountFits(file, count);
++      if (rc) SetCapacity(count);
+       for ( i = 0; i < count && rc; i++ ) 
+       {
+         ON_BrepFaceSide& faceside = AppendNew();
+@@ -609,7 +612,8 @@
+       rc = (1 == major_version);
+       if (!rc) break;
+       if (rc) rc = file.ReadInt(&count);
+-      SetCapacity(count);
++      if (rc) rc = ON_ReadCountFits(file, count);
++      if (rc) SetCapacity(count);
+       for ( i = 0; i < count && rc ; i++ ) 
+       {
+         ON_BrepRegion& region = AppendNew();
+@@ -638,7 +642,8 @@
+       rc = (1 == major_version);
+       if (!rc) break;
+       if (rc) rc = file.ReadInt(&count);
+-      SetCapacity(count);
++      if (rc) rc = ON_ReadCountFits(file, count);
++      if (rc) SetCapacity(count);
+       for ( i = 0; i < count && rc ; i++ ) 
+       {
+         ON_BrepRegion& region = AppendNew();
+--- a/opennurbs_curve.cpp
++++ b/opennurbs_curve.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -2507,6 +2508,7 @@
+       ON_Object* p;
+       int count;
+       rc = file.ReadInt( &count );
++      if (rc) rc = ON_ReadCountFits(file, count);
+       if (rc) 
+       {
+         SetCapacity(count);
+--- a/opennurbs_extensions.cpp
++++ b/opennurbs_extensions.cpp
+@@ -5534,8 +5534,14 @@
+           // We keep the embedded file object even if it fails to load; then it will have an error flag set.
+           // See ON_EmbeddedFile::Error().
+           ON_EmbeddedFile ef;
+-          ef.Read(archive);
++          const ON__UINT64 position = archive.CurrentPosition();
++          const bool loaded = ef.Read(archive);
+           model->AddModelComponent(ef);
++          // Narwhal 3D: nothing is left to read. Without this check a damaged count added up
++          // to 2^31 components. The count is not refused: a file with its error flag set is
++          // counted by the writer, but no bytes are written for it.
++          if (!loaded && archive.CurrentPosition() == position)
++            break;
+         }
+       }
+     }
+--- a/opennurbs_hatch.cpp
++++ b/opennurbs_hatch.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -819,7 +820,8 @@
+       bool lines_rc = (TCODE_ANONYMOUS_CHUNK == tcode && value > 0);
+       unsigned int count = 0;
+       lines_rc = archive.ReadInt(&count);
+-      m_lines.Reserve(count);
++      if (lines_rc) lines_rc = ON_ReadCountFits(archive, count);
++      if (lines_rc) m_lines.Reserve(count);
+       for (unsigned int i = 0; i < count && lines_rc; i++)
+         lines_rc = m_lines.AppendNew().Read(archive);
+       if (!archive.EndRead3dmChunk())
+@@ -894,6 +896,7 @@
+         m_lines.Empty();
+         int count = 0;
+         rc = ar.ReadInt( &count);
++        if (rc) rc = ON_ReadCountFits(ar, count);
+         if( rc && count > 0 ) 
+         {
+           m_lines.SetCapacity( count);
+@@ -1552,6 +1555,7 @@
+       m_loops.Empty();
+       int i, count = 0;
+       rc = ar.ReadInt( &count);
++      if (rc) rc = ON_ReadCountFits(ar, count);
+       if( rc && count > 0)
+       {
+         m_loops.SetCapacity( count );
+@@ -2294,6 +2298,7 @@
+     if (!rc) break;
+     int count = 0;
+     rc = archive.ReadInt(&count);
++    if (rc) rc = ON_ReadCountFits(archive, count);
+     if (!rc) break;
+ 
+     m_colors.Reserve(count);
+--- a/opennurbs_layer.cpp
++++ b/opennurbs_layer.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -1641,6 +1642,7 @@
+ 
+     int count = 0;
+     rc = binary_archive.ReadInt(&count);
++    if (rc) rc = ON_ReadCountFits(binary_archive, count);
+     if ( !rc ) break;
+     m_vp_settings.Reserve(count);
+     for ( int i = 0; i < count; i++ )
+--- a/opennurbs_linecurve.cpp
++++ b/opennurbs_linecurve.cpp
+@@ -238,6 +238,12 @@
+     rc = file.ReadLine( m_line );
+     if (rc) rc = file.ReadInterval( m_t );
+     if (rc) rc = file.ReadInt(&m_dim);
++    // Narwhal 3D: ON_Geometry::GetBoundingBox allocates and clears 2*m_dim doubles.
++    if (m_dim < 0 || m_dim > 3)
++    {
++      m_dim = 3;
++      rc = false;
++    }
+   }
+   return rc;
+ }
+--- a/opennurbs_material.cpp
++++ b/opennurbs_material.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -272,6 +273,8 @@
+         unsigned int count = 0;
+         if ( !archive.ReadInt(&count) )
+           break;
++        if (!ON_ReadCountFits(archive, count))
++          break;
+         m_textures.SetCount(0);
+         m_textures.Reserve(count);
+         unsigned int i;
+@@ -517,6 +520,7 @@
+             {
+               int i, count = 0;
+               rc = file.ReadInt(&count);
++              if (rc) rc = ON_ReadCountFits(file, count);
+               if (rc) m_textures.Reserve(count);
+               for ( i = 0; i < count && rc; i++ )
+               {
+--- a/opennurbs_mesh.cpp
++++ b/opennurbs_mesh.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ #include <functional>
+ #include <unordered_map>
+ 
+@@ -1719,6 +1720,9 @@
+   unsigned int* vi;
+   int i_size = 0;
+ 
++  if ( vcount < 0 || fcount < 0 || !ON_ReadCountFits(file, fcount, 4) )
++    return false;
++
+   if ( m_F.Capacity() < fcount )
+     m_F.SetCapacity(fcount);
+   bool rc = file.ReadInt( &i_size );
+@@ -2018,6 +2022,8 @@
+     unsigned int ngon_count = 0;
+     if (!file.ReadInt(&ngon_count))
+       break;
++    if (!ON_ReadCountFits(file, ngon_count))
++      break;
+ 
+     ngons.Reserve(ngon_count);
+ 
+@@ -2030,7 +2036,11 @@
+         continue;
+       if ( !file.ReadInt(&Fcount) )
+         break;
+-      ON_MeshNgon* ngon = a.AllocateNgon(Vcount,Fcount);
++      ON_MeshNgon* ngon = nullptr;
++      if ( ON_ReadCountFits(file, (ON__INT64)Vcount + Fcount, 4) )
++        ngon = a.AllocateNgon(Vcount,Fcount);
++      if ( nullptr == ngon )
++        break;
+       if ( !file.ReadInt(Vcount,ngon->m_vi) )
+         break;
+       if ( !file.ReadInt(ngon->m_Fcount,ngon->m_fi) )
+--- a/opennurbs_mesh_ngon.cpp
++++ b/opennurbs_mesh_ngon.cpp
+@@ -1,4 +1,5 @@
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -2472,6 +2473,7 @@
+       break;
+     int count = 0;
+     rc = archive.ReadInt(&count);
++    if (rc) rc = ON_ReadCountFits(archive, count);
+     if (count <= 0 || !rc)
+       break;
+ 
+@@ -2489,6 +2491,9 @@
+         break;
+       if ( N <= 0 )
+         continue;
++      rc = ON_ReadCountFits(archive, N, 8);
++      if (!rc)
++        break;
+       class ON_V4V5_MeshNgon* ngon = m_ngon_list->V4V5_AddNgon(N);
+       if ( 0 == ngon )
+         break;
+--- a/opennurbs_nurbscurve.cpp
++++ b/opennurbs_nurbscurve.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -845,12 +846,14 @@
+       rc = file.ReadBoundingBox( bbox );
+     }
+     
+-    if ( !Create( dim, is_rat, order, cv_count ) )
++    if (rc) rc = ON_ReadCountFits(file, (ON__INT64)cv_count * dim, sizeof(double));
++    if ( !rc || !Create( dim, is_rat, order, cv_count ) )
+       rc = false;
+ 
+     // read knots
+     int count = 0;
+     if (rc) rc = file.ReadInt(&count);
++    if (rc) rc = ON_ReadCountFits(file, count);
+     if ( count < 0 )
+       rc = false; // fix crash bug 92841
+     else if ( 0 != count && count != ON_KnotCount(order,cv_count) )
+@@ -861,6 +864,9 @@
+     // read cvs
+     count = 0;
+     if (rc) rc = file.ReadInt(&count);
++    if ( count < 0 )
++      rc = false;
++    if (rc) rc = ON_ReadCountFits(file, count);
+     const int cv_size = CVSize();
+     if (rc) rc = ReserveCVCapacity( count*cv_size );
+     if (count > 0 && cv_size > 0 && rc )
+--- a/opennurbs_nurbssurface.cpp
++++ b/opennurbs_nurbssurface.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -815,6 +816,10 @@
+     if (cv_count1 < order1)
+       break;
+ 
++    // The control points are stored in the archive: this also excludes int overflow below.
++    if (dim < 1 || !ON_ReadCountFits(file, (ON__INT64)cv_count0 * cv_count1, sizeof(double) * (ON__UINT64)dim))
++      break;
++
+     // These are sanity checks for overflow.
+     // Safe fix for RH-83540
+     // They prevent attempt to allocate large numbers of knots when
+--- a/opennurbs_nurbsvolume.cpp
++++ b/opennurbs_nurbsvolume.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -129,6 +130,10 @@
+         break;
+       }
+ 
++      rc = ON_ReadCountFits(archive, (ON__INT64)cv_count0 * cv_count1 * cv_count2, sizeof(double) * (ON__UINT64)dim);
++      if (!rc)
++        break;
++
+       rc = Create(dim,is_rat==1,order0,order1,order2,cv_count0,cv_count1,cv_count2);
+       if (!rc)
+         break;
+@@ -2633,6 +2638,7 @@
+       rc = (1 == mjv);
+       if (rc)
+         rc = archive.ReadInt(&count);
++        if (rc) rc = ON_ReadCountFits(archive, count);
+       if (rc)
+         m_localizers.Reserve(count);
+       for ( i = 0; i < count && rc; i++ )
+--- a/opennurbs_object_history.cpp
++++ b/opennurbs_object_history.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -1142,6 +1143,7 @@
+   for(;;)
+   {
+     rc = archive.ReadInt(&count);
++    if (rc) rc = ON_ReadCountFits(archive, count);
+     if (!rc) break;
+     m_value.Reserve(count);
+     
+@@ -1329,6 +1331,7 @@
+   {
+     int count = 0;
+     rc = archive.ReadInt(&count);
++    if (rc) rc = ON_ReadCountFits(archive, count);
+     if (!rc) break;
+     m_value.Reserve(count);
+     
+@@ -1509,6 +1512,8 @@
+     int count = 0;
+     if (false == archive.ReadInt(&count))
+       break;
++    if (!ON_ReadCountFits(archive, count))
++      break;
+ 
+     m_value.Reserve(count);
+     for (int i = 0; i < count; i++)
+@@ -2720,6 +2725,7 @@
+       int i, count = 0;
+       if (rc) 
+         rc = archive.ReadInt(&count);
++        if (rc) rc = ON_ReadCountFits(archive, count);
+ 
+       if (rc)
+         m_value.Reserve(count);
+@@ -3145,6 +3151,8 @@
+     count = 0;
+     if ( !file.ReadInt(&count) )
+       break;
++    if (!ON_ReadCountFits(file, count))
++      break;
+     m_segment.Reserve(count);
+     for ( i = 0; i < count; i++ )
+     {
+@@ -3156,6 +3164,8 @@
+     count = 0;
+     if ( !file.ReadInt(&count) )
+       break;
++    if (!ON_ReadCountFits(file, count))
++      break;
+     if ( count > 0 )
+     {
+       m_t.Reserve(count);
+--- a/opennurbs_polylinecurve.cpp
++++ b/opennurbs_polylinecurve.cpp
+@@ -255,6 +255,12 @@
+     if (rc) rc = file.ReadArray( m_pline );
+     if (rc) rc = file.ReadArray( m_t );
+     if (rc) rc = file.ReadInt(&m_dim);
++    // Narwhal 3D: ON_Geometry::GetBoundingBox allocates and clears 2*m_dim doubles.
++    if (m_dim < 0 || m_dim > 3)
++    {
++      m_dim = 3;
++      rc = false;
++    }
+   }
+   return rc;
+ }
+--- a/opennurbs_read_bounds.h
++++ b/opennurbs_read_bounds.h
+@@ -0,0 +1,48 @@
++// Narwhal 3D local patch to openNURBS (rhino3dm 8.35.0), not upstream.
++//
++// Limits for sizes that are read from a .3dm archive. In a damaged file an element count can be
++// any 32 bit value, and the stock readers allocate (and clear) that many elements before the
++// first element is read. Every element occupies at least one byte of the archive, so a count
++// larger than the number of bytes left cannot be correct and the read is refused.
++#pragma once
++
++#include "opennurbs.h"
++
++// Upper limit for the number of bytes that can still be read in the current chunk.
++inline ON__UINT64 ON_ReadBytesLeft(const ON_BinaryArchive& archive)
++{
++  ON__UINT64 left = ~((ON__UINT64)0);
++  const ON__UINT64 position = archive.CurrentPosition();
++  ON_3DM_BIG_CHUNK chunk;
++  if (archive.GetCurrentChunk(chunk) > 0)
++    left = chunk.LengthRemaining(position);
++  // A damaged chunk length can exceed the length of the archive.
++  const ON_Read3dmBufferArchive* buffer = dynamic_cast<const ON_Read3dmBufferArchive*>(&archive);
++  if (nullptr != buffer)
++  {
++    const ON__UINT64 size = buffer->SizeOfBuffer();
++    const ON__UINT64 buffer_left = position < size ? size - position : 0;
++    if (buffer_left < left)
++      left = buffer_left;
++  }
++  return left;
++}
++
++// False when count elements of at least element_size bytes cannot be in the rest of the chunk.
++// Counts <= 0 are accepted: the stock readers handle them as "no elements".
++inline bool ON_ReadCountFits(const ON_BinaryArchive& archive, ON__INT64 count, ON__UINT64 element_size = 1)
++{
++  if (count <= 0 || (ON__UINT64)count <= ON_ReadBytesLeft(archive) / element_size)
++    return true;
++  ON_ERROR("element count exceeds the bytes left in the archive");
++  return false;
++}
++
++// The same limit for the uncompressed size of a zlib buffer (deflate expands at most 1032:1).
++inline bool ON_ReadInflatedSizeFits(const ON_BinaryArchive& archive, ON__UINT64 inflated_size)
++{
++  if (inflated_size / 1032 <= ON_ReadBytesLeft(archive))
++    return true;
++  ON_ERROR("uncompressed size exceeds the limit for the bytes left in the archive");
++  return false;
++}
+--- a/opennurbs_surface.cpp
++++ b/opennurbs_surface.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -1463,6 +1464,7 @@
+       ON_Object* p;
+       int count = 0;
+       rc = file.ReadInt( &count );
++      if (rc) rc = ON_ReadCountFits(file, count);
+       if (rc && count < 0)
+         rc = false;
+       if (rc) {
+--- a/opennurbs_userdata.cpp
++++ b/opennurbs_userdata.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -419,6 +420,8 @@
+ 
+ bool ON_UnknownUserData::Read( ON_BinaryArchive& file )
+ {
++  if (m_sizeof_buffer < 0 || (ON__UINT64)m_sizeof_buffer > ON_ReadBytesLeft(file))
++    return false;
+   m_buffer = onrealloc( m_buffer, m_sizeof_buffer );
+   m_3dm_version = file.Archive3dmVersion();
+   return file.ReadByte(m_sizeof_buffer,m_buffer);
+--- a/opennurbs_zlib.cpp
++++ b/opennurbs_zlib.cpp
+@@ -12,6 +12,7 @@
+ ////////////////////////////////////////////////////////////////
+ 
+ #include "opennurbs.h"
++#include "opennurbs_read_bounds.h"
+ 
+ #if !defined(ON_COMPILING_OPENNURBS)
+ // This check is included in all opennurbs source .c and .cpp files to insure
+@@ -163,7 +164,14 @@
+ #pragma ON_PRAGMA_WARNING_PUSH
+ #pragma ON_PRAGMA_WARNING_DISABLE_MSC(4996)
+ #pragma ON_PRAGMA_WARNING_DISABLE_CLANG("-Wdeprecated-declarations")
+-  return ReadSize(sizeof__outbuffer);
++  if (!ReadSize(sizeof__outbuffer))
++    return false;
++  if (!ON_ReadInflatedSizeFits(*this, *sizeof__outbuffer))
++  {
++    *sizeof__outbuffer = 0;
++    return false;
++  }
++  return true;
+ #pragma ON_PRAGMA_WARNING_POP
+ }
+ 
+@@ -436,6 +444,7 @@
+     }
+     if (   tcode == TCODE_ANONYMOUS_CHUNK 
+         && big_value > 4 
++        && (ON__UINT64)(big_value-4) <= ON_ReadBytesLeft(*this)
+         && sizeof___outbuffer > 0 
+         && 0 != out___buffer )
+     {
+@@ -811,8 +820,15 @@
+     if (!rc)
+       break;
+     rc = binary_archive.ReadSize(&m_sizeof_compressed);
++    if (rc)
++      rc = m_sizeof_compressed <= ON_ReadBytesLeft(binary_archive)
++        && ON_ReadInflatedSizeFits(binary_archive, m_sizeof_uncompressed);
+     if (!rc)
++    {
++      m_sizeof_compressed = 0;
++      m_sizeof_uncompressed = 0;
+       break;
++    }
+ #pragma ON_PRAGMA_WARNING_PUSH
+     rc = binary_archive.ReadInt(&m_crc_uncompressed);
+     if (!rc)

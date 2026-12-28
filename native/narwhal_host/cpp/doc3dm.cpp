@@ -5,6 +5,7 @@
 // here; Rust samples the NURBS for display only. Nothing is written back to the document.
 #include "opennurbs.h"
 #include "opennurbs_extensions.h"
+#include "bounded_read.h"
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -154,8 +155,13 @@ extern "C" {
 // Returns nullptr when openNURBS cannot read the file.
 uint8_t* nh3dm_read(const char* path, size_t* size) {
     *size = 0;
+    std::vector<unsigned char> source;
+    if (!read_file_bytes(path, source)) {
+        return nullptr;
+    }
     ONX_Model model;
-    if (!model.Read(path, 0, 0, nullptr)) {
+    BoundedReadArchive archive(source.size(), source.data());
+    if (!model.Read(archive, 0, 0, nullptr)) {
         return nullptr;
     }
     Out body;

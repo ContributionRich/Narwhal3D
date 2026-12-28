@@ -10,6 +10,7 @@
 // change stay exactly as read, the plan's edits are applied, and ONX_Model::Write
 // (version 8) writes the result -- the same openNURBS entry the native writer uses.
 #include "opennurbs.h"
+#include "../../narwhal_host/cpp/bounded_read.h"
 #include "opennurbs_extensions.h"
 #include <cmath>
 #include <algorithm>
@@ -509,25 +510,6 @@ Bytes export_model(const ONX_Model& m) {
     return o.b;
 }
 
-// openNURBS skips a chunk it does not read with ON_BinaryArchive::Internal_SeekCur, which
-// repeats a seek of at most INT_MAX bytes until the whole distance is covered, and the stock
-// buffer archive accepts a seek past its end. A chunk length near 2^63 in a damaged file then
-// costs billions of calls (15-20 s on a 34 KB file, found by the .3dm fuzzer, #1267). No read
-// ever needs to end past the buffer, so such a seek fails at once and the read is refused.
-class BoundedReadArchive : public ON_Read3dmBufferArchive {
-public:
-    BoundedReadArchive(size_t size, const void* data)
-        : ON_Read3dmBufferArchive(size, data, false, 0, ON::Version()), size_(size) {}
-protected:
-    bool Internal_SeekFromCurrentPositionOverride(int offset) override {
-        const ON__UINT64 at = CurrentPosition();
-        if (offset > 0 && (at > size_ || static_cast<ON__UINT64>(offset) > size_ - at)) return false;
-        return ON_Read3dmBufferArchive::Internal_SeekFromCurrentPositionOverride(offset);
-    }
-private:
-    size_t size_;
-};
-
 bool read_bytes(ONX_Model& model, const Bytes& bytes, std::string& why) {
     BoundedReadArchive archive(bytes.size(), bytes.data());
     ON_wString text; ON_TextLog log(text);
@@ -603,13 +585,8 @@ void* nhd_new_model() {
 void* nhd_open(const char* path, char** error) {
     Model* result = nullptr;
     guard(error, [&] {
-        FILE* fp = ON::OpenFile(ON_wString(path), L"rb");
-        if (!fp) throw std::runtime_error("the file cannot be opened");
         auto m = std::make_unique<Model>();
-        char buf[1 << 16];
-        size_t k;
-        while ((k = fread(buf, 1, sizeof buf, fp)) > 0) m->source.insert(m->source.end(), buf, buf + k);
-        ON::CloseFile(fp);
+        if (!read_file_bytes(path, m->source)) throw std::runtime_error("the file cannot be opened");
         std::string why;
         if (!read_bytes(m->model, m->source, why)) throw std::runtime_error("openNURBS cannot read the file: " + why);
         result = m.release();
@@ -2071,6 +2048,31 @@ extern "C" int nhd_write_audit_fixture(const char* path, char** error) {
         }
         if (!model.Write(path, 8)) throw std::runtime_error("cannot write the audit fixture");
     });
+}
+
+// Testing: one line inside `levels` nested poly-curves, for the nesting limit of the reader.
+extern "C" int nhd_write_nested_fixture(const char* path, int levels, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.AddDefaultLayer(L"Default", ON_Color::Black);
+        ON_Curve* curve = new ON_LineCurve(ON_3dPoint(0.0, 0.0, 0.0), ON_3dPoint(1.0, 0.0, 0.0));
+        for (int i = 0; i < levels; ++i) {
+            ON_PolyCurve* outer = new ON_PolyCurve();
+            if (!outer->Append(curve)) throw std::runtime_error("a poly-curve segment was refused");
+            curve = outer;
+        }
+        model.AddManagedModelGeometryComponent(curve, new ON_3dmObjectAttributes());
+        if (!model.Write(path, 8)) throw std::runtime_error("cannot write the nested fixture");
+    });
+}
+
+// Testing: whether openNURBS reads `levels` nested XML nodes (render settings are stored so).
+extern "C" int nhd_reads_nested_xml(int levels) {
+    ON_wString xml;
+    for (int i = 0; i < levels; ++i) xml += L"<a>";
+    for (int i = 0; i < levels; ++i) xml += L"</a>";
+    ON_XMLRootNode root;
+    return root.ReadFromStream(xml.Array(), false, false) != ON_XMLNode::ReadError ? 1 : 0;
 }
 
 // The reference re-save: a fresh ONX_Model reads the file and writes it as version 8,

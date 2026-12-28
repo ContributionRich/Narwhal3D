@@ -1,0 +1,133 @@
+--- a/opennurbs_brep_io.cpp
++++ b/opennurbs_brep_io.cpp
+@@ -830,6 +830,92 @@
+   return rc;
+ }
+ 
++// Narwhal 3D: indices that come from the archive are used as array subscripts without a check
++// (below, and by every user of the brep), so a brep with an index out of range is refused.
++// -1 is the value of an unset index.
++static bool Internal_IndexInRange(int index, int count)
++{
++  return index >= -1 && index < count;
++}
++
++static bool Internal_IndicesInRange(const ON_SimpleArray<int>& indices, int count)
++{
++  for (int i = 0; i < indices.Count(); i++)
++  {
++    if (indices[i] < 0 || indices[i] >= count)
++      return false;
++  }
++  return true;
++}
++
++static bool Internal_BrepIndicesInRange(const ON_Brep& brep)
++{
++  const int V_count = brep.m_V.Count();
++  const int E_count = brep.m_E.Count();
++  const int T_count = brep.m_T.Count();
++  const int L_count = brep.m_L.Count();
++  const int F_count = brep.m_F.Count();
++  bool rc = true;
++  // The index an element has of itself is its position, or -1 when the element is deleted.
++  for (int i = 0; rc && i < V_count; i++)
++  {
++    const ON_BrepVertex& v = brep.m_V[i];
++    rc = (v.m_vertex_index == i || v.m_vertex_index == -1)
++      && Internal_IndicesInRange(v.m_ei, E_count);
++  }
++  for (int i = 0; rc && i < E_count; i++)
++  {
++    const ON_BrepEdge& e = brep.m_E[i];
++    rc = (e.m_edge_index == i || e.m_edge_index == -1)
++      && Internal_IndexInRange(e.m_c3i, brep.m_C3.Count())
++      && Internal_IndexInRange(e.m_vi[0], V_count)
++      && Internal_IndexInRange(e.m_vi[1], V_count)
++      && Internal_IndicesInRange(e.m_ti, T_count);
++  }
++  for (int i = 0; rc && i < T_count; i++)
++  {
++    const ON_BrepTrim& t = brep.m_T[i];
++    rc = (t.m_trim_index == i || t.m_trim_index == -1)
++      && Internal_IndexInRange(t.m_c2i, brep.m_C2.Count())
++      && Internal_IndexInRange(t.m_ei, E_count)
++      && Internal_IndexInRange(t.m_vi[0], V_count)
++      && Internal_IndexInRange(t.m_vi[1], V_count)
++      && Internal_IndexInRange(t.m_li, L_count);
++  }
++  for (int i = 0; rc && i < L_count; i++)
++  {
++    const ON_BrepLoop& l = brep.m_L[i];
++    rc = (l.m_loop_index == i || l.m_loop_index == -1)
++      && Internal_IndexInRange(l.m_fi, F_count)
++      && Internal_IndicesInRange(l.m_ti, T_count);
++  }
++  for (int i = 0; rc && i < F_count; i++)
++  {
++    const ON_BrepFace& f = brep.m_F[i];
++    rc = (f.m_face_index == i || f.m_face_index == -1)
++      && Internal_IndexInRange(f.m_si, brep.m_S.Count())
++      && Internal_IndicesInRange(f.m_li, L_count);
++  }
++  if (!rc)
++    ON_ERROR("ON_Brep::Read - a topology index is out of range.");
++  return rc;
++}
++
++static bool Internal_RegionIndicesInRange(const ON_BrepRegionTopology& topology, int face_count)
++{
++  const int FS_count = topology.m_FS.Count();
++  const int R_count = topology.m_R.Count();
++  bool rc = true;
++  for (int i = 0; rc && i < FS_count; i++)
++    rc = Internal_IndexInRange(topology.m_FS[i].m_fi, face_count)
++      && Internal_IndexInRange(topology.m_FS[i].m_ri, R_count);
++  for (int i = 0; rc && i < R_count; i++)
++    rc = Internal_IndicesInRange(topology.m_R[i].m_fsi, FS_count);
++  if (!rc)
++    ON_ERROR("ON_Brep::Read - a region topology index is out of range.");
++  return rc;
++}
++
+ static
+ void ReadFillInMissingBoxes( ON_Brep& brep )
+ {
+@@ -998,7 +1084,7 @@
+       rc = file.ReadPoint( m_bbox.m_max );
+ 
+     // A partially read brep has unset counts, indices and geometry pointers.
+-    if (!rc)
++    if (!rc || !Internal_BrepIndicesInRange(*this))
+       return false;
+ 
+     // fill in missing information
+@@ -1122,7 +1208,7 @@
+             if (bReadRegionTopology)
+             {
+               m_region_topology = new ON_BrepRegionTopology();
+-              if (!m_region_topology->Read(file))
++              if (!m_region_topology->Read(file) || !Internal_RegionIndicesInRange(*m_region_topology, m_F.Count()))
+               {
+                 delete m_region_topology;
+                 m_region_topology = nullptr;
+@@ -1588,6 +1674,9 @@
+   file.ReadPoint( m_bbox.m_min );
+   file.ReadPoint( m_bbox.m_max );
+ 
++  if (!Internal_BrepIndicesInRange(*this))
++    return false;
++
+   // fill in missing information
+   ReadFillInMissingBoxes(*this);
+ 
+@@ -1713,6 +1802,9 @@
+   file.ReadPoint( m_bbox.m_min );
+   file.ReadPoint( m_bbox.m_max );
+ 
++  if (!Internal_BrepIndicesInRange(*this))
++    return false;
++
+   // fill in missing information
+   ReadFillInMissingBoxes(*this);
+ 
