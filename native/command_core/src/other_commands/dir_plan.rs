@@ -5,8 +5,9 @@
 //! and the typed text; [`decide`] answers with one action, the rows it applies to and the
 //! message. Rules are MEASURED from the reference help (commands/dir.htm): a single object
 //! offers `Flip`, several offer `FlipAll`, the surface options need a surface, a typed or
-//! clicked object name flips that object and Enter ends the command. The surface
-//! parameter-direction options are refused by name until they exist.
+//! clicked object name flips that object and Enter ends the command. UReverse/VReverse/SwapUV
+//! (one surface) and FlipU/FlipV/SwapUV (all surfaces) reverse or swap the parameter
+//! directions exactly; Mode/NextMode are refused by name until they exist.
 use crate::{CAPACITY, MALFORMED};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -30,6 +31,9 @@ pub enum DirAction {
     Done = 1,
     Flip = 2,
     Choose = 3,
+    /// Reverse or swap the parameter directions of the rows: the message is the operation
+    /// (`UReverse`, `VReverse` or `SwapUV`).
+    Param = 4,
 }
 use DirAction::*;
 
@@ -104,6 +108,30 @@ pub fn decide(
                     stay("Dir: FlipNormal applies to surfaces -- none are selected")
                 } else {
                     flip(rows)
+                }
+            }
+            // Exact parameter operations: one surface (UReverse/VReverse/SwapUV) or every
+            // selected surface (FlipU/FlipV/SwapUV) -- MEASURED, commands/dir.htm.
+            "UReverse" | "VReverse" | "SwapUV" | "FlipU" | "FlipV" => {
+                let single = matches!(text, "UReverse" | "VReverse");
+                let mut rows = all();
+                rows.retain(|&row| kinds[row] == DIR_SURFACE);
+                if rows.is_empty() {
+                    stay(format!(
+                        "Dir: {text} applies to surfaces -- none are selected"
+                    ))
+                } else if single && count > 1 {
+                    let all_form = if text == "UReverse" { "FlipU" } else { "FlipV" };
+                    stay(format!(
+                        "Dir: {text} applies to a single surface -- use {all_form}"
+                    ))
+                } else {
+                    let op = match text {
+                        "FlipU" => "UReverse",
+                        "FlipV" => "VReverse",
+                        op => op,
+                    };
+                    (Param, rows, op.to_string())
                 }
             }
             _ => stay(format!("Dir: {text} is not implemented yet")),

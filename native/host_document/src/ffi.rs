@@ -164,6 +164,13 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_brep_face_params(
+            bytes: *const u8,
+            n: usize,
+            ops: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_faces_v1(
             bytes: *const u8,
             n: usize,
@@ -753,6 +760,9 @@ mod imp {
     pub fn flip(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_flip(bytes.as_ptr(), bytes.len()))
     }
+    pub fn brep_face_params(bytes: &[u8], ops: u32) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_face_params(bytes.as_ptr(), bytes.len(), ops))
+    }
     pub fn mesh_faces(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_faces_v1(bytes.as_ptr(), bytes.len()))
     }
@@ -1149,6 +1159,9 @@ mod imp {
         no()
     }
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn brep_face_params(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_faces(_: &[u8]) -> Result<Vec<u8>, Error> {

@@ -639,7 +639,8 @@ impl App {
 
     fn fit_options(&self, r: &Running) -> String {
         let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
-        super::fit_crv::options(&self.shapec_sticky.fit, tolerance)
+        let angle = self.fit_angle(&self.shapec_sticky.fit);
+        super::fit_crv::options(&self.shapec_sticky.fit, tolerance, angle)
     }
 
     /// One FitCrv option line, then the prompt again.
