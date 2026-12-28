@@ -115,6 +115,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Fillet", "Round the corner between two curves with a tangent arc."),
     ("FilletCorners", "Round every corner of polylines with tangent arcs of one radius."),
     ("Isometric", "Turn the active view to a parallel isometric view from the NE, NW, SE or SW."),
+    ("Section", "Cut the selected objects with planes through picked lines, perpendicular to the CPlane: exact curves and points."),
     ("MergeEdge", "Join two adjacent edges of a face that form one smooth edge."),
     ("MergeAllCoplanarFaces", "Merge the adjacent faces of a polysurface that lie on one plane."),
     ("MergeCoplanarFace", "Merge two picked adjacent faces of a polysurface that lie on one plane (MergeAllCoplanar: the whole planar region)."),
