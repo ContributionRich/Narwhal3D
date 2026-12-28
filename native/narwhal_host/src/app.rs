@@ -3588,7 +3588,9 @@ impl App {
             suspend: self.alt,
             first_point: self.from().is_none(),
             grid: self.hud.flag("grid_snap"),
-            ortho: self.hud.flag("ortho"),
+            // Holding Shift at a point prompt inverts Ortho (on while held when off,
+            // off while held when on); it only ever acts with a previous point.
+            ortho: self.hud.flag("ortho") != self.shift,
             grid_spacing: self.scene.views[self.scene.active].grid.snap_spacing,
         }
     }
@@ -18931,6 +18933,55 @@ mod exchange {
             said.contains("keeps its brep without an exact master"),
             "{said}"
         );
+    }
+}
+
+#[cfg(test)]
+mod shift_ortho {
+    use super::tests::{four_views, typed};
+    use crate::snap;
+
+    fn line_end(shift: bool, ortho: bool) -> [f64; 3] {
+        let mut a = four_views();
+        a.scene.active = 0;
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        if a.hud.flag("grid_snap") {
+            a.hud.toggle("grid_snap");
+        }
+        if a.hud.flag("ortho") != ortho {
+            a.hud.toggle("ortho");
+        }
+        typed(&mut a, "Line\n0,0,0\n");
+        let (x, y) = snap::project(&a.scene.views[0].camera, [5.0, 1.0, 0.0]).unwrap();
+        a.shift = shift;
+        a.cursor(x, y);
+        a.click(x, y);
+        a.shift = false;
+        let c = match &a.scene.doc.objects.last().expect("a line").geometry {
+            crate::document::Geometry::Curve(c) => c.clone(),
+            g => panic!("{g:?}"),
+        };
+        // Homogeneous [x*w, y*w, z*w, w]; a line's weights are 1.
+        let n = c.cvs.len();
+        [c.cvs[n - 4], c.cvs[n - 3], c.cvs[n - 2]]
+    }
+
+    /// Shift held at a point prompt inverts Ortho for that pick.
+    #[test]
+    fn shift_inverts_ortho_at_a_point_prompt() {
+        let free = line_end(false, false);
+        assert!((free[1] - 1.0).abs() < 1e-6, "free pick {free:?}");
+        let held = line_end(true, false);
+        assert!(
+            held[1].abs() < 1e-9 && (held[0] - 5.0).abs() < 1e-6,
+            "{held:?}"
+        );
+        let on = line_end(false, true);
+        assert!(on[1].abs() < 1e-9, "ortho on {on:?}");
+        let off = line_end(true, true);
+        assert!((off[1] - 1.0).abs() < 1e-6, "shift releases ortho {off:?}");
     }
 }
 

@@ -1456,6 +1456,14 @@ impl App {
     /// "<name> cancelled" (`Machine::cancel`).
     pub(super) fn curve_tool_escape(&mut self) -> Changed {
         self.tilt_view_restore();
+        // Points: Esc ends the run and KEEPS the placed points (one Undo record),
+        // exactly as Enter does; with none placed it is a plain cancel.
+        if let Some(r) = self.crv_tool.as_ref() {
+            if r.kind == Kind::Points && !r.points.is_empty() {
+                let pts = r.points.clone();
+                return self.add_points(pts);
+            }
+        }
         let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
         let changed = self
             .crv_tool
@@ -3855,6 +3863,23 @@ mod tests {
         );
         // One Undo removes both.
         typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
+
+        // Esc keeps the placed points, as one Undo record.
+        typed(&mut a, "Points\n1,1,0\n2,2,0\n");
+        a.curve_tool_escape();
+        assert!(a.crv_tool.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Point([2.0, 2.0, 0.0])
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
+        // Esc with nothing placed still cancels.
+        typed(&mut a, "Points\n");
+        a.curve_tool_escape();
+        assert!(said(&a, "Points cancelled"));
         assert_eq!(a.scene.doc.objects.len(), 0);
 
         typed(&mut a, "Lines\n0,0,0\n");

@@ -2440,6 +2440,16 @@ impl CircleSizeMode {
         }
     }
 
+    /// The size value whose `radius_from` is `radius` (a preview's cursor radius).
+    fn value_from_radius(self, radius: f64) -> f64 {
+        match self {
+            Self::Radius => radius,
+            Self::Diameter => radius * 2.0,
+            Self::Circumference => radius * 2.0 * std::f64::consts::PI,
+            Self::Area => radius * radius * std::f64::consts::PI,
+        }
+    }
+
     fn radius_from(self, value: f64) -> f64 {
         match self {
             Self::Radius => value,
@@ -7880,6 +7890,47 @@ impl Session {
     /// The world points collected so far in this session (read-only, for host preview).
     /// MEASURED `preview.preview_cylinder`: the base circle (radius from the cursor until
     /// typed) and the radius line, then the base and top circles and four side lines.
+    /// Circle: the circle the commit would build with the cursor as the pending input,
+    /// in the commit's frame (the active CPlane, or the 3Point plane) and by the active
+    /// mode -- centre+radius (plus the radius line), 2Point diameter, 3Point. Vertical
+    /// keeps the host's generic preview (`None`).
+    fn circle_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        use narwhal_pure_core::preview_primitives::sample;
+        if self.circle.vertical_result.is_some() || !cursor.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let a = &self.protocol.args;
+        let first = match a.first() {
+            Some(Arg::Point(p)) => *p,
+            _ => return None,
+        };
+        let pending = match (self.circle.mode, a.len()) {
+            (CircleMode::CenterRadius, 1) => Arg::Number(
+                self.circle
+                    .size_mode
+                    .value_from_radius(text::dist(first, cursor)),
+            ),
+            (CircleMode::TwoPoint, 1) | (CircleMode::ThreePoint, 2) => Arg::Point(cursor),
+            (CircleMode::ThreePoint, 1) => return Some(vec![vec![first, cursor]]),
+            _ => return None,
+        };
+        let mut probe = self.clone();
+        probe.protocol.args.push(pending);
+        let Ok(Payload::CreateCircle(c, r, [x, y], _)) = probe.circle() else {
+            return Some(Vec::new());
+        };
+        let d = [c[0], c[1], c[2], x[0], x[1], x[2], y[0], y[1], y[2], r];
+        let ring = sample(1, &d, crate::primitives::PREVIEW_SEGMENTS, 0)
+            .ok()
+            .and_then(|mut w| w.pop())
+            .unwrap_or_default();
+        let mut out = vec![ring];
+        if self.circle.mode == CircleMode::CenterRadius {
+            out.push(vec![first, cursor]);
+        }
+        Some(out)
+    }
+
     fn cylinder_preview(&self, cursor: [f64; 3]) -> Vec<Vec<[f64; 3]>> {
         use narwhal_pure_core::preview_primitives::sample;
         const N: usize = crate::primitives::PREVIEW_SEGMENTS;
@@ -8298,6 +8349,11 @@ impl Session {
         }
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));
+        }
+        if self.command == Some(CommandId::Circle) {
+            if let Some(w) = self.circle_preview(cursor) {
+                return Some(w);
+            }
         }
         // #1140: Rectangle/Plane and Box draw the same polylines as `preview_curves`,
         // straight from the live cursor (display only; nothing is stored).
