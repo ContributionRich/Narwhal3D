@@ -148,6 +148,19 @@ impl Curve {
     pub fn point_at(&self, t: f64) -> P3 {
         self.eval().point(t)
     }
+    /// The exact first derivative at `t` (the curve's tangent direction, not unit).
+    pub fn tangent_at(&self, t: f64) -> P3 {
+        self.eval().point_and_tangent(t)[1]
+    }
+    /// The exact curve point whose screen projection is nearest `mouse`, and its
+    /// parameter (the `Near` search, for a host that tracks along one curve).
+    pub fn near_screen(
+        &self,
+        project: &dyn Fn(P3) -> Option<[f64; 2]>,
+        mouse: [f64; 2],
+    ) -> Option<(P3, f64)> {
+        self.near(project, mouse)
+    }
     fn cv(&self, i: usize) -> P3 {
         let c = &self.cvs[i * 4..i * 4 + 4];
         if self.rational {

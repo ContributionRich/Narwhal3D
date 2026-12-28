@@ -109,6 +109,7 @@ mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod ref_snap;
 mod revert;
 mod round_hole;
 mod sel_chain;
@@ -462,6 +463,10 @@ pub struct App {
     pub shift: bool,
     /// A typed distance / `<angle` lock at the current point prompt (`pick_constraint`).
     pick_lock: Option<pick_constraint::PickLock>,
+    /// A one-shot reference snap typed at the current point prompt (`ref_snap`).
+    ref_snap: Option<ref_snap::RefState>,
+    /// The prompt a typed persistent one-shot (`End`, ...) was armed at.
+    one_shot_key: Option<(String, usize)>,
     /// A running Gumball drag.
     gum: Option<GumDrag>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
@@ -2228,6 +2233,8 @@ impl App {
             seen_selection: Vec::new(),
             shift: false,
             pick_lock: None,
+            ref_snap: None,
+            one_shot_key: None,
             gum: None,
             gum_typed: None,
             gum_alt: None,
@@ -3614,7 +3621,7 @@ impl App {
 
     fn modes(&self) -> Modes {
         Modes {
-            osnap: self.hud.flag("osnap"),
+            osnap: self.hud.flag("osnap") || self.osnap.one_shot.is_some(),
             suspend: self.alt,
             first_point: self.from().is_none(),
             grid: self.hud.flag("grid_snap"),
@@ -3627,6 +3634,9 @@ impl App {
 
     /// The running command's previous point (Ortho / lock / rubber band reference).
     fn from(&self) -> Option<P3> {
+        if let Some(b) = self.ref_base() {
+            return Some(b);
+        }
         self.runner.preview_points().last().copied()
     }
 
@@ -3662,6 +3672,7 @@ impl App {
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
         let hit = self.snapped_free(x, y);
+        let hit = self.ref_constrained(x, y, hit);
         self.pick_locked(x, y, hit)
     }
 
@@ -4061,10 +4072,10 @@ impl App {
             || self.selecting
             || self.pick_for.is_some()
             || self.cagec.is_some();
+        self.one_shot_expire();
         self.hud.prompt = self
-            .runner
-            .prompt()
-            .map(str::to_string)
+            .ref_prompt()
+            .or_else(|| self.runner.prompt().map(str::to_string))
             .or_else(|| self.session_prompt());
         #[cfg(test)]
         if let Some(p) = &self.hud.prompt {
@@ -6869,6 +6880,11 @@ impl App {
             }
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
+                    if let Some(c) = self.ref_snap_typed(&line) {
+                        self.hud.cmd.clear();
+                        self.sync();
+                        return c;
+                    }
                     let locked = match self.pick_lock_typed(&line) {
                         pick_constraint::Typed::Pass => None,
                         pick_constraint::Typed::Held(msg) => {
@@ -6966,6 +6982,11 @@ impl App {
                     }
                     self.run_name(&line)
                 }
+            }
+            Action::Cancel if self.ref_taking_input() => {
+                let c = self.ref_cancel();
+                self.sync();
+                c
             }
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
@@ -8246,23 +8267,32 @@ impl App {
                 }
                 None => Changed::default(),
             },
-            Click::Viewport if self.runner.active_name().is_some() => match self.snapped(x, y) {
-                Some(s) => {
-                    self.hud
-                        .cmd
-                        .message(format!("> {}", world_pick_text(s.point)));
-                    let echo = self.hud.cmd.transcript().len() - 1;
-                    self.box_top = None;
-                    let step = self.runner.feed(Input::Point(s.point));
-                    let c = self.log(step);
-                    if let Some(top) = self.box_top.take() {
-                        let text = format!("> {}", world_pick_text(top));
-                        self.hud.cmd.replace_line(echo, &text);
-                    }
-                    c
+            Click::Viewport if self.runner.active_name().is_some() => {
+                if self.ref_taking_input() {
+                    let c = self.ref_click(x, y);
+                    self.sync();
+                    return c;
                 }
-                None => Changed::default(),
-            },
+                match self.snapped(x, y) {
+                    Some(s) => {
+                        self.one_shot_spent();
+                        self.ref_snap = None;
+                        self.hud
+                            .cmd
+                            .message(format!("> {}", world_pick_text(s.point)));
+                        let echo = self.hud.cmd.transcript().len() - 1;
+                        self.box_top = None;
+                        let step = self.runner.feed(Input::Point(s.point));
+                        let c = self.log(step);
+                        if let Some(top) = self.box_top.take() {
+                            let text = format!("> {}", world_pick_text(top));
+                            self.hud.cmd.replace_line(echo, &text);
+                        }
+                        c
+                    }
+                    None => Changed::default(),
+                }
+            }
             Click::Viewport if self.pick_for.is_some() => self.pick_for_click(x, y),
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
