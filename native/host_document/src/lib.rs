@@ -86,6 +86,7 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
     }
 }
 pub use history::{PreparedInsert, Record, Transaction};
+pub use occt::control_points as master_control_points;
 pub use occt::measures_on_this_thread;
 /// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
 /// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Layer states and named selections, stored in the file.
+//! Layer states, named selections and named positions, stored in the file.
 //!
 //! OURS (our own storage): openNURBS has no portable table for either, so each is one
 //! reserved document user text entry holding JSON -- `Narwhal3D:LayerStates` and
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 const LAYER_STATES_KEY: &str = "Narwhal3D:LayerStates";
 const SELECTIONS_KEY: &str = "Narwhal3D:NamedSelections";
+const POSITIONS_KEY: &str = "Narwhal3D:NamedPositions";
 /// The native host's viewport layout (OURS: JSON of each pane's rectangle, camera and
 /// construction plane), saved with the document like the reference application saves its viewports.
 const VIEWPORTS_KEY: &str = "Narwhal3D:Viewports";
@@ -52,6 +53,26 @@ pub struct ImportedLayerState {
 pub struct NamedSelection {
     pub name: String,
     pub objects: Vec<Id>,
+}
+
+/// Where one object was: three of its defining points, and sums over all of them that
+/// stay the same under a rigid motion (so that a scaled or reshaped object is told apart).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedObject {
+    pub id: Id,
+    /// How many defining points the object had.
+    pub count: usize,
+    /// The indices of the three points in `at`.
+    pub anchor: [usize; 3],
+    pub at: [[f64; 3]; 3],
+    pub check: Vec<f64>,
+}
+
+/// A named position.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedPosition {
+    pub name: String,
+    pub objects: Vec<PlacedObject>,
 }
 
 fn reserved(doc: &Document, key: &str) -> Option<Value> {
@@ -158,6 +179,25 @@ impl Document {
             })
             .collect()
     }
+    /// The file's named positions (malformed entries are skipped).
+    pub fn named_positions(&self) -> Vec<NamedPosition> {
+        let Some(Value::Array(list)) = reserved(self, POSITIONS_KEY) else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|s| {
+                Some(NamedPosition {
+                    name: s.get("name")?.as_str()?.to_owned(),
+                    objects: s
+                        .get("objects")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(placed_of)
+                        .collect(),
+                })
+            })
+            .collect()
+    }
     /// Select exactly the named selection's objects that still exist; returns how many.
     /// Refused by name when there is no such selection.
     pub fn restore_named_selection(&mut self, name: &str) -> Result<usize> {
@@ -175,6 +215,30 @@ impl Document {
         }
         Ok(n)
     }
+}
+
+fn placed_of(v: &Value) -> Option<PlacedObject> {
+    let numbers =
+        |v: &Value| -> Option<Vec<f64>> { v.as_array()?.iter().map(Value::as_f64).collect() };
+    let anchor: Vec<usize> = v
+        .get("anchor")?
+        .as_array()?
+        .iter()
+        .filter_map(|x| x.as_u64().map(|x| x as usize))
+        .collect();
+    let at: Vec<[f64; 3]> = v
+        .get("at")?
+        .as_array()?
+        .iter()
+        .filter_map(|p| numbers(p)?.try_into().ok())
+        .collect();
+    Some(PlacedObject {
+        id: id_of(v.get("id")?)?,
+        count: v.get("count")?.as_u64()? as usize,
+        anchor: anchor.try_into().ok()?,
+        at: at.try_into().ok()?,
+        check: numbers(v.get("check")?)?,
+    })
 }
 
 fn setting_json(l: &LayerSetting) -> Value {
@@ -358,6 +422,35 @@ impl Transaction<'_> {
             objects,
         });
         self.set_reserved_text(SELECTIONS_KEY, Some(&selections_json(&list)))
+    }
+    /// Replace the file's named positions (names unique and non-empty).
+    pub fn set_named_positions(&mut self, list: &[NamedPosition]) -> Result<()> {
+        for (k, p) in list.iter().enumerate() {
+            if p.name.is_empty() || list[..k].iter().any(|q| q.name == p.name) {
+                return Err(Error::new(
+                    "refused: named positions need their own non-empty names",
+                ));
+            }
+        }
+        let json = Value::Array(
+            list.iter()
+                .map(|p| {
+                    let objects: Vec<Value> = p
+                        .objects
+                        .iter()
+                        .map(|o| {
+                            json!({
+                                "id": o.id.to_uuid_string(), "count": o.count,
+                                "anchor": o.anchor, "at": o.at, "check": o.check,
+                            })
+                        })
+                        .collect();
+                    json!({"name": p.name, "objects": objects})
+                })
+                .collect(),
+        )
+        .to_string();
+        self.set_reserved_text(POSITIONS_KEY, (!list.is_empty()).then_some(json.as_str()))
     }
     /// Delete named selection `name`.
     pub fn delete_named_selection(&mut self, name: &str) -> Result<()> {

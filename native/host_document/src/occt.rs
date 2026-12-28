@@ -26,6 +26,18 @@ mod sys {
             detail: *mut u8,
             detail_capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_nurbs_control_points_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut f64,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_edge_face_counts_v1(
             input: *const u8,
             length: usize,
@@ -365,6 +377,41 @@ fn raw_summary(bytes: &[u8]) -> Result<[f64; 24]> {
 }
 #[cfg(not(has_geometry_core))]
 fn raw_summary(_: &[u8]) -> Result<[f64; 24]> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The control points (XYZ triples) of the master's exact NURBS form, in face, edge and
+/// vertex order: a rigid motion of the master moves each of them with it.
+#[cfg(has_geometry_core)]
+pub fn control_points(bytes: &[u8]) -> Result<Vec<f64>> {
+    let convert = |out: *mut u8, cap: usize| unsafe {
+        sys::narwhal_geometry_core_nurbs_convert_seam_safe_v1(bytes.as_ptr(), bytes.len(), out, cap)
+    };
+    let n = convert(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(core_error(n));
+    }
+    let mut nurbs = vec![0; n as usize];
+    let k = convert(nurbs.as_mut_ptr(), nurbs.len());
+    if k != n {
+        return Err(core_error(k));
+    }
+    let call = |out: *mut f64, cap: usize| unsafe {
+        sys::narwhal_geometry_core_nurbs_control_points_v1(nurbs.as_ptr(), nurbs.len(), out, cap)
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0.0; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(k));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn control_points(_: &[u8]) -> Result<Vec<f64>> {
     Err(Error::new(NOT_BUILT))
 }
 

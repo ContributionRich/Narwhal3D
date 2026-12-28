@@ -25,6 +25,8 @@ pub(super) enum DocPrompt {
     /// Save the unsaved changes before New/Open/Close/Exit? (the document's guard
     /// holds what was asked about).
     Unsaved { action: super::unsaved::Replace },
+    /// `NamedPosition`: the option, then what it asks (`named_position`).
+    Positions(super::named_position::Ask),
     /// `Workspace`: the choice, then a name or a file (`workspaces`).
     Workspace(Option<super::workspaces::Choice>),
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
@@ -93,6 +95,10 @@ impl App {
             let rest = line.trim_start().split_once(char::is_whitespace);
             return Some(self.workspace_command(rest.map_or("", |r| r.1.trim())));
         }
+        if word.eq_ignore_ascii_case("NamedPosition") {
+            let rest = line.trim_start().split_once(char::is_whitespace);
+            return Some(self.position_command(rest.map_or("", |r| r.1.trim())));
+        }
         let selections = if word.eq_ignore_ascii_case("NamedSelections") {
             true
         } else if word.eq_ignore_ascii_case("LayerStateManager") {
@@ -146,6 +152,7 @@ impl App {
             Some(DocPrompt::Units(u)) => u.prompt(),
             Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
+            Some(DocPrompt::Positions(p)) => p.question(),
             None => return,
         };
         self.sync();
@@ -180,6 +187,7 @@ impl App {
             DocPrompt::Units(u) => self.units_input(u, line),
             DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
+            DocPrompt::Positions(p) => self.position_input(p, line),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()
