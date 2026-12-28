@@ -192,7 +192,25 @@ impl Authority {
             hd::Document::open_narwhal(stage)
         } else {
             hd::Document::open_3dm(stage).map(|mut d| {
-                lost = d.restore_masters(crate::exact::replay);
+                let mut built = std::collections::HashMap::new();
+                lost = d.restore_masters(|recipe| {
+                    let bytes = crate::exact::replay(recipe)?;
+                    built.insert(
+                        recipe.to_string(),
+                        narwhal_document_core::sha256::digest(&bytes),
+                    );
+                    Ok(bytes)
+                });
+                // The display need not replay a recipe again to compare it with the
+                // master that was just built from it.
+                for o in d.objects() {
+                    let (Some(m), Some(recipe)) = (&o.master, o.geometry.recipe()) else {
+                        continue;
+                    };
+                    if built.get(recipe) == Some(&m.sha256) {
+                        rebuilds_seen(recipe, m, Some(true));
+                    }
+                }
                 d
             })
         }
@@ -1689,9 +1707,21 @@ fn rebuilds_seen(recipe: &str, m: &hd::Master, known: Option<bool>) -> bool {
 /// The display cache for a whole authority document, in document order.
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
+    let mut masters = std::collections::HashMap::new();
     for &id in doc.object_ids() {
-        out.objects.extend(display_object(doc, id)?);
+        let Some(shown) = display_object(doc, id)? else {
+            continue;
+        };
+        // `display_of` gives the recipe of an object with a master only when the recipe
+        // builds that very master.
+        if let Geometry::Solid(crate::exact::Source::Recipe(recipe)) = &shown.geometry {
+            if let Some(m) = doc.object(id).and_then(|o| o.master.as_ref()) {
+                masters.insert(recipe.clone(), m.bintools.clone());
+            }
+        }
+        out.objects.push(shown);
     }
+    out.masters = std::sync::Arc::new(masters);
     out.locked = locked_ids(doc, &out);
     out.pictures = pictures(doc, &out, &Default::default(), &Default::default());
     Ok(out)

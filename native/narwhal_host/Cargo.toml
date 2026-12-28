@@ -20,6 +20,13 @@ name = "open_save"
 path = "benches/open_save/main.rs"
 harness = false
 
+# Opening exact solids (#1266): `cargo bench --features exact --bench open_solids`.
+[[bench]]
+name = "open_solids"
+path = "benches/open_solids/main.rs"
+harness = false
+required-features = ["exact"]
+
 [dependencies]
 narwhal-platform-host = { path = "../platform_host" }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
