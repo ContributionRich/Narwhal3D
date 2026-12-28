@@ -413,6 +413,8 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
 }
 // The selection colour (ui.py SELECT_COLOR), for `hidden_resolve`.
 @fragment fn fs_selected(v: V) -> @location(0) vec4<f32> { return out(to_linear(vec3<f32>(1.0, 0.85, 0.0)), 1.0); }
+// Exactly one: the pane clear multiplies it by the blend constant.
+@fragment fn fs_one(v: V) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
 // Blender Workbench get_world_lighting with studio.sl (see STUDIO_ROUGHNESS), in view
 // space; metallic 0, ambient 0.
@@ -860,6 +862,9 @@ pub struct Renderer {
     white: wgpu::RenderPipeline,
     white_glass: wgpu::RenderPipeline,
     fill: wgpu::RenderPipeline,
+    /// One pane's own clear (its rect only): the background as the blend constant and
+    /// the far depth, for a frame that redraws only the panes whose view changed.
+    pane_clear: wgpu::RenderPipeline,
     /// Opaque triangles kept for Ghosted mode, which sorts every face from the eye.
     opaque_tris: Vec<[Vertex; 3]>,
     ghost_buffer: Option<wgpu::Buffer>,
@@ -931,6 +936,10 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     /// The multisampled colour and depth targets, made for the target's size.
     msaa: std::cell::RefCell<Option<(wgpu::Extent3d, wgpu::TextureView, wgpu::TextureView)>>,
+    /// Views drawn since the renderer was made (every draw passes through the
+    /// multisampled targets, so a cached picture that redraws only some panes checks
+    /// no other draw used them in between; also a per-frame work counter).
+    views_drawn: std::cell::Cell<u64>,
 }
 
 const IDENTITY_COLS: [f32; 16] = [
@@ -1301,6 +1310,53 @@ impl Renderer {
             })
         };
         let fill = fill_with("fs_flat");
+        // The blend constant replaces the colour exactly (Constant * 1 + 0 * target), so
+        // it matches the whole-target clear; depth is written to the far plane.
+        let pane_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("pane clear"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fill"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_one"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Constant,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Constant,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
         // result = SELECTED * (1 - mark) + scene * mark; the alpha is restored to 1.
         let hidden_resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hidden selected edges"),
@@ -1474,6 +1530,7 @@ impl Renderer {
             white,
             white_glass,
             fill,
+            pane_clear,
             opaque_tris: Vec::new(),
             ghost_buffer: None,
             wires_rendered: None,
@@ -1509,7 +1566,14 @@ impl Renderer {
             mode: Mode::Shaded,
             format,
             msaa: Default::default(),
+            views_drawn: Default::default(),
         }
+    }
+
+    /// Views drawn since the renderer was made ([`Renderer::draw_view_grid`] and
+    /// [`Renderer::redraw_view_grid`]).
+    pub fn views_drawn(&self) -> u64 {
+        self.views_drawn.get()
     }
 
     fn upload<T: Pod>(gpu: &Gpu, vertices: &[T]) -> Option<Buffer> {
@@ -1983,7 +2047,40 @@ impl Renderer {
         depth: &wgpu::TextureView,
         clear: bool,
     ) {
+        self.draw_view_in(gpu, cam, mode, grid_settings, target, depth, clear, false);
+    }
+
+    /// Redraws one pane of a picture this renderer drew last (the same `target`, with no
+    /// other draw since: see [`Renderer::views_drawn`]): only the pane's own rect is
+    /// cleared, the other panes keep their pixels. OURS: an orbit or zoom in one pane
+    /// then draws one view, not every view.
+    #[allow(clippy::too_many_arguments)]
+    pub fn redraw_view_grid(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        mode: Mode,
+        grid_settings: GridSettings,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        self.draw_view_in(gpu, cam, mode, grid_settings, target, depth, false, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_view_in(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        mode: Mode,
+        grid_settings: GridSettings,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        clear: bool,
+        clear_rect: bool,
+    ) {
         let _t = crate::perf::span("view");
+        self.views_drawn.set(self.views_drawn.get() + 1);
         let o = self.origin;
         let shift = [
             1.0, 0.0, 0.0, o[0], 0.0, 1.0, 0.0, o[1], 0.0, 0.0, 1.0, o[2], 0.0, 0.0, 0.0, 1.0,
@@ -2308,6 +2405,11 @@ impl Renderer {
                 (cam.height as u32).max(1),
             );
             pass.set_bind_group(0, &self.bind, &[]);
+            if clear_rect {
+                pass.set_pipeline(&self.pane_clear);
+                pass.set_blend_constant(wgpu::Color { r, g, b, a });
+                pass.draw(0..3, 0..1);
+            }
             // A Rendered pane paints its own white background over the clear colour.
             if mode == Mode::Rendered {
                 pass.set_pipeline(&self.fill);

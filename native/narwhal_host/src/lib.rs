@@ -981,6 +981,53 @@ impl Scene {
         }
     }
 
+    /// Redraws only the visible views at positions `panes` (indices into
+    /// [`Scene::visible_views`]) of a picture `renderer` drew last into `target`
+    /// ([`Renderer::redraw_view_grid`]); the other views keep their pixels.
+    pub fn redraw_panes(
+        &self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        panes: &[usize],
+    ) {
+        let visible = self.visible_views();
+        let ks: Vec<usize> = panes
+            .iter()
+            .filter_map(|&i| visible.get(i).copied())
+            .collect();
+        let cams: Vec<_> = ks
+            .iter()
+            .map(|&k| (self.views[k].camera, self.views[k].mode))
+            .collect();
+        renderer.prepare_silhouettes(gpu, &cams);
+        for k in ks {
+            let v = &self.views[k];
+            renderer.redraw_view_grid(gpu, &v.camera, v.mode, v.grid_render(), target, depth);
+        }
+    }
+
+    /// Per visible view, what its pane's pixels depend on besides the renderer's uploads
+    /// and the frame size (its camera, display mode and grid): [`SceneCache`] redraws
+    /// only the panes whose key changed.
+    pub fn pane_keys(&self) -> Vec<u64> {
+        use std::hash::{Hash, Hasher};
+        self.visible_views()
+            .into_iter()
+            .map(|k| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                let v = &self.views[k];
+                (
+                    k,
+                    format!("{:?}{:?}{:?}", v.camera, v.mode, v.grid_render()),
+                )
+                    .hash(&mut h);
+                h.finish()
+            })
+            .collect()
+    }
+
     /// What [`Scene::draw`] depends on besides the renderer's uploads: every visible
     /// view's camera, display mode and grid, and the frame size. Hover and menu frames
     /// leave it unchanged, so the cached viewport image is reused ([`SceneCache`]).
@@ -2676,6 +2723,9 @@ mod pane_modes {
     }
 }
 
+/// (generation, width, height), each pane's key, [`Renderer::views_drawn`] after.
+type CachedPanes = ((u64, u32, u32), Vec<u64>, u64);
+
 /// The viewports' image, kept between frames. Chrome-only frames (hover, menus, the
 /// command line, panels) copy it instead of redrawing every view: a full scene draw on
 /// each hover cost 500-1000 ms under load (owner report: dragging and curve creation lag).
@@ -2686,8 +2736,13 @@ pub struct SceneCache {
     texture: Option<(wgpu::Texture, u32, u32, wgpu::TextureFormat)>,
     key: Option<u64>,
     generation: u64,
+    /// The picture's panes: (generation and size, each pane's key, the renderer's
+    /// [`Renderer::views_drawn`] after the picture was drawn).
+    panes: Option<CachedPanes>,
     /// How many times the scene was actually drawn (tests and tracing).
     pub scene_draws: u64,
+    /// Views drawn into the picture, whole or pane by pane (a per-frame work counter).
+    pub views_drawn: u64,
 }
 
 impl SceneCache {
@@ -2763,6 +2818,7 @@ impl SceneCache {
             });
             self.texture = Some((t, w, h, format));
             self.key = None;
+            self.panes = None;
         }
         let (tex, ..) = self.texture.as_ref().expect("cache texture");
         if self.key != Some(key) {
@@ -2770,7 +2826,27 @@ impl SceneCache {
                 format: view_format,
                 ..Default::default()
             });
-            scene.draw(dev, renderer, &view, depth);
+            let keys = scene.pane_keys();
+            let whole = (self.generation, w, h);
+            // Only the panes whose view changed, when nothing else did and no other draw
+            // went through the renderer's targets since this picture (OURS).
+            let changed: Option<Vec<usize>> = match &self.panes {
+                Some((g, old, drawn))
+                    if *g == whole
+                        && old.len() == keys.len()
+                        && *drawn == renderer.views_drawn() =>
+                {
+                    Some((0..keys.len()).filter(|&i| old[i] != keys[i]).collect())
+                }
+                _ => None,
+            };
+            let before = renderer.views_drawn();
+            match &changed {
+                Some(panes) => scene.redraw_panes(dev, renderer, &view, depth, panes),
+                None => scene.draw(dev, renderer, &view, depth),
+            }
+            self.views_drawn += renderer.views_drawn() - before;
+            self.panes = Some((whole, keys, renderer.views_drawn()));
             self.key = Some(key);
             self.scene_draws += 1;
         }

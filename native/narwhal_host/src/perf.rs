@@ -39,3 +39,16 @@ impl Drop for Span {
         }
     }
 }
+
+/// Prints `[tag] t=<ms> n=<counts>` while the log is on: a frame's deterministic work
+/// counts (what it laid out, wrote and drew), which a busy machine's timings hide.
+pub fn counts(tag: &'static str, counts: &[(&str, usize)]) {
+    if let Some(s) = start() {
+        let list: Vec<String> = counts.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        eprintln!(
+            "[{tag}] t={:.1} {}",
+            Instant::now().duration_since(s).as_secs_f64() * 1e3,
+            list.join(" ")
+        );
+    }
+}
