@@ -798,3 +798,112 @@ fn wirecut_collects_the_curve_the_solids_and_the_depth() {
     assert!(r.flag(sc::SURFACE_KEEP_ALL) && r.picks.is_empty());
     assert_eq!(r.distance, 2.0);
 }
+
+/// ExtrudeSrf's distance step is ExtrudeCrv's: the host's surface frame, a picked point
+/// measured along the axis from the surface (the pointer side sets the sign), a typed
+/// positive distance taking the hovered side, Enter repeating the remembered distance,
+/// Direction and SetBasePoint working, and ToBoundary refused by name.
+#[test]
+fn extrudesrf_distance_is_picked_or_typed_with_direction_and_base_point() {
+    let ctx = Context::default();
+    let request = std::cell::Cell::new(0u64);
+    let feed = |s: Session, inputs: &[Input]| {
+        let mut s = s;
+        let mut last = None;
+        for input in inputs {
+            request.set(request.get() + 1);
+            let (next, reply) = s.feed(request.get(), 1, *input, &ctx).unwrap();
+            s = next;
+            last = Some(reply);
+        }
+        (s, last.unwrap())
+    };
+    let surface = |r: narwhal_command_core::engine::Reply| match r.effect.map(|e| e.payload) {
+        Some(Payload::Surface(r)) => *r,
+        other => panic!(
+            "a surface effect, got {other:?} {:?} {:?}",
+            r.transition, r.message
+        ),
+    };
+    let frame = Input::CurvePoint([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    // A click below the surface plane: the distance is negative.
+    let (s, _) = Session::new(CommandId::ExtrudeSrf, 1, &ctx);
+    let (s, reply) = feed(s, &[Input::Text("id2"), frame]);
+    assert!(
+        reply.prompt.starts_with("Extrusion distance"),
+        "{}",
+        reply.prompt
+    );
+    // The ghost follows the cursor along the axis.
+    assert_eq!(
+        s.transform_preview([5.0, 0.0, 3.0]).unwrap().map(|m| m[3]),
+        Some([0.0, 0.0, 2.0])
+    );
+    let (_, reply) = feed(s, &[Input::Point([1.0, 1.0, -2.0])]);
+    let r = surface(reply);
+    assert_eq!((r.distance, r.flags, r.point), (-3.0, 0, None));
+    // A typed positive distance takes the side the pointer is on.
+    let (s, _) = Session::new(CommandId::ExtrudeSrf, 1, &ctx);
+    let (_, reply) = feed(
+        s,
+        &[
+            Input::Text("id2"),
+            frame,
+            Input::TextWithCursor("2", [0.0, 0.0, -5.0]),
+        ],
+    );
+    assert_eq!(surface(reply).distance, -2.0);
+    // Enter repeats the remembered distance.
+    let (s, _) = Session::new_with_extrude_distance(CommandId::ExtrudeSrf, 1, &ctx, 4.0);
+    let (s, reply) = feed(s, &[Input::Text("id2")]);
+    assert!(
+        reply.prompt.starts_with("Extrusion distance <4>"),
+        "{}",
+        reply.prompt
+    );
+    let (_, reply) = feed(s, &[Input::Enter]);
+    assert_eq!(surface(reply).distance, 4.0);
+    // Direction: the picked axis travels with the request.
+    let (s, _) = Session::new(CommandId::ExtrudeSrf, 1, &ctx);
+    let (_, reply) = feed(
+        s,
+        &[
+            Input::Text("id2"),
+            frame,
+            Input::Text("Direction"),
+            Input::Point([0.0, 0.0, 0.0]),
+            Input::Point([2.0, 0.0, 0.0]),
+            Input::Point([3.0, 7.0, 1.0]),
+        ],
+    );
+    let r = surface(reply);
+    assert_eq!(
+        (r.distance, r.flags, r.point),
+        (3.0, sc::SURFACE_DIRECTION, Some([1.0, 0.0, 0.0]))
+    );
+    // SetBasePoint: the picked distance is measured from the base point.
+    let (s, _) = Session::new(CommandId::ExtrudeSrf, 1, &ctx);
+    let (_, reply) = feed(
+        s,
+        &[
+            Input::Text("id2"),
+            frame,
+            Input::Text("SetBasePoint"),
+            Input::Point([0.0, 0.0, 5.0]),
+            Input::Point([0.0, 0.0, 6.5]),
+        ],
+    );
+    assert_eq!(surface(reply).distance, 1.5);
+    // ToBoundary is not implemented and never acts.
+    let (s, _) = Session::new(CommandId::ExtrudeSrf, 1, &ctx);
+    let (_, reply) = feed(s, &[Input::Text("id2"), Input::Text("ToBoundary")]);
+    assert_eq!(
+        reply.message,
+        "ExtrudeSrf: ToBoundary is not implemented yet"
+    );
+    assert!(
+        reply.prompt.starts_with("Extrusion distance"),
+        "{}",
+        reply.prompt
+    );
+}

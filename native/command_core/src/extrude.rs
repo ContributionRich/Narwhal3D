@@ -33,6 +33,7 @@ pub const EXTRUDE_CMD_CORNERS_SHIFT: u32 = 8;
 
 const NAME: &str = "ExtrudeCrv";
 const UNIFIED_NAME: &str = "Extrude";
+const SRF_NAME: &str = "ExtrudeSrf";
 const DISTANCE_STEP: &str = "Extrusion distance:";
 const BOUNDARY_STEP: &str = "Select boundary surface:";
 /// MEASURED `ExtrudeCmd.update_extrusion_hover`: a smaller projection has no side.
@@ -125,6 +126,8 @@ pub struct ExtrudeState {
     unified: ExtrudeParams,
     /// The session is the unified `Extrude`, not `ExtrudeCrv`.
     unified_active: bool,
+    /// The session is `ExtrudeSrf`: the same distance step, a surface instead of curves.
+    srf_active: bool,
 }
 
 impl ExtrudeState {
@@ -145,9 +148,16 @@ impl ExtrudeState {
         self.unified_active = on;
     }
 
+    /// Mark this session as `ExtrudeSrf` (its messages use its own name; no ToBoundary).
+    pub fn set_srf_active(&mut self, on: bool) {
+        self.srf_active = on;
+    }
+
     fn name(&self) -> &'static str {
         if self.unified_active {
             UNIFIED_NAME
+        } else if self.srf_active {
+            SRF_NAME
         } else {
             NAME
         }
@@ -256,6 +266,11 @@ impl ExtrudeState {
             }
             protocol.set_steps(steps);
         };
+        if self.srf_active && name == "ToBoundary" {
+            return Step::stay(Some(format!(
+                "{SRF_NAME}: ToBoundary is not implemented yet"
+            )));
+        }
         let message = match name {
             _ if at < 1 => "choose the curve first",
             "Direction" if self.direction_index.is_some() => "choose the curve first",
@@ -386,7 +401,7 @@ impl ExtrudeState {
                 if self.boundary {
                     self.set_last_step(protocol, false);
                 }
-                return Ok(Step::stay(Some(format!("{NAME}: ToBoundary=No"))));
+                return Ok(Step::stay(Some(format!("{}: ToBoundary=No", self.name()))));
             }
             None => {}
         }
@@ -423,7 +438,8 @@ impl ExtrudeState {
             && self.frame.is_none()
         {
             protocol.retract();
-            return Step::stay(Some("there is no curve to extrude to that point".into()));
+            let what = if self.srf_active { "surface" } else { "curve" };
+            return Step::stay(Some(format!("there is no {what} to extrude to that point")));
         }
         step
     }
@@ -564,6 +580,85 @@ impl ExtrudeState {
         }))
     }
 
+    /// The signed distance of the answered distance step and the unit axis it runs
+    /// along (a typed number, or a picked point measured from the origin).
+    fn signed_distance(
+        &self,
+        protocol: &Protocol,
+        cplane_z: [f64; 3],
+    ) -> Result<(f64, [f64; 3]), String> {
+        let name = self.name();
+        let direction = self.axis(protocol, cplane_z)?;
+        let distance = match protocol.args.last() {
+            Some(Arg::Number(d)) if d.is_finite() => *d,
+            Some(Arg::Point(p)) => self
+                .origin(protocol)
+                .and_then(|o| extrude_plan::signed_distance_from_base(o, *p, direction).ok())
+                .ok_or_else(|| format!("{name}: the extrusion distance is not finite"))?,
+            _ => return Err(format!("{name}: the extrusion distance is not finite")),
+        };
+        if distance == 0.0 {
+            return Err(format!("{name}: the extrusion distance must not be zero"));
+        }
+        Ok((distance, direction))
+    }
+
+    /// `ExtrudeSrf`'s exact request: the surfaces, the signed distance and, when a
+    /// Direction was picked, its unit axis in `point` (`SURFACE_DIRECTION`); otherwise the
+    /// host extrudes along the surface's plane normal or the CPlane Z, as before.
+    pub fn srf_payload(&self, protocol: &Protocol, cplane_z: [f64; 3]) -> Result<Payload, String> {
+        use crate::surface_cmds as sc;
+        let names = sc::names_at(protocol, 0);
+        if names.is_empty() {
+            return Err(format!("{SRF_NAME}: nothing selected -- nothing changed"));
+        }
+        let (distance, direction) = self.signed_distance(protocol, cplane_z)?;
+        let bit = |name: &str, bit: u32| match protocol.option_value(name) {
+            Some(Value::Bool(true)) => bit,
+            _ => 0,
+        };
+        let picked = self.direction_index.is_some();
+        let flags = bit("Solid", sc::SURFACE_SOLID)
+            | bit("BothSides", sc::SURFACE_BOTH_SIDES)
+            | bit("DeleteInput", sc::SURFACE_DELETE_INPUT)
+            | if picked { sc::SURFACE_DIRECTION } else { 0 };
+        Ok(Payload::Surface(Box::new(sc::SurfaceRequest {
+            command: crate::engine::CommandId::ExtrudeSrf,
+            names,
+            sections: Vec::new(),
+            point: picked.then_some(direction),
+            distance,
+            draft_deg: 0.0,
+            corners: String::new(),
+            flags,
+            faces: Vec::new(),
+            picks: Vec::new(),
+            boundary: None,
+            cplane_z,
+        })))
+    }
+
+    /// The live extrusion vector with the cursor answering the distance step: the
+    /// ExtrudeSrf ghost's translation. `None` off the distance step or before the frame.
+    pub fn preview_vector(
+        &self,
+        protocol: &Protocol,
+        cursor: [f64; 3],
+        cplane_z: [f64; 3],
+    ) -> Option<[f64; 3]> {
+        if !self.at_distance(protocol)
+            || protocol.has_pending_option()
+            || protocol.args.len() != protocol.step_index
+            || self.direction_pending(protocol)
+            || self.base_pending(protocol)
+        {
+            return None;
+        }
+        let (origin, axis) = self.distance_axis(protocol, cplane_z)?;
+        let d = extrude_plan::signed_distance_from_base(origin, cursor, axis).ok()?;
+        Some(axis.map(|v| v * d))
+    }
+
     pub fn snapshot(&self, protocol: &Protocol) -> ExtrudeSnapshot {
         ExtrudeSnapshot {
             step_index: protocol.step_index,
@@ -573,8 +668,12 @@ impl ExtrudeState {
             direction_index: self.direction_index,
             base_index: self.base_index,
             default_distance: self.default_distance,
+            // ExtrudeSrf's single-object step answers one name as text.
             names: match protocol.args.first() {
                 Some(Arg::Names(names)) => names.clone(),
+                Some(Arg::Text(name)) if self.srf_active && !name.is_empty() => {
+                    vec![name.clone()]
+                }
                 _ => Vec::new(),
             },
             points: protocol

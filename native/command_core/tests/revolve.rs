@@ -481,3 +481,39 @@ fn c_abi_revolve_state_record() {
     assert_eq!(std::mem::size_of::<RevolveStateRecord>(), 112);
     assert_eq!(nc_session_destroy(created.session), OK);
 }
+
+/// AskForStartAngle (documented): Yes (the default) asks the start angle; No starts at
+/// the profile (0) and goes straight from the axis to the revolution angle, also when it
+/// is switched off at the start-angle prompt itself.
+#[test]
+fn ask_for_start_angle_no_skips_the_start_angle_prompt() {
+    let (mut d, first) = Drive::new(&["Prof"]);
+    assert!(
+        first.prompt.contains("AskForStartAngle=Yes"),
+        "{}",
+        first.prompt
+    );
+    d.line("AskForStartAngle=No");
+    d.line("0,0,0");
+    let r = d.line("0,0,1");
+    assert!(
+        r.prompt.starts_with("Revolution angle <360>"),
+        "{}",
+        r.prompt
+    );
+    let req = request(&d.line("90"));
+    assert_eq!(angles(&req), (0.0, 90.0, 90.0));
+    // Switched off at the start-angle prompt: that prompt is left at once.
+    let (mut d, _) = Drive::new(&["Prof"]);
+    d.line("0,0,0");
+    let r = d.line("0,0,1");
+    assert!(r.prompt.starts_with("Start angle <0>"), "{}", r.prompt);
+    let r = d.line("AskForStartAngle=No");
+    assert!(
+        r.prompt.starts_with("Revolution angle <360>"),
+        "{}",
+        r.prompt
+    );
+    let req = request(&d.line("45"));
+    assert_eq!(angles(&req), (0.0, 45.0, 45.0));
+}

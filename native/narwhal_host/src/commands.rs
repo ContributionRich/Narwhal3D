@@ -328,6 +328,9 @@ pub struct Runner {
     /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
     /// (MEASURED `_StickySizeMixin`, per command class for the process).
     sticky: Vec<(CommandId, [f64; 2])>,
+    /// The last acknowledged extrusion distance (ExtrudeCrv, Extrude, ExtrudeSrf): the
+    /// next extrusion's Enter default, as command_core's session registry keeps it.
+    extrude_distance: f64,
     /// Sticky option values (`engine::StickyStore`).
     options: StickyStore,
     /// Circle or Arc ended at `Tangent`, which the host runs, with Arc's `Radius`.
@@ -382,6 +385,7 @@ impl Runner {
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
             sticky: Vec::new(),
+            extrude_distance: 0.0,
             options: StickyStore::new(),
             tangent: None,
         }
@@ -639,7 +643,8 @@ impl Runner {
             cplane: self.cplane,
             ..Default::default()
         };
-        let (session, reply) = Session::new(id, self.revision, &ctx);
+        let (session, reply) =
+            Session::new_with_extrude_distance(id, self.revision, &ctx, self.extrude_distance);
         // Options that persist per command (MEASURED Python sticky options).
         let (mut session, reply) = self.options.seed(session, reply);
         if id == CommandId::Extend {
@@ -892,6 +897,9 @@ impl Runner {
             Ok((session, reply)) => {
                 self.options
                     .record(StickyStore::completed(&session, &reply));
+                if let Some(d) = session.remembered_extrude_distance() {
+                    self.extrude_distance = d;
+                }
                 if let Some(a) = self.active.as_mut() {
                     a.session = session;
                     a.effect = None;

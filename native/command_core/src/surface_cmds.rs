@@ -9,7 +9,8 @@
 //! The session only collects the inputs; the host builds each result as an exact OCCT
 //! recipe (`planar_face`, `edge_surface`, `cap`, `prism`, `extrude_to_point`, `extrusion`
 //! with `draft`, `sweep1`, `offset`) and publishes it in one Undo record. Unported option
-//! modes (Direction, ToBoundary, SetBasePoint, ThroughPoint, FlipAll) answer
+//! modes (ToBoundary, SetBasePoint, ThroughPoint, FlipAll; ExtrudeSrf runs its distance,
+//! Direction and SetBasePoint through `extrude.rs`) answer
 //! "not implemented yet" through the protocol and never act silently.
 
 use crate::engine::{CommandId, EffectKind, Error, Input, Payload};
@@ -44,6 +45,8 @@ pub const SURFACE_COPY: u32 = 1024;
 pub const SURFACE_CREATE_LINE: u32 = 2048;
 /// WireCut: no depth was given, the cut passes through the whole solid.
 pub const SURFACE_CUT_THROUGH: u32 = 4096;
+/// ExtrudeSrf Direction: `point` is the picked unit extrusion axis (signed by `distance`).
+pub const SURFACE_DIRECTION: u32 = 16384;
 /// WireCut KeepAll=Yes: every piece stays; without it `picks[0]` is on the part to cut away.
 pub const SURFACE_KEEP_ALL: u32 = 8192;
 
@@ -262,7 +265,7 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 "ExtrudeSrf",
                 &[
                     ("Select surfaces to Extrude:", Objects),
-                    ("Extrusion distance:", Distance),
+                    ("Extrusion distance:", DistanceOrPoint),
                 ],
                 vec![
                     mode("Direction"),
@@ -631,7 +634,7 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
     all[i].clone()
 }
 
-fn names_at(protocol: &Protocol, i: usize) -> Vec<String> {
+pub(crate) fn names_at(protocol: &Protocol, i: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let raw = match protocol.args.get(i) {
         Some(Arg::Names(n)) => n.clone(),

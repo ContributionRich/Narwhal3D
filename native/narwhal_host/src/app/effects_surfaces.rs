@@ -764,9 +764,13 @@ pub(super) fn surface_built(
                 // MEASURED `make_extrude_srf` / `ExtrudeSrfCmd.direction_for`: a planar
                 // surface extrudes along its plane normal, anything else along the
                 // CPlane Z -- always the exact OCCT `prism` of the face, never facets.
+                // Direction (SURFACE_DIRECTION): the picked unit axis replaces it.
                 let (a, normal) = surface_operand(doc, n)?;
-                let d = narwhal_pure_core::extrude_plan::default_direction(normal, r.cplane_z)
-                    .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
+                let d = match (r.flag(sc::SURFACE_DIRECTION), r.point) {
+                    (true, Some(axis)) => axis,
+                    _ => narwhal_pure_core::extrude_plan::default_direction(normal, r.cplane_z)
+                        .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?,
+                };
                 let dir = d.map(|v| v * r.distance);
                 let (both, solid) = (r.flag(sc::SURFACE_BOTH_SIDES), r.flag(sc::SURFACE_SOLID));
                 // A region with one boundary extrudes through ExtrudeCrv's `extrusion`
@@ -1516,6 +1520,36 @@ mod tests {
             format!("{:?}", c.hud.cmd.transcript()).contains("lies in the face plane"),
             "{:?}",
             c.hud.cmd.transcript()
+        );
+    }
+
+    /// ExtrudeSrf Direction: the picked axis replaces the plane normal, still the exact
+    /// disc extrusion {CYLINDER:1, PLANE:2}; then the remembered distance repeats on Enter.
+    #[test]
+    fn extrudesrf_direction_extrudes_along_the_picked_axis_and_enter_repeats() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
+        let s = name(&a, 1);
+        typed(
+            &mut a,
+            &format!("ExtrudeSrf\n{s}\nSolid=Yes\nDirection\n0,0,0\n0,0,-1\n3\n"),
+        );
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "extrusion", "{}", last(&a));
+        assert_eq!((i.airtight, i.face_count, i.kinds[1]), (1, 3, 1), "{i:?}");
+        let (lo, hi) = crate::geom::bounds(&a.scene.doc.objects.last().unwrap().geometry).unwrap();
+        assert!(
+            (lo[2] + 3.0).abs() < 1e-6 && hi[2].abs() < 1e-6,
+            "{lo:?} {hi:?}"
+        );
+        // Enter at the next distance prompt uses the remembered 3 (the normal side).
+        typed(&mut a, &format!("ExtrudeSrf\n{s}\n\n"));
+        let (lo, hi) = crate::geom::bounds(&a.scene.doc.objects.last().unwrap().geometry).unwrap();
+        assert!(
+            lo[2].abs() < 1e-6 && (hi[2] - 3.0).abs() < 1e-6,
+            "{lo:?} {hi:?}"
         );
     }
 

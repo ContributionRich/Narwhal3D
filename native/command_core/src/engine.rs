@@ -2824,6 +2824,9 @@ impl Session {
                 if command == Some(CommandId::Extrude) {
                     extrude.set_unified_active(true);
                 }
+                if command == Some(CommandId::ExtrudeSrf) {
+                    extrude.set_srf_active(true);
+                }
                 extrude
             },
             pipe: pipe::PipeState::default(),
@@ -3259,7 +3262,7 @@ impl Session {
             } else {
                 let dynamic = if matches!(
                     self.command,
-                    Some(CommandId::ExtrudeCrv | CommandId::Extrude)
+                    Some(CommandId::ExtrudeCrv | CommandId::Extrude | CommandId::ExtrudeSrf)
                 ) {
                     self.extrude.prompt(&self.protocol)
                 } else if self.command == Some(CommandId::ArrayLinear) {
@@ -3735,6 +3738,21 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::ExtrudeSrf) => {
+                        match self.extrude.srf_payload(&self.protocol, self.normal) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::Extrude) => {
                         match self.extrude.unified_payload(&self.protocol, self.normal) {
                             Ok(payload) => payload,
@@ -3869,7 +3887,6 @@ impl Session {
                         c @ (CommandId::PlanarSrf
                         | CommandId::EdgeSrf
                         | CommandId::Cap
-                        | CommandId::ExtrudeSrf
                         | CommandId::ExtrudeCrvToPoint
                         | CommandId::ExtrudeCrvTapered
                         | CommandId::Sweep1
@@ -5746,7 +5763,7 @@ impl Session {
     pub fn extrude_state(&self) -> Result<extrude::ExtrudeSnapshot, Error> {
         if !matches!(
             self.command,
-            Some(CommandId::ExtrudeCrv | CommandId::Extrude)
+            Some(CommandId::ExtrudeCrv | CommandId::Extrude | CommandId::ExtrudeSrf)
         ) {
             return Err(Error::Unsupported);
         }
@@ -6592,6 +6609,7 @@ impl Session {
                         Some(
                             CommandId::ExtrudeCrv
                                 | CommandId::Extrude
+                                | CommandId::ExtrudeSrf
                                 | CommandId::Pipe
                                 | CommandId::Revolve
                         )
@@ -6614,6 +6632,7 @@ impl Session {
                             | CommandId::Rectangle
                             | CommandId::Plane
                             | CommandId::ExtrudeCrv
+                            | CommandId::ExtrudeSrf
                             | CommandId::Extend
                             | CommandId::Curvature
                             | CommandId::Fillet
@@ -6638,7 +6657,7 @@ impl Session {
         }
         if matches!(
             self.command,
-            Some(CommandId::ExtrudeCrv | CommandId::Extrude)
+            Some(CommandId::ExtrudeCrv | CommandId::Extrude | CommandId::ExtrudeSrf)
         ) {
             let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
             if self.command == Some(CommandId::Extrude) {
@@ -7847,6 +7866,11 @@ impl Session {
                 Some(Arg::Point(from)) => translation(sub(cursor, *from)),
                 _ => None,
             },
+            // ExtrudeSrf: the selected surface ghosts at the live extrusion distance.
+            CommandId::ExtrudeSrf => self
+                .extrude
+                .preview_vector(&self.protocol, cursor, self.normal)
+                .and_then(translation),
             CommandId::Rotate
             | CommandId::Scale
             | CommandId::Mirror
@@ -8765,6 +8789,10 @@ impl Session {
                 let message =
                     surface_cmds::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
+                // ExtrudeSrf shares ExtrudeCrv's remembered distance (the next Enter default).
+                if request.command == CommandId::ExtrudeSrf {
+                    next.extrude.remember_distance(request.distance);
+                }
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })
