@@ -665,17 +665,11 @@ fn direction_refusal(code: i32) -> &'static str {
     }
 }
 
-/// `analysis.curvature_radius`: `(radius, centre)` of the osculating circle at `t`;
-/// infinite (no centre) where the curve is straight. An arc or circle answers its OWN
-/// radius (Python `TryGetArc`).
-pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
-    let n = nurbs(c).expect("a curve");
-    let pts: Vec<P3> = c
-        .cvs
-        .chunks_exact(4)
-        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
-        .collect();
-    let size = pts.iter().map(|p| dist(*p, pts[0])).fold(0.0, f64::max);
+/// `TryGetArc` / `TryGetCircle` on the exact NURBS: `(radius, centre)` when the curve IS
+/// an arc or circle -- one centre equidistant from, and coplanar with, every evaluated
+/// point to 1e-10 relative -- else `None` (a line, a free-form curve).
+pub(super) fn try_get_arc(c: &NurbsCurve) -> Option<(f64, P3)> {
+    let n = nurbs(c)?;
     let cross = |a: P3, b: P3| {
         [
             a[1] * b[2] - a[2] * b[1],
@@ -684,16 +678,6 @@ pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
         ]
     };
     let norm = |a: P3| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    // IsLinear: every control point on the chord.
-    let chord = sub(pts[pts.len() - 1], pts[0]);
-    if norm(chord) > 0.0
-        && pts
-            .iter()
-            .all(|p| norm(cross(sub(*p, pts[0]), chord)) / norm(chord) <= 1e-12 * size.max(1.0))
-    {
-        return (f64::INFINITY, None);
-    }
-    // TryGetArc: an exact arc or circle is equidistant from one centre everywhere.
     let (t0, t1) = n.domain();
     let samples: Vec<P3> = (0..=32)
         .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 32.0))
@@ -724,8 +708,42 @@ pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
                 && (d[0] * nrm[0] + d[1] * nrm[1] + d[2] * nrm[2]).abs() <= 1e-10 * r * norm(nrm)
         });
         if on {
-            return (r, Some(ctr));
+            return Some((r, ctr));
         }
+    }
+    None
+}
+
+/// `analysis.curvature_radius`: `(radius, centre)` of the osculating circle at `t`;
+/// infinite (no centre) where the curve is straight. An arc or circle answers its OWN
+/// radius (Python `TryGetArc`).
+pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
+    let n = nurbs(c).expect("a curve");
+    let pts: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let size = pts.iter().map(|p| dist(*p, pts[0])).fold(0.0, f64::max);
+    let cross = |a: P3, b: P3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |a: P3| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    // IsLinear: every control point on the chord.
+    let chord = sub(pts[pts.len() - 1], pts[0]);
+    if norm(chord) > 0.0
+        && pts
+            .iter()
+            .all(|p| norm(cross(sub(*p, pts[0]), chord)) / norm(chord) <= 1e-12 * size.max(1.0))
+    {
+        return (f64::INFINITY, None);
+    }
+    if let Some((r, ctr)) = try_get_arc(c) {
+        return (r, Some(ctr));
     }
     let [p, d1, d2] = n.derivatives(t);
     let s2 = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2];

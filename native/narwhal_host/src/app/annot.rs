@@ -105,19 +105,6 @@ fn cross(a: P3, b: P3) -> P3 {
     ]
 }
 
-/// The centre of the circle through three points.
-fn circumcentre(a: P3, b: P3, c: P3) -> Option<P3> {
-    let (ab, ac) = (sub(b, a), sub(c, a));
-    let n = cross(ab, ac);
-    let d = 2.0 * dot(n, n);
-    if d.abs() < 1e-24 {
-        return None;
-    }
-    let t1 = cross(n, ab).map(|v| v * dot(ac, ac));
-    let t2 = cross(ac, n).map(|v| v * dot(ab, ab));
-    Some([0, 1, 2].map(|i| a[i] + (t1[i] + t2[i]) / d))
-}
-
 fn ends(c: &NurbsCurve) -> (P3, P3) {
     let p = |k: usize| {
         [
@@ -714,13 +701,9 @@ impl App {
                 }
                 Kind::DimRadius | Kind::DimDiameter => {
                     let c = p.curves.first().ok_or("no curve")?;
-                    let s = crate::tess::sample_curve(c, 0.0);
-                    let (k, m) = (s.len() / 3, 2 * s.len() / 3);
-                    let centre = (s.len() >= 3)
-                        .then(|| circumcentre(s[0], s[k], s[m]))
-                        .flatten()
+                    // The EXACT arc or circle of the NURBS; any other curve is refused.
+                    let (r, centre) = super::curves1::try_get_arc(c)
                         .ok_or("refused: the curve is not an arc or circle")?;
-                    let r = dot(sub(s[0], centre), sub(s[0], centre)).sqrt();
                     let d = sub(pts[0], centre);
                     let l = dot(d, d).sqrt();
                     if l < 1e-12 {
@@ -880,22 +863,31 @@ impl App {
         }
     }
 
-    /// Hatch: the selected closed planar curves (outer boundary first), Solid, rotation
-    /// 0, scale 1; ONE Undo step.
+    /// Hatch: the selected closed planar curves, or with nothing preselected the prompt
+    /// "Select closed planar curves:" (MEASURED help) and the curves picked there.
     fn hatch(&mut self) -> Changed {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return self.tool_command("Hatch").expect("a tool");
+        }
         self.hud.cmd.set_last("Hatch");
-        let curves: Vec<Geometry> = self
-            .scene
-            .selected
+        self.hatch_of(&ids)
+    }
+
+    /// The hatch of `ids`' curves (outer boundary first), Solid, rotation 0, scale 1;
+    /// ONE Undo step.
+    pub(super) fn hatch_of(&mut self, ids: &[narwhal_host_document::Id]) -> Changed {
+        let curves: Vec<Geometry> = ids
             .iter()
-            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
             .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
             .map(|o| o.geometry.clone())
             .collect();
         if curves.is_empty() {
             self.hud
                 .cmd
-                .message("Hatch: select closed planar curves first".to_string());
+                .message("Hatch: select closed planar curves".to_string());
+            self.sync();
             return quiet();
         }
         let made = (|| {
@@ -1089,13 +1081,8 @@ mod tests {
             assert!((dist(h[0], h[1]) - i.arrow_size).abs() < 1e-9);
         }
         assert!(!strokes.is_empty());
-        // Hatch.
-        typed(&mut a, "Hatch\n");
-        assert!(
-            last(&a).contains("select closed planar curves"),
-            "{}",
-            last(&a)
-        );
+        // Hatch: nothing preselected asks for the curves (MEASURED help prompt), and the
+        // curve chosen there is hatched in ONE Undo step.
         let k = a
             .scene
             .doc
@@ -1103,6 +1090,17 @@ mod tests {
             .iter()
             .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.order == 3))
             .unwrap() as u32;
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Hatch\n");
+        assert_eq!(last(&a), "Select closed planar curves:");
+        let circle = a.scene.doc.objects[k as usize].id_string();
+        let n = undos(&a);
+        typed(&mut a, &format!("{circle}\n\n"));
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(info(&a, newest(&a)).kind, K::Hatch);
+        typed(&mut a, "Hatch\n\n");
+        assert_eq!(last(&a), "Hatch cancelled");
         a.scene.selected = vec![k];
         let n = undos(&a);
         typed(&mut a, "Hatch\n");
@@ -1112,6 +1110,34 @@ mod tests {
             (i.kind, i.hatch),
             (K::Hatch, Some(HatchSettings::default()))
         );
+    }
+
+    /// DimRadius takes the EXACT arc of the NURBS: a free-form curve is refused by name
+    /// and makes nothing (three samples always have a circumcircle, so a sampled centre
+    /// would fabricate a radius for any curve); an arc is measured exactly.
+    #[test]
+    fn dimradius_refuses_a_curve_that_is_not_an_arc() {
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n3,2,0\n6,-1,0\n9,3,0\n\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        let n = undos(&a);
+        a.scene.selected = vec![k];
+        typed(&mut a, "DimRadius\n14,0,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("not an arc or circle"), "{t}");
+        assert_eq!(undos(&a), n);
+        typed(&mut a, "Arc\n0,0,0\n3,0,0\n0,3,0\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        typed(&mut a, "DimRadius\n5,5,0\n");
+        let i = info(&a, newest(&a));
+        assert_eq!(
+            i.kind,
+            K::Dimension(DimensionKind::Radius),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!((i.measurement - 3.0).abs() < 1e-12, "{}", i.measurement);
     }
 
     /// DimCurveLength: a preselected circle r=1 is measured exactly (2 pi, not a sampled

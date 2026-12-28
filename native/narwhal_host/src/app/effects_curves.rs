@@ -280,6 +280,27 @@ pub(super) fn join_all(curves: &[NurbsCurve], tol: f64) -> Result<Option<Joined>
     Ok(Some((m.shown, m.archive)))
 }
 
+/// `curves` joined end to end within `tol` into every chain they form (pure_core
+/// `joinchain`), each chain ONE exact curve or polycurve; an unjoined curve stays itself.
+/// DupBorder's borders.
+pub(super) fn join_chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Made>, String> {
+    let mut made = Vec::new();
+    for chain in chains(curves, tol)? {
+        let members: Vec<Member> = chain
+            .iter()
+            .map(|&(k, reverse)| Member {
+                segments: vec![nc_of(&curves[k])],
+                reverse,
+            })
+            .collect();
+        let object = assemble(&members, tol)
+            .ok_or("the border edges could not be joined exactly; nothing changed")?;
+        let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
+        made.push(joined(&parts)?);
+    }
+    Ok(made)
+}
+
 /// The display name of a document id (as `Object::id_string`).
 fn name_of(id: hd::Id) -> String {
     crate::document::Object {
