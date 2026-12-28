@@ -3199,7 +3199,7 @@ impl Session {
             } else if self.command == Some(CommandId::Polygon) {
                 self.protocol.prompt_with_base_and_options(
                     self.polygon.step_prompt(&self.protocol),
-                    Some(&polygon::SHOWN_OPTIONS),
+                    Some(self.polygon.shown_options(&self.protocol)),
                 )
             } else if let Some(v) = self.circle_enter_default() {
                 // MEASURED `_StickySizeMixin.prompt`: "Radius <1.000> ( ... ):".

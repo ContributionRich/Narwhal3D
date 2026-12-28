@@ -349,6 +349,10 @@ pub(super) struct Running {
     mesh_from_lines: mesh_from_lines::Session,
     rev_cloud: rev_cloud::Session,
     face3d: face3d::Session,
+    /// Points: each placed point is in the document at once, as the run's ONE Undo
+    /// record (replaced on every pick); the names stay stable across replacements.
+    point_attrs: Vec<crate::authority::NewAttrs>,
+    points_committed: bool,
 }
 
 impl Running {
@@ -1149,6 +1153,8 @@ impl App {
         }
         let ids = self.selected_ids();
         let mut r = Running {
+            point_attrs: Vec::new(),
+            points_committed: false,
             kind,
             points: Vec::new(),
             first: None,
@@ -1456,6 +1462,14 @@ impl App {
     /// "<name> cancelled" (`Machine::cancel`).
     pub(super) fn curve_tool_escape(&mut self) -> Changed {
         self.tilt_view_restore();
+        if self
+            .crv_tool
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::Points)
+        {
+            // MEASURED: Esc ends Points and keeps every point placed.
+            return self.points_finish();
+        }
         let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
         let changed = self
             .crv_tool
@@ -1586,7 +1600,14 @@ impl App {
             }
             Kind::MeshTorus => self.mesh_torus_point(q),
             Kind::Face3D => self.face3d_point(q),
-            Kind::Points | Kind::Lines | Kind::RevCloud => {
+            Kind::Points => {
+                r.points.push(q);
+                let attr = self.history.named("Point", [None]);
+                let r = self.crv_tool.as_mut().expect("running");
+                r.point_attrs.extend(attr);
+                self.points_recommit()
+            }
+            Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
                 self.ask_curve_tool();
                 quiet()
@@ -1955,10 +1976,7 @@ impl App {
             // Enter.
             let r = self.crv_tool.as_ref().expect("running");
             return match kind {
-                Kind::Points => {
-                    let pts = r.points.clone();
-                    self.add_points(pts)
-                }
+                Kind::Points => self.points_finish(),
                 Kind::Lines => {
                     let pts = r.points.clone();
                     self.add_lines(pts)
@@ -2054,7 +2072,19 @@ impl App {
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
-            (Kind::Points | Kind::Lines, "Undo") => {
+            (Kind::Points, "Undo") => {
+                if r.points.pop().is_none() {
+                    return self
+                        .curve_tool_say(format!("{name}: there is no point to undo"), false);
+                }
+                r.point_attrs.pop();
+                let left = r.points.len();
+                self.hud
+                    .cmd
+                    .message(format!("{name}: removed the last point ({left} left)"));
+                self.points_recommit()
+            }
+            (Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self
                         .curve_tool_say(format!("{name}: there is no point to undo"), false);
@@ -2393,18 +2423,46 @@ impl App {
         r
     }
 
-    fn add_points(&mut self, pts: Vec<P3>) -> Changed {
-        if pts.is_empty() {
-            return self.curve_tool_end("Points: pick at least one location first".into(), false);
+    /// Points: replaces the run's ONE Undo record by one holding every placed point.
+    fn points_recommit(&mut self) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let (pts, attrs, was) = (r.points.clone(), r.point_attrs.clone(), r.points_committed);
+        if was {
+            if !self.history.undo(&mut self.scene.doc) {
+                return self.curve_tool_end(
+                    "Points: the run's Undo record could not be replaced".into(),
+                    true,
+                );
+            }
+            self.crv_tool.as_mut().expect("running").points_committed = false;
         }
-        let n = pts.len();
-        let layers = vec![None; n];
-        if let Err(e) = self.add_named(
-            "Point",
-            pts.into_iter().map(Geometry::Point).collect(),
-            layers,
-        ) {
-            return self.curve_tool_end(format!("Points: {e}"), false);
+        if !pts.is_empty() {
+            self.history.set_new_attrs(attrs, Vec::new());
+            let added = self.history.add_all(
+                &mut self.scene.doc,
+                pts.into_iter().map(Geometry::Point).collect(),
+                crate::edit::DEFAULT_COLOR,
+            );
+            if let Err(e) = added {
+                self.scene.rebuild();
+                return self.curve_tool_end(format!("Points: {e}"), was);
+            }
+            self.crv_tool.as_mut().expect("running").points_committed = true;
+        }
+        self.scene.rebuild();
+        self.ask_curve_tool();
+        if was || !self.crv_tool.as_ref().is_some_and(|r| r.points.is_empty()) {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
+    /// Points, Enter or Esc: the placed points are already in the document.
+    fn points_finish(&mut self) -> Changed {
+        let n = self.crv_tool.as_ref().map_or(0, |r| r.points.len());
+        if n == 0 {
+            return self.curve_tool_end("Points: pick at least one location first".into(), false);
         }
         let s = if n != 1 { "s" } else { "" };
         self.curve_tool_end(format!("Created {n} point object{s}"), true)
@@ -3854,6 +3912,27 @@ mod tests {
             Geometry::Point([7.0, 8.0, 9.0])
         );
         // One Undo removes both.
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
+
+        // Each pick is in the document at once; Esc keeps them, still ONE Undo record.
+        typed(&mut a, "Points\n1,0,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "2,0,0\n3,0,0\n4,0,0\n");
+        let fourth = a.label_of(hd::Id(a.scene.doc.objects[3].id));
+        typed(&mut a, "Undo\n5,0,0\n");
+        // The new pick has its own name, not the undone point's.
+        assert_ne!(a.label_of(hd::Id(a.scene.doc.objects[3].id)), fourth);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        a.curve_tool_escape();
+        assert!(said(&a, "Created 3 point objects"));
+        assert!(a.crv_tool.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        assert_eq!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Point([2.0, 0.0, 0.0])
+        );
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 0);
 
