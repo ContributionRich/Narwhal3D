@@ -15,6 +15,12 @@
 //!   line / arc / NURBS edges, never a polyline from a display mesh), each plane's edges
 //!   joined end to end into exact polycurves; curves give the exact points where they
 //!   cross a plane. ONE Undo record; nothing found records none.
+//! * Section: the selected objects cut by one plane per picked line, through the line and
+//!   along the CPlane Z axis (Contour's exact OCCT section path); lines repeat until
+//!   Enter, which cuts them all as ONE Undo record. `ExtendSection=No` bounds each plane
+//!   to its line's length. OURS: ExtendSection=Yes default; the sections are made at
+//!   Enter (the picked lines preview until then); AssignProperties, Output and
+//!   GroupObjectsBySectionPlane are not implemented yet and say so.
 //!
 //! * MergeEdge: two picked adjacent edges of one exact solid or polysurface become ONE
 //!   exact edge (geometry_core `merge_edges_v1`: only that pair; faces untouched). A
@@ -42,6 +48,7 @@ pub(super) const MAX_PLANES: i64 = 1000;
 pub(super) enum Kind {
     ExtractSrf,
     Contour,
+    Section,
     MergeEdge,
     DupFaceBorder,
     UntrimAll,
@@ -55,9 +62,10 @@ pub(super) enum Kind {
     CutVolume,
 }
 
-const NAMES: [(&str, Kind); 13] = [
+const NAMES: [(&str, Kind); 14] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
+    ("Section", Kind::Section),
     ("MergeEdge", Kind::MergeEdge),
     ("DupFaceBorder", Kind::DupFaceBorder),
     ("UntrimAll", Kind::UntrimAll),
@@ -109,6 +117,9 @@ pub(super) enum Step {
     Base,
     Direction(P3),
     Distance(P3, P3),
+    /// Section: the start, then the end of a section line.
+    SecStart,
+    SecEnd(P3),
     /// SplitFace: the point on the picked face (object, 0-based face) its isocurves pass.
     SplitPoint(hd::Id, u32),
     /// CutVolume: the closed object, then the cutting box.
@@ -125,6 +136,10 @@ pub(super) struct Running {
     edges: Vec<(hd::Id, u32)>,
     /// Contour: the objects.
     pub(super) set: Vec<hd::Id>,
+    /// Section: the picked lines (start, end, unit plane normal).
+    lines: Vec<(P3, P3, P3)>,
+    /// Section: ExtendSection.
+    extend: bool,
     copy: bool,
     pub(super) output_input: bool,
     /// UntrimAll: also keep the removed trims as curves.
@@ -222,6 +237,26 @@ pub(super) fn stations(lo: P3, hi: P3, base: P3, n: P3, distance: f64) -> Option
     Some((k0 as i64, k1 as i64))
 }
 
+/// The first point step after the objects: Contour's base point, Section's line start.
+fn first_point_step(kind: Kind) -> Step {
+    if kind == Kind::Section {
+        Step::SecStart
+    } else {
+        Step::Base
+    }
+}
+
+/// A planar rectangle face recipe centred on `c`, half-sizes `hu` along unit `u` and
+/// `hv` along unit `v` (perpendicular to `u`).
+fn rect_recipe(c: P3, u: P3, hu: f64, v: P3, hv: f64) -> Value {
+    let p = |a: f64, b: f64| {
+        let q = along(along(c, u, a * hu), v, b * hv);
+        json!([q[0], q[1], q[2]])
+    };
+    let pts = vec![p(-1., -1.), p(1., -1.), p(1., 1.), p(-1., 1.), p(-1., -1.)];
+    json!({"kind": "planar_face", "loops": [[{"ctype": "polyline", "points": pts}]]})
+}
+
 /// A planar square face recipe on the plane through `o` with normal `n`, half-size `r`.
 fn plane_recipe(o: P3, n: P3, r: f64) -> Value {
     let seed = if n[0].abs() < 0.9 {
@@ -256,6 +291,9 @@ impl App {
             faces: Vec::new(),
             edges: Vec::new(),
             set: Vec::new(),
+            lines: Vec::new(),
+            // OURS: ExtendSection=Yes.
+            extend: true,
             copy: false,
             output_input: true,
             keep_trims: false,
@@ -297,11 +335,11 @@ impl App {
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
-            Kind::Contour => {
+            Kind::Contour | Kind::Section => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
                     r.set = ids;
-                    r.step = Step::Base;
+                    r.step = first_point_step(kind);
                 }
             }
         }
@@ -337,16 +375,29 @@ impl App {
             }
             Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
             Step::Edges => "Select adjacent edge to merge:".into(),
+            Step::Objects if r.kind == Kind::Section => {
+                "Select objects for section creation. Press Enter when done:".into()
+            }
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
             Step::Base => "Base point for contours:".into(),
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
             Step::Distance(..) => "Distance between contours <1>:".into(),
+            Step::SecStart => format!(
+                "Start of section. Press Enter when done ( ExtendSection={} \
+                 AssignProperties=ByCurrentLayer Output=All GroupObjectsBySectionPlane=No ):",
+                yn(r.extend)
+            ),
+            Step::SecEnd(_) => "End of section:".into(),
         })
     }
 
     pub(super) fn exc_step_kind(&self) -> Option<StepKind> {
         match self.exc.as_ref()?.step {
-            Step::Base | Step::Direction(_) | Step::SplitPoint(..) => Some(StepKind::Point),
+            Step::Base
+            | Step::Direction(_)
+            | Step::SplitPoint(..)
+            | Step::SecStart
+            | Step::SecEnd(_) => Some(StepKind::Point),
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
             Step::Faces | Step::Edges | Step::CutObject | Step::CutBox(_) => None,
@@ -496,6 +547,20 @@ impl App {
             Step::Distance(b, _) => {
                 return self.exc_distance(dot(sub(p, b), sub(p, b)).sqrt());
             }
+            Step::SecStart => r.step = Step::SecEnd(p),
+            Step::SecEnd(a) => {
+                let z = self.scene.camera().cplane[3];
+                let Some(n) = unit(cross(sub(p, a), z)) else {
+                    return self.exc_say(
+                        "Section: the section line must not be on its start or along the \
+                         CPlane Z axis -- pick another end"
+                            .into(),
+                    );
+                };
+                let r = self.exc.as_mut().expect("running");
+                r.lines.push((a, p, n));
+                r.step = Step::SecStart;
+            }
             _ => {}
         }
         self.sync();
@@ -570,23 +635,24 @@ impl App {
                 if r.kind == Kind::Silhouette {
                     return self.silhouette_input(text);
                 }
+                let name = r.kind.name();
                 if !text.is_empty() {
-                    return self.exc_say(
-                        "Contour: pick the objects, then press Enter (typed names are not \
+                    return self.exc_say(format!(
+                        "{name}: pick the objects, then press Enter (typed names are not \
                          implemented yet)"
-                            .into(),
-                    );
+                    ));
                 }
                 let ids = self.selected_ids();
                 let r = self.exc.as_mut().expect("running");
                 if ids.is_empty() {
-                    return self.exc_end("Contour cancelled".into(), false);
+                    return self.exc_end(format!("{name} cancelled"), false);
                 }
                 r.set = ids;
-                r.step = Step::Base;
+                r.step = first_point_step(r.kind);
                 self.sync();
                 quiet()
             }
+            Step::SecStart | Step::SecEnd(_) => self.section_input(text),
             Step::Base | Step::Direction(_) => match typed_point(text) {
                 Some(p) => self.exc_point(p),
                 None if text.is_empty() => self.exc_cancel(),
@@ -770,23 +836,85 @@ impl App {
     /// Runs Contour: in a live session its OCCT work (bounds, sections, joins) on a
     /// worker, the command running until [`App::exact_jobs_poll`] commits it; else inline.
     fn contour_run(&mut self, ids: &[hd::Id], base: P3, n: P3, distance: f64) -> Changed {
+        self.sections_run(ids, Planes::Family { base, n, distance })
+    }
+
+    /// Runs Contour or Section's planes (a worker in a live session, else inline).
+    fn sections_run(&mut self, ids: &[hd::Id], cut: Planes) -> Changed {
         let input = self.contour_input(ids);
+        let name = cut.name();
         if self.host_job_allowed() {
             let job = Box::new(move || {
-                contour_made(input, base, n, distance).map(super::boolean_bg::Outcome::Contour)
+                sections_made(input, cut).map(super::boolean_bg::Outcome::Contour)
             });
-            if self.spawn_job(
-                job,
-                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::Contour),
-            ) {
-                self.hud
-                    .cmd
-                    .message("Contour: computing the exact sections... (Esc cancels)");
+            let cmd = if name == "Section" {
+                super::boolean_bg::HostCmd::Section
+            } else {
+                super::boolean_bg::HostCmd::Contour
+            };
+            if self.spawn_job(job, super::boolean_bg::Commit::Host(cmd)) {
+                self.hud.cmd.message(format!(
+                    "{name}: computing the exact sections... (Esc cancels)"
+                ));
                 return quiet();
             }
-            return self.exc_end("Contour: no worker thread could start".into(), false);
+            return self.exc_end(format!("{name}: no worker thread could start"), false);
         }
-        self.contour_publish(contour_made(input, base, n, distance))
+        self.contour_publish(sections_made(input, cut))
+    }
+
+    /// Section at its line prompts: a point, an option, or Enter (runs the picked lines;
+    /// none cancels).
+    fn section_input(&mut self, text: &str) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        if text.is_empty() {
+            if r.lines.is_empty() {
+                return self.exc_cancel();
+            }
+            let (set, lines, extend) = (r.set.clone(), r.lines.clone(), r.extend);
+            return self.sections_run(&set, Planes::Lines { lines, extend });
+        }
+        if let Some(p) = typed_point(text) {
+            return self.exc_point(p);
+        }
+        let (opt, val) = match text.split_once('=') {
+            Some((o, v)) => (o.trim().to_string(), Some(v.trim().to_lowercase())),
+            None => (text.to_string(), None),
+        };
+        if opt.eq_ignore_ascii_case("ExtendSection") {
+            r.extend = match val.as_deref() {
+                Some("yes") => true,
+                Some("no") => false,
+                _ => !r.extend,
+            };
+            self.sync();
+            return quiet();
+        }
+        for o in ["AssignProperties", "Output", "GroupObjectsBySectionPlane"] {
+            if opt.eq_ignore_ascii_case(o) {
+                return self.exc_say(format!("Section: {o} is not implemented yet"));
+            }
+        }
+        self.exc_say(format!("Section: {text} is not a point or an option"))
+    }
+
+    /// Section's dynamic preview: the picked lines and the rubber band to the cursor.
+    pub(super) fn section_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
+        let r = self.exc.as_ref().filter(|r| r.kind == Kind::Section)?;
+        let mut out: Vec<Vec<P3>> = r.lines.iter().map(|&(a, b, _)| vec![a, b]).collect();
+        if let Step::SecEnd(a) = r.step {
+            out.push(vec![a, cursor]);
+        }
+        Some(out)
+    }
+
+    /// Section is at a line prompt (its preview wants the snapped cursor).
+    pub(super) fn section_live(&self) -> bool {
+        self.exc
+            .as_ref()
+            .is_some_and(|r| matches!(r.step, Step::SecStart | Step::SecEnd(_)))
     }
 
     /// What Contour reads from the document (no OCCT work): each object's label and
@@ -819,7 +947,13 @@ impl App {
     pub(super) fn contour_publish(&mut self, made: Result<ContourMade, String>) -> Changed {
         let (msg, changed) = match made.and_then(|m| self.contour_commit(m)) {
             Ok(x) => x,
-            Err(e) => (format!("Contour: {e}"), false),
+            Err(e) => (
+                format!(
+                    "{}: {e}",
+                    self.exc.as_ref().map_or("Contour", |r| r.kind.name())
+                ),
+                false,
+            ),
         };
         self.exc_end(msg, changed)
     }
@@ -836,7 +970,7 @@ impl App {
             .map(|g| a.doc.new_object(g, layer))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.message().to_string())?;
-        let mut tx = a.doc.begin("Contour");
+        let mut tx = a.doc.begin(m.name);
         let done = (|| {
             for o in objects {
                 tx.add_object(o)?;
@@ -864,6 +998,8 @@ pub(super) enum ContourIn {
 /// Contour's exact result: the new objects' archives (none: nothing found) and the
 /// report line.
 pub(super) struct ContourMade {
+    /// The command (its Undo record and report).
+    name: &'static str,
     archives: Vec<Arc<[u8]>>,
     report: String,
 }
@@ -879,14 +1015,74 @@ fn shape_bounds(s: &Arc<[u8]>) -> Option<[f64; 6]> {
     Some(out)
 }
 
-/// Contour's whole OCCT work (a worker in a live session): the bounds, each plane's
-/// exact sections joined into polycurves, and the curves' crossing points.
-fn contour_made(
-    input: Vec<(String, ContourIn)>,
-    base: P3,
-    n: P3,
-    distance: f64,
-) -> Result<ContourMade, String> {
+/// Contour's and Section's whole OCCT work (a worker in a live session): the bounds,
+/// each plane's exact sections joined into polycurves, and the curves' crossing points.
+/// The cutting planes of Contour or Section.
+pub(super) enum Planes {
+    /// Contour: every plane `distance` apart through `base`, normal `n`.
+    Family { base: P3, n: P3, distance: f64 },
+    /// Section: one plane per picked line (start, end, unit normal), through the line and
+    /// along the CPlane Z axis; `extend` false bounds it to the line's length.
+    Lines {
+        lines: Vec<(P3, P3, P3)>,
+        extend: bool,
+    },
+}
+
+impl Planes {
+    fn name(&self) -> &'static str {
+        match self {
+            Planes::Family { .. } => "Contour",
+            Planes::Lines { .. } => "Section",
+        }
+    }
+
+    /// Each plane's point, unit normal and face recipe for the objects' box `lo`..`hi`.
+    fn faces(&self, lo: P3, hi: P3) -> Result<Vec<(P3, P3, Value)>, String> {
+        let diag = dot(sub(hi, lo), sub(hi, lo)).sqrt().max(1.0);
+        let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+        match self {
+            Planes::Family { base, n, distance } => {
+                let (k0, k1) = stations(lo, hi, *base, *n, *distance).ok_or_else(|| {
+                    format!(
+                        "more than {MAX_PLANES} contour planes at that distance -- use a \
+                         larger distance"
+                    )
+                })?;
+                Ok((k0..=k1)
+                    .map(|k| {
+                        let o = along(*base, *n, k as f64 * distance);
+                        // The plane square centred on the box centre's projection, larger
+                        // than the box.
+                        let c = along(mid, *n, -dot(sub(mid, o), *n));
+                        (o, *n, plane_recipe(c, *n, diag))
+                    })
+                    .collect())
+            }
+            Planes::Lines { lines, extend } => Ok(lines
+                .iter()
+                .map(|&(a, b, n)| {
+                    let face = if *extend {
+                        let c = along(mid, n, -dot(sub(mid, a), n));
+                        plane_recipe(c, n, diag + dot(sub(b, a), sub(b, a)).sqrt())
+                    } else {
+                        // The line's own span, the box's whole height along the plane.
+                        let u = unit(sub(b, a)).expect("checked at the end pick");
+                        let v = cross(n, u);
+                        let m = [0, 1, 2].map(|i| (a[i] + b[i]) / 2.0);
+                        let c = along(m, v, dot(sub(mid, m), v));
+                        let half = dot(sub(b, a), sub(b, a)).sqrt() / 2.0;
+                        rect_recipe(c, u, half, v, diag)
+                    };
+                    (a, n, face)
+                })
+                .collect()),
+        }
+    }
+}
+
+fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<ContourMade, String> {
+    let name = cut.name();
     let mut shapes: Vec<(String, Value, [f64; 6])> = Vec::new();
     let mut curves: Vec<(String, NurbsCurve, [f64; 6])> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
@@ -910,7 +1106,11 @@ fn contour_made(
         }
     }
     if shapes.is_empty() && curves.is_empty() {
-        let mut m = "nothing to contour".to_string();
+        let mut m = if name == "Section" {
+            "nothing to section".to_string()
+        } else {
+            "nothing to contour".to_string()
+        };
         if !skipped.is_empty() {
             m += &format!(" ({})", skipped.join(", "));
         }
@@ -927,16 +1127,8 @@ fn contour_made(
         .collect();
     let lo = [0, 1, 2].map(|i| all.iter().map(|b| b[i]).fold(f64::INFINITY, f64::min));
     let hi = [3, 4, 5].map(|i| all.iter().map(|b| b[i]).fold(f64::NEG_INFINITY, f64::max));
-    let (k0, k1) = stations(lo, hi, base, n, distance).ok_or_else(|| {
-        format!("more than {MAX_PLANES} contour planes at that distance -- use a larger distance")
-    })?;
     let diag = dot(sub(hi, lo), sub(hi, lo)).sqrt().max(1.0);
-    let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
-    for k in k0..=k1 {
-        let o = along(base, n, k as f64 * distance);
-        // The plane square centred on the box centre's projection, larger than the box.
-        let c = along(mid, n, -dot(sub(mid, o), n));
-        let plane = plane_recipe(c, n, diag);
+    for (o, n, plane) in cut.faces(lo, hi)? {
         planes += 1;
         let mut here = Vec::new();
         for (nm, s, b) in &shapes {
@@ -957,7 +1149,12 @@ fn contour_made(
             let profile = super::curve_profile(c);
             match super::intersect::curve_shape(&profile, &plane) {
                 Ok((_, edges)) if edges > 0 => notes.push(format!(
-                    "{nm} lies in a contour plane -- an overlap curve is not implemented yet"
+                    "{nm} lies in a {} plane -- an overlap curve is not implemented yet",
+                    if name == "Section" {
+                        "section"
+                    } else {
+                        "contour"
+                    }
                 )),
                 Ok((hits, _)) => points.extend(hits),
                 Err(e) => notes.push(format!("{nm}: {e}")),
@@ -995,14 +1192,22 @@ fn contour_made(
         tail = format!(" ({})", notes.join("; "));
     }
     let report = if archives.is_empty() {
-        format!("Contour: no contours found on {planes} plane(s){tail}")
+        if name == "Section" {
+            format!("Section: no sections found on {planes} plane(s){tail}")
+        } else {
+            format!("Contour: no contours found on {planes} plane(s){tail}")
+        }
     } else {
         format!(
-            "Contour: created {curve_count} curve(s) and {} point(s) on {planes} plane(s){tail}",
+            "{name}: created {curve_count} curve(s) and {} point(s) on {planes} plane(s){tail}",
             points.len()
         )
     };
-    Ok(ContourMade { archives, report })
+    Ok(ContourMade {
+        name,
+        archives,
+        report,
+    })
 }
 
 impl App {
@@ -1424,6 +1629,175 @@ mod tests {
         let n = doc(&a).undo_count();
         typed(&mut a, "0.0001\n");
         assert!(last(&a).contains("contour planes"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), n);
+        assert!(curves_of(&a).is_empty());
+    }
+
+    /// Section: each picked line is one plane perpendicular to the CPlane; Enter cuts them
+    /// all as ONE Undo record (closed exact rectangles of a box, on each plane).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn section_box_gives_one_curve_per_line() {
+        let mut a = app();
+        solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
+        a.scene.selected = vec![0];
+        let n = doc(&a).undo_count();
+        typed(
+            &mut a, "Section
+",
+        );
+        assert!(a.prompt().starts_with("Start of section"), "{}", a.prompt());
+        assert!(a.prompt().contains("ExtendSection=Yes"), "{}", a.prompt());
+        typed(
+            &mut a, "0,1,0
+",
+        );
+        assert!(a.prompt().starts_with("End of section"), "{}", a.prompt());
+        typed(
+            &mut a,
+            "4,1,0
+2,-1,0
+2,5,0
+",
+        );
+        assert!(a.prompt().starts_with("Start of section"), "{}", a.prompt());
+        assert_eq!(doc(&a).undo_count(), n, "nothing is made before Enter");
+        typed(
+            &mut a, "
+",
+        );
+        assert!(a.exc.is_none());
+        assert_eq!(doc(&a).undo_count(), n + 1, "{:?}", a.hud.cmd.transcript());
+        assert!(
+            last(&a).starts_with("Section: created 2 curve(s)"),
+            "{}",
+            last(&a)
+        );
+        let cs = curves_of(&a);
+        assert_eq!(cs.len(), 2);
+        let on_y = cs
+            .iter()
+            .filter(|c| (0..=8).all(|k| (at(c, k as f64 / 8.0)[1] - 1.0).abs() < 1e-9));
+        let on_x = cs
+            .iter()
+            .filter(|c| (0..=8).all(|k| (at(c, k as f64 / 8.0)[0] - 2.0).abs() < 1e-9));
+        assert_eq!((on_y.count(), on_x.count()), (1, 1));
+        for c in &cs {
+            let (p, q) = (at(c, 0.0), at(c, 1.0));
+            assert!(
+                (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9),
+                "open: {p:?} {q:?}"
+            );
+            let zs: Vec<f64> = (0..=16).map(|k| at(c, k as f64 / 16.0)[2]).collect();
+            assert!(
+                zs.iter().any(|z| (z - 10.0).abs() < 1e-9),
+                "full height: {zs:?}"
+            );
+        }
+    }
+
+    /// ExtendSection=No bounds the plane to the picked line: a short line across the box's
+    /// middle cuts only the top and bottom (two open pieces of the line's length).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn section_extend_no_bounds_the_plane_to_the_line() {
+        let mut a = app();
+        solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
+        a.scene.selected = vec![0];
+        typed(
+            &mut a,
+            "Section
+ExtendSection=No
+",
+        );
+        assert!(a.prompt().contains("ExtendSection=No"), "{}", a.prompt());
+        typed(
+            &mut a,
+            "1,1,0
+2,1,0
+
+",
+        );
+        let cs = curves_of(&a);
+        assert_eq!(cs.len(), 2, "{:?}", a.hud.cmd.transcript());
+        for c in &cs {
+            let (p, q) = (at(c, 0.0), at(c, 1.0));
+            assert!(((p[0] - q[0]).abs() - 1.0).abs() < 1e-9, "{p:?} {q:?}");
+            assert!((p[1] - 1.0).abs() < 1e-9 && (p[2] - q[2]).abs() < 1e-9);
+        }
+    }
+
+    /// The planes follow the CPlane: with its Z along world X, a line along world Y cuts a
+    /// horizontal plane -- an upright cylinder gives an EXACT rational circle.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn section_follows_the_cplane_and_stays_exact() {
+        let mut a = app();
+        solid(&mut a, r#"{"kind":"cylinder","radius":2,"height":4}"#);
+        a.scene.selected = vec![0];
+        a.scene.camera_mut().cplane = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        typed(
+            &mut a,
+            "Section
+0,0,1
+0,1,1
+
+",
+        );
+        let cs = curves_of(&a);
+        assert_eq!(cs.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert!(cs[0].rational, "a circle is rational, not a polyline");
+        for k in 0..=16 {
+            let p = at(&cs[0], k as f64 / 16.0);
+            assert!(
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-9,
+                "{p:?}"
+            );
+            assert!((p[2] - 1.0).abs() < 1e-9, "{p:?}");
+        }
+    }
+
+    /// Enter with no line cancels (no Undo); a line along the CPlane Z re-asks its end;
+    /// unimplemented options say so; Esc mid-line cancels without a record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn section_refusals_and_cancel() {
+        let mut a = app();
+        solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
+        a.scene.selected = vec![0];
+        let n = doc(&a).undo_count();
+        typed(
+            &mut a,
+            "Section
+
+",
+        );
+        assert!(a.exc.is_none());
+        assert!(last(&a).contains("Section cancelled"), "{}", last(&a));
+        typed(
+            &mut a,
+            "Section
+Output
+",
+        );
+        assert!(
+            last(&a).contains("Output is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        typed(
+            &mut a,
+            "1,1,0
+1,1,5
+",
+        );
+        assert!(last(&a).contains("CPlane Z"), "{}", last(&a));
+        assert!(a.prompt().starts_with("End of section"), "{}", a.prompt());
+        let pv = a.section_preview([3.0, 1.0, 0.0]).unwrap();
+        assert_eq!(pv, vec![vec![[1.0, 1.0, 0.0], [3.0, 1.0, 0.0]]]);
+        assert!(a.section_live());
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.exc.is_none());
         assert_eq!(doc(&a).undo_count(), n);
         assert!(curves_of(&a).is_empty());
     }

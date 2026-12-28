@@ -1010,7 +1010,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 273] = [
+pub const HOST_RUN_COMMANDS: [&str; 274] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1018,6 +1018,7 @@ pub const HOST_RUN_COMMANDS: [&str; 273] = [
     "MoveCrv",
     "ExtractSrf",
     "Contour",
+    "Section",
     "MergeEdge",
     "DupFaceBorder",
     "UntrimAll",
@@ -1344,7 +1345,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 272] = [
+pub const HOST_DISPATCH_KEYS: [&str; 273] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1369,6 +1370,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 272] = [
     "curveboolean",
     "extractsrf",
     "contour",
+    "section",
     "mergeedge",
     "dupfaceborder",
     "untrimall",
@@ -4193,8 +4195,12 @@ impl App {
         // The object snap feeds only a running command's marks and previews: an idle
         // hover or a view orbit must not pay for it (perf-kk: a large exact solid made
         // it ~15 ms per pointer motion, which starved the orbit's redraws).
-        let wants_snap =
-            active || self.crv3.is_some() || self.crv_tool.is_some() || self.inserting.is_some();
+        let section = self.section_live();
+        let wants_snap = active
+            || section
+            || self.crv3.is_some()
+            || self.crv_tool.is_some()
+            || self.inserting.is_some();
         let snapped = self
             .cursor
             .filter(|_| wants_snap)
@@ -4238,7 +4244,7 @@ impl App {
             self.hud.set_coordinates(coordinates);
         }
         let mut ghost = None;
-        if active || self.crv3.is_some() {
+        if active || section || self.crv3.is_some() {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
                 if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
@@ -4251,6 +4257,7 @@ impl App {
             // The dynamic preview is drawn in every view, clipped to it.
             let mut wires = snapped
                 .and_then(|s| self.curve3_preview(s.point))
+                .or_else(|| snapped.and_then(|s| self.section_preview(s.point)))
                 .or_else(|| snapped.and_then(|s| self.command_curve_preview(s.point)))
                 .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
                 .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))

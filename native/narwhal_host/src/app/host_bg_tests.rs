@@ -79,6 +79,16 @@ fn contour(a: &mut App, k: f64) {
     typed(a, "Contour\n0,0,0\n1,0,0\n");
 }
 
+fn section(a: &mut App, k: f64) {
+    solid(
+        a,
+        &format!(r#"{{"kind":"box","dx":{},"dy":3,"dz":10}}"#, 4.0 + k),
+    );
+    typed(a, &format!("Circle\n2,1,0\n{}\n", 1.5 + k / 10.0));
+    a.scene.selected = vec![0, 1];
+    typed(a, "Section\n0,1,0\n4,1,0\n2,-1,0\n2,5,0\n");
+}
+
 fn ready(background: bool, setup: Setup, k: f64) -> App {
     let mut a = app();
     a.ensure_authority().unwrap();
@@ -145,6 +155,21 @@ fn a_live_make_hole_runs_on_its_worker() {
 #[test]
 fn a_live_contour_runs_on_its_worker() {
     same_as_synchronous(contour, "1\n", 0.375, "Contour: created");
+}
+
+#[test]
+fn a_live_section_runs_on_its_worker() {
+    same_as_synchronous(
+        section,
+        "\n",
+        0.25,
+        "Section: created 2 curve(s) and 4 point(s)",
+    );
+}
+
+#[test]
+fn esc_cancels_a_running_section() {
+    esc_cancels(section, "\n", 0.5, "Section cancelled: nothing changed");
 }
 
 /// Esc while it computes: nothing changes, the command ends and says so, and the late

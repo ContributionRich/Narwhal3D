@@ -58,6 +58,7 @@ pub(super) enum HostCmd {
     MakeHole,
     Boss,
     Contour,
+    Section,
     MoveHole,
     CopyHole,
     MirrorHole,
@@ -82,6 +83,7 @@ impl HostCmd {
             HostCmd::MakeHole => "MakeHole",
             HostCmd::Boss => "Boss",
             HostCmd::Contour => "Contour",
+            HostCmd::Section => "Section",
             HostCmd::MoveHole => "MoveHole",
             HostCmd::CopyHole => "CopyHole",
             HostCmd::MirrorHole => "MirrorHole",
@@ -596,7 +598,7 @@ impl App {
             | HostCmd::ChamferSrf
             | HostCmd::NetworkSrf
             | HostCmd::ExtrudeCrvAlongCrv => self.shapec_finish(msg),
-            HostCmd::Contour => self.exc_finish(msg),
+            HostCmd::Contour | HostCmd::Section => self.exc_finish(msg),
             HostCmd::MergeEdge => self.exc_finish(msg),
             HostCmd::Dir => self.curve_tool_end(msg, false),
             // The flip is discarded; flips committed before it stand (ONE Undo record).
@@ -643,8 +645,10 @@ impl App {
                 | HostCmd::ExtrudeCrvAlongCrv,
                 Err(e),
             ) => self.shapec_hole_publish(Err(e), Vec::new(), None),
-            (HostCmd::Contour, Ok(Outcome::Contour(m))) => self.contour_publish(Ok(m)),
-            (HostCmd::Contour, Err(e)) => self.contour_publish(Err(e)),
+            (HostCmd::Contour | HostCmd::Section, Ok(Outcome::Contour(m))) => {
+                self.contour_publish(Ok(m))
+            }
+            (HostCmd::Contour | HostCmd::Section, Err(e)) => self.contour_publish(Err(e)),
             (HostCmd::MergeEdge, Ok(Outcome::Replacement(made))) => {
                 self.merge_edge_publish(Ok(*made))
             }
