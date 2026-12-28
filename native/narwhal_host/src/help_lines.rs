@@ -332,6 +332,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Split", "Split curves or single surfaces with cutting curves, curve points, or surface isocurves."),
     ("SplitDisjointMesh", "Turn each unconnected piece of the selected meshes into its own mesh."),
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
+    ("Stretch", "Make the part of objects between two planes longer or shorter."),
     ("SwapMeshEdge", "Flip the shared diagonal between two mesh triangles."),
     ("SwapView", "Exchange the views of the active viewport and another one."),
     ("SrfSeam", "Move the seam of a closed surface to a picked location."),

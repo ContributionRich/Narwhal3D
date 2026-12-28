@@ -60,6 +60,9 @@ mod bend;
 // Taper (#94): the same.
 #[path = "taper.rs"]
 mod taper;
+// Stretch (#94): the same.
+#[path = "stretch.rs"]
+mod stretch;
 // InsertControlPoint with ChangeShape=Yes (#1436): a child module, so it shares this
 // module's running-tool state.
 #[path = "insert_moved.rs"]
@@ -148,6 +151,7 @@ pub(super) enum Kind {
     Fair,
     Bend,
     Taper,
+    Stretch,
     PointsFromUV,
     Ribbon,
     SelChain,
@@ -180,7 +184,7 @@ pub(super) enum Kind {
     Face3D,
 }
 
-const NAMES: [(&str, Kind); 68] = [
+const NAMES: [(&str, Kind); 69] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -218,6 +222,7 @@ const NAMES: [(&str, Kind); 68] = [
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
     ("Taper", Kind::Taper),
+    ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
     ("Ribbon", Kind::Ribbon),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
@@ -323,6 +328,8 @@ pub(super) struct Running {
     bend: bend::Session,
     /// Taper's options and distances.
     taper: taper::Session,
+    /// Stretch leaves the original.
+    stretch_copy: bool,
     /// InsertControlPoint's options (#1436).
     moved: insert_moved::Session,
     /// PointsFromUV's surface, options and points.
@@ -827,6 +834,12 @@ impl Kind {
             Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
             Kind::Taper if r.first.is_some() => r.taper.options(),
+            Kind::Stretch if r.first.is_some() => {
+                vec![format!(
+                    "Copy={}",
+                    if r.stretch_copy { "Yes" } else { "No" }
+                )]
+            }
             Kind::InsertControlPoint => r.moved.options(),
             Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -1001,6 +1014,8 @@ impl Kind {
             Kind::Ribbon => ribbon::prompt(r),
             Kind::Taper if r.first.is_some() => r.taper.prompt(r.points.len()),
             Kind::Taper => "Select objects to taper:",
+            Kind::Stretch if r.first.is_some() => stretch::prompt(r.points.len()),
+            Kind::Stretch => "Select objects to stretch:",
             Kind::Align => align::prompt(r.first.is_some(), r.align_mode),
             Kind::Dir => r
                 .dir
@@ -1093,7 +1108,7 @@ impl Kind {
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
             || (matches!(self, Kind::SetPt | Kind::Ribbon) && r.first.is_some())
-            || (matches!(self, Kind::Bend | Kind::Taper) && r.first.is_some())
+            || (matches!(self, Kind::Bend | Kind::Taper | Kind::Stretch) && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
@@ -1206,6 +1221,7 @@ impl App {
             fair: Default::default(),
             bend: Default::default(),
             taper: Default::default(),
+            stretch_copy: false,
             moved: Default::default(),
             points_uv: Default::default(),
             mesh_torus: Default::default(),
@@ -1324,7 +1340,7 @@ impl App {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
-            Kind::Align | Kind::Bend | Kind::Taper if !ids.is_empty() => {
+            Kind::Align | Kind::Bend | Kind::Taper | Kind::Stretch if !ids.is_empty() => {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
@@ -1785,6 +1801,7 @@ impl App {
             Kind::Bend => self.bend_point(q),
             Kind::Ribbon => self.ribbon_run(q),
             Kind::Taper => self.taper_point(q),
+            Kind::Stretch => self.stretch_point(q),
             _ => quiet(),
         }
     }
@@ -1871,7 +1888,7 @@ impl App {
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
-            Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper => {
+            Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper | Kind::Stretch => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -1981,6 +1998,9 @@ impl App {
             }
             if let (Kind::Taper, 2, Ok(distance)) = (kind, r.points.len(), text.parse::<f64>()) {
                 return self.taper_distance(distance);
+            }
+            if let (Kind::Stretch, 2, Ok(factor)) = (kind, r.points.len(), text.parse::<f64>()) {
+                return self.stretch_factor(factor);
             }
             if let (Kind::ExtractSubCrv | Kind::InsertLineIntoCrv, Some(id), Ok(t)) =
                 (kind, r.first, text.parse())
@@ -2315,6 +2335,14 @@ impl App {
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
                     return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Stretch, _) => {
+                match yes(value, r.stretch_copy) {
+                    Some(on) => r.stretch_copy = on,
+                    None => return self.curve_tool_say("Copy must be Yes or No".into(), false),
                 }
                 self.ask_curve_tool();
                 quiet()
