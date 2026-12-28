@@ -15,6 +15,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("AreaMoments", "Report the area moments of inertia, principal moments and radii of gyration of surfaces, polysurfaces, meshes or closed planar curves."),
     ("Array", "Rectangular array of selected objects: X, Y, Z counts and spacings."),
     ("ArrayCrv", "Copy selected objects at equal lengths along a path curve."),
+    ("ArrayHole", "Copy a round hole of a solid in rows and columns on its face, exactly."),
     ("ArrayLinear", "Linear array of selected objects along a reference vector."),
     ("ArrayPolar", "Polar array of selected objects about the CPlane normal."),
     ("Bend", "Bend objects along a spine into a circular arc of the same length."),

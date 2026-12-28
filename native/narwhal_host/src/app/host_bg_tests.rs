@@ -259,6 +259,27 @@ fn esc_cancels_a_running_mirror_hole() {
     );
 }
 
+/// ArrayHole up to the last spacing: the hole, 2 along X at 3, 2 along Y.
+fn array_hole(a: &mut App, k: f64) {
+    holed(a, k, "");
+    typed(a, "ArrayHole\n5,5,10\n2\n9,5,10\n3\n2\n");
+}
+
+#[test]
+fn a_live_array_hole_runs_on_its_worker() {
+    same_as_synchronous(array_hole, "3\n", 1.8125, "ArrayHole: 2 x 2 holes, 3 added");
+}
+
+#[test]
+fn esc_cancels_a_running_array_hole() {
+    esc_cancels(
+        array_hole,
+        "3\n",
+        1.9375,
+        "ArrayHole cancelled: nothing changed",
+    );
+}
+
 fn move_hole(a: &mut App, k: f64) {
     holed(a, k, "MoveHole");
 }
