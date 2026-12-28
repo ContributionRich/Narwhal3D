@@ -66,6 +66,8 @@ pub(super) struct Pending {
     objects: Vec<String>,
     cycle: usize,
     delete: bool,
+    /// Text: the next typed answer is the text height (after the `Height` option).
+    height_ask: bool,
 }
 
 const NAMES: [(&str, Kind); 13] = [
@@ -177,6 +179,7 @@ impl App {
             cycle: 0,
             // OURS: DeleteInput=Yes.
             delete: true,
+            height_ask: false,
         });
         // A preselected object answers DimArea's first prompt.
         if kind == Kind::DimArea {
@@ -259,7 +262,18 @@ impl App {
         }
         let text = match (p.kind, p.text) {
             (_, true) => "Text:",
-            (Kind::Text, _) => "Start point:",
+            (Kind::Text, _) if p.height_ask => {
+                let t = format!("Text height <{}>:", self.text_height);
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
+            (Kind::Text, _) => {
+                let t = format!("Start point ( Height={} ):", self.text_height);
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
             (Kind::Leader, _) if n == 0 => "Start of leader (arrow end):",
             (Kind::Leader, _) => "Next point. Press Enter when done:",
             (Kind::Dim | Kind::DimAligned, _) if n == 0 => "First dimension point:",
@@ -490,6 +504,37 @@ impl App {
             }
             return self.annotation_finish(Some(line.to_string()));
         }
+        if p.kind == Kind::Text {
+            // The Height option (OURS: a command-line stand-in for the dialog's Height,
+            // remembered for the session). `Height` asks for it, `Height=v` sets it.
+            let t = line.trim();
+            let value = if p.height_ask {
+                Some(t)
+            } else {
+                t.split_once('=')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("height"))
+                    .map(|(_, v)| v.trim())
+            };
+            if p.height_ask || value.is_some() || t.eq_ignore_ascii_case("height") {
+                match value {
+                    // Enter keeps the current height.
+                    Some("") => p.height_ask = false,
+                    Some(v) => match v.parse::<f64>() {
+                        Ok(h) if h.is_finite() && h > 0.0 => {
+                            p.height_ask = false;
+                            self.text_height = h;
+                        }
+                        _ => self
+                            .hud
+                            .cmd
+                            .message("The text height must be a positive number".to_string()),
+                    },
+                    None => p.height_ask = true,
+                }
+                self.ask_annotation();
+                return quiet();
+            }
+        }
         if p.kind == Kind::DimRotated && p.angle.is_none() && p.direction.is_empty() {
             let t = line.trim();
             // OURS: Enter takes the default 0.
@@ -694,7 +739,8 @@ impl App {
             match p.kind {
                 Kind::Text => {
                     let t = text.unwrap_or_default();
-                    a.step("Text", |tx| tx.add_text(&t, Some(1.0), &plane_at(pts[0])))
+                    let h = self.text_height;
+                    a.step("Text", |tx| tx.add_text(&t, Some(h), &plane_at(pts[0])))
                         .map(|_| "Created text".into())
                 }
                 Kind::Leader => {
@@ -957,7 +1003,7 @@ mod tests {
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");
         let n = undos(&a);
         typed(&mut a, "Text\n");
-        assert_eq!(last(&a), "Start point:");
+        assert_eq!(last(&a), "Start point ( Height=1 ):");
         typed(&mut a, "2,3,0\n");
         assert_eq!(last(&a), "Text:");
         typed(&mut a, "Hello {world}\n");
@@ -993,6 +1039,33 @@ mod tests {
         a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert!(a.annotating.is_none());
         assert_eq!(undos(&a), n + 2);
+    }
+
+    /// Text's Height option: `Height` asks for it (Enter keeps it, a bad value is
+    /// refused), `Height=v` sets it directly; the text is made at that height and the
+    /// height is remembered for the next Text. ONE Undo step.
+    #[test]
+    fn text_height_option() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let n = undos(&a);
+        typed(&mut a, "Text\nHeight\n");
+        assert_eq!(last(&a), "Text height <1>:");
+        typed(&mut a, "-2\n");
+        assert_eq!(last(&a), "Text height <1>:");
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Start point ( Height=1 ):");
+        typed(&mut a, "Height=2.5\n");
+        assert_eq!(last(&a), "Start point ( Height=2.5 ):");
+        typed(&mut a, "0,0,0\nAb\n");
+        assert_eq!(undos(&a), n + 1);
+        let i = info(&a, newest(&a));
+        assert_eq!(i.text_height_override, Some(2.5));
+        typed(&mut a, "Text\n");
+        assert_eq!(last(&a), "Start point ( Height=2.5 ):");
+        typed(&mut a, "Height\n0.25\n1,0,0\nCd\n");
+        assert_eq!(undos(&a), n + 2);
+        assert_eq!(info(&a, newest(&a)).text_height_override, Some(0.25));
     }
 
     /// Dim measures between two points; DimRadius / DimDiameter on a preselected circle

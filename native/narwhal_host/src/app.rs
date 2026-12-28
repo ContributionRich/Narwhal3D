@@ -291,6 +291,8 @@ pub struct App {
     capture: Option<picture::Capture>,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
+    /// Text's Height option, remembered for the session (default 1).
+    text_height: f64,
     tooling: Option<measure::Pending>,
     evaluate_options: curves1::EvaluateOptions,
     /// CenterMark options, sticky for the session (#1428).
@@ -2111,6 +2113,7 @@ impl App {
             dialog_purpose: None,
             capture: None,
             annotating: None,
+            text_height: 1.0,
             tooling: None,
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
