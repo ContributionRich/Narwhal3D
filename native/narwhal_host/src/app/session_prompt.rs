@@ -20,6 +20,9 @@ impl App {
         if let Some(p) = self.tangent_prompt() {
             return Some(p);
         }
+        if let Some(p) = self.line_mode_prompt() {
+            return Some(p);
+        }
         if let Some(p) = self.nzc_prompt() {
             return Some(p);
         }
