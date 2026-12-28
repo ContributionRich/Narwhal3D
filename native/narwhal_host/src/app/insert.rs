@@ -6,12 +6,41 @@
 //! default (scale 1, angle 0). Rotation is about the active CPlane's normal through the
 //! insertion point (OURS). The preview draws the file's own wires (exact display
 //! tessellation) under the transform at the cursor.
+//!
+//! MEASURED (help: Insert) a file or an existing block definition (by name) is inserted
+//! as a block instance, a group or individual objects. Here that choice is the
+//! insertion-point prompt's InsertAs option (OURS: the option name; the reference sets
+//! it in a dialog). Block of a file makes the definition named after it; Group and
+//! Individual place the objects themselves, moved exactly, with no definition left
+//! behind (an existing definition is placed and exploded one level).
 use super::{App, Changed};
 use crate::tess::P3;
+
+/// How Insert places what it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InsertAs {
+    Block,
+    Group,
+    Individual,
+}
+
+impl InsertAs {
+    const ALL: [InsertAs; 3] = [InsertAs::Block, InsertAs::Group, InsertAs::Individual];
+    fn name(self) -> &'static str {
+        match self {
+            InsertAs::Block => "Block",
+            InsertAs::Group => "Group",
+            InsertAs::Individual => "Individual",
+        }
+    }
+}
 
 /// A running Insert.
 pub(super) struct Pending {
     path: std::path::PathBuf,
+    /// An existing block definition inserted by name (then `path` is only its name).
+    block: Option<(narwhal_host_document::Id, String)>,
+    pub(crate) insert_as: InsertAs,
     /// The file's wires (its display), polylines in file coordinates.
     wires: Vec<Vec<P3>>,
     point: Option<P3>,
@@ -86,6 +115,32 @@ fn angle_in_plane(p: P3, q: P3, n: P3) -> f64 {
 impl App {
     /// `Insert <path>`: read the file and ask for the insertion point.
     pub(super) fn begin_insert(&mut self, path: std::path::PathBuf) -> Result<String, String> {
+        // A name that is no file but an existing block definition inserts that block.
+        let named = (!path.exists())
+            .then(|| path.to_str())
+            .flatten()
+            .and_then(|n| {
+                let a = self.history.authority.as_ref()?;
+                a.doc
+                    .blocks()
+                    .iter()
+                    .find(|b| b.name.eq_ignore_ascii_case(n.trim()))
+                    .map(|b| (b.id, b.name.clone()))
+            });
+        if let Some(block) = named {
+            let normal = self.scene.views[self.scene.active].camera.cplane[3];
+            self.inserting = Some(Pending {
+                path,
+                block: Some(block),
+                insert_as: InsertAs::Block,
+                wires: Vec::new(),
+                point: None,
+                scale: None,
+                normal,
+            });
+            self.hud.cmd.set_last("Insert");
+            return Ok(self.insert_point_prompt());
+        }
         let (_, shown) =
             crate::authority::Authority::open(&path).map_err(|e| format!("Insert: {e}"))?;
         let scene = crate::Scene::new(shown, 1.0, 1.0);
@@ -100,13 +155,57 @@ impl App {
         let normal = self.scene.views[self.scene.active].camera.cplane[3];
         self.inserting = Some(Pending {
             path,
+            block: None,
+            insert_as: InsertAs::Block,
             wires,
             point: None,
             scale: None,
             normal,
         });
         self.hud.cmd.set_last("Insert");
-        Ok("Insertion point:".into())
+        Ok(self.insert_point_prompt())
+    }
+
+    fn insert_point_prompt(&self) -> String {
+        let a = self
+            .inserting
+            .as_ref()
+            .map_or(InsertAs::Block, |i| i.insert_as);
+        format!("Insertion point ( InsertAs={} ):", a.name())
+    }
+
+    /// The InsertAs option typed at the insertion point: "InsertAs" steps to the next
+    /// choice, "InsertAs=<choice>" or the choice's name (any case, a prefix) sets it.
+    fn insert_as_option(&mut self, line: &str) -> Option<Changed> {
+        let i = self.inserting.as_mut()?;
+        if i.point.is_some() || line.is_empty() {
+            return None;
+        }
+        let low = line.to_ascii_lowercase();
+        let value = match low.split_once('=') {
+            Some((k, v)) if "insertas".starts_with(k.trim()) && !k.trim().is_empty() => {
+                v.trim().to_string()
+            }
+            None if "insertas".starts_with(&low) && low.len() >= 2 => {
+                let k = InsertAs::ALL
+                    .iter()
+                    .position(|a| *a == i.insert_as)
+                    .unwrap_or(0);
+                i.insert_as = InsertAs::ALL[(k + 1) % 3];
+                let p = self.insert_point_prompt();
+                self.hud.cmd.message(p);
+                return Some(quiet());
+            }
+            None => low.clone(),
+            _ => return None,
+        };
+        let pick = InsertAs::ALL
+            .into_iter()
+            .find(|a| !value.is_empty() && a.name().to_ascii_lowercase().starts_with(&value))?;
+        i.insert_as = pick;
+        let p = self.insert_point_prompt();
+        self.hud.cmd.message(p);
+        Some(quiet())
     }
 
     /// The transform the running Insert would apply with the cursor at `at`.
@@ -174,6 +273,9 @@ impl App {
     /// A typed answer: a point (x,y[,z]) or a number; Enter takes the default.
     pub(super) fn insert_input(&mut self, line: &str) -> Changed {
         let line = line.trim();
+        if let Some(c) = self.insert_as_option(line) {
+            return c;
+        }
         let Some(i) = self.inserting.as_ref() else {
             return Changed::default();
         };
@@ -190,7 +292,7 @@ impl App {
             (None, _, _) => {
                 self.hud
                     .cmd
-                    .message("Insertion point: type x,y,z or click".to_string());
+                    .message("Insertion point: type x,y,z, click or InsertAs".to_string());
                 quiet()
             }
             (Some(_), None, Some(s)) => self.insert_scale(s),
@@ -221,11 +323,24 @@ impl App {
         let xform = insert_xform(p, s, i.normal, degrees);
         let done = self.ensure_authority().and_then(|()| {
             let a = self.history.authority.as_mut().expect("set above");
-            a.insert(&i.path, xform)
+            let group = i.insert_as == InsertAs::Group;
+            let what = if group { "group" } else { "objects" };
+            match (&i.block, i.insert_as) {
+                (None, InsertAs::Block) => a
+                    .insert(&i.path, xform)
+                    .map(|n| format!("Inserted block \"{n}\" from {}", i.path.display())),
+                (Some((id, n)), InsertAs::Block) => a
+                    .insert_block(*id, xform)
+                    .map(|()| format!("Inserted block \"{n}\"")),
+                (None, _) => a
+                    .insert_loose(Some(&i.path), None, xform, group)
+                    .map(|k| format!("Inserted {k} object(s) as {what} from {}", i.path.display())),
+                (Some((id, n)), _) => a
+                    .insert_loose(None, Some(*id), xform, group)
+                    .map(|k| format!("Inserted {k} object(s) of block \"{n}\" as {what}")),
+            }
         });
-        let done = done
-            .and_then(|n| self.history.refresh_all(&mut self.scene.doc).map(|_| n))
-            .map(|n| format!("Inserted block \"{n}\" from {}", i.path.display()));
+        let done = done.and_then(|m| self.history.refresh_all(&mut self.scene.doc).map(|_| m));
         self.scene.selected.clear();
         self.scene.rebuild();
         self.hud
@@ -295,7 +410,7 @@ mod tests {
         let src = two_lines_file();
         let mut a = app();
         typed(&mut a, &format!("Insert {}\n", src.display()));
-        assert_eq!(last(&a), "Insertion point:");
+        assert_eq!(last(&a), "Insertion point ( InsertAs=Block ):");
         // The preview is the file's wires at the cursor.
         let (x, y) = crate::snap::project(a.scene.camera(), [2.0, 2.0, 0.0]).unwrap();
         a.cursor(x, y);
@@ -373,5 +488,118 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), k);
         typed(&mut a, "Insert /nonexistent/x.3dm\n");
         assert!(last(&a).starts_with("Insert: "), "{}", last(&a));
+    }
+
+    fn doc(a: &App) -> &narwhal_host_document::Document {
+        &a.history.authority.as_ref().unwrap().doc
+    }
+
+    fn curve_ends(a: &App) -> Vec<(P3, P3)> {
+        let mut v: Vec<(P3, P3)> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Curve(c) => {
+                    let p = |k: usize| {
+                        [
+                            c.cvs[k] / c.cvs[k + 3],
+                            c.cvs[k + 1] / c.cvs[k + 3],
+                            c.cvs[k + 2] / c.cvs[k + 3],
+                        ]
+                    };
+                    Some((p(0), p(4)))
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|x, y| x.0[0].partial_cmp(&y.0[0]).unwrap());
+        v
+    }
+
+    /// InsertAs=Group / Individual place the file's objects themselves, moved exactly,
+    /// with no block definition; Group puts them in one group. ONE Undo step each.
+    /// An existing block definition is inserted by name.
+    #[test]
+    fn insert_as_group_individual_and_by_name() {
+        let src = two_lines_file();
+        let mut a = app();
+        typed(&mut a, &format!("Insert {}\n", src.display()));
+        typed(&mut a, "InsertAs\n");
+        assert_eq!(last(&a), "Insertion point ( InsertAs=Group ):");
+        typed(&mut a, "InsertAs\n");
+        assert_eq!(last(&a), "Insertion point ( InsertAs=Individual ):");
+        typed(&mut a, "InsertAs=g\n");
+        assert_eq!(last(&a), "Insertion point ( InsertAs=Group ):");
+        let n = doc(&a).undo_count();
+        typed(&mut a, "10,0,0\n2\n90\n");
+        assert!(
+            last(&a).starts_with("Inserted 2 object(s) as group"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), n + 1);
+        assert!(doc(&a).blocks().is_empty(), "no definition left behind");
+        let ends = curve_ends(&a);
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        assert!(
+            near(ends[0].0, [4.0, 0.0, 0.0]) && near(ends[0].1, [4.0, 8.0, 0.0]),
+            "{ends:?}"
+        );
+        assert!(
+            near(ends[1].0, [10.0, 0.0, 0.0]) && near(ends[1].1, [10.0, 8.0, 0.0]),
+            "{ends:?}"
+        );
+        assert_eq!(doc(&a).groups().len(), 1);
+        let g = doc(&a).groups()[0].id;
+        for id in doc(&a).object_ids() {
+            assert_eq!(doc(&a).object(*id).unwrap().attributes.groups, vec![g]);
+        }
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+        typed(
+            &mut a,
+            &format!("Insert {}\nIndividual\n0,0,5\n\n\n", src.display()),
+        );
+        assert!(
+            last(&a).starts_with("Inserted 2 object(s) as objects"),
+            "{}",
+            last(&a)
+        );
+        let ends = curve_ends(&a);
+        assert!(near(ends[0].0, [0.0, 0.0, 5.0]), "{ends:?}");
+        assert!(doc(&a).groups().is_empty() && doc(&a).blocks().is_empty());
+        // Block by name: insert the file as a block once, then the definition by name.
+        typed(&mut a, "SelAll\nDelete\n");
+        typed(&mut a, &format!("Insert {}\n0,0,0\n\n\n", src.display()));
+        assert_eq!(doc(&a).blocks().len(), 1);
+        let n = doc(&a).undo_count();
+        typed(&mut a, "Insert part\n");
+        assert_eq!(last(&a), "Insertion point ( InsertAs=Block ):");
+        typed(&mut a, "0,10,0\n\n\n");
+        assert_eq!(last(&a), "Inserted block \"part\"");
+        assert_eq!(doc(&a).undo_count(), n + 1);
+        assert_eq!(doc(&a).blocks().len(), 1, "the same definition");
+        let instances = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| matches!(o.geometry, Geometry::Instance(_)))
+            .count();
+        assert_eq!(instances, 2);
+        // ...and exploded one level as individual objects.
+        typed(&mut a, "Insert part\nIndividual\n0,20,0\n\n\n");
+        assert!(
+            last(&a).contains("of block \"part\" as objects"),
+            "{}",
+            last(&a)
+        );
+        assert!(
+            curve_ends(&a).iter().any(|e| near(e.0, [0.0, 23.0, 0.0])),
+            "{:?}",
+            curve_ends(&a)
+        );
     }
 }

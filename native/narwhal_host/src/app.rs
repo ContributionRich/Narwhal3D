@@ -37,6 +37,7 @@ mod curves3;
 mod dialogs;
 mod dir;
 mod docstate;
+mod edit_text;
 mod effects_curves;
 mod effects_move_parts;
 mod effects_surfaces;
@@ -265,6 +266,8 @@ pub struct App {
     /// (time, what) of the last press on a toolbar button or status pane: the second
     /// press of a double-click there is ignored (edge hunt mouse #8).
     pub(crate) chrome_click: (f64, String),
+    /// (time, pixel) of the last viewport pick click (double-click on an annotation).
+    last_pick: (f64, [f64; 2]),
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// What the Properties selection rows were last built for (ids, document revision):
@@ -1028,7 +1031,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 275] = [
+pub const HOST_RUN_COMMANDS: [&str; 276] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1104,6 +1107,7 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "Audit",
     "What",
     "SetObjectName",
+    "EditText",
     "ChangeLayer",
     "ChangeToCurrentLayer",
     "Osnap",
@@ -2121,6 +2125,7 @@ impl App {
             renaming: None,
             layer_click: (0.0, -1),
             chrome_click: (0.0, String::new()),
+            last_pick: (0.0, [f64::NAN; 2]),
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
@@ -5611,6 +5616,7 @@ impl App {
         let which = [
             "What",
             "SetObjectName",
+            "EditText",
             "ChangeLayer",
             "ChangeToCurrentLayer",
         ]
@@ -5633,6 +5639,20 @@ impl App {
                     let line = a.what(*id).unwrap_or_else(|e| format!("What: {e}"));
                     self.hud.cmd.message(line);
                 }
+                Some(Changed {
+                    redraw: true,
+                    ..Default::default()
+                })
+            }
+            "EditText" => {
+                let prompt = self.edit_text_prompt(&ids);
+                if prompt.is_ok() {
+                    self.prop_prompt = Some(which);
+                    self.sync();
+                }
+                self.hud
+                    .cmd
+                    .message(prompt.unwrap_or_else(|e| format!("EditText: {e}")));
                 Some(Changed {
                     redraw: true,
                     ..Default::default()
@@ -6841,6 +6861,9 @@ impl App {
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");
                 self.hud.cmd.clear();
+                if which == "EditText" {
+                    return self.edit_text_answer(&line);
+                }
                 let ids = self.selected_ids();
                 let done = match self.history.authority.as_mut() {
                     None => Err("no document".to_string()),
@@ -7718,6 +7741,18 @@ impl App {
             narwhal_host_select::ClickResult::Selected(s) => {
                 self.set_selected(&s.objects);
                 self.sel_parts = self.parts_by_id(s.parts);
+                // A second pick click within 0.5 s and 4 px on one annotation edits it.
+                if pick && !self.prompt_owned() {
+                    let t = layers_edit::now();
+                    let (t0, p0) = std::mem::replace(&mut self.last_pick, (t, at));
+                    let near = (p0[0] - at[0]).hypot(p0[1] - at[1]) <= 4.0;
+                    if near && t - t0 <= 0.5 {
+                        self.last_pick = (0.0, [f64::NAN; 2]);
+                        if let Some(c) = self.edit_text_on_double_click() {
+                            return c;
+                        }
+                    }
+                }
                 if let Some(mode) = rect {
                     let n = s.objects.len();
                     let name = match mode {

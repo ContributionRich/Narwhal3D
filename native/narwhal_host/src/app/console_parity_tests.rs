@@ -194,6 +194,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "Explode" => "not exploded",
             "What" => "named \"Line1\"",
             "SetObjectName" => "New object name:",
+            "EditText" => "not a text, leader or dimension",
             "ChangeLayer" => "Layer name or path",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",
             "Export" => "Export",

@@ -1074,6 +1074,84 @@ impl Authority {
         }
     }
 
+    /// Insert as a group or as individual objects (the Insert prompt's InsertAs=Group /
+    /// Individual): the file's objects (`path`) or an existing block definition's members
+    /// (`block`), each moved EXACTLY by `xform` (openNURBS / OCCT transform of the geometry
+    /// itself), no block definition left behind for a file. Group puts them in one new
+    /// group "GroupNN". ONE Undo step. Returns how many objects it placed.
+    pub fn insert_loose(
+        &mut self,
+        path: Option<&Path>,
+        block: Option<hd::Id>,
+        xform: [f64; 16],
+        group: bool,
+    ) -> Result<usize, String> {
+        if let Some(p) = path {
+            if !has_ext(p, &["3dm", "narwhal"]) {
+                return Err(format!(
+                    "refused: Insert reads .3dm and .narwhal files, not {}",
+                    p.display()
+                ));
+            }
+        }
+        let layer = self.layer()?;
+        let taken: Vec<String> = self
+            .doc
+            .groups()
+            .iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let name = (1..)
+            .map(|n| format!("Group{n:02}"))
+            .find(|n| !taken.contains(&n.to_lowercase()))
+            .expect("unbounded");
+        let mut t = self.doc.begin("Insert");
+        let e = |e: hd::Error| e.message().to_string();
+        let done = (|| {
+            let ids = match (path, block) {
+                (_, Some(def)) => {
+                    let one = t.insert(def, &xform, layer).map_err(e)?;
+                    t.explode(one).map_err(e)?
+                }
+                (Some(p), None) => {
+                    let ids = t.insert_file(p, None).map_err(e)?;
+                    for id in &ids {
+                        let moved = t.document().transformed_object(*id, &xform).map_err(e)?;
+                        t.replace_object(moved).map_err(e)?;
+                    }
+                    ids
+                }
+                (None, None) => return Err("nothing to insert".to_string()),
+            };
+            if group && !ids.is_empty() {
+                let g = t.add_group(&name).map_err(e)?;
+                for id in &ids {
+                    let mut o = t.document().object(*id).ok_or("no such object")?.clone();
+                    o.attributes.groups.push(g);
+                    t.replace_object(o).map_err(e)?;
+                }
+            }
+            Ok::<_, String>(ids.len())
+        })();
+        match done {
+            Ok(n) => {
+                t.commit();
+                Ok(n)
+            }
+            Err(m) => {
+                t.cancel();
+                Err(m)
+            }
+        }
+    }
+
+    /// Insert one more instance of the existing block definition `def` placed by `xform`.
+    /// ONE Undo step.
+    pub fn insert_block(&mut self, def: hd::Id, xform: [f64; 16]) -> Result<(), String> {
+        let layer = self.layer()?;
+        self.step("Insert", |t| t.insert(def, &xform, layer).map(|_| ()))
+    }
+
     /// Export `ids` by extension: STEP (exact masters only; faceted or master-less objects
     /// are refused by name), or binary STL / OBJ meshed as the app meshes them (document
     /// tolerance, 15 degrees). Returns the app's message for the mesh formats.

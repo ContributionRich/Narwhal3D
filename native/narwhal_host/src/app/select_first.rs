@@ -14,6 +14,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "Select objects for displaying detailed object properties:",
     ),
     ("SetObjectName", "Select objects:"),
+    // OURS prompt.
+    ("EditText", "Select text or dimension to edit:"),
     ("ChangeLayer", "Select objects to change layer:"),
     (
         "ChangeToCurrentLayer",
