@@ -9384,9 +9384,12 @@ impl App {
         let frame = std::cell::OnceCell::new();
         let widget_in =
             |k: usize| self.gumball_widget_in(k, (*frame.get_or_init(|| self.gumball_frame()))?);
+        // A released move that runs on a worker still draws where its drag left it (the
+        // selection is not moved until it commits: the unmoved frame made it jump back).
+        let shown = self.gum.as_ref().or_else(|| self.job_gumball());
         let hover_key = self
             .cursor
-            .filter(|_| self.gum.is_none())
+            .filter(|_| shown.is_none())
             .and_then(|(x, y)| {
                 let k = self.scene.view_at(x, y)?;
                 let cam = &self.scene.views[k].camera;
@@ -9396,7 +9399,7 @@ impl App {
             });
         for k in self.scene.visible_views() {
             let cam = &self.scene.views[k].camera;
-            let widget = match &self.gum {
+            let widget = match shown {
                 Some(g) => {
                     let mut w = g.widget.clone();
                     let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
@@ -9430,7 +9433,7 @@ impl App {
             // under the cursor, draws in gumball.HIGHLIGHT_COLOR.
             // MEASURED today `draw_gumball`: the hover key (handle kind + axis) found in
             // the pane under the cursor highlights that handle in EVERY pane.
-            let key = match &self.gum {
+            let key = match shown {
                 Some(g) => Some((g.kind, g.handle_axis)),
                 None => hover_key,
             };

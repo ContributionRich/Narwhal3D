@@ -291,3 +291,84 @@ fn compare(s: &hd::Object, w: &hd::Object) {
         w.geometry.instance.as_ref().map(|i| i.xform)
     );
 }
+
+/// The drawn Gumball's mean screen point (every visible pane), or None when none is drawn.
+fn gumball_at(a: &mut App) -> Option<(f64, f64)> {
+    a.sync();
+    let segs = &a.hud.marks.gumball;
+    let n = (2 * segs.len()) as f64;
+    (n > 0.0).then(|| {
+        let s = segs
+            .iter()
+            .flat_map(|(_, s)| s.iter())
+            .fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
+        (s.0 / n, s.1 / n)
+    })
+}
+
+/// The owner's report: after a Gumball move of a Library item (kk) the Gumball "bounces
+/// around the screen". In a live session the release moves the exact solid on a worker;
+/// meanwhile the Gumball must stay where the drag left it (not jump back to the unmoved
+/// selection), and it must stay there, frame after frame, once the move commits.
+#[test]
+fn a_moved_library_item_keeps_its_gumball_where_the_drag_left_it() {
+    let file = asset("gumball");
+    let mut a = app();
+    a.async_open = true;
+    a.scene.tessellate_in_background().unwrap();
+    a.background_exact = true;
+    listed(&mut a, &file);
+    a.library_place("part", Some((AT, PLANE)));
+    wait_inserted(&mut a);
+    a.scene.wait_exact();
+    a.exact_arrived();
+    a.scene.selected = vec![0];
+    let start = gumball_at(&mut a).expect("the Gumball shows on the inserted item");
+    let w = a.gumball_widget(a.scene.active).expect("gumball");
+    let h = w
+        .handles
+        .iter()
+        .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+        .expect("move arrow");
+    let line = &h.hot[0];
+    let (x, y) = crate::snap::project(a.scene.camera(), line[line.len() / 2]).unwrap();
+    a.press_with(x, y, false, false);
+    for k in 1..=10 {
+        a.cursor(x + 6.0 * k as f64, y);
+    }
+    let dragged = gumball_at(&mut a).expect("drawn while dragged");
+    assert!(
+        (dragged.0 - start.0).abs() > 20.0,
+        "{start:?} -> {dragged:?}"
+    );
+    a.release(x + 60.0, y);
+    let close = |p: Option<(f64, f64)>, what: &str| {
+        let p = p.unwrap_or_else(|| panic!("{what}: no Gumball drawn"));
+        assert!(
+            (p.0 - dragged.0).abs() < 1.0 && (p.1 - dragged.1).abs() < 1.0,
+            "{what}: the Gumball jumped from {dragged:?} to {p:?}"
+        );
+    };
+    let t = std::time::Instant::now();
+    let mut during = 0;
+    while a.exact_job_running() {
+        assert!(t.elapsed().as_secs() < 60, "the move never finished");
+        close(gumball_at(&mut a), "while the worker moves it");
+        during += 1;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        a.exact_jobs_poll();
+    }
+    assert!(during > 0, "the move ran on its worker");
+    for frame in 0..20 {
+        a.exact_arrived();
+        a.frame_boxes_poll();
+        close(
+            gumball_at(&mut a),
+            &format!("frame {frame} after the commit"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    a.scene.wait_exact();
+    a.exact_arrived();
+    close(gumball_at(&mut a), "once the display settled");
+}
