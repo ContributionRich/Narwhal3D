@@ -2566,6 +2566,11 @@ pub struct Session {
     cplane: CPlane,
     /// `Polygon` family state (#321).
     polygon: PolygonState,
+    /// Scale / Scale2D / Scale1D: the host's remembered factor (the Enter `<default>` at
+    /// "Scale factor or first reference point"); `None`: Enter takes 1.
+    scale_sticky: Option<f64>,
+    /// The factor of the transform this session built (what the host remembers once applied).
+    scale_used: Option<f64>,
     prims: crate::primitives::PrimState,
     /// Box: signed typed length (from "Other corner of base or length:") and width.
     box_length: Option<f64>,
@@ -2790,6 +2795,8 @@ impl Session {
             circle: CircleState::default(),
             cplane: ctx.cplane,
             polygon: PolygonState::default(),
+            scale_sticky: None,
+            scale_used: None,
             prims: crate::primitives::PrimState::default(),
             box_length: None,
             box_width: None,
@@ -3185,6 +3192,7 @@ impl Session {
             State::Awaiting(e) if transition == Transition::Effect => Some(e.clone()),
             _ => None,
         };
+        let scale = self.scale_prompt();
         let prompt = if self.state == State::Active {
             if self.command == Some(CommandId::Polyline) {
                 crate::polyline::prompt(&self.protocol)
@@ -3235,8 +3243,10 @@ impl Session {
                 } else {
                     &[0, 1, 2]
                 };
-                self.protocol
-                    .prompt_with_base_and_options(self.first_prompt(), Some(shown))
+                self.protocol.prompt_with_base_and_options(
+                    scale.as_deref().or_else(|| self.first_prompt()),
+                    Some(shown),
+                )
             } else if let (Some(CommandId::Box), Some(rect)) = (self.command, &self.rectangle) {
                 // A Box mode is chosen before the first point.
                 let shown: &[usize] = if rect.is_started() {
@@ -3254,6 +3264,8 @@ impl Session {
                     self.extrude.prompt(&self.protocol)
                 } else if self.command == Some(CommandId::ArrayLinear) {
                     self.array_linear.prompt(&self.protocol)
+                } else if scale.is_some() {
+                    scale.clone()
                 } else {
                     None
                 };
@@ -3750,8 +3762,9 @@ impl Session {
                         | CommandId::Orient
                         | CommandId::Orient3Pt),
                     ) => {
-                        match self.transform(c) {
-                            Ok(Some((m, defining))) => {
+                        match self.transform_and_factor(c) {
+                            Ok(Some((m, defining, factor))) => {
+                                self.scale_used = factor;
                                 let copy = matches!(
                                     self.protocol.option_value("Copy"),
                                     Some(Value::Bool(true))
@@ -4062,6 +4075,41 @@ impl Session {
         .flatten()
     }
 
+    /// Set the host's remembered scale factor for a Scale-family session: the Enter
+    /// `<default>` at "Scale factor or first reference point" (MEASURED help: the factor
+    /// used becomes the next default of that scale command).
+    pub fn set_scale_sticky(&self, factor: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if !self.command.is_some_and(CommandId::is_scale_family) {
+            return Err(Error::Unsupported);
+        }
+        if !(factor.is_finite() && factor != 0.0) {
+            return Err(Error::Malformed);
+        }
+        let mut next = self.clone();
+        next.scale_sticky = Some(factor);
+        Ok(next)
+    }
+
+    /// The factor a Scale-family session remembers once its pending effect applies.
+    pub fn scale_remembers(&self) -> Option<f64> {
+        match &self.state {
+            State::Awaiting(_) => self.scale_used,
+            _ => None,
+        }
+    }
+
+    /// "Scale factor or first reference point <f>:" while a remembered factor applies.
+    fn scale_prompt(&self) -> Option<String> {
+        let f = self.scale_sticky?;
+        (self.command.is_some_and(CommandId::is_scale_family)
+            && self.protocol.step_index == 2
+            && !self.awaiting_second)
+            .then(|| format!("Scale factor or first reference point <{f}>:"))
+    }
+
     /// The radius Circle remembers for its next `<default>` once this effect applies:
     /// MEASURED `_StickySizeMixin._feed` records only the plain flow's typed or picked
     /// size (not 2Point/3Point/Vertical).
@@ -4146,11 +4194,20 @@ impl Session {
         &self,
         command: CommandId,
     ) -> Result<Option<([[f64; 3]; 4], Vec<[f64; 3]>)>, String> {
+        Ok(self.transform_and_factor(command)?.map(|(m, d, _)| (m, d)))
+    }
+
+    /// [`Self::transform`] and, for the Scale family, the factor it applied.
+    fn transform_and_factor(
+        &self,
+        command: CommandId,
+    ) -> Result<Option<TransformAndFactor>, String> {
         let point = |i: usize| match self.protocol.args.get(i) {
             Some(Arg::Point(p)) => *p,
             _ => unreachable!("a transform's anchor step is a point"),
         };
         let z = self.normal;
+        let mut factor = None;
         let (matrix, defining) = match command {
             CommandId::Rotate => {
                 let origin = point(1);
@@ -4195,6 +4252,7 @@ impl Session {
                 if f == 0.0 {
                     return Err("a scale factor of 0 would collapse the objects to a point".into());
                 }
+                factor = Some(f);
                 (scaling(origin, f), Vec::new())
             }
             CommandId::Mirror => {
@@ -4260,6 +4318,7 @@ impl Session {
                         *v = (if r == c { f } else { 0.0 }) + (1.0 - f) * z[r] * z[c];
                     }
                 }
+                factor = Some(f);
                 (affine(m3, origin), Vec::new())
             }
             CommandId::Scale1D => {
@@ -4297,6 +4356,7 @@ impl Session {
                         *v = (if r == c { 1.0 } else { 0.0 }) + (f - 1.0) * d[r] * d[c];
                     }
                 }
+                factor = Some(f);
                 (affine(m3, origin), Vec::new())
             }
             CommandId::Rotate3D => {
@@ -4340,7 +4400,7 @@ impl Session {
         if !matrix.iter().flatten().all(|v| v.is_finite()) {
             return Err("the transform is not finite".into()); // OURS
         }
-        Ok(Some((matrix, defining)))
+        Ok(Some((matrix, defining, factor)))
     }
 
     /// Scale1D after a typed factor: the added step is "Scale direction", not a reference.
@@ -5504,6 +5564,9 @@ impl Session {
             Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
             // MEASURED `CurveCmd._recorded`: the degree persists after a commit.
             Some(CommandId::Curve) => &["Degree"],
+            // MEASURED (live): NumSides persists after a committed polygon, not after Esc.
+            // Mode memory is unconfirmed, so it is not remembered.
+            Some(CommandId::Polygon) => &["NumSides"],
             _ => &[],
         }
     }
@@ -5527,6 +5590,9 @@ impl Session {
         let mut next = self;
         for (name, value) in wanted {
             next.protocol.set_option_value(name, value.clone());
+        }
+        if next.command == Some(CommandId::Polygon) {
+            next.polygon.sync_num_sides(&mut next.protocol);
         }
         let message = (!reply.message.is_empty()).then(|| reply.message.clone());
         let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
@@ -6848,14 +6914,16 @@ impl Session {
             let step = next.second_reference(input, ctx);
             return Ok(next.after(request, step));
         }
-        // The host substitutes its sticky Scale factor as text; a fresh native session defaults to 1.
+        // Enter takes the host's remembered factor (`set_scale_sticky`), else 1. Rust's
+        // shortest round-trip formatting feeds the exact remembered value.
         let blank = matches!(input, Input::Enter)
             || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
         if self.command.is_some_and(CommandId::is_scale_family)
             && self.protocol.step_index == 2
             && blank
         {
-            let step = next.protocol.feed_text("1", ctx);
+            let factor = format!("{}", self.scale_sticky.unwrap_or(1.0));
+            let step = next.protocol.feed_text(&factor, ctx);
             return Ok(next.after(request, step));
         }
         // MEASURED `OrientCmd._enter_default` (research_all_13 #097): Enter at
@@ -9499,6 +9567,9 @@ fn canonical_count(text: &str) -> Option<usize> {
 fn valid_text(text: &str) -> bool {
     text.len() <= MAX_TEXT && !text.contains('\0')
 }
+
+/// A transform matrix (columns), its defining points, and a Scale-family factor.
+type TransformAndFactor = ([[f64; 3]; 4], Vec<[f64; 3]>, Option<f64>);
 
 /// A completed session's command and sticky option values.
 pub type StickyUpdate = (CommandId, Vec<(&'static str, Value)>);
