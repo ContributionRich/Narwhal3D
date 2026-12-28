@@ -95,6 +95,8 @@ mod meshcmds;
 mod moments;
 mod move_bg;
 mod move_hole;
+#[cfg(all(test, feature = "exact"))]
+mod copy_source_tests;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
@@ -1624,9 +1626,9 @@ fn copy_each(
         for (id, g, _) in &originals {
             let mut g = g.clone();
             geom::transform(&mut g, m)?;
-            if !matches!(g, Geometry::Solid(_)) {
-                sources.push((narwhal_host_document::Id(*id), *m));
-            }
+            // Every copy, solid or not, names ITS OWN source (in copy order): the
+            // authority pairs added objects with this queue one for one.
+            sources.push((narwhal_host_document::Id(*id), *m));
             copies.push(g);
         }
     }
