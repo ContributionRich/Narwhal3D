@@ -1,5 +1,7 @@
 # Native input events, timer pump and modal routing (#216 / blocker A3)
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Status: design note plus the implemented opt-in input-event service (section 4).
 Measured at public commit `35e59132`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).

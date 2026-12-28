@@ -1,5 +1,7 @@
 # Imported-solid editing, snapshot persistence and Rust UI acceptance
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Source checkpoint after0.4.13; published package assets are unchanged.
 
 ## Correctness scope

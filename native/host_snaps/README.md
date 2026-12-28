@@ -1,5 +1,7 @@
 # host_snaps -- object snaps (Osnap) for the native host
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 GPL-3.0-or-later. Pure Rust, depends only on `pure_core` (no C ABI feature).
 Snapping returns a location; it never changes document geometry.
 

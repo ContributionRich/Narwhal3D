@@ -1,5 +1,7 @@
 # narwhal-picture-trace
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 The Narwhal 3D picture tracer behind the **TracePicture** command, packaged so another
 program can use it.
 Give it an image and its printed size. It returns closed Bézier cut lines around the

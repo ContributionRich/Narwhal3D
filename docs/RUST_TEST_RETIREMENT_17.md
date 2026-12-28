@@ -1,5 +1,7 @@
 # Retired Python test engines: first Rust coverage transfer
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Replaced Python engines belong in local ignored archives, not public executable
 reference modules. This checkpoint removes the published alias and unit reference
 engines and avoids publishing the newly prepared interpolation reference. Their

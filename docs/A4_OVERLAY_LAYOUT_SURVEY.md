@@ -1,5 +1,7 @@
 # A4 survey: overlay and layout decisions still computed in Python
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Base: 6dae8c8e. Scope: what Python still DECIDES (geometry of boxes, hit tests,
 what to draw where) for the viewport/window overlays and the shell layout. Painting
 itself is already native on Linux (A4 painter rounds 1-4: draw-list ABI 4,

@@ -1,5 +1,7 @@
 # Rust test retirement 19 — shared integration lane
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 ## Scope and ownership
 
 This lane changes only `scripts/check_pure_core.py`,

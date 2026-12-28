@@ -1,5 +1,7 @@
 # Persistent UI ownership and interaction regression review
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../technical-reference.md).
+
 ## Changes
 
 - Shared text editing now uses a persistent Rust owner for text, caret, selection,

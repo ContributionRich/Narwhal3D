@@ -1,5 +1,7 @@
 # Required native vector/DXF encoding and Tween computation
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 These are source changes after the published 0.4.13 packages. Rebuild/stage matching natives; no existing release asset is relabeled or replaced.
 
 ## Replaced computation

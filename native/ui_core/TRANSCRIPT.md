@@ -1,5 +1,7 @@
 # Persistent command transcript — additive ABI 1
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 Round07, reviewed source baseline `50267dd6`. This owns **command-line text**, not
 Undo, parametric history, document content revisions, selection or approval authority.
 Editor ABI1/State88 and popup ABI1 layouts/exports remain unchanged.

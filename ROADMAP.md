@@ -20,15 +20,14 @@ Every phase follows these rules:
 
 The current application provides:
 
-- four model viewports with Wireframe, Shaded, and Rendered modes;
+- four model viewports with shaded, wireframe, ghosted, X-ray, rendered and line-drawing display modes;
 - a command line with prompts, options, typed coordinates, selection, object snaps, and history;
-- fifteen original menu groups exposing all currently registered commands;
-- fifteen desktop toolbar tabs, a 37-cell left tool palette, and linked command flyouts;
+- menus, toolbar tabs, a left tool palette and linked command flyouts;
 - layers, object properties inspection, display controls, and local/GitHub bug reporting;
 - exact NURBS curves, analytic primitives, exact solid operations through Open CASCADE, and display-only tessellation;
-- `.3dm`, STEP, DXF, SVG, optional TraceDraw-backed CorelDRAW, PDF/AI, OBJ, and STL workflows within documented limits;
+- `.3dm`, STEP, IGES export, DXF, SVG, CorelDRAW, PDF/AI, OBJ, and STL workflows within documented limits;
 - undo/redo, groups, autosave, recovery, recent files, units, and atomic save paths;
-- a verified Linux x86_64 AppImage release process.
+- Linux, Windows and experimental macOS builds of the native Rust application.
 
 This is a substantial preview, not feature parity. See [docs/gaps.md](docs/gaps.md).
 
@@ -45,7 +44,7 @@ This is a substantial preview, not feature parity. See [docs/gaps.md](docs/gaps.
 - Focused issue forms for bugs, commands, UI/accessibility, performance, import/export, and feature proposals.
 - Pull-request checklist covering tests, mutation testing, geometry exactness, privacy, accessibility, and platform effects.
 - Consistent labels, milestones, and a public GitHub Project organized by area, priority, effort, and status.
-- Required CI for public-tree audit, Python compilation, pure tests, headless integration, and Linux GUI smoke tests.
+- Required CI for public-tree audit, Rust builds and tests, headless integration, and Linux GUI smoke tests.
 - Original or clearly licensed assets with attribution and source files.
 
 ### Exit criteria
@@ -181,7 +180,7 @@ This is a substantial preview, not feature parity. See [docs/gaps.md](docs/gaps.
 - responsive overflow for toolbar tabs, status panes, and narrow docks;
 - scrollable panel bodies and resizable/floating panel architecture;
 - full keyboard navigation and visible focus for all custom controls;
-- semantic accessibility strategy for GPU-drawn controls, with documented host-runtime limitations;
+- semantic accessibility strategy for GPU-drawn controls, with documented limitations;
 - high-contrast and scalable interface modes;
 - public screenshot matrix for window sizes, scales, display modes, focus/hover/disabled states, and supported display servers.
 
@@ -203,7 +202,7 @@ This is a substantial preview, not feature parity. See [docs/gaps.md](docs/gaps.
 - exact STEP support for solids, shells, surfaces, wires, colors/layers where supported, and fresh-process round trips;
 - exact `.3dm` multi-face solid persistence strategy with no runtime compilation or download;
 - richer DXF entities, blocks, text, styles, bulged polylines, and import/export options;
-- optional IGES/DWG paths only after licensing, geometry, units, and round-trip behavior are supportable;
+- optional IGES import and DWG paths only after licensing, geometry, units, and round-trip behavior are supportable;
 - complete print workflow: paper destinations, window selection, margins, positioning, line types, layouts, silhouettes, points, meshes, and text;
 - verified app-local converter bundle or explicit feature unavailability;
 - atomic failure with no partial output.
@@ -254,37 +253,26 @@ This is a substantial preview, not feature parity. See [docs/gaps.md](docs/gaps.
 ### Exit criteria
 
 - A clean build environment reproduces and verifies a publishable artifact.
-- No host application, system Python, or undeclared system converter is required.
+- No host application, interpreter, or undeclared system converter is required.
 
 ---
 
-## Phase 10 — Cross-platform and native integration
+## Phase 10 — Cross-platform maturity
 
-**Goal:** deliver one cohesive application on Linux and Windows, then remove add-on-style bootstrapping.
+**Goal:** deliver one cohesive application on Linux, Windows and macOS.
 
 ### Platform abstraction
 
 Create stable services for resource discovery, user directories, file associations, URL/folder opening, clipboard, modifiers, theme/scale, crash logs, and optional integrations.
 
+### Windows and macOS
 
-### Windows
-
-- signed Windows installer and portable build;
+- signed Windows installer and portable build, and a notarized macOS build;
 - native file associations, paths, scaling, menus, shortcuts, trackpads, and permission handling;
 - platform-specific GPU and input validation.
 
-### Native migration
-
-1. Freeze behavioral contracts in public tests.
-2. Move identity, lifecycle, menus, key routing, and platform services into the native source tree.
-3. Move custom drawing and accessibility semantics behind native interfaces.
-4. Move frame-critical viewport/event paths.
-5. Move command orchestration after behavior is fully covered.
-6. Contribute to the native host only: new features, fixes and tests are Rust; Python and Blender-host code accept removals only, and tests and tooling move to Rust as well.
-
 ### Exit criteria
 
-- Shipping builds no longer depend on add-on-style startup.
 - Supported platforms share the same document, command, exactness, and release contracts.
 
 ---
@@ -294,7 +282,7 @@ Create stable services for resource discovery, user directories, file associatio
 A stable major release must pass:
 
 - public provenance and asset audit;
-- Python/native compilation and static checks;
+- native compilation and static checks;
 - complete command and option classification;
 - exact geometry representation, validity, airtightness, coherence, and fresh-process round trip;
 - unit and mass-property verification;

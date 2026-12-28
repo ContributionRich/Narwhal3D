@@ -1,5 +1,7 @@
 # PDF reference Pictures (Linux)
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 This helper rasterizes PDF page **1 only** through source-pinned sibling Poppler
 `pdfinfo` and `pdftoppm` in the Linux application payload; it is not PDF vector/geometry import. Picture announces page1/total and
 how many pages were omitted. PNG/JPEG behavior is unchanged. PDF JavaScript, URL

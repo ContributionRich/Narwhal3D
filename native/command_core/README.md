@@ -1,5 +1,7 @@
 # Narwhal command core — native command sessions, ABI 1
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 This crate holds the #203 session engine and versioned C ABI, plus the implemented
 subset of the shared #205 command protocol. One production command is activated: `Point`
 runs its protocol here, and Python performs only its document effect (see "Point

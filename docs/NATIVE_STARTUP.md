@@ -1,5 +1,7 @@
 # Native startup entry (blocker A6, issue #218)
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Status: design note plus the first implemented slice (section 3). Measured on public
 main `35e59132`.
 

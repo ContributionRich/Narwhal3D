@@ -55,10 +55,7 @@ point placement, but after popup/chrome decisions.
 
 **OURS feature policy, not claimed reference-application parity:** the View-options menu entry,
 a title-height top-right reservation, and axis-centre grid alignment implement
-#1099's stated contract. McNeel's local `commands/setview.htm` describes standard
-views and configurable projection/CPlane reset; `commands/cplane.htm` describes
-independent per-viewport construction planes. Neither is evidence of reference-application
-implementing this project's cube or its exact interaction policy.
+#1099's stated contract.
 
 Qualification and known integration boundary:
 [`VIEW_CUBE_QUALIFICATION.md`](../native/narwhal_host/VIEW_CUBE_QUALIFICATION.md).

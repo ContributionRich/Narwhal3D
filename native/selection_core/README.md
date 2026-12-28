@@ -1,5 +1,7 @@
 # Narwhal selection-core feasibility pilot
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 This dependency-free Rust crate implements native acceleration for two existing,
 display-only selection operations:
 

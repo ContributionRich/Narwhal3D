@@ -1,5 +1,7 @@
 # Native source tools
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 Rust owns publication selection, privacy/license admission, dependency closure,
 root-history export, and the pure-core qualification driver. Build from the
 locked source with `scripts/source_tools.sh`; no Python bootstrap engine is used.

@@ -1,5 +1,7 @@
 # Library
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 The **Library** tab sits between **Bug Report** and **AI Assistant**. It is a
 user-managed collection, separate from the current document. It starts empty;
 there are no demo objects or simulated placement actions.
@@ -78,7 +80,7 @@ without altering it.
 
 The panel is native application UI, not the supplied HTML concept embedded into
 the product. Rust owns catalogue, validation, search/sort, packaging and grid layout;
-Python is Blender/UI and exact-geometry host integration.
+Exact geometry stays in Open CASCADE and openNURBS.
 
 ### Preview refresh and safe removal
 

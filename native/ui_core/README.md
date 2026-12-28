@@ -1,5 +1,7 @@
 # Persistent shared editor core — development ABI 1
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 **Editor, popup and transcript require native support. Layout is not activated.**
 The shared `narwhal3d.textfield.TextField` uses a persistent Rust owner. Missing or
 incompatible libraries and unsupported input/interpreter domains fail explicitly;

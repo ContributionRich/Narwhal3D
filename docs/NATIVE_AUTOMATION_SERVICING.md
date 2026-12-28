@@ -1,5 +1,7 @@
 # Native automation servicing (blocker A7)
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Status: design note plus the implemented slice (section 4), now the Linux default
 (section 4a, the A7 flip). The rows of section 1 that name `automation_bridge.py`
 describe the retired Python timer path and are kept as history.

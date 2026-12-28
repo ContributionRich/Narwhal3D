@@ -1,5 +1,7 @@
 # Workspaces, docking, palette and Hi-DPI
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Status: layout document and docking geometry implemented
 (`native/ui_core/src/workspace_layout.rs`), and the native host saves and opens
 workspaces with the `Workspace` command (below). Moving single panels to other

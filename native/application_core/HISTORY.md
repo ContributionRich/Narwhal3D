@@ -1,5 +1,7 @@
 # Persistent document history — implementation contract
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 This adds a history service to application-core without changing metadata ABI1.
 Python retains opaque geometry payloads. Rust owns timeline/order/grouping, record
 metadata, payload reference accounting and navigation transactions. No PyObject

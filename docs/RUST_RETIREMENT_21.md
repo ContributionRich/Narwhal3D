@@ -1,5 +1,7 @@
 # Required native interpolation, coil planning and STL I/O
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 This source checkpoint retires duplicate Python computation. It does not change published 0.4.13 packages; rebuild/stage matching native libraries for source use.
 
 ## Ownership

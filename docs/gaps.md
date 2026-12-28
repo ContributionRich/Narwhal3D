@@ -16,10 +16,10 @@ A visible command or control must not imply behavior that does not exist.
 | Prompt-driven command runtime | Partial | Complete nested/transparent command behavior, consistent option defaults, and full interruption/repeat semantics |
 | Command autocomplete/history | Partial | Searchable command browser, persistent usage ranking, discoverable status and documentation |
 | Aliases | Partial | Unify editor/import/export state with runtime resolution; persist atomically |
-| Macros | Partial | Execute the existing plan model with pauses, cancellation, Enter variants, nesting, and deterministic recovery |
+| Macros | Partial | Execute the plan model with pauses, cancellation, Enter variants, nesting, and deterministic recovery |
 | Scripting/extension API | Deferred | Define only after native boundaries and versioning policy stabilize |
 | In-app AI assistant | Partial | Bounded typed exact batches, stable-UUID edits, inspection, Review/Build and separate local image/export approval are implemented in current source. General layer/group control, broader resumability, robust whale/taco aesthetics and physical HTTP cancellation remain incomplete. See [assistant limits](technical-reference.md#ai-assistant-and-mcp). |
-| External MCP server | Partial | Unix-only; nine read-only tools by default, explicit --modeling opt-in adds reviewed modeling/inspection and locally approved export. Each launch starts a new app; existing-instance attachment and MCP screenshot-sharing parity remain unsupported. See [MCP launch scope](technical-reference.md#ai-assistant-and-mcp). |
+| External MCP server | Partial | Unix-only; read-only tools by default, explicit --modeling opt-in adds reviewed modeling/inspection and locally approved export. Each launch starts a new app; existing-instance attachment and MCP screenshot-sharing parity remain unsupported. See [MCP launch scope](technical-reference.md#ai-assistant-and-mcp). |
 
 ## Files and document services
 
@@ -32,7 +32,7 @@ A visible command or control must not imply behavior that does not exist.
 | Object/document user text | Partial | Editable panels, aggregate edits, import/export/match UI |
 | Units and tolerance | Partial | Layout units, angle tolerance, custom units, precision/display settings |
 | User settings | Partial | One versioned atomic store for UI, aliases, recent files, templates, and preferences |
-| Blocks/managers | Missing | Data model, references, editing, manager UI, persistence, import/export |
+| Blocks/managers | Partial | Block creation, editing, replacement and a manager exist; linked blocks and fuller manager options remain |
 
 ## Layers, properties, groups, and selection
 
@@ -42,7 +42,7 @@ A visible command or control must not imply behavior that does not exist.
 | Layer states | Partial | Save/reopen persistence, import, conflict policy, complete panel |
 | Object Properties | Partial | Editing/apply actions, multi-selection writes, complete supported-field persistence |
 | Groups | Partial | Complete nested/overlapping workflows and remaining convenience commands |
-| Selection | Partial | Additional geometry/property filters, lasso/brush/fence/volume selection, richer subobject selection |
+| Selection | Partial | Additional geometry/property filters, lasso/brush/fence and more volume selection, richer subobject selection |
 | Visibility/locking | Partial | Swap/isolate-lock families and per-detail/layer visibility workflows |
 
 ## Curve creation
@@ -52,10 +52,7 @@ Implemented default paths include points, lines, polylines, control-point and in
 Remaining work includes:
 
 - alternate line, circle, arc, ellipse, rectangle, polygon, and conic construction modes;
-- fitted/smoothed/fair curves;
-
-- curve tweening and symmetry;
-- rail-based revolve and planar curve-region operations.
+- deeper options for fitting, fairing, tweening, symmetry and planar curve-region operations.
 
 ## Curve editing
 
@@ -66,7 +63,7 @@ Remaining work includes:
 | Extend | Partial | Boundary-object, start/end picking, smooth/curvature extension, surface/edge variants |
 | Fillet/chamfer/blend | Partial | Arbitrary picked locations, complex topology, richer continuity and interactive handles |
 | Split/trim/intersect | Partial | Surface/polysurface breadth, overlaps, loops, infinite cutters, exact intersection output |
-| Rebuild/degree/knots | Partial | Surfaces, degree reduction, knot removal, symmetric/automatic modes, fairing |
+| Rebuild/degree/knots | Partial | Surfaces, degree reduction, symmetric/automatic modes |
 | Projection/pull | Partial | Surface targets, view direction, ambiguity/deviation reporting |
 | Divide | Partial | Exact arc-length/chord solving, remainder/split/group/subcurve options |
 | Extraction | Partial | Complete chains, output layers, subobjects, preserved identity |
@@ -78,14 +75,14 @@ Remaining work includes:
 | Planar/edge surfaces | Partial | Wider boundary/topology cases and diagnostics |
 | Loft | Partial | Multiple sections in UI, closed lofts, seams, alignment, style controls, recipes |
 | Sweep | Partial | Multi-section Sweep2, ClosedSweep, Point apexes, ShapeBlending, ChainEdges, UntrimmedMiters (`MaintainHeight` and `RefitRail`/`RefitRails` are implemented) |
-| Revolve | Partial | Complete angle/output/input options, rail revolve, durable exact recipe |
+| Revolve | Partial | Complete angle/output/input options, durable exact recipe |
 | Extrusion | Partial | Remaining output (`Output=SubD`) and tapered smooth-corner (`Corners=Smooth`) options |
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |
 | Surface intersection/trim | Partial | Kernel intersection curves, polysurface trims, periodic seams, tangency/overlap handling |
-| Blend/fillet/match/connect | Missing | The native SurfaceFillet policy core exists in Rust (`pure_core::surface_fillet`): two-set chain validation and propagation, exact rational conic sections and straight-edge fillet patches (never faceted), measured G0/G1/G2, Bezier span policy and end conditions. The exact OCCT chain-fillet construction, the `FilletSrf` command/UI and kernel-backed document output remain |
-| Network/patch | Missing | Tolerance-fitted construction with achieved-deviation reporting |
-| Pull/untrim | Missing command breadth | Trim-aware pull and retained underlying-surface reconstruction |
-| Surface control editing | Missing | Master-aware control-point, degree, knot, rebuild, and fairing operations |
+| Blend/fillet/match/connect | Partial | BlendSrf, MatchSrf, FilletSrf, ChamferSrf, NetworkSrf and Connect exist with limited topology and options; broader chains and continuity control remain |
+| Patch | Missing | Tolerance-fitted construction with achieved-deviation reporting |
+| Pull | Missing | Trim-aware pull |
+| Surface control editing | Partial | Control-point weights and insertion on untrimmed surfaces exist; degree, knot, rebuild and fairing operations remain |
 
 ## Solids and B-rep topology
 
@@ -97,19 +94,18 @@ Remaining work includes:
 | Edge fillet/chamfer | Partial | Variable/asymmetric values, chains, setback/corner controls, exact preview and editing |
 | Move face/edge | Partial | More analytic/topological cases, multiple compatible faces, boundary constraints |
 | Push/pull | Partial | Inner loops, holes, curved faces, robust topology remapping |
-| Bend/twist/taper/flow | Partial | Taper of solids, trimmed surfaces and polysurfaces; solids bend only as rigid objects; exact or explicitly tolerance-fitted geometry, never viewport-vertex deformation |
+| Bend/twist/taper/flow | Partial | Twist; taper of solids, trimmed surfaces and polysurfaces; solids bend only as rigid objects; exact or explicitly tolerance-fitted geometry, never viewport-vertex deformation |
 | Repair/validation | Missing UI/commands | Manifold, orientation, self-intersection, tolerance, feature-size diagnostics |
 
 ## Mesh domain
 
-Current mesh support focuses on import, display, and export. Missing:
+Mesh primitives (box, sphere, ellipsoid, cylinder, cone, truncated cone, torus, plane), meshes from
+lines and polylines, hole filling, normal repair, triangulation and degenerate-face clean-up exist.
+Missing or incomplete:
 
 - explicit exact-geometry-to-mesh conversion controls;
-- mesh primitives;
-- validity/manifold inspection;
-- weld/unweld, normals, hole repair, orientation repair;
-- split and booleans;
-- triangulate, reduce, remesh, smoothing, and quad workflows;
+- validity/manifold inspection and weld/unweld;
+- mesh booleans, reduce, remesh, smoothing, and quad workflows;
 - print-preparation checks;
 - analytic recognition only with measured deviation and user confirmation.
 
@@ -129,12 +125,11 @@ Required before activation:
 
 ## Drafting and layouts
 
-Status: **Mostly missing**.
+Status: **Partial**. Text, leaders, dimensions and hatches exist with limited options.
 
-- text and multiline text;
-- dimensions and annotation styles;
-- leaders and tables;
-- hatches and patterns;
+Missing:
+
+- annotation style editing and tables;
 - model/paper layouts and detail views;
 - title blocks, print scales, page setup, and layout plotting.
 
@@ -143,11 +138,11 @@ Status: **Mostly missing**.
 | Capability | Status | Remaining work |
 |---|---|---|
 | Wireframe/Shaded/Rendered viewport modes | Partial | Additional settings, saved presets, consistent reset behavior |
-| Ghosted/X-Ray | Partial | Ghosted implemented via Rust shading policy (`OURS:` alpha/overlay values) and Picture display support; true X-Ray (opaque shading with curves, points, and isocurves visible through surfaces) remains refused as "not implemented yet" |
-| Diagnostic display (Diffuse, Chrome, Zebra, Curvature, Min Radius) | Missing | The Rust catalog registers the modes with their shader parameters and color ramps (`native/pure_core/src/display_modes.rs`, #1119), off by default; the native host still has to enable and draw them. Curvature and Min Radius are approximate tessellation display only, never a measurement path (exact curvature is #978/#1077) |
+| Ghosted/X-Ray/Technical/Pen/Artistic | Partial | Implemented as viewport modes; settings and presets remain. Arctic and Raytraced are refused as not implemented |
+| Diagnostic display (Diffuse, Chrome, Zebra, Curvature, Min Radius) | Missing | Modes and shader parameters are registered but not drawn; curvature display would be approximate, never a measurement |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |
-| View capture | Partial | The native host writes a PNG at a typed width and height (#1137); clipboard capture, other formats, scale, transparent background and grid/axes options remain |
+| View capture | Partial | PNG to file at a typed size and copy to the clipboard; other formats, scale, transparency and grid/axes options remain |
 
 ## Viewports and navigation
 
@@ -186,28 +181,28 @@ Viewport layout/state-machine work is deferred until it has dedicated integratio
 | Area | Status | Remaining work |
 |---|---|---|
 | `.narwhal` project | Initial v1 | Exact masters, metadata, checksums and atomic Save/Open are built in; compression, embedded external picture assets and forward migration tooling remain |
-| `.3dm` interchange | Partial | Read/Open/Import/Export remain; the Linux and Windows packages bundle the exact multi-face helper; broader metadata policy remains |
+| `.3dm` interchange | Partial | Read/Open/Import/Export remain; the packages bundle an exact multi-face helper where available; broader metadata policy remains |
 | STEP | Partial | Curves, wires, shells, surfaces, assemblies, colors/layers, broader round trips |
 | DXF | Partial | Blocks, text, bulges, styles, richer entities, surfaces/solids, options |
-| SVG/PDF/AI | Partial | Page selection, fill/text policy, portable converter availability |
+| SVG/PDF/AI | Partial | Page selection, text import and fill policy; export is limited to polynomial curves |
 | OBJ/STL | Partial | Unit confirmation/sidecars, explicit deviation reporting, richer mesh options |
-| IGES import, DWG and other formats | Missing/deferred (the native host exports exact IGES) | Licensing, exactness, units, topology, and round-trip contract first |
+| IGES import, DWG and other formats | Missing/deferred (the the application exports exact IGES) | Licensing, exactness, units, topology, and round-trip contract first |
 | Print | Partial | Physical printers, window selection, margins, positioning, line types, layouts, text/mesh/point output |
 
 ## Platform and packaging
 
-Current release targets: Linux x86_64 AppImage and Windows x86_64 portable EXE, both 0.4.12. The Windows EXE is an unsigned portable preview, accepted in a Windows 11 virtual machine with a software OpenGL driver rather than on a physical GPU.
+Current release targets: Linux x86_64 AppImage, Windows x86_64 installer and portable ZIP, and
+experimental macOS builds. None is code-signed.
 
 Missing:
 
 - fully locked native CI build graph;
-- portable archive and Linux arm64;
+- Linux arm64 and a portable Linux archive;
 - X11/Wayland and broader GPU matrix;
 - SBOM, signatures, provenance attestations, and release channels;
-- Windows signed installer/portable build;
-
-- shared platform services for paths, file associations, browser/folder opening, clipboard, themes, scaling, and diagnostics;
-- eventual native integration removing add-on-style startup.
+- signed Windows and notarized macOS builds;
+- Windows external MCP server;
+- shared platform services for paths, file associations, browser/folder opening, clipboard, themes, scaling, and diagnostics.
 
 ## Stable-release definition
 

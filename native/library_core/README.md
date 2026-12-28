@@ -1,5 +1,7 @@
 # Narwhal Library core
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 Rust authority for the user Library: category/asset catalogue, names/IDs, search,
 filtering, sorting, grid layout, immutable asset-file publication, and ZIP package
 validation/import/export. Geometry is opaque; the application uses its exact

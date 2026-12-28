@@ -1,5 +1,7 @@
 # Native helper-layer checkpoint (#1254)
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 ## Production boundary
 
 `preview::TransientPreview` explicitly owns a disposable shaded draw layer, with

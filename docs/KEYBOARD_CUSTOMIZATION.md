@@ -3,7 +3,7 @@
 Status: implemented in the native host. The data model is
 `native/ui_core/src/user_keymap.rs`, the window
 `native/host_chrome/src/panels/keyboard_dialog.rs`, and saving, loading and key presses
-are `native/narwhal_host/src/app/keymap.rs`. The Blender-hosted app has no such window.
+are `native/narwhal_host/src/app/keymap.rs`.
 
 ## Goals
 

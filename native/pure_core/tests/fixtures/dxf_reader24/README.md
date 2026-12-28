@@ -1,5 +1,7 @@
 # Reader24 independent original outcomes
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 Captured from the original `95d92d17` Python **reader**, with its optional native
 route disabled, before retirement. The original reader source SHA-256 and
 source commit are in `capture.json`. No reference parser or private archive is

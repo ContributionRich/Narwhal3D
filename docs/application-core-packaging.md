@@ -1,5 +1,7 @@
 # Application core — platform packaging
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Scope: existing platform build/assemble/verify orchestration and focused packaging
 checks only. This is a **future source-qualified package contract**, not a change
 to published v0.4.8 assets/tags or a claim that a new native package was built.
