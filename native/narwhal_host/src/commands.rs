@@ -424,6 +424,11 @@ impl Runner {
         self.active.as_ref()?.session.bevel_state().ok()
     }
 
+    /// Takes the last name typed into the running command's object set.
+    pub fn pop_pending_multi(&mut self) -> Option<String> {
+        self.active.as_mut()?.session.pop_pending_multi()
+    }
+
     /// The kind of input the running command is prompting for.
     pub fn step_kind(&self) -> Option<StepKind> {
         self.active

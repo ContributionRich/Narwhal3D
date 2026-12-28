@@ -52,7 +52,11 @@ fn a_preselection_joins_at_once_in_selection_order() {
 fn without_a_selection_the_command_asks_and_enter_takes_the_selection() {
     let (s, r) = start(&[]);
     assert_eq!(r.transition, Transition::Prompt);
-    assert_eq!(r.prompt, SELECT_PROMPT);
+    // The pick step offers Undo (it takes back the last pick; the host performs it).
+    assert_eq!(
+        r.prompt,
+        format!("{} ( Undo ):", SELECT_PROMPT.trim_end_matches(':'))
+    );
     let (_, r) = feed(&s, Input::Enter, &["Curve1", "Curve2"]).unwrap();
     assert_eq!(names(&r), strings(&["Curve1", "Curve2"]));
 }

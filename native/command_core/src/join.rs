@@ -11,13 +11,16 @@
 //! recipes kept) -- and publishes the results and the consumed inputs in one Undo record.
 
 use crate::engine::Payload;
-use crate::protocol::{Arg, Descriptor, Protocol, StepKind};
+use crate::protocol::{Arg, Descriptor, OptionKind, OptionSpec, Protocol, StepKind};
 use std::sync::{Arc, OnceLock};
 
 const NAME: &str = "Join";
 pub const SELECT_PROMPT: &str = "Select objects to join:";
 /// MEASURED `JoinCmd.execute`.
 pub const TOO_FEW: &str = "Join: select at least two objects to join";
+/// MEASURED help: "The Undo option removes the last selected object from the join
+/// operation." The host performs it (the clicked picks are its selection).
+pub const UNDO: &str = "Undo";
 
 /// MEASURED `JoinCmd.steps` / `preselect_names` / `cancel_on_empty_set`.
 pub fn descriptor() -> Arc<Descriptor> {
@@ -27,7 +30,11 @@ pub fn descriptor() -> Arc<Descriptor> {
             name: NAME.into(),
             steps: vec![(SELECT_PROMPT.into(), StepKind::ObjectsMulti)],
             variable_points: false,
-            options: Vec::new(),
+            options: vec![OptionSpec {
+                name: UNDO.into(),
+                kind: OptionKind::Mode,
+                default: None,
+            }],
             preselect_names: 1,
             cancel_on_empty_set: true,
             silent_empty_cancel: false,

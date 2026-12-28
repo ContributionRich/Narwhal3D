@@ -472,6 +472,9 @@ pub struct App {
     /// Names typed at the running command's object-set step (Python `_pending_multi`'s
     /// typed entries), checked when Enter ends the set.
     typed_set: Vec<String>,
+    /// Objects clicked into the running command's object set, in pick order (the selection
+    /// itself is kept sorted): Join's Undo option takes the last one back.
+    set_picks: Vec<u32>,
     /// The raised height point of the Box just made (its pick echo).
     box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
@@ -2213,6 +2216,7 @@ impl App {
             pick_for: None,
             pick_resumed: false,
             typed_set: Vec::new(),
+            set_picks: Vec::new(),
             box_top: None,
             recent_store: None,
             print_settings: None,
@@ -5115,6 +5119,7 @@ impl App {
         self.settle_views();
         // A new command starts with no typed object set.
         self.typed_set.clear();
+        self.set_picks.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
         let changed = Changed {
@@ -5643,6 +5648,17 @@ impl App {
                         made.push(Geometry::Curve(line_curve(w[0], w[1])));
                     }
                     remove.push(o.id_string());
+                }
+                // A joined polycurve: one exact curve per segment (a polyline segment into
+                // its lines), cut from its NURBS form at the segments' full knots.
+                Geometry::Curve(c) => {
+                    match polycurve_pieces(self.history.authority.as_ref(), o.id, c) {
+                        Some(parts) => {
+                            made.extend(parts.into_iter().map(Geometry::Curve));
+                            remove.push(o.id_string());
+                        }
+                        None => refused += 1,
+                    }
                 }
                 Geometry::Instance(_) => rest.push(*id),
                 _ => refused += 1,
@@ -6761,6 +6777,14 @@ impl App {
                     let default = line.is_empty().then(|| self.enter_default()).flatten();
                     let set_step = self.runner.step_kind() == Some(StepKind::ObjectsMulti)
                         && default.is_none();
+                    if set_step
+                        && self.runner.active_name() == Some("Join")
+                        && line
+                            .trim()
+                            .eq_ignore_ascii_case(narwhal_command_core::join::UNDO)
+                    {
+                        return self.join_undo_pick();
+                    }
                     if set_step && line.is_empty() {
                         if let Some(c) = self.refuse_unknown_typed_set() {
                             return c;
@@ -7206,6 +7230,33 @@ impl App {
                 .locked
                 .contains(&self.scene.doc.objects[k as usize].id)
         })
+    }
+
+    /// Join's Undo option (MEASURED help: "removes the last selected object from the join
+    /// operation"): the last object clicked into the set leaves the selection, else the
+    /// last name typed into it leaves the set. OURS: clicks are undone before typed names.
+    fn join_undo_pick(&mut self) -> Changed {
+        let msg = if let Some(k) = self.set_picks.pop() {
+            self.scene.selected.retain(|&s| s != k);
+            self.runner.selection = self.selection_names();
+            self.sync();
+            let shown = self.object_display_name(k as usize);
+            format!(
+                "Join: removed {shown} ({} selected)",
+                self.scene.selected.len()
+            )
+        } else if let Some(n) = self.typed_set.pop() {
+            self.runner.pop_pending_multi();
+            format!("Join: removed {n} ({} typed)", self.typed_set.len())
+        } else {
+            "Join: there is no selected object to undo".into()
+        };
+        self.hud.cmd.message(msg);
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
     }
 
     /// Names of the selected objects.
@@ -8003,8 +8054,10 @@ impl App {
                     Some(k) if self.runner.step_kind() == Some(StepKind::ObjectsMulti) => {
                         if let Some(at) = self.scene.selected.iter().position(|&s| s == k) {
                             self.scene.selected.remove(at);
+                            self.set_picks.retain(|&p| p != k);
                         } else {
                             self.scene.selected.push(k);
+                            self.set_picks.push(k);
                             self.scene.selected.sort_unstable();
                         }
                         self.runner.selection = self.selection_names();
@@ -19816,6 +19869,58 @@ mod prompt_leak_tests;
 /// Per frame row: the world axis it reads and its sign.
 type AxisRows = [(usize, f64); 3];
 const IDENTITY_ROWS: AxisRows = [(0, 1.0), (1, 1.0), (2, 1.0)];
+
+/// The exact segments of a joined polycurve (MEASURED help: a polycurve explodes into
+/// single segment curves, a polyline into its lines), cut from its NURBS form at each
+/// leaf's end by knot partition only. `None` for anything but a polycurve of two or more
+/// leaves, or when a segment end is not a full knot of the NURBS form (never approximated).
+fn polycurve_pieces(
+    auth: Option<&crate::authority::Authority>,
+    id: [u8; 16],
+    c: &crate::document::NurbsCurve,
+) -> Option<Vec<crate::document::NurbsCurve>> {
+    let auth = auth?;
+    let hid = narwhal_host_document::Id(id);
+    if auth.doc.object(hid)?.geometry.class != "ON_PolyCurve" {
+        return None;
+    }
+    let archive = auth.doc.geometry_archive(hid).ok()?;
+    let leaves = narwhal_host_document::display::polycurve_leaves(&archive).ok()?;
+    if leaves.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut rest = c.clone();
+    for (i, leaf) in leaves.iter().enumerate() {
+        let piece = if i + 1 < leaves.len() {
+            let (l, r) = crate::geom::split_at_full_knot(&rest, leaf.domain[1])?;
+            rest = r;
+            l
+        } else {
+            rest.clone()
+        };
+        if leaf.degree == 1 && piece.order > 2 {
+            // A line or polyline leaf drawn at the polycurve's degree: its vertices are
+            // the CVs at the piece's ends and full knots, each span an exact line.
+            let mut cut = piece;
+            for u in crate::geom::full_knots(&cut.clone()) {
+                let (l, r) = crate::geom::split_at_full_knot(&cut, u)?;
+                out.push(line_of_ends(&l));
+                cut = r;
+            }
+            out.push(line_of_ends(&cut));
+        } else {
+            out.push(piece);
+        }
+    }
+    Some(out)
+}
+
+fn line_of_ends(c: &crate::document::NurbsCurve) -> crate::document::NurbsCurve {
+    let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+    let n = c.cvs.len();
+    line_curve(at(&c.cvs[..4]), at(&c.cvs[n - 4..]))
+}
 
 /// Frame rows (world -> frame) that are a signed permutation of the world axes (every
 /// entry exactly 0 or +-1): the world CPlanes and views. `None` for any other turn.
