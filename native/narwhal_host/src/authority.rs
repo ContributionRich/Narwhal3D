@@ -625,6 +625,10 @@ impl Authority {
         let mut moves = std::mem::take(&mut self.prepared_moves);
         let layer = self.layer()?;
         let mut objects = Vec::new();
+        // Copies (by `objects` index) with the transform that made them: their source's
+        // groups are swapped for NEW groups, one per (source group, transform) (OURS spec,
+        // as the reference application: a copy of a group is a new group).
+        let mut regroup: Vec<(usize, [u64; 16])> = Vec::new();
         for o in added {
             let id = hd::Id(o.id);
             let shift = each
@@ -680,8 +684,30 @@ impl Authority {
                 }
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
+                    regroup.push((objects.len(), m.map(f64::to_bits)));
                     // A copy keeps its source's attributes (layer included), as the reference application's.
-                    self.doc.transformed_object(from, &m).map_err(err)?
+                    match &o.geometry {
+                        // A solid copy: its transformed recipe/master, with ITS source's
+                        // attributes (not the current layer's defaults).
+                        Geometry::Solid(source) => {
+                            let attributes = self
+                                .doc
+                                .object(from)
+                                .ok_or("a copy's source is gone")?
+                                .attributes
+                                .clone();
+                            let mut new = match prepared.iter().position(|(s, _)| s == source) {
+                                Some(k) => {
+                                    let p = prepared.swap_remove(k).1;
+                                    self.doc.place_prepared(p, attributes.layer).map_err(err)?
+                                }
+                                None => self.master_object(source, attributes.layer)?,
+                            };
+                            new.attributes = attributes;
+                            new
+                        }
+                        _ => self.doc.transformed_object(from, &m).map_err(err)?,
+                    }
                 }
                 (None, _) if matches!(o.geometry, Geometry::Solid(_)) => {
                     let Geometry::Solid(source) = &o.geometry else {
@@ -737,7 +763,35 @@ impl Authority {
         for g in &groups {
             gids.push(t.add_group(g).map_err(err)?);
         }
-        for mut object in objects {
+        let mut fresh: std::collections::HashMap<(hd::Id, [u64; 16]), hd::Id> =
+            Default::default();
+        let mut taken: std::collections::HashSet<String> = t
+            .document()
+            .groups()
+            .iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        for (k, mut object) in objects.into_iter().enumerate() {
+            if let Some((_, m)) = regroup.iter().find(|(i, _)| *i == k) {
+                let mut groups = Vec::new();
+                for g in std::mem::take(&mut object.attributes.groups) {
+                    let id = match fresh.get(&(g, *m)) {
+                        Some(id) => *id,
+                        None => {
+                            let name = (1..)
+                                .map(|n| format!("Group{n:02}"))
+                                .find(|n| !taken.contains(&n.to_lowercase()))
+                                .expect("unbounded");
+                            taken.insert(name.to_lowercase());
+                            let id = t.add_group(&name).map_err(err)?;
+                            fresh.insert((g, *m), id);
+                            id
+                        }
+                    };
+                    groups.push(id);
+                }
+                object.attributes.groups = groups;
+            }
             if t.document().object(object.id).is_some() {
                 t.replace_object(object).map_err(err)?;
             } else {

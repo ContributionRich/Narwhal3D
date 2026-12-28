@@ -235,9 +235,9 @@ impl App {
             color = o.color;
             let mut g = o.geometry.clone();
             crate::geom::transform(&mut g, m)?;
-            if !matches!(g, Geometry::Solid(_)) {
-                sources.push((*id, *m));
-            }
+            // Every copy, solid or not, names ITS OWN source (in copy order): the
+            // authority pairs added objects with this queue one for one.
+            sources.push((*id, *m));
             copies.push(g);
         }
         if let Some(a) = self.history.authority.as_mut() {
