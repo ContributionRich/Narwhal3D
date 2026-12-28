@@ -156,6 +156,27 @@ pub fn validate_num_sides(value: f64) -> Result<u32, String> {
 }
 
 impl PolygonState {
+    /// The options listed at the current step, in prompt order. MEASURED: the centre
+    /// prompts list [`SHOWN_OPTIONS`]; `Corner of polygon` / `Midpoint of polygon edge`
+    /// list `( NumSides  Mode )`; `Center of star ( NumSides  Vertical  AroundCurve )`,
+    /// then `( NumSides )` at the corner and second-radius prompts. Edge (help: `Flip`
+    /// flips the polygon about the edge being drawn): DERIVED from the Star route --
+    /// `( NumSides  Flip  Vertical  AroundCurve )` at the start, `( NumSides  Flip )` at
+    /// the end. Hidden options still answer when typed.
+    pub fn shown_options(&self, protocol: &Protocol) -> &'static [usize] {
+        if self.awaiting_star_inner {
+            return &[OPT_NUM_SIDES];
+        }
+        match (self.variant, protocol.step_index) {
+            (Variant::Center, 0) => &SHOWN_OPTIONS,
+            (Variant::Center, _) => &[OPT_NUM_SIDES, OPT_MODE],
+            (Variant::Star, 0) => &[OPT_NUM_SIDES, OPT_VERTICAL, OPT_AROUND_CURVE],
+            (Variant::Star, _) => &[OPT_NUM_SIDES],
+            (Variant::Edge, 0) => &[OPT_NUM_SIDES, OPT_FLIP, OPT_VERTICAL, OPT_AROUND_CURVE],
+            (Variant::Edge, _) => &[OPT_NUM_SIDES, OPT_FLIP],
+        }
+    }
+
     /// Current step prompt text (before the formatted option list).
     pub fn step_prompt(&self, protocol: &Protocol) -> Option<&'static str> {
         if self.awaiting_star_inner {

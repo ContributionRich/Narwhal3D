@@ -7,8 +7,10 @@
 //! - `Diameter` (start/end of first axis, end of second axis)
 //! - `Vertical` (vertical plane containing the active CPlane normal)
 //! - `FromFoci` (first focus, second focus, point on ellipse) + `MarkFoci` toggle
-//! - `Deformable` toggle: declared (MEASURED option list) but refused by name -- the
-//!   NURBS approximation it asks for is not implemented, and never confirmed (BH-0008)
+//! - `Diameter` + `Vertical` (MEASURED `Start of first axis ( Vertical ):`): the
+//!   diameter ellipse standing on the construction plane
+//! - `Deformable`: listed bare (MEASURED `( Deformable  Vertical ... )`) but refused by
+//!   name -- the NURBS approximation it asks for is not implemented (BH-0008)
 //!
 //! `AroundCurve` is handed off (`Error::Unsupported` before the first point) to
 //! the host compatibility path, which resolves the target curve and reuses
@@ -19,10 +21,9 @@
 //! Zero panics in production paths. Geometry creation stays in the host's exact
 //! producer (`bridge.make_ellipse` / `bridge.make_point` for `MarkFoci`).
 use crate::engine::Error;
-use crate::protocol::{
-    Arg, CPlane, Descriptor, Next, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
-};
+use crate::protocol::{Arg, CPlane, Descriptor, OptionKind, OptionSpec, StepKind, Value};
 use crate::text;
+use narwhal_pure_core::detmath::DetMath;
 use std::sync::{Arc, OnceLock};
 
 const EPS_AXIS: f64 = 1e-9;
@@ -37,7 +38,43 @@ pub enum Mode {
     Vertical,
     Corner,
     Diameter,
+    /// `Diameter`, then its `Vertical` sub-option.
+    DiameterVertical,
     FromFoci,
+}
+
+/// Option indices in [`descriptor`].
+pub const OPT_DEFORMABLE: usize = 0;
+pub const OPT_VERTICAL: usize = 1;
+pub const OPT_CORNER: usize = 2;
+pub const OPT_DIAMETER: usize = 3;
+pub const OPT_FROM_FOCI: usize = 4;
+pub const OPT_MARK_FOCI: usize = 5;
+pub const OPT_AROUND_CURVE: usize = 6;
+
+const FIRST_STEP: [usize; 6] = [
+    OPT_DEFORMABLE,
+    OPT_VERTICAL,
+    OPT_CORNER,
+    OPT_DIAMETER,
+    OPT_FROM_FOCI,
+    OPT_AROUND_CURVE,
+];
+
+/// The options listed at `step_index` of `mode`, in prompt order. MEASURED: the centre
+/// prompt lists [`FIRST_STEP`] (MarkFoci is NOT there), `End of first axis ( Corner )`,
+/// `End of second axis:` bare; Diameter `Start of first axis ( Vertical )` then bare
+/// prompts; FromFoci lists `( MarkFoci=No )` at all three prompts. DERIVED (no capture):
+/// Vertical and Corner keep the centre list first, and list nothing afterwards (a mode
+/// is chosen before the first point). Hidden options still answer when typed.
+pub fn shown_options(mode: Mode, step_index: usize) -> &'static [usize] {
+    match (mode, step_index) {
+        (Mode::FromFoci, _) => &[OPT_MARK_FOCI],
+        (Mode::Diameter | Mode::DiameterVertical, 0) => &[OPT_VERTICAL],
+        (Mode::Default | Mode::Vertical | Mode::Corner, 0) => &FIRST_STEP,
+        (Mode::Default, 1) => &[OPT_CORNER],
+        _ => &[],
+    }
 }
 
 /// Exact world-space ellipse parameters emitted by `CreateEllipse`.
@@ -73,7 +110,7 @@ pub fn descriptor() -> Arc<Descriptor> {
                 ],
                 variable_points: false,
                 options: vec![
-                    toggle("Deformable"),
+                    mode("Deformable"),
                     mode("Vertical"),
                     mode("Corner"),
                     mode("Diameter"),
@@ -95,7 +132,11 @@ pub fn descriptor() -> Arc<Descriptor> {
 pub fn step_count(mode: Mode) -> usize {
     match mode {
         Mode::Corner => 2,
-        Mode::Default | Mode::Vertical | Mode::Diameter | Mode::FromFoci => 3,
+        Mode::Default
+        | Mode::Vertical
+        | Mode::Diameter
+        | Mode::DiameterVertical
+        | Mode::FromFoci => 3,
     }
 }
 
@@ -104,9 +145,9 @@ pub fn step_prompt(mode: Mode, step_index: usize) -> Option<&'static str> {
     match (mode, step_index) {
         (Mode::Corner, 0) => Some("First corner:"),
         (Mode::Corner, 1) => Some("Other corner:"),
-        (Mode::Diameter, 0) => Some("Start of first axis:"),
-        (Mode::Diameter, 1) => Some("End of first axis:"),
-        (Mode::Diameter, 2) => Some("End of second axis:"),
+        (Mode::Diameter | Mode::DiameterVertical, 0) => Some("Start of first axis:"),
+        (Mode::Diameter | Mode::DiameterVertical, 1) => Some("End of first axis:"),
+        (Mode::Diameter | Mode::DiameterVertical, 2) => Some("End of second axis:"),
         (Mode::FromFoci, 0) => Some("First focus:"),
         (Mode::FromFoci, 1) => Some("Second focus:"),
         (Mode::FromFoci, 2) => Some("Point on ellipse:"),
@@ -119,8 +160,16 @@ pub fn step_prompt(mode: Mode, step_index: usize) -> Option<&'static str> {
 /// Returns `Err(Error::Unsupported)` when `AroundCurve` is requested before the
 /// first point so the host compatibility path can take over cleanly without
 /// mutating session state.
-pub fn handle_mode(option: &str, has_args: bool) -> Result<(Option<Mode>, Option<String>), Error> {
+pub fn handle_mode(
+    mode: Mode,
+    option: &str,
+    has_args: bool,
+) -> Result<(Option<Mode>, Option<String>), Error> {
     match option {
+        "Vertical" if !has_args && matches!(mode, Mode::Diameter | Mode::DiameterVertical) => Ok((
+            Some(Mode::DiameterVertical),
+            Some("Ellipse: Vertical -- the ellipse stands on the construction plane".into()),
+        )),
         "Vertical" | "Corner" | "Diameter" | "FromFoci" | "AroundCurve" if has_args => Ok((
             None,
             Some(format!(
@@ -158,24 +207,6 @@ pub fn second_axis_end(center: [f64; 3], a1: [f64; 3], a2: [f64; 3]) -> [f64; 3]
         center[1] + w[1] - k * u[1],
         center[2] + w[2] - k * u[2],
     ]
-}
-
-/// Keep Ellipse's option replies truthful after one line was fed: `Deformable` is
-/// refused by name and left unchanged, exactly as Arc refuses it (BH-0008).
-pub fn guard_options(before: &Protocol, after: &mut Protocol, step: Step) -> Step {
-    if before.option_value("Deformable") != after.option_value("Deformable") {
-        let previous = before
-            .option_value("Deformable")
-            .cloned()
-            .unwrap_or(Value::Bool(false));
-        after.set_option_value("Deformable", previous);
-        return Step {
-            message: Some("Ellipse: the Deformable option is not implemented yet".into()),
-            next: Next::Continue,
-            clear_selection: false,
-        };
-    }
-    step
 }
 
 /// Computes the exact world-space ellipse axes (and optional focus points) from
@@ -223,8 +254,13 @@ pub fn build(
             let (s0, s1, a2) = (pt(0)?, pt(1)?, pt(2)?);
             (mid(s0, s1), s1, a2, None)
         }
-        Mode::Vertical => {
-            let (center, p1, p2) = (pt(0)?, pt(1)?, pt(2)?);
+        Mode::Vertical | Mode::DiameterVertical => {
+            let (center, p1, p2) = if mode == Mode::Vertical {
+                (pt(0)?, pt(1)?, pt(2)?)
+            } else {
+                let (s0, s1) = (pt(0)?, pt(1)?);
+                (mid(s0, s1), s1, pt(2)?)
+            };
             let n = cplane.z;
             let d = sub(p1, center);
             let dn = dot(d, n);
@@ -345,6 +381,26 @@ pub fn build(
         axis2,
         foci,
     })
+}
+
+/// `n` + 1 points around `g` (closed: the last repeats the first), for display only.
+pub fn sample(g: &EllipseGeometry, n: usize) -> Vec<[f64; 3]> {
+    let (c, u, v) = (g.center, sub(g.axis1, g.center), sub(g.axis2, g.center));
+    (0..=n)
+        .map(|i| {
+            let t = if i == n {
+                0.0
+            } else {
+                std::f64::consts::TAU * i as f64 / n as f64
+            };
+            let (sn, cs) = (t.dsin(), t.dcos());
+            [
+                c[0] + cs * u[0] + sn * v[0],
+                c[1] + cs * u[1] + sn * v[1],
+                c[2] + cs * u[2] + sn * v[2],
+            ]
+        })
+        .collect()
 }
 
 fn mid(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

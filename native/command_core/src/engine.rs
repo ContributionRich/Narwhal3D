@@ -3222,10 +3222,18 @@ impl Session {
                     base.as_deref(),
                     self.prims.shown_options(c, self.protocol.step_index),
                 )
+            } else if self.command == Some(CommandId::Ellipse) {
+                self.protocol.prompt_with_base_and_options(
+                    self.first_prompt(),
+                    Some(ellipse::shown_options(
+                        self.ellipse_mode,
+                        self.protocol.step_index,
+                    )),
+                )
             } else if self.command == Some(CommandId::Polygon) {
                 self.protocol.prompt_with_base_and_options(
                     self.polygon.step_prompt(&self.protocol),
-                    Some(&polygon::SHOWN_OPTIONS),
+                    Some(self.polygon.shown_options(&self.protocol)),
                 )
             } else if let Some(v) = self.circle_enter_default() {
                 // MEASURED `_StickySizeMixin.prompt`: "Radius <1.000> ( ... ):".
@@ -6863,8 +6871,11 @@ impl Session {
         if self.command == Some(CommandId::Ellipse) {
             if let Input::Text(t) = input {
                 if let Some(mode_name) = self.protocol.peek_mode(t, ctx) {
-                    let (new_mode, message) =
-                        ellipse::handle_mode(mode_name, !self.protocol.args.is_empty())?;
+                    let (new_mode, message) = ellipse::handle_mode(
+                        self.ellipse_mode,
+                        mode_name,
+                        !self.protocol.args.is_empty(),
+                    )?;
                     if let Some(m) = new_mode {
                         next.ellipse_mode = m;
                     }
@@ -7337,9 +7348,6 @@ impl Session {
         if self.command == Some(CommandId::Arc) {
             step =
                 crate::arc::guard_options(next.arc_flow, &self.protocol, &mut next.protocol, step);
-        }
-        if self.command == Some(CommandId::Ellipse) {
-            step = crate::ellipse::guard_options(&self.protocol, &mut next.protocol, step);
         }
         if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
             if let Some(reprompt) =
@@ -8158,11 +8166,34 @@ impl Session {
                     _ => return None,
                 })
             }
+            // OURS: Corner draws the ellipse the two corners make; Diameter+Vertical
+            // the standing ellipse it makes -- exactly the result's axes.
+            CommandId::Ellipse
+                if matches!(
+                    (self.ellipse_mode, pts.len()),
+                    (ellipse::Mode::Corner, 1) | (ellipse::Mode::DiameterVertical, 2)
+                ) =>
+            {
+                let mut args = self.protocol.args.clone();
+                args.push(Arg::Point(cursor));
+                let rubber = vec![*pts.last()?, cursor];
+                Some(
+                    match ellipse::build(self.ellipse_mode, &args, &self.cplane, false) {
+                        Ok(g) if self.ellipse_mode == ellipse::Mode::Corner => {
+                            vec![ellipse::sample(&g, N)]
+                        }
+                        Ok(g) => vec![ellipse::sample(&g, N), vec![first, pts[1]], rubber],
+                        Err(_) => vec![rubber],
+                    },
+                )
+            }
             // MEASURED preview._variant_preview: Diameter / FromFoci (op 11).
             CommandId::Ellipse
                 if matches!(
                     self.ellipse_mode,
-                    ellipse::Mode::Diameter | ellipse::Mode::FromFoci
+                    ellipse::Mode::Diameter
+                        | ellipse::Mode::DiameterVertical
+                        | ellipse::Mode::FromFoci
                 ) =>
             {
                 if pts.len() == 1 {

@@ -58,7 +58,7 @@ fn polygon_default_inscribed_prompt_and_effect_trace() {
     assert_eq!(r1.transition, Transition::Prompt);
     assert_eq!(
         r1.prompt,
-        "Corner of polygon ( NumSides=5  Mode=Inscribed  Edge  Star  Vertical  AroundCurve ):"
+        "Corner of polygon ( NumSides=5  Mode=Inscribed ):"
     );
     assert_eq!(r1.message, "");
 
@@ -204,7 +204,10 @@ fn polygon_mode_inscribed_circumscribed_and_tilted_cplane_frame() {
 
     // Pick center at CPlane (2, 3, 1), corner at CPlane (5, 7, 3) -> du=3, dv=4, planar r=5.
     let (s, r) = s.feed(2, 0, Input::Text("2,3,1"), &ctx).unwrap();
-    assert!(r.prompt.starts_with("Midpoint of polygon edge "));
+    assert_eq!(
+        r.prompt,
+        "Midpoint of polygon edge ( NumSides=5  Mode=Circumscribed ):"
+    );
     // Can also change NumSides explicitly after center.
     let (s, r) = s.feed(3, 0, Input::Text("NumSides=8"), &ctx).unwrap();
     assert_eq!(r.message, "NumSides=8");
@@ -252,11 +255,14 @@ fn polygon_edge_mode_flip_and_tilted_cplane_vertices() {
             r.message,
             "Polygon: Edge mode -- pick the two ends of one side"
         );
-        assert!(r.prompt.starts_with("Start of edge "));
+        assert_eq!(
+            r.prompt,
+            "Start of edge ( NumSides=4  Flip=No  Vertical  AroundCurve ):"
+        );
         assert_ne!(s.polygon_state().unwrap().flags & FLAG_EDGE, 0);
 
         let (s, r) = s.feed(3, 0, Input::Text("2,3,1"), &ctx).unwrap();
-        assert!(r.prompt.starts_with("End of edge "));
+        assert_eq!(r.prompt, "End of edge ( NumSides=4  Flip=No ):");
         // Edge refused after first point.
         let (s, r_late) = s.feed(4, 0, Input::Text("Edge"), &ctx).unwrap();
         assert_eq!(
@@ -331,16 +337,20 @@ fn polygon_star_mode_automatic_and_typed_inner_radius() {
     let (s, _) = Session::new(CommandId::Polygon, 0, &ctx);
     let (s, r) = s.feed(1, 0, Input::Text("Star"), &ctx).unwrap();
     assert_eq!(r.message, "");
-    assert!(r.prompt.starts_with("Center of star "));
+    assert_eq!(
+        r.prompt,
+        "Center of star ( NumSides=5  Vertical  AroundCurve ):"
+    );
     assert_ne!(s.polygon_state().unwrap().flags & FLAG_STAR, 0);
 
     let (s, r) = s.feed(2, 0, Input::Text("0,0"), &ctx).unwrap();
-    assert!(r.prompt.starts_with("Corner of star "));
+    assert_eq!(r.prompt, "Corner of star ( NumSides=5 ):");
     let (s, r) = s.feed(3, 0, Input::Text("10,0"), &ctx).unwrap();
     assert_eq!(r.transition, Transition::Prompt);
-    assert!(r
-        .prompt
-        .starts_with("Second star radius. Press Enter for automatic "));
+    assert_eq!(
+        r.prompt,
+        "Second star radius. Press Enter for automatic ( NumSides=5 ):"
+    );
     assert_eq!(s.polygon_state().unwrap().step_index, 2);
 
     let (s, r) = s.feed(4, 0, Input::Enter, &ctx).unwrap();

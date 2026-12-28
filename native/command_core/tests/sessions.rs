@@ -6434,8 +6434,7 @@ fn cylinder_picked_end_point_cplane_frame_and_host_mode_handoff() {
 }
 
 // ------------------------------------------------------------------ Ellipse (#323)
-const ELLIPSE_OPTIONS: &str =
-    "( Deformable=No  Vertical  Corner  Diameter  FromFoci  MarkFoci=No  AroundCurve ):";
+const ELLIPSE_OPTIONS: &str = "( Deformable  Vertical  Corner  Diameter  FromFoci  AroundCurve ):";
 
 fn ellipse_prompt(base: &str) -> String {
     format!("{base} {ELLIPSE_OPTIONS}")
@@ -6488,14 +6487,14 @@ fn ellipse_default_trace_perpendicular_axis_and_acknowledged_effect() {
     let r1 = feed(s, &text(1, 4, "1,1,0")).unwrap();
     assert_eq!(
         (r1.transition, r1.prompt, r1.message.as_str()),
-        (1, ellipse_prompt("End of first axis"), "")
+        (1, "End of first axis ( Corner ):".to_string(), "")
     );
     assert_eq!(collected_points(s).unwrap(), vec![[1.0, 1.0, 0.0]]);
 
     let r2 = feed(s, &text(2, 4, "4,1,0")).unwrap();
     assert_eq!(
         (r2.transition, r2.prompt, r2.message.as_str()),
-        (1, ellipse_prompt("End of second axis"), "")
+        (1, "End of second axis:".to_string(), "")
     );
     assert_eq!(
         collected_points(s).unwrap(),
@@ -6579,7 +6578,8 @@ fn ellipse_options_toggles_invalid_retry_and_enter_escape_cancel() {
     assert!(!r.prompt.contains("Deformable=Yes"));
     let r = feed(s, &text(2, 0, "MarkFoci")).unwrap();
     assert_eq!((r.transition, r.message.as_str()), (1, "MarkFoci=Yes"));
-    assert!(r.prompt.contains("MarkFoci=Yes"));
+    // MarkFoci is listed only in FromFoci (ellipse_steps.rs).
+    assert!(!r.prompt.contains("MarkFoci"));
 
     // Invalid input re-prompts without advancing
     let bad = feed(s, &text(3, 0, "not_a_point")).unwrap();
@@ -6636,10 +6636,7 @@ fn ellipse_corner_mode_on_non_world_cplane_and_refusals() {
         },
     )
     .unwrap();
-    assert_eq!(
-        (r1.transition, r1.prompt),
-        (1, ellipse_prompt("Other corner"))
-    );
+    assert_eq!((r1.transition, r1.prompt), (1, "Other corner:".to_string()));
 
     // Mode switch after first point is refused natively and stays at Other corner
     let late = feed(
@@ -6655,7 +6652,7 @@ fn ellipse_corner_mode_on_non_world_cplane_and_refusals() {
         (
             1,
             "Ellipse: Diameter is chosen before the first point",
-            ellipse_prompt("Other corner")
+            "Other corner:".to_string()
         )
     );
 
@@ -6698,12 +6695,12 @@ fn ellipse_diameter_vertical_and_from_foci_with_mark_foci() {
     let r = feed(s, &text(1, 0, "Diameter")).unwrap();
     assert_eq!(
         (r.transition, r.message.as_str(), r.prompt),
-        (1, "", ellipse_prompt("Start of first axis"))
+        (1, "", "Start of first axis ( Vertical ):".to_string())
     );
     let r1 = feed(s, &text(2, 0, "-4,0,0")).unwrap();
-    assert_eq!(r1.prompt, ellipse_prompt("End of first axis"));
+    assert_eq!(r1.prompt, "End of first axis:".to_string());
     let r2 = feed(s, &text(3, 0, "4,0,0")).unwrap();
-    assert_eq!(r2.prompt, ellipse_prompt("End of second axis"));
+    assert_eq!(r2.prompt, "End of second axis:".to_string());
     let e = feed(s, &text(4, 0, "0,2,0")).unwrap();
     let pts = effect_points(s, 4, e.effect).unwrap();
     assert_eq!(pts.len(), 3);
@@ -6750,7 +6747,10 @@ fn ellipse_diameter_vertical_and_from_foci_with_mark_foci() {
     // FromFoci + MarkFoci: foci (-1.5,0,0), (1.5,0,0), on (0,2,0) -> c=1.5, a=2.5, b=2
     let s = ellipse_session(0);
     let r = feed(s, &text(1, 0, "FromFoci")).unwrap();
-    assert_eq!((r.transition, r.prompt), (1, ellipse_prompt("First focus")));
+    assert_eq!(
+        (r.transition, r.prompt),
+        (1, "First focus ( MarkFoci=No ):".to_string())
+    );
     feed(s, &text(2, 0, "MarkFoci")).unwrap();
     let r1 = feed(s, &text(3, 0, "-1.5,0,0")).unwrap();
     assert!(r1.prompt.starts_with("Second focus "));
