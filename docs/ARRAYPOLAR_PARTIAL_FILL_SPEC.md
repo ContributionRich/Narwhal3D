@@ -14,7 +14,7 @@ This document defines the clean-room, public-source-backed geometric transform s
 - negative, zero, and `±360°` edge cases, and
 - Construction Plane (CPlane) rotation axes (`xaxis × yaxis`).
 
-**Explicitly excluded from this deliverable:** `ArrayPolarCmd` in [`narwhal3d/commands.py`](../narwhal3d/commands.py) continues to accept only `360°` fill angles and explicitly refuses any other fill angle by name. Options documented in the reference help (`StepAngle`, `ZOffset`, `Axis`, `UseLastAxis`, `Preview`, `Rotate`) are **not** activated in `narwhal3d/commands.py` by this change.
+**Explicitly excluded from this deliverable:** `ArrayPolarCmd` in `narwhal3d/commands.py` continues to accept only `360°` fill angles and explicitly refuses any other fill angle by name. Options documented in the reference help (`StepAngle`, `ZOffset`, `Axis`, `UseLastAxis`, `Preview`, `Rotate`) are **not** activated in `narwhal3d/commands.py` by this change.
 
 ---
 
@@ -52,7 +52,7 @@ The rules below are derived from public reference documentation, public issue-tr
 5. **Public Issue Tracker `RH-31036`** (<https://mcneel.myjetbrains.com/youtrack/issue/RH-31036>):
    - `"I've modified the 'fill angle' picker to allow you to define negative angles."` (Negative fill angles sweep clockwise relative to the CPlane `+Z` axis.)
 
-6. **Public Issue Tracker `RH-54067`** (<https://mcneel.myjetbrains.com/youtrack/issue/RH-54067>) & **Measured Narwhal3D Baseline** ([`narwhal3d/commands.py`](../narwhal3d/commands.py), [`narwhal3d/cplane.py`](../narwhal3d/cplane.py), [`spike/test_research13_commands.py`](../spike/test_research13_commands.py), [`spike/test_t117.py`](../spike/test_t117.py)):
+6. **Public Issue Tracker `RH-54067`** (<https://mcneel.myjetbrains.com/youtrack/issue/RH-54067>) & **Measured Narwhal3D Baseline** (`narwhal3d/commands.py`, `narwhal3d/cplane.py`, `spike/test_research13_commands.py`, `spike/test_t117.py`):
    - Pressing Enter at the center prompt uses the active CPlane origin.
    - `count < 2` re-prompts with `"Number must be bigger than or equal to 2"`; non-integer counts silently re-prompt.
    - Rotation axis passes through `center` with direction `active_cplane.zaxis = xaxis × yaxis`.

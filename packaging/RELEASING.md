@@ -1,167 +1,124 @@
 # Release procedure
 
-Linux/Windows0.4.8 is published from `d818a4328a6286cb377f7fdd108684e0e40e1768`:
-AppImage, portable EXE, compatibility ZIP and their checksums passed upload verification.
-The Windows EXE passed native launch/cache/normal-close/update/backup acceptance.
-Every future candidate still needs its own package gates.
+Releases are numbered `0.5.x`. Every asset of a release is built from **one** source commit.
+Commands below run from the repository root; `$REVISION` and `$EPOCH` are that commit's SHA
+and commit time:
 
-The Apple Silicon Mac DMG was added to the same0.4.8 release from the isolated
-portability checkpoint `93dcc8c985926cd6305a5ef75919209a9318e388`. Native macOS15
-qualification passed geometry, rendering, Gumball, launcher/Welcome readiness,
-relocation/signature and unchanged-inventory checks. It is ad-hoc-signed, not
-notarized; Gatekeeper requires explicit approval and physical-Mac coverage is limited.
-Corel multiversion conversion is unavailable on Mac. The original tag and Linux/
-Windows assets remain unchanged.
+```bash
+REVISION=$(git rev-parse HEAD)
+EPOCH=$(git show -s --format=%ct HEAD)
+```
 
-## 1. Select and freeze source
+## 1. Freeze the source
 
-- Refresh public `main`, tags and releases. Choose the next unused `0.4.x` version;
-  never overwrite a published tag or silently replace assets.
-- Work in an external detached candidate checkout. Preserve shared working trees,
-  compiler caches and existing verified artifacts. Never put scratch worktrees or
-  links to downloaded runtime/dependency trees inside the editor's project.
-- Review pending integrations before freezing. Record the exact commit, build epoch,
-  dependencies/toolchains, eight runtime patch/icon inputs and every native component.
-- Use `scripts/create_public_branch.py` and `scripts/audit_public_tree.py` as the
-  public-source inventory/audit contract. Stage explicit paths only. Do not publish
-  private development history, research, SDKs, credentials or unreviewed logs.
+- Choose the next unused version. Never move a published tag or silently replace an asset.
+- Commit the version in `native/welcome/Cargo.toml` (and its lock file), the changelog and the
+  release notes in `docs/release-notes/` before freezing.
+- Run the complete `./run_tests.sh` on the frozen commit. An interrupted or partial run is not a
+  pass, and partial runs do not add up to one.
+- Build from a clean, detached checkout outside any editor project. Record compiler, SDK and
+  container versions.
+- `./scripts/source_tools.sh audit --root . --git-ref HEAD` checks the public source tree.
 
-## 2. Reuse by evidence, not by filename
+Reuse an earlier build output only when its full inputs are unchanged (source, lock files,
+compiler, SDK, architecture, libraries, patches, artwork).
 
-Compare full inputs before reusing an output: source, lockfiles, compiler/SDK,
-architecture, native headers/libraries, patches and embedded artwork. New input
-files matter even when old recorded files still match. Never rewrite an old
-binary's provenance to make it appear current.
+## 2. Linux x86_64 AppImage
 
-Preserve the old install when incrementally rebuilding. The verified portable
-Linux runtime environment uses the pinned manylinux2.28 image and cached compiler
-RPMs; the host's compiler or missing host Git LFS is not an equivalent environment.
-Keep build/install/provenance together and record provenance only after rebuilding.
+Every bundled ELF must require no newer than GLIBC 2.35, so build inside the pinned
+`manylinux_2_28` image, not against the build machine's libraries.
 
-## 3. Platform entrypoints and obligations
+1. Patched Open CASCADE kernel, with `$ORIGIN` RUNPATH on every toolkit:
+   `scripts/build_patched_occt.sh` (result in `tools/occt-patched/`).
+2. Native components, one crate per run, in the portable image:
 
-### Linux AppImage
+   ```bash
+   scripts/source_tools.sh linux-native-build --crate CRATE --source-root . \
+     --output OUTPUT --seed-target TARGET --occt-source tools/occt-patched/src \
+     --occt-libs tools/occt-patched/lib
+   ```
 
-- Native host: `native/narwhal_host_bundle` output of an `exact,dialogs` narwhal-host
-  (`--native-host-bundle`); the release runs its `--build-features` and `--preflight`.
-  Build it with `build-owned ... OCCT_SRC OCCT_LIBS ...` pointing at the patched kernel
-  (`scripts/build_patched_occt.sh`: `tools/occt-patched/src`, `tools/occt-patched/lib`), so
-  `lib/occt/` beside `lib/libnarwhal_geometry_core.so` holds that kernel; no wheel supplies OCCT.
-  The Windows package still uses the OCP wheel's OCCT DLLs until a Windows build of the
-  patched kernel is qualified (separate step).
-- Assembly/verification: `scripts/source_tools.sh linux-release assemble|verify`
-  (Rust, `native/source_tools`); inspect `linux-release --help` before invoking.
-  Compression is explicitly bounded to4 workers/512MiB, not the host CPU count.
-- Native helper builds: `scripts/source_tools.sh linux-native-build` (`--occt-libs tools/occt-patched/lib`) uses the pinned portable
-  image, offline dependencies, independent preserved targets and source inventories.
-- Include all current native components, especially the automation library/server
-  and rebuilt welcome. Verify loader precedence; development artifacts must not
-  shadow packaged files.
-- Scan **every ELF** for architecture, dependencies and GLIBC requirements. The
-  current enforced GLIBC ceiling is2.35; historical2.28 results are not certification
-  for newly rebuilt artifacts.
-- Verify the extracted AppImage as well as the staging directory.
+   The crates and the files each one stages are listed in `COMPONENTS` in
+   `native/source_tools/src/linux_native_build.rs`.
+3. Host bundle: follow [the bundle guide](../native/narwhal_host_bundle/README.md)
+   (`build-owned`, `bundle`, `check`, `witness`, `report-size`). The host must be a release
+   build with the `exact,dialogs` features; assembly refuses anything else.
+4. Other inputs:
 
-### Windows exact release
+   ```bash
+   scripts/build_brep_writer_source.sh                  # exact-save helper
+   scripts/source_tools.sh document-core build --output-dir artifacts/document-core \
+     --source-date-epoch "$EPOCH"
+   scripts/source_tools.sh fetch-locked --cache-dir ~/.cache/narwhal3d/artifacts \
+     appimagetool appimage-runtime
+   scripts/source_tools.sh runtime-libs fetch --output artifacts/runtime-libs
+   ```
 
-**Windows releases are built on Linux from the patched kernel only.** The output is the
-exact portable folder, its deterministic ZIP with checksum, and `NAME-Setup.exe`
-(`native/narwhal_windows_setup`). The legacy Python-hosted portable ZIP, its verifier
-(`windows-release verify`) and the portable-EXE wrapper (`packaging/windows/portable`,
-`release-orchestrate`) were retired; already-published 0.4.x assets stay unchanged on their
-release pages.
+   The PDF renderer directory must match `packaging/linux-pdf.lock.json` exactly; assembly
+   verifies every file against it.
+5. Assemble and verify:
 
-- The whole release is MinGW-w64; OCCT is linked statically into
-  `narwhal_geometry_core.dll` (there are no separate OCCT DLLs).
-- Windows release build: `scripts/build_windows_release_exact.sh` (Linux cross build from the
-  patched kernel; `windows-release assemble-exact|verify-exact`, Rust:
-  `native/source_tools/src/windows_exact.rs`). `scripts/qualify_windows_installer.sh`
-  installs, starts and uninstalls `Setup.exe` in a private Wine prefix.
-- The existing VM has4 virtual CPUs; use4 compiler workers when measured RAM permits.
-  Keep logs local to the guest and readable while writing. Losing an RDP monitor
-  does not mean compilation stopped; inspect before retrying. Never restart by
-  cleaning the cache. Package-only retries use `-ResumePackaging` with valid runtime
-  provenance, not another source reset/rebuild.
-- Icon fixtures use an isolated pinned Pillow environment selected through
-  `NARWHAL3D_TEST_PYTHON`, not the shipped interpreter. Compare full decoded PNG/ICO/
-  ICNS frames across zlib implementations, while retaining stored-resource hash checks.
-- For real-EXE acceptance, close only the owned CAD window normally and let Welcome
-  supervise shutdown. Do not simultaneously close both windows. Wait for the owned
-  updater/backup publication before hashing the replacement: repeated target-file
-  opens can conflict with Windows replacement sharing. Normalize extended Windows
-  paths when finding the owned helper, and retain exact old/new hashes and backup
-  checks. Never substitute a forced process-tree kill for normal-close acceptance.
-- Check Unicode paths/arguments, CWD, exit status, read-only runtime behavior,
-  interruption, low disk and rollback. Signing requires real credentials and
-  Authenticode-aware payload handling; checksums are not publisher signatures.
+   ```bash
+   scripts/source_tools.sh linux-release assemble \
+     --version VERSION --source-revision "$REVISION" --source-date-epoch "$EPOCH" \
+     --source-root . \
+     --native-host-bundle HOST_BUNDLE --native-components-dir COMPONENTS_DIR \
+     --pdf-renderer-dir PDF_RENDERER_DIR --document-core-artifacts artifacts/document-core \
+     --exact-save-helper-dir artifacts/brep-writer/linux-x86_64 \
+     --runtime-libs-dir artifacts/runtime-libs \
+     --appimagetool ~/.cache/narwhal3d/artifacts/appimagetool-x86_64.AppImage \
+     --appimage-runtime ~/.cache/narwhal3d/artifacts/runtime-x86_64 \
+     --output-dir dist
 
-## 4. Efficient validation
+   scripts/source_tools.sh linux-release verify dist/Narwhal_3D-VERSION-x86_64.AppImage \
+     --expected-version VERSION --expected-source-revision "$REVISION" \
+     --expected-source-date-epoch "$EPOCH"
+   ```
+6. Smoke-test on a private virtual display with a fresh `HOME`: the welcome window reaches the
+   running host; draw a box, save, reopen.
+7. Portability check in a clean Ubuntu 22.04 container: `--appimage-extract`, then the host's
+   `--build-features` and `--preflight`.
 
-Use targeted tests and mutation checks during implementation. Do not restart the
-entire product suite after each fix. Close all known failures, freeze the candidate,
-then run the complete `./run_tests.sh` gate. An interrupted run is not a pass and
-partial runs cannot be added together to claim one. Source-development exact-Brep
-suites need the explicitly configured local `NARWHAL3D_BREP_WRITER`; record its hash.
-The Linux package ships the helper from `scripts/build_brep_writer_source.sh` output via
-`--exact-save-helper-dir`, never from the source tree. Package gates must run without the
-override and against the packaged helper: a 0.4.9 AppImage without it stored large solids as
-triangulated stand-ins that broke document observation. Windows/macOS do not ship it yet.
+## 3. Windows x86_64
 
-Do not wrap the entire suite in the heavy/GUI locks: several launchers acquire them
-internally and would wait on their own parent. Coordinate resources, and use the
-individual drivers' locks rather than creating that self-deadlock.
+Both Windows assets are cross-built on Linux from the patched kernel, in the
+`scripts/windows-cross.Containerfile` image:
 
-Package tests must exercise actual extracted bytes with disposable profiles and
-models: native window icons/welcome, themes, input/selection, exact analytic geometry,
-round trips/export, Undo, Gumball/fillets, AI permission persistence and approved box
-creation/cancellation. Use deterministic local model fixtures instead of paid API
-calls or private documents. Recheck inventories/hashes after testing.
+```bash
+scripts/build_windows_release_exact.sh OPENNURBS_SDIST WORK_DIR VERSION [JOBS]
+```
 
-Bound builds/tests, preserve desktop headroom and honor the shared heavy-build/GUI
-locks. A launcher that takes its own lock must not be wrapped in the same lock.
-On interruption, stop the exact owned scope/container and verify it stopped; a
-closed monitoring terminal is not proof. Keep logs bounded and summarize failures.
+It builds, assembles, verifies (`windows-release verify-exact`), builds the installer and, when
+Wine is present, runs the preflight and installs and uninstalls the installer in a private
+prefix. See [the Windows guide](../docs/windows-build.md).
 
-## 5. Publish only qualified outputs
+Wine does not prove behaviour on Windows. Also install `Setup.exe` in a real Windows system,
+start it from its shortcut, draw a box, save, reopen, and uninstall.
 
-1. Prepare release-note bullets describing changes **since the previous release**.
-   Include only implemented, qualified features; distinguish limitations/platforms.
-2. Tag the exact packaged source. Create a GitHub draft prerelease.
-3. Upload each verified application artifact and checksum individually. Never upload
-   test stubs, SDK/toolchain archives, private evidence or user files.
-4. Compare uploaded sizes and SHA-256 values with final local files.
-5. Verify tag/source identity, names, install instructions and update discovery.
-6. Publish the draft only after all required gates pass. Record the release URL,
-   source/epoch, artifact paths/hashes and actual platform test results.
+## 4. macOS (experimental)
 
-## 6. Add macOS to an existing release without rewriting history
+Cross-build both architectures with the maintainer's own Apple SDK (never committed or
+published), as described in [the macOS notes](../docs/macos-build.md):
 
-When the owner authorizes a later platform addition, leave the published Linux/
-Windows assets and original release tag unchanged. Qualify the complete Mac app/
-DMG first. If Mac portability fixes require a later source commit, explicitly
-record that platform's exact commit and publish its matching source archive or
-source link and build manifest. Do not pretend it was built from the original
-Linux/Windows tag. Restrict that Mac candidate to reviewed portability fixes;
-do not accidentally include new overnight feature work from a moving main branch.
+```bash
+scripts/cross_build_macos_exact.sh build arm64 OPENNURBS_SDIST WORK_DIR
+scripts/cross_build_macos_exact.sh build x86_64 OPENNURBS_SDIST WORK_DIR
+```
 
-Upload the new Mac asset/checksum individually, verify remote sizes/digests, then
-append a dated platform-addition note to the same GitHub release. It is the first
-Mac release—there was no0.4.7 Mac package. Do not create another release, replace
-existing assets or move tags merely to attach Mac later.
+Package the result as an app in a disk image with an ad-hoc signature, and run the launcher and
+host `--preflight` on an x86_64 macOS system. State in the notes what was never run (arm64 and
+the window itself, unless tested on real hardware).
 
-## 0.4.8 release-note topics and remaining Mac addition
+## 5. Publish
 
-The published release describes its qualified Linux/Windows changes. These topics
-remain a checklist for platform-specific notes; they are not blanket support claims:
-
-- Revised welcome with installed version and real update status.
-- Refreshed tool/inspector artwork and clearer AI/Bug Report controls.
-- Corrected native window icons, once rebuilt-window checks pass.
-- Responses API, workspace context and automatic selected-object metadata.
-- Remembered provider-scoped sharing permission, with explicit revocation.
-- Separately approved analytic box/cube creation, cancellation and Undo.
-- Source-only ordered bounded multi-section Sweep1 and rename-safe hybrid input;
-  the binary packages refuse the multi-section route without the optional writer.
-- Polygon preview/count-memory improvements and bounded CageEdit safety; do not
-  claim full CageEdit deformation parity.
-- Windows EXE/macOS DMG availability **only after their production gates pass**.
+1. Name the assets `Narwhal_3D-VERSION-x86_64.AppImage`,
+   `Narwhal_3D-VERSION-Windows-x86_64-Setup.exe` and `Narwhal_3D-VERSION-Windows-x86_64.zip`
+   (the in-app update check matches these names), plus the macOS disk images. Write one
+   `.sha256` per asset with `sha256sum`, after any renaming.
+2. Tag `vVERSION` on the frozen commit and create a **draft** prerelease with the text from
+   `docs/release-notes/VERSION.md`.
+3. Upload each asset and checksum, then compare remote sizes and digests with the local files.
+   Never upload SDKs, toolchain archives, private evidence or user files.
+4. Publish the draft once every platform's checks have passed.
+5. Check that an installed copy of the new version reports itself as current. Record the release
+   URL, source commit, epoch, asset hashes and the platform tests actually run.

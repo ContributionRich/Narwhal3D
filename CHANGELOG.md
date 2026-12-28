@@ -1,8 +1,30 @@
 # Changelog
 
-All notable public changes will be recorded here. Narwhal 3D is an extremely early prerelease; compatibility may change between builds. Release numbering is intentionally frozen on the `0.4.x` line until the project owner explicitly lifts that cap.
+All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
-## Unreleased
+## 0.5.0
+
+The first release of Narwhal 3D as a single native application. Earlier 0.4 releases are retired; their entries remain below as history.
+
+### Highlights
+
+- **Fully native.** The application is written in Rust, with its own window, viewports, panels and welcome window. It no longer runs on top of another program and needs no interpreter.
+- **Exact geometry.** A patched Open CASCADE kernel on every platform; solids stay analytic through editing, saving and reopening.
+- **Platforms.** Linux x86_64 AppImage; Windows x86_64 installer and portable ZIP; macOS (experimental) for Apple silicon and Intel.
+
+### New since 0.4.15
+
+- **Curves and surfaces:** RevCloud, LineThroughPt, FitCrv, InsertLineIntoCrv, InsertKink, InsertControlPoint, Weight, ReducePolyline, ConvertToSingleSpans, MakePeriodic, MakeNonPeriodic, RemoveKnot, RemoveControlPoint, RemoveMultiKnot, MakeUniform, CrvSeam, DeleteSubCrv, ExtractSubCrv, MergeCrv, CurveBoolean, Connect, Fair, tangent Circle and Arc, SrfPtGrid, SrfSeam, ExtendSrf, Untrim, ShrinkTrimmedSrf, MergeSrf, RailRevolve, TweenSurfaces, Silhouette, Symmetry, Smash.
+- **Solids and meshes:** DeleteFaces, WireCut, FilletEdge/ChamferEdge FaceEdges, Box options, MeshFromLines, 3DFace, MeshPolyline, MeshTorus, MeshEllipsoid, MeshTruncatedCone, FillMeshHoles, TriangulateMesh, SplitDisjointMesh, UnifyMeshNormals, DupMeshHoleBoundary and mesh clean-up tools.
+- **Transforms:** Align, ArrayCrv, Shear, ScaleNU, Bend, Taper, Ribbon, SetPt, DragMode.
+- **Selection and analysis:** SelBox, SelVolumeSphere, SelChain, SelDupAll, FindText, GCon, PolygonCount, ShowEnds, PointsFromUV.
+- **Views and files:** view cube navigation, per-view UndoView/RedoView, SynchronizeViews, SwapView, LockViewport, TiltView, PerspectiveAngle, ViewCaptureToClipboard, Revert, IGESExport.
+
+### Upgrading
+
+A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand. See the [status page](STATUS.md) and [gap inventory](docs/gaps.md) for what is still missing.
+
+### All changes
 
 - **MeshFromLines (native host):** one mesh from selected line segments that meet end to end: each closed region of 3 or 4 segments becomes a triangle or quad, wound alike across shared edges; a square split by a diagonal gives two triangles, the 12 edges of a cube give a closed mesh of 6 quads. Options MaxSidesPerFace (3 or 4; more is not implemented yet) and DeleteInput. One Undo step (#1506).
 - **RevCloud (native host):** picked points draw a revision cloud: each edge is divided into equal chords no longer than Length and every chord is an exact circular arc of sweep Angle (90 to 180), bulging outward for a counter-clockwise outline (Flip bulges inward). The arcs are one rational degree-2 curve, closed with Close. The Curve and Divide options are not implemented yet (#1507).
@@ -118,11 +140,11 @@ Changes since the published 0.4.14 packages:
 - **More Rust-backed computation:** SDK-qualified PolyCurve sampling, curve/surface offsets, display grids, DXF curve approximation, closed planar area/centroid measurement, mixed curve intersections and coil/cage regrouping. Numerical acceleration is platform- and SDK-qualified; compatibility paths remain where unqualified. Display tessellation does not replace authoritative analytic geometry.
 - **Substantial Python-tooling retirement:** Rust replaces public-source export/audit engines and most native qualification orchestration. The last published conversion checkpoint removed 355,711 Python bytes net, including new PR coverage; actual SDK/host tests remain. Publication now refuses transient private editor/build artifacts rather than accidentally including them.
 
-The Linux AppImage and Windows portable EXE are published from tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. Download both packages and SHA-256 checksums from the [0.4.15 release](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.15). No macOS build is planned for this release. The Windows EXE is unsigned; Windows graphics acceptance uses a software-OpenGL VM, not a physical GPU. Supported AI workflows remain bounded; this release does not claim new unrestricted AI control or accepted whale/taco design quality.
+The Linux AppImage and Windows portable EXE are published from tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. No macOS build is planned for this release. The Windows EXE is unsigned; Windows graphics acceptance uses a software-OpenGL VM, not a physical GPU. Supported AI workflows remain bounded; this release does not claim new unrestricted AI control or accepted whale/taco design quality.
 
 ## 0.4.14 — 2026-11-23
 
-Linux x86-64 AppImage and Windows x86-64 portable EXE, both published from tagged source `58b24e8d4e82380bcb34eca596133c9d6e7b0579`. Download packages and SHA-256 checksums from the [0.4.14 release](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.14). No macOS build is provided.
+Linux x86-64 AppImage and Windows x86-64 portable EXE, both published from tagged source `58b24e8d4e82380bcb34eca596133c9d6e7b0579`. No macOS build is provided.
 
 Compared with the published 0.4.13 packages:
 
@@ -157,7 +179,7 @@ Both final packages passed source/version/inventory and native admission, exact 
 
 ## 0.4.13 — 2026-11-14
 
-Linux x86_64 AppImage and Windows x86_64 portable EXE, both published from tagged source 95b8decd45384307849add7c47ea6e57372367d4. Download packages and checksums from the [0.4.13 release](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.13). macOS is not part of this release.
+Linux x86_64 AppImage and Windows x86_64 portable EXE, both published from tagged source 95b8decd45384307849add7c47ea6e57372367d4. macOS is not part of this release.
 
 ### Library and project workflow
 
@@ -351,7 +373,7 @@ Changes since historical public v0.4.6 (`5a40d6d1eee16b26f4e6b5714862c711cafad79
 - Keep startup viewport layout and title-chip padding correct at higher interface scales instead of producing stray viewplanes or mismatched title hit areas.
 - Draw tooltips and popups after native area borders through a window-level overlay, eliminating seams when an overlay crosses viewport boundaries.
 - Filter finite CPlane grids in pixel space and use the same antialiasing path for preview and committed lines. Correct UI PNG colour-space handling and scaling.
-- Ctrl+Shift component picking accepts rhino3dm Point3d coordinates and preserves pick order, so sequential rail and section choices reach the command correctly.
+- Ctrl+Shift component picking accepts openNURBS point coordinates and preserves pick order, so sequential rail and section choices reach the command correctly.
 - Start the layer colour picker's HSV Value at 255 and leave the layer unchanged until the colour is confirmed.
 - Include SrfPt in the representation audit without exemptions; focused audit coverage includes all six geometry gates.
 
@@ -513,7 +535,7 @@ Changes from 0.4.4:
 - Move selection projection, crossing tests, point/control-point picking, snapping distance/coarse rejection, curve hover, Near queries, AABB reduction, and high-cardinality matrix preparation into checked Rust paths where available.
 - Defer the first native window presentation until the Narwhal interface is ready, replacing the previous startup flash with the welcome workflow.
 - Give sidebar flyout commands distinct icons, labels, hover descriptions, and actions.
-- Keep release numbering on the owner-required early `0.4.x` prerelease line.
+- Keep release numbering on the early `0.4.x` prerelease line.
 
 ### Fixed
 

@@ -1,7 +1,8 @@
 # macOS build
 
-macOS is a long-term target: it never blocks a Linux or Windows release. This page covers
-what maintainers can build for it today on Linux.
+macOS builds are **experimental**. They are cross-built on Linux, are only ad-hoc signed and not
+notarized, and have not been used on a real Mac. macOS never blocks a Linux or Windows release.
+This page covers how maintainers build the native host for it.
 
 ## Exact native host cross build (maintainers, no Mac)
 
@@ -11,7 +12,7 @@ One script builds the macOS native host **with** the exact OCCT kernel, for `arm
 ```sh
 scripts/cross_build_macos_exact.sh toolchain SDK_TARBALL OSXCROSS_DIR [JOBS]   # once
 NARWHAL_OSXCROSS=OSXCROSS_DIR/target \
-  scripts/cross_build_macos_exact.sh build ARCH RHINO3DM_8_35_SDIST WORK_DIR [JOBS]
+  scripts/cross_build_macos_exact.sh build ARCH OPENNURBS_SDIST WORK_DIR [JOBS]
 ```
 
 **The Apple SDK is not ours to redistribute.** The maintainer supplies `SDK_TARBALL`
@@ -31,7 +32,7 @@ network: osxcross clones `xar`, `apple-libtapi` and `cctools-port` itself.
    stamp of commit, series hash, target, compiler and deployment target;
 2. `libnarwhal_geometry_core.dylib` (feature `patched-occt`), install name
    `@rpath/libnarwhal_geometry_core.dylib`, rpath `@loader_path/occt`;
-3. openNURBS from the hash-checked rhino3dm 8.35.0 sdist (`build_opennurbs_cross.sh`);
+3. openNURBS from the pinned, hash-checked openNURBS source archive (`build_opennurbs_cross.sh`);
 4. `narwhal-host --features exact,dialogs`, rpaths `@loader_path` and `@loader_path/occt`;
 5. `narwhal-converter-supervisor` (the exact Cap worker supervisor);
 6. `WORK_DIR/dist-ARCH`: `narwhal-host`, the supervisor, the geometry_core dylib, `occt/`
@@ -64,7 +65,7 @@ podman run --rm --network none --userns=keep-id -v "$PWD:/src" -v "$PRIVATE:/pri
   -v "$OCCT_SRC:/occt:ro" -v "$WORK:/work" -v "$CARGO_HOME/registry:/cargo/registry" \
   -e CARGO_HOME=/cargo -e HOME=/tmp -e NARWHAL_OCCT_PRISTINE_SOURCE=/occt \
   -e NARWHAL_OSXCROSS=/private/osxcross/target narwhal-mac-cross \
-  /src/scripts/cross_build_macos_exact.sh build arm64 /work/rhino3dm-8.35.0.tar.gz /work/out 8
+  /src/scripts/cross_build_macos_exact.sh build arm64 /work/OPENNURBS_SDIST.tar.gz /work/out 8
 ```
 
 The osxcross tools carry an absolute rpath to `OSXCROSS_DIR/target/lib`, so mount
@@ -118,6 +119,6 @@ developer tools installed:
 * From contributor reports (PR #1349, measured on macOS, not merged here): `/proc` is absent,
   so dead session stage directories are not swept (`narwhal_host` `lifecycle.rs`); an
   unreadable `.3dm` crashes in `hostdoc.cpp`'s `log_string` on a null `ON_String::Array()`.
-* Signing and notarization (only ld64's ad-hoc signature), an app bundle, universal (fat)
+* Signing and notarization (only ad-hoc signatures). This script does not make an app bundle or disk image; universal (fat)
   binaries, byte-identical rebuilds across build directories, and the darwin libm last-bits
-  differences from glibc that some frozen goldens are sensitive to. Nothing is published.
+  differences from glibc that some frozen goldens are sensitive to. The script publishes nothing.

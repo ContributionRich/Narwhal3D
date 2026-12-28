@@ -70,11 +70,12 @@ measure, boolean and export is the exact geometry.
 | Wavefront OBJ | ✓ | ✓ |
 | DXF | ✓ | ✓ |
 | SVG | ✓ | ✓ |
-| CorelDRAW (`.cdr`) | ✓ | ✓ |
+| CorelDRAW (`.cdr`) | ✓ ² | ✓ ² |
 | PDF / Adobe Illustrator (`.pdf`, `.ai`) | ✓ ¹ | ✓ |
 
-STEP is the recommended format for exchanging exact solids. ¹ PDF/AI import uses an
-optional converter pack. See [the format details](docs/technical-reference.md#supported-interchange).
+STEP is the recommended format for exchanging exact solids. ¹ Vector paths; text is not
+imported. ² Version 15 curve subset. SVG, PDF, AI and CDR export curves. See
+[the format details](docs/technical-reference.md#supported-interchange).
 
 ## Download and install
 
@@ -88,9 +89,9 @@ chmod +x Narwhal_3D-*-x86_64.AppImage
 ./Narwhal_3D-*-x86_64.AppImage
 ```
 
-**Windows (x86_64)**: download the EXE and run it. The build is unsigned, so
-SmartScreen may ask you to choose **More info → Run anyway**.
-See [Windows notes](docs/windows-build.md).
+**Windows (x86_64)**: run the `Setup.exe` installer, or extract the portable ZIP and run
+`Narwhal3D.cmd`. The builds are unsigned, so SmartScreen may ask you to choose
+**More info → Run anyway**. See [Windows notes](docs/windows-build.md).
 
 **macOS (experimental)**: an experimental build may be attached to the release.
 It is unsigned and less tested than Linux and Windows. See [macOS notes](docs/macos-build.md).
@@ -115,9 +116,9 @@ Linux x86_64 with Bash, Git, a C/C++ toolchain, CMake, Ninja and
 git clone https://github.com/ContributionRich/Narwhal3D.git
 cd Narwhal3D
 rustup toolchain install 1.95.0 --component rustfmt,clippy
-./scripts/bootstrap_dev_linux.sh   # SHA-256-locked release tooling
 ./scripts/setup_dev_native.sh      # Rust cores, patched OCCT kernel, native host
 ./narwhal3d.sh                     # launch
+./scripts/setup_dev_native.sh --gate   # components the tests need
 ./run_tests.sh                     # test suites
 ```
 
