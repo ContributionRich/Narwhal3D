@@ -2808,6 +2808,7 @@ impl App {
             "exit" => self.guard(unsaved::Replace::Exit),
             "save" | "saveas" => self.guarded_save(path, word == "saveas"),
             "incrementalsave" => self.incremental_save(),
+            "saveacopy" => self.save_a_copy(),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),

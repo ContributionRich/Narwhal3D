@@ -528,4 +528,62 @@ pub(crate) mod tests {
         assert_eq!(leftovers, 0, "no temporary file remains");
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// SaveACopy: a date/time-stamped copy beside the file; the document keeps its file
+    /// and its unsaved state, and the copy holds the unsaved objects too.
+    #[test]
+    fn save_a_copy_writes_a_stamped_copy() {
+        let d = scratch("saveacopy");
+        let (mut a, _) = chooser_app(vec![]);
+        typed(&mut a, "Point\n1,2,3\n");
+        typed(&mut a, "SaveACopy\n");
+        assert!(last(&a).contains("save the model first"), "{}", last(&a));
+        let p = d.join("part.narwhal");
+        typed(&mut a, &format!("Save {}\n", p.display()));
+        typed(&mut a, "Point\n4,5,6\n");
+        typed(&mut a, "SaveACopy\n");
+        assert!(
+            last(&a).starts_with("SaveACopy: saved copy "),
+            "{}",
+            last(&a)
+        );
+        let copies: Vec<PathBuf> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("part 2")
+            })
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(a.doc_file().as_deref(), Some(p.as_path()));
+        assert!(a.is_dirty(), "a copy does not save the document");
+        let copy = narwhal_host_document::Document::open_narwhal(&copies[0]).unwrap();
+        assert_eq!(copy.object_ids().len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stamped_names_carry_the_utc_date_and_time_and_never_collide() {
+        use crate::app::file_entry::stamped_name;
+        // 2026-12-28 13:05:09 UTC; 2000-02-29 00:00:00 UTC.
+        assert_eq!(
+            stamped_name("part.narwhal", 1_798_463_109, &[]),
+            "part 2026-12-28 13-05-09.narwhal"
+        );
+        assert_eq!(
+            stamped_name("a.narwhal", 951_782_400, &[]),
+            "a 2000-02-29 00-00-00.narwhal"
+        );
+        let taken = vec![
+            "a 2000-02-29 00-00-00.narwhal".to_string(),
+            "A 2000-02-29 00-00-00 2.NARWHAL".to_string(),
+        ];
+        assert_eq!(
+            stamped_name("a.narwhal", 951_782_400, &taken),
+            "a 2000-02-29 00-00-00 3.narwhal"
+        );
+    }
 }
