@@ -639,11 +639,14 @@ fn parts<'a>(doc: &'a Document, exact: &'a crate::exact::Cache) -> impl Iterator
     })
 }
 
+/// One object of a [`Snapshot`].
+type SnapItem = (u32, [u8; 16], SnapPart, Option<[u8; 4]>);
+
 /// What a display tessellation ([`shade`], [`wires`]) reads, owned: exact displays are
 /// shared, other geometry copied, so the display worker can tessellate while the
 /// document changes on the event loop (OURS).
 pub struct Snapshot {
-    items: Vec<(u32, [u8; 16], SnapPart, Option<[u8; 4]>)>,
+    items: Vec<SnapItem>,
 }
 
 enum SnapPart {
