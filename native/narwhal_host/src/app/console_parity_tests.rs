@@ -313,6 +313,8 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
             "BooleanUnion",
             // Boss (#1461): a host-run command since c-cmds-25.
             "Boss",
+            // Bounce (#1524): a host-run command since c-cmds-34.
+            "Bounce",
             "BoundingBox",
             "Box"
         ]
