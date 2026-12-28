@@ -60,6 +60,17 @@ fn stamp_file(file: &File) -> io::Result<Stamp> {
     Ok(stamp_of(&file.metadata()?))
 }
 
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "System")]
+    unsafe extern "C" {
+        pub fn _dyld_image_count() -> u32;
+        pub fn _dyld_get_image_name(index: u32) -> *const c_char;
+        pub fn _dyld_get_image_header(index: u32) -> *const c_void;
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use std::ffi::c_void;
@@ -168,7 +179,7 @@ pub(crate) fn kernel_library(path: &str) -> bool {
 pub(crate) fn threading_library(path: &str) -> bool {
     starts_with_any(&file_name(path), &["libtbb", "tbb"])
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn runtime_image(path: &str) -> bool {
     kernel_library(path)
         || starts_with_any(
@@ -215,6 +226,68 @@ fn mapped_paths(
         paths.insert(path.to_owned());
     }
     Ok(paths.into_iter().collect())
+}
+
+/// Compare a Darwin image's current on-disk identity with the vnode identity the kernel
+/// reports for the loaded image. Non-runtime images are not stat'ed: most system libraries
+/// live only in the dyld shared cache and have no file on disk.
+#[cfg(any(target_os = "macos", test))]
+fn check_macos_image(
+    path: &str,
+    mapped: Option<(u64, u64)>,
+    current: impl FnOnce(&str) -> io::Result<(u64, u64)>,
+) -> Result<(), Failure> {
+    if !runtime_image(path) {
+        return Ok(());
+    }
+    let Some((dev, ino)) = mapped else {
+        return Err(Failure::Changed(format!(
+            "loaded runtime library has no file identity: {path}"
+        )));
+    };
+    match current(path) {
+        Ok((current_dev, current_ino)) if (current_dev, current_ino) == (dev, ino) => Ok(()),
+        Ok(_) => Err(Failure::Changed(format!(
+            "loaded runtime library was replaced: {path}"
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Failure::Changed(format!(
+            "loaded runtime library was removed: {path}"
+        ))),
+        Err(error) => Err(Failure::io(Path::new(path), error)),
+    }
+}
+
+/// Kernel-reported vnode identity of one loaded Mach-O image. A shared-cache image has no
+/// file identity (dev and inode are zero), which is reported as `None`.
+#[cfg(target_os = "macos")]
+fn macos_image_identity(index: u32, path: &str) -> Result<Option<(u64, u64)>, Failure> {
+    // SAFETY: `index` came from `_dyld_image_count()` in this process.
+    let header = unsafe { macos::_dyld_get_image_header(index) };
+    if header.is_null() {
+        return Err(Failure::Changed(format!(
+            "loaded runtime library has no header: {path}"
+        )));
+    }
+    let mut info: libc::proc_regionwithpathinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_regionwithpathinfo>() as libc::c_int;
+    // SAFETY: the current process is live and `info` is a writable buffer of `size` bytes.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDREGIONPATHINFO,
+            header.addr() as u64,
+            (&mut info as *mut libc::proc_regionwithpathinfo).cast(),
+            size,
+        )
+    };
+    if read != size {
+        return Err(Failure::Io(format!(
+            "cannot inspect loaded runtime library {path}: proc_pidinfo returned {read}"
+        )));
+    }
+    let stat = info.prp_vip.vip_vi.vi_stat;
+    let identity = (u64::from(stat.vst_dev), stat.vst_ino);
+    Ok((identity != (0, 0)).then_some(identity))
 }
 
 /// The operating system's loader inventory, never a search of any path variable.
@@ -271,7 +344,47 @@ pub(crate) fn loaded_library_paths() -> Result<Vec<String>, Failure> {
     }
     Ok(paths.into_iter().collect())
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+/// Darwin lists loaded Mach-O images through dyld, then verifies each runtime image
+/// against the vnode identity of its mapped header region (`PROC_PIDREGIONPATHINFO`),
+/// analogous to `/proc/self/maps` inode checks on Linux.
+#[cfg(target_os = "macos")]
+pub(crate) fn loaded_library_paths() -> Result<Vec<String>, Failure> {
+    use std::ffi::CStr;
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: dyld exposes the immutable loaded-image table for the current process.
+    let count = unsafe { macos::_dyld_image_count() };
+    if count == 0 {
+        return Err(Failure::Changed(
+            "loaded runtime library inventory is empty".into(),
+        ));
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    for index in 0..count {
+        // SAFETY: `index` is below the count returned by dyld; the name is a C string.
+        let name = unsafe { macos::_dyld_get_image_name(index) };
+        if name.is_null() {
+            return Err(Failure::Changed(format!(
+                "loaded runtime library {index} has no path"
+            )));
+        }
+        let path = unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
+        let mapped = if runtime_image(&path) {
+            macos_image_identity(index, &path)?
+        } else {
+            None
+        };
+        check_macos_image(&path, mapped, |path| {
+            let meta = std::fs::metadata(path)?;
+            Ok((meta.dev(), meta.ino()))
+        })?;
+        paths.insert(path);
+    }
+    Ok(paths.into_iter().collect())
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn loaded_library_paths() -> Result<Vec<String>, Failure> {
     Err(Failure::Changed(
         "runtime library identity is unsupported on this platform".into(),
@@ -511,6 +624,103 @@ mod tests {
             mapped_paths(&scratch, inode),
             Ok(vec!["/tmp/scratch".to_owned()])
         );
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    #[test]
+    fn macos_inventory_classifies_dylib_runtime_images() {
+        for name in [
+            "/fixture/libTKBRep.dylib",
+            "/fixture/libTKernel.dylib",
+            "/fixture/libtbb.12.dylib",
+            "/fixture/libtbbmalloc.dylib",
+            "/fixture/libnarwhal_geometry_core.dylib",
+            "/fixture/OCP.dylib",
+            "/fixture/_rhino3dm.dylib",
+            "/fixture/OCP.cpython-313-darwin.so",
+            "/fixture/_rhino3dm.cpython-313-darwin.so",
+        ] {
+            assert!(runtime_image(name), "{name}");
+        }
+        for name in [
+            "/usr/lib/libSystem.B.dylib",
+            "/System/Library/Frameworks/AppKit.framework/AppKit",
+            "/fixture/libfoo.dylib",
+            "/fixture/geometry_core_proxy.dylib",
+        ] {
+            assert!(!runtime_image(name), "{name}");
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    #[test]
+    fn macos_inventory_refuses_removed_or_replaced_runtime_images() {
+        let path = "/fixture/libTKBRep.dylib";
+        assert_eq!(
+            check_macos_image(path, Some((7, 11)), |_| Ok((7, 11))),
+            Ok(())
+        );
+        assert!(matches!(
+            check_macos_image(path, Some((7, 11)), |_| Ok((8, 11))),
+            Err(Failure::Changed(_))
+        ));
+        assert!(matches!(
+            check_macos_image(path, Some((7, 11)), |_| Ok((7, 12))),
+            Err(Failure::Changed(_))
+        ));
+        assert!(matches!(
+            check_macos_image(path, Some((7, 11)), |_| Err(io::Error::from(
+                io::ErrorKind::NotFound
+            ))),
+            Err(Failure::Changed(message)) if message.contains("removed")
+        ));
+        assert!(matches!(
+            check_macos_image(path, None, |_| Ok((7, 11))),
+            Err(Failure::Changed(message)) if message.contains("no file identity")
+        ));
+        assert!(matches!(
+            check_macos_image(path, Some((7, 11)), |_| Err(io::Error::from(
+                io::ErrorKind::PermissionDenied
+            ))),
+            Err(Failure::Io(_))
+        ));
+        // Shared-cache system images have no on-disk vnode and are not runtime images.
+        assert_eq!(
+            check_macos_image("/usr/lib/libSystem.B.dylib", None, |_| Err(
+                io::Error::from(io::ErrorKind::NotFound)
+            )),
+            Ok(())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_loaded_image_identity_matches_stat() {
+        use std::ffi::CStr;
+        use std::os::unix::fs::MetadataExt;
+
+        let own = std::env::current_exe().unwrap();
+        // SAFETY: dyld exposes the immutable loaded-image table for this process.
+        let count = unsafe { macos::_dyld_image_count() };
+        let mut found = false;
+        for index in 0..count {
+            // SAFETY: `index` is below dyld's image count.
+            let name = unsafe { macos::_dyld_get_image_name(index) };
+            if name.is_null() {
+                continue;
+            }
+            let path = unsafe { CStr::from_ptr(name) }
+                .to_string_lossy()
+                .into_owned();
+            if Path::new(&path).file_name() != own.file_name() {
+                continue;
+            }
+            let mapped = macos_image_identity(index, &path).unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            assert_eq!(mapped, Some((meta.dev(), meta.ino())), "{path}");
+            found = true;
+        }
+        assert!(found, "own executable {own:?} not in dyld image names");
     }
 
     #[test]
