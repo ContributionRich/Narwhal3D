@@ -710,7 +710,13 @@ fn primitive_recipe(
                 "xform": xf(1., 1., 1.)}),
         ),
         Shape::Cone { radius, height, .. } => ("cone", revolve(*radius, 0.0, *height)),
-        Shape::Cylinder { radius, height } => (
+        // `Solid=No`: the exact revolve of the side line, one cylindrical face, ends open.
+        Shape::Cylinder {
+            radius,
+            height,
+            solid: false,
+        } => ("cylinder", revolve(*radius, *radius, *height)),
+        Shape::Cylinder { radius, height, .. } => (
             "cylinder",
             serde_json::json!({"kind": "cylinder", "radius": radius, "height": height,
                 "xform": xf(1., 1., 1.)}),
@@ -12980,6 +12986,21 @@ mod command_breadth {
                 Some(false),
                 0.0,
                 "Created Cone1",
+            ), // Cylinder Solid=No: the one exact cylindrical face, both ends open.
+            (
+                "Cylinder\nSolid\nNo\n0,0,0\n2\n5\n",
+                serde_json::json!({"CYLINDER": 1}),
+                Some(false),
+                0.0,
+                "Created Cylinder1",
+            ),
+            // BothSides: one exact 3-face cylinder of height 2h.
+            (
+                "Cylinder\n0,0,0\n2\nBothSides\n5\n",
+                serde_json::json!({"CYLINDER": 1, "PLANE": 2}),
+                Some(true),
+                PI * 4.0 * 10.0,
+                "Created Cylinder1",
             ),
         ];
         for (script, faces, airtight, volume, message) in cases {

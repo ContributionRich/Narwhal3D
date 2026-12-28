@@ -46,9 +46,11 @@ pub enum Shape {
         radius: f64,
         surface: bool,
     },
+    /// `solid == false` is Cylinder's `Solid=No`: the lateral face only, both ends open.
     Cylinder {
         radius: f64,
         height: f64,
+        solid: bool,
     },
     /// `solid == false` is Cone's `Solid=No`: the lateral face only, base open.
     Cone {
@@ -107,9 +109,15 @@ impl PrimitiveRequest {
         let mut v = vec![self.center, self.x, self.y, self.z];
         match &self.shape {
             Shape::Sphere { radius, .. } => v.push([*radius, 0.0, 0.0]),
-            // The CreateCylinder layout: `{center, x, y, [radius, height, 0]}`.
-            Shape::Cylinder { radius, height } => {
-                return vec![self.center, self.x, self.y, [*radius, *height, 0.0]]
+            // The CreateCylinder layout: `{center, x, y, [radius, height, open]}` (`open` is
+            // 1 for `Solid=No`, so the default solid keeps the historical 0).
+            Shape::Cylinder {
+                radius,
+                height,
+                solid,
+            } => {
+                let open = f64::from(u8::from(!*solid));
+                return vec![self.center, self.x, self.y, [*radius, *height, open]];
             }
             Shape::Cone {
                 radius,
@@ -448,18 +456,25 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 ("Radius:", d),
                 ("End of cylinder:", d),
             ]),
-            modes(&[
-                "Diameter",
-                "Circumference",
-                "Area",
-                "Vertical",
-                "AroundCurve",
-                "ProjectOsnap",
-                "2Point",
-                "3Point",
-                "Tangent",
-                "FitPoints",
-            ]),
+            ({
+                let mut o = modes(&[
+                    "Diameter",
+                    "Circumference",
+                    "Area",
+                    "Vertical",
+                    "AroundCurve",
+                    "ProjectOsnap",
+                    "2Point",
+                    "3Point",
+                    "Tangent",
+                    "FitPoints",
+                ]);
+                // Solid (default Yes) and BothSides (default No; the height runs both ways from
+                // the base, MEASURED help: "End of cylinder ( BothSides )").
+                o.push(toggle("Solid", true));
+                o.push(toggle("BothSides", false));
+                o
+            }),
         ),
         CommandId::Cone => {
             let mut o = modes(&circle_modes);
@@ -1147,6 +1162,17 @@ impl PrimState {
             }
         };
         let solid = !matches!(protocol.option_value("Solid"), Some(Value::Bool(false)));
+        // Cylinder BothSides: the base moves down the axis by `h` and the height doubles,
+        // so one exact cylinder spans `-h..h` about the picked base.
+        let both = cmd == CommandId::Cylinder
+            && matches!(protocol.option_value("BothSides"), Some(Value::Bool(true)));
+        let span = |center: [f64; 3], axis: [f64; 3], h: f64| -> ([f64; 3], f64) {
+            if both {
+                ([0, 1, 2].map(|i| center[i] - axis[i] * h), 2.0 * h)
+            } else {
+                (center, h)
+            }
+        };
         let finite = |v: &[f64]| v.iter().all(|t| t.is_finite());
         let req = |center, x, y, z, shape| PrimitiveRequest {
             command: cmd,
@@ -1192,19 +1218,22 @@ impl PrimState {
                 if h <= 0.0 {
                     return Err("Radius and height must be positive".into());
                 }
-                let shape = if cmd == CommandId::Cylinder {
-                    Shape::Cylinder {
+                if cmd == CommandId::Cylinder {
+                    let (base, height) = span(f.center, f.zaxis, h);
+                    let shape = Shape::Cylinder {
                         radius: f.radius,
-                        height: h,
-                    }
+                        height,
+                        solid,
+                    };
+                    req(base, f.xaxis, f.yaxis, f.zaxis, shape)
                 } else {
-                    Shape::Cone {
+                    let shape = Shape::Cone {
                         radius: f.radius,
                         height: h,
                         solid,
-                    }
-                };
-                req(f.center, f.xaxis, f.yaxis, f.zaxis, shape)
+                    };
+                    req(f.center, f.xaxis, f.yaxis, f.zaxis, shape)
+                }
             });
         }
         let r = match cmd {
@@ -1234,16 +1263,18 @@ impl PrimState {
                 if !pos(r) || !pos(h) {
                     return Err("Radius and height must be positive".into());
                 }
+                let (base, height) = span(c, z, h);
                 PrimitiveRequest {
                     sticky: Some([r, h]),
                     ..req(
-                        c,
+                        base,
                         x,
                         y,
                         z,
                         Shape::Cylinder {
                             radius: r,
-                            height: h,
+                            height,
+                            solid,
                         },
                     )
                 }

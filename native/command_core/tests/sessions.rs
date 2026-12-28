@@ -7818,7 +7818,7 @@ fn fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied() {
     );
     assert_eq!(
         edit_handles.prompt,
-        "Select fillet handle to edit. Press Enter when done ( ShowRadius=Yes  Preview=No  TrimAndJoin=Yes  SelectEdges ):"
+        "Select fillet handle to edit. Press Enter when done ( ShowRadius=Yes  AddHandle  CopyHandle  SetAll  LinkHandles=No  RailType=RollingBall  SelectEdges  TrimAndJoin=Yes  Preview=No ):"
     );
 
     // Endpoint 1 radius edit on edge 1 -> variable (0.5, 1.25); non-positive refused.
@@ -7885,6 +7885,94 @@ fn fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied() {
             3,
             "Filleted 2 edge(s) of Box at radius 0.5..1.25: Filleted_1"
         )
+    );
+    nc_session_destroy(s);
+}
+
+/// The handle-edit options: SetAll sets every selected edge's handles to one radius;
+/// the variable-radius options are refused by name and change nothing.
+#[test]
+fn fillet_edge_set_all_and_refused_handle_options() {
+    let box_sel = ["Box"];
+    let box_refs = refs(&box_sel);
+    let box_ctx = top(&box_refs);
+    let (s, _) = create_command(24, 10, ptr::null());
+    feed(s, &with_context(point(1, 10, [1.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    // SetAll before the handle phase changes nothing.
+    let early = feed(s, &text(2, 10, "SetAll=3")).unwrap();
+    assert_eq!(early.message, "FilletEdge: select edges before SetAll");
+    feed(s, &with_context(point(3, 10, [3.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(
+        bevel_state(s).unwrap().edges,
+        [[1.0, 1.0, 1.0], [3.0, 1.0, 1.0]]
+    );
+    feed(s, &input(4, 10, INPUT_ENTER)).unwrap();
+    feed(s, &with_context(point(5, 10, [1.0, 4.0, 1.25]), &box_ctx)).unwrap();
+    let ask = feed(s, &text(6, 10, "SetAll")).unwrap();
+    assert_eq!(ask.prompt, "New radius for all handles <1>:");
+    let set = feed(s, &text(7, 10, "2")).unwrap();
+    assert_eq!(set.message, "FilletEdge: all handles radius 2");
+    assert!(set.prompt.contains("  SetAll  "), "{}", set.prompt);
+    assert_eq!(
+        bevel_state(s).unwrap().edges,
+        [[1.0, 2.0, 2.0], [3.0, 2.0, 2.0]]
+    );
+    let bad = feed(s, &text(8, 10, "SetAll=-1")).unwrap();
+    assert_eq!(
+        bad.message,
+        "FilletEdge: the radius must be positive and finite (got -1)"
+    );
+    for (i, (typed, message)) in [
+        (
+            "AddHandle",
+            "FilletEdge: the AddHandle option is not implemented yet",
+        ),
+        (
+            "CopyHandle",
+            "FilletEdge: the CopyHandle option is not implemented yet",
+        ),
+        (
+            "LinkHandles=Yes",
+            "FilletEdge: LinkHandles=Yes is not implemented yet -- kept No",
+        ),
+        (
+            "RailType=DistFromEdge",
+            "FilletEdge: RailType=DistFromEdge is not implemented yet -- kept RollingBall",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = feed(s, &text(9 + i as u64, 10, typed)).unwrap();
+        assert_eq!(r.message, message);
+        assert!(
+            r.prompt.contains("LinkHandles=No  RailType=RollingBall"),
+            "{}",
+            r.prompt
+        );
+    }
+    assert_eq!(
+        bevel_state(s).unwrap().edges,
+        [[1.0, 2.0, 2.0], [3.0, 2.0, 2.0]]
+    );
+    let eff = feed(s, &input(20, 10, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 26));
+    assert_eq!(
+        effect_points(s, 20, eff.effect).unwrap()[1..],
+        [[1.0, 2.0, 2.0], [3.0, 2.0, 2.0]]
+    );
+    nc_session_destroy(s);
+}
+
+/// ChamferEdge has no SetAll: the FilletEdge handle options leave it unchanged.
+#[test]
+fn chamfer_edge_has_no_fillet_handle_options() {
+    let (s, _) = create_command(25, 3, ptr::null());
+    let r = feed(s, &text(1, 3, "SetAll")).unwrap();
+    assert!(
+        r.message.starts_with("ChamferEdge: select an edge"),
+        "{}",
+        r.message
     );
     nc_session_destroy(s);
 }
