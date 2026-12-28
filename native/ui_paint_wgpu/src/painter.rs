@@ -120,6 +120,7 @@ enum TextKey {
     Cached(usize),
 }
 
+#[derive(Clone, PartialEq)]
 struct TextItem {
     key: TextKey,
     left: f32,
@@ -145,6 +146,12 @@ pub struct PaintStats {
     pub text_segments: usize,
     pub glyph_runs: usize,
     pub vertices: usize,
+    /// Text segments prepared (laid out into glyph quads and uploaded) by this paint:
+    /// only those that differ from the previous paint's.
+    pub text_prepared: usize,
+    /// Vertex bytes written to the GPU by this paint: none when its geometry is exactly
+    /// the previous paint's.
+    pub vertex_bytes_written: usize,
 }
 
 /// A reusable painter bound to one device and target format.
@@ -171,7 +178,32 @@ pub struct Painter {
     /// 4 ms; rewriting a kept one is a copy.
     vertex_buffer: Option<wgpu::Buffer>,
     vertex_buffers_made: u64,
+    /// The bytes the kept vertex buffer holds (a paint with the same geometry writes
+    /// nothing). OURS.
+    vertex_bytes: Vec<u8>,
+    /// Bumped whenever shaped text may change ([`Painter::clear_runs`],
+    /// [`Painter::fonts_mut`]): prepared text is reused only within one generation.
+    text_generation: u64,
+    /// What the text renderers hold: (generation, target size, every segment's items).
+    /// A paint with exactly this text keeps them (and the atlas) as they are. OURS:
+    /// an orbit repaints the same chrome text every frame.
+    prepared_text: Option<PreparedText>,
+    /// Paints in a row that kept some text segments (and so did not trim the atlas).
+    partial_text_paints: u32,
+    /// [`Painter::measure`]'s widths, and how many times text was shaped.
+    widths: HashMap<(u32, u32, String), f32>,
+    shapes: u64,
 }
+
+/// [`Painter::measure`] keeps at most this many widths (then starts again). OURS.
+const MEASURED_WIDTHS_LIMIT: usize = 4096;
+
+/// (text generation, target size, every segment's items) a paint's text renderers hold.
+type PreparedText = (u64, (u32, u32), Vec<Vec<TextItem>>);
+
+/// At most this many paints in a row keep text segments before one lays every segment
+/// out again and trims the atlas (bounds the glyphs held between trims). OURS.
+const PARTIAL_TEXT_LIMIT: u32 = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Kind2 {
@@ -188,6 +220,51 @@ impl Kind {
             Kind::Image(_) => Kind2::Image,
         }
     }
+}
+
+/// The bytes of `new` to write over `held` so it becomes `new`: from the first to the
+/// last that differ (or past the end of `held`), widened to whole 4-byte words (wgpu's
+/// copy alignment); None when `held` starts with `new` exactly. Both are vertex arrays,
+/// so their lengths are multiples of 4.
+fn changed_range(held: &[u8], new: &[u8]) -> Option<Range<usize>> {
+    const CHUNK: usize = 256;
+    let common = held.len().min(new.len());
+    let (a, b) = (&held[..common], &new[..common]);
+    // Whole chunks compare as slices (memcmp), then the first differing chunk byte by
+    // byte: a byte-wise scan of a large list cost more than the write it saved.
+    let mut first = common;
+    for (k, (x, y)) in a.chunks(CHUNK).zip(b.chunks(CHUNK)).enumerate() {
+        if x != y {
+            first = k * CHUNK + x.iter().zip(y).position(|(p, q)| p != q).unwrap_or(0);
+            break;
+        }
+    }
+    if first == new.len() {
+        return None;
+    }
+    let last = if new.len() > common {
+        new.len()
+    } else {
+        let mut end = common;
+        while end > first {
+            let lo = end.saturating_sub(CHUNK).max(first);
+            if a[lo..end] != b[lo..end] {
+                let back = a[lo..end]
+                    .iter()
+                    .zip(&b[lo..end])
+                    .rev()
+                    .position(|(p, q)| p != q)
+                    .unwrap_or(0);
+                end -= back;
+                break;
+            }
+            end = lo;
+        }
+        end
+    };
+    let start = first / 4 * 4;
+    let end = last.div_ceil(4) * 4;
+    Some(start..end.min(new.len()))
 }
 
 fn rgba8(c: [f32; 4]) -> Color {
@@ -353,6 +430,12 @@ impl Painter {
             metrics_hinting: true,
             vertex_buffer: None,
             vertex_buffers_made: 0,
+            vertex_bytes: Vec::new(),
+            text_generation: 0,
+            prepared_text: None,
+            partial_text_paints: 0,
+            widths: HashMap::new(),
+            shapes: 0,
         }
     }
 
@@ -370,6 +453,9 @@ impl Painter {
     }
 
     pub fn fonts_mut(&mut self) -> &mut FontSet {
+        self.text_generation += 1;
+        self.widths.clear();
+        self.prepared_text = None;
         &mut self.fonts
     }
 
@@ -427,6 +513,7 @@ impl Painter {
     }
 
     fn shape(&mut self, font: u32, size: f32, text: &str) -> Result<ShapedRun, PaintError> {
+        self.shapes += 1;
         let family = self
             .fonts
             .family(font)
@@ -472,17 +559,38 @@ impl Painter {
 
     /// Width in physical pixels of `text` shaped as the TEXT op shapes it, without
     /// keeping a run (host layout: caret and input offsets).
+    /// Widths are kept per (font, size, text) until the shaping may change
+    /// ([`Painter::clear_runs`], [`Painter::fonts_mut`]). OURS: a frame of the host's
+    /// chrome measured about 90 strings, each shaped again every frame.
     pub fn measure(&mut self, font: u32, size: f32, text: &str) -> Result<f32, PaintError> {
+        let key = (font, size.to_bits(), text.to_owned());
+        if let Some(w) = self.widths.get(&key) {
+            return Ok(*w);
+        }
         let run = self.shape(font, size, text)?;
-        Ok(run
+        let w = run
             .buffer
             .layout_runs()
             .map(|l| l.line_w)
-            .fold(0.0, f32::max))
+            .fold(0.0, f32::max);
+        if self.widths.len() >= MEASURED_WIDTHS_LIMIT {
+            self.widths.clear();
+        }
+        self.widths.insert(key, w);
+        Ok(w)
+    }
+
+    /// How many times text has been shaped since the painter was made (tests and
+    /// per-frame work counts).
+    pub fn shapes(&self) -> u64 {
+        self.shapes
     }
 
     /// Drop all shaped runs and cached text (call when the DPI scale changes).
     pub fn clear_runs(&mut self) {
+        self.text_generation += 1;
+        self.widths.clear();
+        self.prepared_text = None;
         self.runs.clear();
         self.cached.clear();
         self.cached_index.clear();
@@ -918,50 +1026,12 @@ impl Painter {
                 height: h,
             },
         );
-        // Only this paint's glyphs are in use: without the trim every glyph ever drawn
-        // stays pinned and the atlas only grows (to the adapter's texture limit; MEASURED
-        // `wgpu error: Out of Memory` after a toolbar hover sweep). Each paint is
-        // submitted before the next one prepares, so the previous paint's glyphs may go.
-        self.atlas.trim();
-        while self.renderers.len() < segments.len() {
-            self.renderers.push(TextRenderer::new(
-                &mut self.atlas,
-                device,
-                wgpu::MultisampleState::default(),
-                None,
-            ));
-        }
-        for (i, items) in segments.iter().enumerate() {
-            let (runs, cached) = (&self.runs, &self.cached);
-            let areas = items.iter().map(|item| TextArea {
-                buffer: match item.key {
-                    TextKey::Run(r) => &runs[r as usize].buffer,
-                    TextKey::Cached(c) => &cached[c].buffer,
-                },
-                left: item.left,
-                top: item.top,
-                scale: 1.0,
-                bounds: item.bounds,
-                default_color: item.color,
-                custom_glyphs: &[],
-            });
-            self.renderers[i]
-                .prepare(
-                    device,
-                    queue,
-                    &mut self.fonts.system,
-                    &mut self.atlas,
-                    &self.viewport,
-                    areas,
-                    &mut self.swash,
-                )
-                .map_err(|e| PaintError::Gpu(format!("text prepare: {e}")))?;
-            stats.glyph_runs += items.len();
-        }
+        stats.text_prepared = self.prepare_text(device, queue, (w, h), &segments)?;
+        stats.glyph_runs = segments.iter().map(Vec::len).sum();
         stats.text_segments = segments.len();
         stats.vertices = vertices.len();
-        let vertex_buffer =
-            (!vertices.is_empty()).then(|| self.vertex_buffer_for(device, queue, &vertices));
+        let vertex_buffer = (!vertices.is_empty())
+            .then(|| self.vertex_buffer_for(device, queue, &vertices, &mut stats));
 
         let load = match clear {
             Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
@@ -1029,6 +1099,101 @@ impl Painter {
         Ok(stats)
     }
 
+    /// Lays the paint's text segments out into their text renderers and returns how
+    /// many it laid out. A segment exactly as its renderer holds it (same shaped runs,
+    /// places, clips and colours, same text generation and target size) is kept as it
+    /// is. OURS: an orbit repaints the same chrome text every frame but for a readout.
+    fn prepare_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: (u32, u32),
+        segments: &[Vec<TextItem>],
+    ) -> Result<usize, PaintError> {
+        let held = match self.prepared_text.take() {
+            Some((g, s, held)) if g == self.text_generation && s == size => held,
+            _ => Vec::new(),
+        };
+        let kept = |i: usize| held.get(i) == segments.get(i);
+        // Only this paint's glyphs are in use: without the trim every glyph ever drawn
+        // stays pinned and the atlas only grows (to the adapter's texture limit; MEASURED
+        // `wgpu error: Out of Memory` after a toolbar hover sweep). Each paint is
+        // submitted before the next one prepares, so the previous paint's glyphs may go.
+        // A paint that keeps some segments cannot trim (their glyphs must stay), so it
+        // keeps them only while some are unchanged, for at most PARTIAL_TEXT_LIMIT paints
+        // in a row, and lays everything out after trimming when the atlas is full.
+        let partial =
+            self.partial_text_paints < PARTIAL_TEXT_LIMIT && (0..segments.len()).any(kept);
+        let mut prepared = None;
+        if partial {
+            self.partial_text_paints += 1;
+            let changed: Vec<usize> = (0..segments.len()).filter(|&i| !kept(i)).collect();
+            match self.prepare_segments(device, queue, segments, &changed) {
+                Ok(()) => prepared = Some(changed.len()),
+                Err(PaintError::Gpu(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let prepared = match prepared {
+            Some(n) => n,
+            None => {
+                self.atlas.trim();
+                self.partial_text_paints = 0;
+                let all: Vec<usize> = (0..segments.len()).collect();
+                self.prepare_segments(device, queue, segments, &all)?;
+                all.len()
+            }
+        };
+        self.prepared_text = Some((self.text_generation, size, segments.to_vec()));
+        Ok(prepared)
+    }
+
+    /// Lays segments `which` of `segments` out into their text renderers.
+    fn prepare_segments(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        segments: &[Vec<TextItem>],
+        which: &[usize],
+    ) -> Result<(), PaintError> {
+        while self.renderers.len() < segments.len() {
+            self.renderers.push(TextRenderer::new(
+                &mut self.atlas,
+                device,
+                wgpu::MultisampleState::default(),
+                None,
+            ));
+        }
+        for &i in which {
+            let items = &segments[i];
+            let (runs, cached) = (&self.runs, &self.cached);
+            let areas = items.iter().map(|item| TextArea {
+                buffer: match item.key {
+                    TextKey::Run(r) => &runs[r as usize].buffer,
+                    TextKey::Cached(c) => &cached[c].buffer,
+                },
+                left: item.left,
+                top: item.top,
+                scale: 1.0,
+                bounds: item.bounds,
+                default_color: item.color,
+                custom_glyphs: &[],
+            });
+            self.renderers[i]
+                .prepare(
+                    device,
+                    queue,
+                    &mut self.fonts.system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    areas,
+                    &mut self.swash,
+                )
+                .map_err(|e| PaintError::Gpu(format!("text prepare: {e}")))?;
+        }
+        Ok(())
+    }
+
     /// The kept vertex buffer holding `vertices` (made, larger, only when they outgrow it).
     /// Each paint is submitted before the next one is prepared (see the atlas trim), so
     /// the write never lands under an unsubmitted draw of an earlier paint.
@@ -1037,10 +1202,12 @@ impl Painter {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         vertices: &[Vertex],
+        stats: &mut PaintStats,
     ) -> wgpu::Buffer {
         let bytes: &[u8] = bytemuck::cast_slice(vertices);
         let need = bytes.len() as u64;
         if self.vertex_buffer.as_ref().is_none_or(|b| b.size() < need) {
+            self.vertex_bytes.clear();
             self.vertex_buffers_made += 1;
             self.vertex_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ui-paint vertices"),
@@ -1050,7 +1217,16 @@ impl Painter {
             }));
         }
         let buffer = self.vertex_buffer.clone().expect("vertex buffer");
-        queue.write_buffer(&buffer, 0, bytes);
+        // Only the bytes that differ from what the buffer holds (none for the same
+        // geometry as the paint before): an orbit changes the view cube's vertices and
+        // leaves the chrome's as they were.
+        if let Some(range) = changed_range(&self.vertex_bytes, bytes) {
+            queue.write_buffer(&buffer, range.start as u64, &bytes[range.clone()]);
+            stats.vertex_bytes_written = range.len();
+            // Outside the range the two already agree.
+            self.vertex_bytes.resize(bytes.len(), 0);
+            self.vertex_bytes[range.clone()].copy_from_slice(&bytes[range]);
+        }
         buffer
     }
 
@@ -1132,5 +1308,31 @@ impl Painter {
         ];
         vertices.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod changed_range_tests {
+    use super::changed_range;
+
+    #[test]
+    fn only_the_differing_words_are_written() {
+        let held: Vec<u8> = (0..2000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(changed_range(&held, &held), None, "the same bytes");
+        assert_eq!(changed_range(&held, &held[..1000]), None, "a prefix it holds");
+        let mut new = held.clone();
+        new[1001] ^= 1;
+        new[1603] ^= 1;
+        // Widened to whole 4-byte words: 1000..1604.
+        assert_eq!(changed_range(&held, &new), Some(1000..1604));
+        new.extend_from_slice(&[7; 8]);
+        assert_eq!(changed_range(&held, &new), Some(1000..2008), "grown");
+        assert_eq!(changed_range(&[], &new), Some(0..2008), "nothing held");
+        let mut last = held.clone();
+        last[1999] ^= 1;
+        assert_eq!(changed_range(&held, &last), Some(1996..2000));
+        let mut first = held.clone();
+        first[0] ^= 1;
+        assert_eq!(changed_range(&held, &first), Some(0..4));
     }
 }

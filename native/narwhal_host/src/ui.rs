@@ -2995,10 +2995,26 @@ impl Overlay {
 
     pub fn list(&mut self, ui: &mut HostUi, width: u32, height: u32) -> Result<PaintList, String> {
         let painter = &mut self.painter;
-        let mut measure = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+        let shaped = painter.shapes();
+        let mut measured = 0usize;
+        let mut measure = |t: &str, px: f64| {
+            measured += 1;
+            painter.measure(0, px as f32, t).unwrap_or(0.0) as f64
+        };
+        let t = crate::perf::span("ov:encode");
         let bytes = ui
             .encode(width, height, &mut measure)
             .map_err(|e| format!("ui draw list: {e:?}"))?;
+        drop(t);
+        crate::perf::counts(
+            "n:encode",
+            &[
+                ("measured", measured),
+                ("shaped", (self.painter.shapes() - shaped) as usize),
+                ("bytes", bytes.len()),
+            ],
+        );
+        let _t = crate::perf::span("ov:compose");
         Self::compose(ui, &bytes)
     }
 
@@ -3048,11 +3064,25 @@ impl Overlay {
         view: &wgpu::TextureView,
         list: &PaintList,
     ) -> Result<(), String> {
+        let _t = crate::perf::span("ov:paint");
         let mut enc = gpu.device.create_command_encoder(&Default::default());
-        self.painter
+        let st = self
+            .painter
             .paint(&gpu.device, &gpu.queue, &mut enc, view, list, None)
             .map_err(|e| format!("ui paint: {e:?}"))?;
+        let _s = crate::perf::span("ov:submit");
         gpu.queue.submit([enc.finish()]);
+        drop(_s);
+        crate::perf::counts(
+            "n:overlay",
+            &[
+                ("ops", st.ops),
+                ("vertices", st.vertices),
+                ("glyph_runs", st.glyph_runs),
+                ("text_prepared", st.text_prepared),
+                ("vertex_bytes", st.vertex_bytes_written),
+            ],
+        );
         Ok(())
     }
 }

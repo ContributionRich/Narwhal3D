@@ -107,3 +107,50 @@ fn paints_reuse_one_vertex_buffer() {
         painter.vertex_buffers_made()
     );
 }
+
+/// The same tooltips beside a label that stays as it is (kept paint to paint, so the
+/// paints that keep it do not trim the glyph atlas): still no error and no unbounded
+/// growth, the atlas filling up makes a paint lay everything out after a trim.
+#[test]
+fn glyph_atlas_stays_bounded_beside_kept_text() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().expect("fonts"));
+    let with_label = |k: usize| {
+        let mut list = frame(k);
+        list.ops.push(PaintOp::Rect {
+            rect: [0.0, 240.0, 320.0, 256.0],
+            color: [0.2, 0.2, 0.2, 1.0],
+        });
+        list.ops.push(PaintOp::Text {
+            font: 0,
+            x: 4.0,
+            y: 242.0,
+            size: 11.0,
+            color: [1.0; 4],
+            text: "Perspective".to_owned(),
+            rounded: true,
+        });
+        list
+    };
+    let mut kept = 0;
+    for k in 0..40 {
+        let (_, st) = gpu
+            .render(&mut painter, &with_label(k), [0.0, 0.0, 0.0, 1.0])
+            .expect("paint");
+        kept += (st.text_prepared < st.text_segments) as usize;
+    }
+    assert!(kept > 0, "fixture: the label is kept");
+    let Some(warm) = allocated(&gpu) else {
+        eprintln!("adapter has no allocator report: skipped");
+        return;
+    };
+    for k in 40..400 {
+        gpu.render(&mut painter, &with_label(k), [0.0, 0.0, 0.0, 1.0])
+            .expect("paint");
+    }
+    let after = allocated(&gpu).unwrap();
+    assert!(
+        after <= warm + 16 * 1024 * 1024,
+        "GPU memory grew from {warm} to {after} bytes over 360 frames"
+    );
+}

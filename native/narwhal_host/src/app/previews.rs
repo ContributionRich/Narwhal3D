@@ -1000,9 +1000,150 @@ mod tests {
         // overlaps the drawing); presenting that frame only copies them.
         a.wheel(x, y, 1.0, 0);
         cache.prepare(&a.scene, &gpu, &renderer, &depth, (w, h, format), None);
-        assert_eq!(cache.scene_draws, 3, "preparing did not draw the changed views");
+        assert_eq!(
+            cache.scene_draws, 3,
+            "preparing did not draw the changed views"
+        );
         cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
         assert_eq!(cache.scene_draws, 3, "the prepared views were drawn again");
+    }
+
+    /// Reads a COPY_SRC texture back as RGBA8 rows (tests).
+    fn read_texture(gpu: &crate::render::Gpu, t: &wgpu::Texture) -> Vec<u8> {
+        let (w, h) = (t.width(), t.height());
+        let padded = (w * 4).div_ceil(256) * 256;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            t.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            t.size(),
+        );
+        gpu.queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        let data = buffer.slice(..).get_mapped_range().expect("mapped");
+        (0..h as usize)
+            .flat_map(|r| data[r * padded as usize..][..w as usize * 4].to_vec())
+            .collect()
+    }
+
+    /// An orbit or zoom in one pane redraws that pane only (one view, not four), and the
+    /// picture is exactly the one a whole redraw gives (byte for byte). A draw through
+    /// the renderer between frames (a capture) makes the next frame redraw every view.
+    #[test]
+    fn a_change_in_one_pane_redraws_only_that_pane() {
+        use crate::render::Gpu;
+        let mut a = four_views();
+        for k in 0..24 {
+            let x = (k % 6) as f64 * 3.0 - 9.0;
+            let y = (k / 6) as f64 * 3.0 - 6.0;
+            let cmd = match k % 3 {
+                0 => format!("Box\n{x},{y},0\n{},{},0\n1\n", x + 1.0, y + 1.0),
+                1 => format!("Sphere\n{x},{y},1\n0.9\n"),
+                _ => format!("Circle\n{x},{y},0\n0.7\n"),
+            };
+            typed(&mut a, &cmd);
+        }
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        // Every pane in its own mode (Rendered paints its own fill, Wireframe draws
+        // silhouettes, Shaded the hidden selected edges).
+        a.scene.views[0].mode = crate::render::Mode::Wireframe;
+        a.scene.views[2].mode = crate::render::Mode::Rendered;
+        let Ok(gpu) = Gpu::new(None, Gpu::instance()) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let format = crate::render::viewport_format(&gpu);
+        let mut renderer = crate::render::Renderer::new(&gpu, format);
+        let (w, h) = (1280u32, 800u32);
+        a.resize(w, h);
+        a.scene.upload(&gpu, &mut renderer);
+        // The whole redraws compared against go through their own renderer (its own
+        // multisampled targets), so they leave `renderer` alone.
+        let mut wholes = crate::render::Renderer::new(&gpu, format);
+        a.scene.upload(&gpu, &mut wholes);
+        let texture = || {
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let depth = crate::render::depth_view(&gpu, w, h);
+        let (target, whole) = (texture(), texture());
+        let mut cache = crate::SceneCache::default();
+        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        assert_eq!(cache.views_drawn, 4, "the first frame draws every view");
+        let check = |a: &crate::app::App, cache_target: &wgpu::Texture, what: &str| {
+            let mut fresh = crate::SceneCache::default();
+            fresh.present(&a.scene, &gpu, &wholes, &depth, &whole, None);
+            let (got, want) = (read_texture(&gpu, cache_target), read_texture(&gpu, &whole));
+            let differ = got.iter().zip(&want).filter(|(x, y)| x != y).count();
+            assert!(
+                differ == 0,
+                "{what}: {differ} bytes differ from a whole redraw"
+            );
+        };
+        for (k, pane) in [1usize, 0, 2, 3, 1].into_iter().enumerate() {
+            // Two frames in a row each change one pane (an orbit, then a zoom in the
+            // next pane): each draws one view.
+            for (n, p) in [pane, (pane + 1) % 4].into_iter().enumerate() {
+                let before = cache.views_drawn;
+                let cam = &mut a.scene.views[p].camera;
+                if n == 0 {
+                    cam.orbit(25.0, 10.0);
+                } else {
+                    cam.zoom(1.0);
+                }
+                cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+                assert_eq!(cache.views_drawn - before, 1, "step {k}: pane {p} changed");
+            }
+            check(&a, &target, &format!("step {k}, panes {pane} and next"));
+            // Another draw through `renderer`, into a smaller target (its multisampled
+            // targets are made again): the next frame of `cache` cannot keep its other
+            // panes.
+            let small = crate::render::Offscreen::new(&gpu, w / 2, h / 2);
+            a.scene
+                .draw(&gpu, &renderer, &small.color_view, &small.depth_view);
+            let before = cache.views_drawn;
+            a.scene.views[pane].camera.orbit(-5.0, 0.0);
+            cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+            assert_eq!(
+                cache.views_drawn - before,
+                4,
+                "step {k}: another draw used the renderer's targets in between"
+            );
+            check(&a, &target, &format!("step {k}, after another draw"));
+        }
+        // A frame with no change draws nothing.
+        let before = cache.views_drawn;
+        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        assert_eq!(cache.views_drawn, before);
     }
 
     /// Mouse QA: today's app keeps drawing the Gumball on the selection while Rotate and
