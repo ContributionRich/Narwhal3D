@@ -848,6 +848,48 @@ fn paraboloid_vertex_shows_focal_distance() {
     assert_eq!(a.prompt(), "End of paraboloid, focus to vertex 2:");
 }
 
+/// Paraboloid in Focus mode reads the focal distance live at the end step: the prompt
+/// line follows the cursor's point (replaced in place, not a line per motion), and an
+/// end on the axis names none.
+#[test]
+fn paraboloid_focus_shows_live_focal_distance() {
+    let mut a = started("", &[], "Paraboloid");
+    typed(&mut a, "0,0,1\n0,0,5\n");
+    assert_eq!(a.prompt(), "End of paraboloid:");
+    let mut over = Vec::new();
+    'find: for i in 1..40 {
+        for j in 1..40 {
+            let (x, y) = (
+                a.width as f64 * i as f64 / 40.0,
+                a.height as f64 * j as f64 / 40.0,
+            );
+            if let Some(s) = a.snapped(x, y) {
+                over.push(((x, y), s.point));
+                if over.len() == 2 {
+                    break 'find;
+                }
+            }
+        }
+    }
+    assert_eq!(over.len(), 2, "two viewport points");
+    for ((x, y), q) in over {
+        let lines = a.hud.cmd.transcript().len();
+        a.cursor(x, y);
+        let f = super::paraboloid::Shape::from_focus([0.0, 0.0, 1.0], [0.0, 0.0, 5.0], q)
+            .map(|s| s.focal);
+        let want = match f {
+            Ok(f) => format!(
+                "End of paraboloid, focus to vertex {}:",
+                super::annot::fmt_num_for_tests(f)
+            ),
+            Err(_) => "End of paraboloid:".to_string(),
+        };
+        assert_eq!(a.prompt(), want, "at {q:?}");
+        assert!(a.prompt().contains("focus to vertex"), "{q:?}");
+        assert_eq!(a.hud.cmd.transcript().len(), lines, "replaced in place");
+    }
+}
+
 /// Hatch: options shown; regions by containment (two disjoint squares -> two
 /// hatches; CombineRegions=Yes -> one); hatches are drawn.
 #[test]

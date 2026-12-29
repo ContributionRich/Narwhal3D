@@ -225,6 +225,35 @@ impl App {
         self.ask_annotation();
     }
 
+    /// The cursor's snapped point while Paraboloid's Focus mode waits for its end.
+    fn parab_cursor_point(&self) -> Option<P3> {
+        let p = self.annotating.as_ref()?;
+        if p.kind != Kind::Paraboloid || p.parab.vertex || p.points.len() != 2 {
+            return None;
+        }
+        let (x, y) = self.cursor?;
+        self.snapped(x, y).map(|s| s.point)
+    }
+
+    /// Paraboloid Focus mode's live readout (OURS: the reference shows the distance as
+    /// the end moves): as the cursor moves at the end step, the prompt line names the
+    /// focal distance the cursor's point would give. Replaces the prompt line in place
+    /// (never a new transcript line per motion).
+    pub(super) fn parab_live(&mut self) {
+        let Some(e) = self.parab_cursor_point() else {
+            return;
+        };
+        let p = self.annotating.as_ref().expect("checked");
+        let text = parab_focus_text(p.points[0], p.points[1], e);
+        let t = self.hud.cmd.transcript();
+        let Some(k) = t.len().checked_sub(1) else {
+            return;
+        };
+        if t[k].starts_with("End of paraboloid") && t[k] != text {
+            self.hud.cmd.replace_line(k, &text);
+        }
+    }
+
     fn ask_annotation(&mut self) {
         let Some(p) = &self.annotating else { return };
         let n = p.points.len();
@@ -250,6 +279,12 @@ impl App {
                 let d = [0, 1, 2].map(|i| p.points[1][i] - p.points[0][i]);
                 let f = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 t = format!("End of paraboloid, focus to vertex {}:", fmt_num(f));
+            }
+            // Focus mode: the end fixes the focal distance, read live at the cursor.
+            if !p.parab.vertex && n == 2 {
+                if let Some(e) = self.parab_cursor_point() {
+                    t = parab_focus_text(p.points[0], p.points[1], e);
+                }
             }
             self.sync();
             self.hud.cmd.message(t);
@@ -1665,7 +1700,22 @@ impl Default for HatchAsk {
     }
 }
 
+/// Focus mode's end prompt with the focal distance the end `e` gives (focus `f`,
+/// direction point `d`); an end on the axis names none.
+fn parab_focus_text(f: P3, d: P3, e: P3) -> String {
+    match super::paraboloid::Shape::from_focus(f, d, e) {
+        Ok(s) => format!("End of paraboloid, focus to vertex {}:", fmt_num(s.focal)),
+        Err(_) => "End of paraboloid:".into(),
+    }
+}
+
 fn fmt_num(v: f64) -> String {
     let s = format!("{v:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// `fmt_num` for the tests of sibling modules.
+#[cfg(test)]
+pub(super) fn fmt_num_for_tests(v: f64) -> String {
+    fmt_num(v)
 }

@@ -7578,6 +7578,7 @@ impl App {
         if self.gum_follow.is_some() {
             self.gumball_follow_motion(x, y);
         }
+        self.parab_live();
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
             let on = !m.alt && self.press_on_object(at);
