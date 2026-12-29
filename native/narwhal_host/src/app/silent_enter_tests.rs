@@ -470,21 +470,32 @@ fn the_unsaved_question_shows_in_the_bar() {
     assert!(a.prompt().ends_with("(Yes/No/Cancel)"), "{}", a.prompt());
 }
 
-/// Radius/Diameter: a clicked `Units` steps to the next length unit (it used to answer
+/// Radius/Diameter: a clicked `Units` leads to a length unit (it used to answer
 /// "Unknown answer" because the click carries no value).
 #[test]
-fn radius_clicked_units_steps_to_the_next_unit() {
+fn radius_clicked_units_picks_a_unit() {
     let mut a = app();
     typed(&mut a, "Radius\n");
     assert!(a.prompt().contains("Units=ModelUnits"), "{}", a.prompt());
-    a.prompt_option_clicked("Units");
-    assert!(a.prompt().contains("Units=Micron"), "{}", a.prompt());
-    a.prompt_option_clicked("Units");
-    a.prompt_option_clicked("Units");
-    assert!(a.prompt().contains("Units=Centimeter"), "{}", a.prompt());
-    a.prompt_option_clicked("Units");
-    // Liter (a volume unit) is skipped.
-    assert!(a.prompt().contains("Units=Decimeter"), "{}", a.prompt());
+    // A clicked Units asks for the unit (`radius_units_click_asks_for_the_unit`); it
+    // never answers "Unknown answer", and each pick from the list sticks.
+    for unit in ["Micron", "Centimeter", "Decimeter"] {
+        let from = a.hud.cmd.transcript().len();
+        a.prompt_option_clicked("Units");
+        a.prompt_option_clicked(unit);
+        assert!(
+            !a.hud.cmd.transcript()[from..]
+                .iter()
+                .any(|l| l.starts_with("Unknown")),
+            "{:?}",
+            &a.hud.cmd.transcript()[from..]
+        );
+        assert!(
+            a.prompt().contains(&format!("Units={unit}")),
+            "{}",
+            a.prompt()
+        );
+    }
     a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
 }
 
