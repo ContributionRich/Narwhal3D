@@ -222,6 +222,8 @@ impl BoxBase {
 pub struct RectangleState {
     family: Family,
     mode: RectMode,
+    /// Box `Cube`: the `Diagonal` corners give a box with six square faces.
+    cube: bool,
     rounded: bool,
     steps: Vec<RectStep>,
     step_index: usize,
@@ -246,6 +248,7 @@ impl RectangleState {
         Self {
             family,
             mode: RectMode::Default,
+            cube: false,
             rounded: false,
             steps: vec![RectStep::FirstCorner, RectStep::OtherOrLength],
             step_index: 0,
@@ -425,8 +428,9 @@ impl RectangleState {
             )));
         }
         match name {
-            "Diagonal" if self.family == Family::Box => {
+            "Diagonal" | "Cube" if self.family == Family::Box => {
                 self.mode = RectMode::Diagonal;
+                self.cube = name == "Cube";
                 self.steps = vec![RectStep::FirstCorner, RectStep::DiagonalCorner];
                 stay(None)
             }
@@ -1003,6 +1007,21 @@ impl RectangleState {
             let sizes = [u2 - u1, v2 - v1, w2 - w1];
             if !sizes.iter().all(|s| s.is_finite()) {
                 return Err(not_finite());
+            }
+            if self.cube {
+                // DERIVED (documented "a box with six square faces from the diagonal
+                // corners"); OURS: the edge is the largest corner-to-corner extent along
+                // a CPlane axis, each axis keeping the pick's side (a zero side: +).
+                let edge = sizes.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
+                if edge < AREA_TOL {
+                    return Err("Box: the two corners must differ".into());
+                }
+                let [du, dv, dw] = sizes.map(|s| if s < 0.0 { -edge } else { edge });
+                let b = cplane.to_world(u1 + du, v1 + dv, w1 + dw);
+                let mut exact = self.clone();
+                exact.cube = false;
+                exact.args[1] = Arg::Point(b);
+                return exact.box_base(cplane).map(|base| BoxBase { pick, ..base });
             }
             if sizes.iter().any(|s| s.abs() < AREA_TOL) {
                 return Err("Box: the two corners must differ in all three directions".into());

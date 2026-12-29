@@ -5777,7 +5777,7 @@ fn box_session(revision: u64) -> SessionHandle {
         (first.transition, first.prompt.as_str()),
         (
             1,
-            "First corner of base ( Diagonal  3Point  EdgeMidpoint  Vertical  Center ):"
+            "First corner of base ( Diagonal  Cube  3Point  EdgeMidpoint  Vertical  Center ):"
         )
     );
     s

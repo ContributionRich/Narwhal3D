@@ -1,4 +1,4 @@
-//! The Box modes (#221): Diagonal, 3Point, EdgeMidpoint, Vertical and Center.
+//! The Box modes (#221): Diagonal, Cube, 3Point, EdgeMidpoint, Vertical and Center.
 //!
 //! Every expected box is written by hand as its eight corners, in world coordinates.
 use narwhal_command_core::engine::{CommandId, EffectKind, Input, Reply, Session, Transition};
@@ -130,16 +130,24 @@ fn rect(x: [f64; 2], y: [f64; 2], z: f64) -> [P3; 4] {
     ]
 }
 
-const MODES: [&str; 5] = ["Diagonal", "3Point", "EdgeMidpoint", "Vertical", "Center"];
+const MODES: [&str; 6] = [
+    "Diagonal",
+    "Cube",
+    "3Point",
+    "EdgeMidpoint",
+    "Vertical",
+    "Center",
+];
 
 #[test]
 fn the_options_are_offered_only_before_the_first_point() {
-    let all = "( Diagonal  3Point  EdgeMidpoint  Vertical  Center ):";
+    let all = "( Diagonal  Cube  3Point  EdgeMidpoint  Vertical  Center ):";
     let mut d = Drive::new(CPlane::WORLD_TOP);
     assert_eq!(d.last.prompt, format!("First corner of base {all}"));
     // The last mode chosen before the first point is the one that counts.
     for (mode, prompt) in [
         ("Diagonal", "First corner"),
+        ("Cube", "First corner"),
         ("3Point", "Corner 1"),
         ("EdgeMidpoint", "Midpoint of first edge"),
         ("Vertical", "Start of edge"),
@@ -326,6 +334,37 @@ fn diagonal_takes_two_opposite_corners_and_no_height() {
 }
 
 #[test]
+fn cube_makes_six_square_faces_from_the_diagonal_corners() {
+    // The largest extent is the edge; every axis keeps the pick's side.
+    let mut d = Drive::new(CPlane::WORLD_TOP);
+    d.lines(&["Cube", "0,0,0", "3,1,2"]);
+    same_points(
+        &d.solid(),
+        &prism(rect([0.0, 3.0], [0.0, 3.0], 0.0), [0.0, 0.0, 3.0]),
+    );
+    let mut d = Drive::new(CPlane::WORLD_TOP);
+    d.lines(&["Cube", "1,1,1", "-1,0,-3"]);
+    same_points(
+        &d.solid(),
+        &prism(rect([-3.0, 1.0], [-3.0, 1.0], -3.0), [0.0, 0.0, 4.0]),
+    );
+    // Two corners on the CPlane: the cube stands on it (a zero side grows along +).
+    let mut d = Drive::new(CPlane::WORLD_TOP);
+    d.lines(&["Cube", "0,0,0", "-2,1,0"]);
+    same_points(
+        &d.solid(),
+        &prism(rect([-2.0, 0.0], [0.0, 2.0], 0.0), [0.0, 0.0, 2.0]),
+    );
+    // Diagonal after Cube is a plain box again.
+    let mut d = Drive::new(CPlane::WORLD_TOP);
+    d.lines(&["Cube", "Diagonal", "0,0,0", "3,1,2"]);
+    same_points(
+        &d.solid(),
+        &prism(rect([0.0, 3.0], [0.0, 1.0], 0.0), [0.0, 0.0, 2.0]),
+    );
+}
+
+#[test]
 fn a_flat_or_empty_answer_is_asked_for_again() {
     let edge = "Box: the edge must have a length in the construction plane";
     let area = "Box: the centre and the corner must differ in both directions -- that rectangle would have no area";
@@ -403,6 +442,10 @@ fn escape_and_enter_cancel_and_a_height_must_be_positive() {
         for n in 0..picks.len() {
             for cancel in [Input::Cancel, Input::Enter] {
                 let mut d = Drive::new(CPlane::WORLD_TOP);
+                // Two corners already commit a Cube; nothing is left to cancel.
+                if mode == "Cube" && n == 2 {
+                    continue;
+                }
                 d.lines(&[mode]);
                 d.lines(&picks[..n]);
                 // Enter answers a height instead of cancelling.

@@ -1319,18 +1319,25 @@ impl CommandId {
                             ),
                         ],
                         variable_points: false,
-                        options: ["Diagonal", "3Point", "EdgeMidpoint", "Vertical", "Center"]
-                            .map(|name| OptionSpec {
-                                name: name.into(),
-                                kind: OptionKind::Mode,
-                                default: None,
-                            })
-                            .into(),
+                        options: [
+                            "Diagonal",
+                            "Cube",
+                            "3Point",
+                            "EdgeMidpoint",
+                            "Vertical",
+                            "Center",
+                        ]
+                        .map(|name| OptionSpec {
+                            name: name.into(),
+                            kind: OptionKind::Mode,
+                            default: None,
+                        })
+                        .into(),
                         preselect_names: 0,
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
-                        step_options: vec![vec![0, 1, 2, 3, 4], Vec::new(), Vec::new()],
+                        step_options: vec![vec![0, 1, 2, 3, 4, 5], Vec::new(), Vec::new()],
                     })
                 })
                 .clone(),
@@ -3315,7 +3322,7 @@ impl Session {
                 let shown: &[usize] = if rect.is_started() {
                     &[]
                 } else {
-                    &[0, 1, 2, 3, 4]
+                    &[0, 1, 2, 3, 4, 5]
                 };
                 self.protocol
                     .prompt_with_base_and_options(self.first_prompt(), Some(shown))
