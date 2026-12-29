@@ -53,6 +53,7 @@ auto.decide(&mut doc, &facts, allow)?;
 | EXTENSION `narwhal.blocks`, `narwhal.block_instances` (#1260) | read-only: block definitions (member count, base point, nested definitions, instance counts) and every instance with its row-major 4x4 transform; paged by `offset`/`limit` |
 | EXTENSION `insert_block`, `create_block` ops in `narwhal.model` (#1260) | single-step batches. `insert_block` places an existing definition (exact name) on the current layer; `create_block` makes a definition of 1-64 objects, with one instance at `base_point` in their place. One Undo step each |
 | EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
+| `narwhal.inspect` | the host's exact inspector (`set_inspector`): the in-app agent's `narwhal_inspect` facts, revision witness and edges included; without one it is `tool_not_implemented` |
 
 The host drains `auto.take_actions()` every frame and performs each `HostAction`
 (standard/named view, projection, display mode, show panel, set current layer). Names
@@ -64,6 +65,10 @@ are refused (`native_curve_edit_unavailable`): command_core has no such session 
 
 Differences, all refused by name:
 
+* Every other tool the MCP server advertises (`automation_core::modeling::MCP_MODELING_TOOLS`,
+  and the reads `narwhal.commands`, `narwhal.context_pack`, `narwhal.operations`) is admitted
+  and answered `tool_not_implemented` at once, whatever its arguments. A tool outside the
+  allowlist would close the session instead, so every advertised tool must be admitted.
 * `host_runtime_version` is `""` (its deprecated alias `blender_version`, also `""`, is kept
   for one release, 0.5.x, then removed); `object_summary.revision_token` is `null`.
 * Not built here, refused before review: `point` (`native_point_object_unavailable`),

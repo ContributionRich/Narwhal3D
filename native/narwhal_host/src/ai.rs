@@ -57,6 +57,27 @@ use std::sync::Arc;
 
 mod context_pack;
 mod inspect;
+
+/// The host's exact `narwhal.inspect` for the MCP session: the in-app agent's
+/// `narwhal_inspect` facts (MEASURED ai_modeling.py `inspect_object`, edges included).
+/// A failed exact measurement answers `exact_measurement_unavailable`, never an estimate.
+pub struct HostInspector;
+impl narwhal_host_automation::Inspector for HostInspector {
+    fn inspect(
+        &self,
+        doc: &hd::Document,
+        object_id: &str,
+        revision: Option<String>,
+    ) -> Result<Value, &'static str> {
+        Ok(
+            inspect::inspect_object(doc, object_id, true, true, true, revision.map(Value::from))
+                .unwrap_or_else(|_| {
+                    json!({"object_id":object_id,"available":false,
+                        "code":"exact_measurement_unavailable"})
+                }),
+        )
+    }
+}
 mod pinned;
 mod reads;
 mod resume;
@@ -436,6 +457,7 @@ impl Assistant {
             .ok_or("workflow_backend_failed")?;
         let mut auto = HostAutomation::new(version, document, true).map_err(|e| e.to_string())?;
         auto.set_producer(producer);
+        auto.set_inspector(Box::new(HostInspector));
         Ok(Self {
             handle,
             config,
