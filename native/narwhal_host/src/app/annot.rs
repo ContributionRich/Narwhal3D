@@ -232,8 +232,8 @@ impl App {
                 0 => format!("Select two solids ( DeleteInput={yn} ):"),
                 1 => format!("Select the second solid ( DeleteInput={yn} ):"),
                 _ => format!(
-                    "Click to cycle the result, Enter accepts ( Result={}  DeleteInput={yn}  \
-                     Next ); its preview is not implemented yet:",
+                    "Click to cycle the result (preview not implemented yet), Enter accepts \
+                     ( Result={}  DeleteInput={yn}  Next ):",
                     super::boolean2::RESULTS[p.cycle % super::boolean2::RESULTS.len()]
                 ),
             };
@@ -284,7 +284,7 @@ impl App {
             }
             (Kind::DimArea, _) => "Text location:",
             (Kind::DimRotated, _) if p.angle.is_none() && p.direction.is_empty() => {
-                "Rotation angle <0> ( or pick two points for the direction ):"
+                "Rotation angle, or pick two points for the direction <0>:"
             }
             (Kind::DimRotated, _) if p.angle.is_none() => "Second point of the direction:",
             (Kind::DimRotated, _) if n == 0 => "First dimension point:",
@@ -292,13 +292,13 @@ impl App {
             (Kind::DimOrdinate, _) if p.base_pick => "Base point:",
             (Kind::DimOrdinate, _) if n == 0 => match p.datum {
                 OrdinateDatumMode::Auto => {
-                    "Pick dimension point ( XDatum  YDatum  BasePoint  KinkOffset ):"
+                    "Pick dimension point ( AnnotationStyle  XDatum  YDatum  BasePoint  KinkOffset ):"
                 }
                 OrdinateDatumMode::XDatum => {
-                    "Pick dimension point ( XDatum=Yes  YDatum  BasePoint  KinkOffset ):"
+                    "Pick dimension point ( AnnotationStyle  XDatum=Yes  YDatum  BasePoint  KinkOffset ):"
                 }
                 OrdinateDatumMode::YDatum => {
-                    "Pick dimension point ( XDatum  YDatum=Yes  BasePoint  KinkOffset ):"
+                    "Pick dimension point ( AnnotationStyle  XDatum  YDatum=Yes  BasePoint  KinkOffset ):"
                 }
             },
             (Kind::DimOrdinate, _) => "Pick leader endpoint:",
@@ -1335,7 +1335,11 @@ mod tests {
         let mut a = app();
         let n = undos(&a);
         typed(&mut a, "DimRotated\n");
-        assert!(last(&a).starts_with("Rotation angle <0>"), "{}", last(&a));
+        assert!(
+            last(&a).starts_with("Rotation angle, or pick two points for the direction <0>"),
+            "{}",
+            last(&a)
+        );
         typed(&mut a, "60\n0,0,0\n10,0,0\n5,5,0\n");
         assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let id = newest(&a);
@@ -1385,7 +1389,7 @@ mod tests {
         let n = undos(&a);
         typed(&mut a, "DimOrdinate\n");
         assert!(
-            last(&a).starts_with("Pick dimension point ( XDatum"),
+            last(&a).starts_with("Pick dimension point ( AnnotationStyle  XDatum"),
             "{}",
             last(&a)
         );

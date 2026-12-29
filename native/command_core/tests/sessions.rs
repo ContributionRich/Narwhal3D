@@ -3354,7 +3354,7 @@ fn circle_diameter_mode_and_bare_words_halve_the_value() {
     let s = circle(0);
     feed(s, &text(1, 0, "0,0,0")).unwrap();
     let sub = feed(s, &text(2, 0, "r")).unwrap();
-    assert_eq!(sub.prompt, "Radius/Diameter ( Radius  Diameter ):");
+    assert_eq!(sub.prompt, "Radius/Diameter <Radius> ( Radius  Diameter ):");
     let set = feed(s, &text(3, 0, "d")).unwrap();
     assert_eq!(
         set.message,
@@ -3817,7 +3817,7 @@ fn extrude_crv_preselection_multi_profile_and_options_work_natively() {
         assert_eq!(feed(s, &text(request, 3, line)).unwrap().message, message);
     }
     let sub = feed(s, &text(6, 3, "Output")).unwrap();
-    assert_eq!(sub.prompt, "Output ( Surface  SubD ):");
+    assert_eq!(sub.prompt, "Output <Surface> ( Surface  SubD ):");
     assert_eq!(extrude_state(s).unwrap().rec.pending_option, 1);
     let flags = EXTRUDE_BOTH_SIDES | EXTRUDE_DELETE_INPUT | EXTRUDE_SPLIT_AT_TANGENTS;
     let r = feed(s, &text(7, 3, "SubD")).unwrap();
@@ -4384,7 +4384,7 @@ fn loft_typed_curves_style_and_closed_options() {
     assert_eq!(r.transition, 1);
     assert_eq!(
         r.prompt,
-        "Style ( Normal  Loose  Tight  Straight  Uniform ):"
+        "Style <Normal> ( Normal  Loose  Tight  Straight  Uniform ):"
     );
     let r = feed(s, &text(2, 5, "Loose")).unwrap();
     assert_eq!(r.message, "Style=Loose");

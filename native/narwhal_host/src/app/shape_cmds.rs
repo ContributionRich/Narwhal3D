@@ -574,8 +574,8 @@ impl App {
             }
             (_, Stage::Radius) => format!("Fillet radius <{}>:", py_g(self.shapec_sticky.radius)),
             (_, Stage::Target) => format!(
-                "Click in the viewport whose CPlane is the target, or type a CPlane \
-                 ( Copy={}  Top  Bottom  Front  Back  Left  Right  or a named CPlane ):",
+                "Click in the viewport whose CPlane is the target, or type a named CPlane \
+                 ( Copy={}  Top  Bottom  Front  Back  Left  Right ):",
                 if r.copy { "Yes" } else { "No" }
             ),
             ("ExtrudeCrvAlongCrv", Stage::Solid) => format!(

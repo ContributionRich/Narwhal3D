@@ -910,7 +910,7 @@ fn local_pick_undo_subprompt_and_retained_pick_loop_preserve_boundaries() {
     let (session, sub) = session
         .feed(1, 1, InputEventV1::Text("OutputLayer"), &ctx)
         .unwrap();
-    assert_eq!(sub.prompt, "OutputLayer ( Current  Input ):");
+    assert_eq!(sub.prompt, "OutputLayer <Current> ( Current  Input ):");
     let (session, bad_val) = session
         .feed(2, 1, InputEventV1::Text("InvalidLayer"), &ctx)
         .unwrap();
@@ -1510,11 +1510,11 @@ fn case_insensitive_lookup_unknown_retry_stale_pick_subprompt_undo_and_bounds() 
     let (session, sub_open) = session
         .feed(9, 3, InputEventV1::Text("OutputLayer"), &replaced_ctx)
         .unwrap();
-    assert_eq!(sub_open.prompt, "OutputLayer ( Current  Input ):");
+    assert_eq!(sub_open.prompt, "OutputLayer <Input> ( Current  Input ):");
     let (session, after_undo) = session
         .feed(10, 3, InputEventV1::UndoPick, &replaced_ctx)
         .unwrap();
-    assert_eq!(after_undo.prompt, "OutputLayer ( Current  Input ):");
+    assert_eq!(after_undo.prompt, "OutputLayer <Input> ( Current  Input ):");
     let (_, after_set) = session
         .feed(11, 3, InputEventV1::Text("Current"), &replaced_ctx)
         .unwrap();

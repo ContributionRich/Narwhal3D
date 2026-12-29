@@ -246,7 +246,7 @@ impl App {
                 "Click in the viewport to swap views with, or type its name:".to_string()
             }
             Some(Running::Iso(z)) => format!(
-                "Isometric view <SW> ( NE NW SE SW ZoomExtents={} ):",
+                "Isometric view <SW> ( NE  NW  SE  SW  ZoomExtents={} ):",
                 shown(z)
             ),
             Some(Running::SyncCp(v)) => format!(
@@ -899,7 +899,7 @@ mod tests {
         typed(&mut a, "Isometric\n");
         assert_eq!(
             last(&a),
-            "Isometric view <SW> ( NE NW SE SW ZoomExtents=No ):"
+            "Isometric view <SW> ( NE  NW  SE  SW  ZoomExtents=No ):"
         );
         typed(&mut a, "\n");
         assert_eq!(last(&a), "Isometric: SW view");
@@ -945,7 +945,7 @@ mod tests {
         typed(&mut a, "Isometric\nZoomExtents\n");
         assert_eq!(
             last(&a),
-            "Isometric view <SW> ( NE NW SE SW ZoomExtents=Yes ):"
+            "Isometric view <SW> ( NE  NW  SE  SW  ZoomExtents=Yes ):"
         );
         typed(&mut a, "NE\n");
         let c = a.scene.views[p].camera;

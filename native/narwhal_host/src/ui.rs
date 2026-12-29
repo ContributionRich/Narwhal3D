@@ -622,7 +622,8 @@ pub const BUTTON_W: f64 = 80.0;
 /// parentheses) or a "(Yes/No)" question; never an echoed "> command" line.
 pub fn prompt_shaped(line: &str) -> bool {
     let l = line.trim_end();
-    !l.starts_with('>') && (l.ends_with(':') || l.ends_with("(Yes/No)"))
+    !l.starts_with('>')
+        && (l.ends_with(':') || l.ends_with("(Yes/No)") || l.ends_with("(Yes/No/Cancel)"))
 }
 
 pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
