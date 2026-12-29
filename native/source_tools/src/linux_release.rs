@@ -222,7 +222,7 @@ pub const REQUIRED_NOTICE_PATHS: [&str; 18] = [
     "usr/lib/narwhal3d/licenses/PDF-Poppler-NOTICE.txt",
     "usr/lib/narwhal3d/licenses/Runtime-Libraries-NOTICE.txt",
 ];
-const REQUIRED_PAYLOAD_PATHS: [&str; 39] = [
+const REQUIRED_PAYLOAD_PATHS: [&str; 37] = [
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/narwhal-host",
     "usr/lib/narwhal3d/runtime/linux-x86_64/lib/libnarwhal_geometry_core.so",
     ".DirIcon",
@@ -251,11 +251,9 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 39] = [
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_automation.so",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/narwhal-automation",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_cdr_core.so",
-    "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_geometry_core.so",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_platform_core.so",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_pure_core.so",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_selection_core.so",
-    "usr/lib/narwhal3d/narwhal3d/native/libnarwhal_geometry_core.so",
     "usr/lib/narwhal3d/narwhal3d/native/libnarwhal_platform_core.so",
     "usr/lib/narwhal3d/narwhal3d/native/libnarwhal_pure_core.so",
     "usr/lib/narwhal3d/narwhal3d/native/libnarwhal_selection_core.so",
@@ -1254,7 +1252,7 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
     let native = app_root.join(NATIVE_COMPONENT_RELATIVE);
     for library in [
         native.join("libnarwhal_cdr_core.so"),
-        adjacent(&app_root, "libnarwhal_geometry_core.so"),
+        shipped_component(&app_root, "libnarwhal_geometry_core.so"),
         adjacent(&app_root, "libnarwhal_platform_core.so"),
         adjacent(&app_root, "libnarwhal_pure_core.so"),
         adjacent(&app_root, "libnarwhal_selection_core.so"),

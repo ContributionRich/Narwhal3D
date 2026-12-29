@@ -253,13 +253,19 @@ fn contract_sets_are_exact_and_shared() {
     let required = required_paths();
     for slot in ["runtime/linux-x86_64/bin/", "narwhal3d/native/"] {
         for name in [
-            "libnarwhal_geometry_core.so",
             "libnarwhal_platform_core.so",
             SO,
             UI,
         ] {
             assert!(
                 required.contains(&*format!("usr/lib/narwhal3d/{slot}{name}")),
+                "{slot}{name}"
+            );
+        }
+        // The geometry core ships only as the host bundle's copy, never in these slots.
+        for name in HOST_BUNDLED_COMPONENTS {
+            assert!(
+                !required.contains(&*format!("usr/lib/narwhal3d/{slot}{name}")),
                 "{slot}{name}"
             );
         }
