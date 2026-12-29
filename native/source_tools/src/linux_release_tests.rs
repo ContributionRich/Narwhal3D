@@ -219,7 +219,6 @@ fn contract_sets_are_exact_and_shared() {
     assert_eq!(
         PACKAGED_ACCELERATORS,
         [
-            "libnarwhal_geometry_core.so",
             "libnarwhal_platform_core.so",
             "libnarwhal_pure_core.so",
             "libnarwhal_selection_core.so",
@@ -454,7 +453,7 @@ fn native_fixture(root: &Path) -> Value {
     let mut records = json!({"required_glibc": "2.28"});
     for (index, name) in NATIVE_COMPONENTS.iter().enumerate() {
         let path = put(
-            &app.join(NATIVE_COMPONENT_RELATIVE).join(name),
+            &shipped_component(&app, name),
             format!("native-{index}-{name}").as_bytes(),
         );
         records[name] = json!({"size": fs::metadata(&path).unwrap().len(),
@@ -494,6 +493,22 @@ fn native_manifest_binds_both_slots_abis_parser_and_history() {
         omitted.as_object_mut().unwrap().remove(name);
         rejects(&omitted);
     }
+    // A host-bundled component is bound to the host bundle's copy; a stray unlinked
+    // copy in the component slot or the packaged slot is refused.
+    for name in HOST_BUNDLED_COMPONENTS {
+        let shipped = shipped_component(&app, name);
+        assert!(shipped.starts_with(app.join("runtime/linux-x86_64/lib")));
+        for slot in [NATIVE_COMPONENT_RELATIVE, "narwhal3d/native"] {
+            let stray = put(&app.join(slot).join(name), &fs::read(&shipped).unwrap());
+            assert!(rejects(&records).contains("stray"), "{slot}/{name}");
+            fs::remove_file(stray).unwrap();
+        }
+        let data = fs::read(&shipped).unwrap();
+        put(&shipped, b"wrong");
+        rejects(&records);
+        put(&shipped, &data);
+    }
+    verify_native_manifest(root, &records).unwrap();
     // The retired Blender-era observer: neither a record nor a payload is admitted.
     let mut extra = records.clone();
     extra["document-observer"] = json!({"sha256": "0".repeat(64)});
@@ -1258,6 +1273,12 @@ fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
     // No application runtime is staged beside the native host.
     assert!(!app.join("tools").exists());
     for name in NATIVE_COMPONENTS {
+        if HOST_BUNDLED_COMPONENTS.contains(&name) {
+            // Shipped only as the host bundle's copy: no stray slot copy.
+            assert!(!app.join(NATIVE_COMPONENT_RELATIVE).join(name).exists(), "{name}");
+            assert!(!app.join("narwhal3d/native").join(name).exists(), "{name}");
+            continue;
+        }
         assert_eq!(
             fs::read(app.join(NATIVE_COMPONENT_RELATIVE).join(name)).unwrap(),
             name.as_bytes()

@@ -120,8 +120,13 @@ pub const NATIVE_COMPONENTS: [&str; 16] = [
     "narwhal-picture-pdf",
     "narwhal-library-core",
 ];
-pub const PACKAGED_ACCELERATORS: [&str; 6] = [
-    "libnarwhal_geometry_core.so",
+/// Components built (and source-bound) as release inputs whose shipped file is the native
+/// host bundle's own copy (`runtime/linux-x86_64/lib/`, linked through the host's RUNPATH).
+/// A second copy in the component slot or `narwhal3d/native` would carry the component
+/// build's `$ORIGIN/occt` RUNPATH with no kernel beside it, so it is never staged and the
+/// verifier refuses one; the manifest record describes the shipped file.
+pub const HOST_BUNDLED_COMPONENTS: [&str; 1] = ["libnarwhal_geometry_core.so"];
+pub const PACKAGED_ACCELERATORS: [&str; 5] = [
     "libnarwhal_platform_core.so",
     "libnarwhal_pure_core.so",
     "libnarwhal_selection_core.so",
@@ -951,7 +956,17 @@ pub fn verify_native_manifest(appdir: &Path, native: &Value) -> R<()> {
     let runtime_native = app_root.join(NATIVE_COMPONENT_RELATIVE);
     let packaged = app_root.join("narwhal3d/native");
     for name in NATIVE_COMPONENTS {
-        if !file_record_matches(&records[name], &runtime_native.join(name))? {
+        if HOST_BUNDLED_COMPONENTS.contains(&name) {
+            for stray in [runtime_native.join(name), packaged.join(name)] {
+                if fs::symlink_metadata(&stray).is_ok() {
+                    return Err(format!(
+                        "stray {name} copy outside the native host bundle: {}",
+                        stray.display()
+                    ));
+                }
+            }
+        }
+        if !file_record_matches(&records[name], &shipped_component(&app_root, name))? {
             return Err(format!("invalid native component manifest record: {name}"));
         }
     }
@@ -1029,13 +1044,24 @@ fn adjacent(app_root: &Path, name: &str) -> PathBuf {
     app_root.join("narwhal3d/native").join(name)
 }
 
+/// Where a native component ships inside an application root.
+pub fn shipped_component(app_root: &Path, name: &str) -> PathBuf {
+    if HOST_BUNDLED_COMPONENTS.contains(&name) {
+        app_root
+            .join(crate::linux_native_host::HOST_ROOT_RELATIVE)
+            .join("lib")
+            .join(name)
+    } else {
+        app_root.join(NATIVE_COMPONENT_RELATIVE).join(name)
+    }
+}
+
 /// Execute ABI/export probes against the actual loader slots in the package.
 pub fn verify_native_library_abis(app_root: &Path, env: &Env, host: &dyn Host) -> R<()> {
     let pure = adjacent(app_root, "libnarwhal_pure_core.so");
     for name in PURE_CORE_PROBES {
         host.pure_probe(name, &pure, Some(env))?;
     }
-    let native_dir = app_root.join(NATIVE_COMPONENT_RELATIVE);
     let application = adjacent(app_root, "libnarwhal_application_core.so");
     let exports = strings(&APPLICATION_CORE_EXPORTS);
     let mut specs: Vec<(String, PathBuf, String, Vec<String>)> = NATIVE_LIBRARY_ABIS
@@ -1044,7 +1070,7 @@ pub fn verify_native_library_abis(app_root: &Path, env: &Env, host: &dyn Host) -
             let path = if PACKAGED_ACCELERATORS.contains(name) {
                 adjacent(app_root, name)
             } else {
-                native_dir.join(name)
+                shipped_component(app_root, name)
             };
             let required = if *name == "libnarwhal_application_core.so" {
                 exports.clone()
