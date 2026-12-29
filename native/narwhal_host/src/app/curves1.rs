@@ -45,6 +45,9 @@ mod center_mark_cmd;
 // RemoveControlPoint (#1291): a child module, so it shares this module's running-tool state.
 #[path = "remove_point.rs"]
 mod remove_point;
+// MoveUVN (#1533): the same as Weight.
+#[path = "move_uvn.rs"]
+mod move_uvn;
 // Weight (#1441): a child module, so it shares this module's running-tool state.
 #[path = "weight.rs"]
 mod weight;
@@ -150,6 +153,7 @@ pub(super) enum Kind {
     SrfPtGrid,
     SrfControlPtGrid,
     Weight,
+    MoveUVN,
     SetPt,
     Fair,
     Bend,
@@ -190,7 +194,7 @@ pub(super) enum Kind {
     MeshToNURB,
 }
 
-const NAMES: [(&str, Kind); 72] = [
+const NAMES: [(&str, Kind); 73] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -224,6 +228,7 @@ const NAMES: [(&str, Kind); 72] = [
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
+    ("MoveUVN", Kind::MoveUVN),
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
@@ -329,6 +334,8 @@ pub(super) struct Running {
     align_world: bool,
     /// The mesh-part commands' session (`meshpick`).
     mesh: Option<Box<meshpick::Session>>,
+    /// MoveUVN's direction.
+    uvn: move_uvn::Session,
     /// SetPt's options and control points.
     set_pt: set_pt::Session,
     /// Fair's tolerance and option.
@@ -859,6 +866,7 @@ impl Kind {
             Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
+            Kind::MoveUVN => r.uvn.options(),
             Kind::SetPt if r.first.is_some() => r.set_pt.options(),
             Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
@@ -1058,6 +1066,7 @@ impl Kind {
             | Kind::SrfControlPtGrid
             | Kind::Weight
             | Kind::OffsetMultiple
+            | Kind::MoveUVN
             | Kind::PointsFromUV
             | Kind::MeshTorus
             | Kind::Face3D => "",
@@ -1245,6 +1254,7 @@ impl App {
                 .is_mesh_pick()
                 .then(|| Box::new(meshpick::Session::new(kind))),
             grid: Default::default(),
+            uvn: Default::default(),
             set_pt: Default::default(),
             fair: Default::default(),
             bend: Default::default(),
@@ -1279,6 +1289,7 @@ impl App {
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::Weight => return Some(self.weight_begin(r)),
+            Kind::MoveUVN => return Some(self.move_uvn_begin(r)),
             Kind::DeleteFaces => {
                 self.crv_tool = Some(r);
                 if let Some(done) = self.delete_faces_start() {
@@ -1477,6 +1488,9 @@ impl App {
         if r.kind == Kind::Weight {
             return Some(self.weight_prompt());
         }
+        if r.kind == Kind::MoveUVN {
+            return Some(prompt(&self.move_uvn_prompt(), &r.kind.options(r)));
+        }
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
         }
@@ -1586,7 +1600,7 @@ impl App {
         if let (Kind::InsertControlPoint, Some(id), false) = (r.kind, r.first, r.moved.change) {
             return self.insert_control_point_click(id, x, y);
         }
-        if r.kind == Kind::Weight {
+        if matches!(r.kind, Kind::Weight | Kind::MoveUVN) {
             return quiet();
         }
         if r.kind == Kind::Fair && r.first.is_some() {
@@ -2008,6 +2022,9 @@ impl App {
         if kind == Kind::ShowEnds && self.show_ends_goes_back(&text) {
             return self.show_ends_input(&text);
         }
+        if kind == Kind::MoveUVN {
+            return self.move_uvn_input(&text);
+        }
         let r = self.crv_tool.as_ref().expect("running");
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
@@ -2371,6 +2388,13 @@ impl App {
                 quiet()
             }
             (Kind::Align, _) => self.align_option(opt, value),
+            (Kind::MoveUVN, _) => {
+                if let Err(e) = r.uvn.set(value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::SetPt, _) => {
                 if let Err(e) = r.set_pt.set(opt, value) {
                     return self.curve_tool_say(e, false);

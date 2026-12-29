@@ -53,7 +53,7 @@ pub fn with_weight(net: &Net, cvs: &[f64], picked: &[usize], w: f64) -> Option<V
 
 /// After how many rows (`d` 0) or columns (1) the control points repeat; their count when
 /// that direction is not periodic.
-fn repeats(net: &Net, cvs: &[f64], d: usize) -> usize {
+pub(crate) fn repeats(net: &Net, cvs: &[f64], d: usize) -> usize {
     let (count, p, knots) = (net.count[d], net.order[d] - 1, net.knots[d]);
     if count <= p || knots.len() < p || p < 2 || knots[0] == knots[p - 1] {
         return count;

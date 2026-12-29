@@ -8,12 +8,12 @@ use super::*;
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::cv_weights::{with_weight, Net, LEAST, MOST};
 
-fn points(n: usize) -> String {
+pub(super) fn points(n: usize) -> String {
     format!("{n} control point{}", if n == 1 { "" } else { "s" })
 }
 
 /// The homogeneous control points of a curve or a surface object, and their net.
-fn net(g: &Geometry) -> Option<(Net<'_>, &[f64])> {
+pub(super) fn net(g: &Geometry) -> Option<(Net<'_>, &[f64])> {
     match g {
         Geometry::Curve(c) => Some((
             Net {
