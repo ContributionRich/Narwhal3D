@@ -1028,7 +1028,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 275] = [
+pub const HOST_RUN_COMMANDS: [&str; 276] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1175,6 +1175,7 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "PointsFromUV",
     "PolygonCount",
     "TiltView",
+    "LayerBook",
     "ShowEnds",
     "MeshPolyline",
     "MeshTorus",
@@ -1364,7 +1365,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 274] = [
+pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1543,6 +1544,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 274] = [
     "pointsfromuv",
     "polygoncount",
     "tiltview",
+    // LayerBook (#1546): `layer_book`.
+    "layerbook",
     "showends",
     "meshpolyline",
     // MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509).
@@ -6603,6 +6606,9 @@ impl App {
                     .unwrap_or_default(),
                 None => Changed::default(),
             };
+        }
+        if let Some(c) = self.layer_book_key(key, mods) {
+            return c;
         }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();

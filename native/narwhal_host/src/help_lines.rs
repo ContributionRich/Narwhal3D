@@ -156,6 +156,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Join", "Join curves that touch end-to-end into a polyline or polycurve, and surfaces/polysurfaces that share edges into a polysurface or solid."),
     ("JoinCopy", "Join copies of curves and surfaces, keeping the originals."),
     ("Layer", "Show the Layers panel; -Layer types a name to create a layer, or Rename OldName->NewName, Current <name>, Delete <name>."),
+    ("LayerBook", "Page through the layers, showing the objects of one layer at a time."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),
