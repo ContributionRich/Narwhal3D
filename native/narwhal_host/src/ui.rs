@@ -615,6 +615,10 @@ pub const VIEW_TITLE_INSET: f64 = 6.0;
 /// OURS: the AI approval card.
 pub const CARD_W: f64 = 420.0;
 pub const CARD_H: f64 = 84.0;
+/// Vertical pitch of approval-card text lines (#1601 step summary); the card grows by
+/// one pitch per line past the single-line height, capped (`card_text` caps its lines).
+pub const REVIEW_LINE_H: f64 = 16.0;
+pub const REVIEW_MAX_LINES: usize = 7;
 pub const BUTTON_W: f64 = 80.0;
 
 /// One prompt piece: its text and, for an option field, the token a click feeds.
@@ -1703,7 +1707,15 @@ impl HostUi {
     /// (OURS: centred near the top of the viewports).
     pub fn review_rects(&self, width: u32, height: u32) -> [[f64; 4]; 3] {
         let v = self.bands(width, height).viewport;
-        let (w, h) = (CARD_W.min(v[2]), CARD_H);
+        // #1601: the card grows with the step-summary lines in the review text
+        // (buttons stay anchored to the card's bottom edge below).
+        let lines = self
+            .review
+            .as_deref()
+            .map_or(1, |t| t.lines().count().max(1))
+            .min(REVIEW_MAX_LINES);
+        let h = CARD_H + (lines.saturating_sub(1) as f64) * REVIEW_LINE_H;
+        let (w, h) = (CARD_W.min(v[2]), h);
         let (x, y) = (v[0] + (v[2] - w) / 2.0, v[1] + 40.0);
         let b = |k: f64| [x + w - k * (BUTTON_W + 10.0), y + h - 34.0, BUTTON_W, 24.0];
         [[x, y, w, h], b(2.0), b(1.0)]
@@ -3076,14 +3088,21 @@ impl HostUi {
             let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
             l.rect(r(card), token("CONSOLE_BG"))?;
             let base = h - (card[1] + 22.0);
-            l.text(
-                card[0] + 12.0,
-                base,
-                FONT_PX,
-                0,
-                token("CONSOLE_TEXT"),
-                text.as_bytes(),
-            )?;
+            // #1601: one draw call per line (the painter has no multi-line text);
+            // `review_rects` has already grown the card to fit them.
+            for (i, line) in text.lines().enumerate() {
+                if i >= REVIEW_MAX_LINES {
+                    break;
+                }
+                l.text(
+                    card[0] + 12.0,
+                    base - i as f64 * REVIEW_LINE_H,
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    line.as_bytes(),
+                )?;
+            }
             for (q, label, tok) in [(allow, "Allow", "ACCENT"), (deny, "Deny", "CONSOLE_BORDER")] {
                 l.rect(r(q), token(tok))?;
                 let tx = q[0] + (q[2] - measure(label, FONT_PX)) / 2.0;

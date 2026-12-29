@@ -263,9 +263,125 @@ impl Automation {
     }
 }
 
-/// The approval card's text for a pending batch.
+/// The approval card's text for a pending batch: the request line, then one line per
+/// staged step from `Review.summary` (model batches: `steps[]`; extension/save reviews:
+/// a single step object) so the decision is made on what will actually happen, not on
+/// the label alone (#1601). Step lines are capped; a missing or malformed summary
+/// degrades to the single request line.
 pub fn card_text(r: &Review) -> String {
-    format!("AI request {}: {}", r.request_id, r.label)
+    const MAX_STEPS: usize = 5;
+    let mut text = format!("AI request {}: {}", r.request_id, r.label);
+    let steps: Vec<&serde_json::Value> = match r.summary.get("steps").and_then(|s| s.as_array()) {
+        Some(steps) => steps.iter().collect(),
+        None if r.summary.get("op").is_some() => vec![&r.summary],
+        None => Vec::new(),
+    };
+    for step in steps.iter().take(MAX_STEPS) {
+        text.push('\n');
+        text.push_str(&step_line(step));
+    }
+    if steps.len() > MAX_STEPS {
+        text.push_str(&format!("\n... and {} more", steps.len() - MAX_STEPS));
+    }
+    text
+}
+
+/// One approval-card step line: `- <op> "<name>"`, plus the publish intent that fits
+/// without dumping object UUIDs on the card (`(replaces existing)`, `(N targets)`).
+fn step_line(step: &serde_json::Value) -> String {
+    let op = step
+        .get("op")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("step");
+    let mut line = format!("- {op}");
+    if let Some(name) = step.get("name").and_then(|v| v.as_str()) {
+        if !name.trim().is_empty() {
+            line.push_str(&format!(" \"{name}\""));
+        }
+    }
+    if step
+        .get("replace")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+    {
+        line.push_str(" (replaces existing)");
+    }
+    if let Some(targets) = step.get("targets").and_then(|v| v.as_array()) {
+        if targets.len() > 1 {
+            line.push_str(&format!(" ({} targets)", targets.len()));
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod card_text_tests {
+    use super::*;
+    use narwhal_host_automation::ReviewKind;
+    use serde_json::json;
+
+    fn review(summary: serde_json::Value) -> Review {
+        Review {
+            request_id: "r1".into(),
+            kind: ReviewKind::Model,
+            label: "Box".into(),
+            summary,
+        }
+    }
+
+    #[test]
+    fn box_step_is_listed_under_the_request_line() {
+        let r = review(
+            json!({"label":"Box","steps":[{"id":"b","name":"UX Test Box",
+            "op":"box","publish":true,"replace":null,"targets":[]}]}),
+        );
+        let text = card_text(&r);
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("AI request r1: Box"));
+        let step = lines.next().unwrap();
+        assert!(step.contains("box"), "{step}");
+        assert!(step.contains("UX Test Box"), "{step}");
+        assert_eq!(lines.next(), None, "{text}");
+    }
+
+    #[test]
+    fn replace_and_multiple_targets_render_their_intent() {
+        let r = review(json!({"steps":[{"op":"transform","name":"Moved",
+            "replace":"53d8da6a-739f-49fe-9c23-f61b2dc80112","targets":["a","b"]}]}));
+        let text = card_text(&r);
+        assert!(text.contains("(replaces existing)"), "{text}");
+        assert!(text.contains("(2 targets)"), "{text}");
+        assert!(
+            !text.contains("53d8da6a"),
+            "no UUID wall on the card: {text}"
+        );
+    }
+
+    #[test]
+    fn many_steps_are_capped_with_an_overflow_line() {
+        let steps: Vec<_> = (0..7)
+            .map(|i| json!({"op":"box","name":format!("B{i}"),"replace":null,"targets":[]}))
+            .collect();
+        let text = card_text(&review(json!({"steps": steps})));
+        assert!(text.contains("... and 2 more"), "{text}");
+        assert_eq!(text.lines().count(), 1 + 5 + 1, "{text}");
+    }
+
+    #[test]
+    fn extension_style_single_step_summary_is_listed() {
+        let text = card_text(&review(json!({"op":"save","format":"step"})));
+        assert!(text.contains("- save"), "{text}");
+    }
+
+    #[test]
+    fn missing_summary_falls_back_to_the_request_line() {
+        assert_eq!(card_text(&review(json!({}))), "AI request r1: Box");
+        assert_eq!(
+            card_text(&review(json!({"steps": []}))),
+            "AI request r1: Box"
+        );
+    }
 }
 
 /// #1261: faces, edges and vertices with stable indices, and bevels that target them.
