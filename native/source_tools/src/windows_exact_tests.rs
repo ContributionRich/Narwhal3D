@@ -4,7 +4,7 @@ use super::*;
 use crate::windows_release::tests::pe;
 
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
-const VERSION: &str = "0.4.15";
+const VERSION: &str = "0.5.0";
 const SYSTEM: &[(&str, &[&str])] = &[("KERNEL32.dll", &["Sleep"])];
 
 fn exe(imports: &[(&str, &[&str])], marker: &[u8]) -> Vec<u8> {
@@ -187,7 +187,7 @@ fn every_tampering_after_assembly_is_refused_by_name() {
         verify(
             &package,
             &Expected {
-                version: "0.4.16",
+                version: "0.5.1",
                 revision: REVISION,
             },
         ),
@@ -199,4 +199,13 @@ fn every_tampering_after_assembly_is_refused_by_name() {
     ));
     fs::write(&sidecar, "0  wrong\n").unwrap();
     refused(verify(&archive, &EXPECTED), "sidecar does not match");
+}
+
+#[test]
+fn package_and_asset_names_are_the_ones_the_updater_matches() {
+    // native/welcome `asset_matches_platform`: `narwhal_3d-*-windows-x86_64.zip` (portable)
+    // and `narwhal_3d-*-windows-x86_64-setup.exe` (installer); `-exact` matches neither.
+    assert_eq!(package_name("0.5.0"), "Narwhal_3D-0.5.0-Windows-x86_64");
+    let setup = format!("{}-Setup.exe", package_name("0.5.0")).to_ascii_lowercase();
+    assert!(setup.ends_with("-windows-x86_64-setup.exe"));
 }

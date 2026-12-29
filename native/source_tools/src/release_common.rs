@@ -151,16 +151,19 @@ pub fn is_regular(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
 
-/// Release versions are capped at 0.4.x while Narwhal 3D is an early prerelease.
+/// Release versions are capped at 0.4.x or 0.5.x while Narwhal 3D is an early prerelease.
 pub fn validate_preview_version(version: &str) -> R<()> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"^0\.4\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z][0-9A-Za-z._-]*)?$").unwrap()
+        Regex::new(r"^0\.[45]\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z][0-9A-Za-z._-]*)?$").unwrap()
     });
     if re.is_match(version) {
         Ok(())
     } else {
-        Err("release versions are capped at 0.4.x while Narwhal 3D is an early prerelease".into())
+        Err(
+            "release versions are capped at 0.4.x or 0.5.x while Narwhal 3D is an early prerelease"
+                .into(),
+        )
     }
 }
 

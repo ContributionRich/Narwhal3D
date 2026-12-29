@@ -1,5 +1,5 @@
 //! The per-owner outline cache ([`super::OutlineCache`]): solids arriving one at a time
-//! build each owner's edges once (O(N) work, not O(N^2)), and the edges equal the
+//! build each object's edges once (O(N) work, not O(N^2)), and the edges equal the
 //! all-triangles [`super::outline_edges`].
 
 use super::{outline_edges, owner_groups, OutlineCache, OutlineEdge, Vertex};
@@ -67,7 +67,7 @@ fn check(cache: &mut OutlineCache, scene: &[(u32, Vec<[Vertex; 3]>)]) {
     );
 }
 
-/// N solids arriving one at a time (one upload each): every owner's edges are built
+/// N solids arriving one at a time (one upload each): every object's edges are built
 /// exactly once, and each upload's edges equal the all-triangles rebuild.
 #[test]
 fn arriving_solids_cost_linear_edge_work() {
@@ -82,7 +82,7 @@ fn arriving_solids_cost_linear_edge_work() {
     assert_eq!(cache.edge_work, 12 * N as u64, "edge work is not O(N)");
 }
 
-/// A changed owner (moved, retessellated) is rebuilt and only it; a removed owner's
+/// A changed owner (moved, retessellated) is rebuilt and only it; a removed object's
 /// edges go; owners sharing edges (touching open pieces) still match across owners.
 #[test]
 fn changed_owners_rebuild_and_shared_edges_match() {

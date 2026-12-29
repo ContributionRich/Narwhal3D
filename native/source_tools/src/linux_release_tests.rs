@@ -1324,7 +1324,7 @@ fn invalid_assembly_is_refused_before_any_side_effect() {
     assert!(err(assemble(&args, &Forbidden)).contains("artifact lock"));
     assert!(!dir.0.join("out").exists());
     for (version, revision) in [
-        ("0.5.0", "a".repeat(40)),
+        ("0.6.0", "a".repeat(40)),
         ("0.4.1", "a".repeat(39)),
         ("../x", "a".repeat(40)),
     ] {
