@@ -145,12 +145,12 @@ impl App {
             ),
             Kind::UnrollSrf => format!(
                 "Select surfaces or polysurface faces to unroll. Press Enter when done \
-                 ( Explode={} Labels=No ):",
+                 ( Explode={}  Labels=No ):",
                 yn(r.explode)
             ),
             _ => format!(
                 "Select surfaces or polysurface faces with holes. Press Enter when done \
-                 ( All=Yes MaximumEdgeLength={} KeepTrimObjects=No ):",
+                 ( All=Yes  MaximumEdgeLength={}  KeepTrimObjects=No ):",
                 r.limit
             ),
         }
@@ -1206,7 +1206,7 @@ pub(super) mod tests {
             typed(&mut a, "Untrim\n");
             assert_eq!(
                 a.prompt(),
-                "Select edge to untrim ( KeepTrimObjects=No All=No ):"
+                "Select edge to untrim ( KeepTrimObjects=No  All=No ):"
             );
             if keep {
                 typed(&mut a, "KeepTrimObjects=Yes\n");

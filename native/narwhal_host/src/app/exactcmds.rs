@@ -127,6 +127,20 @@ pub(super) enum Step {
     CutBox(hd::Id),
 }
 
+/// Section's output options (MEASURED help: AssignProperties ByCurrentLayer /
+/// ByInputObject, Output All / CurvesOnly, GroupObjectsBySectionPlane).
+#[derive(Clone, Copy, Default)]
+pub(super) struct SectionOpts {
+    /// ByInputObject: each result takes its input object's layer and properties.
+    by_input: bool,
+    /// Output=CurvesOnly. OURS: no object here carries a section style, so Output=All
+    /// makes no hatches either and both give curves and points (help: hatches come
+    /// only from a section style).
+    curves_only: bool,
+    /// One new group per section plane.
+    group: bool,
+}
+
 pub(super) struct Running {
     pub(super) kind: Kind,
     pub(super) step: Step,
@@ -140,6 +154,8 @@ pub(super) struct Running {
     lines: Vec<(P3, P3, P3)>,
     /// Section: ExtendSection.
     extend: bool,
+    /// Section: AssignProperties, Output and GroupObjectsBySectionPlane.
+    sec: SectionOpts,
     copy: bool,
     pub(super) output_input: bool,
     /// UntrimAll: also keep the removed trims as curves.
@@ -294,6 +310,7 @@ impl App {
             lines: Vec::new(),
             // OURS: ExtendSection=Yes.
             extend: true,
+            sec: SectionOpts::default(),
             copy: false,
             output_input: true,
             keep_trims: false,
@@ -360,12 +377,12 @@ impl App {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
             Step::Faces => format!(
-                "Select surfaces to extract. Press Enter when done ( Copy={} OutputLayer={} ):",
+                "Select surfaces to extract. Press Enter when done ( Copy={}  OutputLayer={} ):",
                 yn(r.copy),
                 if r.output_input { "Input" } else { "Current" }
             ),
             Step::Edges if r.kind == Kind::Untrim => format!(
-                "Select edge to untrim ( KeepTrimObjects={} All=No ):",
+                "Select edge to untrim ( KeepTrimObjects={}  All=No ):",
                 yn(r.keep_trims)
             ),
             Step::Objects if r.kind == Kind::Silhouette => {
@@ -383,9 +400,20 @@ impl App {
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
             Step::Distance(..) => "Distance between contours <1>:".into(),
             Step::SecStart => format!(
-                "Start of section. Press Enter when done ( ExtendSection={} \
-                 AssignProperties=ByCurrentLayer Output=All GroupObjectsBySectionPlane=No ):",
-                yn(r.extend)
+                "Start of section. Press Enter when done ( ExtendSection={}  \
+                 AssignProperties={}  Output={}  GroupObjectsBySectionPlane={} ):",
+                yn(r.extend),
+                if r.sec.by_input {
+                    "ByInputObject"
+                } else {
+                    "ByCurrentLayer"
+                },
+                if r.sec.curves_only {
+                    "CurvesOnly"
+                } else {
+                    "All"
+                },
+                yn(r.sec.group)
             ),
             Step::SecEnd(_) => "End of section:".into(),
         })
@@ -836,17 +864,27 @@ impl App {
     /// Runs Contour: in a live session its OCCT work (bounds, sections, joins) on a
     /// worker, the command running until [`App::exact_jobs_poll`] commits it; else inline.
     fn contour_run(&mut self, ids: &[hd::Id], base: P3, n: P3, distance: f64) -> Changed {
-        self.sections_run(ids, Planes::Family { base, n, distance })
+        self.sections_run(
+            ids,
+            Planes::Family { base, n, distance },
+            SectionOpts::default(),
+        )
     }
 
     /// Runs Contour or Section's planes (a worker in a live session, else inline).
-    fn sections_run(&mut self, ids: &[hd::Id], cut: Planes) -> Changed {
+    fn sections_run(&mut self, ids: &[hd::Id], cut: Planes, opts: SectionOpts) -> Changed {
         let input = self.contour_input(ids);
         let name = cut.name();
+        let ids = ids.to_vec();
+        let made = move || {
+            sections_made(input, cut, opts.by_input).map(|mut m| {
+                m.inputs = ids;
+                m.opts = opts;
+                m
+            })
+        };
         if self.host_job_allowed() {
-            let job = Box::new(move || {
-                sections_made(input, cut).map(super::boolean_bg::Outcome::Contour)
-            });
+            let job = Box::new(move || made().map(super::boolean_bg::Outcome::Contour));
             let cmd = if name == "Section" {
                 super::boolean_bg::HostCmd::Section
             } else {
@@ -860,7 +898,7 @@ impl App {
             }
             return self.exc_end(format!("{name}: no worker thread could start"), false);
         }
-        self.contour_publish(sections_made(input, cut))
+        self.contour_publish(made())
     }
 
     /// Section at its line prompts: a point, an option, or Enter (runs the picked lines;
@@ -874,7 +912,8 @@ impl App {
                 return self.exc_cancel();
             }
             let (set, lines, extend) = (r.set.clone(), r.lines.clone(), r.extend);
-            return self.sections_run(&set, Planes::Lines { lines, extend });
+            let opts = r.sec;
+            return self.sections_run(&set, Planes::Lines { lines, extend }, opts);
         }
         if let Some(p) = typed_point(text) {
             return self.exc_point(p);
@@ -892,12 +931,32 @@ impl App {
             self.sync();
             return quiet();
         }
-        for o in ["AssignProperties", "Output", "GroupObjectsBySectionPlane"] {
-            if opt.eq_ignore_ascii_case(o) {
-                return self.exc_say(format!("Section: {o} is not implemented yet"));
-            }
+        let set = match opt.to_ascii_lowercase().as_str() {
+            "assignproperties" => match val.as_deref() {
+                Some("bycurrentlayer") => Ok(r.sec.by_input = false),
+                Some("byinputobject") => Ok(r.sec.by_input = true),
+                None => Ok(r.sec.by_input = !r.sec.by_input),
+                Some(_) => Err("AssignProperties must be ByCurrentLayer or ByInputObject"),
+            },
+            "output" => match val.as_deref() {
+                Some("all") => Ok(r.sec.curves_only = false),
+                Some("curvesonly") => Ok(r.sec.curves_only = true),
+                None => Ok(r.sec.curves_only = !r.sec.curves_only),
+                Some(_) => Err("Output must be All or CurvesOnly"),
+            },
+            "groupobjectsbysectionplane" => match val.as_deref() {
+                Some("yes") => Ok(r.sec.group = true),
+                Some("no") => Ok(r.sec.group = false),
+                None => Ok(r.sec.group = !r.sec.group),
+                Some(_) => Err("GroupObjectsBySectionPlane must be Yes or No"),
+            },
+            _ => return self.exc_say(format!("Section: {text} is not a point or an option")),
+        };
+        if let Err(e) = set {
+            return self.exc_say(format!("Section: {e}"));
         }
-        self.exc_say(format!("Section: {text} is not a point or an option"))
+        self.sync();
+        quiet()
     }
 
     /// Section's dynamic preview: the picked lines and the rubber band to the cursor.
@@ -964,26 +1023,86 @@ impl App {
         }
         let a = self.history.authority.as_mut().ok_or("no document")?;
         let layer = a.layer()?;
-        let objects = m
-            .archives
-            .into_iter()
-            .map(|g| a.doc.new_object(g, layer))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.message().to_string())?;
+        let mut objects = Vec::new();
+        for (k, g) in m.archives.into_iter().enumerate() {
+            let source = m
+                .source_of
+                .get(k)
+                .and_then(|&i| m.inputs.get(i))
+                .and_then(|id| a.doc.object(*id));
+            let mut o = match (m.opts.by_input, source) {
+                (true, Some(src)) => {
+                    let s = src.attributes.clone();
+                    let mut o = a
+                        .doc
+                        .new_object(g, s.layer)
+                        .map_err(|e| e.message().to_string())?;
+                    let t = &mut o.attributes;
+                    t.color_source = s.color_source;
+                    t.color = s.color;
+                    t.material_source = s.material_source;
+                    t.material = s.material;
+                    t.linetype_source = s.linetype_source;
+                    t.linetype = s.linetype;
+                    t.print_color_source = s.print_color_source;
+                    t.print_color = s.print_color;
+                    t.print_width_source = s.print_width_source;
+                    t.print_width = s.print_width;
+                    t.linetype_scale = s.linetype_scale;
+                    o
+                }
+                _ => a
+                    .doc
+                    .new_object(g, layer)
+                    .map_err(|e| e.message().to_string())?,
+            };
+            o.attributes.groups.clear();
+            objects.push((m.plane_of.get(k).copied().unwrap_or(0), o));
+        }
+        let mut taken: Vec<String> = a
+            .doc
+            .groups()
+            .iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
         let mut tx = a.doc.begin(m.name);
+        let mut groups = 0usize;
         let done = (|| {
-            for o in objects {
+            let mut by_plane: Vec<(usize, hd::Id)> = Vec::new();
+            for (plane, mut o) in objects {
+                if m.opts.group {
+                    let g = match by_plane.iter().find(|(p, _)| *p == plane) {
+                        Some((_, g)) => *g,
+                        None => {
+                            let n = (1..)
+                                .map(|n| format!("Group{n:02}"))
+                                .find(|n| !taken.contains(&n.to_lowercase()))
+                                .expect("unbounded");
+                            taken.push(n.to_lowercase());
+                            let g = tx.add_group(&n)?;
+                            groups += 1;
+                            by_plane.push((plane, g));
+                            g
+                        }
+                    };
+                    o.attributes.groups.push(g);
+                }
                 tx.add_object(o)?;
             }
             Ok::<_, hd::Error>(())
         })();
         if let Err(e) = done {
+            tx.cancel();
             return Err(e.message().to_string());
         }
         tx.commit();
         self.history.refresh(&mut self.scene.doc)?;
         self.scene.rebuild();
-        Ok((m.report, true))
+        let mut report = m.report;
+        if groups > 0 {
+            report += &format!(" in {groups} group(s)");
+        }
+        Ok((report, true))
     }
 }
 
@@ -1002,6 +1121,13 @@ pub(super) struct ContourMade {
     name: &'static str,
     archives: Vec<Arc<[u8]>>,
     report: String,
+    /// Each archive's section plane (0-based) and its input (index into `inputs`;
+    /// `usize::MAX`: joined across inputs).
+    plane_of: Vec<usize>,
+    source_of: Vec<usize>,
+    /// The input objects, in `contour_input` order.
+    inputs: Vec<hd::Id>,
+    opts: SectionOpts,
 }
 
 /// An exact shape's OCCT bounds, as `Document::exact_bounds` reads them.
@@ -1081,12 +1207,16 @@ impl Planes {
     }
 }
 
-fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<ContourMade, String> {
+fn sections_made(
+    input: Vec<(String, ContourIn)>,
+    cut: Planes,
+    by_input: bool,
+) -> Result<ContourMade, String> {
     let name = cut.name();
-    let mut shapes: Vec<(String, Value, [f64; 6])> = Vec::new();
-    let mut curves: Vec<(String, NurbsCurve, [f64; 6])> = Vec::new();
+    let mut shapes: Vec<(String, Value, [f64; 6], usize)> = Vec::new();
+    let mut curves: Vec<(String, NurbsCurve, [f64; 6], usize)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for (nm, i) in input {
+    for (src, (nm, i)) in input.into_iter().enumerate() {
         let (curve, s) = match i {
             ContourIn::Skip(why) => {
                 skipped.push(why);
@@ -1097,10 +1227,10 @@ fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<Contour
         };
         let shape = s.shape().ok();
         match (curve, shape.as_ref().and_then(shape_bounds)) {
-            (Some(c), Some(b)) => curves.push((nm, c, b)),
+            (Some(c), Some(b)) => curves.push((nm, c, b, src)),
             (None, Some(b)) => {
                 let bytes = shape.expect("bounds came from it");
-                shapes.push((nm, super::intersect::native_master_recipe(&bytes), b))
+                shapes.push((nm, super::intersect::native_master_recipe(&bytes), b, src))
             }
             _ => skipped.push(format!("{nm} (no exact shape)")),
         }
@@ -1116,8 +1246,9 @@ fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<Contour
         }
         return Err(m);
     }
-    let mut points: Vec<P3> = Vec::new();
-    let mut pieces: Vec<Vec<NurbsCurve>> = Vec::new();
+    let mut points: Vec<(P3, usize, usize)> = Vec::new();
+    // (plane, source or usize::MAX when joined across inputs, curves)
+    let mut pieces: Vec<(usize, usize, Vec<NurbsCurve>)> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut planes = 0usize;
     let all: Vec<[f64; 6]> = shapes
@@ -1129,23 +1260,29 @@ fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<Contour
     let hi = [3, 4, 5].map(|i| all.iter().map(|b| b[i]).fold(f64::NEG_INFINITY, f64::max));
     let diag = dot(sub(hi, lo), sub(hi, lo)).sqrt().max(1.0);
     for (o, n, plane) in cut.faces(lo, hi)? {
+        let k_plane = planes;
         planes += 1;
         let mut here = Vec::new();
-        for (nm, s, b) in &shapes {
+        for (nm, s, b, src) in &shapes {
             let (s0, s1) = span([b[0], b[1], b[2]], [b[3], b[4], b[5]], o, n);
             let eps = 1e-9 * diag;
             if s0 > eps || s1 < -eps {
                 continue;
             }
             match super::intersect::surface_surface(s, &plane) {
+                Ok(cs) if by_input => {
+                    if !cs.is_empty() {
+                        pieces.push((k_plane, *src, cs));
+                    }
+                }
                 Ok(cs) => here.extend(cs),
                 Err(e) => notes.push(format!("{nm}: {e}")),
             }
         }
         if !here.is_empty() {
-            pieces.push(here);
+            pieces.push((k_plane, usize::MAX, here));
         }
-        for (nm, c, _) in &curves {
+        for (nm, c, _, src) in &curves {
             let profile = super::curve_profile(c);
             match super::intersect::curve_shape(&profile, &plane) {
                 Ok((_, edges)) if edges > 0 => notes.push(format!(
@@ -1156,18 +1293,21 @@ fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<Contour
                         "contour"
                     }
                 )),
-                Ok((hits, _)) => points.extend(hits),
+                Ok((hits, _)) => points.extend(hits.into_iter().map(|h| (h, k_plane, *src))),
                 Err(e) => notes.push(format!("{nm}: {e}")),
             }
         }
     }
     let tol = crate::commands::DOCUMENT_TOLERANCE;
     let mut archives: Vec<Arc<[u8]>> = Vec::new();
-    for p in &points {
+    let (mut plane_of, mut source_of) = (Vec::new(), Vec::new());
+    for (p, k, src) in &points {
         archives.push(crate::authority::encode(&Geometry::Point(*p))?);
+        plane_of.push(*k);
+        source_of.push(*src);
     }
     let mut curve_count = 0;
-    for plane_curves in &pieces {
+    for (k_plane, src, plane_curves) in &pieces {
         for chain in super::effects_curves::chains(plane_curves, tol)? {
             let members: Vec<NurbsCurve> = chain
                 .iter()
@@ -1181,6 +1321,8 @@ fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<Contour
                     .collect::<Result<_, _>>()?,
             };
             curve_count += archive.len();
+            plane_of.extend(std::iter::repeat_n(*k_plane, archive.len()));
+            source_of.extend(std::iter::repeat_n(*src, archive.len()));
             archives.extend(archive);
         }
     }
@@ -1207,6 +1349,10 @@ fn sections_made(input: Vec<(String, ContourIn)>, cut: Planes) -> Result<Contour
         name,
         archives,
         report,
+        plane_of,
+        source_of,
+        inputs: Vec::new(),
+        opts: SectionOpts::default(),
     })
 }
 
@@ -1696,6 +1842,84 @@ mod tests {
         }
     }
 
+    /// Section's AssignProperties=ByInputObject puts each section on its input's layer
+    /// with its colour; GroupObjectsBySectionPlane makes one group per plane;
+    /// Output=CurvesOnly is accepted and shown. The default keeps the current layer and
+    /// makes no group.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn section_options_assign_properties_group_and_output() {
+        for by_input in [false, true] {
+            let mut a = app();
+            let id = solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
+            let authority = a.history.authority.as_mut().unwrap();
+            let current = authority.layer().unwrap();
+            let base = authority.doc.layers()[0].clone();
+            let other = hd::Layer {
+                id: hd::Id::new_random(),
+                name: "Other".into(),
+                ..base.clone()
+            };
+            let other = authority.step("Layer", |t| t.add_layer(other)).unwrap();
+            authority
+                .step("move", |t| {
+                    t.set_object_layer(id, other)?;
+                    t.set_object_color(id, hd::SOURCE_OBJECT, [200, 10, 20, 255])
+                })
+                .unwrap();
+            a.history.refresh(&mut a.scene.doc).unwrap();
+            a.scene.rebuild();
+            a.scene.selected = vec![0];
+            let groups = doc(&a).groups().len();
+            typed(&mut a, "Section\n");
+            if by_input {
+                typed(
+                    &mut a,
+                    "AssignProperties\nGroupObjectsBySectionPlane=Yes\nOutput\n",
+                );
+                let pr = a.prompt();
+                assert!(pr.contains("AssignProperties=ByInputObject"), "{pr}");
+                assert!(pr.contains("GroupObjectsBySectionPlane=Yes"), "{pr}");
+                assert!(pr.contains("Output=CurvesOnly"), "{pr}");
+            }
+            typed(&mut a, "0,1,0\n4,1,0\n2,-1,0\n2,5,0\n\n");
+            assert!(
+                last(&a).starts_with("Section: created 2 curve(s)"),
+                "{}",
+                last(&a)
+            );
+            let made: Vec<_> = doc(&a)
+                .objects()
+                .filter(|o| o.id != id)
+                .map(|o| o.attributes.clone())
+                .collect();
+            assert_eq!(made.len(), 2);
+            for at in &made {
+                if by_input {
+                    assert_eq!(at.layer, other);
+                    assert_eq!(
+                        (at.color_source, at.color),
+                        (hd::SOURCE_OBJECT, [200, 10, 20, 255])
+                    );
+                    assert_eq!(at.groups.len(), 1);
+                } else {
+                    assert_eq!(at.layer, current);
+                    assert!(at.groups.is_empty());
+                }
+            }
+            if by_input {
+                assert_ne!(
+                    made[0].groups, made[1].groups,
+                    "one group per section plane"
+                );
+                assert_eq!(doc(&a).groups().len(), groups + 2);
+                assert!(last(&a).contains("in 2 group(s)"), "{}", last(&a));
+            } else {
+                assert_eq!(doc(&a).groups().len(), groups);
+            }
+        }
+    }
+
     /// ExtendSection=No bounds the plane to the picked line: a short line across the box's
     /// middle cuts only the top and bottom (two open pieces of the line's length).
     #[cfg(feature = "exact")]
@@ -1777,11 +2001,11 @@ ExtendSection=No
         typed(
             &mut a,
             "Section
-Output
+Output=Bogus
 ",
         );
         assert!(
-            last(&a).contains("Output is not implemented yet"),
+            last(&a).contains("Output must be All or CurvesOnly"),
             "{}",
             last(&a)
         );

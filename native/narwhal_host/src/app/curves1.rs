@@ -2413,7 +2413,16 @@ impl App {
                 quiet()
             }
             (Kind::Radius | Kind::Diameter, "Units") => {
-                let v = value.unwrap_or_default();
+                // A clicked (bare) `Units` steps to the next length unit (OURS).
+                let v = value.unwrap_or_else(|| {
+                    let all = &super::measure::AREA_UNIT_CHOICES;
+                    let at = all.iter().position(|c| c.0 == r.units).unwrap_or(0);
+                    let next = (1..all.len())
+                        .map(|k| all[(at + k) % all.len()].0)
+                        .find(|c| *c != "Liter")
+                        .unwrap_or("ModelUnits");
+                    next.to_string()
+                });
                 let msg = match super::measure::AREA_UNIT_CHOICES
                     .iter()
                     .find(|c| c.0.eq_ignore_ascii_case(&v))

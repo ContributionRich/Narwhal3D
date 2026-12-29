@@ -74,7 +74,11 @@ impl App {
         }
     }
 
-    fn chain_through(&self, ids: &[hd::Id], options: Options) -> Result<Vec<u32>, String> {
+    pub(super) fn chain_through(
+        &self,
+        ids: &[hd::Id],
+        options: Options,
+    ) -> Result<Vec<u32>, String> {
         let [id] = ids else {
             return Err("select one curve".into());
         };

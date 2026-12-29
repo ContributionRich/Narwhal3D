@@ -813,7 +813,10 @@ mod tests {
         };
 
         typed(&mut a, "Intersect\n");
-        assert_eq!(last_line(&a), "Select objects to intersect:");
+        assert_eq!(
+            last_line(&a),
+            "Select objects to intersect ( InfinitePlane=No  SubCrv ):"
+        );
         typed(&mut a, "subcrv\n");
         assert_eq!(last_line(&a), "Select curve to temporarily shorten:");
         typed(&mut a, &format!("{source}\n"));
@@ -823,7 +826,7 @@ mod tests {
         typed(&mut a, "8,0,0\n");
         assert_eq!(
             last_line(&a),
-            "Select objects to intersect:",
+            "Select objects to intersect ( InfinitePlane=No  SubCrv ):",
             "the picker returns to the selection prompt"
         );
         // The x=5 crossing line is the other input; Enter runs span x line.
