@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 497,
+  "count": 492,
   "sites": [
     {
       "file": "native/automation_core/src/host_service.rs",
@@ -1996,31 +1996,6 @@
       "file": "native/source_tools/src/blender_inventory.rs",
       "symbol": "mathutils",
       "occurrence": 2
-    },
-    {
-      "file": "native/source_tools/src/doc_contracts.rs",
-      "symbol": "gpu",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/doc_contracts.rs",
-      "symbol": "gpu",
-      "occurrence": 2
-    },
-    {
-      "file": "native/source_tools/src/doc_contracts.rs",
-      "symbol": "gpu",
-      "occurrence": 3
-    },
-    {
-      "file": "native/source_tools/src/doc_contracts.rs",
-      "symbol": "gpu",
-      "occurrence": 4
-    },
-    {
-      "file": "native/source_tools/src/doc_contracts.rs",
-      "symbol": "gpu",
-      "occurrence": 5
     },
     {
       "file": "native/source_tools/tests/blender_inventory.rs",
