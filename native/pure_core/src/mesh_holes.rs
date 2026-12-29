@@ -252,6 +252,50 @@ fn least_area(ring: &[u32], at: &[V3], mesh: &Mesh) -> Option<Vec<[u32; 3]>> {
 /// Fills every hole of the mesh. The given faces stay as they are; an index outside
 /// `vertices` is [`Unclear`].
 pub fn fill_holes(vertices: &[V3], triangles: &[[u32; 3]]) -> Result<Filling, Unclear> {
+    let (_, mesh) = prepared(vertices, triangles)?;
+    let mut out = Filling::default();
+    for border in mesh.borders()? {
+        match fill_border(border, vertices, &mesh, &out.faces) {
+            Ok(new) => {
+                out.faces.extend(new);
+                out.filled += 1;
+            }
+            Err(why) => out.open.push(why),
+        }
+    }
+    Ok(out)
+}
+
+/// FillMeshHole: fills only the hole whose border has the edge from vertex `edge[0]` to
+/// `edge[1]` (either way round; vertices at equal coordinates are one corner). `Ok(None)`:
+/// that edge is not on a hole's border.
+pub fn fill_hole(
+    vertices: &[V3],
+    triangles: &[[u32; 3]],
+    edge: [u32; 2],
+) -> Result<Option<Result<Vec<[u32; 3]>, Open>>, Unclear> {
+    let (place, mesh) = prepared(vertices, triangles)?;
+    let Some(e) = edge
+        .iter()
+        .map(|&v| place.get(v as usize).copied())
+        .collect::<Option<Vec<u32>>>()
+    else {
+        return Err(Unclear);
+    };
+    let on = |b: &[u32]| {
+        (0..b.len()).any(|k| {
+            let (p, q) = (b[k], b[(k + 1) % b.len()]);
+            (p, q) == (e[0], e[1]) || (p, q) == (e[1], e[0])
+        })
+    };
+    let Some(border) = mesh.borders()?.into_iter().find(|b| on(b)) else {
+        return Ok(None);
+    };
+    Ok(Some(fill_border(border, vertices, &mesh, &[])))
+}
+
+/// Each vertex as the first vertex at its place, and the mesh on those places.
+fn prepared(vertices: &[V3], triangles: &[[u32; 3]]) -> Result<(Vec<u32>, Mesh), Unclear> {
     if triangles
         .iter()
         .flatten()
@@ -266,34 +310,42 @@ pub fn fill_holes(vertices: &[V3], triangles: &[[u32; 3]]) -> Result<Filling, Un
         .map(|(i, p)| *first.entry(p.map(|x| (x + 0.0).to_bits())).or_insert(i))
         .collect();
     let mesh = Mesh::new(&place, triangles);
+    Ok((place, mesh))
+}
+
+/// The new faces of one border, or why it stays open. `added`: faces already made for
+/// other borders, which the new ones must not overlap either.
+fn fill_border(
+    mut border: Vec<u32>,
+    vertices: &[V3],
+    mesh: &Mesh,
+    added: &[[u32; 3]],
+) -> Result<Vec<[u32; 3]>, Open> {
+    if border.len() > MAX_EDGES {
+        return Err(Open::TooLong);
+    }
     let corners = |f: &[u32; 3]| f.map(|v| vertices[v as usize]);
-    let mut out = Filling::default();
-    for mut border in mesh.borders()? {
-        if border.len() > MAX_EDGES {
-            out.open.push(Open::TooLong);
-            continue;
+    // The new faces run along the border the other way.
+    border.reverse();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in border.iter().map(|&v| vertices[v as usize]) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
         }
-        // The new faces run along the border the other way.
-        border.reverse();
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in border.iter().map(|&v| vertices[v as usize]) {
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-        let far = lo.iter().chain(&hi).fold(0.0f64, |m, x| m.max(x.abs()));
-        // Single precision vertices are off by up to 6e-8 of their coordinates.
-        let eps = (1e-6 * length(sub(hi, lo))).max(2.5e-7 * far);
-        let near = |t: &[V3; 3]| {
-            (0..3).all(|k| {
-                t.iter().any(|p| p[k] >= lo[k] - eps) && t.iter().any(|p| p[k] <= hi[k] + eps)
-            })
-        };
-        let new = least_area(&border, vertices, &mesh).filter(|new| {
+    }
+    let far = lo.iter().chain(&hi).fold(0.0f64, |m, x| m.max(x.abs()));
+    // Single precision vertices are off by up to 6e-8 of their coordinates.
+    let eps = (1e-6 * length(sub(hi, lo))).max(2.5e-7 * far);
+    let near = |t: &[V3; 3]| {
+        (0..3)
+            .all(|k| t.iter().any(|p| p[k] >= lo[k] - eps) && t.iter().any(|p| p[k] <= hi[k] + eps))
+    };
+    least_area(&border, vertices, mesh)
+        .filter(|new| {
             let solid = |t: &[V3; 3]| !double_area(*t).1;
             let fresh: Vec<_> = new.iter().map(corners).filter(solid).collect();
-            let old = mesh.faces.iter().chain(&out.faces).map(corners);
+            let old = mesh.faces.iter().chain(added).map(corners);
             !old.filter(|t| near(t) && solid(t))
                 .any(|t| fresh.iter().any(|f| overlap(f, &t, eps)))
                 && !(1..fresh.len()).any(|i| {
@@ -301,16 +353,8 @@ pub fn fill_holes(vertices: &[V3], triangles: &[[u32; 3]]) -> Result<Filling, Un
                         .iter()
                         .any(|other| overlap(&fresh[i], other, eps))
                 })
-        });
-        match new {
-            Some(new) => {
-                out.faces.extend(new);
-                out.filled += 1;
-            }
-            None => out.open.push(Open::Overlap),
-        }
-    }
-    Ok(out)
+        })
+        .ok_or(Open::Overlap)
 }
 
 #[cfg(test)]
@@ -417,6 +461,42 @@ mod tests {
             .map(|(k, p)| p.map(|x| if x == 0.0 && k % 2 == 0 { -0.0 } else { x }))
             .collect();
         assert_eq!(fill_holes(&v, &cut(&quads)).unwrap().filled, 2);
+    }
+
+    /// FillMeshHole fills the one hole the edge is on and no other; an inner edge is on no
+    /// hole; split vertices are one corner.
+    #[test]
+    fn one_hole_of_a_tube_by_one_of_its_edges() {
+        let faces = cut(&SIDES[2..]);
+        for edge in [[0, 1], [1, 0]] {
+            let new = fill_hole(&CUBE, &faces, edge).unwrap().unwrap().unwrap();
+            assert_eq!(new.len(), 2);
+            assert!(
+                new.iter().flatten().all(|v| CUBE[*v as usize][2] == 0.0),
+                "{new:?}"
+            );
+            let mut closed = faces.clone();
+            closed.extend(&new);
+            // The other end is still open: its four edges.
+            assert_eq!(loose(&CUBE, &closed), 4);
+        }
+        let top = fill_hole(&CUBE, &faces, [5, 6]).unwrap().unwrap().unwrap();
+        assert!(top.iter().flatten().all(|v| CUBE[*v as usize][2] == 2.0));
+        assert_eq!(fill_hole(&CUBE, &faces, [1, 5]).unwrap(), None);
+        assert_eq!(fill_hole(&CUBE, &faces, [0, 2]).unwrap(), None);
+        assert_eq!(fill_hole(&CUBE, &faces, [0, 99]), Err(Unclear));
+        // Every side with its own vertices: vertex 1 is the second corner of the front.
+        let v: Vec<V3> = SIDES[2..]
+            .iter()
+            .flatten()
+            .map(|&k| CUBE[k as usize])
+            .collect();
+        let quads: Vec<[u32; 4]> = (0..4).map(|q| [0, 1, 2, 3].map(|k| 4 * q + k)).collect();
+        let new = fill_hole(&v, &cut(&quads), [0, 1])
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.len(), 2);
     }
 
     /// A concave hole in a flat sheet is filled inside its border only, without flat

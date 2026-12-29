@@ -167,6 +167,66 @@ fn inside(poly: &[P3], pt: P3, n: P3) -> bool {
     c
 }
 
+/// PlanarSrf's exact planar faces of the curves `names` (closed, planar, in one plane;
+/// inner curves are holes), as recipe solids, and the message about curves left out.
+/// PlanarMesh meshes the same faces.
+pub(super) fn planar_srf_faces(
+    doc: &Document,
+    names: &[String],
+) -> Result<(Vec<Geometry>, Option<String>), String> {
+    let mut extra: Option<String> = None;
+    let rows: Vec<u8> = names
+        .iter()
+        .map(|n| match curve_named(doc, n) {
+            Ok(c) => psp::PLANARSRF_CURVE | if closed(c) { psp::PLANARSRF_CLOSED } else { 0 },
+            Err(_) => 0,
+        })
+        .collect();
+    let build = match psp::decide(psp::PLANARSRF_PLAN, &rows, &[], 0)? {
+        psp::PlanarSrfDecision::Build { rows } => rows,
+        psp::PlanarSrfDecision::Done { message } => return Err(message),
+    };
+    let curves: Vec<&NurbsCurve> = names
+        .iter()
+        .zip(&build)
+        .filter(|(_, b)| **b)
+        .map(|(n, _)| curve_named(doc, n))
+        .collect::<Result<_, _>>()?;
+    let n = curves
+        .first()
+        .and_then(|c| plane_normal(c))
+        .ok_or("PlanarSrf: PlanarSrf needs PLANAR curves")?;
+    let o = crate::tess::sample_curve(curves[0], 0.0)[0];
+    for c in &curves {
+        let cn = plane_normal(c).ok_or("PlanarSrf: PlanarSrf needs PLANAR curves")?;
+        let off = crate::tess::sample_curve(c, 0.0)
+            .iter()
+            .map(|q| dot(sub(*q, o), n).abs())
+            .fold(0.0, f64::max);
+        if cross(cn, n).iter().any(|v| v.abs() > 1e-7) || off > 1e-7 {
+            return Err("PlanarSrf: the curves are not all in the same plane".into());
+        }
+    }
+    let faces = planar_regions(&curves, n);
+    let made = faces
+        .iter()
+        .map(|f| {
+            let loops: Vec<Value> = f
+                .iter()
+                .map(|i| json!([typed_profile(curves[*i])]))
+                .collect();
+            exact_solid("PlanarSrf", json!({"kind": "planar_face", "loops": loops}))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    if let psp::PlanarSrfDecision::Done { message } =
+        psp::decide(psp::PLANARSRF_RESULT, &rows, &names, made.len())?
+    {
+        extra = (!message.is_empty()).then_some(message);
+    }
+    Ok((made, extra))
+}
+
 /// MEASURED `occt.planar_regions`: a curve wholly inside another is a hole; nesting
 /// depth parity alternates outer boundary / hole. Returns each face's loops (indices).
 fn planar_regions(curves: &[&NurbsCurve], n: P3) -> Vec<Vec<usize>> {
@@ -326,59 +386,8 @@ impl App {
         let mut extra: Option<String> = None;
         let made: Vec<Geometry> = match r.command {
             CommandId::PlanarSrf => {
-                let rows: Vec<u8> = r
-                    .names
-                    .iter()
-                    .map(|n| match curve_named(doc, n) {
-                        Ok(c) => {
-                            psp::PLANARSRF_CURVE | if closed(c) { psp::PLANARSRF_CLOSED } else { 0 }
-                        }
-                        Err(_) => 0,
-                    })
-                    .collect();
-                let build = match psp::decide(psp::PLANARSRF_PLAN, &rows, &[], 0)? {
-                    psp::PlanarSrfDecision::Build { rows } => rows,
-                    psp::PlanarSrfDecision::Done { message } => return Err(message),
-                };
-                let curves: Vec<&NurbsCurve> = r
-                    .names
-                    .iter()
-                    .zip(&build)
-                    .filter(|(_, b)| **b)
-                    .map(|(n, _)| curve_named(doc, n))
-                    .collect::<Result<_, _>>()?;
-                let n = curves
-                    .first()
-                    .and_then(|c| plane_normal(c))
-                    .ok_or("PlanarSrf: PlanarSrf needs PLANAR curves")?;
-                let o = crate::tess::sample_curve(curves[0], 0.0)[0];
-                for c in &curves {
-                    let cn = plane_normal(c).ok_or("PlanarSrf: PlanarSrf needs PLANAR curves")?;
-                    let off = crate::tess::sample_curve(c, 0.0)
-                        .iter()
-                        .map(|q| dot(sub(*q, o), n).abs())
-                        .fold(0.0, f64::max);
-                    if cross(cn, n).iter().any(|v| v.abs() > 1e-7) || off > 1e-7 {
-                        return Err("PlanarSrf: the curves are not all in the same plane".into());
-                    }
-                }
-                let faces = planar_regions(&curves, n);
-                let made = faces
-                    .iter()
-                    .map(|f| {
-                        let loops: Vec<Value> = f
-                            .iter()
-                            .map(|i| json!([typed_profile(curves[*i])]))
-                            .collect();
-                        exact_solid("PlanarSrf", json!({"kind": "planar_face", "loops": loops}))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let names: Vec<&str> = r.names.iter().map(String::as_str).collect();
-                if let psp::PlanarSrfDecision::Done { message } =
-                    psp::decide(psp::PLANARSRF_RESULT, &rows, &names, made.len())?
-                {
-                    extra = (!message.is_empty()).then_some(message);
-                }
+                let (made, said) = planar_srf_faces(doc, &r.names)?;
+                extra = said;
                 made
             }
             CommandId::EdgeSrf => {

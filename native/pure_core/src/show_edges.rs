@@ -418,6 +418,80 @@ pub fn classify_edge_faces(
     Ok((class, distinct_count))
 }
 
+/// How a polygon mesh edge is shown by `ShowEdges` (meshes have no interior class: the
+/// edges between two welded faces are never shown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MeshEdgeClass {
+    /// One face, also when vertices at equal coordinates are taken as one.
+    Naked,
+    /// Two faces meet there on vertices of their own (equal coordinates, other indices).
+    Unwelded,
+    /// More than two faces at equal coordinates.
+    NonManifold,
+}
+
+impl MeshEdgeClass {
+    /// Whether `filter` shows it: `All` shows every class, `Naked` the naked edges only.
+    pub const fn shown_by(self, filter: EdgeFilterMode) -> bool {
+        match filter {
+            EdgeFilterMode::All => true,
+            EdgeFilterMode::Naked => matches!(self, Self::Naked),
+            EdgeFilterMode::NonManifold => matches!(self, Self::NonManifold),
+        }
+    }
+}
+
+/// The shown edges of a polygon mesh (faces of four indices, a triangle repeating its
+/// last), as `[low, high]` vertex indices of one face, sorted: every edge whose place
+/// (its ends' coordinates) is used by other than exactly two faces, or by two faces on
+/// different vertex indices. An index outside `vertices` is `None`.
+pub fn classify_mesh_edges(
+    vertices: &[Point3],
+    faces: &[[u32; 4]],
+) -> Option<Vec<([u32; 2], MeshEdgeClass)>> {
+    use std::collections::{BTreeMap, HashMap};
+    if faces
+        .iter()
+        .flatten()
+        .any(|&v| v as usize >= vertices.len())
+    {
+        return None;
+    }
+    let mut first: HashMap<[u64; 3], u32> = HashMap::new();
+    // `+ 0.0`: minus zero is the same place as zero.
+    let place: Vec<u32> = (0u32..)
+        .zip(vertices)
+        .map(|(i, p)| *first.entry(p.map(|x| (x + 0.0).to_bits())).or_insert(i))
+        .collect();
+    let key = |a: u32, b: u32| if a < b { [a, b] } else { [b, a] };
+    // Per place edge: the index edges on it, one per face side.
+    let mut at: BTreeMap<[u32; 2], Vec<[u32; 2]>> = BTreeMap::new();
+    for f in faces {
+        let n = if f[2] == f[3] { 3 } else { 4 };
+        for k in 0..n {
+            let (a, b) = (f[k], f[(k + 1) % n]);
+            if place[a as usize] == place[b as usize] {
+                continue;
+            }
+            at.entry(key(place[a as usize], place[b as usize]))
+                .or_default()
+                .push(key(a, b));
+        }
+    }
+    let mut out = Vec::new();
+    for sides in at.values() {
+        let class = match sides.len() {
+            1 => MeshEdgeClass::Naked,
+            2 if sides[0] == sides[1] => continue,
+            2 => MeshEdgeClass::Unwelded,
+            _ => MeshEdgeClass::NonManifold,
+        };
+        out.push((sides[0], class));
+    }
+    out.sort_by_key(|e| e.0);
+    Some(out)
+}
+
 /// Analyze exact master B-rep edges across a slice of objects.
 ///
 /// Any attached `display_proxy` mesh is intentionally ignored so viewport

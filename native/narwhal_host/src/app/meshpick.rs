@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The mesh commands that pick parts of a mesh: DupMeshEdge (#1387), ExtractMeshFaces
-//! (#1389) and SwapMeshEdge (#1392). A child module of `curves1`, sharing its running-tool
+//! (#1389), SwapMeshEdge (#1392) and FillMeshHole. A child module of `curves1`, sharing its running-tool
 //! state. Edges and faces are those openNURBS stores (`Document::mesh_faces`); the stored
 //! mesh is rewritten with `Document::mesh_archive_with_faces`, so its other data stays.
 //! Each command is ONE Undo record.
@@ -15,6 +15,7 @@ use crate::document::Geometry;
 use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::mesh_edit::{self, Face, SwapRefused};
+use narwhal_pure_core::mesh_holes::Open;
 
 // DeleteFaces (#1484): a child module, so it shares the mesh-part session.
 #[path = "delete_faces.rs"]
@@ -39,6 +40,9 @@ pub(super) struct Session {
     make_copy: bool,
     /// DupMeshEdge: `BreakAngle` asked for its value.
     asking_angle: bool,
+    /// FillMeshHole `JoinMesh`: the new faces go into the mesh (OURS default Yes), else
+    /// they are a new mesh.
+    join: bool,
 }
 
 impl Session {
@@ -52,6 +56,7 @@ impl Session {
             lines: false,
             make_copy: false,
             asking_angle: false,
+            join: true,
         }
     }
 
@@ -65,6 +70,8 @@ impl Session {
             Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
+            // DERIVED (help steps), OURS wording.
+            Kind::FillMeshHole => "Select a mesh hole boundary:",
             _ => "Select mesh edge to swap:",
         };
         prompt(base, &self.options())
@@ -79,6 +86,7 @@ impl Session {
                 format!("Output={}", if self.lines { "Lines" } else { "Polylines" }),
             ],
             Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
+            Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
             _ => Vec::new(),
         }
     }
@@ -183,6 +191,9 @@ impl App {
         if kind == Kind::SwapMeshEdge {
             return self.swap_mesh_edge(hit.0, hit.1);
         }
+        if kind == Kind::FillMeshHole {
+            return self.fill_mesh_hole(hit.0, hit.1);
+        }
         let s = self.mesh_session();
         match s.edges.iter().position(|e| *e == hit) {
             Some(k) => {
@@ -200,6 +211,7 @@ impl App {
             Kind::DupMeshEdge => "DupMeshEdge",
             Kind::ExtractMeshFaces => "ExtractMeshFaces",
             Kind::DeleteFaces => "DeleteFaces",
+            Kind::FillMeshHole => "FillMeshHole",
             _ => "SwapMeshEdge",
         };
         if s.asking_angle {
@@ -263,6 +275,13 @@ impl App {
                 s.lines = lines;
                 self.mesh_ask()
             }
+            "JoinMesh" => match yes(value, s.join) {
+                Some(b) => {
+                    s.join = b;
+                    self.mesh_ask()
+                }
+                None => self.curve_tool_say(format!("{name}: JoinMesh must be Yes or No"), false),
+            },
             "MakeCopy" => match yes(value, s.make_copy) {
                 Some(b) => {
                     s.make_copy = b;
@@ -460,6 +479,109 @@ impl App {
         match r {
             Ok(_) => self.curve_tool_end(lines.join("\n"), true),
             Err(e) => self.curve_tool_end(format!("ExtractMeshFaces: {e}; nothing changed"), false),
+        }
+    }
+
+    /// FillMeshHole on a picked edge: triangles on the hole whose border it is, added to
+    /// the mesh (`JoinMesh=Yes`) or as a new mesh on its layer; ONE Undo record. An edge on
+    /// no hole, or a hole that cannot be filled, is said and the command keeps asking.
+    fn fill_mesh_hole(&mut self, id: hd::Id, e: [u32; 2]) -> Changed {
+        const NAME: &str = "FillMeshHole";
+        let join = self.mesh_session().join;
+        let name = self.label_of(id);
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let Ok((v, f)) = doc.mesh_faces(id) else {
+            return self.curve_tool_say(format!("{NAME}: '{name}' cannot be read"), false);
+        };
+        let triangles = crate::app::meshcmds::drawn(&f);
+        let new = match narwhal_pure_core::mesh_holes::fill_hole(&v, &triangles, e) {
+            Ok(Some(Ok(new))) => new,
+            Ok(None) => {
+                let msg = format!("{NAME}: that edge is not on the border of a hole; pick another");
+                return self.curve_tool_say(msg, false);
+            }
+            Ok(Some(Err(Open::Overlap))) => {
+                let msg = format!(
+                    "{NAME}: new faces on that border would overlap others (an outline is no \
+                     hole); pick another"
+                );
+                return self.curve_tool_say(msg, false);
+            }
+            Ok(Some(Err(Open::TooLong))) => {
+                let msg = format!(
+                    "{NAME}: that hole has more than {} edges; not filled",
+                    narwhal_pure_core::mesh_holes::MAX_EDGES
+                );
+                return self.curve_tool_say(msg, false);
+            }
+            Err(_) => {
+                let msg = format!(
+                    "{NAME}: the faces beside that hole disagree or share an edge with two \
+                     others; try UnifyMeshNormals"
+                );
+                return self.curve_tool_say(msg, false);
+            }
+        };
+        let added: Vec<Face> = new.iter().map(|t| [t[0], t[1], t[2], t[2]]).collect();
+        let faces: Vec<Face> = if join {
+            f.iter().chain(&added).copied().collect()
+        } else {
+            added.clone()
+        };
+        let archive = match doc.mesh_archive_with_faces(id, &faces) {
+            Ok(a) => a,
+            Err(e) => {
+                let msg = format!("{NAME}: '{name}': {}", e.message().trim());
+                return self.curve_tool_end(msg, false);
+            }
+        };
+        let said = format!(
+            "{NAME}: filled a hole of '{name}' with {}{}",
+            count(added.len(), "face"),
+            if join { "" } else { " as a new mesh" }
+        );
+        let r = if join {
+            let shown = Geometry::Mesh {
+                vertices: v,
+                triangles: crate::app::meshcmds::drawn(&faces),
+            };
+            let names: Vec<String> = self.display_name(id).into_iter().collect();
+            self.history.authority.as_mut().expect("read").pending_edits = vec![(id.0, archive)];
+            self.history
+                .modify_each(&mut self.scene.doc, &names, |_, g| {
+                    g.clone_from(&shown);
+                    Ok(())
+                })
+                .map(drop)
+        } else {
+            let (v, f) = mesh_edit::compact(&v, &faces);
+            let shown = Geometry::Mesh {
+                vertices: v,
+                triangles: crate::app::meshcmds::drawn(&f),
+            };
+            let layer = self.layer_id_of(id);
+            let color = self.scene.doc.objects.iter().find(|o| o.id == id.0);
+            let color = color.map_or([0; 4], |o| o.color);
+            let a = self.history.authority.as_mut().expect("read");
+            a.pending_archives = vec![archive].into();
+            a.pending_attrs = vec![NewAttrs {
+                layer,
+                ..Default::default()
+            }]
+            .into();
+            self.history
+                .replace(&mut self.scene.doc, &[], vec![shown], color)
+                .map(drop)
+        };
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+            a.pending_archives.clear();
+            a.pending_attrs.clear();
+        }
+        self.scene.rebuild();
+        match r {
+            Ok(()) => self.curve_tool_end(said, true),
+            Err(e) => self.curve_tool_end(format!("{NAME}: {e}; nothing changed"), false),
         }
     }
 
@@ -774,5 +896,83 @@ mod tests {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(stored(&a, id).1, vec![[0, 1, 2, 2], [0, 2, 3, 3]]);
+    }
+
+    /// A 3 by 3 plate of quads without its middle one.
+    fn plate() -> (Vec<[f64; 3]>, Vec<Face>) {
+        let v = (0..16)
+            .map(|i| [(i % 4) as f64, (i / 4) as f64, 0.0])
+            .collect();
+        let f = [0, 1, 2, 4, 6, 8, 9, 10]
+            .map(|i| [i, i + 1, i + 5, i + 4])
+            .to_vec();
+        (v, f)
+    }
+
+    /// FillMeshHole: the picked hole edge fills that hole with two triangles in the mesh;
+    /// an inner edge and the outline are refused and it keeps asking; one Undo; with
+    /// JoinMesh=No the faces are a new mesh and the plate stays.
+    #[test]
+    fn fill_mesh_hole_fills_the_picked_hole_only() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let (v, f) = plate();
+        let id = add(&mut a, &v, &f);
+        a.scene.selected.clear();
+        typed(&mut a, "FillMeshHole\n");
+        assert_eq!(a.prompt(), "Select a mesh hole boundary ( JoinMesh=Yes ):");
+        click_at(&mut a, [0.5, 1.0, 0.0]);
+        assert_eq!(
+            last(&a),
+            "FillMeshHole: that edge is not on the border of a hole; pick another"
+        );
+        click_at(&mut a, [1.5, 0.0, 0.0]);
+        assert!(last(&a).contains("would overlap others"), "{}", last(&a));
+        assert_eq!(stored(&a, id).1, f);
+        click_at(&mut a, [1.0, 1.5, 0.0]);
+        assert!(
+            last(&a).starts_with("FillMeshHole: filled a hole of '")
+                && last(&a).ends_with("with 2 faces"),
+            "{}",
+            last(&a)
+        );
+        let (sv, sf) = stored(&a, id);
+        assert_eq!((sv.len(), sf.len()), (16, 10));
+        let mut area = 0.0;
+        for t in &sf[8..] {
+            assert_eq!(t[2], t[3], "a triangle");
+            let p = |k: usize| sv[t[k] as usize];
+            assert!(t[..3].iter().all(|&k| {
+                let q = sv[k as usize];
+                (1.0..=2.0).contains(&q[0]) && (1.0..=2.0).contains(&q[1])
+            }));
+            let (u, w) = (
+                [p(1)[0] - p(0)[0], p(1)[1] - p(0)[1]],
+                [p(2)[0] - p(0)[0], p(2)[1] - p(0)[1]],
+            );
+            let z = u[0] * w[1] - u[1] * w[0];
+            assert!(z > 0.0, "{t:?} faces as the plate does");
+            area += z / 2.0;
+        }
+        assert_eq!(area, 1.0);
+        assert!(a.crv_tool.is_none(), "one hole, then done");
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id).1, f);
+        let objects = a.scene.doc.objects.len();
+        typed(&mut a, "FillMeshHole\n");
+        typed(&mut a, "JoinMesh=No\n");
+        click_at(&mut a, [2.0, 1.5, 0.0]);
+        assert!(
+            last(&a).ends_with("with 2 faces as a new mesh"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(stored(&a, id).1, f, "the plate stays");
+        assert_eq!(a.scene.doc.objects.len(), objects + 1);
+        let new = hd::Id(a.scene.doc.objects.last().unwrap().id);
+        let (nv, nf) = stored(&a, new);
+        assert_eq!((nv.len(), nf.len()), (4, 2));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), objects);
     }
 }
