@@ -10,6 +10,12 @@
 //! writes a document: [`crate::other_commands::dimension_solve`] consumes the
 //! same point indices to drive geometry locally.
 //!
+//! Naming split (OURS): the `Dim*` commands MEASURE (annotation objects for
+//! points, curves, surfaces and solids) and never move geometry. Driving a
+//! sketch value is [`crate::other_commands::sketch_constraint::Session`]
+//! (`SketchConstraint`), which owns the prompt/toggle/apply flow over this
+//! inference and that solver.
+//!
 //! Public source authority: `narwhal3d/commands.py` (prompt/option style of the
 //! planar commands) and `native/command_core/src/protocol.rs` (`CPlane`). The
 //! drafting command family is tracked by issues #98 and #953-#961; see

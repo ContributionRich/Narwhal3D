@@ -59,6 +59,7 @@ mod hatch_regions;
 mod input;
 mod paraboloid;
 mod planar_bool;
+mod sketch_constraint;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -331,6 +332,8 @@ pub struct App {
     capture: Option<picture::Capture>,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
+    /// A running SketchConstraint command (driving constraints; `Dim*` only measures).
+    sketching: Option<sketch_constraint::Pending>,
     /// Text's Height option, remembered for the session (default 1).
     text_height: f64,
     tooling: Option<measure::Pending>,
@@ -1263,6 +1266,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DimArea",
     "DimRotated",
     "DimOrdinate",
+    // SketchConstraint: driving constraints (the Dim* above only measure).
+    "SketchConstraint",
     "Paraboloid",
     "Boolean2Objects",
     "Hatch",
@@ -2488,6 +2493,7 @@ impl App {
             dialog_purpose: None,
             capture: None,
             annotating: None,
+            sketching: None,
             text_height: 1.0,
             tooling: None,
             evaluate_options: Default::default(),
@@ -4571,6 +4577,7 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
+            || self.sketching.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.tangent.is_some()
@@ -6131,6 +6138,9 @@ impl App {
         if let Some(c) = self.doc_state_command(line) {
             return c;
         }
+        if let Some(c) = self.sketch_constraint_command(word) {
+            return c;
+        }
         if let Some(c) = self.annotation_command(word) {
             return c;
         }
@@ -7299,6 +7309,7 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
+            || self.sketching.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.tangent.is_some()
@@ -7682,6 +7693,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.sketching.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.sketch_constraint_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.annotating.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.annotation_input(&line);
@@ -7933,6 +7950,7 @@ impl App {
             Action::Cancel if self.picturing.is_some() || self.picture_wait => {
                 self.picture_cancel()
             }
+            Action::Cancel if self.sketching.is_some() => self.sketch_constraint_cancel(),
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_escape(),
@@ -9388,6 +9406,11 @@ impl App {
             }
             Click::Viewport if self.hatch_picking_regions() => {
                 let c = self.hatch_region_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.sketching.is_some() => {
+                let c = self.sketch_constraint_click(x, y);
                 self.sync();
                 c
             }

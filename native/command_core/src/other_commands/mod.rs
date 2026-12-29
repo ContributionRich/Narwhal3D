@@ -66,6 +66,7 @@ pub mod sel_mirrored_blocks;
 pub mod selected_modes;
 pub mod show_edges;
 pub mod show_edges_off;
+pub mod sketch_constraint;
 pub mod sphere;
 pub mod stl_export;
 pub mod stl_import;
