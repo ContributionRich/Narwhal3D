@@ -2438,6 +2438,7 @@
       "native/picture_pdf/examples/qualify_package.rs",
       "native/source_tools/examples/qualify_pdf_bundle.rs",
       "native/source_tools/src/pdf_bundle.rs",
+      "native/source_tools/src/pdf_renderer_fetch.rs",
       "native/source_tools/src/bundle_deps.rs",
       "native/source_tools/src/runtime_libs.rs",
       "native/source_tools/tests/launcher_cache.rs",
