@@ -311,6 +311,8 @@ pub(super) struct Running {
     limit: Option<hd::Id>,
     mark: bool,
     units: &'static str,
+    /// Radius / Diameter: a bare `Units` (a clicked option) asks for the unit next.
+    units_ask: bool,
     /// Distribute `Mode=Center`, and the objects to distribute.
     center: bool,
     set: Vec<hd::Id>,
@@ -1248,6 +1250,7 @@ impl App {
             limit: None,
             mark: false,
             units: "ModelUnits",
+            units_ask: false,
             center: false,
             set: Vec::new(),
             spacing: None,
@@ -1528,6 +1531,15 @@ impl App {
         }
         if r.kind == Kind::Face3D {
             return Some(prompt(&r.face3d.prompt(), &r.kind.options(r)));
+        }
+        if matches!(r.kind, Kind::Radius | Kind::Diameter) && r.units_ask {
+            // The unit choices (Liter is a volume unit, refused for a length).
+            let choices: Vec<String> = super::measure::AREA_UNIT_CHOICES
+                .iter()
+                .map(|c| c.0.to_string())
+                .filter(|c| c != "Liter")
+                .collect();
+            return Some(prompt(&format!("Units <{}>", r.units), &choices));
         }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
@@ -2019,6 +2031,15 @@ impl App {
         if mesh_prims::is_mesh_prim(kind) {
             return self.mesh_prim_input(&text);
         }
+        if matches!(kind, Kind::Radius | Kind::Diameter) && r.units_ask {
+            r.units_ask = false;
+            if text.is_empty() {
+                // Enter keeps the current unit.
+                self.ask_curve_tool();
+                return quiet();
+            }
+            return self.curve_tool_option("Units", Some(text));
+        }
         if kind == Kind::Distribute && r.asking_spacing {
             return match text.parse::<f64>() {
                 Ok(v) if v.is_finite() && v >= 0.0 => {
@@ -2383,6 +2404,11 @@ impl App {
                     Some(b) => r.mark = b,
                     None => return self.curve_tool_say(format!("{o} must be Yes or No"), false),
                 }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, "Units") if value.is_none() => {
+                r.units_ask = true;
                 self.ask_curve_tool();
                 quiet()
             }

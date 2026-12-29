@@ -120,7 +120,7 @@ fn polygon_numsides_bare_inline_pending_and_invalid_retries() {
     let (s, r) = s.feed(2, 0, Input::Text("NumS=7"), &ctx).unwrap();
     assert_eq!(r.message, "NumSides=7");
     let (s, r) = s.feed(3, 0, Input::Text("NumSides"), &ctx).unwrap();
-    assert_eq!(r.prompt, "NumSides:");
+    assert_eq!(r.prompt, "NumSides <7>:");
     assert_eq!(s.polygon_state().unwrap().pending_option, 1);
 
     // Invalid pending values keep the pending sub-prompt active and do not poison draft.

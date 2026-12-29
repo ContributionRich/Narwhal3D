@@ -194,7 +194,7 @@ fn two_is_a_radius_but_2p_is_the_2point_option() {
                 "Style".into(),
                 None,
                 Next::Continue,
-                "Style ( Round  Square  Rough ):".into(),
+                "Style <Round> ( Round  Square  Rough ):".into(),
             ),
         ),
         (
@@ -203,7 +203,7 @@ fn two_is_a_radius_but_2p_is_the_2point_option() {
                 "R".into(),
                 Some("Style='R' is ambiguous (Round, Rough)".into()),
                 Next::Continue,
-                "Style ( Round  Square  Rough ):".into(),
+                "Style <Round> ( Round  Square  Rough ):".into(),
             ),
         ),
         (
@@ -226,7 +226,7 @@ fn two_is_a_radius_but_2p_is_the_2point_option() {
         ),
         (
             None,
-            ("Scale".into(), None, Next::Continue, "Scale:".into()),
+            ("Scale".into(), None, Next::Continue, "Scale <1.5>:".into()),
         ),
         (
             None,
@@ -234,7 +234,7 @@ fn two_is_a_radius_but_2p_is_the_2point_option() {
                 "x".into(),
                 Some("Scale expects a number (got 'x')".into()),
                 Next::Continue,
-                "Scale:".into(),
+                "Scale <1.5>:".into(),
             ),
         ),
         (
@@ -679,7 +679,7 @@ fn pending_values_ambiguity_and_mode_values() {
                     "Style",
                     None,
                     Next::Continue,
-                    "Style ( Round  Square  Rough ):",
+                    "Style <Round> ( Round  Square  Rough ):",
                     false,
                 ),
             ),

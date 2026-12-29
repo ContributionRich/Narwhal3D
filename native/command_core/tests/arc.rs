@@ -394,7 +394,7 @@ fn arc_options_invalid_retry_enter_escape_and_tangent_handoff() {
     );
     assert!(r.prompt.contains("Radius=5"));
     let (s, r) = feed_text(s, 5, 1, "Radius", &ctx);
-    assert_eq!(r.prompt, "Radius:");
+    assert_eq!(r.prompt, "Radius <5>:");
     let (s, r) = s.feed(6, 1, Input::Enter, &ctx).unwrap();
     assert_eq!(r.message, "Radius unchanged");
     assert!(r.prompt.starts_with("Center of arc ("));

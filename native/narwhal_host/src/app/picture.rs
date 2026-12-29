@@ -672,10 +672,10 @@ impl App {
         self.hud.cmd.set_last("Picture");
         if self.dialogs {
             return Ok("Picture: press Ctrl+V to use the clipboard image, \
-                       or Enter to browse for a file (PNG, JPEG or PDF)"
+                       or Enter to browse for a file (PNG, JPEG or PDF):"
                 .into());
         }
-        Ok("Picture: type the image path (PNG, JPEG or PDF), or press Ctrl+V to use the clipboard image".into())
+        Ok("Picture: type the image path (PNG, JPEG or PDF), or press Ctrl+V to use the clipboard image:".into())
     }
 
     pub(super) fn picture_source_input(&mut self, line: &str) -> Changed {

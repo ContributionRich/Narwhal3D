@@ -572,14 +572,19 @@ impl Protocol {
                     return format!("Thickness <{t:.3}>:");
                 }
             }
+            // The current value is the default an Enter keeps ("<name> unchanged").
+            let ask = match &self.values[i] {
+                Some(v) => format!("{} <{}>", o.name, format_value(v)),
+                None => o.name.clone(),
+            };
             return match &o.kind {
                 OptionKind::Enum(choices) => {
                     let fields: Vec<Vec<u32>> = choices.iter().map(|c| cps(c)).collect();
-                    options_prompt::assemble(&cps(&o.name), &fields, 1)
+                    options_prompt::assemble(&cps(&ask), &fields, 1)
                         .map(join)
                         .unwrap_or_default()
                 }
-                _ => format!("{}:", o.name),
+                _ => format!("{ask}:"),
             };
         }
         let base = if let Some(base) = base {

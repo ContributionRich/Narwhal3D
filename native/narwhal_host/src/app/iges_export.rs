@@ -306,7 +306,7 @@ mod tests {
         typed(&mut a, "SelAll\nIGESExport\nMaxDegree=3\nColorFrom=Layer\n");
         // Esc in an option's own prompt too.
         typed(&mut a, "Tolerance\n");
-        assert_eq!(a.prompt(), "Tolerance:");
+        assert_eq!(a.prompt(), "Tolerance <Model>:");
         a.key(Key::Esc, 0, "");
         assert_eq!(a.prompt(), "Command:");
         assert_eq!(last(&a), "IGESExport cancelled");

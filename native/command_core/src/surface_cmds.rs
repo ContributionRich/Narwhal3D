@@ -241,6 +241,13 @@ fn build(name: &str, steps: &[(&str, StepKind)], options: Vec<OptionSpec>) -> Ar
     })
 }
 
+/// `d` with per-step visible options (`Descriptor::step_options`).
+fn with_step_options(d: Arc<Descriptor>, step_options: Vec<Vec<usize>>) -> Arc<Descriptor> {
+    let mut d = Arc::unwrap_or_clone(d);
+    d.step_options = step_options;
+    Arc::new(d)
+}
+
 pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
     static ALL: OnceLock<Vec<Arc<Descriptor>>> = OnceLock::new();
     let all = ALL.get_or_init(|| {
@@ -397,19 +404,24 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 vec![output_layer()],
             ),
             // MEASURED `MoveFaceCmd.steps` / `options` (research_preview_14 P46).
-            build(
-                "MoveFace",
-                &[
-                    ("Select faces:", Objects),
-                    ("Select a face:", Point),
-                    ("Point to move from:", Point),
-                    ("To point:", Point),
-                ],
-                vec![
-                    choice("DirectionConstraint", &["None", "Normal"]),
-                    mode("ToBoundary"),
-                    toggle("DeleteBoundary", false),
-                ],
+            // ToBoundary is offered only once the face is chosen (MEASURED: before that it
+            // is "Unknown command"), so the face steps do not show it.
+            with_step_options(
+                build(
+                    "MoveFace",
+                    &[
+                        ("Select faces:", Objects),
+                        ("Select a face:", Point),
+                        ("Point to move from:", Point),
+                        ("To point:", Point),
+                    ],
+                    vec![
+                        choice("DirectionConstraint", &["None", "Normal"]),
+                        mode("ToBoundary"),
+                        toggle("DeleteBoundary", false),
+                    ],
+                ),
+                vec![vec![0, 2], vec![0, 2], vec![0, 1, 2], vec![0, 1, 2]],
             ),
             // MEASURED `MoveEdgeCmd.steps` / `options` (research_preview_14 P45).
             build(

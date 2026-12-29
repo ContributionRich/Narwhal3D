@@ -161,7 +161,7 @@ fn prompt_and_step_kind_transitions_across_all_four_modes() {
     assert_eq!(r_sub.transition, Transition::Prompt);
     assert_eq!(
         r_sub.prompt,
-        "Mode ( ThroughPoint  Length  Parameter  Apex ):"
+        "Mode <Length> ( ThroughPoint  Length  Parameter  Apex ):"
     );
     let (s, r_unchanged) = s.feed(6, 10, Input::Enter, &ctx).unwrap();
     assert_eq!(r_unchanged.message, "Mode unchanged");
