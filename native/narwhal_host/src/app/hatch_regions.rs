@@ -14,7 +14,7 @@ pub(super) fn regions(loops: &[Vec<P3>]) -> Vec<(usize, Vec<usize>)> {
     };
     let flat: Vec<Vec<[f64; 2]>> = loops
         .iter()
-        .map(|l| l.iter().map(|p| frame(p)).collect())
+        .map(|l| l.iter().map(&frame).collect())
         .collect();
     let n = flat.len();
     // contains[i][j]: loop j lies inside loop i.
@@ -28,7 +28,7 @@ pub(super) fn regions(loops: &[Vec<P3>]) -> Vec<(usize, Vec<usize>)> {
         .map(|j| (0..n).filter(|&i| contains(i, j)).count())
         .collect();
     (0..n)
-        .filter(|&i| depth[i] % 2 == 0)
+        .filter(|&i| depth[i].is_multiple_of(2))
         .map(|i| {
             let holes = (0..n)
                 .filter(|&j| depth[j] == depth[i] + 1 && contains(i, j))

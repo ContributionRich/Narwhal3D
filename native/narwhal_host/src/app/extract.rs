@@ -247,6 +247,29 @@ impl App {
     }
 }
 
+/// Control nets (CV counts, u-major points) as one mesh: two triangles per net cell.
+pub(super) fn net_mesh(nets: Vec<([usize; 2], Vec<P3>)>) -> Geometry {
+    let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+    for ([nu, nv], pts) in nets {
+        if pts.len() != nu * nv {
+            continue;
+        }
+        let base = vertices.len() as u32;
+        let at = |i: usize, j: usize| base + (i * nv + j) as u32;
+        for i in 0..nu.saturating_sub(1) {
+            for j in 0..nv.saturating_sub(1) {
+                triangles.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+                triangles.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+        vertices.extend(pts);
+    }
+    Geometry::Mesh {
+        vertices,
+        triangles,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, typed};
@@ -535,28 +558,5 @@ mod tests {
         );
         assert!(!a.history.can_undo() && !a.history.can_redo());
         assert_eq!(a.scene.doc.objects.len(), 1);
-    }
-}
-
-/// Control nets (CV counts, u-major points) as one mesh: two triangles per net cell.
-pub(super) fn net_mesh(nets: Vec<([usize; 2], Vec<P3>)>) -> Geometry {
-    let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
-    for ([nu, nv], pts) in nets {
-        if pts.len() != nu * nv {
-            continue;
-        }
-        let base = vertices.len() as u32;
-        let at = |i: usize, j: usize| base + (i * nv + j) as u32;
-        for i in 0..nu.saturating_sub(1) {
-            for j in 0..nv.saturating_sub(1) {
-                triangles.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
-                triangles.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
-            }
-        }
-        vertices.extend(pts);
-    }
-    Geometry::Mesh {
-        vertices,
-        triangles,
     }
 }

@@ -3488,6 +3488,21 @@ enum GroupTarget {
     Member(hd::Id),
 }
 
+/// A typed `Name[=Yes|No]` option (bare toggles), case-insensitive.
+fn yes_no_option(text: &str, name: &str) -> Option<fn(bool) -> bool> {
+    let t = text.trim().to_ascii_lowercase().replace(' ', "");
+    let (w, v) = t.split_once('=').unwrap_or((&t, ""));
+    if w != name {
+        return None;
+    }
+    match v {
+        "" => Some(|b| !b),
+        "yes" => Some(|_| true),
+        "no" => Some(|_| false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4118,20 +4133,5 @@ mod tests {
             &a,
             "Rebuild: Degree must be a whole number of at least 1"
         ));
-    }
-}
-
-/// A typed `Name[=Yes|No]` option (bare toggles), case-insensitive.
-fn yes_no_option(text: &str, name: &str) -> Option<fn(bool) -> bool> {
-    let t = text.trim().to_ascii_lowercase().replace(' ', "");
-    let (w, v) = t.split_once('=').unwrap_or((&t, ""));
-    if w != name {
-        return None;
-    }
-    match v {
-        "" => Some(|b| !b),
-        "yes" => Some(|_| true),
-        "no" => Some(|_| false),
-        _ => None,
     }
 }
