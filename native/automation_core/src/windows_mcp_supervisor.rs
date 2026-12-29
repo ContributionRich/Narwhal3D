@@ -1592,7 +1592,7 @@ mod tests {
                 "server": "C:\\narwhal\\narwhal-automation.exe",
                 "bootstrap": "C:\\narwhal\\launch\\bootstrap.py",
                 "key": "windows-x86_64",
-                "version": "0.4.15"
+                "version": "0.5.0"
             },
             "private_dir": "C:\\tmp\\private",
             "startup_timeout": 60.0,

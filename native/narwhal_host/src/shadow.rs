@@ -11,10 +11,10 @@ use narwhal_pure_core::ground_shadow::{
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-/// An owner's distinct XY points and z bounds, as scanned.
+/// An object's distinct XY points and z bounds, as scanned.
 type OwnerPoints = (Vec<[f64; 2]>, f64, f64);
 
-/// One owner's shadow input: its distinct vertices' XY (first-use order), z bounds and hull.
+/// One object's shadow input: its distinct vertices' XY (first-use order), z bounds and hull.
 struct OwnerHull {
     points: Vec<[f64; 2]>,
     low: f64,
@@ -26,14 +26,14 @@ struct OwnerHull {
 
 /// Per-owner hulls kept across scene uploads (OURS): an owner whose vertices did not
 /// change reuses its hull, so an upload sorts only the changed owners' points
-/// (MEASURED 200 objects: hulling every owner's triangle corners was ~130 ms per
+/// (MEASURED 200 objects: hulling every object's triangle corners was ~130 ms per
 /// scene upload on the UI thread).
 #[derive(Default)]
 pub(crate) struct HullCache {
     owners: HashMap<u32, OwnerHull>,
     /// Points hulled (sorted) since the cache was made: the work it saves (tests).
     pub(crate) hull_work: u64,
-    /// The last shadow built, reused while no owner's hull or z bounds change (the
+    /// The last shadow built, reused while no object's hull or z bounds change (the
     /// ground and the rings depend on every owner, but on nothing else).
     last: Option<ShadowBatch>,
     /// Shadows built (not reused) since the cache was made (tests).
@@ -71,10 +71,10 @@ impl HullCache {
         self.last.as_ref().unwrap_or(&NONE)
     }
 
-    /// Updates the per-owner hulls; true when any owner's hull or bounds changed (or the
+    /// Updates the per-owner hulls; true when any object's hull or bounds changed (or the
     /// input was invalid, which clears them).
     fn rebuild(&mut self, shaded: &Shaded) -> bool {
-        // Each owner's distinct vertices: the hull of a triangle soup's corners is the
+        // Each object's distinct vertices: the hull of a triangle soup's corners is the
         // hull of its distinct vertices.
         // Owners are object indices (dense): a slot per owner, not a map lookup per
         // triangle corner.
@@ -136,7 +136,7 @@ impl HullCache {
         changed
     }
 
-    /// `scene_shadow` of the owners in order, reusing each owner's triangles while its
+    /// `scene_shadow` of the owners in order, reusing each object's triangles while its
     /// hull, bounds and the ground stay (the ground moves only with the lowest object
     /// or the largest one).
     fn shadow(&mut self) -> ShadowBatch {
@@ -205,7 +205,7 @@ pub(crate) fn batch(shaded: &Shaded) -> ShadowBatch {
 mod tests {
     use super::*;
 
-    fn quad(at: [f64; 3], size: f64, owner: u32, s: &mut Shaded) {
+    fn quad(at: [f64; 3], size: f64, id: u32, s: &mut Shaded) {
         let b = s.positions.len() as u32;
         let [x, y, z] = at;
         s.positions.extend([
@@ -217,13 +217,13 @@ mod tests {
         s.normals.extend([[0.0, 0.0, 1.0]; 4]);
         for t in [[b, b + 1, b + 2], [b, b + 2, b + 3]] {
             s.triangles.push(t);
-            s.owner.push(owner);
+            s.owner.push(id);
             s.tint.push(None);
         }
     }
 
     /// The cached shadow equals the one-shot scan, and a second upload with one owner
-    /// changed hulls only that owner's points (O(changed), not O(scene)).
+    /// changed hulls only that object's points (O(changed), not O(scene)).
     #[test]
     fn cached_hulls_equal_the_scan_and_rehull_only_changed_owners() {
         let mut s = Shaded::default();
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(cache.hull_work, 204);
         assert_eq!(
             cache.ring_work, 51,
-            "the ground stayed: one owner's rings remade"
+            "the ground stayed: one object's rings remade"
         );
         let scan = batch(&s);
         assert_eq!(

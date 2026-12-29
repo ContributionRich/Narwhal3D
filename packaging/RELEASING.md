@@ -165,3 +165,18 @@ remain a checklist for platform-specific notes; they are not blanket support cla
 - Polygon preview/count-memory improvements and bounded CageEdit safety; do not
   claim full CageEdit deformation parity.
 - Windows EXE/macOS DMG availability **only after their production gates pass**.
+
+## Update channels (0.5.x)
+
+The welcome window's update check matches these asset names only:
+
+| install | asset it matches | automatic install |
+|---|---|---|
+| Linux AppImage | `Narwhal_3D-<v>-x86_64.AppImage` | yes |
+| Windows portable ZIP | `Narwhal_3D-<v>-Windows-x86_64.zip` | no for the exact layout: the in-place ZIP updater refuses it and the user downloads the new ZIP |
+| Windows installer (its shortcut passes `--package-format windows-setup`) | `Narwhal_3D-<v>-Windows-x86_64-Setup.exe` | no: the welcome reports it; the user runs the new Setup.exe |
+| macOS (experimental) | none | no: update manually from the release page |
+
+Release tooling accepts `0.4.x` and `0.5.x` versions only. Launchers released on the 0.4.x
+line parse only 0.4 tags, so once v0.5.0 exists they report "Update check unavailable";
+those users download 0.5 once by hand.

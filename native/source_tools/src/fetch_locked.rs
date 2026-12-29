@@ -34,7 +34,7 @@ pub const EXPECTED_LOCKS: [(&str, &str, &str); 2] = [
     ),
 ];
 
-pub const EXPECTED_DEV_LOCKS: [(&str, &str, &str); 3] = [
+pub const EXPECTED_DEV_LOCKS: [(&str, &str, &str); 2] = [
     (
         "cpython-source",
         "https://www.python.org/ftp/python/3.13.13/Python-3.13.13.tar.xz",
@@ -44,11 +44,6 @@ pub const EXPECTED_DEV_LOCKS: [(&str, &str, &str); 3] = [
         "rhino3dm-sdist",
         "https://files.pythonhosted.org/packages/f6/0a/b60de8b663fb898b7a9bc7f8a3b93c5fa32733defccbafb70d0b0bad8e4b/rhino3dm-8.35.0.tar.gz",
         "8315ec0c177ad4c69e8cc4e6d331c584110e8e8cc9bad294f121f18b4b7ec81a",
-    ),
-    (
-        "narwhal-appimage-runtime",
-        "https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.10/Narwhal_3D-0.4.10-x86_64.AppImage",
-        "bf0e5d29bc83ecfd017f21657e2e03f45cbd0f39049e1a3cf1c9af346b2e8451",
     ),
 ];
 
@@ -1331,7 +1326,6 @@ pub fn self_check(
             ));
         }
     }
-
     if normalized_archive_path("root/bin/tool", "")? != "root/bin/tool" {
         return Err("self-check failed to normalize safe archive path".to_string());
     }

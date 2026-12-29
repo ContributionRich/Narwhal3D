@@ -131,11 +131,18 @@ pub fn screenshot(data: &[u8]) -> Result<((u32, u32), String), String> {
     }
     let w = u32::from_be_bytes(h[..4].try_into().unwrap());
     let height = u32::from_be_bytes(h[4..8].try_into().unwrap());
-    if w == 0 || height == 0 || h[8] != 8 || ![2, 6].contains(&h[9]) || h[10..] != [0, 0, 0] {
-        return Err("expected a non-interlaced 8-bit RGB/RGBA capture".into());
+    if w == 0 || height == 0 || h[8] != 8 || ![2, 3, 6].contains(&h[9]) || h[10..] != [0, 0, 0] {
+        return Err("expected a non-interlaced 8-bit RGB/RGBA/palette capture".into());
+    }
+    if h[9] == 3 && !chunks.iter().any(|x| x.0 == b"PLTE") {
+        return Err("palette PNG without a palette".into());
     }
     let stride = (w as usize)
-        .checked_mul(if h[9] == 2 { 3 } else { 4 })
+        .checked_mul(match h[9] {
+            2 => 3,
+            3 => 1,
+            _ => 4,
+        })
         .and_then(|n| n.checked_add(1))
         .ok_or("PNG size overflow")?;
     let expected = (height as usize)
@@ -421,6 +428,12 @@ fn percent_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+/// The screenshots the README landing page embeds (each a readable PNG >= 1200 px wide).
+pub const README_SCREENSHOTS: [&str; 3] = [
+    "docs/images/v05-shaded.png",
+    "docs/images/v05-rendered.png",
+    "docs/images/v05-technical.png",
+];
 pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
     let mut out = Checks::default();
     let public: BTreeSet<_> = public_files(root, c)?.into_iter().collect();
@@ -438,8 +451,11 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
         "docs/gaps.md",
         "docs/github-project.md",
         "docs/windows-build.md",
+        "docs/macos-build.md",
         "docs/technical-reference.md",
         "docs/contributing-with-ai.md",
+        "packaging/README.md",
+        "packaging/RELEASING.md",
     ];
     out.check(
         required_docs.iter().all(|p| root.join(p).is_file()),
@@ -461,18 +477,17 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
     let source_version = welcome_manifest["package"]["version"]
         .as_str()
         .ok_or("welcome version missing")?;
-    let landing_re = Regex::new(r"Current release: \[([0-9]+\.[0-9]+\.[0-9]+)\]").unwrap();
+    // The landing page names the release line (`Download v0.5`) and links the latest release.
+    let landing_re = Regex::new(r"Download v([0-9]+\.[0-9]+)\b").unwrap();
     let landing = landing_re
         .captures(&readme)
         .ok_or("landing release missing")?;
-    let landing_version = &landing[1];
+    let landing_line = landing[1].to_string();
+    let release_notes_path = format!("docs/release-notes/{source_version}.md");
     let mut image_data = Vec::new();
-    for image in [
-        "docs/images/workspace-light.png",
-        "docs/images/workspace-dark.png",
-    ] {
+    for image in README_SCREENSHOTS {
         out.check(
-            readme_images.contains(image),
+            readme_images.contains(image) || readme.contains(&format!("src=\"{image}\"")),
             format!("README embeds {image}"),
         );
         match fs::read(root.join(image))
@@ -492,7 +507,13 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
     let status = text(root, "STATUS.md")?;
     let packaging = text(root, "packaging/README.md")?;
     let changelog = text(root, "CHANGELOG.md")?;
-    let release_notes = changelog.split("## 0.4.6 —").next().unwrap_or("");
+    // The current release section of the changelog: from `## <version>` to the next heading.
+    let release_notes = changelog
+        .split_once(&format!("\n## {source_version}\n"))
+        .map_or("", |(_, rest)| rest.split("\n## ").next().unwrap_or(""));
+    let notes = text(root, &release_notes_path).unwrap_or_default();
+    let releasing = text(root, "packaging/RELEASING.md")?;
+    let macos_guide = text(root, "docs/macos-build.md")?;
     let roadmap = text(root, "ROADMAP.md")?;
     let gaps = text(root, "docs/gaps.md")?;
     let windows_guide = text(root, "docs/windows-build.md")?;
@@ -560,6 +581,8 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
         ("STATUS.md", targets(&status, false)),
         ("CHANGELOG.md", targets(&changelog, false)),
         ("packaging/README.md", targets(&packaging, false)),
+        ("packaging/RELEASING.md", targets(&releasing, false)),
+        (release_notes_path.as_str(), targets(&notes, false)),
     ] {
         for target in links {
             if target.starts_with("//") || rx(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", &target) {
@@ -596,8 +619,9 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
     out.check(
         required_docs.iter().all(|p| public.contains(*p))
             && [
-                "docs/images/workspace-light.png",
-                "docs/images/workspace-dark.png",
+                "docs/images/v05-shaded.png",
+                "docs/images/v05-rendered.png",
+                "docs/images/v05-technical.png",
                 "docs/images/bugreport.png",
                 "scripts/collect_windows_build_info.ps1",
                 "scripts/build_windows_release_exact.sh",
@@ -722,18 +746,20 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
         "vendored VectorCraft license texts are byte-identical",
     );
     let compatibility = text(root, "COMPATIBILITY.md")?;
-    let target_name = ["Rhi", "noceros 3D"].concat();
+    // The independence statement stands on its own: no other product is named or linked.
+    let target_name = ["Rhi", "noceros"].concat();
     out.check(
-        compatibility.matches(&target_name).count() == 1
+        !compatibility.contains(&target_name)
+            && !compatibility.contains(&["rhi", "no3d.com"].concat())
             && all(
                 &compatibility,
                 &[
-                    &["https://www.rhi", "no3d.com/"].concat(),
                     "independently developed",
                     "not affiliated",
+                    "does not include or depend on",
                 ],
             ),
-        "compatibility target identified once with independence statement",
+        "compatibility page states independence without naming another product",
     );
     let mut hits = Vec::new();
     for p in &public {

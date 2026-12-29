@@ -109,6 +109,10 @@ enum UpdatePlatform {
     LinuxX86_64,
     WindowsX86_64,
     WindowsPortableExe,
+    /// Installed by `Narwhal_3D-<v>-Windows-x86_64-Setup.exe`. OURS: the welcome only
+    /// reports a newer installer; it never runs one (the user downloads it). macOS has no
+    /// update platform at all: macOS builds are updated manually from the release page.
+    WindowsSetup,
 }
 
 impl UpdatePlatform {
@@ -424,13 +428,13 @@ fn parse_version(value: &str) -> Option<[u64; 3]> {
         parts.next()?.parse().ok()?,
         parts.next()?.parse().ok()?,
     ];
-    (parts.next().is_none() && version[0] == 0 && version[1] == 4).then_some(version)
+    (parts.next().is_none() && version[0] == 0 && matches!(version[1], 4 | 5)).then_some(version)
 }
 
 fn current_version() -> Result<String, String> {
     match std::env::var("NARWHAL3D_VERSION") {
         Ok(version) if parse_version(&version).is_some() => Ok(version),
-        Ok(_) => Err("NARWHAL3D_VERSION must be a 0.4.x version".to_owned()),
+        Ok(_) => Err("NARWHAL3D_VERSION must be a 0.4.x or 0.5.x version".to_owned()),
         Err(std::env::VarError::NotPresent) if cfg!(debug_assertions) => {
             Ok(env!("CARGO_PKG_VERSION").to_owned())
         }
@@ -558,6 +562,8 @@ fn digest_matches(actual: &[u8; 32], expected: &[u8; 32]) -> bool {
 fn windows_update_platform(format: Option<&str>) -> UpdatePlatform {
     if format == Some("windows-portable-exe") {
         UpdatePlatform::WindowsPortableExe
+    } else if format == Some("windows-setup") {
+        UpdatePlatform::WindowsSetup
     } else {
         UpdatePlatform::WindowsX86_64
     }
@@ -567,6 +573,9 @@ fn windows_update_platform(format: Option<&str>) -> UpdatePlatform {
 fn validate_windows_update_format(format: Option<&str>) -> Result<(), String> {
     if format == Some("windows-portable-exe") {
         return Err("The ZIP updater cannot update a single-EXE package. The verified runtime cache was not modified.".to_owned());
+    }
+    if format == Some("windows-setup") {
+        return Err("Installed copies are updated by downloading the new Setup.exe from the release page. Nothing was changed.".to_owned());
     }
     Ok(())
 }
@@ -582,6 +591,9 @@ fn asset_matches_platform(name: &str, platform: UpdatePlatform) -> bool {
         }
         UpdatePlatform::WindowsPortableExe => {
             name.ends_with("-windows-x86_64.exe") && name.starts_with("narwhal_3d-")
+        }
+        UpdatePlatform::WindowsSetup => {
+            name.ends_with("-windows-x86_64-setup.exe") && name.starts_with("narwhal_3d-")
         }
     }
 }
@@ -1287,6 +1299,8 @@ fn install_update(
     #[cfg(target_os = "windows")]
     return if UpdatePlatform::current() == Some(UpdatePlatform::WindowsPortableExe) {
         schedule_windows_exe_update(release, progress)
+    } else if UpdatePlatform::current() == Some(UpdatePlatform::WindowsSetup) {
+        validate_windows_update_format(Some("windows-setup")).map(|()| String::new())
     } else {
         schedule_windows_update(release, progress)
     }
@@ -3240,12 +3254,12 @@ mod tests {
         fs::create_dir_all(root.join("packaging")).unwrap();
         fs::write(
             root.join("packaging/release-manifest.json"),
-            r#"{"identity":{"version":"0.4.15","source_revision":"afa61f7c0123"}}"#,
+            r#"{"identity":{"version":"0.5.0","source_revision":"afa61f7c0123"}}"#,
         )
         .unwrap();
         assert_eq!(
             build_identity(Some(&root), None).as_deref(),
-            Some("0.4.15 afa61f7c")
+            Some("0.5.0 afa61f7c")
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -3313,14 +3327,21 @@ mod tests {
     }
 
     #[test]
-    fn versions_compare_only_well_formed_zero_four_releases() {
+    fn versions_compare_only_well_formed_zero_four_and_zero_five_releases() {
         assert_eq!(parse_version("0.4.4"), Some([0, 4, 4]));
         assert_eq!(parse_version("v0.4.5-preview.1"), Some([0, 4, 5]));
         assert!(parse_version("0.4.5") > parse_version("0.4.4"));
-        assert_eq!(parse_version("0.5.0"), None);
+        assert_eq!(parse_version("0.5.0"), Some([0, 5, 0]));
+        assert_eq!(parse_version("v0.5.2-rc.1"), Some([0, 5, 2]));
+        assert!(parse_version("0.5.0") > parse_version("0.4.15"));
+        for malformed in [
+            "0.6.0", "1.0.0", "0.3.9", "0.5", "0.5.x", "", "v", "0.5.0.1",
+        ] {
+            assert_eq!(parse_version(malformed), None, "{malformed}");
+        }
         assert_eq!(parse_version("0.4"), None);
         assert_eq!(parse_version("0.4.5.1"), None);
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.15");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.5.0");
         assert!(UPDATE_USER_AGENT.contains(env!("CARGO_PKG_VERSION")));
     }
 
@@ -3514,6 +3535,81 @@ mod tests {
             "source-Windows-x86_64.zip",
             UpdatePlatform::WindowsX86_64
         ));
+    }
+
+    #[test]
+    fn v05_windows_assets_match_their_own_package_format_only() {
+        use super::{validate_windows_update_format, windows_update_platform};
+        assert_eq!(
+            windows_update_platform(Some("windows-setup")),
+            UpdatePlatform::WindowsSetup
+        );
+        let zip = "Narwhal_3D-0.5.0-Windows-x86_64.zip";
+        let setup = "Narwhal_3D-0.5.0-Windows-x86_64-Setup.exe";
+        let portable = "Narwhal_3D-0.5.0-Windows-x86_64.exe";
+        for (name, platform, expected) in [
+            (zip, UpdatePlatform::WindowsX86_64, true),
+            (setup, UpdatePlatform::WindowsX86_64, false),
+            (setup, UpdatePlatform::WindowsSetup, true),
+            (zip, UpdatePlatform::WindowsSetup, false),
+            (portable, UpdatePlatform::WindowsSetup, false),
+            (setup, UpdatePlatform::WindowsPortableExe, false),
+            (
+                "Narwhal_3D-0.5.0-Windows-x86_64-exact.zip",
+                UpdatePlatform::WindowsX86_64,
+                false,
+            ),
+            (
+                "source-Windows-x86_64-Setup.exe",
+                UpdatePlatform::WindowsSetup,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                asset_matches_platform(name, platform),
+                expected,
+                "{name} {platform:?}"
+            );
+        }
+        // An installed copy is never rewritten by the ZIP updater.
+        assert!(validate_windows_update_format(Some("windows-setup")).is_err());
+    }
+
+    #[test]
+    fn v05_updates_from_0_4_x_are_explicit() {
+        use super::{classify_update, UpdateStatus};
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let appimage = |v: &str| {
+            asset(
+                &format!("Narwhal_3D-{v}-x86_64.AppImage"),
+                10,
+                Some(&digest),
+            )
+        };
+        let v05 = release("v0.5.0", vec![appimage("0.5.0")]);
+        let v0415 = release("v0.4.15", vec![appimage("0.4.15")]);
+        let linux = UpdatePlatform::LinuxX86_64;
+        // A 0.4.x launcher built from this source sees 0.5.0 as a real, newer update.
+        let check = classify_update(&[v0415.clone(), v05.clone()], "0.4.15", linux, false);
+        assert_eq!(check.status, UpdateStatus::Available);
+        assert_eq!(check.release.unwrap().version, "0.5.0");
+        // 0.5.0 is current against a feed of itself, or itself plus retired 0.4.x releases.
+        assert_eq!(
+            classify_update(&[v05.clone()], "0.5.0", linux, false).status,
+            UpdateStatus::Current
+        );
+        assert_eq!(
+            classify_update(&[v0415, v05.clone()], "0.5.0", linux, false).status,
+            UpdateStatus::Current
+        );
+        // A tag outside the accepted lines fails closed instead of being skipped.
+        let v06 = release("v0.6.0", vec![appimage("0.6.0")]);
+        assert_eq!(
+            classify_update(&[v05, v06], "0.5.0", linux, false).status,
+            UpdateStatus::Unavailable
+        );
+        // Shipped 0.4.x launchers parsed only 0.4 tags, so they report "Update check
+        // unavailable" once v0.5.0 exists: users download 0.5 once by hand.
     }
 
     #[test]

@@ -218,8 +218,8 @@ launcher, the exact-save helper `brep_writer` (MinGW-w64, linked with the same r
 openNURBS as the host), then `narwhal-source-tools windows-release assemble-exact` and
 `verify-exact` (`native/source_tools/src/windows_exact.rs`). Output in `WORK/release`:
 
-* `Narwhal_3D-<v>-Windows-x86_64-exact/` -- the portable folder: run `Narwhal3D.cmd`;
-* `Narwhal_3D-<v>-Windows-x86_64-exact.zip` and `.zip.sha256` (deterministic: fixed stamps).
+* `Narwhal_3D-<v>-Windows-x86_64/` -- the portable folder: run `Narwhal3D.cmd`;
+* `Narwhal_3D-<v>-Windows-x86_64.zip` and `.zip.sha256` (deterministic: fixed stamps).
 
 `verify-exact` refuses a missing or extra file, any hash/size not in
 `app/windows-exact-manifest.json`, a host without the `exact,dialogs` marker or not linking the

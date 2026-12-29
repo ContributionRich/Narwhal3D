@@ -325,7 +325,7 @@ fn stage_workspace(
             "server": srv_path.to_string_lossy(),
             "bootstrap": ws.path("launch/bootstrap.py").to_string_lossy(),
             "key": "windows-x86_64",
-            "version": "0.4.15-test"
+            "version": "0.5.0-test"
         },
         "private_dir": private_dir.to_string_lossy(),
         "startup_timeout": startup_timeout,

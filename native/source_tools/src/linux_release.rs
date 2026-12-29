@@ -1511,13 +1511,15 @@ fn refuses<T>(result: R<T>, message: &str) -> R<()> {
 
 /// Pure local checks of the verifier contract (no package required).
 pub fn self_check() -> R<()> {
-    for preview in ["0.4.0", "0.4.9-alpha.1"] {
+    for preview in ["0.4.0", "0.4.9-alpha.1", "0.5.0", "0.5.3-rc.1"] {
         validate_preview_version(preview)?;
     }
-    for forbidden in ["0.3.9", "0.5.0", "1.0.0"] {
+    for forbidden in [
+        "0.3.9", "0.6.0", "1.0.0", "0.5", "0.5.01", "v0.5.0", "0.5.0-",
+    ] {
         refuses(
             validate_preview_version(forbidden),
-            &format!("self-check accepted release outside 0.4.x: {forbidden}"),
+            &format!("self-check accepted release outside 0.4.x/0.5.x or malformed: {forbidden}"),
         )?;
     }
     if glibc_versions("GLIBC_2.35 GLIBC_2.43").into_iter().max() != Some((2, 43))
