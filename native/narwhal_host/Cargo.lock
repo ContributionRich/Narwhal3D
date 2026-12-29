@@ -1582,9 +1582,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.190"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libloading"
@@ -1784,6 +1784,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
+ "libc",
  "narwhal-app-paths",
  "narwhal-document-mirror",
  "narwhal-platform-host",
