@@ -1,5 +1,7 @@
 # Native document observer — openNURBS SDK boundary
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 A read-only openNURBS bridge for the persistent Rust application core. Rust owns
 membership/order, name/display associations, dirty marks, immutable snapshot plans and
 restore differences; this crate only observes a document and returns canonical bytes.

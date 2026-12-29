@@ -1,120 +1,145 @@
-<p align="center">
-  <img src="artwork/Logo/narwhal_vector.svg" width="112" height="112" alt="Narwhal 3D logo">
-</p>
+<p align="center"><img src="artwork/Logo/narwhal_vector.svg" width="112" height="112" alt="Narwhal 3D logo"></p>
 
 <h1 align="center">Narwhal 3D</h1>
 
-<p align="center"><strong>Free, open-source CAD for precise curves, smooth surfaces, and solid models.</strong></p>
+<p align="center"><strong>Free, open-source CAD for real, manufacturable objects.</strong><br>
+Exact curves, surfaces and solids on the OpenCASCADE kernel, in a native Rust app.</p>
 
-Draw with the mouse, type a command, or choose a tool from the sidebar. Work in four views at once, shape your model with on-screen handles, and choose a light or dark workspace.
+<p align="center">
+  <a href="https://github.com/ContributionRich/Narwhal3D/releases/latest"><b>Download v0.5</b></a> ·
+  <a href="CHANGELOG.md">What's new</a> ·
+  <a href="STATUS.md">Status</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-**[Download for Linux](https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.15/Narwhal_3D-0.4.15-x86_64.AppImage)** · **[Download for Windows](https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.15/Narwhal_3D-0.4.15-Windows-x86_64.exe)** · [What's new](CHANGELOG.md)
+<p align="center">
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+  <img alt="Platforms: Linux, Windows, macOS (experimental)" src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20(experimental)-lightgrey">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-orange">
+</p>
 
-> **Current release: [0.4.15](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.15).** The Linux AppImage and Windows portable EXE add simpler Save/No/Cancel exit behavior, faster cold Save and selection, multi-result Boolean Difference, native-project Import, curve-editing fixes and further Rust migration. Linux Picture now accepts PDF page 1 using a bundled renderer; Windows PDF placement remains unsupported. Both packages use tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. The Windows EXE is unsigned and was tested in a Windows 11 VM with software OpenGL, not a physical GPU. See [what changed since 0.4.14](CHANGELOG.md#0415--2026-11-28) and [current limitations](STATUS.md).
+![Narwhal 3D: a filleted mounting plate with a bored boss and four bolt holes, in four views](docs/images/v05-shaded.png)
 
-> **An early preview, built in the open.** Narwhal is still growing, and some tools are incomplete. Save important work often and verify dimensions and exported geometry before manufacturing. [See what works and what's still missing →](docs/gaps.md)
+## Why Narwhal
 
-**Want to help, or send an AI coding assistant?** Start with the [parallel-ready work queue](docs/contributing-with-ai.md#8-parallel-ready-work-queue): Rust retirement, unfinished commands and AI/MCP implementation/qualification. Claim a bounded issue and proceed; Rust-first does not ban necessary host integration.
+Narwhal is a command-line driven 3D modeller for people who build physical things.
+A cylinder is three exact faces (two planar discs and one cylindrical surface), not a
+pile of triangles. Triangles are used only to draw the viewport; what you save,
+measure, boolean and export is the exact geometry.
 
-## Your workspace, light or dark
+- **Exact geometry.** NURBS curves and surfaces and B-rep solids on OpenCASCADE.
+  A circle is a true rational curve; booleans and fillets keep cylinders, spheres and
+  tori analytic and solids airtight.
+- **Solids that stay exact through editing.** Boolean union, difference and
+  intersection, edge fillets and chamfers, extrusions, lofts, sweeps, pipes and
+  revolves produce analytic faces, and each solid records how it was built so it
+  survives save and reopen exactly.
+- **Type or click.** Every tool is a named command with options on the command line,
+  plus menus, toolbars, object snaps and an on-screen gumball for move, rotate and scale.
+- **Four views at once**, with shaded, wireframe, ghosted, X-ray, rendered,
+  technical, pen and artistic display modes.
+- **A native app.** The host is written in Rust (winit + wgpu).
+- **AI-ready.** An in-app AI Assistant and an MCP server can inspect the model and
+  run reviewed, typed modelling batches, each one approved and one Undo step.
+- **Honest about limits.** Something that is not implemented says so; it never
+  silently approximates.
 
-The same model in **Narwhal 3D 0.4.7**.
+<table>
+  <tr><td><img src="docs/images/v05-rendered.png" alt="Rendered display mode"></td><td><img src="docs/images/v05-technical.png" alt="Technical display mode"></td></tr>
+  <tr><td align="center">Rendered display</td><td align="center">Technical display</td></tr>
+</table>
 
-### Light
+## File formats
 
-A bright interface with grey viewports and clear outlines.
+| Format | Open / Import | Export |
+|---|:---:|:---:|
+| `.narwhal` (native project, exact) | ✓ | ✓ (Save) |
+| STEP (`.step`, `.stp`) | ✓ | ✓ |
+| IGES (`.igs`, `.iges`) | | ✓ |
+| 3DM (`.3dm`) | ✓ | ✓ |
+| STL | ✓ | ✓ |
+| Wavefront OBJ | ✓ | ✓ |
+| DXF | ✓ | ✓ |
+| SVG | ✓ | ✓ |
+| CorelDRAW (`.cdr`) | ✓ ² | ✓ ² |
+| PDF / Adobe Illustrator (`.pdf`, `.ai`) | ✓ ¹ | ✓ |
 
-![Narwhal 3D 0.4.7 in light mode, showing a mounting block in Top, Perspective, Front, and Right views](docs/images/workspace-light.png)
+STEP is the recommended format for exchanging exact solids. ¹ Vector paths; text is not
+imported. ² Version 15 curve subset. SVG, PDF, AI and CDR export curves. See
+[the format details](docs/technical-reference.md#supported-interchange).
 
-### Dark
+## Download and install
 
-A charcoal workspace with the same tools and layout.
+Get the files from the [latest release](https://github.com/ContributionRich/Narwhal3D/releases/latest)
+and compare each download with its published `.sha256` checksum.
 
-![Narwhal 3D 0.4.7 in dark mode, showing the same mounting block and four-view layout](docs/images/workspace-dark.png)
-
-Switch at any time with **View → Theme**. Your choice is remembered the next time you launch.
-
-## From a sketch to a solid
-
-| Start with… | Then… |
-|---|---|
-| **Curves and profiles** | Draw lines, arcs, circles, and smooth curves with precise coordinates and snapping. |
-| **Surfaces** | Extrude a profile, loft between curves, or sweep a section along a rail. |
-| **Solid parts** | Combine or subtract shapes, drill openings, and round edges with fillets. |
-| **Direct editing** | Move, rotate, scale, and extrude with the gumball—the handles attached to your selection. |
-
-**Precision is more than appearance.** Curved geometry stays smooth and exact; the triangles used to draw the viewport are not a substitute for your model. Unsupported operations should report a limitation rather than silently approximate a result.
-
-[Explore the current features](STATUS.md) · [Read the roadmap](ROADMAP.md) · [Browse the release notes](CHANGELOG.md)
-
-## Get started
-
-### Linux
-
-Download the **AppImage** above. In your file manager, open its properties, allow it to run as a program, and launch it. Or, from the folder containing the download:
+**Linux (x86_64)**: download the AppImage, make it executable and run it:
 
 ```bash
-chmod +x Narwhal_3D-0.4.15-x86_64.AppImage
-./Narwhal_3D-0.4.15-x86_64.AppImage
+chmod +x Narwhal_3D-*-x86_64.AppImage
+./Narwhal_3D-*-x86_64.AppImage
 ```
 
-The application is bundled—no separate Blender installation is needed. The download is for **x86_64 Linux**; desktop and graphics-driver compatibility still varies. [Platform details](docs/technical-reference.md#install-on-linux-x86_64)
+**Windows (x86_64)**: run the `Setup.exe` installer, or extract the portable ZIP and run
+`Narwhal3D.cmd`. The builds are unsigned, so SmartScreen may ask you to choose
+**More info → Run anyway**. See [Windows notes](docs/windows-build.md).
 
-### Windows
+**macOS (experimental)**: an experimental build may be attached to the release.
+It is unsigned and less tested than Linux and Windows. See [macOS notes](docs/macos-build.md).
 
-The 0.4.15 **portable EXE**, `Narwhal_3D-0.4.15-Windows-x86_64.exe`, manages its payload in a private per-user cache; no manual extraction is required. Its first launch prepares that cache. Keep user documents outside the replaceable application cache. Compare its download with the published `.sha256` checksum.
+Narwhal is an early preview. Save often, and check dimensions and exported geometry
+before manufacturing. [What works and what is missing →](docs/gaps.md)
 
-The v0.4.15 release publishes only the EXE and its checksum. The 0.4.8 portable ZIP stays on the 0.4.8 release page unchanged for compatibility; if you installed that ZIP, download the 0.4.15 EXE once. Future Windows releases will also publish only the EXE and its checksum.
+### Your first model
 
-This is an **unsigned early preview**, so Windows may display a SmartScreen warning. The EXE was accepted in a Windows 11 virtual machine using a software OpenGL driver, not a physical GPU, and testing on physical Windows GPUs remains limited. There is no installer yet. [Windows details](docs/windows-build.md)
+1. Type `Circle` and pick a centre and radius in the Top view.
+2. With the circle selected, run `ExtrudeCrv` and type a distance.
+3. Run `FilletEdge` and pick an edge to round it.
+4. Drag the gumball handles to move, rotate or scale the result.
+5. Save as `.narwhal`, or export STEP for a machine shop.
 
-### Try your first model
+## Build from source
 
-1. Start a new model and choose a view.
-2. Draw a circle using the toolbar or the `Circle` command.
-3. Select it, then run `ExtrudeCrv` and enter a distance.
-4. Use the gumball handles to move, rotate, or scale the result.
-5. Save your project as **`.narwhal`**.
+Linux x86_64 with Bash, Git, a C/C++ toolchain, CMake, Ninja and
+[rustup](https://rustup.rs):
 
-## Reuse assets with Library
+```bash
+git clone https://github.com/ContributionRich/Narwhal3D.git
+cd Narwhal3D
+rustup toolchain install 1.95.0 --component rustfmt,clippy
+./scripts/setup_dev_native.sh      # Rust cores, patched OCCT kernel, native host
+./narwhal3d.sh                     # launch
+./scripts/setup_dev_native.sh --gate   # components the tests need
+./run_tests.sh                     # test suites
+```
 
-**Included in the 0.4.13 Linux and Windows packages.**
+Windows and macOS packages are cross-built; see [windows-build.md](docs/windows-build.md)
+and [macos-build.md](docs/macos-build.md). More detail is in the
+[technical reference](docs/technical-reference.md).
 
-The Library tab sits between Bug Report and AI Assistant. Organize exact assets
-into categories, capture selected geometry, import files, and click or drag tiles
-to insert independent copies with ordinary Undo/Redo. Share collections as
-`.narwhallib` packages. See [Library usage and fidelity limits](docs/LIBRARY.md).
+## Contributing
 
-Native project Open and cold Library placement prepare/validate files in the
-background, keeping the current document active until a candidate is ready.
-Rust owns the load and Save/AutoSave queues as well as native container I/O;
-exact geometry, recovery and the ordinary Undo history are preserved.
-See [background file I/O, scope and remaining host work](docs/FILE_IO.md).
-Foreign-format imports and some scene/thumbnail work still use the main thread; background native-project I/O does not promise zero pauses for every asset.
+Bug reports, testing, documentation and code are all welcome.
 
+- **Found a bug?** Use the **Bug Report** tab in the app, or
+  [open an issue](https://github.com/ContributionRich/Narwhal3D/issues/new/choose).
+- **Want to code?** Pick an issue labelled
+  [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready):
+  each one is fully specified, so you or an AI coding assistant can claim it and
+  work autonomously. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
+  [AI contributor guide](docs/contributing-with-ai.md).
+- **The rules in short:** new code is Rust in `native/`, every change has a test you
+  have seen fail, and geometry stays exact.
 
-## Save and share your work
+## Roadmap
 
-- **`.narwhal`** is the native project format. Use it to save and reopen your work.
-- **STEP** is the recommended interchange format for exact solid geometry.
-- Other supported formats include **`.3dm`, DXF, SVG, OBJ, STL, and CorelDRAW**, with different capabilities and limitations for each.
+Next up: completing the most-used commands, deeper exact modelling, mesh and drafting
+tools, interchange and print assurance, and maturing the Windows and macOS builds.
+See [ROADMAP.md](ROADMAP.md) for the phases and [STATUS.md](STATUS.md) for today's state.
 
-Some solids cannot yet be exported as exact `.3dm` geometry. Use STEP for exact solid exchange, and check the [format and geometry details](docs/technical-reference.md#geometry-model) before depending on a particular workflow.
+## License
 
-## Help shape Narwhal
-
-**Found a bug?** Open the **Bug Report** tab inside the app, or [report an issue on GitHub](https://github.com/ContributionRich/Narwhal3D/issues/new/choose). Include what you were doing, what you expected, and a screenshot if useful. Reports and attachments are not uploaded automatically—you review what you share.
-
-**Have an idea or want to contribute?** Feedback, testing, documentation, design, and code are welcome. Start with the [contribution guide](CONTRIBUTING.md) or [support information](SUPPORT.md).
-
-**Code contributions target the native host only.** New features and fixes belong in the Rust native application (`native/narwhal_host` and the shared crates under `native/`), with Rust tests. Do not add new Python or Blender-host code: the Python application is being retired, and changes there are limited to removing it. Exact geometry stays in Open CASCADE/openNURBS. See the [contribution policy](CONTRIBUTING.md#native-host-only).
-
-**Using an AI coding assistant?** Point it at this repository and at the [AI contributor guide](docs/contributing-with-ai.md). Issues labelled [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) are fully specified for autonomous work.
-
-### For developers and curious readers
-
-[Build instructions, checksums, and technical details](docs/technical-reference.md) · [Packaging guide](packaging/README.md) · [Compatibility](COMPATIBILITY.md) · [Security](SECURITY.md)
-
----
-
-**Free and open source.** Narwhal 3D is licensed under [GPL-3.0-or-later](LICENSE). It builds on open-source projects including Blender and Open CASCADE; see [third-party notices](THIRD_PARTY_NOTICES). Narwhal 3D is an independent project.
+Narwhal 3D is free software under [GPL-3.0-or-later](LICENSE). It builds on
+open-source projects including Open CASCADE; see [third-party notices](THIRD_PARTY_NOTICES).
+Narwhal 3D is an independent project.

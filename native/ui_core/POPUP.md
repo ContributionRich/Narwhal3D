@@ -1,5 +1,7 @@
 # Persistent popup addition — development popup ABI 1
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 Owner-requested extra Rust round, after Main's selection/extrude/move regression
 repairs. **Ready for Main integration review; no installed artifact, package,
 public manifest, global harness, commit or release changed.** Editor ABI stays 1,

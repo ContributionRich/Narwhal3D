@@ -1,5 +1,7 @@
 # V3 agent integration review — next-release development
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../technical-reference.md).
+
 ## Scope and decisions
 
 This source update builds on public main `a231ac8f33988c78f9c7af542a4d8374403c08a6`.

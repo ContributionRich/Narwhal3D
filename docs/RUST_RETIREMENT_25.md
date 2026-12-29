@@ -1,5 +1,7 @@
 # Retired obsolete DXF Python adapters
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 This source cleanup follows the required Rust DXF reader. Published 0.4.13 packages are unchanged.
 
 - Removed obsolete shared DXF decoder bindings, counters, thresholds, validators and packed-result parsing from native_pure.py. OBJ discovery, caching, errors and helpers remain; its private binding tuple now contains only the two OBJ operations and the library path.

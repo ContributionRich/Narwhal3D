@@ -1,5 +1,7 @@
 # Rust automation mutation driver
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 Linux-only test orchestration, licensed GPL-3.0-or-later under the repository
 LICENSE. Dependencies are pinned to existing serde_json 1.0.154 and sha2 0.10.9.
 This tool replaces six retired Python orchestration drivers, not SDK clients or

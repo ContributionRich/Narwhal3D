@@ -1,154 +1,44 @@
 # Narwhal 3D project status
 
-Narwhal 3D is an extremely early public prerelease. All new development happens in the Rust native host; the Python/Blender-hosted application is being retired and accepts only removals. This page records what currently works and what remains incomplete so visible UI does not imply unsupported behavior. Package versions remain on the `0.4.x` line until the project owner explicitly lifts that cap.
+Narwhal 3D is an early prerelease. Version 0.5 is the first release of the fully native application, written in Rust. This page records what works and what remains incomplete, so that visible UI does not imply unsupported behavior. Save important work often and verify manufacturing output.
 
-## Current source and 0.4.15 release
+## Platforms
 
-The Linux AppImage and Windows portable EXE for [0.4.15](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.15) are published from tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. See [differences from 0.4.14](CHANGELOG.md#0415--2026-11-28).
+| Platform | State |
+|---|---|
+| Linux x86_64 (AppImage) | primary platform; needs GLIBC 2.35 or newer |
+| Windows x86_64 (installer and portable ZIP) | cross-built on Linux; unsigned; less tested than Linux |
+| macOS arm64 and x86_64 | experimental; cross-built on Linux, not tried on a real Mac |
 
-Standard Exit closes clean documents directly. Unsaved documents offer Yes/No/Cancel: No discards without writing recovery, Yes uses normal Save and closes only on success, and cancellation or failure retains the document. Forced/unapproved exits retain conservative recovery. Rust runtime hashing removes the measured cold Save identity-hashing stall; staging/repair and large documents may still take time.
+Each release's checks are described in [the release procedure](packaging/RELEASING.md). Downloads are on the [releases page](https://github.com/ContributionRich/Narwhal3D/releases).
 
-Ordinary object selection uses display-only geometry, while explicit subobject operations retain exact topology. Properties and curve displays track source/mesh changes. Boolean Difference publishes multiple exact solids atomically; Import merges supported native projects. Single curved PolyCurve-joint deletion is supported; curved multi-joint batches remain explicitly refused.
+## What works
 
-Linux Picture supports raster placement of PDF page 1 with its bundled renderer, visible-page aspect and physical dimensions. Additional pages are reported as omitted. This is not PDF vector import or portable embedding; preserve external image assets with documents. Windows PDF placement remains unsupported by name.
+- Four model viewports with a command line (prompts, options, typed coordinates, autocomplete), menus, toolbars, object snaps, Gumball, layers, properties and one Undo/Redo history.
+- Exact curves, surfaces and solids: primitives, extrusion, revolve, loft, sweeps, pipe, booleans, edge fillets and chamfers, exact Join and planar Cap.
+- Curve, surface, transform, selection and analysis commands, plus mesh primitives and mesh clean-up tools. See [the changelog](CHANGELOG.md).
+- Blocks, text, leaders, dimensions and hatches, each with limits (see [gaps](docs/gaps.md)).
+- Open, save, AutoSave with crash recovery, Library, printing and [file interchange](docs/technical-reference.md#supported-interchange).
+- AI Assistant and, on Linux, an MCP server with reviewed, typed modelling batches.
 
-Rust owns additional qualified sampling, offsets, measurements, intersections and display preparation, as well as publication/audit and qualification tooling. Unqualified numerical platforms retain SDK compatibility routes. The exact document surfaces/curves are never replaced by viewport tessellation.
+## Command completeness
 
-Both final packages passed all six manufacturing gates, project round trips, Library, TracePicture, close-flow and selection/cache acceptance. Linux additionally passed PDF checks with host renderer binaries hidden and AI host acceptance. Windows passed packaged SDK and UI20 admission, actual cold/warm EXE startup and a published 0.4.14-to-0.4.15 update with exact backup. The EXE is unsigned; Windows graphics acceptance used software OpenGL in a VM, not a physical GPU. Windows native master-lifetime acceleration remains disabled/unqualified. Known portable-container libm differences remain disclosed; packaged SDK parity and admission passed.
+Narwhal is **not at full parity with established NURBS CAD workflows**. A command that runs does not necessarily have every option or selection route, and unavailable menu and toolbar entries say "Not implemented". Examples of what is missing: `Twist`, `Patch`, SubD modelling, paper layouts and detail views, materials, lights and rendering output, and many less common options. The [gap inventory](docs/gaps.md) is the detailed list, and the issue tracker holds bounded work; fully specified tasks carry the [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) label.
 
-## Exact surface Join in current source
-
-Join and JoinCopy now support conservative exact Brep surface sewing alongside the existing curve path. Surface sewing uses twice the document absolute tolerance (the default 0.01 supplies 0.02); curves retain their existing tolerance policy. Native membership preserves selected-input provenance, singletons and existing solids stay separate, and meshes/SubD or unsafe surface/trim changes refuse explicitly. This is not a boolean, cap, healing pass or unrestricted compatibility claim. Open connected groups remain open; checked closed shells become exact solids with unchanged faces.
-
-All result geometry is prepared before inputs are consumed. Join replaces only joined source groups; JoinCopy keeps originals, with one ordinary Undo history and scoped rollback that preserves unrelated callback edits. Recipes retain nested operands and a verified exact result for reload/downstream operations. Tested analytic fixtures retain that tree and exact geometry through native-project and 3dm round trips, without a save-time recipe rebase. Missing native capability, verifier or exact document writer refuses by name. Current qualification is Linux source/native/SDK/command coverage, not a new release or Windows runtime certification. The current typed AI catalog additionally exposes bounded Join/Cap; see the technical reference for scope and containment.
-
-## Command compatibility
-
-Narwhal 3D is **not yet at full command parity with established NURBS CAD workflows**. It has a substantial working command set, but many commands, advanced options, selection routes, dialogs, and viewport tools remain missing or incomplete. A registered command name means that command is runnable; it does not guarantee every advanced option or interaction path is complete.
-
-The authored menu hierarchy exposes all 191 commands currently registered by Narwhal, plus Recent Files and 362 individually named unavailable commands with `(Not implemented)` labels. File includes recent/recovery, template, and document groups; Help includes learning/reference and support groups. The desktop toolbar workspace contains 582 top-strip slots across fifteen tabs plus the 37-cell left tool palette and its 28 linked flyouts. Of the 525 non-separator top slots, 123 currently invoke registered commands; every unavailable action remains visible, identifies itself on hover, and explains the gap when clicked.
-
-The issue tracker is the live source for bounded contribution work. Fully specified tasks carry the [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) label.
-
-Axis-based `Helix`, variable-radius `Spiral`, exact `Conic`, `Parabola`, `Hyperbola`, polyline/point-to-curve conversion, compatible `TweenCurves`, tolerance-qualified `Catenary`, C1 `HandleCurve`, and surface-control-polygon extraction now create real curve geometry with live previews where point-driven; planar `Flat` Spiral is supported. Sweep1 and Sweep2 rail prompts accept exact Ctrl+Shift-selected surface/solid edges as well as standalone curve objects. `AroundCurve` remains explicitly unavailable until its moving-frame convention is measured.
-
-Major missing or incomplete areas include advanced curve and surface construction, deformation tools, some solid-editing operations, advanced viewport arrangements, document/options panels, rendering features, and many less-common command options. Examples that are not currently implemented include `Bend`, `Twist`, `Taper`, `Flow`, `BlendSrf`, `FilletSrf`, `NetworkSrf`, `Patch`, `MatchSrf`, `Untrim`, and `BooleanSplit`.
-
-This status stays intentionally high-level. The public issue tracker contains detailed, bounded work that contributors can act on.
-
-Unsupported behavior must be reported explicitly. Narwhal should never silently run a different command or substitute faceted manufacturing geometry.
+Unsupported behavior must be reported explicitly. Narwhal never silently runs a different command or substitutes faceted manufacturing geometry.
 
 ## Viewport display modes
 
-The following modes are implemented:
+Wireframe, Shaded, Rendered, Ghosted, X-Ray, Technical, Artistic and Pen are available from the viewport-title menu, the Display tab and `SetDisplayMode`; `Ctrl+Alt+W`, `S`, `R`, `G` and `X` switch the most used ones. Arctic and Raytraced are refused as not implemented. Rendered mode is not a photorealistic renderer.
 
-- **Wireframe**
-- **Shaded**
-- **Rendered**
-- **Ghosted**
+## Geometry and interchange limits
 
-They can be selected from:
-
-- the **Display** tab in the right dock;
-- the viewport-title menu opened from a viewport title;
-- the `SetDisplayMode` command, with Active or All viewport scope;
-- `Ctrl+Alt+W`, `Ctrl+Alt+S`, `Ctrl+Alt+R`, and `Ctrl+Alt+G`.
-
-`X-Ray` and other unbuilt reference display modes (`Monochrome`, `Technical`, `Artistic`, `Pen`, `Arctic`, `Raytraced`) are recognized and refused by name ("not implemented yet"). Rendered mode currently uses the bundled viewport renderer and Narwhal's soft ground-shadow pass; it is not a complete photorealistic rendering pipeline.
-
-## Icons and visual design
-
-The expanded workspace manifests 561 distinct runtime symbols. Owner-generated GPL-3.0-or-later source artwork supplies 555 of them, including every left-palette cell and all four right-panel tabs. Six specialized actions still use distinct generated placeholders: Parametric tools, three visibility clusters, Analyze curve deviation, and Update all linked blocks. The icon set remains work in progress rather than final visual design.
-
-Artwork published with Narwhal must be original or have clearly documented GPL-compatible redistribution terms. Contributions should include source artwork, licence information, and readable light/dark-theme behavior.
-
-## Geometry and interchange limitations
-
-- Viewport tessellation is display-only and must not become document or manufacturing geometry.
-- Exact solid operations use Open CASCADE and must preserve analytic surfaces and airtightness.
-- Box and extrusion faces, edges, and vertices can be moved through the Rust/OCCT local-edit core, including curved extrusion walls and vertices moved out of six-edge caps. Such a cap, including one already reshaped by earlier edits, becomes one smooth exact bicubic NURBS height field over its original plane: Rust fits it, and OCCT builds a face whose edge tolerances are measured to bound the true gap, at most 1e-6 of the part size times four. Exact composite NURBS with a topology-aware fast path and exhaustive fallback remain the fallback. This also covers repeated edits after incident faces become exact NURBS, and further edits after a selective analytic fillet. A boundary-exact direct edit may introduce a measured NURBS crease when all topology, mapping, validity, self-intersection, and airtightness certificates pass. Standalone one-face Sweep1 surfaces support point, boundary-curve, and whole-surface movement while remaining valid exact open BReps. Every part of every catalogued solid moves in any direction: boxes, pyramids, extrusions of any profile, booleans, faces with holes, fillets, cylinders, cones, tubes, spheres and tori. Walls that close through a seam become exact ruled surfaces between their rims, and cone tips and sphere poles stretch the surface smoothly. A test with 1,944 moves enforces this. The one known refusal is a sideways pole stretch of a B-spline ellipsoid, which OCCT's self-intersection check cannot certify. Open surfaces and polysurfaces move the same way: planar surfaces with or without holes, lofts, edge surfaces, Sweep1, Sweep2, open pipes, open extrusions, open cones and partial revolves. Each edit is sewn back and must keep its boundary, and a curved wall between two rims keeps its curvature when one rim moves. Revolve produces an exact OCCT shape with a replayable recipe.
-- Solid-part Gumball motion keeps the shaded source and draws a complete prospective boundary wireframe for face/edge/vertex edits; only real analytic BRep boundaries are displayed after commit, and release performs one fully validated exact native solve. Free Perspective movement tracks on a camera-facing plane and Grid Snap rounds all three local CPlane coordinates in Rust instead of flattening depth. Non-uniform scaling of an edited NURBS solid retains exact transformed NURBS and avoids OCCT's unsafe optional face-recognition healer.
-- `.narwhal` is the built-in active project format. Its Rust-validated v1 container stores document metadata plus checksum-protected exact OCCT BReps for every analytic master; Save/Open does not depend on the optional openNURBS writer.
-- STEP remains the recommended exact solid interchange format for other CAD/CAM systems.
-- Public source includes Narwhal's bounded ONBREP helper and an exact-revision developer build recipe. The helper closes only sub-tolerance UV trim round-off and refuses larger gaps, preserving exact 3-D curves and surfaces. The Linux and Windows packages bundle the linked openNURBS helper (owner decision on redistribution, 2026-11-02; license text in `licenses/openNURBS-LICENSE.txt`). Where a solid cannot be stored exactly, the application warns rather than claiming a faceted save is exact.
-- PDF and Adobe Illustrator import can use an optional converter pack that is not bundled in the 0.4.7 AppImage or Windows portable ZIP.
-- CorelDRAW `.cdr` v15 Import/Open and Export/Print use Narwhal's built-in checked codec. On Linux and Windows, version16,17,and18 Import/Open uses pinned TraceDraw Rust crates statically compiled into a bundled Narwhal helper and isolated by the native process supervisor. These paths require no separately installed executable or service. Curves, source layers, per-object colours, ordinary plot widths, and exact 0.003-inch Hairline survive the supported path; output defaults to genuine v15 for CorelDRAW 2015/X7 compatibility, with v17 available as an explicit Export/Print option. Other generations and explicitly unsupported structures may use an optional local CLI fallback with a visible note; malformed files are refused without silently switching parsers.
-
-## Platform and architecture roadmap
-
-### Historical 0.4.7 package qualification
-
-The following preserved record describes 0.4.7, not the pending or new packages.
-
-**Release: 0.4.7.** Both shipping assets use public source revision `94534c954dc77f1f1d22f2be6064bedcc8cd1f5b`, source epoch `1793144099`; the release tag retains that asset-build revision, not this documentation follow-up. See [release checksums and sizes](docs/technical-reference.md#release-source-and-integrity).
-
-The Linux 0.4.7 AppImage has been built and its inventory verified. Final Linux source release gates, including the full suite, and AppDir/extracted-AppImage verification passed. Actual shipping-archive acceptance on NVIDIA/OpenGL passed Gumball mouse extrusion then scale (24/24), background Gumball checks (47/47), all 28 meshed-master transform/round-trip combinations, render quality (47/47), preferences write/restore (183/193 checks), window overlays (105/105), component/fillet interaction (74/74), and shell interaction (73/73). Clean-copy and overlay negative controls went RED and restored production paths passed. Package inventory and archive digest were unchanged after acceptance. These Linux results do not certify Windows.
-
-The supported prerelease target is Linux x86_64 through `Narwhal_3D-0.4.7-x86_64.AppImage`. All 290 bundled ELFs were measured to require at most glibc 2.28, below the enforced Ubuntu 22.04/glibc 2.35 ceiling. The portable runtime and welcome include the current native UI patches; the separate source-development executables still require GLIBC 2.43 and must not ship. The native welcome window appears while the bundled runtime initializes. Pristine Ubuntu-desktop and optional GPU-backend acceptance remain open; the measured ELF ceiling alone does not certify either. The AppImage is unsigned.
-
-The Windows asset name for this release is `Narwhal_3D-0.4.7-Windows-x86_64.zip`, an unsigned, portable early preview. It contains a native MSVC-built runtime, locked Windows `rhino3dm`/OpenCASCADE dependencies, native Explorer file dialogs, Rust Grid Snap and exact geometry cores, and a `Narwhal3D.exe` launcher with original Narwhal icon/version resources. Normal startup routes through the bundled native welcome window while deterministic headless/version checks remain direct. The welcome checks for newer compatible GitHub releases only after its first paint and installs only after an explicit user action and matching GitHub SHA-256 digest. The 0.4.7 engineering build completed using a verified, unchanged native runtime; directory and ZIP verifiers passed. Actual extracted-final-ZIP WinBoat acceptance passed background Gumball checks (47/47), all 28 meshed-master transform/round-trip combinations, Gumball mouse press/drag/release (24/24), preferences write/restore (184/194 checks), window overlays (112/112), and all six representation gates, including fresh-process round-trip. GUI acceptance used temporary Mesa llvmpipe software rendering, not a simulated UI; it is not physical-GPU certification. The temporary driver was removed and the exact 7,705-file package inventory restored and hash-checked; the shipping ZIP never contained that driver. It is not yet a supported Windows release: physical-GPU acceptance, complete internal PE resource replacement, installer/file associations, and optional signing remain open. The privacy-conscious [Windows build collector and engineering guide](docs/windows-build.md) records the Windows platform evidence and remaining gates.
-
-Commands, interaction behavior, document orchestration and parts of the UI still contain Python as a migration constraint. New computation and state policy belong in Rust; necessary SDK/Blender integration must identify its concrete native-boundary constraint. Exact geometry remains in compiled Open CASCADE/openNURBS. The dependency-free Rust pure core now accelerates measured-winning STL encode, OBJ/DXF decode, length/calculator/coordinate parsing, and sufficiently long macro workloads; optional accelerators retain measured activation thresholds, while native-owned policies and retired parsers never replay through Python. The bundled Blender runtime also carries native Narwhal patches.
-
-The permanent target is **basically zero Python throughout the public repository**, including tests, build/release tooling, probes and startup code—not only the shipped application. Native host integration is an architectural milestone, not a permanent exemption. Retire superseded implementations and redundant Python tests only after qualified replacement coverage and real mutation failures; report whole-repository Python bytes and net changes. Do not conceal Python through language-statistics exclusions. See [the contribution policy](CONTRIBUTING.md#implementation-policy-rust-first).
-
-### Latest source-only option ownership checkpoint
-
-Command-option activation-key assignment, exact/key/prefix resolution, ENUM-choice resolution and prompt/label assembly now run in Rust, including Unicode names and duplicate-name rules. Existing command objects, original option identities, value coercion and dynamic host formatting remain compatible. Missing or stale native support refuses explicitly at startup; there is no Python resolver replay.
-
-Qualification includes 167 Rust option tests, original-behavior differential comparisons (12,000 resolver checks and 9,952 prompt checks), retained command-bar callback/hit tests, native refusal mutations, startup admission and the public integration/UI checks. The combined gate completed across recorded continuations, not one uninterrupted run; the screenshot suite passed 36/36. No new Windows runtime acceptance or release-package update is claimed.
-
-Whole-repository tracked Python is **13,511,064 bytes**, **+200 bytes** from the preceding checkpoint: option production code is 571 bytes smaller and superseded Python numerical acceptance was removed, but required host marshalling, startup admission and source-closure checks offset that removal. This checkpoint establishes native ownership; it is **not a Python-size or performance-win claim**. Tiny cached-name resolver calls measured about 8.5 microseconds on the development host versus about 1.9 microseconds previously. Further retirement must reduce the complete repository, not hide Python through language-statistics rules. Downloaded 0.4.13 packages are unchanged.
-
-### Latest source-only history acceptance retirement
-
-The independently captured 350-transition history lifecycle now also replays through the real Rust history ABI. Its immutable JSON fixture replaces the superseded Python DATA module; the complete real-host lifecycle replay and Python identity/GC/opaque-payload/error coverage remain. Fixed row/byte counts and an independently pinned SHA-256 catch joint data/provenance edits; a real copied-engine mutation goes RED and restored GREEN. No production history algorithm, geometry, Undo semantics or native ABI changed.
-
-Whole-repository tracked Python is now **13,496,048 bytes**, **15,016 bytes removed** at this checkpoint. This is test acceptance/data retirement, not a claim that all host tests or production glue are gone. The public integration run reached its final startup check without source drift; that check hit `GLXBadDrawable` on the default X11 driver, then passed 5/5 using explicit Mesa software OpenGL. The UI screenshot suite passed 36/36. No new hardware-driver, Windows runtime or release-package qualification is claimed; downloaded 0.4.13 packages remain unchanged.
-
-### Latest source-only UI acceptance-data retirement
-
-The remaining compressed Python UI DATA module has been removed. Its exact 2,542,173-byte original capture is now non-executable JSON, verified by independent Rust SHA-256/schema guards and a minimal hash-checked host loader. All 120 actual font-layout/callback cases, 900 actual popup events, editor adapter steps and Unicode adapter checks remain. The obsolete Python-DATA privacy exception is gone: Python source receives the full source scan, and restoring retired fixture modules is rejected. Existing native numerical acceptance is unchanged. This is fixture packaging/security and Rust validation retirement, **not a new production UI/layout implementation**.
-
-Whole-repository tracked Python is **13,420,854 bytes**, **75,194 bytes removed** at this checkpoint. The full public test run completed uninterrupted with exit 0 and no source drift, including the UI screenshot suite (36/36) and normal X11 welcome startup (5/5). UI source qualification includes 36 required inputs; JSON schema parsing is a pinned development-only Rust dependency, not a runtime dependency. The native UI ABI and library bytes are unchanged. No new Windows runtime or release-package acceptance is claimed; downloaded 0.4.13 packages remain unchanged.
-
-## Exact planar Cap checkpoint
-
-Current source adds native exact planar Cap with unchanged curved surfaces,
-verified nested recipe replay, document-tolerance command plumbing and mandatory
-Rust-supervised hostile-input decoding. Typed AI Join (one connected 2–16-source
-group) and Cap support dependent Normal-loft→Cap and exact shared-trim Join→Cap
-batches. No general hole filling, unsafe trim repair or faceted fallback is added.
-The [technical reference](docs/technical-reference.md#exact-planar-cap-and-typed-ai-joincap)
-states resource, platform, reference-research and aesthetic limits. Existing
-Windows unit-test results do not qualify these new OCP jobs. This is not a release.
-
-### Shifted-seam conversion qualification
-
-The conical Straight-loft Cap regression now uses a native seam-safe exact NURBS
-conversion. For bounded full-period cone/cylinder/sphere/torus faces with shifted
-angular U seams, it constructs the rational surface at the actual angular bounds,
-not by segmenting rational U as if it were angle U. The analytic master remains
-unchanged; trim/iso flags are not forced and geometry is not approximated. Startup
-and package admission require the converter export and a three-face conical Cap
-with volume 98π, alongside the cylinder and tamper-rejection checks. Source checks
-are not certification of Windows jobs or a new release.
-
-## Curve-query integration
-
-Current source adds command-local Offset preview sample memoization, qualified
-Polyline/Rectangle record intersection and nearest-point routes, and batched
-overlap queries. Existing parameter/bit semantics and refusal fallbacks remain;
-new direct polyline routes are Linux x86_64 plus loaded-SDK-witness gated, not
-Windows-qualified. No new approximate document geometry is introduced.
-
-## Current source after v0.4.14
-
-The pending source checkpoint moves authored toolbar/macro/icon DATA and menu
-expansion into required Rust UI content ABI1 (20 UI exports total), without
-activating numeric shell transport. It also retains disconnected exact boolean
-results, prefers a near-cursor curve snap over a distant bounding-box point,
-and supports canonical native-project Import with conservative unsupported-resource
-refusal. Later Copy/Explode display and picker/Properties cache fixes are source
-changes, not replacement v0.4.14 binaries. Published v0.4.14 assets/tag remain
-unchanged. This does not claim a startup speedup or new Windows qualification.
+- Viewport tessellation is display only and never becomes document or manufacturing geometry.
+- `.narwhal` is the native project format and keeps exact solids. Use STEP to exchange exact solids with other software.
+- A `.3dm` file cannot hold every exact multi-face solid; the application says so when it cannot store one exactly.
+- IGES can be exported but not imported.
+- CorelDRAW import and export cover a version 15 curve subset.
+- PDF and Adobe Illustrator import bring in vector paths, not text.
+- PDF reference pictures (first page only) are available on Linux.
+- The external MCP server is not available on Windows.
+- Packages are not code-signed.

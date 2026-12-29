@@ -1,5 +1,7 @@
 # Native document mirror — Rust policy and openNURBS record producer
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 `src/lib.rs` (Rust) owns NWMRC01 record parsing, SHA-256 semantic digests, compares, the
 publication plan, the per-id digest cache, the uncarried-table policy and base64. The
 application core uses `narwhal_document_mirror::compare` and `group_restore` directly

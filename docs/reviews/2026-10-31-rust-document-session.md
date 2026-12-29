@@ -1,5 +1,7 @@
 # First Rust-owned document-session slice
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../technical-reference.md).
+
 This is a development-source change, not a new packaged release. Published0.4.8
 assets and version tags are unchanged.
 

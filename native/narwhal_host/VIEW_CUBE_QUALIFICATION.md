@@ -21,9 +21,7 @@ Python, document geometry, recipe, archive-format or Undo implementation.
 
 **OURS, not a reference-application parity claim:** menu extension, upper-right title-height
 reservation and axis-centre CPlane/projection policy implement #1099's requested
-feature. The local McNeel `commands/setview.htm` documents standard views and
-configurable projection/CPlane reset; `commands/cplane.htm` documents independent
-viewport CPlanes. These sources do not establish an identical reference-application cube.
+feature.
 
 ## Behavioral evidence
 

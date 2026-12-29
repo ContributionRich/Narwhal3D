@@ -1,5 +1,7 @@
 # Retiring Python after a native replacement
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Many native (Rust) features land as direct replacements for an older Python
 implementation. Until the old Python is removed, the repository carries two engines
 for the same behavior, and the Python one can quietly keep running whenever the

@@ -1,5 +1,7 @@
 # ui_paint_wgpu — wgpu painter for ui_core draw lists
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 GPL-3.0-or-later. Step 2 of the native host UI plan: the same draw lists ui_core encodes
 for the current runtime painter (Draw-list ABI 4, `ui_core/src/draw_list.rs`) are
 painted by wgpu, so both painters can be diffed on identical input. Tags: MEASURED /

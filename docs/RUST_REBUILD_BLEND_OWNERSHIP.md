@@ -1,5 +1,7 @@
 # Required native Rebuild and Blend mathematics
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Rebuild least-squares fits and Blend endpoint control-point solves now require the
 existing exact Rust implementations, at every supported size/order. Python no
 longer contains the duplicate basis/normal-equation/Gaussian-elimination fit or

@@ -1,5 +1,7 @@
 # NURBS computational regression transfer to Rust
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 The two new mandatory compiled/executed integration suites are nurbs_golden and
 arclength_golden. The source gate now requires15Rust integration executables,
 their exact public source/fixture closure and unfiltered passing test evidence.

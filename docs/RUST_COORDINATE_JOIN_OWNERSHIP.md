@@ -1,5 +1,7 @@
 # Native coordinate and Join ownership
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Coordinate entry now delegates grammar, numeric literals, formulas, angles,
 world/relative prefix policy, polar conversion, scalar parsing and top-level
 splitting to Rust. The Python wrapper retains model-unit state, CPlane/last-point

@@ -1,5 +1,7 @@
 # Smart Patch
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 A native Rust boundary-surface engine: fills a boundary loop with a smooth
 NURBS surface using constrained energy minimisation, continuity analysis
 against neighbour surfaces and automatic knot refinement.

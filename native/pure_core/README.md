@@ -1,5 +1,7 @@
 # Narwhal pure-core
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 This dependency-free Rust crate contains checked implementations for Narwhal 3D's
 pure interchange and parsing modules. Optional accelerators are performance-qualified.
 Owner-approved native-only retirements additionally consolidate complete computation and
