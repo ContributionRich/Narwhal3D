@@ -1002,11 +1002,8 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
     let geometry_source = host.geometry(json!({"action": "verify_source",
         "directory": native_dir.to_string_lossy(), "geometry_root": source_root.to_string_lossy(),
         "library_name": "libnarwhal_geometry_core.so"}))?;
-    // The native host proves the exact kernel it ships with (replay + supervised Cap).
-    let host_evidence = probe_native_host(&host_bundle.join(crate::linux_native_host::HOST), host)?;
-    let geometry = &mut native_records["libnarwhal_geometry_core.so"];
-    geometry["source_inputs"] = geometry_source["inputs"].clone();
-    geometry["native_host_preflight"] = host_evidence["preflight"].clone();
+    native_records["libnarwhal_geometry_core.so"]["source_inputs"] =
+        geometry_source["inputs"].clone();
 
     let launcher = source_root.join("narwhal3d.sh");
     let package = source_root.join("narwhal3d");
@@ -1052,7 +1049,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             ));
         }
     }
-    let build = || -> R<()> {
+    let mut build = || -> R<()> {
         fs::DirBuilder::new()
             .mode(0o755)
             .create(&appdir)
@@ -1122,6 +1119,13 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         crate::linux_native_host::stage(&host_bundle, &app_root)?;
         validate_appdir_paths(&appdir)?;
         let staged_host = app_root.join(crate::linux_native_host::HOST_ROOT_RELATIVE);
+        // The native host proves the exact kernel it ships with (replay + supervised Cap), as
+        // staged: its geometry supervisor is the packaged component beside it, which the
+        // input host bundle alone does not contain.
+        let host_evidence =
+            probe_native_host(&staged_host.join(crate::linux_native_host::HOST), host)?;
+        native_records["libnarwhal_geometry_core.so"]["native_host_preflight"] =
+            host_evidence["preflight"].clone();
         let (glibc, _) = scan_runtime_glibc(&staged_host, host)?;
         let manifest = json!({
             "schema": 1,
