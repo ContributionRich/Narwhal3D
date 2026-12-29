@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="artwork/Logo/narwhal_vector.svg" width="112" height="112" alt="Narwhal 3D logo">
-</p>
+<p align="center"><img src="artwork/Logo/narwhal_vector.svg" width="112" height="112" alt="Narwhal 3D logo"></p>
 
 <h1 align="center">Narwhal 3D</h1>
 
@@ -48,14 +46,8 @@ measure, boolean and export is the exact geometry.
   silently approximates.
 
 <table>
-  <tr>
-    <td><img src="docs/images/v05-rendered.png" alt="Rendered display mode"></td>
-    <td><img src="docs/images/v05-technical.png" alt="Technical display mode"></td>
-  </tr>
-  <tr>
-    <td align="center">Rendered display</td>
-    <td align="center">Technical display</td>
-  </tr>
+  <tr><td><img src="docs/images/v05-rendered.png" alt="Rendered display mode"></td><td><img src="docs/images/v05-technical.png" alt="Technical display mode"></td></tr>
+  <tr><td align="center">Rendered display</td><td align="center">Technical display</td></tr>
 </table>
 
 ## File formats
