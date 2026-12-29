@@ -341,6 +341,9 @@ impl Chrome {
             let (hw, hh) = ((0.18 * font) as f32, (0.27 * font) as f32);
             l.tris(&[x - hw, top, x + hw, top, x, top - hh], rgba(t, "TEXT"))?;
         }
+        if self.hover == Some(Target::ReportCategory) {
+            crate::hover_edge(l, lay.category, rgba(t, "ACCENT"))?;
+        }
         hits.push((lay.category, Target::ReportCategory));
         self.dropdown_anchor.set(Some(lay.category));
         // The text box: lines wrapped to its width, the newest kept in view.
@@ -443,6 +446,9 @@ impl Chrome {
         }
         *self.report_rows.borrow_mut() = hit_rows;
         l.clip_pop()?;
+        if self.hover == Some(Target::ReportText) {
+            crate::hover_edge(l, b, rgba(t, "ACCENT"))?;
+        }
         hits.push((b, Target::ReportText));
         // Checks.
         for (k, c) in lay.checks.iter().enumerate() {
@@ -452,10 +458,17 @@ impl Chrome {
             let side = 12.0 * s;
             let cy = (c[1] + c[3]) / 2.0;
             let sq = [c[0], cy - side / 2.0, c[0] + side, cy + side / 2.0];
+            let lit = ok && self.hover == Some(Target::ReportCheck(k));
             framed(
                 l,
                 sq,
-                if ok { "BORDER_STRONG" } else { "BORDER" },
+                if lit {
+                    "ACCENT"
+                } else if ok {
+                    "BORDER_STRONG"
+                } else {
+                    "BORDER"
+                },
                 if on { "ACCENT" } else { "FIELD_BG" },
             )?;
             let room = c[2] - (sq[2] + 5.0 * s);
@@ -522,6 +535,15 @@ impl Chrome {
         }
         l.clip_pop()?;
         framed(l, lay.submit, "ACCENT", "ACCENT")?;
+        if self.hover == Some(Target::ReportSubmit) {
+            // Hovered: lighter, like a hovered Blender button (OURS amount).
+            let b = lay.submit;
+            l.rect([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0], {
+                let a = rgba(t, "ACCENT");
+                let k = |i: usize| a[i] * 0.82 + 0.18;
+                [k(0), k(1), k(2), 1.0]
+            })?;
+        }
         let label = "Submit report";
         let w = measure(label, font);
         l.text(

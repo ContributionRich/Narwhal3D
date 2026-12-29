@@ -676,21 +676,17 @@ pub struct OptionLook {
     pub pressed: bool,
 }
 
-/// The colour token of an option's current value: on/yes values in the accent, off/no
-/// values muted, anything else (numbers, enum choices) in the accent (OURS).
-pub fn option_value_token(value: &str) -> &'static str {
-    match value.to_ascii_lowercase().as_str() {
-        "no" | "off" | "false" | "none" => "TEXT_MUTED",
-        _ => "ACCENT_DEEP",
-    }
-}
-
 /// One prompt piece at baseline `(x, base)` (y up), shared by every command's prompt.
-/// An option field ("Name" or "Name=Value") is a rounded chip: outlined at rest,
-/// ACCENT_SOFT with ACCENT ink when hovered (the old app's hovered option drew in
-/// ACCENT, ui_core `cmdbar_paint`), solid ACCENT when pressed; its current value is
-/// emphasised. Plain text marks a Rhino-style `<default>` (the Enter choice) in
-/// TEXT_STRONG on ACCENT_SOFT. OURS: chip geometry and the value/default colours.
+/// The look is the old app's command line, no boxes:
+/// * MEASURED 0.4.4 `narwhal3d/ui.py` (`efb0eb117`, prompt block of `draw_command_bar`):
+///   option text in the option blue (`CMD_OPTION`, here ACCENT) on the plain prompt
+///   text (`CMD_TEXT`, here PROMPT); an option in use underlined from `base - 3` to
+///   `base - 1.5` px in the option colour.
+/// * MEASURED Dec 2026 `ui_core::cmdbar_paint` / `f7e85ed9e^:narwhal3d/ui.py`: the
+///   hovered option drew in ACCENT, its underline in ACCENT.
+/// * OURS (keeps every state distinct with colour and underline only): hovered = the
+///   option underlined; pressed = TEXT_STRONG with a 2x underline; the value after `=`
+///   and a `<default>` Enter choice in TEXT_STRONG.
 pub fn draw_prompt_piece(
     l: &mut DrawList,
     x: f64,
@@ -701,9 +697,8 @@ pub fn draw_prompt_piece(
     look: OptionLook,
     measure: &mut dyn FnMut(&str, f64) -> f64,
 ) -> Result<(), DrawListError> {
-    let (lo, hi) = (base - 0.35 * font, base + 0.95 * font);
+    let k = font / 13.0;
     if !is_option {
-        // `<default>` spans get the Enter-choice emphasis.
         let mut cur = x;
         let mut rest = text;
         while let Some(a) = rest.find('<') {
@@ -714,10 +709,8 @@ pub fn draw_prompt_piece(
             l.text(cur, base, font, 0, token("PROMPT"), head.as_bytes())?;
             cur += measure(head, font);
             let d = &rest[a..b];
-            let w = measure(d, font);
-            l.rect([cur, lo, cur + w, hi], token("ACCENT_SOFT"))?;
             l.text(cur, base, font, 0, token("TEXT_STRONG"), d.as_bytes())?;
-            cur += w;
+            cur += measure(d, font);
             rest = &rest[b..];
         }
         if !rest.is_empty() {
@@ -725,30 +718,28 @@ pub fn draw_prompt_piece(
         }
         return Ok(());
     }
-    let w = measure(text, font);
-    let pad = (measure(" ", font) * 0.5).max(1.0);
-    let chip = [x - pad, lo, x + w + pad, hi];
-    let (fill, border, ink) = if look.pressed {
-        ("ACCENT", "ACCENT", "CHIP_TEXT")
-    } else if look.hovered {
-        ("ACCENT_SOFT", "ACCENT", "ACCENT")
+    let ink = if look.pressed {
+        "TEXT_STRONG"
     } else {
-        ("CONSOLE_BG", "PANEL_OUTLINE", "PROMPT_OPTION")
+        "ACCENT"
     };
-    narwhal_host_chrome::round_rect(l, chip, 0.25 * font, token(fill), Some(token(border)))?;
     match text.split_once('=') {
         Some((name, value)) => {
             let head = format!("{name}=");
             l.text(x, base, font, 0, token(ink), head.as_bytes())?;
             let vx = x + measure(&head, font);
-            let vink = if look.pressed {
-                "CHIP_TEXT"
-            } else {
-                option_value_token(value)
-            };
-            l.text(vx, base, font, 0, token(vink), value.as_bytes())?;
+            l.text(vx, base, font, 0, token("TEXT_STRONG"), value.as_bytes())?;
         }
         None => l.text(x, base, font, 0, token(ink), text.as_bytes())?,
+    }
+    if look.hovered || look.pressed {
+        let w = measure(text, font);
+        let y0 = if look.pressed {
+            base - 4.5 * k
+        } else {
+            base - 3.0 * k
+        };
+        l.rect([x, y0, x + w, base - 1.5 * k], token("ACCENT"))?;
     }
     Ok(())
 }
@@ -819,6 +810,12 @@ pub struct HostUi {
     /// The prompt is the newest console line (a host session's question), so the
     /// history row skips that line rather than show it twice.
     pub prompt_from_history: bool,
+    /// The console line that prompt came from, and how many lines there were when
+    /// the console was last idle (where a session's own lines begin).
+    prompt_line: Option<usize>,
+    idle_len: usize,
+    /// The viewport tab under the pointer (index into `marks.tabs`).
+    pub hover_view_tab: Option<usize>,
     pub pressed_option: Option<String>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
@@ -1101,6 +1098,9 @@ impl HostUi {
             hover_option: None,
             hover_status_pane: None,
             prompt_from_history: false,
+            prompt_line: None,
+            idle_len: 0,
+            hover_view_tab: None,
             pressed_option: None,
             osnap_popup: None,
             choose_popup: None,
@@ -1691,7 +1691,7 @@ impl HostUi {
     /// How many console lines the history row may show (see `prompt_from_history`).
     fn history_shown(&self) -> u64 {
         let n = self.cmd.transcript().len();
-        (if self.prompt_from_history {
+        (if self.prompt_from_history && self.prompt_line == Some(n.wrapping_sub(1)) {
             n.saturating_sub(1)
         } else {
             n
@@ -1709,10 +1709,45 @@ impl HostUi {
         }
     }
 
+    /// The history rows the last frame drew (transcript indices), for tests.
+    #[cfg(test)]
+    pub fn layout_history_rows(&self) -> Vec<usize> {
+        self.layout.as_ref().map_or(Vec::new(), |l| {
+            l.cmd
+                .items
+                .iter()
+                .filter(|i| i.kind == cmdbar::ITEM_HISTORY_ROW)
+                .map(|i| i.index as usize)
+                .collect()
+        })
+    }
+
+    /// The option hit rects the last frame drew, left to right, for tests.
+    #[cfg(test)]
+    pub fn layout_option_rects(&self) -> Vec<[f64; 4]> {
+        self.layout.as_ref().map_or(Vec::new(), |l| {
+            l.cmd
+                .items
+                .iter()
+                .filter(|i| i.kind == cmdbar::ITEM_OPTION_SEGMENT)
+                .map(|i| i.unclipped_rect)
+                .collect()
+        })
+    }
+
     /// A host session's question posted as the newest console line, while it runs.
-    fn session_line_prompt(&self) -> Option<String> {
-        let last = self.cmd.transcript().last()?;
-        (self.cmd.active && looks_like_prompt(last)).then(|| last.clone())
+    /// It is the newest question posted since the session started (`idle_len`), so an
+    /// info line the session posts after asking does not take the prompt away.
+    fn session_line_prompt(&self) -> Option<(usize, String)> {
+        if !self.cmd.active {
+            return None;
+        }
+        let t = self.cmd.transcript();
+        let from = self.idle_len.min(t.len());
+        (from..t.len())
+            .rev()
+            .find(|&k| looks_like_prompt(&t[k]))
+            .map(|k| (k, t[k].clone()))
     }
 
     /// The prompt option token under window pixel `x, y` in the last frame, if any.
@@ -2169,9 +2204,11 @@ impl HostUi {
                 }
                 cmdbar::ITEM_TEXT_SEGMENT => {
                     let u = at(item.unclipped_rect);
-                    let (text, tok) = &pieces[item.index as usize];
+                    let k = item.index as usize;
+                    let (text, tok) = &pieces[k];
                     let look = self.option_look(tok.as_deref());
-                    draw_prompt_piece(l, u[0], u[1], font, text, tok.is_some(), look, measure)?;
+                    let x = u[0];
+                    draw_prompt_piece(l, x, u[1], font, text, tok.is_some(), look, measure)?;
                 }
                 cmdbar::ITEM_MODE_UNDERLINE => l.rect(r, token("PROMPT"))?,
                 cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
@@ -2259,10 +2296,15 @@ impl HostUi {
             self.prompt = None;
             self.prompt_from_history = false;
         }
+        if !self.cmd.active {
+            self.idle_len = self.cmd.transcript().len();
+        }
+        self.prompt_line = None;
         if self.prompt.is_none() {
-            if let Some(p) = self.session_line_prompt() {
+            if let Some((k, p)) = self.session_line_prompt() {
                 self.prompt = Some(p);
                 self.prompt_from_history = true;
+                self.prompt_line = Some(k);
             }
         }
         // One element with an impossible coordinate must not blank every panel: it is
@@ -2454,7 +2496,15 @@ impl HostUi {
                 flip([a[0], bottom - th, a[0] + a[2], bottom]),
                 token("PANEL_HEADER_BG"),
             )?;
-            for (r, (label, _, active)) in self.view_tab_boxes().iter().zip(&self.marks.tabs) {
+            for (k, (r, (label, _, active))) in self
+                .view_tab_boxes()
+                .iter()
+                .zip(&self.marks.tabs)
+                .enumerate()
+            {
+                if !*active && self.hover_view_tab == Some(k) {
+                    l.rect(flip(*r), token("TOOL_HOVER"))?;
+                }
                 if *active {
                     let b = token("BORDER");
                     l.rect(flip(*r), token("ACCENT_SOFT"))?;
@@ -2778,10 +2828,11 @@ impl HostUi {
                     cmdbar::ITEM_PROMPT_LINE => {
                         let base = r[1] + BASELINE;
                         let mut x = PAD_X;
-                        for ((text, tok), seg) in pieces.iter().zip(&segments) {
+                        for (k, ((text, tok), seg)) in pieces.iter().zip(&segments).enumerate() {
                             let look = self.option_look(tok.as_deref());
                             let opt = tok.is_some();
-                            draw_prompt_piece(&mut l, x, base, FONT_PX, text, opt, look, measure)?;
+                            let px = x;
+                            draw_prompt_piece(&mut l, px, base, FONT_PX, text, opt, look, measure)?;
                             x += seg.width;
                         }
                         let c = token("CONSOLE_INPUT");
@@ -3456,12 +3507,10 @@ mod tests {
             ["Down", "Left", "Right", "Up"]
         );
         assert!(toks("Select points: ( ... )").is_empty());
-        assert_eq!(option_value_token("Yes"), "ACCENT_DEEP");
-        assert_eq!(option_value_token("Off"), "TEXT_MUTED");
     }
 
     #[test]
-    fn option_chip_states_and_default_draw_differently() {
+    fn option_states_and_default_draw_differently() {
         let draw = |text: &str, opt: bool, look: OptionLook| {
             let mut l = DrawList::new(400, 100, 1).unwrap();
             draw_prompt_piece(&mut l, 10.0, 20.0, 12.0, text, opt, look, &mut mono).unwrap();
@@ -3487,7 +3536,23 @@ mod tests {
         assert_ne!(rest, hover);
         assert_ne!(hover, press);
         assert_ne!(rest, draw("Copy=Yes", false, OptionLook::default()));
-        assert_ne!(rest, draw("Copy=No", true, OptionLook::default()));
+        // The current value is not drawn in the option colour.
+        let flat = {
+            let mut l = DrawList::new(400, 100, 1).unwrap();
+            l.text(10.0, 20.0, 12.0, 0, token("ACCENT"), b"Copy=")
+                .unwrap();
+            l.text(10.0 + 35.0, 20.0, 12.0, 0, token("ACCENT"), b"Yes")
+                .unwrap();
+            l.finish().unwrap()
+        };
+        assert_ne!(rest, flat);
+        // At rest there is no box and no underline: text only.
+        let ops = narwhal_ui_paint_wgpu::decode_v4(&rest).unwrap().ops;
+        assert!(
+            ops.iter()
+                .all(|o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { .. })),
+            "{ops:?}"
+        );
         assert_ne!(
             draw("Radius <5>:", false, OptionLook::default()),
             draw("Radius  5 :", false, OptionLook::default())

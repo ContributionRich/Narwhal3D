@@ -7142,6 +7142,7 @@ impl App {
         self.hud.hover_option = None;
         self.hud.pressed_option = None;
         self.hud.hover_status_pane = None;
+        self.hud.hover_view_tab = None;
         let _ = self.chrome_input(ChromeInput::PointerMove {
             x: -1.0e6,
             y: -1.0e6,
@@ -7195,6 +7196,11 @@ impl App {
         }
         self.hud.hover_menu_pane = menu_pane;
         self.hud.hover_title_arrow = arrow;
+        let tab = self.hud.view_tab_at(x, y);
+        if tab != self.hud.hover_view_tab {
+            c.redraw = true;
+            self.hud.hover_view_tab = tab;
+        }
         if pane != self.hud.hover_status_pane {
             c.redraw = true;
             self.hud.hover_status_pane = pane.clone();
@@ -9819,6 +9825,46 @@ pub(crate) mod tests {
         let mut a = App::new(scene, Mode::Shaded, H);
         a.hud.encode(W, H, &mut mono).unwrap();
         a
+    }
+
+    #[test]
+    fn a_session_keeps_its_question_after_an_info_line_and_shows_it_once() {
+        let mut a = app();
+        typed(&mut a, "RotateCamera\n");
+        let q = "Rotate the camera ( Down Left Right Up ). Press Enter when done:";
+        assert_eq!(a.hud.prompt.as_deref(), Some(q));
+        // The question is the newest line: the history row leaves it to the prompt.
+        let n = a.hud.cmd.transcript().len();
+        let shown = |a: &App| {
+            a.hud
+                .layout_history_rows()
+                .into_iter()
+                .map(|k| a.hud.cmd.transcript()[k].clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(!shown(&a).iter().any(|l| l == q), "{:?}", shown(&a));
+        a.hud.cmd.message("an info line");
+        a.hud.encode(W, H, &mut mono).unwrap();
+        assert_eq!(a.hud.prompt.as_deref(), Some(q));
+        assert_eq!(a.hud.cmd.transcript().len(), n + 1);
+        assert_eq!(shown(&a).last().map(String::as_str), Some("an info line"));
+    }
+
+    #[test]
+    fn a_hovered_view_tab_draws_lit() {
+        let mut a = app();
+        a.enable_chrome().unwrap();
+        a.hud.encode(W, H, &mut mono).unwrap();
+        let boxes = a.hud.view_tab_boxes();
+        let k = a.hud.marks.tabs.iter().position(|t| !t.2 && t.1.is_some());
+        let k = k.expect("an inactive view tab");
+        assert!(!boxes.is_empty(), "view tabs are drawn");
+        let r = boxes[k];
+        a.cursor((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        assert_eq!(a.hud.hover_view_tab, Some(k));
+        let lit = a.hud.encode(W, H, &mut mono).unwrap();
+        a.hud.hover_view_tab = None;
+        assert_ne!(lit, a.hud.encode(W, H, &mut mono).unwrap());
     }
 
     #[test]
