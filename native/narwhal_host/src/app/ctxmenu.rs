@@ -38,6 +38,10 @@ pub(super) enum Action {
     Disabled,
     /// A Layers-panel context-menu entry on layer row `.0`.
     Layer(u64, narwhal_ui_core::layer_popup::MenuItem),
+    /// Layers-panel Match Properties on row `.0`: choose the layer to match.
+    LayerMatchFrom(u64),
+    /// Match layer row `.0`'s properties to layer row `.1`'s.
+    LayerMatch(u64, u64),
     /// A row today shows but does not implement (ui.py `narwhal.menu_todo`):
     /// logs "<label> is not implemented yet".
     Todo(String),
@@ -304,8 +308,8 @@ impl App {
 
     /// The Layers row context menu on layer row `row` at `at`: ui.py
     /// `NARWHAL_MT_layer_context` (title "Layer", `LAYER_MENU` rows and separators, in
-    /// the standard popup), placed by [`crate::ui::popup_fit`]. Match Properties (no layer
-    /// picker yet) says "not implemented yet"; every other row works natively.
+    /// the standard popup), placed by [`crate::ui::popup_fit`]. Every row works natively;
+    /// Match Properties asks for the layer to match (documented "Select a layer to match").
     pub(super) fn open_layer_menu(&mut self, row: u64, at: [f64; 2]) -> Changed {
         use narwhal_ui_core::layer_popup::MenuItem as M;
         // MEASURED ui.py LAYER_MENU (None = a separator).
@@ -341,10 +345,39 @@ impl App {
                     labels.push(label.into());
                     actions.push(match item {
                         Some(i) => Action::Layer(row, i),
-                        None => Action::Todo(label.into()),
+                        None => Action::LayerMatchFrom(row),
                     });
                 }
             }
+        }
+        self.place_popup(at, labels, actions)
+    }
+
+    /// Layers-panel Match Properties: the other layers, by name, under the title
+    /// "Layer to match"; choosing one runs [`Self::match_layer_properties`].
+    pub(super) fn open_layer_match_menu(&mut self, row: u64, at: [f64; 2]) -> Changed {
+        let names: Vec<String> = match self.history.authority.as_ref() {
+            Some(a) => a.doc.layers().iter().map(|l| l.name.clone()).collect(),
+            None => Vec::new(),
+        };
+        let mut labels = vec![format!("{}Layer to match", crate::ui::POPUP_HEADER)];
+        let mut actions = vec![Action::Disabled];
+        for (k, n) in names.into_iter().enumerate() {
+            let from = k as u64 + 1;
+            if from != row {
+                labels.push(n);
+                actions.push(Action::LayerMatch(row, from));
+            }
+        }
+        if actions.len() == 1 {
+            self.hud
+                .cmd
+                .message("Match Properties: there is no other layer to match");
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
         }
         self.place_popup(at, labels, actions)
     }
@@ -437,6 +470,15 @@ impl App {
             Some(Action::Layer(row, item)) => {
                 self.close_popups();
                 self.layer_menu(row, item)
+            }
+            Some(Action::LayerMatchFrom(row)) => {
+                let at = self.hud.choose_popup.as_ref().map(|p| p.0);
+                self.close_popups();
+                self.open_layer_match_menu(row, at.unwrap_or_else(|| self.popup_at(None)))
+            }
+            Some(Action::LayerMatch(row, from)) => {
+                self.close_popups();
+                self.match_layer_properties(row, from)
             }
             Some(Action::Todo(label)) => {
                 self.close_popups();
