@@ -3,8 +3,8 @@
 //! (spike/test_offset_options.py, spike/test_offset_compact.py), on the curves' exact NURBS
 //! forms as rhino3dm's `ToNurbsCurve` gives them.
 use narwhal_pure_core::curve_offset::{
-    curve_offset, offset_curve, preview, run, Nc, Object, Options, CAP_NONE, KIND_LINE, KIND_NURBS,
-    KIND_POLYLINE,
+    curve_offset, offset_curve, one_of_several, preview, run, Nc, Object, Options, CAP_NONE,
+    KIND_LINE, KIND_NURBS, KIND_POLYLINE,
 };
 use narwhal_pure_core::curvex::arc_nurbs;
 use narwhal_pure_core::detmath::DetMath;
@@ -737,4 +737,33 @@ fn a_right_angle_offsets_to_hand_worked_values_in_every_corner_style() {
         let want = [[0.0, 1.0, 0.0], [3.0, 1.0, 0.0], [3.0, 4.0, 0.0]];
         assert_net(&o[0], &want, &[1.0; 3]);
     }
+}
+
+/// `OffsetMultiple`'s one curve: `run`'s offset while there is one on the side of the point;
+/// past the radius of an arc it is refused, where `run` takes the other side.
+#[test]
+fn one_of_several_is_what_run_makes_and_keeps_to_its_side() {
+    let a = arc([5.0, 0.0, 0.0], [4.0, 3.0, 0.0], [0.0, 5.0, 0.0]);
+    let o = opts(CORNER_SHARP);
+    for (side, r) in [([1.0, 1.0, 0.0], 3.0), ([9.0, 9.0, 0.0], 7.0)] {
+        let one = one_of_several(&a, 2.0, Some(side), &o).unwrap();
+        let same = run(&a, 2.0, Some(side), false, None, &o).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].objects, same.objects);
+        assert!(one[0].exact && on_circle(&one[0].objects[0][0], [0.0; 3], r));
+    }
+    let inside = Some([1.0, 1.0, 0.0]);
+    let refused = one_of_several(&a, 6.0, inside, &o).unwrap_err();
+    assert!(refused.contains("inward offset 6"), "{refused}");
+    let other = run(&a, 6.0, inside, false, None, &o).unwrap();
+    assert!(on_circle(&other.objects[0][0], [0.0; 3], 11.0));
+    let out = one_of_several(&a, 6.0, Some([9.0, 9.0, 0.0]), &o).unwrap();
+    assert_eq!(out[0].objects, other.objects);
+    let both = one_of_several(&a, 2.0, None, &o).unwrap();
+    let radii = [3.0, 7.0].map(|r| {
+        both.iter()
+            .any(|b| on_circle(&b.objects[0][0], [0.0; 3], r))
+    });
+    assert_eq!((both.len(), radii), (2, [true, true]));
+    assert!(one_of_several(&a, 6.0, None, &o).is_err());
 }

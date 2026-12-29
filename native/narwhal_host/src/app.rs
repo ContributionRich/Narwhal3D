@@ -307,6 +307,8 @@ pub struct App {
     evaluate_options: curves1::EvaluateOptions,
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
+    /// OffsetMultiple: the distance used last.
+    offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
     /// Tests: every prompt-line text shown, in order (prompts are not history lines).
     #[cfg(test)]
@@ -1074,7 +1076,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 286] = [
+pub const HOST_RUN_COMMANDS: [&str; 287] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1259,6 +1261,7 @@ pub const HOST_RUN_COMMANDS: [&str; 286] = [
     "Bend",
     "Ribbon",
     "Taper",
+    "OffsetMultiple",
     "DeleteSubCrv",
     "InsertLineIntoCrv",
     "CrvSeam",
@@ -1421,7 +1424,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 282] = [
+pub const HOST_DISPATCH_KEYS: [&str; 283] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1685,6 +1688,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 282] = [
     "what",
     "bend",
     "taper",
+    "offsetmultiple",
     "blendcrv",
     "fair",
     "ribbon",
@@ -2206,6 +2210,7 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
+            offsets_last: None,
             crv_tool: None,
             tangent: None,
             line_mode: None,

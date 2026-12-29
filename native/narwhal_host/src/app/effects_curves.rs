@@ -159,7 +159,7 @@ pub(super) fn nc_of(c: &NurbsCurve) -> Nc {
     }
 }
 
-fn curve_of_nc(c: &Nc) -> NurbsCurve {
+pub(super) fn curve_of_nc(c: &Nc) -> NurbsCurve {
     NurbsCurve {
         order: c.degree + 1,
         knots: c.knots.clone(),
@@ -334,7 +334,7 @@ impl App {
     /// `layer` (the current layer when `None`) and `extra` (exact objects built by
     /// host_document) added as they are. Returns the new names in order; nothing changes on
     /// failure.
-    fn commit_exact(
+    pub(super) fn commit_exact(
         &mut self,
         label: &str,
         remove: &[String],

@@ -203,6 +203,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("NetworkSrf", "Build one exact NURBS surface through a network of curves crossing in two directions (Gordon surface, passes through every curve)."),
     ("New", "Start a new, empty model."),
     ("Offset", "Offset a curve by a distance."),
+    ("OffsetMultiple", "Offset several curves by one distance, each to its own side."),
     ("OffsetNormal", "Offset a curve on a plane, cylinder or sphere exactly along the surface normal (other surfaces are not implemented yet)."),
     ("OffsetSrf", "Offset a surface along its normal; Solid=Yes makes the solid between them."),
     ("OneLayerOff", "Turn off the layer of a picked object."),

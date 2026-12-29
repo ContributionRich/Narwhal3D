@@ -57,6 +57,9 @@ mod fair;
 // Bend (#1437): a child module, so it shares this module's running-tool state.
 #[path = "bend.rs"]
 mod bend;
+// OffsetMultiple (#1532): the same.
+#[path = "offset_multiple.rs"]
+mod offset_multiple;
 // Taper (#94): the same.
 #[path = "taper.rs"]
 mod taper;
@@ -151,6 +154,7 @@ pub(super) enum Kind {
     Fair,
     Bend,
     Taper,
+    OffsetMultiple,
     PointsFromUV,
     Ribbon,
     SelChain,
@@ -186,7 +190,7 @@ pub(super) enum Kind {
     MeshToNURB,
 }
 
-const NAMES: [(&str, Kind); 71] = [
+const NAMES: [(&str, Kind); 72] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -224,6 +228,7 @@ const NAMES: [(&str, Kind); 71] = [
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
     ("Taper", Kind::Taper),
+    ("OffsetMultiple", Kind::OffsetMultiple),
     ("PointsFromUV", Kind::PointsFromUV),
     ("Ribbon", Kind::Ribbon),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
@@ -330,6 +335,8 @@ pub(super) struct Running {
     fair: fair::Session,
     /// Bend's options.
     bend: bend::Session,
+    /// OffsetMultiple's option, distance and sides.
+    offsets: offset_multiple::Session,
     /// Taper's options and distances.
     taper: taper::Session,
     /// InsertControlPoint's options (#1436).
@@ -856,6 +863,7 @@ impl Kind {
             Kind::Fair if r.first.is_some() => r.fair.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
             Kind::Taper if r.first.is_some() => r.taper.options(),
+            Kind::OffsetMultiple => r.offsets.options(),
             Kind::InsertControlPoint => r.moved.options(),
             Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -1049,6 +1057,7 @@ impl Kind {
             Kind::SrfPtGrid
             | Kind::SrfControlPtGrid
             | Kind::Weight
+            | Kind::OffsetMultiple
             | Kind::PointsFromUV
             | Kind::MeshTorus
             | Kind::Face3D => "",
@@ -1127,6 +1136,7 @@ impl Kind {
             || (self == Kind::Align && r.align_mode.is_some())
             || (matches!(self, Kind::SetPt | Kind::Ribbon) && r.first.is_some())
             || (matches!(self, Kind::Bend | Kind::Taper) && r.first.is_some())
+            || (self == Kind::OffsetMultiple && r.offsets.wants_side())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
@@ -1239,6 +1249,7 @@ impl App {
             fair: Default::default(),
             bend: Default::default(),
             taper: Default::default(),
+            offsets: Default::default(),
             moved: Default::default(),
             points_uv: Default::default(),
             mesh_torus: Default::default(),
@@ -1277,6 +1288,10 @@ impl App {
                 return Some(quiet());
             }
             Kind::SetPt => return Some(self.set_pt_begin(r, ids)),
+            Kind::OffsetMultiple if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.offsets_begin(ids));
+            }
             Kind::Fair if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.fair_begin(ids));
@@ -1439,6 +1454,7 @@ impl App {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
             Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
+            Some(r) if r.kind == Kind::OffsetMultiple => self.offsets_wires(r, cursor),
             _ => Vec::new(),
         }
     }
@@ -1466,6 +1482,9 @@ impl App {
         }
         if let Some(p) = self.mesh_convert_prompt() {
             return Some(p);
+}
+        if r.kind == Kind::OffsetMultiple {
+            return Some(prompt(&self.offsets_prompt(r), &r.kind.options(r)));
         }
         if r.kind == Kind::PointsFromUV {
             let ask = r.points_uv.prompt(r.first.is_some());
@@ -1530,6 +1549,7 @@ impl App {
         {
             return self.points_finish();
         }
+        self.offsets_restore();
         let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
         let changed = self
             .crv_tool
@@ -1573,6 +1593,8 @@ impl App {
             return quiet();
         }
         if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
+}
+        if r.kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return quiet();
         }
         if r.kind == Kind::DupMeshHoleBoundary {
@@ -1830,6 +1852,7 @@ impl App {
             Kind::Bend => self.bend_point(q),
             Kind::Ribbon => self.ribbon_run(q),
             Kind::Taper => self.taper_point(q),
+            Kind::OffsetMultiple => self.offsets_side(q),
             _ => quiet(),
         }
     }
@@ -1914,6 +1937,7 @@ impl App {
                 self.extract_from(ids[0])
             }
             Kind::Fair => self.fair_begin(ids),
+            Kind::OffsetMultiple => self.offsets_begin(ids),
             Kind::Ribbon => self.ribbon_begin(&ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
@@ -1990,6 +2014,9 @@ impl App {
         }
         if matches!(kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
             return self.mesh_convert_input(&text);
+}
+        if kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
+            return self.offsets_distance(&text);
         }
         if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
             return self.ribbon_width(width);
@@ -2367,6 +2394,13 @@ impl App {
             }
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::OffsetMultiple, _) => {
+                if let Err(e) = r.offsets.set(value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
