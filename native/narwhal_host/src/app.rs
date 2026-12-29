@@ -1688,6 +1688,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 282] = [
     "gumballalignment",
     "hyperbola",
     "layer",
+    // Properties shows the Properties panel (`layercmds`).
     "properties",
     "namedcplane",
     "namedview",
@@ -10772,6 +10773,29 @@ pub(crate) mod tests {
             crate::camera::CPLANE_FRONT,
             "the CPlane stays"
         );
+        // Bottom/Back/Left: parallel views from the opposite side; the CPlane stays.
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+        for (name, right, up, eye) in [
+            (
+                "Bottom",
+                [1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 0.0, -1.0],
+            ),
+            ("Back", [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            ("Left", [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+        ] {
+            typed(&mut a, &format!("SetView World {name}\n"));
+            let v = &a.scene.views[2];
+            assert_eq!(v.name, name);
+            assert!(v.camera.parallel, "{name} is parallel");
+            assert_eq!(v.camera.cplane, crate::camera::CPLANE_FRONT, "{name}");
+            let [r, u, e] = v.camera.view_axes();
+            assert!(
+                near(r, right) && near(u, up) && near(e, eye),
+                "{name}: {r:?} {u:?} {e:?}"
+            );
+        }
         typed(&mut a, "SetView TwoPointPerspective\n");
         assert!(
             last(&a).contains("TwoPointPerspective is not implemented"),

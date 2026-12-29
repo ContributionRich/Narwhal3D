@@ -966,6 +966,19 @@ mod tests {
         );
         assert!(a.hud.chrome_state.dock_open);
         assert_eq!((layers(&a), steps(&a)), (count, n), "nothing created");
+        // Properties shows the Properties panel the same way (no Undo step).
+        a.set_dock_open(false);
+        typed(&mut a, "Properties\n");
+        assert_eq!(a.prompt(), "Command:");
+        assert!(!last(&a).starts_with("Unknown command"), "{}", last(&a));
+        assert_eq!(
+            a.hud.chrome_state.dock_tab,
+            narwhal_host_chrome::DockTab::Properties,
+            "{}",
+            last(&a)
+        );
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(steps(&a), n);
         typed(&mut a, "-Layer\n");
         assert!(
             last(&a).starts_with("Name of the new layer (Enter to end) ( Rename"),
