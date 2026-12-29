@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525) and MoveCrv (#1526): stepped
+//! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
+//! (#1561), Match (#1562) and OrientCrvToEdge (#1563): stepped
 //! commands run by the host inside `shape_cmds` (its `Stage::Step`); the exact geometry is
 //! `step_geom`. Every run that changes the document is ONE Undo record.
 //!
@@ -15,7 +16,15 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 4] = ["ArraySrf", "Bounce", "ContinueCurve", "MoveCrv"];
+pub(super) const NAMES: [&str; 7] = [
+    "ArraySrf",
+    "Bounce",
+    "ContinueCurve",
+    "MoveCrv",
+    "Crv2View",
+    "Match",
+    "OrientCrvToEdge",
+];
 
 /// Does `name` run here (`ArraySrf` / `Bounce` first take objects through `Objects`)?
 pub(super) fn is_step(name: &str) -> bool {
@@ -33,8 +42,13 @@ pub(super) enum Ask {
     /// Bounce: ray start, then a point on its direction.
     Start,
     Direction,
-    /// ContinueCurve / MoveCrv: the curve.
+    /// ContinueCurve / MoveCrv / Crv2View / Match: the (first) curve.
     Curve,
+    /// Crv2View: the second curve; Match: the curve to match.
+    Second,
+    /// OrientCrvToEdge: the surface, picked near the edge; then points along it.
+    EdgeSrf,
+    EdgePt,
     /// ContinueCurve: the next control point.
     Next,
     /// MoveCrv: the point to move from, then to.
@@ -54,6 +68,7 @@ pub(super) struct State {
     at_start: bool,
     points: Vec<P3>,
     from: P3,
+    edge: Option<super::crv_match::Edge>,
 }
 
 impl Default for State {
@@ -69,6 +84,7 @@ impl Default for State {
             at_start: false,
             points: Vec::new(),
             from: [0.0; 3],
+            edge: None,
         }
     }
 }
@@ -82,6 +98,9 @@ pub(super) struct Sticky {
     arrow: f64,
     end_only: bool,
     copy: bool,
+    continuity: super::crv_match::Continuity,
+    orient_copy: bool,
+    flip: bool,
 }
 
 impl Default for Sticky {
@@ -94,6 +113,11 @@ impl Default for Sticky {
             arrow: 0.0,
             end_only: false,
             copy: false,
+            // OURS: Tangency is offered first.
+            continuity: super::crv_match::Continuity::Tangency,
+            // OURS: OrientCrvToEdge copies by default, on the normal's side.
+            orient_copy: true,
+            flip: false,
         }
     }
 }
@@ -148,6 +172,26 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         Ask::Curve if name == "MoveCrv" => {
             format!("Select the polyline segment to move {}", move_opts())
         }
+        Ask::Curve if name == "Crv2View" => "Select the first curve ( Direction  SubCrv )".into(),
+        Ask::Second if name == "Crv2View" => "Select the second curve ( Direction  SubCrv )".into(),
+        Ask::Curve if name == "OrientCrvToEdge" => format!(
+            "Select a curve near an end ( Copy={}  ReverseCurve  SubCrv )",
+            yes(s.orient_copy)
+        ),
+        Ask::EdgeSrf => "Select a surface near the target edge".into(),
+        Ask::EdgePt => format!(
+            "Point on the edge ( Copy={}  FlipSurface={} ). Press Enter when done",
+            yes(s.orient_copy),
+            yes(s.flip)
+        ),
+        Ask::Curve if name == "Match" => {
+            "Select an open curve to change, near the end to match ( SurfaceEdge )".into()
+        }
+        Ask::Second => format!(
+            "Select the curve to match ( Continuity={}  PreserveOtherEnd  AverageCurves  Join  \
+             Merge )",
+            s.continuity.word()
+        ),
         Ask::Curve => "Select an open curve near an end ( SubCrv )".into(),
         Ask::Next => {
             "Next point ( Sharp  Close  AutoClose  PersistentClose  Undo ). Press Enter when done"
@@ -160,7 +204,7 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
 
 pub(super) fn kind(ask: &Ask) -> StepKind {
     match ask {
-        Ask::Surface | Ask::Curve => StepKind::Objects,
+        Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => StepKind::Objects,
         Ask::CountU | Ask::CountV => StepKind::Number,
         _ => StepKind::Point,
     }
@@ -219,6 +263,47 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
         }
         "ContinueCurve" => {
             for k in ["Close", "AutoClose", "PersistentClose", "SubCrv"] {
+                if is(k) {
+                    return not_yet(k);
+                }
+            }
+        }
+        "Crv2View" => {
+            for k in ["Direction", "SubCrv"] {
+                if is(k) {
+                    return not_yet(k);
+                }
+            }
+        }
+        "OrientCrvToEdge" => {
+            if is("Copy") {
+                s.orient_copy = value.map_or(!s.orient_copy, |v| v.eq_ignore_ascii_case("Yes"));
+                return Ok(true);
+            }
+            if is("FlipSurface") {
+                s.flip = value.map_or(!s.flip, |v| v.eq_ignore_ascii_case("Yes"));
+                return Ok(true);
+            }
+            for k in ["ReverseCurve", "SubCrv"] {
+                if is(k) {
+                    return not_yet(k);
+                }
+            }
+        }
+        "Match" => {
+            if is("Continuity") {
+                let v = value.ok_or("Match: type Continuity=Position, Tangency or Curvature")?;
+                s.continuity = super::crv_match::Continuity::parse(v)
+                    .ok_or("Match: Continuity is Position, Tangency or Curvature")?;
+                return Ok(true);
+            }
+            for k in [
+                "SurfaceEdge",
+                "PreserveOtherEnd",
+                "AverageCurves",
+                "Join",
+                "Merge",
+            ] {
                 if is(k) {
                     return not_yet(k);
                 }
@@ -322,7 +407,8 @@ impl App {
                     self.array_srf_run(n)
                 }
             }
-            Ask::Surface | Ask::Curve => {
+            Ask::EdgePt if word.is_empty() => self.orient_edge_finish(),
+            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => {
                 if word.is_empty() {
                     return self.shapec_end(format!("{name} cancelled"), false);
                 }
@@ -360,7 +446,7 @@ impl App {
             return Changed::default();
         };
         match ask {
-            Ask::Surface | Ask::Curve => {
+            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
                 };
@@ -379,6 +465,9 @@ impl App {
     fn step_object(&mut self, id: String, near: Option<P3>) -> Changed {
         let (name, st) = self.step_state().expect("running");
         let ask = st.ask.clone();
+        if ask == Ask::EdgeSrf {
+            return self.orient_edge_surface(id, near);
+        }
         if ask == Ask::Surface {
             let faces = match self.step_faces(name, &id) {
                 Ok(f) => f,
@@ -402,7 +491,13 @@ impl App {
             return self.step_say(format!("{name}: '{label}' is not a curve"));
         };
         let c = c.clone();
-        if name == "ContinueCurve" && sg::is_closed(&c) {
+        if ask == Ask::Second {
+            return match name {
+                "Crv2View" => self.crv2view_run(id, c),
+                _ => self.match_run(id, c),
+            };
+        }
+        if matches!(name, "ContinueCurve" | "Match") && sg::is_closed(&c) {
             return self.step_say(format!("{name}: '{label}' is closed; select an open curve"));
         }
         if name == "MoveCrv" && c.order != 2 {
@@ -424,10 +519,11 @@ impl App {
         let st = self.step_state().expect("running").1;
         st.curve = Some((id, c));
         st.at_start = at_start;
-        st.ask = if name == "MoveCrv" {
-            Ask::From
-        } else {
-            Ask::Next
+        st.ask = match name {
+            "MoveCrv" => Ask::From,
+            "Crv2View" | "Match" => Ask::Second,
+            "OrientCrvToEdge" => Ask::EdgeSrf,
+            _ => Ask::Next,
         };
         self.step_say(String::new())
     }
@@ -455,6 +551,12 @@ impl App {
                 st.ask = Ask::To;
             }
             Ask::To => return self.move_crv_run(p),
+            Ask::EdgePt => {
+                st.points.push(p);
+                if !self.shapec_sticky.step.orient_copy {
+                    return self.orient_edge_finish();
+                }
+            }
             _ => {}
         }
         self.step_say(String::new())
@@ -647,6 +749,179 @@ impl App {
             } else {
                 "the segment"
             }
+        ))
+    }
+
+    /// OrientCrvToEdge: the surface picked near its edge (`near`, the pick point).
+    fn orient_edge_surface(&mut self, id: String, near: Option<P3>) -> Changed {
+        const CMD: &str = "OrientCrvToEdge";
+        let faces = match self.step_faces(CMD, &id) {
+            Ok(f) => f,
+            Err(e) => return self.step_say(e),
+        };
+        if faces.len() != 1 || !faces[0].outer_loop.is_empty() || !faces[0].inner_loops.is_empty() {
+            return self.step_say(format!(
+                "{CMD}: select one untrimmed surface -- trimmed and polysurface edges are \
+                 not implemented yet"
+            ));
+        }
+        let Some(q) = near else {
+            return self.step_say(format!(
+                "{CMD}: pick the surface near the edge, or type \
+                 its name and a point near the edge"
+            ));
+        };
+        let Some(e) = super::crv_match::nearest_edge(&faces[0].surface, q) else {
+            return self.step_say(format!("{CMD}: the surface has invalid data"));
+        };
+        let st = self.step_state().expect("running").1;
+        st.surface = Some(id);
+        st.edge = Some(e);
+        st.ask = Ask::EdgePt;
+        self.step_say(String::new())
+    }
+
+    fn orient_edge_finish(&mut self) -> Changed {
+        let made = self.orient_edge_make();
+        self.step_finish(made)
+    }
+
+    fn orient_edge_make(&mut self) -> Result<String, String> {
+        const CMD: &str = "OrientCrvToEdge";
+        let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
+        let (id, c) = st.curve.clone().ok_or("no curve")?;
+        let sid = st.surface.clone().ok_or("no surface")?;
+        let e = st.edge.ok_or("no edge")?;
+        if st.points.is_empty() {
+            return Err(format!("{CMD}: no point on the edge was picked"));
+        }
+        let face = self.step_faces(CMD, &sid)?.remove(0);
+        let s = self.shapec_sticky.step;
+        let cplane = self.scene.camera().cplane;
+        let maps = super::crv_match::orient_to_edge(
+            &c,
+            st.at_start,
+            &face.surface,
+            e,
+            &st.points,
+            s.flip,
+            &cplane,
+        )
+        .map_err(|e| format!("{CMD}: {e}"))?;
+        let placed = |m: &[f64; 16]| {
+            let mut g = Geometry::Curve(c.clone());
+            crate::geom::transform(&mut g, m).map(|_| g)
+        };
+        if !s.orient_copy {
+            let g = placed(&maps[0]).map_err(|e| format!("{CMD}: {e}"))?;
+            self.history
+                .modify(&mut self.scene.doc, std::slice::from_ref(&id), |out| {
+                    *out = g.clone();
+                    Ok(())
+                })
+                .map_err(|e| format!("{CMD}: {e}"))?;
+            return Ok(format!("{CMD}: the curve was moved onto the edge"));
+        }
+        let layer = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == id)
+            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+        let made: Vec<Geometry> = maps
+            .iter()
+            .map(placed)
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("{CMD}: {e}"))?;
+        let k = made.len();
+        let names = self.publish_curves("Curve", made, vec![layer; k], &[])?;
+        Ok(format!("{CMD}: created {}", names.join(", ")))
+    }
+
+    fn crv2view_run(&mut self, second: String, c2: NurbsCurve) -> Changed {
+        let made = self.crv2view_make(second, c2);
+        self.step_finish(made)
+    }
+
+    /// Crv2View: each planar curve extruded along its own plane normal, both ways, and the
+    /// two exact extrusions sectioned by the exact kernel (`intersect::surface_surface`).
+    fn crv2view_make(&mut self, second: String, c2: NurbsCurve) -> Result<String, String> {
+        const CMD: &str = "Crv2View";
+        let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
+        let (first, c1) = st.curve.clone().ok_or("no curve")?;
+        if first == second {
+            return Err(format!("{CMD}: select two different curves"));
+        }
+        let plane = |c: &NurbsCurve, which: &str| {
+            super::crv_match::plane_normal(c).ok_or(format!(
+                "{CMD}: the {which} curve is straight or not planar; a Direction for it is \
+                 not implemented yet"
+            ))
+        };
+        let (n1, n2) = (plane(&c1, "first")?, plane(&c2, "second")?);
+        let x = [
+            n1[1] * n2[2] - n1[2] * n2[1],
+            n1[2] * n2[0] - n1[0] * n2[2],
+            n1[0] * n2[1] - n1[1] * n2[0],
+        ];
+        if (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() < 1e-6 {
+            return Err(format!("{CMD}: the two curves lie in parallel planes"));
+        }
+        // OURS: twice the size of both curves together covers either extrusion's reach.
+        let reach = 2.0 * super::crv_match::span_of(&[&c1, &c2]);
+        let a = super::crv_match::extrusion_recipe(&c1, n1, reach);
+        let b = super::crv_match::extrusion_recipe(&c2, n2, reach);
+        let curves =
+            super::intersect::surface_surface(&a, &b).map_err(|e| format!("{CMD}: {e}"))?;
+        if curves.is_empty() {
+            return Err(format!("{CMD}: the curves' extrusions do not meet"));
+        }
+        let layer = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == first)
+            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+        let k = curves.len();
+        let made = self.publish_curves(
+            "Curve",
+            curves.into_iter().map(Geometry::Curve).collect(),
+            vec![layer; k],
+            &[],
+        )?;
+        Ok(format!("{CMD}: created {}", made.join(", ")))
+    }
+
+    fn match_run(&mut self, target: String, t: NurbsCurve) -> Changed {
+        let made = self.match_make(target, t);
+        self.step_finish(made)
+    }
+
+    /// Match: the picked end's control points moved exactly (`crv_match::match_end`).
+    fn match_make(&mut self, target: String, t: NurbsCurve) -> Result<String, String> {
+        const CMD: &str = "Match";
+        let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
+        let (id, c) = st.curve.clone().ok_or("no curve")?;
+        if id == target {
+            return Err(format!(
+                "{CMD}: matching a curve to itself is not implemented yet"
+            ));
+        }
+        let cont = self.shapec_sticky.step.continuity;
+        let out = super::crv_match::match_end(&c, st.at_start, &t, cont)
+            .map_err(|e| format!("{CMD}: {e}"))?;
+        self.history
+            .modify(&mut self.scene.doc, std::slice::from_ref(&id), |g| {
+                *g = Geometry::Curve(out.clone());
+                Ok(())
+            })
+            .map_err(|e| format!("{CMD}: {e}"))?;
+        Ok(format!(
+            "{CMD}: the {} matched with {} continuity",
+            if st.at_start { "start" } else { "end" },
+            cont.word()
         ))
     }
 }
@@ -863,6 +1138,223 @@ mod tests {
             vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0; 3]]
         );
         assert!(super::super::step_geom::is_closed(&curve(&a, &l)));
+    }
+
+    /// Match on the picked END (the typed point is nearer it), Curvature continuity: the end
+    /// lands exactly on the target's start; the start never moves; one Undo restores it;
+    /// options with no implementation say so and change nothing.
+    #[test]
+    fn match_moves_the_picked_end_onto_the_target_in_one_undo() {
+        let mut a = app();
+        let src = [
+            [0.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [6.0, -1.0, 0.0],
+            [9.0, 2.0, 0.0],
+            [11.0, 1.0, 0.0],
+        ];
+        let c = add(
+            &mut a,
+            Geometry::Curve(crate::app::curve_cmds::control_point_curve(&src, 3)),
+        );
+        let t = add(
+            &mut a,
+            Geometry::Curve(crate::app::curve_cmds::control_point_curve(
+                &[
+                    [12.0, 0.0, 0.0],
+                    [14.0, 2.0, 0.0],
+                    [15.0, 5.0, 0.0],
+                    [15.0, 8.0, 0.0],
+                ],
+                3,
+            )),
+        );
+        let before = curve(&a, &c);
+        typed(
+            &mut a,
+            &format!("Match\n{c} 10,1,0\nJoin\nContinuity=Wobbly\nContinuity=Curvature\n{t}\n"),
+        );
+        assert!(said(&a, "Match: Join is not implemented yet"));
+        assert!(said(
+            &a,
+            "Match: Continuity is Position, Tangency or Curvature"
+        ));
+        assert!(
+            said(&a, "Match: the end matched with Curvature continuity"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let p = cvs(&curve(&a, &c));
+        assert!(close(p[4], [12.0, 0.0, 0.0]), "{p:?}");
+        assert!(
+            close(p[0], src[0]) && close(p[1], src[1]),
+            "the start stays: {p:?}"
+        );
+        // G1: the second-last control point is on the target's tangent line, behind it.
+        assert!(
+            p[3][0] < 12.0 && (p[3][0] - 12.0 - p[3][1]).abs() < 1e-12,
+            "{p:?}"
+        );
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(curve(&a, &c), before);
+        // A closed curve is refused by name.
+        let o = add(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0; 3],
+            ])),
+        );
+        typed(&mut a, &format!("Match\n{o}\n"));
+        assert!(said(&a, "is closed; select an open curve"));
+    }
+
+    /// Crv2View: a circle r = 5 in the XY plane and a polyline in the XZ plane whose first
+    /// segment is z = x / 2 give the exact section of a cylinder and a plane -- every
+    /// point on x^2 + y^2 = 25 and z = x / 2. Inputs stay; one Undo removes the result.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn crv2view_is_the_exact_section_of_the_two_extrusions() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let circle = a.scene.doc.objects[0].id_string();
+        let pl = add(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[
+                [-10.0, 0.0, -5.0],
+                [10.0, 0.0, 5.0],
+                [10.0, 0.0, 8.0],
+            ])),
+        );
+        typed(
+            &mut a,
+            &format!("Crv2View\nDirection\n{circle}\n{circle}\n"),
+        );
+        assert!(said(&a, "Crv2View: Direction is not implemented yet"));
+        assert!(said(&a, "Crv2View: select two different curves"));
+        typed(&mut a, &format!("Crv2View\n{circle}\n{pl}\n"));
+        assert!(
+            said(&a, "Crv2View: created"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let made = match &a.scene.doc.objects[2].geometry {
+            Geometry::Curve(c) => c.clone(),
+            g => panic!("{g:?}"),
+        };
+        let n = narwhal_pure_core::nearest::Nurbs::new(
+            made.order,
+            &made.knots,
+            &made.cvs,
+            made.rational,
+        )
+        .unwrap();
+        let (t0, t1) = n.domain();
+        for k in 0..=40 {
+            let p = n.point(t0 + (t1 - t0) * f64::from(k) / 40.0);
+            assert!((p[0] * p[0] + p[1] * p[1] - 25.0).abs() < 1e-6, "{p:?}");
+            assert!((p[2] - 0.5 * p[0]).abs() < 1e-6, "{p:?}");
+        }
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        // Two curves in parallel planes: refused, nothing changes.
+        let up = add(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[
+                [0.0, 0.0, 3.0],
+                [1.0, 0.0, 3.0],
+                [1.0, 1.0, 3.0],
+            ])),
+        );
+        typed(&mut a, &format!("Crv2View\n{circle}\n{up}\n"));
+        assert!(said(
+            &a,
+            "Crv2View: the two curves lie in parallel planes; nothing changed"
+        ));
+        assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    /// OrientCrvToEdge onto the edge y = 0 of the plane z = 0: the picked end lands on each
+    /// point, the curve leaves the edge across the surface (+y) and its plane becomes
+    /// perpendicular to the edge (x = const). Both copies are ONE Undo record; FlipSurface
+    /// puts it on the other side; a curve already on the edge keeps its placement.
+    #[test]
+    fn orient_crv_to_edge_places_exact_copies_on_the_edge() {
+        let mut a = app();
+        let srf = add(&mut a, plane(0.0, 4.0, 6.0));
+        let src = [[10.0, 10.0, 5.0], [10.0, 13.0, 5.0], [12.0, 13.0, 5.0]];
+        let c = add(&mut a, Geometry::Curve(crate::geom::polyline(&src)));
+        typed(
+            &mut a,
+            &format!(
+                "OrientCrvToEdge\nReverseCurve\n{c} 10,10.5,5\n{srf} 2,0.1,0\n1,0,0\n3,0,0\n\n"
+            ),
+        );
+        assert!(said(
+            &a,
+            "OrientCrvToEdge: ReverseCurve is not implemented yet"
+        ));
+        assert!(
+            said(&a, "OrientCrvToEdge: created"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        let copy = |a: &App, k: usize| match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => cvs(c),
+            g => panic!("{g:?}"),
+        };
+        let first = copy(&a, 2);
+        for (k, x) in [(2, 1.0), (3, 3.0)] {
+            let p = copy(&a, k);
+            assert!(
+                close(p[0], [x, 0.0, 0.0]) && close(p[1], [x, 3.0, 0.0]),
+                "{p:?}"
+            );
+            assert!(
+                (p[2][0] - x).abs() < 1e-12 && (p[2][1] - 3.0).abs() < 1e-12,
+                "{p:?}"
+            );
+            assert!((p[2][2].abs() - 2.0).abs() < 1e-12, "{p:?}");
+        }
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 2, "one Undo removes both copies");
+        // FlipSurface: the other side of the surface.
+        typed(
+            &mut a,
+            &format!("OrientCrvToEdge\n{c} 10,10.5,5\n{srf} 2,0.1,0\nFlipSurface\n1,0,0\n\n"),
+        );
+        let flipped = copy(&a, 2);
+        assert!(close(flipped[1], [1.0, 3.0, 0.0]), "{flipped:?}");
+        assert!(
+            (flipped[2][2] + first[2][2]).abs() < 1e-12,
+            "{flipped:?} {first:?}"
+        );
+        typed(&mut a, "OrientCrvToEdge\nFlipSurface\n\n");
+        // A curve already on the edge keeps its placement: the copy is a pure translation.
+        let on = a.scene.doc.objects[2].id_string();
+        typed(
+            &mut a,
+            &format!("OrientCrvToEdge\n{on} 1,0.1,0\n{srf} 2,0.1,0\n3,0,0\n\n"),
+        );
+        let moved = copy(&a, 3);
+        for (p, q) in moved.iter().zip(&flipped) {
+            assert!(close(*p, [q[0] + 2.0, q[1], q[2]]), "{moved:?} {flipped:?}");
+        }
+        // Copy=No moves the original itself and ends at the first point.
+        typed(
+            &mut a,
+            &format!("OrientCrvToEdge\nCopy=No\n{c} 10,10.5,5\n{srf} 2,0.1,0\n2,0,0\n"),
+        );
+        assert!(said(
+            &a,
+            "OrientCrvToEdge: the curve was moved onto the edge"
+        ));
+        assert!(close(cvs(&curve(&a, &c))[0], [2.0, 0.0, 0.0]));
+        assert_eq!(a.scene.doc.objects.len(), 4);
     }
 
     #[test]
