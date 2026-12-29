@@ -26,6 +26,7 @@ A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand. See
 
 ### All changes
 
+- **External MCP launcher on macOS:** `narwhal-automation --mcp-launch` now resolves a macOS app bundle (root `Contents/`, executables in `Contents/MacOS/`, manifest under `Resources/packaging/`) and a staged `runtime/macos-<arch>/bin/` tree. It exports `.dylib` core names, starts the private host without handing over to the welcome window, and keeps the inherited AF_UNIX channel on macOS.
 - **Mesh (native host):** a new polygon mesh from each selected surface, polysurface or exact solid, at a typed density (0 fewer to 1 more polygons) or a MaxDistance from the surface; the original stays, a solid's mesh is closed, one Undo step.
 - **ReduceMesh (native host):** fewer polygons for the selected meshes by a typed percent, by quadric-error edge collapse that keeps naked-edge vertices in place and closed meshes closed; PlanarOnly reduces flat regions only. The result is triangles. One Undo step.
 - **MeshToNURB (native host):** each selected mesh as one polysurface of a NURBS surface per face (a triangle collapses one side into a point), tagged mesh-derived so it is never taken for exact geometry; the mesh stays, one Undo step. TrimTriangularFaces=Yes and UseNgons=Yes are not implemented yet.

@@ -100,8 +100,9 @@ fn valid_version(version: &str) -> bool {
 }
 
 /// Product version from the explicit environment, else the packaged release
-/// manifest under `root`, else `source-unversioned`. The manifest read is
-/// capped at [`MAX_MANIFEST`] bytes.
+/// manifest under `root`, else `source-unversioned`. A macOS app bundle root is
+/// its `Contents/` folder, so the manifest is also looked up under `Resources/`.
+/// The manifest read is capped at [`MAX_MANIFEST`] bytes.
 pub fn product_version(
     root: &Path,
     environ: &BTreeMap<String, String>,
@@ -112,10 +113,15 @@ pub fn product_version(
         }
         return Ok(version.clone());
     }
-    let manifest = root.join("packaging/release-manifest.json");
-    if !manifest.is_file() {
+    let manifest = [
+        root.join("packaging/release-manifest.json"),
+        root.join("Resources/packaging/release-manifest.json"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file());
+    let Some(manifest) = manifest else {
         return Ok("source-unversioned".to_owned());
-    }
+    };
     let bytes = read_capped(&manifest)?;
     if bytes.len() > MAX_MANIFEST {
         return Err(ERR_INVALID_MANIFEST);
@@ -212,6 +218,19 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// The directory holding the resolved native executables. A macOS app bundle is
+/// rooted at `Contents/` with both `narwhal-host` and `narwhal-automation` in
+/// `Contents/MacOS`; staged development and packaged runtimes use
+/// `runtime/<key>/bin`. The server path is fixed and trusted by resolution.
+pub fn runtime_bin_dir(runtime: &RuntimePlan) -> PathBuf {
+    let bundle_bin = runtime.root.join("MacOS");
+    if runtime.key.starts_with("macos-") && runtime.server.parent() == Some(bundle_bin.as_path()) {
+        bundle_bin
+    } else {
+        runtime.root.join("runtime").join(&runtime.key).join("bin")
+    }
+}
+
 /// Build the sanitized environment for the private visible application.
 ///
 /// No inherited provider tokens, `PYTHONPATH`, `LD_PRELOAD`, shell hooks,
@@ -268,7 +287,7 @@ pub fn application_environment(
             env.set(key, value.clone());
         }
     }
-    let bin_dir = runtime.root.join("runtime").join(&runtime.key).join("bin");
+    let bin_dir = runtime_bin_dir(runtime);
     let path_val = if windows {
         let sys_root = environ
             .get("SYSTEMROOT")
@@ -299,6 +318,9 @@ pub fn application_environment(
     env.set("NARWHAL3D_LOG_DIR", private("logs"));
     env.set("NARWHAL3D_VERSION", runtime.version.clone());
     env.set("NARWHAL3D_DEFER_FIRST_PRESENT", "1".to_owned());
+    // The launcher's private visible host is the app itself; never hand over to
+    // the welcome window installed beside it (macOS app bundles keep both together).
+    env.set("NARWHAL3D_NO_WELCOME", "1".to_owned());
     env.set("NARWHAL3D_STATUSBAR_HEIGHT", "37".to_owned());
     env.set("NARWHAL_AUTOMATION_OPT_IN", OPT_IN.to_owned());
     env.set("NARWHAL_AUTOMATION_ROOT", path_string(&runtime.root));
@@ -323,10 +345,14 @@ pub fn application_environment(
         "linux-arm64" => "aarch64-unknown-linux-gnu",
         "windows-x86_64" => "x86_64-pc-windows-msvc",
         "windows-arm64" => "aarch64-pc-windows-msvc",
+        "macos-x86_64" => "x86_64-apple-darwin",
+        "macos-arm64" => "aarch64-apple-darwin",
         _ => return Err(ERR_UNSUPPORTED_PLATFORM),
     };
     let (prefix, suffix) = if windows {
         ("", ".dll")
+    } else if runtime.key.starts_with("macos-") {
+        ("lib", ".dylib")
     } else {
         ("lib", ".so")
     };
@@ -374,17 +400,23 @@ pub fn application_environment(
 /// The native host (`narwhal-host`) candidates for `key` under `root`, in the
 /// welcome launcher's order (native/welcome/src/launch.rs `native_host`): the
 /// development build staged in `artifacts/narwhal_host/<key>/`, else the
-/// packaged `runtime/<key>/bin/`. No Blender runtime is ever a candidate.
+/// packaged `runtime/<key>/bin/`. A macOS app bundle is rooted at `Contents/`
+/// and keeps `narwhal-host` in `Contents/MacOS/`. No Blender runtime is ever a
+/// candidate.
 pub fn native_host_candidates(root: &Path, key: &str) -> Vec<PathBuf> {
     let exe = if is_windows_key(key) {
         "narwhal-host.exe"
     } else {
         "narwhal-host"
     };
-    vec![
+    let mut candidates = vec![
         root.join("artifacts/narwhal_host").join(key).join(exe),
         root.join("runtime").join(key).join("bin").join(exe),
-    ]
+    ];
+    if key.starts_with("macos-") {
+        candidates.push(root.join("MacOS").join(exe));
+    }
+    candidates
 }
 
 /// Resolve the fixed native runtime: the bundled automation server (same
@@ -401,12 +433,16 @@ pub fn resolve_native_runtime(
     } else {
         "narwhal-automation"
     };
-    let server = executable(&[
+    let mut server_candidates = vec![
         root.join("runtime").join(key).join("bin").join(server_name),
         root.join("artifacts/automation")
             .join(key)
             .join(server_name),
-    ])?;
+    ];
+    if key.starts_with("macos-") {
+        server_candidates.push(root.join("MacOS").join(server_name));
+    }
+    let server = executable(&server_candidates)?;
     let app = executable(&native_host_candidates(&root, key))?;
     let version = product_version(&root, environ)?;
     Ok(RuntimePlan {
@@ -1369,5 +1405,142 @@ mod tests {
             native_application_environment(&win, private, 7, "abc", &environ, false, ';'),
             Err(ERR_UNSUPPORTED_PLATFORM)
         );
+    }
+
+    #[test]
+    fn macos_app_bundle_resolves_contents_runtime_and_dylibs() {
+        let root = TempRoot::new("macos-bundle");
+        let contents = root.path("Narwhal 3D.app/Contents");
+        let contents_rel = contents
+            .strip_prefix(&root.0)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let c = |rel: &str| format!("{contents_rel}/{rel}");
+        touch_executable(&root, &c("MacOS/narwhal-automation"));
+        touch_executable(&root, &c("MacOS/narwhal-host"));
+        touch_executable(&root, &c("MacOS/libnarwhal_pure_core.dylib"));
+        touch(&root, &c("MacOS/narwhal-document-core"), b"");
+        touch(
+            &root,
+            &c("Resources/packaging/release-manifest.json"),
+            br#"{"identity":{"source_revision":"test","version":"0.5.0-test"}}"#,
+        );
+        let resolved = std::fs::canonicalize(&contents).unwrap();
+        let plan = resolve_native_runtime(&contents, "macos-arm64", &env_of(&[])).unwrap();
+        assert_eq!(plan.root, resolved);
+        assert_eq!(plan.app, resolved.join("MacOS/narwhal-host"));
+        assert_eq!(plan.server, resolved.join("MacOS/narwhal-automation"));
+        assert_eq!(plan.bootstrap, PathBuf::new());
+        assert_eq!(plan.version, "0.5.0-test");
+        assert_eq!(
+            product_version(&contents, &env_of(&[])).unwrap(),
+            "0.5.0-test"
+        );
+
+        let environ = env_of(&[
+            ("HOME", "/Users/example"),
+            ("TMPDIR", "/private/tmp/user"),
+            ("OPENAI_API_KEY", "secret"),
+            ("PYTHONPATH", "/evil"),
+            ("LD_LIBRARY_PATH", "/evil"),
+            ("NARWHAL3D_WELCOME_REQUEST", "/evil"),
+            ("NARWHAL_AUTOMATION_SERVER", "/evil"),
+        ]);
+        let private = root.path("private");
+        let pairs = application_environment(
+            &plan,
+            &private,
+            Some(7),
+            "ab".repeat(16).as_str(),
+            &environ,
+            None,
+            None,
+            None,
+            ':',
+        )
+        .unwrap();
+        assert_eq!(get(&pairs, "HOME"), Some("/Users/example"));
+        assert_eq!(
+            get(&pairs, "PATH"),
+            Some(format!("{}/MacOS:/usr/bin:/bin", path_string(&resolved)).as_str())
+        );
+        assert_eq!(
+            get(&pairs, "NARWHAL_AUTOMATION_ROOT"),
+            Some(path_string(&resolved).as_str())
+        );
+        assert_eq!(
+            get(&pairs, "NARWHAL_PURE_CORE"),
+            Some(path_string(&resolved.join("MacOS/libnarwhal_pure_core.dylib")).as_str())
+        );
+        assert_eq!(
+            get(&pairs, "NARWHAL_DOCUMENT_CORE"),
+            Some(path_string(&resolved.join("MacOS/narwhal-document-core")).as_str())
+        );
+        assert_eq!(get(&pairs, "NARWHAL3D_VERSION"), Some("0.5.0-test"));
+        assert_eq!(get(&pairs, "NARWHAL3D_NO_WELCOME"), Some("1"));
+        assert_eq!(get(&pairs, "NARWHAL_AUTOMATION_FD"), Some("7"));
+        for gone in [
+            "OPENAI_API_KEY",
+            "PYTHONPATH",
+            "LD_LIBRARY_PATH",
+            "NARWHAL3D_WELCOME_REQUEST",
+            "NARWHAL_AUTOMATION_SERVER",
+            "NARWHAL_SELECTION_CORE",
+        ] {
+            assert_eq!(get(&pairs, gone), None, "forbidden key leaked: {gone}");
+        }
+        let modeling =
+            native_application_environment(&plan, &private, 7, "abc", &environ, true, ':').unwrap();
+        assert_eq!(
+            get(&modeling, "NARWHAL_AUTOMATION_OPT_IN"),
+            Some(OPT_IN_MODELING)
+        );
+        assert_eq!(get(&modeling, "LD_LIBRARY_PATH"), None);
+    }
+
+    #[test]
+    fn macos_staged_runtime_uses_dylib_target_paths() {
+        let root = TempRoot::new("macos-staged");
+        touch_executable(&root, "runtime/macos-arm64/bin/narwhal-automation");
+        touch_executable(&root, "runtime/macos-arm64/bin/narwhal-host");
+        touch(
+            &root,
+            "native/pure_core/target/aarch64-apple-darwin/release/libnarwhal_pure_core.dylib",
+            b"",
+        );
+        let plan = resolve_native_runtime(&root.0, "macos-arm64", &env_of(&[])).unwrap();
+        let pairs = native_application_environment(
+            &plan,
+            &root.path("private"),
+            7,
+            "abc",
+            &env_of(&[("HOME", "/Users/example")]),
+            false,
+            ':',
+        )
+        .unwrap();
+        let resolved = root.resolved();
+        assert_eq!(
+            get(&pairs, "PATH"),
+            Some(
+                format!(
+                    "{}/runtime/macos-arm64/bin:/usr/bin:/bin",
+                    path_string(&resolved)
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            get(&pairs, "NARWHAL_PURE_CORE"),
+            Some(
+                path_string(
+                    &resolved
+                        .join("native/pure_core/target/aarch64-apple-darwin/release/libnarwhal_pure_core.dylib")
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(get(&pairs, "LD_LIBRARY_PATH"), None);
     }
 }
