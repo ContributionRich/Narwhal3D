@@ -586,3 +586,42 @@ fn c_abi_two_pass_maybe_uninit_and_pointer_guards() {
         ShowEdgesCountsV1::default()
     );
 }
+
+/// A square of two quads sharing an edge, the right one on vertices of its own: the
+/// shared edge is unwelded, the outline naked; welded, the shared edge is not shown. A
+/// third face on the shared edge makes it non-manifold.
+#[test]
+fn mesh_edges_naked_unwelded_and_non_manifold() {
+    use narwhal_pure_core::show_edges::{classify_mesh_edges, EdgeFilterMode, MeshEdgeClass};
+    let v = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [1., 0., 0.],
+        [2., 0., 0.],
+        [2., 1., 0.],
+        [1., 1., 0.],
+        [1., 0., 1.],
+    ];
+    let split = classify_mesh_edges(&v, &[[0, 1, 2, 3], [4, 5, 6, 7]]).unwrap();
+    let of =
+        |c: MeshEdgeClass, e: &[([u32; 2], MeshEdgeClass)]| e.iter().filter(|x| x.1 == c).count();
+    assert_eq!(of(MeshEdgeClass::Naked, &split), 6);
+    assert_eq!(of(MeshEdgeClass::Unwelded, &split), 1);
+    assert_eq!(split.len(), 7);
+    assert!(
+        split.contains(&([1, 2], MeshEdgeClass::Unwelded)),
+        "{split:?}"
+    );
+    let welded = classify_mesh_edges(&v, &[[0, 1, 2, 3], [1, 5, 6, 2]]).unwrap();
+    assert_eq!(welded.len(), 6);
+    assert!(welded.iter().all(|e| e.1 == MeshEdgeClass::Naked));
+    let fin = classify_mesh_edges(&v, &[[0, 1, 2, 3], [1, 5, 6, 2], [1, 2, 8, 8]]).unwrap();
+    assert_eq!(of(MeshEdgeClass::NonManifold, &fin), 1);
+    assert!(fin.contains(&([1, 2], MeshEdgeClass::NonManifold)));
+    assert!(MeshEdgeClass::Unwelded.shown_by(EdgeFilterMode::All));
+    assert!(!MeshEdgeClass::Unwelded.shown_by(EdgeFilterMode::Naked));
+    assert!(MeshEdgeClass::NonManifold.shown_by(EdgeFilterMode::NonManifold));
+    assert_eq!(classify_mesh_edges(&v, &[[0, 1, 99, 99]]), None);
+}

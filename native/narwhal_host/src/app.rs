@@ -125,6 +125,7 @@ mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
 mod shape_cmds;
+mod show_edges;
 mod showdir;
 mod simplify_crv;
 #[cfg(test)]
@@ -343,6 +344,8 @@ pub struct App {
     roundh_sticky: round_hole::Sticky,
     /// ShowDir's persistent direction display.
     showdir: showdir::ShowDir,
+    /// ShowEdges' persistent edge display.
+    show_edges: show_edges::ShowEdges,
     /// CurvatureGraph's persistent combs (#1443).
     curv_graph: curv_graph::CurvGraph,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
@@ -1084,7 +1087,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 290] = [
+pub const HOST_RUN_COMMANDS: [&str; 294] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1133,6 +1136,8 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "NetworkSrf",
     "ExtrudeCrvAlongCrv",
     "ShowDirOff",
+    "ShowEdges",
+    "ShowEdgesOff",
     "FitCrv",
     "LineThroughPt",
     "CurvatureGraph",
@@ -1235,6 +1240,7 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "TiltView",
     "ShowEnds",
     "MeshPolyline",
+    "PlanarMesh",
     "MeshTorus",
     "SelBox",
     "SelVolumeSphere",
@@ -1281,6 +1287,7 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "DupMeshEdge",
     "ExtractMeshFaces",
     "SwapMeshEdge",
+    "FillMeshHole",
     "Symmetry",
     "ExtendSrf",
     "MergeSrf",
@@ -1435,7 +1442,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 286] = [
+pub const HOST_DISPATCH_KEYS: [&str; 289] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1448,6 +1455,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 286] = [
     "dupmeshedge",
     "extractmeshfaces",
     "swapmeshedge",
+    "fillmeshhole",
     // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).
     "hidept",
     "showpt",
@@ -1508,6 +1516,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 286] = [
     "convert",
     "showdir",
     "showdiroff",
+    "showedges",
+    "showedgesoff",
     "curvaturegraph",
     "curvaturegraphoff",
     "fitcrv",
@@ -2246,6 +2256,7 @@ impl App {
             shapec_layer: None,
             roundh_sticky: Default::default(),
             showdir: Default::default(),
+            show_edges: Default::default(),
             curv_graph: Default::default(),
             selc: None,
             setc: None,
@@ -4170,6 +4181,7 @@ impl App {
 
     pub fn sync(&mut self) {
         self.showdir_refresh();
+        self.show_edges_refresh();
         self.curv_graph_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
@@ -4564,6 +4576,7 @@ impl App {
         // ShowDir's persistent arrows and a running curve tool's display wires (Dir's
         // arrows), in every view.
         let mut tool_wires = self.showdir.wires.clone();
+        tool_wires.extend(self.show_edges.wires.iter().cloned());
         tool_wires.extend(self.curv_graph.wires.iter().cloned());
         tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
         for line in tool_wires {

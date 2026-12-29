@@ -230,6 +230,8 @@ view +Curve1;CurvatureGraph;
 view CurvatureGraphOff
 view +Curve1;ShowDir;Esc
 view ShowDirOff
+view +Sheet1;ShowEdges;Esc
+view ShowEdgesOff
 view +Curve1;Domain
 view +Circle1;AreaMoments
 view Audit
@@ -336,6 +338,7 @@ exact +Circle1;PlanarSrf >> +*;DupBorder
 edit +Sheet1;CurveThroughSrfControlPt;0,10,0
 edit CageEdit;Curve1;;BoundingBox;;;
 edit Import $DIR/plate.obj >> +*;FillMeshHoles
+edit Import $DIR/plate.obj >> FillMeshHole;@1,1.5,0
 edit Import $DIR/plate.obj >> DupMeshHoleBoundary;1,1.5,0
 edit ExtractSubCrv;Rectangle1;-8,7.5,0;-7,7.5,0
 edit Line;-5,-6,0;-9,-6,0 >> MatchCrvDir;Line1;Line3
@@ -367,6 +370,7 @@ edit MeshTorus;0,0,0;3;1
 edit MeshEllipsoid;0,0,0;3,0,0;0,2,0;0,0,1;8;8
 edit MeshTruncatedCone;0,0,0;2;0,0,3;1;4;8
 edit +Rectangle1;MeshPolyline
+exact +Rectangle1;PlanarMesh
 view +Line1;ShowEnds;
 exact SrfControlPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,1
 exact-view +Line1;IGESExport;$DIR/x.igs

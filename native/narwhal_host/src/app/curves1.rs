@@ -88,6 +88,9 @@ mod show_ends;
 // RemoveMultiKnot (#91): a child module, so it shares this module's running-tool state.
 #[path = "remove_multi_knot.rs"]
 mod remove_multi_knot;
+// PlanarMesh (#1566): a child module, so it shares this module's running-tool state.
+#[path = "planar_mesh.rs"]
+mod planar_mesh;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
@@ -152,6 +155,7 @@ pub(super) enum Kind {
     DupMeshEdge,
     ExtractMeshFaces,
     SwapMeshEdge,
+    FillMeshHole,
     DupMeshHoleBoundary,
     SrfPtGrid,
     SrfControlPtGrid,
@@ -174,6 +178,7 @@ pub(super) enum Kind {
     TiltView,
     ShowEnds,
     MeshPolyline,
+    PlanarMesh,
     MeshTorus,
     SelBox,
     SelVolumeSphere,
@@ -198,7 +203,7 @@ pub(super) enum Kind {
     MeshToNURB,
 }
 
-const NAMES: [(&str, Kind); 74] = [
+const NAMES: [(&str, Kind); 76] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -229,6 +234,7 @@ const NAMES: [(&str, Kind); 74] = [
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
+    ("FillMeshHole", Kind::FillMeshHole),
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
@@ -251,6 +257,7 @@ const NAMES: [(&str, Kind); 74] = [
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
+    ("PlanarMesh", Kind::PlanarMesh),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
@@ -1028,6 +1035,8 @@ impl Kind {
             Kind::ShowEnds => r.show_ends.prompt(),
             // OURS prompt (#1455).
             Kind::MeshPolyline => "Select closed polylines to mesh:",
+            // DERIVED (help steps), OURS wording.
+            Kind::PlanarMesh => "Select closed planar curves to mesh:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -1075,9 +1084,11 @@ impl Kind {
             | Kind::Flow
             | Kind::Reparameterize
             | Kind::OrientOnCrv => "",
-            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge | Kind::DeleteFaces => {
-                ""
-            }
+            Kind::DupMeshEdge
+            | Kind::ExtractMeshFaces
+            | Kind::SwapMeshEdge
+            | Kind::FillMeshHole
+            | Kind::DeleteFaces => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid
             | Kind::SrfControlPtGrid
@@ -1102,7 +1113,11 @@ impl Kind {
     fn is_mesh_pick(self) -> bool {
         matches!(
             self,
-            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge | Kind::DeleteFaces
+            Kind::DupMeshEdge
+                | Kind::ExtractMeshFaces
+                | Kind::SwapMeshEdge
+                | Kind::FillMeshHole
+                | Kind::DeleteFaces
         )
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
@@ -1363,6 +1378,7 @@ impl App {
                 return Some(self.show_ends_objects(&ids));
             }
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
+            Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
             }
@@ -1925,6 +1941,7 @@ impl App {
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
+            Kind::PlanarMesh => self.planar_mesh(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
                 self.mesh_from_lines(&ids, s)

@@ -186,6 +186,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshPlane", "Draw a rectangular quad mesh plane from two corners with XCount by YCount faces."),
     ("MeshFromLines", "Make one mesh from line segments: each closed region of 3 or 4 lines becomes a face."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
+    ("PlanarMesh", "Make a flat mesh of the area closed planar curves enclose (inner curves are holes)."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
@@ -349,6 +350,9 @@ pub const HELP: &[(&str, &str)] = &[
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
     ("Stretch", "Make the part of objects between two planes longer or shorter."),
     ("SwapMeshEdge", "Flip the shared diagonal between two mesh triangles."),
+    ("ShowEdges", "Show the naked, non-manifold or all edges of surfaces, solids and meshes."),
+    ("ShowEdgesOff", "Turn off the edge display of ShowEdges."),
+    ("FillMeshHole", "Fill the one mesh hole whose border edge you pick."),
     ("SwapView", "Exchange the views of the active viewport and another one."),
     ("SrfSeam", "Move the seam of a closed surface to a picked location."),
     (

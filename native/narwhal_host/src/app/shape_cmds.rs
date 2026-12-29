@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 31] = [
+pub(super) const NAMES: [&str; 33] = [
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -53,6 +53,8 @@ pub(super) const NAMES: [&str; 31] = [
     "RotateHole",
     "ShowDir",
     "ShowDirOff",
+    "ShowEdges",
+    "ShowEdgesOff",
     "FitCrv",
     "Convert",
     "Boss",
@@ -412,6 +414,9 @@ impl App {
         if name == "ShowDirOff" {
             return Some(self.showdir_off());
         }
+        if name == "ShowEdgesOff" {
+            return Some(self.show_edges_off());
+        }
         if name == "CurvatureGraphOff" {
             return Some(self.curv_graph_off());
         }
@@ -425,6 +430,10 @@ impl App {
         }
         if name == "ShowDir" && !picked.is_empty() {
             let msg = self.showdir_add(&picked);
+            return Some(self.shapec_end(msg, false));
+        }
+        if name == "ShowEdges" && !picked.is_empty() {
+            let msg = self.show_edges_add(&picked);
             return Some(self.shapec_end(msg, false));
         }
         if name == "SimplifyCrv" && !picked.is_empty() {
@@ -508,6 +517,11 @@ impl App {
                 "Select objects to remap. Press Enter when done".to_string()
             }
             ("ShowDir", Stage::Objects) => super::dir::SHOW_PROMPT.to_string(),
+            ("ShowEdges", Stage::Objects) => format!(
+                "Select surfaces, polysurfaces, solids or meshes for edge display {}. \
+                 Press Enter when done",
+                self.show_edges_options()
+            ),
             ("NetworkSrf", Stage::Objects) if r.picked.is_empty() => {
                 super::netsrf::PROMPT_PICK.to_string()
             }
@@ -796,6 +810,13 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if !word.is_empty() && name == "ShowEdges" {
+                    if let Err(e) = self.show_edges_option(word) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() && name == "CurvatureGraph" {
                     if let Err(e) = self.curv_graph_option(word) {
                         self.hud.cmd.message(e);
@@ -888,6 +909,11 @@ impl App {
                 if name == "ShowDir" {
                     let picked = r.picked.clone();
                     let msg = self.showdir_add(&picked);
+                    return self.shapec_end(msg, false);
+                }
+                if name == "ShowEdges" {
+                    let picked = r.picked.clone();
+                    let msg = self.show_edges_add(&picked);
                     return self.shapec_end(msg, false);
                 }
                 r.stage = match name {
