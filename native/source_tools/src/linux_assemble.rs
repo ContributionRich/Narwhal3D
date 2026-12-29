@@ -870,6 +870,9 @@ pub fn stage_native_payload(
     let native_target = app_root.join(NATIVE_COMPONENT_RELATIVE);
     mkdir(&native_target)?;
     for name in NATIVE_COMPONENTS {
+        if HOST_BUNDLED_COMPONENTS.contains(&name) {
+            continue;
+        }
         copy_file(
             &native_dir.join(name),
             &native_target.join(name),
@@ -1126,6 +1129,13 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             probe_native_host(&staged_host.join(crate::linux_native_host::HOST), host)?;
         native_records["libnarwhal_geometry_core.so"]["native_host_preflight"] =
             host_evidence["preflight"].clone();
+        // The geometry core ships as the host bundle's copy; bind its record to those bytes.
+        for name in HOST_BUNDLED_COMPONENTS {
+            let shipped = shipped_component(&app_root, name);
+            let meta = fs::metadata(&shipped).map_err(|e| format!("{name}: {e}"))?;
+            native_records[name]["size"] = json!(meta.len());
+            native_records[name]["sha256"] = json!(sha256_file(&shipped)?);
+        }
         let (glibc, _) = scan_runtime_glibc(&staged_host, host)?;
         let manifest = json!({
             "schema": 1,

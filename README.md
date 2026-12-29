@@ -14,7 +14,7 @@ Exact curves, surfaces and solids on the OpenCASCADE kernel, in a native Rust ap
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+  <a href="LICENSE"><img alt="License: GPL v3 or later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Platforms: Linux, Windows, macOS (experimental)" src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20(experimental)-lightgrey">
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-orange">
 </p>
