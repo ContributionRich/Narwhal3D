@@ -52,7 +52,10 @@ fn as_core(s: NurbsSurface) -> srf_extend::Surface {
     }
 }
 
-fn surface_geometry(s: srf_extend::Surface, planar: bool) -> Geometry {
+/// An untrimmed one-face brep, as the viewport shows it. The document keeps it as a bare
+/// surface, whose display (`authority::from_display`) has `planar: false`; the copy the
+/// viewport is given has to say the same, or it differs from the document's own display.
+fn surface_geometry(s: srf_extend::Surface) -> Geometry {
     Geometry::Brep {
         faces: vec![Face {
             surface: NurbsSurface {
@@ -62,7 +65,7 @@ fn surface_geometry(s: srf_extend::Surface, planar: bool) -> Geometry {
                 cvs: s.cvs,
                 rational: s.rational,
             },
-            planar,
+            planar: false,
             outer_loop: Vec::new(),
             inner_loops: Vec::new(),
             uv_loops: Vec::new(),
@@ -287,7 +290,7 @@ impl App {
         let [Some(name_a), Some(name_b)] = names else {
             return self.curve_tool_end("Connect: the surfaces are gone".into(), false);
         };
-        let (ga, gb) = (surface_geometry(na, true), surface_geometry(nb, true));
+        let (ga, gb) = (surface_geometry(na), surface_geometry(nb));
         let label =
             (self.history.authority.as_ref()).map_or(String::new(), |au| au.edit_label.clone());
         self.history.set_label("Connect");
@@ -342,7 +345,7 @@ impl App {
                     c[1] = p[1] * c[3];
                     c[2] = 0.0;
                 }
-                flat.push((id, surface_geometry(f, true)));
+                flat.push((id, surface_geometry(f)));
                 notes.push(format!("'{label}' is planar: laid flat exactly"));
                 continue;
             }
@@ -354,7 +357,7 @@ impl App {
                         shown(f.area_error() * 100.0),
                         shown(f.edge_error * 100.0)
                     ));
-                    flat.push((id, surface_geometry(f.surface, true)));
+                    flat.push((id, surface_geometry(f.surface)));
                 }
                 Err(e) => notes.push(format!("'{label}' could not be flattened ({e:?})")),
             }
@@ -432,7 +435,7 @@ mod tests {
         a.ensure_authority().unwrap();
         for s in surfaces {
             a.history
-                .add(&mut a.scene.doc, surface_geometry(s, false))
+                .add(&mut a.scene.doc, surface_geometry(s))
                 .unwrap();
         }
         a.scene.rebuild();
@@ -451,6 +454,39 @@ mod tests {
                 .collect(),
             g => panic!("not a surface: {g:?}"),
         }
+    }
+
+    /// The viewport shows what the document holds: each object's display equals the one
+    /// drawn afresh from the document (a stale `planar` flag on an untrimmed face drew a
+    /// Connect result differently until the next full redraw).
+    fn shows_the_document(a: &App) {
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        let fresh = crate::authority::display_cache(d).unwrap();
+        for o in &a.scene.doc.objects {
+            let want = fresh
+                .objects
+                .iter()
+                .find(|f| f.id == o.id)
+                .expect("in the document");
+            assert_eq!(&o.geometry, &want.geometry, "{} differs", o.id_string());
+        }
+    }
+
+    #[test]
+    fn connect_and_smash_results_display_as_the_document_holds_them() {
+        needs_opennurbs();
+        let floor = patch([[0., 0., 0.], [0., 3., 0.], [4., 0., 0.], [4., 3., 0.]]);
+        let wall = patch([[6., 0., 1.], [6., 3., 1.], [6., 0., 5.], [6., 3., 5.]]);
+        let (mut a, ids) = with(vec![floor, wall]);
+        typed(
+            &mut a,
+            &format!("Connect\n{}\n4.1,1,0\n{}\n6,1,1.2\n", ids[0], ids[1]),
+        );
+        assert_eq!(last(&a), "Connect: the surfaces meet on their planes' line");
+        shows_the_document(&a);
+        typed(&mut a, &format!("Smash\n{}\n", ids[1]));
+        assert!(last(&a).starts_with("Smash: created 1"), "{}", last(&a));
+        shows_the_document(&a);
     }
 
     #[test]
