@@ -1329,6 +1329,9 @@ pub const HOST_RUN_COMMANDS: [&str; 276] = [
     "MeshFromLines",
     "RevCloud",
     "3DFace",
+    "Mesh",
+    "ReduceMesh",
+    "MeshToNURB",
     "Revert",
 ];
 
@@ -1573,6 +1576,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     "meshfromlines",
     "revcloud",
     "3dface",
+    // Mesh, ReduceMesh, MeshToNURB (`mesh_convert`).
+    "mesh",
+    "reducemesh",
+    "meshtonurb",
     "meshtorus",
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",

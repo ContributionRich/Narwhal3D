@@ -100,6 +100,9 @@ mod ribbon;
 mod face3d;
 #[path = "mesh_from_lines.rs"]
 mod mesh_from_lines;
+// Mesh, ReduceMesh, MeshToNURB: a child module sharing the running-tool state.
+#[path = "mesh_convert.rs"]
+mod mesh_convert;
 #[path = "rev_cloud.rs"]
 mod rev_cloud;
 use crate::document::{Geometry, NurbsCurve};
@@ -178,9 +181,12 @@ pub(super) enum Kind {
     MeshFromLines,
     RevCloud,
     Face3D,
+    Mesh,
+    ReduceMesh,
+    MeshToNURB,
 }
 
-const NAMES: [(&str, Kind); 68] = [
+const NAMES: [(&str, Kind); 71] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -249,6 +255,9 @@ const NAMES: [(&str, Kind); 68] = [
     ("MeshFromLines", Kind::MeshFromLines),
     ("RevCloud", Kind::RevCloud),
     ("3DFace", Kind::Face3D),
+    ("Mesh", Kind::Mesh),
+    ("ReduceMesh", Kind::ReduceMesh),
+    ("MeshToNURB", Kind::MeshToNURB),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -356,6 +365,7 @@ pub(super) struct Running {
     mesh_prim: mesh_prims::Session,
     gcon: gcon::Session,
     mesh_from_lines: mesh_from_lines::Session,
+    mesh_convert: mesh_convert::Session,
     rev_cloud: rev_cloud::Session,
     face3d: face3d::Session,
     /// Points: each placed point is in the document at once, as the run's ONE Undo
@@ -833,6 +843,7 @@ impl Kind {
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
+            Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB => mesh_convert::options(r),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
             Kind::Face3D => r.face3d.options(),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
@@ -1043,6 +1054,10 @@ impl Kind {
             | Kind::Face3D => "",
             // OURS prompts (#1506, #1507).
             Kind::MeshFromLines => "Select lines to mesh:",
+            // DERIVED (help steps), OURS wording.
+            Kind::Mesh => "Select surfaces, polysurfaces or solids to mesh:",
+            Kind::ReduceMesh => "Select mesh objects to reduce:",
+            Kind::MeshToNURB => "Select meshes to convert to NURBS:",
             Kind::RevCloud if r.points.is_empty() => "Start of revision cloud:",
             Kind::RevCloud => "Next point of revision cloud. Press Enter when done:",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
@@ -1244,6 +1259,7 @@ impl App {
             mesh_prim: Default::default(),
             gcon: Default::default(),
             mesh_from_lines: Default::default(),
+            mesh_convert: Default::default(),
             rev_cloud: Default::default(),
             face3d: Default::default(),
         };
@@ -1305,6 +1321,11 @@ impl App {
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
             }
+            Kind::Mesh | Kind::ReduceMesh if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.mesh_convert_begin(ids));
+            }
+            Kind::MeshToNURB if !ids.is_empty() => return Some(self.mesh_to_nurb(&ids)),
             Kind::RemoveMultiKnot if !ids.is_empty() => return Some(self.remove_multi_knots(&ids)),
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
@@ -1443,6 +1464,9 @@ impl App {
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
         }
+        if let Some(p) = self.mesh_convert_prompt() {
+            return Some(p);
+        }
         if r.kind == Kind::PointsFromUV {
             let ask = r.points_uv.prompt(r.first.is_some());
             return Some(prompt(&ask, &r.kind.options(r)));
@@ -1546,6 +1570,9 @@ impl App {
             return quiet();
         }
         if r.kind == Kind::Fair && r.first.is_some() {
+            return quiet();
+        }
+        if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
             return quiet();
         }
         if r.kind == Kind::DupMeshHoleBoundary {
@@ -1835,6 +1862,8 @@ impl App {
                 let s = r.mesh_from_lines;
                 self.mesh_from_lines(&ids, s)
             }
+            Kind::Mesh | Kind::ReduceMesh => self.mesh_convert_begin(ids),
+            Kind::MeshToNURB => self.mesh_to_nurb(&ids),
             Kind::RemoveMultiKnot => self.remove_multi_knots(&ids),
             Kind::CenterMark => {
                 let options = r.cmark;
@@ -1959,6 +1988,9 @@ impl App {
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
         }
+        if matches!(kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
+            return self.mesh_convert_input(&text);
+        }
         if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
             return self.ribbon_width(width);
         }
@@ -2080,6 +2112,9 @@ impl App {
                 quiet()
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
+            (Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB, _) => {
+                self.mesh_convert_option(opt, value)
+            }
             (Kind::MeshFromLines, _) => {
                 if let Err(e) = r.mesh_from_lines.set(opt, value) {
                     return self.curve_tool_say(e, false);
