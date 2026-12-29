@@ -85,6 +85,7 @@ mod insert;
 mod interaction_kernel_tests;
 mod intersect;
 mod intersect_self;
+mod join_edge;
 mod keymap;
 #[cfg(test)]
 mod keymap_tests;
@@ -1084,7 +1085,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 290] = [
+pub const HOST_RUN_COMMANDS: [&str; 291] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1094,6 +1095,7 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "Contour",
     "Section",
     "MergeEdge",
+    "JoinEdge",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1435,7 +1437,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 286] = [
+pub const HOST_DISPATCH_KEYS: [&str; 287] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1462,6 +1464,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 286] = [
     "contour",
     "section",
     "mergeedge",
+    // JoinEdge (#1545): `join_edge`.
+    "joinedge",
     "dupfaceborder",
     "untrimall",
     "untrimholes",

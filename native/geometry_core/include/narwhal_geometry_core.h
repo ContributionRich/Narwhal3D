@@ -257,6 +257,10 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
  * shell master, BinTools at format 1..4; kept faces untouched; invalid results refused (-7). */
 int64_t narwhal_geometry_core_delete_faces_v1(const uint8_t*, size_t, const uint32_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_merge_edges_v1(const uint8_t*, size_t, uint32_t, uint32_t, uint32_t, uint8_t*, size_t);
+/* JoinEdge (OURS): input = a compound of the one or two picked shapes; naked edge a of its first and b of its
+ * last part (0-based MapShapes order there) become one shared edge whose tolerance covers their separation.
+ * report[5] = {separation, joined tolerance, naked edges left, closed, refusal reason}; BinTools at format 1..4. */
+int64_t narwhal_geometry_core_join_edges_v1(const uint8_t*, size_t, uint32_t, uint32_t, double, uint32_t, double*, uint8_t*, size_t);
 /* Face edits (OURS): op 1 border edges, 2 untrim, 3 merge coplanar, 4 remove holes of faces[0..count),
  * 5 untrim the loop of edge faces[0], 6 that loop's edges
  * (0-based MapShapes order; limit = largest hole loop length, <= 0 all); BinTools at format 1..4; refusals -7. */

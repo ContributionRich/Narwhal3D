@@ -50,6 +50,7 @@ pub(super) enum Kind {
     Contour,
     Section,
     MergeEdge,
+    JoinEdge,
     DupFaceBorder,
     UntrimAll,
     UntrimHoles,
@@ -62,11 +63,12 @@ pub(super) enum Kind {
     CutVolume,
 }
 
-const NAMES: [(&str, Kind); 14] = [
+const NAMES: [(&str, Kind); 15] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("Section", Kind::Section),
     ("MergeEdge", Kind::MergeEdge),
+    ("JoinEdge", Kind::JoinEdge),
     ("DupFaceBorder", Kind::DupFaceBorder),
     ("UntrimAll", Kind::UntrimAll),
     ("UntrimHoles", Kind::UntrimHoles),
@@ -111,8 +113,10 @@ pub(super) fn names() -> Vec<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Step {
     Faces,
-    /// MergeEdge: the first, then the adjacent edge.
+    /// MergeEdge: the first, then the adjacent edge. JoinEdge: the first, then the second.
     Edges,
+    /// JoinEdge: joined, but the edges are farther apart than the document tolerance.
+    JoinAsk,
     Objects,
     Base,
     Direction(P3),
@@ -146,8 +150,10 @@ pub(super) struct Running {
     pub(super) step: Step,
     /// ExtractSrf: (object, 0-based face) picked.
     pub(super) faces: Vec<(hd::Id, u32)>,
-    /// MergeEdge: (object, 0-based edge) picked so far.
-    edges: Vec<(hd::Id, u32)>,
+    /// MergeEdge, JoinEdge: (object, 0-based edge) picked so far.
+    pub(super) edges: Vec<(hd::Id, u32)>,
+    /// JoinEdge: what the picks refer to and the join waiting for an answer.
+    pub(super) join: super::join_edge::Session,
     /// Contour: the objects.
     pub(super) set: Vec<hd::Id>,
     /// Section: the picked lines (start, end, unit plane normal).
@@ -306,6 +312,7 @@ impl App {
             step: Step::Objects,
             faces: Vec::new(),
             edges: Vec::new(),
+            join: Default::default(),
             set: Vec::new(),
             lines: Vec::new(),
             // OURS: ExtendSection=Yes.
@@ -352,6 +359,8 @@ impl App {
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
+            // NEW (#1545): preselected edges answer the picks.
+            Kind::JoinEdge => return Some(self.join_edge_start(r)),
             Kind::Contour | Kind::Section => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
@@ -390,6 +399,8 @@ impl App {
                  ( InternalEdges=No ):"
                     .into()
             }
+            Step::Edges if r.kind == Kind::JoinEdge => super::join_edge::prompt(r),
+            Step::JoinAsk => self.join_edge_question()?,
             Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
             Step::Edges => "Select adjacent edge to merge:".into(),
             Step::Objects if r.kind == Kind::Section => {
@@ -428,7 +439,7 @@ impl App {
             | Step::SecEnd(_) => Some(StepKind::Point),
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
-            Step::Faces | Step::Edges | Step::CutObject | Step::CutBox(_) => None,
+            Step::Faces | Step::Edges | Step::JoinAsk | Step::CutObject | Step::CutBox(_) => None,
         }
     }
 
@@ -485,6 +496,11 @@ impl App {
             return Changed::default();
         };
         match step {
+            Step::Edges if self.exc.as_ref().is_some_and(|r| r.kind == Kind::JoinEdge) => {
+                self.join_edge_click(x, y)
+            }
+            // The question is answered by Yes, No or Enter, not by a click.
+            Step::JoinAsk => quiet(),
             Step::Edges => {
                 let hit = self.edge_at(x, y).and_then(|(name, i)| {
                     let o = self
@@ -613,7 +629,11 @@ impl App {
             return Changed::default();
         };
         match r.step {
+            Step::JoinAsk => self.join_edge_input(text),
             Step::Edges => {
+                if r.kind == Kind::JoinEdge {
+                    return self.join_edge_input(text);
+                }
                 if r.kind == Kind::Untrim {
                     return self.untrim_input(text);
                 }

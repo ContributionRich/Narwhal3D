@@ -214,6 +214,17 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_join_edges_v1(
+            input: *const u8,
+            length: usize,
+            a: u32,
+            b: u32,
+            tolerance: f64,
+            format: u32,
+            report: *mut f64,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_face_edit_v1(
             input: *const u8,
             length: usize,
@@ -657,6 +668,85 @@ pub fn merge_edges(bytes: &[u8], a: u32, b: u32, format: u32) -> Result<Vec<u8>>
 }
 #[cfg(not(has_geometry_core))]
 pub fn merge_edges(_: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Two naked edges joined into one (see [`join_edges`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JoinedEdges {
+    /// The joined surface, polysurface or solid as BinTools.
+    pub bytes: Vec<u8>,
+    /// The largest distance between the two edges.
+    pub separation: f64,
+    /// The tolerance of the shared edge: it covers the separation.
+    pub tolerance: f64,
+    /// Edges of the result that bound only one face.
+    pub naked: u32,
+    /// The result is a closed solid.
+    pub closed: bool,
+}
+
+/// JoinEdge (OURS): naked edge `a` of the first of `parts` and naked edge `b` of the last
+/// (0-based OCCT edge order; one part: both of it) as one shared edge. Surfaces, curves and
+/// trims stay as they are. `tolerance` is the document's. Refused by reason, never forced.
+/// Counted as a measure on this thread (the UI thread must not run it).
+#[cfg(has_geometry_core)]
+pub fn join_edges(
+    parts: &[&[u8]],
+    a: u32,
+    b: u32,
+    tolerance: f64,
+    format: u32,
+) -> Result<JoinedEdges> {
+    count_measure();
+    let input = compound(parts)?;
+    let mut report = [0.0f64; 5];
+    let mut call = |out: *mut u8, capacity: usize| {
+        let n = unsafe {
+            sys::narwhal_geometry_core_join_edges_v1(
+                input.as_ptr(),
+                input.len(),
+                a,
+                b,
+                tolerance,
+                format,
+                report.as_mut_ptr(),
+                out,
+                capacity,
+            )
+        };
+        (n, report)
+    };
+    let (n, r) = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match r[4] as u32 {
+            1 => "those are not two different edges",
+            2 => "a picked edge is not naked (it already joins two faces, or is a seam)",
+            3 => "the edges correspond only partly -- they must run beside each other over their whole length",
+            4 => "the edges are too far apart for the size of the faces beside them",
+            5 => "the faces beside the edges face opposite ways in one object, so they cannot be joined",
+            6 => "not implemented yet: only edges of surfaces and polysurfaces can be joined",
+            _ => "OCCT makes no valid shape with those edges joined",
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let (k, _) = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(JoinedEdges {
+        bytes: out,
+        separation: r[0],
+        tolerance: r[1],
+        naked: r[2] as u32,
+        closed: r[3] != 0.0,
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn join_edges(_: &[&[u8]], _: u32, _: u32, _: f64, _: u32) -> Result<JoinedEdges> {
     Err(Error::new(NOT_BUILT))
 }
 

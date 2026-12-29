@@ -305,6 +305,7 @@ exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >>
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimHoles
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> MergeEdge;@6,-9,0;@8,-9,0
+exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Rectangle;5,-3.9,0;9,-1,0;+*;PlanarSrf >> JoinEdge;@7,-4,0;@7,-3.9,0;Yes
 exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;Cap
 exact FilletEdge;@0.5,-3,3;;
 exact ChamferEdge;@0.5,-3,3;;

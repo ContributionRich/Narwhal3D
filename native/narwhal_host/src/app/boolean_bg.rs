@@ -64,6 +64,7 @@ pub(super) enum HostCmd {
     MirrorHole,
     RotateHole,
     MergeEdge,
+    JoinEdge,
     Dir,
     /// Dir's flip of a solid (the command keeps running after it).
     DirFlip,
@@ -89,6 +90,7 @@ impl HostCmd {
             HostCmd::MirrorHole => "MirrorHole",
             HostCmd::RotateHole => "RotateHole",
             HostCmd::MergeEdge => "MergeEdge",
+            HostCmd::JoinEdge => "JoinEdge",
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::ChamferSrf => "ChamferSrf",
@@ -108,6 +110,8 @@ pub(super) enum Outcome {
     Contour(super::exactcmds::ContourMade),
     /// A replacement object prepared on the worker (MergeEdge).
     Replacement(Box<(narwhal_host_document::PreparedObject, Prepared)>),
+    /// JoinEdge's joined edges, to ask about or commit.
+    JoinEdge(Box<super::join_edge::JoinMade>),
     /// Dir's sampled direction rows.
     DirRows(Vec<Result<super::dir::Row, String>>),
     /// Dir's flipped solids: checked, re-sampled and in exact document form.
@@ -494,6 +498,7 @@ impl App {
                 | Outcome::DirRows(_)
                 | Outcome::DirFlip(_)
                 | Outcome::FaceEdit(_)
+                | Outcome::JoinEdge(_)
                 | Outcome::Moved(_) => Err("not an effect".into()),
             })
         };
@@ -616,7 +621,7 @@ impl App {
             | HostCmd::NetworkSrf
             | HostCmd::ExtrudeCrvAlongCrv => self.shapec_finish(msg),
             HostCmd::Contour | HostCmd::Section => self.exc_finish(msg),
-            HostCmd::MergeEdge => self.exc_finish(msg),
+            HostCmd::MergeEdge | HostCmd::JoinEdge => self.exc_finish(msg),
             HostCmd::Dir => self.curve_tool_end(msg, false),
             // The flip is discarded; flips committed before it stand (ONE Undo record).
             HostCmd::DirFlip => self.dir_end("Dir cancelled: the last flip was discarded".into()),
@@ -670,6 +675,8 @@ impl App {
                 self.merge_edge_publish(Ok(*made))
             }
             (HostCmd::MergeEdge, Err(e)) => self.merge_edge_publish(Err(e)),
+            (HostCmd::JoinEdge, Ok(Outcome::JoinEdge(m))) => self.join_edge_made(Ok(m)),
+            (HostCmd::JoinEdge, Err(e)) => self.join_edge_made(Err(e)),
             (HostCmd::Dir, Ok(Outcome::DirRows(rows))) => self.dir_rows_publish(rows),
             (HostCmd::Dir, Err(e)) => self.curve_tool_end(format!("Dir: {e}"), false),
             (HostCmd::DirFlip, Ok(Outcome::DirFlip(m))) => self.dir_flip_publish(Ok(m)),
