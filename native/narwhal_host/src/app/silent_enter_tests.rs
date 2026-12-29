@@ -435,6 +435,13 @@ fn annotation_prompts_list_their_options() {
         ]
     );
     a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+}
+
+/// Boolean2Objects lists its options and steps through the results (exact kernel).
+#[cfg(feature = "exact")]
+#[test]
+fn boolean2objects_prompt_lists_its_options() {
+    let mut a = app();
     typed(&mut a, "Box\n0,0,0\n2,2,0\n1\n");
     typed(&mut a, "Box\n1,0,0\n4,2,0\n1\n");
     a.scene.selected = vec![0, 1];
