@@ -2992,6 +2992,82 @@ impl Session {
         &self.protocol
     }
 
+    /// Every MODE option in effect, by option name: the protocol's last mode switch
+    /// plus the modes each engine keeps itself (Circle, Rectangle/Box, Arc, Ellipse,
+    /// Line, Mirror, Polygon, Move/Copy flags). The host underlines these at the
+    /// prompt, as the old app's `active_modes` did. A name the prompt does not show
+    /// is simply never drawn.
+    pub fn active_modes(&self) -> Vec<String> {
+        let mut out: Vec<&str> = Vec::new();
+        if let Some(m) = self.protocol.active_mode() {
+            out.push(m);
+        }
+        match self.command {
+            Some(CommandId::Circle) => {
+                out.extend(match self.circle.mode {
+                    CircleMode::CenterRadius => None,
+                    CircleMode::TwoPoint => Some("2Point"),
+                    CircleMode::ThreePoint => Some("3Point"),
+                    CircleMode::Vertical => Some("Vertical"),
+                });
+                out.extend(match self.circle.size_mode {
+                    CircleSizeMode::Radius => None,
+                    CircleSizeMode::Diameter => Some("Diameter"),
+                    CircleSizeMode::Circumference => Some("Circumference"),
+                    CircleSizeMode::Area => Some("Area"),
+                });
+            }
+            Some(CommandId::Arc) => out.extend(match self.arc_flow {
+                crate::arc::ArcFlow::Center => None,
+                crate::arc::ArcFlow::CenterLength => Some("Length"),
+                crate::arc::ArcFlow::StartPoint => Some("StartPoint"),
+                crate::arc::ArcFlow::Direction => Some("Direction"),
+                crate::arc::ArcFlow::Midpoint => Some("Midpoint"),
+            }),
+            Some(CommandId::Ellipse) => out.extend(match self.ellipse_mode {
+                ellipse::Mode::Default => vec![],
+                ellipse::Mode::Vertical => vec!["Vertical"],
+                ellipse::Mode::Corner => vec!["Corner"],
+                ellipse::Mode::Diameter => vec!["Diameter"],
+                ellipse::Mode::DiameterVertical => vec!["Diameter", "Vertical"],
+                ellipse::Mode::FromFoci => vec!["FromFoci"],
+            }),
+            Some(CommandId::Polygon) => out.extend(match self.polygon.variant {
+                crate::polygon::Variant::Center => None,
+                crate::polygon::Variant::Edge => Some("Edge"),
+                crate::polygon::Variant::Star => Some("Star"),
+            }),
+            Some(CommandId::Mirror) => out.extend(match self.mirror_mode {
+                MirrorMode::TwoPoint => None,
+                MirrorMode::ThreePoint => Some("3Point"),
+                MirrorMode::Object => Some("Object"),
+            }),
+            _ => {}
+        }
+        if let Some(r) = &self.rectangle {
+            out.extend(r.mode_names());
+        }
+        if let Some(m) = self.line_mode {
+            out.push(m.name());
+        }
+        if self.move_normal {
+            out.push("Normal");
+        }
+        if self.copy_vertical {
+            out.push("Vertical");
+        }
+        if self.copy_in_place {
+            out.push("InPlace");
+        }
+        let mut names: Vec<String> = Vec::new();
+        for n in out {
+            if !names.iter().any(|m| m == n) {
+                names.push(n.to_string());
+            }
+        }
+        names
+    }
+
     /// [`Protocol::pop_pending_multi`] on the running session.
     pub fn pop_pending_multi(&mut self) -> Option<String> {
         self.protocol.pop_pending_multi()

@@ -427,14 +427,13 @@ impl Runner {
         self.active.as_ref().map(|a| a.prompt.as_str())
     }
 
-    /// The running command's MODE options in effect (`Protocol::active_mode`; the
+    /// The running command's MODE options in effect (`Session::active_modes`; the
     /// old app underlined these at the prompt).
     pub fn active_modes(&self) -> Vec<String> {
         self.active
             .as_ref()
-            .and_then(|a| a.session.protocol().active_mode().map(str::to_string))
-            .into_iter()
-            .collect()
+            .map(|a| a.session.active_modes())
+            .unwrap_or_default()
     }
 
     /// The live FilletEdge / ChamferEdge session's state.

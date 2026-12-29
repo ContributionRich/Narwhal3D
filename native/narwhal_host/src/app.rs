@@ -9847,6 +9847,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn engine_tracked_modes_are_reported_for_underlining() {
+        let mut bad = Vec::new();
+        for (cmd, answer, want) in [
+            ("Circle", "2Point", "2Point"),
+            ("Circle", "3Point", "3Point"),
+            ("Rectangle", "Center", "Center"),
+            ("Rectangle", "Rounded", "Rounded"),
+            ("Ellipse", "Diameter", "Diameter"),
+            ("Polygon", "Edge", "Edge"),
+            ("Arc", "StartPoint", "StartPoint"),
+        ] {
+            let mut a = app();
+            typed(&mut a, &format!("{cmd}\n"));
+            typed(&mut a, &format!("{answer}\n"));
+            if !a.hud.active_modes.iter().any(|m| m == want) {
+                bad.push(format!(
+                    "{cmd} {answer}: {:?} at {:?}",
+                    a.hud.active_modes, a.hud.prompt
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
     fn the_mode_in_effect_is_reported_for_underlining() {
         // Move's Vertical is a protocol MODE switch (command_core `mode_switches`).
         let mut a = app();
