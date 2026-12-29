@@ -45,8 +45,22 @@ fn main() {
 /// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding libnarwhal_geometry_core.so.
 fn geometry_core() {
     println!("cargo:rerun-if-env-changed=NARWHAL_GEOMETRY_CORE_DIR");
+    println!("cargo:rerun-if-env-changed=NARWHAL_GEOMETRY_CORE_LIBRARY");
+    println!("cargo:rerun-if-env-changed=NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE");
     println!("cargo:rustc-check-cfg=cfg(has_geometry_core)");
-    let Ok(dir) = env::var("NARWHAL_GEOMETRY_CORE_DIR") else {
+    // #1583: a build that names only the library (as the cross builds did) links the
+    // directory it lives in; silently compiling the "not linked" fallback shipped a
+    // bundle whose every exact operation failed.
+    let dir = env::var("NARWHAL_GEOMETRY_CORE_DIR").ok().or_else(|| {
+        let lib = PathBuf::from(env::var_os("NARWHAL_GEOMETRY_CORE_LIBRARY")?);
+        Some(lib.parent()?.to_str()?.to_owned())
+    });
+    let Some(dir) = dir.filter(|d| !d.is_empty()) else {
+        assert!(
+            env::var_os("NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE").is_none(),
+            "NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE is set but neither NARWHAL_GEOMETRY_CORE_DIR \
+             nor NARWHAL_GEOMETRY_CORE_LIBRARY names the geometry core"
+        );
         return;
     };
     println!("cargo:rustc-link-search=native={dir}");

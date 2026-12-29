@@ -36,11 +36,25 @@ impl Channel for DynChannel {
 /// The host's exact solid producer: with the exact kernel every solid is an OCCT recipe
 /// solid ([`analytic`]); without it, boxes are openNURBS `brep_box` (closed, no master). Every other solid is refused by name (no tessellation stand-ins).
 pub struct HostSolids;
+/// #1583: with the exact feature every solid (the box too) is an OCCT recipe master, so
+/// a host built without the geometry core linked refuses them before review by name
+/// (`native_solid_kernel_unavailable`) instead of failing after approval as
+/// `modeling_solid_unverified`.
+fn solid_supported(solid: &str, exact: bool, core_linked: bool) -> bool {
+    if exact {
+        core_linked && matches!(solid, "box" | "sphere" | "cylinder" | "cone" | "bevel")
+    } else {
+        solid == "box"
+    }
+}
+
 impl Producer for HostSolids {
     fn supports(&self, solid: &str) -> bool {
-        solid == "box"
-            || (cfg!(feature = "exact")
-                && matches!(solid, "sphere" | "cylinder" | "cone" | "bevel"))
+        solid_supported(
+            solid,
+            cfg!(feature = "exact"),
+            hd::geometry_core_available(),
+        )
     }
     fn solid(
         &mut self,
@@ -718,5 +732,23 @@ mod sub_object_tests {
             .to_string();
         assert_eq!(r.doc.object_ids().len(), 1);
         assert_eq!(r.parts(&id, "faces", 32).0.len(), 6 + 12 + 8);
+    }
+}
+
+#[cfg(test)]
+mod solid_support_tests {
+    use super::solid_supported;
+
+    /// #1583: an exact build without the geometry core refuses every solid (box too)
+    /// before review, rather than staging one that can only fail after approval.
+    #[test]
+    fn exact_solids_need_the_geometry_core_linked() {
+        for solid in ["box", "sphere", "cylinder", "cone", "bevel"] {
+            assert!(solid_supported(solid, true, true), "{solid}");
+            assert!(!solid_supported(solid, true, false), "{solid}");
+        }
+        assert!(solid_supported("box", false, false));
+        assert!(!solid_supported("sphere", false, true));
+        assert!(!solid_supported("torus", true, true));
     }
 }

@@ -2042,8 +2042,17 @@ pub struct Gate {
     timeline_events: Vec<crate::receipt_timeline::ModelingTransition>,
     scope: crate::scoped_authority::ScopeState,
     last_scope_violation: Option<crate::scoped_authority::ScopeViolation>,
+    review_lifetime: Option<Duration>,
 }
+/// MEASURED: a staged modeling review lives 5 minutes.
+const REVIEW_LIFETIME: Duration = Duration::from_secs(300);
 impl Gate {
+    /// Test hook: shorten (never lengthen) how long a new review lives, so expiry
+    /// paths can be exercised without a 5-minute wait.
+    #[doc(hidden)]
+    pub fn shorten_review_lifetime_for_tests(&mut self, lifetime: Duration) {
+        self.review_lifetime = Some(lifetime.min(REVIEW_LIFETIME));
+    }
     pub fn request_intent(&mut self, text: &str) {
         let lower = text.to_ascii_lowercase();
         self.undo_requested = lower.trim() == "undo" || lower.trim_start().starts_with("undo ");
@@ -2306,7 +2315,7 @@ impl Gate {
                 batch,
                 constraints,
                 context,
-                deadline: Instant::now() + Duration::from_secs(300),
+                deadline: Instant::now() + self.review_lifetime.unwrap_or(REVIEW_LIFETIME),
                 state,
                 result: None,
                 require_planar: self.require_planar,
