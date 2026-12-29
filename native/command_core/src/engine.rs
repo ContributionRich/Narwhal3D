@@ -5642,10 +5642,14 @@ impl Session {
             Some(CommandId::Chamfer) => &["Distances"],
             // MEASURED `OffsetSrfCmd._sticky_distance`.
             Some(CommandId::OffsetSrf) => &["Distance"],
-            // #502: "Remember the chosen value for the session".
-            Some(CommandId::Offset) => &["OutputLayer"],
+            // #502: "Remember the chosen value for the session". MEASURED (live): the next
+            // Offset prompt starts with the Distance a completed one used.
+            Some(CommandId::Offset) => &["Distance", "OutputLayer"],
             // MEASURED `_DupEdgesBase._sticky_output_layer` (per command).
             Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
+            // MEASURED (live): Solid carries to the next ExtrudeCrv once one commits (the
+            // distance is remembered separately, `remembered_extrude_distance`).
+            Some(CommandId::ExtrudeCrv) => &["Solid"],
             // MEASURED `CurveCmd._recorded`: the degree persists after a commit.
             Some(CommandId::Curve) => &["Degree"],
             // MEASURED (live): NumSides persists after a committed polygon, not after Esc.

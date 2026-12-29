@@ -348,6 +348,49 @@ fn output_layer_is_remembered_by_the_next_offset() {
     assert_ne!(req.flags & OFFSET_OUTPUT_LAYER_INPUT, 0);
 }
 
+/// MEASURED (live): a completed Offset hands its Distance to the next one; Esc does not.
+#[test]
+fn distance_is_remembered_by_the_next_offset() {
+    let selection = ["C".to_owned()];
+    let ctx = ctx_with(&selection, CPlane::WORLD_TOP);
+    let start = |store: &StickyStore| {
+        let (session, reply) = Session::new(CommandId::Offset, 0, &ctx);
+        let (session, reply) = store.seed(session, reply);
+        let d = Drive {
+            session,
+            request: 0,
+            selection: selection.to_vec(),
+            cplane: CPlane::WORLD_TOP,
+        };
+        (d, reply)
+    };
+    let mut store = StickyStore::new();
+    let (mut d, _) = start(&store);
+    d.line("Distance=4");
+    let r = d.input(Input::Cancel).unwrap();
+    store.record(StickyStore::completed(&d.session, &r));
+    let (mut d, first) = start(&store);
+    assert!(first.prompt.contains("Distance=1 "), "{}", first.prompt);
+    d.line("Distance=3");
+    let r = d.input(Input::Point([0.0, 1.0, 0.0])).unwrap();
+    let (session, done) = d
+        .session
+        .resolve(
+            r.request,
+            r.effect.as_ref().unwrap().id,
+            Outcome::Applied {
+                revision: 1,
+                text: "Created Curve 1 (d=3, exact)",
+            },
+        )
+        .unwrap();
+    store.record(StickyStore::completed(&session, &done));
+    let (mut d, first) = start(&store);
+    assert!(first.prompt.contains("Distance=3 "), "{}", first.prompt);
+    let req = request(&d.input(Input::Point([0.0, 1.0, 0.0])).unwrap());
+    assert_eq!(req.distance, 3.0);
+}
+
 #[test]
 fn applied_text_and_failed_reasons_are_the_hosts_sentences() {
     let (mut d, _) = Drive::new(&["C"]);
