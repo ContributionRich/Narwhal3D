@@ -810,6 +810,30 @@ impl Scene {
         self.install_document(doc, prepared);
     }
 
+    /// The views of this scene without its document, for [`Scene::opened_cameras`] on the
+    /// thread that reads a file.
+    pub fn empty_window(&self) -> Self {
+        let mut window = Self::new(Document::default(), self.area[2], self.area[3]);
+        window.area = self.area;
+        window.views = self.views.clone();
+        window.rects = self.rects.clone();
+        window.active = self.active;
+        window.maximized = self.maximized;
+        window
+    }
+
+    /// The cameras an [`Scene::empty_window`] has once the layout saved with the opened
+    /// document is restored, so the display is built for them and not built a second time
+    /// when the layout arrives (#1244).
+    pub fn opened_cameras(mut self, layout: Option<&str>) -> Vec<camera::Camera> {
+        if let Some(json) = layout {
+            // A layout that cannot be read leaves the views as they are; the restore after
+            // the Open reports it.
+            let _ = self.restore_layout(json);
+        }
+        self.display_cameras()
+    }
+
     /// The cameras an opened document's display is built for (the visible views).
     pub fn display_cameras(&self) -> Vec<camera::Camera> {
         self.visible_views()
@@ -821,14 +845,12 @@ impl Scene {
     /// The display data `replace_document` builds for `doc` seen by `cameras`, without a
     /// scene: an Open runs it on its reader thread (exact solids and their tessellation
     /// of a big file took seconds to minutes on the event loop). Exactly the sequence
-    /// `replace_document` + `retessellate` ran: a bootstrap pass for the bounds, then the
-    /// view-scaled one.
+    /// `replace_document` + `retessellate` ran, except that every object's display mesh is
+    /// built once (#1244): the scale of exact solids comes from the bounds of the stored
+    /// geometry, not from a first coarse display.
     pub fn prepare_display(doc: &Document, cameras: &[camera::Camera]) -> PreparedDisplay {
         let mut exact = exact::Cache::default();
-        exact.update(doc, BOOTSTRAP_UNITS_PER_PIXEL);
-        let wires = tess::wires(doc, 0.0, &exact);
-        let shaded = tess::shade(doc, &exact, 0.0);
-        let bounds = tess::bounds(&shaded, &wires);
+        let bounds = exact.measure(doc);
         let upp = cameras
             .iter()
             .map(|cam| match bounds {

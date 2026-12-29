@@ -158,6 +158,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 #[cfg(test)]
+mod open_display_tests;
+#[cfg(test)]
 mod open_save_tests;
 #[cfg(test)]
 mod pick_latency;
@@ -3048,7 +3050,13 @@ impl App {
         self.history = History::with_authority(h.authority);
         match display {
             Some(p) => self.scene.install_document(h.shown, p),
-            None => self.scene.replace_document(h.shown),
+            None => {
+                let layout = self.history.authority.as_ref();
+                let layout = layout.and_then(|a| a.doc.viewport_layout());
+                let cameras = self.scene.empty_window().opened_cameras(layout);
+                let display = crate::Scene::prepare_display(&h.shown, &cameras);
+                self.scene.install_document(h.shown, display);
+            }
         }
         self.generation += 1;
         self.restore_saved_layout();
@@ -5509,7 +5517,8 @@ impl App {
             if !matches!(word.as_str(), "export" | "save" | "saveas" | "print")
                 && (replaced || !replacing)
             {
-                changed.geometry = true;
+                // Another document came with its display: nothing to build again (#1244).
+                changed.geometry |= !replacing;
                 changed.upload = true;
             }
             changed
@@ -12746,6 +12755,28 @@ mod command_breadth {
         typed(&mut a, "Unlock\n");
         assert_eq!(last(&a), "Unlocking one object.");
         assert!(a.scene.doc.locked.is_empty());
+    }
+
+    /// #1244: a file holds a hidden object as hidden and as not visible; Show and Unhide
+    /// clear both, so an object hidden before the file was saved comes back.
+    #[test]
+    fn an_object_hidden_in_a_file_is_shown_again() {
+        for (hide, show) in [("Hide", "Show"), ("HideSwap", "HideSwap")] {
+            let file = load_open_tests::scratch("hidden-one.3dm");
+            let (mut a, _) = with_line();
+            typed(
+                &mut a,
+                &format!("SelAll\n{hide}\nSaveAs {}\n", file.display()),
+            );
+            let mut a = app();
+            typed(&mut a, &format!("Open {}\n", file.display()));
+            assert_eq!(a.scene.doc.objects.len(), 0, "{}", last(&a));
+            typed(&mut a, &format!("{show}\n"));
+            assert_eq!(a.scene.doc.objects.len(), 1, "{show}: {}", last(&a));
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "{show} undone");
+            std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        }
     }
 
     #[test]

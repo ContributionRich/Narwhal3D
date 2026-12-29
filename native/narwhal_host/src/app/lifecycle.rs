@@ -58,11 +58,11 @@ type HydrateResult = Result<(crate::load_open::Hydrated, crate::PreparedDisplay)
 
 impl Hydrating {
     /// Starts reading the staged payload of `pending` (already READY) on a worker, and
-    /// building its display for `cameras` there too.
+    /// building its display for the views of `window` there too.
     fn start(
         pending: crate::load_open::Pending,
         now: crate::load_open::Revision,
-        cameras: Vec<crate::camera::Camera>,
+        window: crate::Scene,
     ) -> Self {
         let path = pending.path().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -70,6 +70,7 @@ impl Hydrating {
             .name("narwhal-open".into())
             .spawn(move || {
                 let r = pending.finish(now).map(|h| {
+                    let cameras = window.opened_cameras(h.authority.doc.viewport_layout());
                     let display = crate::Scene::prepare_display(&h.shown, &cameras);
                     (h, display)
                 });
@@ -195,9 +196,9 @@ impl App {
                     // the window keeps drawing; a recovery file is read here.
                     Ok(true) if matches!(kind, LoadKind::Open) => {
                         let (pending, _) = self.loading.take().expect("matched above");
-                        let cameras = self.scene.display_cameras();
+                        let window = self.scene.empty_window();
                         self.hydrating =
-                            Some(Hydrating::start(pending, self.load_revision(), cameras));
+                            Some(Hydrating::start(pending, self.load_revision(), window));
                         continue;
                     }
                     Ok(true) => {}
