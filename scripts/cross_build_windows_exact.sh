@@ -93,6 +93,7 @@ eval "$("$ROOT/scripts/build_opennurbs_cross.sh" "$TARGET" "$SDIST" "$WORK/openn
 log "building narwhal-host.exe (exact,dialogs)"
 HOST_TARGET=$WORK/target-host
 NARWHAL_OCCT_INCLUDE_DIR=$OCCT_INCLUDE NARWHAL_OCCT_LIB_DIR=$OCCT_LIB \
+NARWHAL_GEOMETRY_CORE_DIR=$(dirname "$GC_DLL") \
 NARWHAL_GEOMETRY_CORE_LIBRARY=$GC_DLL \
 NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 \
   cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
