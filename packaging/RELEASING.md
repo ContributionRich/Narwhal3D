@@ -174,7 +174,7 @@ The welcome window's update check matches these asset names only:
 |---|---|---|
 | Linux AppImage | `Narwhal_3D-<v>-x86_64.AppImage` | yes |
 | Windows portable ZIP | `Narwhal_3D-<v>-Windows-x86_64.zip` | no for the exact layout: the in-place ZIP updater refuses it and the user downloads the new ZIP |
-| Windows installer (`NARWHAL3D_PACKAGE_FORMAT=windows-setup`) | `Narwhal_3D-<v>-Windows-x86_64-Setup.exe` | no: the welcome reports it; the user runs the new Setup.exe |
+| Windows installer (its shortcut passes `--package-format windows-setup`) | `Narwhal_3D-<v>-Windows-x86_64-Setup.exe` | no: the welcome reports it; the user runs the new Setup.exe |
 | macOS (experimental) | none | no: update manually from the release page |
 
 Release tooling accepts `0.4.x` and `0.5.x` versions only. Launchers released on the 0.4.x

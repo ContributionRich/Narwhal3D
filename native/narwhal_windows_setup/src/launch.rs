@@ -4,7 +4,8 @@
 //! The exact portable release (`windows-release assemble-exact`, native/source_tools
 //! `windows_exact.rs`) is started through its welcome launcher, exactly as its
 //! `Narwhal3D.cmd` does: `app\runtime\windows-x86_64\bin\narwhal-welcome.exe --launch --root
-//! app -- FILE`. The launcher runs the host's preflight and then supervises the host, so
+//! app -- FILE`, plus `--package-format windows-setup` so the update check knows it is an
+//! installed copy. The launcher runs the host's preflight and then supervises the host, so
 //! the installer never points at `narwhal-host.exe` directly for that layout. The older
 //! host bundle (native/narwhal_host_bundle) has `narwhal-host.exe` at its root and is
 //! started directly.
@@ -12,6 +13,9 @@ use std::path::{Path, PathBuf};
 
 /// The welcome launcher inside an exact release payload, `/`-separated.
 pub const WELCOME: &str = "app/runtime/windows-x86_64/bin/narwhal-welcome.exe";
+/// Tells the welcome this copy was installed by Setup (`NARWHAL3D_PACKAGE_FORMAT`), so its
+/// update check offers the installer and never rewrites the folder in place.
+pub const PACKAGE_FORMAT: &str = "windows-setup";
 /// The host at the root of the older host bundle.
 pub const BUNDLE_HOST: &str = "narwhal-host.exe";
 
@@ -37,7 +41,10 @@ pub fn for_payload(folder: &Path, files: &[&str]) -> Result<Launch, String> {
         let root = folder.join("app");
         Ok(Launch {
             dir: exe.parent().unwrap_or(folder).to_path_buf(),
-            args: format!("--launch --root \"{}\"", root.display()),
+            args: format!(
+                "--launch --root \"{}\" --package-format {PACKAGE_FORMAT}",
+                root.display()
+            ),
             exe,
         })
     } else if files.contains(&BUNDLE_HOST) {
@@ -89,13 +96,16 @@ mod tests {
         assert_eq!(l.exe, exe);
         assert_eq!(
             l.args,
-            format!("--launch --root \"{}\"", f.join("app").display())
+            format!(
+                "--launch --root \"{}\" --package-format windows-setup",
+                f.join("app").display()
+            )
         );
         assert_eq!(l.dir, exe.parent().unwrap());
         assert_eq!(
             l.open_command(),
             format!(
-                "\"{}\" --launch --root \"{}\" -- \"%1\"",
+                "\"{}\" --launch --root \"{}\" --package-format windows-setup -- \"%1\"",
                 exe.display(),
                 f.join("app").display()
             )
