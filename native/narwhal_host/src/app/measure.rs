@@ -133,6 +133,8 @@ pub(super) struct Pending {
     /// A clicked (bare) option that takes a value: the next answer is its value
     /// (`Name <current> ( choices ):`), Enter keeps the current one.
     value_for: Option<&'static str>,
+    /// Length `SelChain`: picking the chain's curve, with its options.
+    chain: Option<super::sel_chain::Options>,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -213,6 +215,7 @@ impl Pending {
             subcrv_points: Vec::new(),
             subcrv_span: None,
             value_for: None,
+            chain: None,
         }
     }
 }
@@ -222,6 +225,10 @@ thread_local! {
     static AREA_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
     /// Volume's sticky `Units` choice (the same choices as Area, Liter included).
     static VOLUME_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
+    /// Length's sticky `Units` choice (MEASURED help: "Set the units for the length display").
+    static LENGTH_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
+    /// Distance's sticky `Units` choice (MEASURED help: "... for the distance display").
+    static DISTANCE_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
 }
 
 /// Area's `Units` choices (Python `AreaCmd.UNIT_CHOICES`) with their plural names and
@@ -242,6 +249,30 @@ pub(super) const AREA_UNIT_CHOICES: [(&str, &str, f64); 14] = [
     ("Yard", "yards", 0.9144),
     ("Mile", "miles", 1609.344),
 ];
+
+type UnitsCell = std::thread::LocalKey<std::cell::Cell<&'static str>>;
+
+/// The sticky `Units` choice of `tool` (Area, Volume, Length, Distance).
+fn units_cell(tool: Tool) -> &'static UnitsCell {
+    match tool {
+        Tool::Volume => &VOLUME_UNITS,
+        Tool::Length => &LENGTH_UNITS,
+        Tool::Distance => &DISTANCE_UNITS,
+        _ => &AREA_UNITS,
+    }
+}
+
+/// A length `Units` answer: one of the choices, never Liter (a volume unit).
+fn length_unit(v: &str) -> Result<&'static str, String> {
+    match AREA_UNIT_CHOICES
+        .iter()
+        .find(|c| c.0.eq_ignore_ascii_case(v))
+    {
+        Some(("Liter", ..)) => Err("Liter is a volume unit, not a length unit".into()),
+        Some((name, ..)) => Ok(name),
+        None => Err(format!("Unknown answer \"Units={v}\"")),
+    }
+}
 
 /// Metres per document unit (openNURBS unit codes), 0 when unknown.
 pub(super) fn meters_per_unit(code: u32) -> f64 {
@@ -740,6 +771,9 @@ impl App {
         let Some(p) = &self.tooling else { return };
         let n = p.points.len();
         let text = match p.tool {
+            _ if p.subcrv && p.subcrv_source.is_none() => "Select curve to temporarily shorten:",
+            _ if p.subcrv && p.subcrv_points.is_empty() => "Start of curve:",
+            _ if p.subcrv => "End of curve:",
             Tool::Length => "Select curves to measure:",
             Tool::Area => {
                 "Select surfaces, polysurfaces, hatches, closed planar curves or polygon \
@@ -790,15 +824,6 @@ impl App {
             // shorten:" is the VM-measured wording (2026-12-18); Start/End are
             // the documented subcrv.htm mechanism (the VM flow stopped at the
             // first prompt).
-            Tool::Intersect if p.subcrv && p.subcrv_source.is_none() => {
-                "Select curve to temporarily shorten:"
-            }
-            Tool::Intersect
-                if p.subcrv && p.subcrv_source.is_some() && p.subcrv_points.is_empty() =>
-            {
-                "Start of curve:"
-            }
-            Tool::Intersect if p.subcrv => "End of curve:",
             Tool::Intersect => "Select objects to intersect:",
             Tool::ClearUndo => {
                 "Clear all undo and redo history? This cannot be undone. (Yes/No) <No>:"
@@ -829,11 +854,7 @@ impl App {
         let p = self.tooling.as_ref()?;
         let yn = |b: bool| if b { "Yes" } else { "No" };
         let units = |volume: bool| {
-            let cur = if volume {
-                VOLUME_UNITS.with(|u| u.get())
-            } else {
-                AREA_UNITS.with(|u| u.get())
-            };
+            let cur = units_cell(p.tool).with(|u| u.get());
             let all: Vec<&str> = AREA_UNIT_CHOICES
                 .iter()
                 .map(|c| c.0)
@@ -858,7 +879,29 @@ impl App {
                 _ => format!("{name}:"),
             });
         }
+        if p.subcrv {
+            return None;
+        }
         Some(match p.tool {
+            Tool::Length => match &p.chain {
+                Some(o) => format!("Select a curve of the chain ( {} ):", o.shown().join("  ")),
+                None => format!(
+                    "Select curves to measure ( Units={}  SubCrv  SelChain ):",
+                    units(false).0
+                ),
+            },
+            Tool::Distance => format!(
+                "{} point for distance ( Units={} ):",
+                if p.points.is_empty() {
+                    "First"
+                } else {
+                    "Second"
+                },
+                units(false).0
+            ),
+            Tool::Angle if !p.two_objects && p.points.len() == 2 => {
+                "Start of second line ( SubCrv ):".to_string()
+            }
             Tool::Area => format!(
                 "Select surfaces, polysurfaces, hatches, closed planar curves or polygon \
                  meshes for area calculation ( Units={} ):",
@@ -872,7 +915,7 @@ impl App {
                 p.output
             ),
             Tool::Angle if !p.two_objects && p.points.is_empty() => {
-                "Start of first line ( TwoObjects ):".to_string()
+                "Start of first line ( TwoObjects  SubCrv ):".to_string()
             }
             Tool::Intersect if !p.subcrv => format!(
                 "Select objects to intersect ( InfinitePlane={}  SubCrv ):",
@@ -900,7 +943,7 @@ impl App {
         };
         let t = text.to_ascii_lowercase();
         let value_for = match (p.tool, t.as_str()) {
-            (Tool::Area | Tool::Volume, "units") => Some("Units"),
+            (Tool::Area | Tool::Volume | Tool::Length | Tool::Distance, "units") => Some("Units"),
             (Tool::Hydrostatics, "waterlineelevation") => Some("WaterLineElevation"),
             (Tool::Project, "outputlayer") => Some("OutputLayer"),
             _ => None,
@@ -942,7 +985,7 @@ impl App {
             matches!(p.tool, Tool::Distance)
                 || (p.tool == Tool::Angle && !p.two_objects)
                 // Intersect `SubCrv` Start/End picks are snapped points.
-                || (p.tool == Tool::Intersect && p.subcrv && p.subcrv_source.is_some())
+                || (p.subcrv && p.subcrv_source.is_some())
         })
     }
 
@@ -982,9 +1025,12 @@ impl App {
         let subcrv_pick = self
             .tooling
             .as_ref()
-            .is_some_and(|p| p.tool == Tool::Intersect && p.subcrv && p.subcrv_source.is_none());
+            .is_some_and(|p| p.subcrv && p.subcrv_source.is_none());
         if subcrv_pick {
             return self.subcrv_take_source(id);
+        }
+        if self.tooling.as_ref().is_some_and(|p| p.chain.is_some()) {
+            return self.length_chain(id);
         }
         let p = self.tooling.as_mut().expect("running");
         let picks_group = matches!(
@@ -1011,10 +1057,7 @@ impl App {
 
     fn tool_point(&mut self, q: P3) -> Changed {
         // Intersect `SubCrv` Start/End picks route here through `wants_points`.
-        let subcrv_pick = self
-            .tooling
-            .as_ref()
-            .is_some_and(|p| p.tool == Tool::Intersect && p.subcrv);
+        let subcrv_pick = self.tooling.as_ref().is_some_and(|p| p.subcrv);
         if subcrv_pick {
             return self.subcrv_pick_point(q);
         }
@@ -1056,8 +1099,9 @@ impl App {
             }
             _ => {
                 let label = self.label_of(id);
+                let cmd = self.tooling.as_ref().map_or("SubCrv", |p| p.tool.name());
                 self.hud.cmd.message(format!(
-                    "Intersect: SubCrv needs a curve, and {label} is not one"
+                    "{cmd}: SubCrv needs a curve, and {label} is not one"
                 ));
                 self.sync();
                 quiet()
@@ -1076,9 +1120,10 @@ impl App {
             return quiet();
         }
         if ids.len() > 1 {
+            let cmd = self.tooling.as_ref().map_or("SubCrv", |p| p.tool.name());
             self.hud
                 .cmd
-                .message("Intersect: select one curve for SubCrv".to_string());
+                .message(format!("{cmd}: select one curve for SubCrv"));
             self.sync();
             return quiet();
         }
@@ -1112,20 +1157,177 @@ impl App {
             }
             _ => Err("the source curve vanished".into()),
         };
-        match span {
-            Ok(span) => p.subcrv_span = Some(span),
+        p.subcrv = false;
+        p.subcrv_source = None;
+        p.subcrv_points.clear();
+        let span = match span {
+            Ok(span) => span,
             Err(e) => {
+                let cmd = p.tool.name();
                 self.hud
                     .cmd
-                    .message(format!("Intersect: the picked span could not be cut ({e})"));
+                    .message(format!("{cmd}: the picked span could not be cut ({e})"));
+                self.tooling = Some(p);
+                self.ask_tool();
+                return quiet();
             }
+        };
+        match p.tool {
+            Tool::Length => {
+                // The span is measured at once (it is only read, never added).
+                let (factor, u) = self.linear_units(Tool::Length);
+                let name = self.label_of(source);
+                self.sync();
+                let line = match curve_length(&span) {
+                    Ok(l) => format!("Length = {}{u}  (part of {name})", fmt_g(l * factor, 10)),
+                    Err(e) => format!("Length: the part cannot be measured exactly ({e})"),
+                };
+                self.hud.cmd.message(line);
+                return quiet();
+            }
+            Tool::Angle => {
+                // OURS: the part's start and end are the line's two points (the
+                // documented input is "part of a curve"; Angle measures lines).
+                let end = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                let n = span.cvs.len();
+                let (a, b) = (end(&span.cvs[..4]), end(&span.cvs[n - 4..]));
+                p.points.push(a);
+                p.points.push(b);
+                if p.points.len() == 4 {
+                    return self.tool_finish(p);
+                }
+                self.tooling = Some(p);
+                self.ask_tool();
+                return quiet();
+            }
+            _ => p.subcrv_span = Some(span),
         }
-        p.subcrv = false;
         p.subcrv_source = None;
         p.subcrv_points.clear();
         self.tooling = Some(p);
         self.ask_tool();
         quiet()
+    }
+
+    /// The SubCrv picker (Intersect, Length, Angle): stage 1 takes one curve (a typed
+    /// name or a clicked pick), stages 2-3 take the Start/End points.
+    fn subcrv_input(&mut self, text: &str) -> Changed {
+        let text = text.to_string();
+        let Some(p) = self.tooling.as_ref() else {
+            return Changed::default();
+        };
+        let cmd = p.tool.name();
+
+        // The picker itself: stage 1 takes one curve (a typed name or
+        // a clicked pick), stages 2-3 take the Start/End points. OURS:
+        // the typed-coordinate form mirrors the point prompts above.
+        let have_source = p.subcrv_source.is_some();
+        if !have_source {
+            if text.is_empty() {
+                let ids = self.selected_ids();
+                return self.subcrv_enter_source(ids);
+            }
+            return match self.object_named(&text) {
+                Some((_, id)) => self.subcrv_take_source(id),
+                None => {
+                    self.hud
+                        .cmd
+                        .message(format!("{cmd}: no object named '{text}'"));
+                    self.sync();
+                    quiet()
+                }
+            };
+        }
+        let v: Vec<f64> = text
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
+        if v.len() == text.split(',').count() && (v.len() == 2 || v.len() == 3) {
+            let q = [v[0], v[1], v.get(2).copied().unwrap_or(0.0)];
+            return self.subcrv_pick_point(q);
+        }
+        if text.is_empty() {
+            // The point-prompt convention above: an empty Enter cancels.
+            return self.tool_cancel();
+        }
+        self.hud.cmd.message(format!("Unknown answer \"{text}\""));
+        return quiet();
+    }
+
+    /// Length `SelChain`: the chain through `id` joins the selection, then the Length
+    /// prompt returns (Enter measures the selection).
+    fn length_chain(&mut self, id: hd::Id) -> Changed {
+        let Some(o) = self.tooling.as_ref().and_then(|p| p.chain) else {
+            return Changed::default();
+        };
+        match self.chain_through(&[id], o) {
+            Ok(found) => {
+                let before = self.scene.selected.len();
+                self.scene.selected.extend(found);
+                self.scene.selected.sort_unstable();
+                self.scene.selected.dedup();
+                let n = self.scene.selected.len() - before;
+                if let Some(p) = self.tooling.as_mut() {
+                    p.chain = None;
+                }
+                self.sync();
+                self.hud.cmd.message(format!(
+                    "{n} curve(s) of the chain selected -- press Enter to measure"
+                ));
+                self.ask_tool();
+                Changed {
+                    upload: true,
+                    ..quiet()
+                }
+            }
+            Err(e) => {
+                self.sync();
+                self.hud.cmd.message(format!("Length: SelChain: {e}"));
+                self.ask_tool();
+                quiet()
+            }
+        }
+    }
+
+    fn length_chain_input(&mut self, text: &str) -> Changed {
+        let (o, v) = option_parts(text);
+        if o.eq_ignore_ascii_case("ChainContinuity") || o.eq_ignore_ascii_case("Direction") {
+            let name = if o.eq_ignore_ascii_case("Direction") {
+                "Direction"
+            } else {
+                "ChainContinuity"
+            };
+            let p = self.tooling.as_mut().expect("running");
+            let mut opts = p.chain.expect("chain step");
+            match opts.set(name, v.as_deref()) {
+                Ok(()) => p.chain = Some(opts),
+                Err(e) => self.hud.cmd.message(format!("Length: {e}")),
+            }
+            self.ask_tool();
+            return quiet();
+        }
+        if text.is_empty() {
+            let ids = self.selected_ids();
+            if let [id] = ids[..] {
+                return self.length_chain(id);
+            }
+            // Nothing (or several) picked: back to the Length prompt.
+            if let Some(p) = self.tooling.as_mut() {
+                p.chain = None;
+            }
+            self.ask_tool();
+            return quiet();
+        }
+        match self.object_named(text) {
+            Some((_, id)) => self.length_chain(id),
+            None => {
+                self.hud
+                    .cmd
+                    .message(format!("Length: no object named '{text}'"));
+                self.sync();
+                quiet()
+            }
+        }
     }
 
     /// A typed answer: a point, a group name, a new name, an option or Enter.
@@ -1146,6 +1348,12 @@ impl App {
         if !text.contains('=') && self.tool_bare_option(&text) {
             self.ask_tool();
             return quiet();
+        }
+        if self.tooling.as_ref().is_some_and(|p| p.subcrv) {
+            return self.subcrv_input(&text);
+        }
+        if self.tooling.as_ref().is_some_and(|p| p.chain.is_some()) {
+            return self.length_chain_input(&text);
         }
         let Some(p) = self.tooling.as_mut() else {
             return Changed::default();
@@ -1171,7 +1379,24 @@ impl App {
                     return quiet();
                 }
             } else if tool == Tool::Angle && text.eq_ignore_ascii_case("SubCrv") {
-                "Angle: SubCrv is not implemented yet".to_string()
+                if p.points.len() % 2 == 1 {
+                    "Angle: SubCrv gives a whole line -- pick this line's end first".to_string()
+                } else {
+                    p.subcrv = true;
+                    self.ask_tool();
+                    return quiet();
+                }
+            } else if tool == Tool::Distance && option_parts(&text).0.eq_ignore_ascii_case("Units")
+            {
+                let v = option_parts(&text).1.unwrap_or_default();
+                match length_unit(&v) {
+                    Ok(c) => {
+                        DISTANCE_UNITS.with(|u| u.set(c));
+                        self.ask_tool();
+                        return quiet();
+                    }
+                    Err(m) => m,
+                }
             } else {
                 format!("Unknown answer \"{text}\"")
             };
@@ -1404,7 +1629,9 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
-            (Tool::Intersect, _) if option_parts(&text).0.eq_ignore_ascii_case("SubCrv") => {
+            (Tool::Intersect | Tool::Length, _)
+                if option_parts(&text).0.eq_ignore_ascii_case("SubCrv") =>
+            {
                 // MEASURED in VM 2026-12-18: `subcrv` at the selection prompt
                 // enters "Select curve to temporarily shorten:" (VM wording)
                 // -- the documented sub-curve input (subcrv.htm; the VM flow
@@ -1416,42 +1643,6 @@ impl App {
                 p.subcrv_span = None;
                 p.subcrv_points.clear();
                 self.ask_tool();
-                return quiet();
-            }
-            (Tool::Intersect, _) if p.subcrv => {
-                // The picker itself: stage 1 takes one curve (a typed name or
-                // a clicked pick), stages 2-3 take the Start/End points. OURS:
-                // the typed-coordinate form mirrors the point prompts above.
-                let have_source = p.subcrv_source.is_some();
-                if !have_source {
-                    if text.is_empty() {
-                        let ids = self.selected_ids();
-                        return self.subcrv_enter_source(ids);
-                    }
-                    return match self.object_named(&text) {
-                        Some((_, id)) => self.subcrv_take_source(id),
-                        None => {
-                            self.hud
-                                .cmd
-                                .message(format!("Intersect: no object named '{text}'"));
-                            self.sync();
-                            quiet()
-                        }
-                    };
-                }
-                let v: Vec<f64> = text
-                    .split(',')
-                    .filter_map(|t| t.trim().parse().ok())
-                    .collect();
-                if v.len() == text.split(',').count() && (v.len() == 2 || v.len() == 3) {
-                    let q = [v[0], v[1], v.get(2).copied().unwrap_or(0.0)];
-                    return self.subcrv_pick_point(q);
-                }
-                if text.is_empty() {
-                    // The point-prompt convention above: an empty Enter cancels.
-                    return self.tool_cancel();
-                }
-                self.hud.cmd.message(format!("Unknown answer \"{text}\""));
                 return quiet();
             }
             (Tool::Rebuild, _) if rebuild_option(&text).is_some() => {
@@ -1521,6 +1712,20 @@ impl App {
                         };
                     }
                 }
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Length, _) if option_parts(&text).0.eq_ignore_ascii_case("Units") => {
+                let v = option_parts(&text).1.unwrap_or_default();
+                match length_unit(&v) {
+                    Ok(c) => LENGTH_UNITS.with(|u| u.set(c)),
+                    Err(m) => self.hud.cmd.message(m),
+                }
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Length, _) if text.eq_ignore_ascii_case("SelChain") => {
+                p.chain = Some(Default::default());
                 self.ask_tool();
                 return quiet();
             }
@@ -1847,7 +2052,8 @@ impl App {
         let msg = match p.tool {
             Tool::Distance => {
                 let (a, b) = (p.points[0], p.points[1]);
-                let [dx, dy, dz] = sub(b, a);
+                let (factor, u) = self.linear_units(Tool::Distance);
+                let [dx, dy, dz] = sub(b, a).map(|x| x * factor);
                 let d = dot([dx, dy, dz], [dx, dy, dz]).sqrt();
                 let xy = if dx != 0.0 || dy != 0.0 {
                     dy.atan2(dx).to_degrees()
@@ -1858,11 +2064,6 @@ impl App {
                     dz.atan2(dx.hypot(dy)).to_degrees()
                 } else {
                     0.0
-                };
-                let u = if unit.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {unit}")
                 };
                 format!(
                     "World angles and deltas: xy = {}  elevation = {}  dx = {}  dy = {}  dz = {}\nDistance = {}{u}",
@@ -1976,25 +2177,37 @@ impl App {
         quiet()
     }
 
-    fn length_report(&self, ids: &[hd::Id], unit: &str) -> String {
+    /// The sticky linear `Units` of `tool` as (factor from model units, " unit" suffix);
+    /// ModelUnits (or an unknown model unit) is the model unit itself.
+    fn linear_units(&self, tool: Tool) -> (f64, String) {
+        let a = self.history.authority.as_ref().expect("ensured");
+        let code = a.doc.units().0;
+        let model = meters_per_unit(code);
+        let choice = units_cell(tool).with(|u| u.get());
+        match AREA_UNIT_CHOICES.iter().find(|c| c.0 == choice) {
+            Some((_, name, m)) if *m > 0.0 && model > 0.0 => (model / m, format!(" {name}")),
+            _ => match unit_name(code) {
+                "" => (1.0, String::new()),
+                u => (1.0, format!(" {u}")),
+            },
+        }
+    }
+
+    fn length_report(&self, ids: &[hd::Id], _unit: &str) -> String {
+        let (factor, u) = self.linear_units(Tool::Length);
         let mut items = Vec::new();
         let mut notes = Vec::new();
         for id in ids {
             let name = self.label_of(*id);
             if let Some(Geometry::Curve(c)) = self.geometry_of(*id) {
                 match curve_length(&c) {
-                    Ok(l) => items.push((name, l, closed(&c))),
+                    Ok(l) => items.push((name, l * factor, closed(&c))),
                     Err(e) => {
                         notes.push(format!("{name}: length cannot be measured exactly ({e})"))
                     }
                 }
             }
         }
-        let u = if unit.is_empty() {
-            String::new()
-        } else {
-            format!(" {unit}")
-        };
         let head = match &items[..] {
             [] if notes.is_empty() => {
                 return "No curve selected -- select curves, then press Enter".into()
@@ -3227,8 +3440,14 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Distance\n0,0,0\n3,4,0\n");
         let t = a.hud.cmd.transcript().join("\n");
-        assert!(t.contains("First point for distance:"), "{t}");
-        assert!(t.contains("Second point for distance:"), "{t}");
+        assert!(
+            t.contains("First point for distance ( Units=ModelUnits ):"),
+            "{t}"
+        );
+        assert!(
+            t.contains("Second point for distance ( Units=ModelUnits ):"),
+            "{t}"
+        );
         assert!(t.contains(
             "World angles and deltas: xy = 53.130  elevation = 0.000  dx = 3.000  dy = 4.000  dz = 0.000"
         ), "{t}");

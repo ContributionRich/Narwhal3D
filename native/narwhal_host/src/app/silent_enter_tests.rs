@@ -128,7 +128,10 @@ fn measure_and_analysis_prompts_list_their_options() {
         bar_after("BoundingBox\n"),
         "Select objects ( CoordinateSystem=CPlane  Cumulative=Yes  Output=Solids ):"
     );
-    assert_eq!(bar_after("Angle\n"), "Start of first line ( TwoObjects ):");
+    assert_eq!(
+        bar_after("Angle\n"),
+        "Start of first line ( TwoObjects  SubCrv ):"
+    );
     assert_eq!(
         bar_after("Intersect\n"),
         "Select objects to intersect ( InfinitePlane=No  SubCrv ):"
@@ -267,4 +270,93 @@ fn radius_clicked_units_steps_to_the_next_unit() {
     // Liter (a volume unit) is skipped.
     assert!(a.prompt().contains("Units=Decimeter"), "{}", a.prompt());
     a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+}
+
+/// The newest history line that starts with `head`.
+fn said_line(a: &App, head: &str) -> String {
+    a.hud
+        .cmd
+        .transcript()
+        .iter()
+        .rev()
+        .find(|l| l.starts_with(head))
+        .cloned()
+        .unwrap_or_else(|| panic!("no {head:?} in {:?}", a.hud.cmd.transcript()))
+}
+
+/// Length: Units converts the shown length; SubCrv measures the picked part only;
+/// SelChain selects the connected curves and Enter measures them together.
+#[test]
+fn length_units_subcrv_and_selchain_work() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+    typed(&mut a, "Line\n10,0,0\n10,5,0\n");
+    typed(&mut a, "Line\n10,5,0\n0,5,0\n");
+    typed(&mut a, "Line\n50,50,0\n60,50,0\n");
+    a.scene.selected.clear();
+    a.sync();
+    let first = a.scene.doc.objects[0].id_string();
+    // Units (model millimeters in a new document).
+    typed(&mut a, &format!("Length\nUnits=Centimeter\n{first}\n"));
+    let l = said_line(&a, "Length = ");
+    assert!(l.starts_with("Length = 1 centimeters"), "{l}");
+    typed(&mut a, "Length\nUnits=ModelUnits\n");
+    a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+    // SubCrv: the part from x=2 to x=8 is 6 long; the source is untouched.
+    let n = a.scene.doc.objects.len();
+    typed(&mut a, &format!("Length\nSubCrv\n{first}\n2,0,0\n8,0,0\n"));
+    let l = said_line(&a, "Length = ");
+    assert!(l.starts_with("Length = 6") && l.contains("(part of"), "{l}");
+    assert_eq!(a.scene.doc.objects.len(), n);
+    assert!(a.tooling.is_none());
+    // SelChain: the three joined lines, not the far one.
+    typed(&mut a, "Length\nSelChain\n");
+    assert!(
+        a.prompt()
+            .starts_with("Select a curve of the chain ( ChainContinuity="),
+        "{}",
+        a.prompt()
+    );
+    typed(&mut a, &format!("{first}\n"));
+    assert_eq!(a.scene.selected.len(), 3, "{:?}", a.hud.cmd.transcript());
+    typed(&mut a, "\n");
+    let l = said_line(&a, "Cumulative length = ");
+    assert!(
+        l.starts_with("Cumulative length = 25") && l.ends_with("for 3 curves"),
+        "{l}"
+    );
+}
+
+/// Distance Units converts the distance and its deltas.
+#[test]
+fn distance_units_convert_the_report() {
+    let mut a = app();
+    typed(&mut a, "Distance\nUnits=Centimeter\n0,0,0\n30,40,0\n");
+    let l = said_line(&a, "Distance = ");
+    assert_eq!(l, "Distance = 5.000 centimeters");
+    let w = said_line(&a, "World angles");
+    assert!(w.contains("dx = 3.000  dy = 4.000"), "{w}");
+    typed(&mut a, "Distance\nUnits=Liter\n");
+    assert!(last(&a).contains("volume unit"), "{}", last(&a));
+    typed(&mut a, "Units=ModelUnits\n");
+    a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+}
+
+/// Angle SubCrv: the picked part's start and end are a line of the angle.
+#[test]
+fn angle_subcrv_gives_a_line() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+    a.scene.selected.clear();
+    a.sync();
+    let line = a.scene.doc.objects[0].id_string();
+    typed(&mut a, &format!("Angle\nSubCrv\n{line}\n2,0,0\n8,0,0\n"));
+    assert!(
+        a.prompt().starts_with("Start of second line ( SubCrv )"),
+        "{}",
+        a.prompt()
+    );
+    typed(&mut a, "0,0,0\n0,5,0\n");
+    let l = said_line(&a, "Angle = ");
+    assert!(l.starts_with("Angle = 90"), "{l}");
 }
