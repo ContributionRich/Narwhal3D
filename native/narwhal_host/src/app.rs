@@ -1028,7 +1028,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 275] = [
+pub const HOST_RUN_COMMANDS: [&str; 278] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1306,6 +1306,9 @@ pub const HOST_RUN_COMMANDS: [&str; 275] = [
     "MeshFromLines",
     "RevCloud",
     "3DFace",
+    "Mesh",
+    "ReduceMesh",
+    "MeshToNURB",
     "Revert",
 ];
 
@@ -1364,7 +1367,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 274] = [
+pub const HOST_DISPATCH_KEYS: [&str; 277] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1549,6 +1552,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 274] = [
     "meshfromlines",
     "revcloud",
     "3dface",
+    // Mesh, ReduceMesh, MeshToNURB (`mesh_convert`).
+    "mesh",
+    "reducemesh",
+    "meshtonurb",
     "meshtorus",
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",

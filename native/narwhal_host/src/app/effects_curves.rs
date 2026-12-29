@@ -60,6 +60,13 @@ pub(super) struct Made {
     archive: Arc<[u8]>,
 }
 
+impl Made {
+    /// What is drawn and the exact archive (MeshToNURB tags the archive).
+    pub(super) fn parts(self) -> (Geometry, Arc<[u8]>) {
+        (self.shown, self.archive)
+    }
+}
+
 fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
     let shown = Geometry::Curve(c.clone());
     let archive = crate::authority::encode(&shown)?;

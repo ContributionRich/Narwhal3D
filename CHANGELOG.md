@@ -4,6 +4,9 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **Mesh (native host):** a new polygon mesh from each selected surface, polysurface or exact solid, at a typed density (0 fewer to 1 more polygons) or a MaxDistance from the surface; the original stays, a solid's mesh is closed, one Undo step.
+- **ReduceMesh (native host):** fewer polygons for the selected meshes by a typed percent, by quadric-error edge collapse that keeps naked-edge vertices in place and closed meshes closed; PlanarOnly reduces flat regions only. The result is triangles. One Undo step.
+- **MeshToNURB (native host):** each selected mesh as one polysurface of a NURBS surface per face (a triangle collapses one side into a point), tagged mesh-derived so it is never taken for exact geometry; the mesh stays, one Undo step. TrimTriangularFaces=Yes and UseNgons=Yes are not implemented yet.
 - **MeshFromLines (native host):** one mesh from selected line segments that meet end to end: each closed region of 3 or 4 segments becomes a triangle or quad, wound alike across shared edges; a square split by a diagonal gives two triangles, the 12 edges of a cube give a closed mesh of 6 quads. Options MaxSidesPerFace (3 or 4; more is not implemented yet) and DeleteInput. One Undo step (#1506).
 - **RevCloud (native host):** picked points draw a revision cloud: each edge is divided into equal chords no longer than Length and every chord is an exact circular arc of sweep Angle (90 to 180), bulging outward for a counter-clockwise outline (Flip bulges inward). The arcs are one rational degree-2 curve, closed with Close. The Curve and Divide options are not implemented yet (#1507).
 - **Revert (native host):** discards the unsaved changes and reopens the saved file after a Yes/No question; -Revert does not ask. An Untitled or unchanged document is left as it is and the command says so (#1508).
