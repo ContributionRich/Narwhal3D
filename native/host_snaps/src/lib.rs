@@ -17,8 +17,10 @@
 mod curve;
 
 use curve::{add, dot, scale, sub};
+mod reference;
 mod smarttrack;
 pub use curve::{Curve, CurveRefusal, MAX_CVS, P3};
+pub use reference::{ray_line, Fed, Need, RefKind, RefSnap};
 pub use smarttrack::{SmartTrack, TrackKind, TrackSnap, TrackUnsupported};
 
 /// The snaps that can persist, in the help's order -- which is also the app's tie
