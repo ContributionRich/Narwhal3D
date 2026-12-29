@@ -459,6 +459,12 @@ pub struct App {
     pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
+    /// Exact edge curves picked during a curve command, by synthetic name
+    /// (`{owner}#edge{k}`): a surface/solid edge clicked as a curve (Extend
+    /// boundary/target, ExtrudeCrv profile, Loft/EdgeSrf sections) resolves here
+    /// without adding a document object or an Undo record. Cleared when a new
+    /// command starts (`run_name`).
+    pub picked_edge_curves: std::collections::HashMap<String, crate::document::NurbsCurve>,
     /// HidePt: hidden control points (object id, point index, the object's point count
     /// when hidden). A changed point count voids an entry (`grips::point_hidden`).
     pub hidden_points: Vec<([u8; 16], usize, usize)>,
@@ -652,7 +658,11 @@ fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json:
 fn extrusion_profile_of(
     doc: &crate::document::Document,
     name: &str,
+    picked: &std::collections::HashMap<String, crate::document::NurbsCurve>,
 ) -> Result<serde_json::Value, String> {
+    if let Some(c) = picked.get(name) {
+        return Ok(extrusion_profile(c));
+    }
     let o = doc
         .objects
         .iter()
@@ -987,6 +997,7 @@ fn bevel_built(
 fn extrude_crv_built(
     doc: &crate::document::Document,
     r: &narwhal_command_core::extrude::ExtrudeRequest,
+    picked: &std::collections::HashMap<String, crate::document::NurbsCurve>,
 ) -> Result<boolean_bg::Built, String> {
     use narwhal_command_core::extrude as ex;
     if r.to_boundary() {
@@ -1003,7 +1014,7 @@ fn extrude_crv_built(
         .names
         .iter()
         .map(|n| {
-            let profile = extrusion_profile_of(doc, n)?;
+            let profile = extrusion_profile_of(doc, n, picked)?;
             exact_solid(
                 "extrusion",
                 serde_json::json!({"kind": "extrusion", "profile": profile,
@@ -1012,7 +1023,13 @@ fn extrude_crv_built(
         })
         .collect::<Result<_, String>>()?;
     let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
-        r.names.clone()
+        // Synthetic picked-edge names are not document objects: never ask
+        // the history to remove them.
+        r.names
+            .iter()
+            .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
+            .cloned()
+            .collect()
     } else {
         Vec::new()
     };
@@ -2308,6 +2325,7 @@ impl App {
             view_hist: Default::default(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
+            picked_edge_curves: Default::default(),
             hidden_points: Vec::new(),
             cull: Default::default(),
             auto_points_off: Default::default(),
@@ -4789,7 +4807,7 @@ impl App {
                 return self.publish_built(b, Vec::new(), None);
             }
             Effect::ExtrudeCrv(r) => {
-                let b = extrude_crv_built(&self.scene.doc, &r)?;
+                let b = extrude_crv_built(&self.scene.doc, &r, &self.picked_edge_curves)?;
                 return self.publish_built(b, Vec::new(), None);
             }
             e => e,
@@ -5061,14 +5079,20 @@ impl App {
                 start_point,
                 end_point,
             } => {
+                let picked = &self.picked_edge_curves;
                 let curves: Vec<crate::document::NurbsCurve> = names
                     .iter()
-                    .map(|n| match doc.objects.iter().find(|o| &o.id_string() == n) {
-                        Some(o) => match &o.geometry {
-                            Geometry::Curve(c) => Ok(c.clone()),
-                            _ => Err(format!("{n}: not a curve")),
-                        },
-                        None => Err(format!("{n}: no longer in the document")),
+                    .map(|n| {
+                        if let Some(c) = picked.get(n) {
+                            return Ok(c.clone());
+                        }
+                        match doc.objects.iter().find(|o| &o.id_string() == n) {
+                            Some(o) => match &o.geometry {
+                                Geometry::Curve(c) => Ok(c.clone()),
+                                _ => Err(format!("{n}: not a curve")),
+                            },
+                            None => Err(format!("{n}: no longer in the document")),
+                        }
                     })
                     .collect::<Result<_, String>>()?;
                 let curves: Vec<serde_json::Value> = align_loft_sections(&curves)
@@ -5331,6 +5355,16 @@ impl App {
         use narwhal_pure_core::extrude_plan::curve_plane_normal;
         let mut first = None;
         for name in names {
+            // A picked surface edge resolves from the exact edge cache like a curve.
+            if let Some(c) = self.picked_edge_curves.get(name) {
+                let pts = crate::tess::sample_curve(c, 0.0);
+                let Some(&start) = pts.first() else { continue };
+                if let Some(n) = curve_plane_normal(&pts) {
+                    return (start, n);
+                }
+                first.get_or_insert(start);
+                continue;
+            }
             let Some(g) = self
                 .scene
                 .doc
@@ -5358,10 +5392,41 @@ impl App {
         (first.unwrap_or([0.0; 3]), [0.0; 3])
     }
 
+    /// One exact curve as fed `CurveData` (closed/polyline hints from its form).
+    fn curve_data_of(
+        name: &str,
+        c: &crate::document::NurbsCurve,
+    ) -> narwhal_command_core::curve_input::CurveData {
+        use narwhal_command_core::curve_input::{self as ci, CurveData};
+        let n = c.cvs.len() / 4;
+        let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let closed = n > 0
+            && (0..3).all(|k| (at(&c.cvs[..4])[k] - at(&c.cvs[4 * (n - 1)..])[k]).abs() <= 1e-12);
+        let mut flags = if closed { ci::CURVE_CLOSED } else { 0 };
+        if c.order == 2 {
+            flags |= ci::CURVE_KIND_POLYLINE;
+        }
+        CurveData::new(
+            name,
+            flags,
+            c.order as u32 - 1,
+            u32::from(c.rational),
+            &c.knots,
+            &c.cvs,
+        )
+        .unwrap_or_else(|_| {
+            CurveData::new(name, ci::CURVE_NO_NURBS, 0, 0, &[], &[]).expect("a no-data record")
+        })
+    }
+
     /// The named object's exact NURBS form for command_core (`NOT_A_CURVE` / `MISSING`
-    /// when it is none).
+    /// when it is none). A synthetic picked-edge name resolves to its cached exact
+    /// edge curve first.
     fn curve_data(&self, name: &str) -> narwhal_command_core::curve_input::CurveData {
         use narwhal_command_core::curve_input::{self as ci, CurveData};
+        if let Some(c) = self.picked_edge_curves.get(name) {
+            return Self::curve_data_of(name, c);
+        }
         let o = self
             .scene
             .doc
@@ -5369,26 +5434,7 @@ impl App {
             .iter()
             .find(|o| o.id_string() == name);
         let made = match o.map(|o| &o.geometry) {
-            Some(Geometry::Curve(c)) => {
-                let n = c.cvs.len() / 4;
-                let first = &c.cvs[..4];
-                let last = &c.cvs[4 * (n - 1)..];
-                let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
-                let (p, q) = (at(first), at(last));
-                let closed = (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
-                let mut flags = if closed { ci::CURVE_CLOSED } else { 0 };
-                if c.order == 2 {
-                    flags |= ci::CURVE_KIND_POLYLINE;
-                }
-                CurveData::new(
-                    name,
-                    flags,
-                    c.order as u32 - 1,
-                    u32::from(c.rational),
-                    &c.knots,
-                    &c.cvs,
-                )
-            }
+            Some(Geometry::Curve(c)) => Ok(Self::curve_data_of(name, c)),
             // The host splits and trims surfaces, polysurfaces and solids exactly through
             // OCCT (effects_curves); only a one-face Brep is a single surface (Isocurve).
             Some(Geometry::Brep { faces, .. }) => CurveData::new(
@@ -5426,6 +5472,8 @@ impl App {
         self.settle_views();
         // A new command starts with no typed object set.
         self.typed_set.clear();
+        // Picked-edge curves belong to the command that picked them.
+        self.picked_edge_curves.clear();
         self.set_picks.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
@@ -6064,6 +6112,121 @@ impl App {
             && self.scene.view_at(x, y).is_some()
     }
 
+    /// A running command whose current step asks for curves: clicks should pick a
+    /// surface/solid edge as a curve first (exact edge geometry), falling back to
+    /// whole-object picking. This is the command-driven picking rule: no manual
+    /// sub-object mode is needed while the prompt asks for curves.
+    fn curve_pick_wanted(&self) -> bool {
+        matches!(
+            self.runner.active_name(),
+            Some(
+                "Extend"
+                    | "ExtrudeCrv"
+                    | "Extrude"
+                    | "Loft"
+                    | "EdgeSrf"
+                    | "PlanarSrf"
+                    | "Sweep1"
+                    | "Sweep2"
+                    | "ExtrudeCrvToPoint"
+                    | "ExtrudeCrvTapered"
+            )
+        ) && matches!(
+            self.runner.step_kind(),
+            Some(StepKind::Objects | StepKind::ObjectsMulti)
+        )
+    }
+
+    /// The nearest exact edge display line under the cursor (Brep surface edges or
+    /// solid exact display edges, within the sub-object aperture):
+    /// (object index, edge index). Edge index is the position in the owner's
+    /// `edges` (Brep) or the display/topology order (Solid, as `edge_at`).
+    fn edge_hit_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+        let cam = self.view_camera(x, y)?;
+        let seg_dist = |a: P3, b: P3| -> Option<f64> {
+            let (a, b) = (snap::project(cam, a)?, snap::project(cam, b)?);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 {
+                (((x - a.0) * dx + (y - a.1) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some((a.0 + t * dx - x).hypot(a.1 + t * dy - y))
+        };
+        let consider = |best: &mut Option<(f64, usize, usize)>, d: f64, oi: usize, k: usize| {
+            if d <= narwhal_host_select::SUBOBJECT_PICK_PX && best.as_ref().is_none_or(|b| d < b.0)
+            {
+                *best = Some((d, oi, k));
+            }
+        };
+        let mut best: Option<(f64, usize, usize)> = None;
+        for (oi, o) in self.scene.doc.objects.iter().enumerate() {
+            if self.scene.doc.locked.contains(&o.id) {
+                continue;
+            }
+            match &o.geometry {
+                Geometry::Brep { edges, .. } => {
+                    for (k, e) in edges.iter().enumerate() {
+                        let line = crate::tess::sample_curve(e, 0.0);
+                        for w in line.windows(2) {
+                            if let Some(d) = seg_dist(w[0], w[1]) {
+                                consider(&mut best, d, oi, k);
+                            }
+                        }
+                    }
+                }
+                Geometry::Solid(_) => {
+                    let Some(dsp) = self.scene.exact.get(&o.id) else {
+                        continue;
+                    };
+                    for (k, line) in dsp.edges.iter().enumerate() {
+                        for w in line.windows(2) {
+                            if let Some(d) = seg_dist(w[0], w[1]) {
+                                consider(&mut best, d, oi, k);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        best.map(|(_, oi, k)| (oi, k))
+    }
+
+    /// The exact edge curve under the cursor as a curve pick: synthetic name
+    /// (`{owner}#edge{k}`), owner display name, and the exact curve. Brep edges
+    /// are stored curves; solid edges come from the exact kernel (`edge_curves`,
+    /// display/topology order as in `edge_at`).
+    fn edge_curve_at(
+        &self,
+        x: f64,
+        y: f64,
+    ) -> Option<(String, String, crate::document::NurbsCurve)> {
+        let (oi, k) = self.edge_hit_at(x, y)?;
+        let o = &self.scene.doc.objects[oi];
+        let curve = match &o.geometry {
+            Geometry::Brep { edges, .. } => edges.get(k)?.clone(),
+            Geometry::Solid(src) => crate::exact::edge_curves(src).ok()?.get(k)?.clone(),
+            _ => return None,
+        };
+        Some((
+            format!("{}#edge{}", o.id_string(), k),
+            format!("{} edge", self.object_display_name(oi)),
+            curve,
+        ))
+    }
+
+    /// The display polyline of an exact edge (hover highlight for curve picks).
+    fn edge_display_line(&self, oi: usize, k: usize) -> Option<Vec<P3>> {
+        let o = self.scene.doc.objects.get(oi)?;
+        match &o.geometry {
+            Geometry::Brep { edges, .. } => edges.get(k).map(|e| crate::tess::sample_curve(e, 0.0)),
+            Geometry::Solid(_) => self.scene.exact.get(&o.id)?.edges.get(k).cloned(),
+            _ => None,
+        }
+    }
+
     /// FilletEdge / ChamferEdge waiting for edges.
     fn picking_edges(&self) -> bool {
         matches!(
@@ -6384,7 +6547,26 @@ impl App {
     /// The selected sub-objects, projected into every view (clipped to it).
     fn part_marks(&self, marks: &mut Marks, cams: &[&crate::camera::Camera]) {
         use narwhal_host_select::PartKind;
-        if self.sel_parts.is_empty() {
+        // Picked surface edges stay highlighted for the whole command: multi-steps
+        // hold them in `runner.selection`; Extend's single steps hold them in the
+        // session (boundaries/targets), so any cached pick counts there.
+        let extend_multi = self.runner.active_name() == Some("Extend");
+        let picked_names: Vec<&String> = self
+            .picked_edge_curves
+            .keys()
+            .filter(|n| extend_multi || self.runner.selection.contains(*n))
+            .collect();
+        // FilletEdge/ChamferEdge: already-picked edges stay highlighted for the
+        // whole picking phase (hover alone was not visible enough, #1593 follow-up).
+        let bevel_edges: Vec<u64> = if matches!(
+            self.runner.active_name(),
+            Some("FilletEdge" | "ChamferEdge")
+        ) {
+            self.runner.bevel_picked_edges()
+        } else {
+            Vec::new()
+        };
+        if self.sel_parts.is_empty() && picked_names.is_empty() && bevel_edges.is_empty() {
             return;
         }
         let parts = crate::mouse::scene(&self.scene, false, &[]);
@@ -6420,6 +6602,65 @@ impl App {
                 for v in &p.display.points {
                     if let Some(s) = snap::project(cam, *v).filter(|s| inside(*s)) {
                         marks.part_points.push(s);
+                    }
+                }
+            }
+        }
+        // Persistent highlight for edges picked as curves during this command.
+        for name in &picked_names {
+            let Some(c) = self.picked_edge_curves.get(name.as_str()) else {
+                continue;
+            };
+            let line = crate::tess::sample_curve(c, 0.0);
+            for cam in cams {
+                for w in line.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.parts.push(seg);
+                        }
+                    }
+                }
+            }
+        }
+        // Persistent highlight for FilletEdge/ChamferEdge picked edges: the owner is
+        // the bevel session's selection (set on each edge click), else the scene
+        // selection; edge ids index the owner's exact display edges (id = index + 1).
+        if !bevel_edges.is_empty() {
+            let owner = self
+                .runner
+                .selection
+                .first()
+                .and_then(|n| {
+                    self.scene
+                        .doc
+                        .objects
+                        .iter()
+                        .position(|o| &o.id_string() == n)
+                })
+                .or_else(|| self.scene.selected.first().map(|k| *k as usize));
+            if let Some(oi) = owner {
+                let o = &self.scene.doc.objects[oi];
+                if let Some(dsp) = self.scene.exact.get(&o.id) {
+                    for &eid in &bevel_edges {
+                        let Some(line) = eid
+                            .checked_sub(1)
+                            .and_then(|k| usize::try_from(k).ok())
+                            .and_then(|k| dsp.edges.get(k))
+                        else {
+                            continue;
+                        };
+                        for cam in cams {
+                            for w in line.windows(2) {
+                                if let (Some(a), Some(b)) =
+                                    (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                                {
+                                    if let Some(seg) = clip(cam, a, b) {
+                                        marks.parts.push(seg);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -7176,7 +7417,21 @@ impl App {
                         self.runner.step_kind(),
                         Some(StepKind::Objects | StepKind::ObjectsMulti)
                     ) {
+                        // Whole-object selection from the scene, plus any synthetic
+                        // picked-edge names already taken for this command.
+                        let kept_edges: Vec<String> = self
+                            .runner
+                            .selection
+                            .iter()
+                            .filter(|n| self.picked_edge_curves.contains_key(n.as_str()))
+                            .cloned()
+                            .collect();
                         self.runner.selection = self.selection_names();
+                        for n in kept_edges {
+                            if !self.runner.selection.contains(&n) {
+                                self.runner.selection.push(n);
+                            }
+                        }
                     }
                     let step = self.runner.feed(input);
                     let c = self.log(step);
@@ -8485,6 +8740,35 @@ impl App {
                     Some(StepKind::Objects | StepKind::ObjectsMulti)
                 ) =>
             {
+                // Command-driven picking: a curve step takes a surface/solid EDGE as
+                // its exact curve first (cached under a synthetic name; no document
+                // object, no Undo), only falling back to whole-object picking.
+                if self.curve_pick_wanted() {
+                    if let Some((synthetic, shown, curve)) = self.edge_curve_at(x, y) {
+                        self.picked_edge_curves.insert(synthetic.clone(), curve);
+                        if self.runner.step_kind() == Some(StepKind::ObjectsMulti) {
+                            if let Some(at) =
+                                self.runner.selection.iter().position(|n| n == &synthetic)
+                            {
+                                self.runner.selection.remove(at);
+                            } else {
+                                self.runner.selection.push(synthetic);
+                            }
+                            self.hud.cmd.message(format!("> {shown}"));
+                            self.sync();
+                            return Changed {
+                                redraw: true,
+                                upload: true,
+                                ..Default::default()
+                            };
+                        }
+                        self.hud.cmd.message(format!("> {shown}"));
+                        let step = self.runner.feed(Input::Text(&synthetic));
+                        let mut c = self.log(step);
+                        c.upload = true;
+                        return c;
+                    }
+                }
                 match self.pick_object(x, y) {
                     // Today's app (ui._answer_objects_step_with_click): a set step keeps
                     // the click as SELECTION -- a click toggles the object, nothing is
@@ -8498,7 +8782,21 @@ impl App {
                             self.set_picks.push(k);
                             self.scene.selected.sort_unstable();
                         }
-                        self.runner.selection = self.selection_names();
+                        // Keep synthetic picked-edge names alongside whole objects.
+                        let kept_edges: Vec<String> = self
+                            .runner
+                            .selection
+                            .iter()
+                            .filter(|n| self.picked_edge_curves.contains_key(n.as_str()))
+                            .cloned()
+                            .collect();
+                        let mut names = self.selection_names();
+                        for n in kept_edges {
+                            if !names.contains(&n) {
+                                names.push(n);
+                            }
+                        }
+                        self.runner.selection = names;
                         self.sync();
                         Changed {
                             redraw: true,
@@ -9923,6 +10221,15 @@ impl App {
                     }
                 }
                 None => {}
+            }
+        } else if self.curve_pick_wanted() {
+            // Hover feedback for command-driven edge picking: highlight the exact
+            // edge under the cursor before it is clicked as a curve.
+            let Some((x, y)) = self.cursor else { return };
+            if let Some((oi, k)) = self.edge_hit_at(x, y) {
+                if let Some(line) = self.edge_display_line(oi, k) {
+                    lines.push(line);
+                }
             }
         } else if self.picking_edges() {
             let Some((x, y)) = self.cursor else { return };
@@ -17593,6 +17900,33 @@ mod exact_solids {
         let (v, faces) = bevel_top_edge("ChamferEdge\n");
         assert_eq!(v["kind"], "chamfer");
         assert_eq!(faces, 4);
+    }
+
+    /// FilletEdge picked edges stay highlighted while picking continues (#1593 UI
+    /// follow-up: hover alone was not visible enough to see what was selected).
+    #[test]
+    fn filletedge_picked_edges_stay_highlighted() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.rebuild();
+        let cam = a.scene.views[2].camera;
+        let (x, y) = snap::project(&cam, [0.5, 0.0, 5.0]).unwrap();
+        typed(&mut a, "FilletEdge\n");
+        assert!(a.edge_at(x, y).is_some(), "an edge under the cursor");
+        a.click(x, y);
+        a.sync();
+        assert_eq!(
+            a.runner.bevel_picked_edges().len(),
+            1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(
+            !a.hud.marks.parts.is_empty(),
+            "picked bevel edge stays highlighted: {:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     /// A fillet whose radius runs 0.5 -> 1.5 along one box edge: the recipe carries the

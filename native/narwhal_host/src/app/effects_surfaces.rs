@@ -26,7 +26,14 @@ fn cross(a: P3, b: P3) -> P3 {
     ]
 }
 
-fn curve_named<'a>(doc: &'a Document, name: &str) -> Result<&'a NurbsCurve, String> {
+fn curve_named<'a>(
+    doc: &'a Document,
+    name: &str,
+    picked: &'a std::collections::HashMap<String, NurbsCurve>,
+) -> Result<&'a NurbsCurve, String> {
+    if let Some(c) = picked.get(name) {
+        return Ok(c);
+    }
     match doc.objects.iter().find(|o| o.id_string() == name) {
         Some(o) => match &o.geometry {
             Geometry::Curve(c) => Ok(c),
@@ -257,7 +264,7 @@ impl App {
         &mut self,
         r: narwhal_command_core::extrude::ExtrudeCommandRequest,
     ) -> Result<(String, bool), String> {
-        let b = extrude_built(&self.scene.doc, &r)?;
+        let b = extrude_built(&self.scene.doc, &r, &self.picked_edge_curves)?;
         self.publish_built(b, Vec::new(), None)
     }
 
@@ -293,6 +300,9 @@ impl App {
                 .names
                 .iter()
                 .filter_map(|n| {
+                    if self.picked_edge_curves.contains_key(n.as_str()) {
+                        return None;
+                    }
                     let k = self
                         .scene
                         .doc
@@ -322,6 +332,7 @@ impl App {
             return self.publish_built(b, Vec::new(), None);
         }
         let doc = &self.scene.doc;
+        let picked = &self.picked_edge_curves;
         let mut remove: Vec<String> = Vec::new();
         let mut extra: Option<String> = None;
         let made: Vec<Geometry> = match r.command {
@@ -329,7 +340,7 @@ impl App {
                 let rows: Vec<u8> = r
                     .names
                     .iter()
-                    .map(|n| match curve_named(doc, n) {
+                    .map(|n| match curve_named(doc, n, picked) {
                         Ok(c) => {
                             psp::PLANARSRF_CURVE | if closed(c) { psp::PLANARSRF_CLOSED } else { 0 }
                         }
@@ -345,7 +356,7 @@ impl App {
                     .iter()
                     .zip(&build)
                     .filter(|(_, b)| **b)
-                    .map(|(n, _)| curve_named(doc, n))
+                    .map(|(n, _)| curve_named(doc, n, picked))
                     .collect::<Result<_, _>>()?;
                 let n = curves
                     .first()
@@ -385,13 +396,13 @@ impl App {
                 let mut curves: Vec<Value> = r
                     .names
                     .iter()
-                    .map(|n| curve_named(doc, n).map(typed_profile))
+                    .map(|n| curve_named(doc, n, picked).map(typed_profile))
                     .collect::<Result<_, _>>()?;
                 if curves.len() == 2 {
                     // MEASURED `bridge.make_edge_srf`: two curves are closed with straight
                     // segments between their ends.
                     let ends = |n: &str| -> Result<(P3, P3), String> {
-                        let p = crate::tess::sample_curve(curve_named(doc, n)?, 0.0);
+                        let p = crate::tess::sample_curve(curve_named(doc, n, picked)?, 0.0);
                         Ok((p[0], p[p.len() - 1]))
                     };
                     let (a0, a1) = ends(&r.names[0])?;
@@ -539,9 +550,14 @@ impl App {
                 vec![exact_solid("SrfPt", recipe)?]
             }
             CommandId::ExtrudeCrvToPoint => {
-                let profile = curve_named(doc, &r.names[0]).map(typed_profile)?;
+                let profile = curve_named(doc, &r.names[0], picked).map(typed_profile)?;
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
-                    remove = r.names.clone();
+                    remove = r
+                        .names
+                        .iter()
+                        .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
+                        .cloned()
+                        .collect();
                 }
                 vec![exact_solid(
                     "ExtrudeCrvToPoint",
@@ -554,7 +570,7 @@ impl App {
                 // `extrusion` recipe with draft/corners/flip (replayed supervised).
                 let mut out = Vec::new();
                 for n in &r.names {
-                    let c = curve_named(doc, n)?;
+                    let c = curve_named(doc, n, picked)?;
                     let d = narwhal_pure_core::extrude_plan::default_direction(
                         plane_normal(c),
                         r.cplane_z,
@@ -569,7 +585,12 @@ impl App {
                     )?);
                 }
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
-                    remove = r.names.clone();
+                    remove = r
+                        .names
+                        .iter()
+                        .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
+                        .cloned()
+                        .collect();
                 }
                 out
             }
@@ -577,14 +598,14 @@ impl App {
                 // Q7-fix: RefitRails refits to the DOCUMENT's absolute tolerance (the
                 // Units dialog's field), not a hard-coded constant.
                 let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
-                vec![super::effects_sweeps::sweep2(doc, &r, tol)?]
+                vec![super::effects_sweeps::sweep2(doc, &r, tol, picked)?]
             }
             CommandId::Sweep1 if r.sections.len() > 1 => {
-                vec![super::effects_sweeps::sweep1_freeform(doc, &r)?]
+                vec![super::effects_sweeps::sweep1_freeform(doc, &r, picked)?]
             }
             CommandId::Sweep1 => {
-                let rail = curve_named(doc, &r.names[0]).map(typed_profile)?;
-                let section = curve_named(doc, &r.sections[0]).map(typed_profile)?;
+                let rail = curve_named(doc, &r.names[0], picked).map(typed_profile)?;
+                let section = curve_named(doc, &r.sections[0], picked).map(typed_profile)?;
                 vec![exact_solid(
                     "Sweep1",
                     json!({"kind": "sweep1", "rail": rail, "section": section}),
@@ -652,6 +673,7 @@ impl App {
 pub(super) fn extrude_built(
     doc: &Document,
     r: &narwhal_command_core::extrude::ExtrudeCommandRequest,
+    picked: &std::collections::HashMap<String, NurbsCurve>,
 ) -> Result<super::boolean_bg::Built, String> {
     let taper = r.taper_deg;
     let both = r.both_sides();
@@ -676,6 +698,18 @@ pub(super) fn extrude_built(
     };
     let mut made = Vec::new();
     for n in &r.names {
+        // A picked surface edge extrudes as its exact curve profile.
+        if let Some(c) = picked.get(n) {
+            let recipe = if taper == 0.0 {
+                json!({"kind": "extrusion", "profile": super::extrusion_profile(c),
+                    "dir": dir, "both": both, "solid": solid})
+            } else {
+                draft(json!({"kind": "extrusion", "profile": typed_profile(c),
+                    "dir": dir, "both": false, "solid": solid}))
+            };
+            made.push(exact_solid("Extrude", recipe)?);
+            continue;
+        }
         let recipe = match doc.objects.iter().find(|o| &o.id_string() == n) {
             None => return Err(format!("Extrude: {n}: no longer in the document")),
             Some(o) => match &o.geometry {
@@ -709,7 +743,11 @@ pub(super) fn extrude_built(
         made.push(exact_solid("Extrude", recipe)?);
     }
     let remove = if r.removes_input() {
-        r.names.clone()
+        r.names
+            .iter()
+            .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
+            .cloned()
+            .collect()
     } else {
         Vec::new()
     };
@@ -832,7 +870,12 @@ pub(super) fn surface_built(
                 )?);
             }
             if r.flag(sc::SURFACE_DELETE_INPUT) {
-                remove = r.names.clone();
+                remove = r
+                    .names
+                    .iter()
+                    .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
+                    .cloned()
+                    .collect();
             }
             out
         }
@@ -908,7 +951,12 @@ pub(super) fn surface_built(
                 }
             }
             if r.flag(sc::SURFACE_DELETE_INPUT) {
-                remove = r.names.clone();
+                remove = r
+                    .names
+                    .iter()
+                    .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
+                    .cloned()
+                    .collect();
             }
             out
         }
