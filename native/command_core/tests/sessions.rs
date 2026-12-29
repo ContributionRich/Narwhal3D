@@ -3852,6 +3852,22 @@ fn extrude_crv_preselection_multi_profile_and_options_work_natively() {
     );
     *default = -2.5;
     nc_session_destroy(s);
+    // Solid is remembered after a commit: the next ExtrudeCrv starts at Solid=No.
+    let (s, first) = create_command(18, 4, &top(&sel));
+    assert_eq!(first.prompt, distance_prompt(*default, 0));
+    // Commit Solid=Yes again so the shared sticky store is back at its default.
+    assert_eq!(
+        feed(s, &text(1, 4, "Solid=Yes")).unwrap().message,
+        "Solid=Yes"
+    );
+    let eff = feed(s, &text(2, 4, "-2.5")).unwrap();
+    let done = resolve(
+        s,
+        &outcome(2, eff.effect, 5, OUTCOME_APPLIED, "Extrusion_3"),
+    )
+    .unwrap();
+    assert_eq!(done.transition, 3, "{}", done.message);
+    nc_session_destroy(s);
 }
 
 #[test]
@@ -5777,7 +5793,7 @@ fn box_session(revision: u64) -> SessionHandle {
         (first.transition, first.prompt.as_str()),
         (
             1,
-            "First corner of base ( Diagonal  3Point  EdgeMidpoint  Vertical  Center ):"
+            "First corner of base ( Diagonal  Cube  3Point  EdgeMidpoint  Vertical  Center ):"
         )
     );
     s

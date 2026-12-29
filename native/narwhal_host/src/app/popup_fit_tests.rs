@@ -93,10 +93,11 @@ fn every_popup_stays_inside_the_window_at_each_corner() {
 }
 
 /// The Layers row menu: today's title, 15 LAYER_MENU rows with separators; the
-/// rows today leaves to menu_todo say "not implemented yet".
+/// every row works (Match Properties asks for the layer to match).
 #[test]
 fn layer_row_menu_has_todays_rows_and_title() {
     let mut a = app(1280, 800, 1.0);
+    a.layer_menu(1, narwhal_ui_core::layer_popup::MenuItem::NewLayer);
     a.open_layer_menu(1, [400.0, 300.0]);
     let (_, rows) = a.hud.choose_popup.clone().unwrap();
     assert_eq!(rows[0], "^Layer");
@@ -124,16 +125,11 @@ fn layer_row_menu_has_todays_rows_and_title() {
     let k = rows.iter().position(|r| r == "Match Properties").unwrap();
     let acts = a.popup_actions.clone().unwrap();
     a.popup_pick(acts, k);
-    assert!(a.hud.choose_popup.is_none());
-    assert!(
-        a.hud
-            .cmd
-            .transcript()
-            .join("\n")
-            .contains("Match Properties is not implemented yet"),
-        "{}",
-        a.hud.cmd.transcript().join("\n")
-    );
+    // Match Properties asks for the layer to match (no row says "not implemented").
+    let (_, rows) = a.hud.choose_popup.clone().expect("the layer chooser");
+    assert_eq!(rows[0], "^Layer to match");
+    let t = a.hud.cmd.transcript().join("\n");
+    assert!(!t.contains("not implemented"), "{t}");
 }
 
 /// A held right button on a viewport title opens that view's title menu.
@@ -179,12 +175,13 @@ fn a_popup_near_the_bottom_opens_upward_from_its_anchor() {
 #[test]
 fn enter_on_a_layer_menu_row_picks_that_row() {
     let mut a = app(1280, 800, 1.0);
+    a.layer_menu(1, narwhal_ui_core::layer_popup::MenuItem::NewLayer);
     a.open_layer_menu(1, [400.0, 300.0]);
     let (at, rows) = a.hud.choose_popup.clone().unwrap();
     let k = rows.iter().position(|r| r == "Match Properties").unwrap();
     a.popup_row = Some((k, at));
     a.key(narwhal_ui_core::routing::Key::Ret, 0, "");
-    assert!(a.hud.choose_popup.is_none());
-    let t = a.hud.cmd.transcript().join("\n");
-    assert!(t.contains("Match Properties is not implemented yet"), "{t}");
+    // THAT row: Match Properties, whose pick opens the "Layer to match" chooser.
+    let (_, rows) = a.hud.choose_popup.clone().expect("the layer chooser");
+    assert_eq!(rows[0], "^Layer to match");
 }

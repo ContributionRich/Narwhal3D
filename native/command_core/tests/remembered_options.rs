@@ -1,7 +1,8 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
 //! Remembered command defaults: Polygon's NumSides (kept only after a committed polygon)
-//! and the Scale family's Enter factor (`set_scale_sticky` / `scale_remembers`).
+//! and the Scale family's Enter factor (`set_scale_sticky` / `scale_remembers`), and
+//! ExtrudeCrv's Solid (kept only after a committed extrusion).
 use narwhal_command_core::engine::{
     CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
@@ -199,4 +200,30 @@ fn scale_factor_default_is_shown_and_taken_by_enter() {
     let r = d.line("90");
     assert!(r.effect.is_some());
     assert_eq!(d.session.scale_remembers(), None);
+}
+
+#[test]
+fn extrudecrv_solid_is_remembered_after_a_committed_extrusion_only() {
+    let sel = ["C".to_owned()];
+    let mut store = StickyStore::new();
+    let (mut d, first) = start(CommandId::ExtrudeCrv, &store, &sel);
+    assert!(first.prompt.contains("Solid=Yes"), "{}", first.prompt);
+    // Esc after choosing Solid=No hands on nothing.
+    d.line("Solid=No");
+    let r = d.input(Input::Cancel);
+    store.record(StickyStore::completed(&d.session, &r));
+    let (mut d, first) = start(CommandId::ExtrudeCrv, &store, &sel);
+    assert!(first.prompt.contains("Solid=Yes"), "{}", first.prompt);
+    // Committed with Solid=No: the next ExtrudeCrv starts there, and back again.
+    for (set, want) in [("Solid=No", "Solid=No"), ("Solid=Yes", "Solid=Yes")] {
+        let r = d.line(set);
+        assert!(r.prompt.contains(want), "{}", r.prompt);
+        let r = d.line("5");
+        let done = d.apply(&r);
+        assert_eq!(done.transition, Transition::Done);
+        store.record(StickyStore::completed(&d.session, &done));
+        let (next, first) = start(CommandId::ExtrudeCrv, &store, &sel);
+        assert!(first.prompt.contains(want), "{}", first.prompt);
+        d = next;
+    }
 }

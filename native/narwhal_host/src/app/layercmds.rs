@@ -922,6 +922,48 @@ mod tests {
     }
 
     #[test]
+    fn layer_menu_match_properties_copies_the_chosen_layers_properties() {
+        use super::super::ctxmenu::Action;
+        use narwhal_ui_core::layer_popup::MenuItem as M;
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.layer_menu(1, M::NewLayer);
+        a.set_layer_color(2, [255, 0, 0]);
+        let n = steps(&a);
+        let (src, dst) = (doc(&a).layers()[1].clone(), doc(&a).layers()[0].clone());
+        // The chooser lists every OTHER layer, under "Layer to match".
+        a.open_layer_match_menu(1, [400.0, 300.0]);
+        let (_, rows) = a.hud.choose_popup.clone().unwrap();
+        assert_eq!(rows, vec!["^Layer to match".to_string(), src.name.clone()]);
+        let acts = a.popup_actions.clone().unwrap();
+        assert_eq!(acts[1], Action::LayerMatch(1, 2));
+        a.popup_pick(acts, 1);
+        let got = doc(&a).layers()[0].clone();
+        assert_eq!(got.color, src.color, "{}", last(&a));
+        assert_eq!(
+            (got.plot_color, got.plot_weight),
+            (src.plot_color, src.plot_weight)
+        );
+        assert_eq!(
+            (&got.name, got.visible, got.locked),
+            (&dst.name, dst.visible, dst.locked)
+        );
+        assert_eq!(steps(&a), n + 1, "ONE Undo step");
+        assert_eq!(
+            last(&a),
+            format!("Layer '{}' matches '{}'", dst.name, src.name)
+        );
+        // Only one layer: nothing to match, and no Undo step.
+        let mut b = app();
+        b.open_layer_match_menu(1, [400.0, 300.0]);
+        assert!(b.hud.choose_popup.is_none());
+        assert_eq!(
+            last(&b),
+            "Match Properties: there is no other layer to match"
+        );
+    }
+
+    #[test]
     fn properties_shows_the_properties_panel_and_asks_nothing() {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");

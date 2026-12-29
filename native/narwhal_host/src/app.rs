@@ -3412,6 +3412,24 @@ impl App {
         self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
     }
 
+    /// Layers-panel Match Properties: layer row `row` takes layer row `from`'s colour,
+    /// print colour and print width as ONE Undo step; its name, parent, visibility and
+    /// lock stay (OURS: the properties the layer table stores besides its state).
+    pub(super) fn match_layer_properties(&mut self, row: u64, from: u64) -> Changed {
+        let (Some(id), Some(src)) = (self.layer_of(row), self.layer_of(from)) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let s = a.doc.layer(src).expect("listed").clone();
+        let mut l = a.doc.layer(id).expect("listed").clone();
+        l.color = s.color;
+        l.plot_color = s.plot_color;
+        l.plot_weight = s.plot_weight;
+        let msg = format!("Layer '{}' matches '{}'", l.name, s.name);
+        let done = a.edit_layer(l);
+        self.after_layer_edit(done.map(|_| msg))
+    }
+
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
     pub(super) fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
         let Some(id) = self.layer_of(row) else {
