@@ -141,7 +141,15 @@ pub fn descriptor() -> Arc<Descriptor> {
                 cancel_on_empty_set: false,
                 silent_empty_cancel: false,
                 mode_switches: Vec::new(),
-                step_options: Vec::new(),
+                // MEASURED (live): the start-angle prompt lists AskForStartAngle right after
+                // FullCircle; the revolution-angle prompt no longer offers it.
+                step_options: vec![
+                    vec![0, 1, 2, 3, 4, 5],
+                    vec![0, 1, 2, 3, 4, 5],
+                    vec![0, 1, 2, 3, 4, 5],
+                    vec![0, 1, 2, 5, 3, 4],
+                    vec![0, 1, 2, 3, 4],
+                ],
             })
         })
         .clone()

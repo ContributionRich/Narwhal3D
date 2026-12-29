@@ -517,3 +517,23 @@ fn ask_for_start_angle_no_skips_the_start_angle_prompt() {
     let req = request(&d.line("45"));
     assert_eq!(angles(&req), (0.0, 45.0, 45.0));
 }
+
+/// MEASURED (live): the start-angle prompt lists AskForStartAngle after FullCircle, the
+/// revolution-angle prompt drops it, and the revolution is relative to the start angle.
+#[test]
+fn angle_prompts_list_options_in_order_and_revolution_is_relative() {
+    let (mut d, _) = Drive::new(&["Prof"]);
+    d.line("0,0,0");
+    let r = d.line("0,0,1");
+    assert_eq!(
+        r.prompt,
+        "Start angle <0> ( Output=Surface  DeleteInput=No  FullCircle  AskForStartAngle=Yes  SplitAtTangents=No  Deformable=No ):"
+    );
+    let r = d.line("30");
+    assert_eq!(
+        r.prompt,
+        "Revolution angle <360> ( Output=Surface  DeleteInput=No  FullCircle  SplitAtTangents=No  Deformable=No ):"
+    );
+    let req = request(&d.line("90"));
+    assert_eq!(angles(&req), (30.0, 120.0, 90.0));
+}
