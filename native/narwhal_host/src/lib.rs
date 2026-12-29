@@ -30,6 +30,7 @@ pub mod keys;
 pub mod layout;
 pub mod load_open;
 pub mod mouse;
+pub mod packaged;
 pub mod perf;
 pub mod pick;
 pub mod pick_index;

@@ -1972,6 +1972,7 @@ dependencies = [
  "narwhal-platform-host",
  "pollster",
  "raw-window-handle",
+ "wayland-backend",
 ]
 
 [[package]]
