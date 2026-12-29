@@ -70,6 +70,28 @@ fn query_json(op: u32, input: &[u8]) -> Value {
     serde_json::from_slice(&buf).expect("valid JSON from narwhal_ui_theme_query")
 }
 
+/// The axis orientation gizmo's AXIS_Z colour token is part of both shipped
+/// palettes (checked in Rust, not by extending spike/test_v4_assets.py).
+#[test]
+fn axis_z_theme_token_is_declared_in_both_palettes() {
+    let golden: Value = serde_json::from_slice(
+        &std::fs::read(data_dir().join("theme_parity_golden.json")).unwrap(),
+    )
+    .unwrap();
+    let palettes = query_json(0, b"");
+    for (name, expected) in [
+        ("light", [58, 120, 212]),
+        ("dark", [74, 143, 232]),
+    ] {
+        assert_eq!(palettes[name]["AXIS_Z"], serde_json::json!(expected), "{name} AXIS_Z");
+        assert_eq!(
+            golden["themes"][name]["tokens"]["AXIS_Z"],
+            serde_json::json!(expected),
+            "{name} golden AXIS_Z"
+        );
+    }
+}
+
 #[test]
 fn golden_fixture_provenance_and_full_abi_parity() {
     assert_eq!(narwhal_ui_core::narwhal_editor_abi(), 1);

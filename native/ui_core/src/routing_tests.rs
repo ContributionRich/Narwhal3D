@@ -632,6 +632,7 @@ fn captures_hold_the_pointer_until_their_end_event() {
         (CP_DRAG, Capture::ControlPoint),
         (TRIM_DRAG, Capture::Trim),
         (SEL_DRAG, Capture::Selection),
+        (GIZMO_DRAG, Capture::Gizmo),
     ] {
         assert_eq!(
             stages(mv, bit, 0),
@@ -677,6 +678,15 @@ fn captures_hold_the_pointer_until_their_end_event() {
             [S::OfferPopups, S::Console(A::Escape)]
         );
     }
+    // Gizmo drag captures moves and the left release until its end event.
+    assert_eq!(
+        stages(mv, GIZMO_DRAG, 0),
+        [S::OfferPopups, S::Capture(Capture::Gizmo, C::Move)]
+    );
+    assert_eq!(
+        stages(lmb_up, GIZMO_DRAG, 0),
+        [S::OfferPopups, S::Capture(Capture::Gizmo, C::End)]
+    );
     // Without a capture, a release opens an armed menu (ui.py:9681).
     assert_eq!(
         stages(lmb_up, PENDING_MENU, 0),
@@ -938,6 +948,10 @@ fn plan_abi_encodes_stages() {
         ffi_plan("LEFTMOUSE", "RELEASE", "", 0, RELOCATE, 0),
         [(2, 0), (7, 3 << 8 | 6)]
     );
+    assert_eq!(
+        ffi_plan("LEFTMOUSE", "RELEASE", "", 0, GIZMO_DRAG, 0),
+        [(2, 0), (7, 7 << 8 | 1)]
+    );
     // Exit confirmation and console head/tail codes.
     assert_eq!(ffi_plan("ESC", "PRESS", "", 0, EXIT_CONFIRM, 0), [(1, 0)]);
     assert_eq!(
@@ -976,7 +990,7 @@ fn plan_abi_encodes_stages() {
             count,
         )
     };
-    assert_eq!(call(1 << 15, PLAN_CAPACITY, &mut n, out.as_mut_ptr()), 1);
+    assert_eq!(call(1 << 16, PLAN_CAPACITY, &mut n, out.as_mut_ptr()), 1);
     assert_eq!(call(0, PLAN_CAPACITY - 1, &mut n, out.as_mut_ptr()), 1);
     assert_eq!(
         call(0, PLAN_CAPACITY, std::ptr::null_mut(), out.as_mut_ptr()),
@@ -1261,6 +1275,50 @@ fn pointer_plan_view_cube_claims_before_selection_and_point_pick() {
     let (rc, stages) = ptr_ffi(1, "LEFTMOUSE", "PRESS", 0, PTR_VIEW_CUBE);
     assert_eq!(rc, 0);
     assert_eq!(stages.last().map(|s| s.kind), Some(49));
+}
+
+#[test]
+fn pointer_plan_view_gizmo_claims_before_selection_and_point_pick() {
+    use PointerPhase as Ph;
+    use PointerStage as S;
+    let lmb = Event::press(Key::LeftMouse);
+    let in_vp = PTR_IN_VIEW3D | PTR_HAS_REGION | PTR_HAS_SPACE;
+
+    // Inside a viewport with an active command waiting for a point: the gizmo
+    // is chrome and claims first, so the click never places a point or grabs the Gumball.
+    let gizmo = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        in_vp | PTR_VIEW_GIZMO | PTR_ACTIVE_COMMAND | PTR_WANTS_POINT | PTR_AT_SELECTION_STEP,
+    );
+    assert_eq!(gizmo.last(), Some(&S::ViewGizmo));
+    assert!(!gizmo.contains(&S::OfferPointPick));
+    assert!(!gizmo.contains(&S::OfferGumballBegin));
+
+    // The floating autocomplete list still wins over the gizmo.
+    let ac_over_gizmo = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        in_vp | PTR_VIEW_GIZMO | PTR_COMPLETION_ITEM,
+    );
+    assert_eq!(ac_over_gizmo.last(), Some(&S::CompletionItem));
+    assert!(!ac_over_gizmo.contains(&S::ViewGizmo));
+
+    // Idle shell chrome (the console modal) claims it before other pane chrome.
+    let chrome = ptr_stages(Ph::ShellChrome, lmb, PTR_VIEW_GIZMO | PTR_VIEWPORT_TAB);
+    assert_eq!(chrome.last(), Some(&S::ViewGizmo));
+    assert!(!chrome.contains(&S::ChromeViewportTab));
+
+    // The C ABI encodes a distinct stage code (50) for the shell-chrome phase,
+    // leaving the view cube's stage code (49) unchanged.
+    let (rc, stages) = ptr_ffi(1, "LEFTMOUSE", "PRESS", 0, PTR_VIEW_GIZMO);
+    assert_eq!(rc, 0);
+    assert_eq!(stages.last().map(|s| s.kind), Some(50));
+
+    // If a caller reports both hit bits, the unchanged view-cube stage still
+    // claims first and ends the plan, so the cube's routing behaviour is intact.
+    let both = ptr_stages(Ph::ShellChrome, lmb, PTR_VIEW_CUBE | PTR_VIEW_GIZMO);
+    assert_eq!(both.last(), Some(&S::ViewCube));
 }
 
 #[test]

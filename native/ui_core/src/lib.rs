@@ -141,6 +141,10 @@ pub mod view_cube;
 pub mod view_cube_ffi;
 #[cfg(test)]
 mod view_cube_tests;
+pub mod view_gizmo;
+mod view_gizmo_ffi;
+#[cfg(test)]
+mod view_gizmo_tests;
 pub mod view_math;
 pub mod viewport_chrome;
 mod viewport_chrome_ffi;

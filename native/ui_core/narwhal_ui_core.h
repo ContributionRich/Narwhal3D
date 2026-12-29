@@ -779,6 +779,45 @@ uint32_t narwhal_ui_view_cube_draw(const NarwhalViewCubeDrawInput *input,
     size_t input_bytes, uint8_t *out, size_t out_bytes, size_t *needed);
 uint32_t narwhal_ui_view_cube_enabled(void);
 uint32_t narwhal_ui_view_cube_set_enabled(uint32_t value);
+/* View Gizmo ABI 1 (#1307): additive alongside View Cube ABI 1. Axis orientation
+ * gizmo endpoint projection, depth-resolved endpoint hit testing, target view
+ * quaternion and complete draw list. `quat` is (w, x, y, z); `box` is
+ * (x0, y0, size) in region pixels. Endpoint axis codes 0..5 are
+ * +X,-X,+Y,-Y,+Z,-Z, back to front by depth. Hit output includes the
+ * hover-inside flag and target quaternion. The pure projection/hit calls
+ * allocate nothing; `draw` returns NWDL bytes authored in Rust (see
+ * narwhal_ui_draw_list_*). Endpoint=40, Hit=80, Colors=192, DrawInput=280 bytes.
+ * Status: 0 OK, 1 invalid argument/pointer, 3 output too short (writes the
+ * required count/bytes, no output). A hit miss is status 0 with axis=0xFFFFFFFF.
+ * The gizmo's independent View-options switch defaults to off: while off layout
+ * writes count=0, hit fails closed (axis=0xFFFFFFFF, inside=0) and draw returns
+ * a valid empty list. */
+typedef struct NarwhalViewGizmoEndpoint {
+    uint32_t axis, reserved;
+    double center[2], radius, depth;
+} NarwhalViewGizmoEndpoint;
+typedef struct NarwhalViewGizmoHit {
+    uint32_t axis, inside, reserved[2];
+    double quat[4], center[2], radius, depth;
+} NarwhalViewGizmoHit;
+typedef struct NarwhalViewGizmoColors {
+    double axis_x[4], axis_y[4], axis_z[4], backdrop[4], text[4], hover[4];
+} NarwhalViewGizmoColors;
+typedef struct NarwhalViewGizmoDrawInput {
+    double quat[4], box_[3];
+    uint32_t region[2], hover_axis, pointer_inside, font_id, reserved;
+    double font_size;
+    NarwhalViewGizmoColors colors;
+} NarwhalViewGizmoDrawInput;
+uint32_t narwhal_ui_view_gizmo_abi(void);
+uint32_t narwhal_ui_view_gizmo_layout(const double quat[4], const double box[3],
+    NarwhalViewGizmoEndpoint *endpoints, size_t capacity, size_t *count);
+uint32_t narwhal_ui_view_gizmo_hit(const double quat[4], const double box[3],
+    double x, double y, NarwhalViewGizmoHit *output, size_t output_bytes);
+uint32_t narwhal_ui_view_gizmo_draw(const NarwhalViewGizmoDrawInput *input,
+    size_t input_bytes, uint8_t *out, size_t out_bytes, size_t *needed);
+uint32_t narwhal_ui_view_gizmo_enabled(void);
+uint32_t narwhal_ui_view_gizmo_set_enabled(uint32_t value);
 /* Viewport chrome geometry ABI 1 (#369, #212): immutable revisioned draw/hit
  * snapshots for title chip, title arrow, corner button, tab strip & wheel
  * cycling, and Osnap panel rows.
