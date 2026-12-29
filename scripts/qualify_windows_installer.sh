@@ -7,7 +7,8 @@
 # In a fresh private WINEPREFIX: silent install (with its Start-menu shortcut and .3dm
 # association), then the installed program is started the way the shortcut starts it:
 #   exact release (windows-release assemble-exact): the shortcut and `.3dm` open command start
-#     app\runtime\windows-x86_64\bin\narwhal-welcome.exe --launch --root FOLDER\app; the
+#     app\runtime\windows-x86_64\bin\narwhal-welcome.exe --launch --root FOLDER\app
+#     --package-format windows-setup (so the update check offers Setup.exe); the
 #     launcher resolves the packaged geometry core and its host preflight passes;
 #   host bundle: the root narwhal-host.exe opens a fixture, draws a circle and saves.
 # Silent uninstall. Then every file under the prefix
@@ -67,7 +68,7 @@ welcome_rel='app\runtime\windows-x86_64\bin\narwhal-welcome.exe'
 if [[ -f $folder/${welcome_rel//\\//} ]]; then
     layout=exact
     exe="$local\\Programs\\Narwhal3D\\$welcome_rel"
-    args="--launch --root \"$local\\Programs\\Narwhal3D\\app\""
+    args="--launch --root \"$local\\Programs\\Narwhal3D\\app\" --package-format windows-setup"
     command="\"$exe\" $args -- \"%1\""
 elif [[ -f $folder/narwhal-host.exe ]]; then
     layout=bundle
@@ -98,11 +99,11 @@ if [[ $layout == exact ]]; then
     # real launch: preflight, then the hand-over to the supervising window (which cannot
     # open without a display, so it is bounded; the preflight line is the evidence).
     root_win="$local\\Programs\\Narwhal3D\\app"
-    NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine "$exe" --launch --root "$root_win" \
+    NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine "$exe" --launch --root "$root_win" --package-format windows-setup \
         | tr -d '\r' > "$work/native-paths.txt" || true
     grep -q '^NARWHAL_GEOMETRY_CORE=.*narwhal_geometry_core.dll$' "$work/native-paths.txt" \
         || { cat "$work/native-paths.txt" >&2; fail "the installed launcher does not resolve the geometry core"; }
-    timeout 300 wine "$exe" --launch --root "$root_win" > "$work/launch.txt" 2>&1 || true
+    timeout 300 wine "$exe" --launch --root "$root_win" --package-format windows-setup > "$work/launch.txt" 2>&1 || true
     wineserver -k 2>/dev/null || true
     grep -aq 'required native startup checks passed' "$work/launch.txt" \
         || { tr -d '\r' < "$work/launch.txt" | tail -20 >&2; fail "the installed launcher's preflight did not pass"; }
