@@ -96,7 +96,7 @@ fn inventory(directory: &Path) -> Result<BTreeMap<String, Value>, String> {
     }
     Ok(files)
 }
-fn lock(root: &Path, supplied: Option<&str>) -> Result<(Value, String), String> {
+pub(crate) fn lock(root: &Path, supplied: Option<&str>) -> Result<(Value, String), String> {
     let path = root.join("packaging/linux-pdf.lock.json");
     regular(&path, false)?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;

@@ -17,6 +17,7 @@ pub mod memory_bound;
 pub mod observer_stage;
 pub mod occt_patches;
 pub mod pdf_bundle;
+pub mod pdf_renderer_fetch;
 pub mod pe_appicon;
 pub mod policy;
 pub mod pure_abi;

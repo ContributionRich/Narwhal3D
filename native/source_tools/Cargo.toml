@@ -23,6 +23,10 @@ zip = { version = "=2.6.1", default-features = false, features = ["deflate-flate
 toml = "1.1"
 serde = { version = "1", features = ["derive"] }
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
+# AlmaLinux RPM payloads are xz-compressed cpio (pdf_renderer_fetch).
+lzma-rs = "=0.3.0"
+# The DejaVu license ships only inside its source tarball (.tar.bz2); pure-Rust backend.
+bzip2 = "=0.6.1"
 
 # Only isolated producer-mutation builds use this profile; production stays release.
 [profile.mutation]

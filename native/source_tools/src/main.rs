@@ -111,6 +111,9 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("runtime-libs") {
         std::process::exit(runtime_libs::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("pdf-renderer") {
+        std::process::exit(pdf_renderer_fetch::main(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("bundle-deps") {
         std::process::exit(bundle_deps::main(&args[1..]));
     }

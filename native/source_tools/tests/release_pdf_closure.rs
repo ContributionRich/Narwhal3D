@@ -8,6 +8,7 @@ const REQUIRED: &[&str] = &[
     "native/picture_pdf/examples/qualify_package.rs",
     "native/source_tools/examples/qualify_pdf_bundle.rs",
     "native/source_tools/src/pdf_bundle.rs",
+    "native/source_tools/src/pdf_renderer_fetch.rs",
     "native/source_tools/tests/launcher_cache.rs",
     "native/source_tools/tests/release_pdf_closure.rs",
     "packaging/linux-pdf.lock.json",
