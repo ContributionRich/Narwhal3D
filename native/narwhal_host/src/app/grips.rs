@@ -895,6 +895,51 @@ mod tests {
         assert_eq!(last_recipe(&a)["kind"], "edge_surface");
     }
 
+    /// Loft continuity markers (#1607): two points on the first/last sections are
+    /// shown while picking; clicking one cycles G0→G1→G2 (Loose/Normal/Tight).
+    #[test]
+    fn loft_continuity_markers_cycle_style_by_clicking() {
+        let mut a = four_views();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        typed(&mut a, "Circle\n0,0,4\n1\n");
+        // No preselection: with one, Loft executes on start and never shows markers.
+        typed(&mut a, "Loft\n");
+        let (x1, y1) = at(&a, [2.0, 0.0, 0.0]);
+        a.click(x1, y1);
+        let (x2, y2) = at(&a, [1.0, 0.0, 4.0]);
+        a.click(x2, y2);
+        a.sync();
+        let markers = a.loft_marker_points();
+        assert_eq!(
+            markers.len(),
+            2,
+            "first + last section markers: {markers:?}"
+        );
+        assert!(
+            !a.hud.marks.points.is_empty(),
+            "continuity markers are drawn"
+        );
+        let (x, y) = at(&a, markers[0]);
+        a.click(x, y);
+        assert!(
+            a.prompt().contains("Style=Tight"),
+            "G1 (Normal) -> G2 (Tight): prompt={:?} transcript={:?}",
+            a.prompt(),
+            a.hud.cmd.transcript()
+        );
+        a.click(x, y);
+        assert!(
+            a.prompt().contains("Style=Loose"),
+            "G2 (Tight) -> G0 (Loose): prompt={:?} transcript={:?}",
+            a.prompt(),
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last_recipe(&a)["kind"], "loft");
+        assert_eq!(last_recipe(&a)["style"], "Loose");
+    }
+
     /// A degree-3 curve with 6 control points, PointsOn, nothing selected.
     fn six_point_curve() -> (App, [u8; 16]) {
         let mut a = four_views();

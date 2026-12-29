@@ -453,6 +453,17 @@ impl Runner {
         self.active.as_ref()?.session.bevel_state().ok()
     }
 
+    /// The running Loft session's pending section names (preselection + picks).
+    pub fn loft_section_names(&self) -> Vec<String> {
+        let Some(a) = self.active.as_ref() else {
+            return Vec::new();
+        };
+        match a.session.loft_state() {
+            Ok(s) => s.names,
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Takes the last name typed into the running command's object set.
     pub fn pop_pending_multi(&mut self) -> Option<String> {
         self.active.as_mut()?.session.pop_pending_multi()

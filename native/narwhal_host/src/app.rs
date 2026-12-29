@@ -4408,6 +4408,21 @@ impl App {
                 }
             }
         }
+        // Loft continuity markers (#1607): two points on the first/last sections,
+        // clickable to cycle G0/G1/G2 while Loft is picking.
+        if self.runner.active_name() == Some("Loft") {
+            for cam in &cams {
+                for p in self.loft_marker_points() {
+                    if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
+                        marks.points.push((
+                            s,
+                            crate::ui::ACTIVE_CONTROL_POINT,
+                            pd::Style::ActivePoint as u32,
+                        ));
+                    }
+                }
+            }
+        }
         // Annotation text, in every view (anchors inside the view only).
         for cam in &cams {
             for (k, o) in self.scene.doc.objects.iter().enumerate() {
@@ -6110,6 +6125,89 @@ impl App {
             && self.hud.choose_popup.is_none()
             && self.hud.dialog.is_none()
             && self.scene.view_at(x, y).is_some()
+    }
+
+    /// Loft continuity markers (#1607): the midpoints of the first and last
+    /// selected sections (standalone curves or picked surface edges), shown while
+    /// `Loft` is picking. Clicking either cycles continuity G0→G1→G2→G0, mapped
+    /// onto the existing exact styles (Loose/Normal/Tight).
+    fn loft_marker_points(&self) -> Vec<P3> {
+        if self.runner.active_name() != Some("Loft") {
+            return Vec::new();
+        }
+        let curve_of = |n: &String| -> Option<crate::document::NurbsCurve> {
+            if let Some(c) = self.picked_edge_curves.get(n) {
+                return Some(c.clone());
+            }
+            match self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| &o.id_string() == n)
+                .map(|o| &o.geometry)
+            {
+                Some(Geometry::Curve(c)) => Some(c.clone()),
+                _ => None,
+            }
+        };
+        let mid = |n: &String| -> Option<P3> {
+            let c = curve_of(n)?;
+            let pts = crate::tess::sample_curve(&c, 0.0);
+            pts.get(pts.len() / 2).copied()
+        };
+        // Session pending sections (preselection lives there, not in
+        // `runner.selection`), plus any names picked since by mouse toggle.
+        let mut names = self.runner.loft_section_names();
+        for n in &self.runner.selection {
+            if !names.contains(n) {
+                names.push(n.clone());
+            }
+        }
+        let first = names.first().and_then(mid);
+        let last = if names.len() > 1 {
+            names.last().and_then(mid)
+        } else {
+            first
+        };
+        match (first, last) {
+            (Some(f), Some(l)) if names.len() > 1 => vec![f, l],
+            (Some(f), _) => vec![f],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A click on a Loft continuity marker (within 12 px in the clicked view).
+    fn loft_marker_hit(&self, x: f64, y: f64) -> bool {
+        let Some(cam) = self.view_camera(x, y) else {
+            return false;
+        };
+        self.loft_marker_points().iter().any(|p| {
+            snap::project(cam, *p).map_or(false, |(sx, sy)| (sx - x).hypot(sy - y) <= 12.0)
+        })
+    }
+
+    /// Cycle Loft continuity G0→G1→G2→G0 by feeding the mapped `Style=` option.
+    fn loft_cycle_continuity(&mut self) -> Changed {
+        let prompt = self.runner.prompt().unwrap_or("");
+        let (next, g) = if prompt.contains("Style=Tight") {
+            ("Loose", "G0")
+        } else if prompt.contains("Style=Loose") {
+            ("Normal", "G1")
+        } else if prompt.contains("Style=Uniform") {
+            ("Tight", "G2")
+        } else if prompt.contains("Style=Straight") {
+            ("Loose", "G0")
+        } else {
+            ("Tight", "G2")
+        };
+        let step = self.runner.feed(Input::Text(&format!("Style={next}")));
+        let mut c = self.log(step);
+        self.hud
+            .cmd
+            .message(format!("Loft continuity {g} (Style={next})"));
+        c.upload = true;
+        c
     }
 
     /// A running command whose current step asks for curves: clicks should pick a
@@ -8740,6 +8838,11 @@ impl App {
                     Some(StepKind::Objects | StepKind::ObjectsMulti)
                 ) =>
             {
+                // Loft continuity markers first: clicking a marker cycles
+                // G0→G1→G2 instead of toggling that section (#1607).
+                if self.loft_marker_hit(x, y) {
+                    return self.loft_cycle_continuity();
+                }
                 // Command-driven picking: a curve step takes a surface/solid EDGE as
                 // its exact curve first (cached under a synthetic name; no document
                 // object, no Undo), only falling back to whole-object picking.
