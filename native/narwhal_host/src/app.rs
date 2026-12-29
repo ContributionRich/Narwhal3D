@@ -2798,7 +2798,8 @@ impl App {
         let name = words.next()?.trim_start_matches(['_', '-', '!']);
         let s = &mut self.scene;
         if name.eq_ignore_ascii_case("ViewGizmo") {
-            self.hud.view_gizmo_enabled = !self.hud.view_gizmo_enabled;
+            let on = !self.hud.view_gizmo_enabled;
+            self.set_view_gizmo(on);
             return Some(Ok(()));
         }
         if name.eq_ignore_ascii_case("MaxViewport") {
@@ -3997,6 +3998,7 @@ impl App {
         let p = crate::prefs::load(&path);
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
+        self.hud.view_gizmo_enabled = crate::prefs::view_gizmo(&path);
         self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),

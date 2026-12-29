@@ -806,8 +806,8 @@ mod tests {
     }
 
     /// V18 (policy recorded in docs/VIEW_GIZMO.md): a gizmo end-point click and SetView
-    /// both keep the camera target and distance and the selection; the gizmo aligns
-    /// the CPlane with the view, SetView keeps the pane's CPlane.
+    /// both keep the camera target and distance and the selection; the gizmo keeps the
+    /// pane a perspective view with its CPlane, SetView keeps the pane's CPlane.
     #[test]
     fn view_gizmo_and_set_view_keep_target_scale_and_selection() {
         let mut a = four_views();
@@ -820,7 +820,7 @@ mod tests {
             c.target = [3.0, 4.0, 5.0];
             c.distance = 42.0;
             c.cplane = crate::camera::CPLANE_RIGHT;
-            // Looking straight down; the -Y end-point turns it to Front.
+            // Looking straight down; the -Y end-point turns it to look from the front.
             c.rotation = crate::camera::VIEW_TOP;
             c.parallel = false;
         }
@@ -834,14 +834,15 @@ mod tests {
         a.release(x, y);
         let c = a.scene.views[k].camera;
         assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
-        assert!(c.parallel);
-        assert_ne!(
+        assert!(!c.parallel, "the gizmo keeps the pane perspective");
+        let back = crate::camera::rotate(c.rotation, [0.0, 0.0, 1.0]);
+        assert!((back[1] + 1.0).abs() < 1e-9, "{back:?}");
+        assert_eq!(
             c.cplane,
             crate::camera::CPLANE_RIGHT,
-            "the gizmo aligns the CPlane"
+            "the gizmo keeps the CPlane"
         );
         assert_eq!(a.scene.selected, [0], "the gizmo keeps the selection");
-        a.scene.views[k].camera.cplane = crate::camera::CPLANE_RIGHT;
         typed(&mut a, "SetView World Front\n");
         let c = a.scene.views[k].camera;
         assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
@@ -852,6 +853,8 @@ mod tests {
         );
         assert_eq!(a.scene.views[k].name, "Front");
         assert_eq!(a.scene.selected, [0], "SetView keeps the selection");
+        // Now parallel, the pane has no gizmo.
+        assert!(a.hud.view_gizmos.iter().all(|(p, _)| *p != k));
     }
 
     /// The title menu opened from a low pane is moved up to fit the window; its

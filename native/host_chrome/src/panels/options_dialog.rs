@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Options window: the application settings that exist (the Python app's
 //! `NARWHAL_OT_options_dialog`). Built: Files > AutoSave -- "Save every (minutes,
-//! 0 = off)" (0..=1440) and "Recovery copies to keep" (1..=1000), and the button of the
+//! 0 = off)" (0..=1440) and "Recovery copies to keep" (1..=1000), View > Viewports --
+//! "Axis gizmo in perspective views" (a check box, the `view_gizmo` preference), and the button of the
 //! keyboard shortcuts (`keyboard_dialog`). No other Options page is built or shown. Tab moves between the fields; Enter / OK applies; Esc /
 //! Cancel changes nothing. Layout is OURS.
 
@@ -13,6 +14,8 @@ use narwhal_ui_core::theme::ThemeId;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OptionsHit {
     Field(usize),
+    /// The View > Viewports "Axis gizmo" check box.
+    Gizmo,
     Keyboard,
     Ok,
     Cancel,
@@ -30,6 +33,8 @@ pub struct OptionsDialog {
     pub error: String,
     /// A note under the fields (e.g. the environment overrides the interval).
     pub note: String,
+    /// The axis gizmo check box (perspective viewports).
+    pub gizmo: bool,
     hover: Option<OptionsHit>,
     hits: Vec<(Rect, OptionsHit)>,
 }
@@ -41,6 +46,7 @@ impl OptionsDialog {
             focus: 0,
             error: String::new(),
             note: note.into(),
+            gizmo: true,
             hover: None,
             hits: Vec::new(),
         }
@@ -75,6 +81,7 @@ impl OptionsDialog {
         Outcome::Options {
             minutes: v[0],
             keep: v[1],
+            gizmo: self.gizmo,
         }
     }
 
@@ -88,6 +95,10 @@ impl OptionsDialog {
             DialogInput::Up { x, y } => match self.hit(*x, height - *y) {
                 Some(OptionsHit::Field(k)) => {
                     self.focus = k;
+                    Outcome::Pending
+                }
+                Some(OptionsHit::Gizmo) => {
+                    self.gizmo = !self.gizmo;
                     Outcome::Pending
                 }
                 Some(OptionsHit::Ok) => self.ok(),
@@ -128,8 +139,15 @@ impl OptionsDialog {
     ) -> Result<(), DrawListError> {
         let (pad, row, gap, font) = (18.0 * s, 28.0 * s, 6.0 * s, 12.0 * s);
         let cw = (380.0 * s).min(w - 2.0 * pad).max(1.0);
-        let ch =
-            pad * 2.0 + 22.0 * s + 20.0 * s + 2.0 * (20.0 * s + row + gap) + 2.0 * 18.0 * s + row;
+        let ch = pad * 2.0
+            + 22.0 * s
+            + 20.0 * s
+            + 2.0 * (20.0 * s + row + gap)
+            + 2.0 * 18.0 * s
+            + row
+            + 20.0 * s
+            + row
+            + gap;
         let card = [
             ((w - cw) / 2.0).round(),
             ((h - ch) / 2.0).round(),
@@ -196,6 +214,33 @@ impl OptionsDialog {
             hits.push((f, OptionsHit::Field(k)));
             y -= row + gap;
         }
+        // View > Viewports: the axis gizmo check box.
+        l.text(
+            x0,
+            y + 5.0 * s - 20.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            b"View: Viewports",
+        )?;
+        y -= 20.0 * s;
+        let bx = [x0, y - row + 6.0 * s, x0 + row - 12.0 * s, y - 6.0 * s];
+        let hot = self.hover == Some(OptionsHit::Gizmo);
+        l.rect(bx, rgba(t, if hot { "ACCENT" } else { "BORDER" }))?;
+        l.rect(
+            [bx[0] + 1.0, bx[1] + 1.0, bx[2] - 1.0, bx[3] - 1.0],
+            rgba(t, if self.gizmo { "ACCENT" } else { "FIELD_BG" }),
+        )?;
+        l.text(
+            bx[2] + 8.0 * s,
+            (bx[1] + bx[3]) / 2.0 - font * 0.35,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            b"Axis gizmo in perspective views",
+        )?;
+        hits.push(([x0, y - row, x1, y], OptionsHit::Gizmo));
+        y -= row + gap;
         y -= 14.0 * s;
         if !self.note.is_empty() {
             l.text(

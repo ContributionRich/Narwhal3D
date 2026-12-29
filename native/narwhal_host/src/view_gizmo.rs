@@ -112,21 +112,3 @@ impl Gizmo {
         decode_v4(&self.bytes()?).map_err(|e| format!("view gizmo decode: {e:?}"))
     }
 }
-
-/// The view a camera rotation looks along, named like SetView's views, or `None`
-/// when it is not one of the six axis views.
-pub fn axis_view_name(rotation: [f64; 4]) -> Option<&'static str> {
-    let back = crate::camera::rotate(rotation, [0.0, 0.0, 1.0]);
-    let names = [
-        ([1.0, 0.0, 0.0], "Right"),
-        ([-1.0, 0.0, 0.0], "Left"),
-        ([0.0, 1.0, 0.0], "Back"),
-        ([0.0, -1.0, 0.0], "Front"),
-        ([0.0, 0.0, 1.0], "Top"),
-        ([0.0, 0.0, -1.0], "Bottom"),
-    ];
-    names.into_iter().find_map(|(v, name)| {
-        let dot = back[0] * v[0] + back[1] * v[1] + back[2] * v[2];
-        (dot > 1.0 - 1e-9).then_some(name)
-    })
-}

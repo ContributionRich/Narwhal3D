@@ -32,6 +32,11 @@ fn encode(a: &mut App) -> Vec<u8> {
         .encode(a.width, a.height, &mut |s, _| s.len() as f64 * 7.0)
         .unwrap()
 }
+/// The default layout's Perspective pane (Top, Perspective, Front, Right).
+const PERSP: usize = 1;
+fn shown(a: &App) -> Vec<usize> {
+    a.hud.view_gizmos.iter().map(|(k, _)| *k).collect()
+}
 fn gizmo(a: &App, pane: usize) -> &narwhal_host::view_gizmo::Gizmo {
     &a.hud
         .view_gizmos
@@ -84,45 +89,68 @@ fn menu_click(a: &mut App, target: Target) {
 }
 
 #[test]
-fn every_visible_pane_has_its_own_gizmo_in_its_top_right_corner() {
+fn only_perspective_panes_have_a_gizmo_in_their_top_right_corner() {
     let mut a = app(false);
     let panes = a.scene.visible_views();
     assert_eq!(panes.len(), 4, "the default layout is four views");
-    assert_eq!(
-        a.hud
-            .view_gizmos
-            .iter()
-            .map(|(k, _)| *k)
-            .collect::<Vec<_>>(),
-        panes
-    );
-    for &k in &panes {
-        let cam = a.scene.views[k].camera;
-        let g = gizmo(&a, k);
-        assert_eq!(g.rotation, cam.rotation, "pane {k} follows its own camera");
-        // Inside the pane, in its right half and its upper half (y up in box_).
-        let (x, y) = centre(&a, k);
-        assert!(cam.contains(x, y), "pane {k}");
-        assert!(x > cam.x0 + cam.width / 2.0 && y < cam.y0 + cam.height / 2.0);
-        assert!(!g.list().unwrap().ops.is_empty());
-    }
-    // One maximized view: one gizmo, in that view's corner.
+    let persp: Vec<_> = panes
+        .iter()
+        .copied()
+        .filter(|&k| !a.scene.views[k].camera.parallel)
+        .collect();
+    assert_eq!(persp, [PERSP], "Top, Front and Right are parallel");
+    assert_eq!(shown(&a), persp, "parallel panes have no gizmo");
+    let cam = a.scene.views[PERSP].camera;
+    let g = gizmo(&a, PERSP);
+    assert_eq!(g.rotation, cam.rotation, "it follows its own camera");
+    // Inside the pane, in its right half and its upper half.
+    let (x, y) = centre(&a, PERSP);
+    assert!(cam.contains(x, y));
+    assert!(x > cam.x0 + cam.width / 2.0 && y < cam.y0 + cam.height / 2.0);
+    assert!(!g.list().unwrap().ops.is_empty());
+    // One maximized perspective view: one gizmo, in that view's corner.
     a.type_text("MaxViewport\n");
     encode(&mut a);
-    let shown = a.scene.visible_views();
-    assert_eq!(shown.len(), 1);
-    assert_eq!(a.hud.view_gizmos.len(), 1);
-    let k = shown[0];
-    let (x, y) = centre(&a, k);
-    let cam = a.scene.views[k].camera;
+    let vis = a.scene.visible_views();
+    assert_eq!(vis, [PERSP]);
+    assert_eq!(shown(&a), [PERSP]);
+    let (x, y) = centre(&a, PERSP);
+    let cam = a.scene.views[PERSP].camera;
     assert!(cam.contains(x, y) && x > a.width as f64 * 0.75 && y < a.height as f64 * 0.5);
+}
+
+#[test]
+fn a_pane_that_changes_projection_gains_or_loses_its_gizmo() {
+    let mut a = app(false);
+    // Top becomes a perspective view: it gains one.
+    a.scene.views[0].camera.parallel = false;
+    a.sync();
+    assert_eq!(shown(&a), [0, PERSP]);
+    // The perspective pane becomes parallel: it loses its own.
+    a.scene.views[PERSP].camera.parallel = true;
+    a.sync();
+    assert_eq!(shown(&a), [0]);
+    // A click where its gizmo was is an ordinary viewport click now.
+    let (x, y) = (
+        a.scene.views[PERSP].camera.x0 + a.scene.views[PERSP].camera.width - 50.0,
+        a.scene.views[PERSP].camera.y0 + 60.0,
+    );
+    let before = a.scene.views[PERSP].camera;
+    click(&mut a, (x, y));
+    assert_eq!(a.scene.views[PERSP].camera.rotation, before.rotation);
+    // A typed SetView Perspective brings it back.
+    a.scene.active = PERSP;
+    a.type_text("SetView World Perspective\n");
+    encode(&mut a);
+    assert!(!a.scene.views[PERSP].camera.parallel);
+    assert_eq!(shown(&a), [0, PERSP]);
 }
 
 #[test]
 fn view_options_menu_turns_the_gizmo_off_and_on() {
     let mut a = app(true);
     assert!(a.hud.view_gizmo_enabled, "on by default");
-    let at = end(&a, 0, Ax::PosX);
+    let at = end(&a, PERSP, Ax::PosX);
     let chrome = a.hud.chrome.as_ref().unwrap();
     let menu = chrome
         .menus()
@@ -142,15 +170,15 @@ fn view_options_menu_turns_the_gizmo_off_and_on() {
     toggle(&mut a);
     assert!(!a.hud.view_gizmo_enabled);
     assert!(a.hud.view_gizmos.is_empty());
-    let before = a.scene.views[0].camera;
+    let before = a.scene.views[PERSP].camera;
     click(&mut a, at);
     assert_eq!(
-        a.scene.views[0].camera.rotation, before.rotation,
+        a.scene.views[PERSP].camera.rotation, before.rotation,
         "off: no snap"
     );
     toggle(&mut a);
     assert!(a.hud.view_gizmo_enabled);
-    assert_eq!(a.hud.view_gizmos.len(), 4);
+    assert_eq!(shown(&a), [PERSP]);
 }
 
 #[test]
@@ -166,9 +194,8 @@ fn hover_lights_the_end_point_and_the_bytes_reach_the_painter_unmodified() {
     assert!(gizmo(&a, 0).inside);
     assert_ne!(before, gizmo(&a, 0).bytes().unwrap());
     // Only the pane under the pointer hovers.
-    for k in 1..4 {
-        assert_eq!(gizmo(&a, k).hover, None, "pane {k}");
-    }
+    assert_eq!(shown(&a), [0, PERSP]);
+    assert_eq!(gizmo(&a, PERSP).hover, None);
     let ops: Vec<_> = a
         .hud
         .view_gizmos
@@ -199,12 +226,12 @@ fn hover_lights_the_end_point_and_the_bytes_reach_the_painter_unmodified() {
 #[test]
 fn each_end_point_snaps_its_pane_to_that_axis_view_and_keeps_the_frame() {
     let cases = [
-        (Ax::PosX, [1., 0., 0.], "Right"),
-        (Ax::NegX, [-1., 0., 0.], "Left"),
-        (Ax::PosY, [0., 1., 0.], "Back"),
-        (Ax::NegY, [0., -1., 0.], "Front"),
-        (Ax::PosZ, [0., 0., 1.], "Top"),
-        (Ax::NegZ, [0., 0., -1.], "Bottom"),
+        (Ax::PosX, [1., 0., 0.], "+X"),
+        (Ax::NegX, [-1., 0., 0.], "-X"),
+        (Ax::PosY, [0., 1., 0.], "+Y"),
+        (Ax::NegY, [0., -1., 0.], "-Y"),
+        (Ax::PosZ, [0., 0., 1.], "+Z"),
+        (Ax::NegZ, [0., 0., -1.], "-Z"),
     ];
     for (axis, normal, name) in cases {
         let mut a = app(false);
@@ -221,11 +248,13 @@ fn each_end_point_snaps_its_pane_to_that_axis_view_and_keeps_the_frame() {
         assert!(c.redraw && !c.geometry, "{name}");
         let cam = a.scene.views[k].camera;
         assert_eq!(a.scene.active, k, "the clicked pane becomes active");
-        assert!(cam.parallel, "{name}");
+        // It stays a perspective view (so its gizmo stays) looking along the axis.
+        assert!(!cam.parallel, "{name}");
+        assert_eq!(shown(&a), [k], "{name}");
         assert_eq!((cam.target, cam.distance), ([3., 4., 5.], 42.));
         close(look(&a, k), normal);
-        close(cam.cplane[3], normal);
-        assert_eq!(a.scene.views[k].name, name);
+        assert_eq!(cam.cplane, camera::CPLANE_RIGHT, "{name}: the CPlane stays");
+        assert_eq!(a.scene.views[k].name, "Perspective", "{name}");
         let now: Vec<_> = (0..4)
             .filter(|&p| p != k)
             .map(|p| a.scene.views[p].camera)
@@ -238,13 +267,13 @@ fn each_end_point_snaps_its_pane_to_that_axis_view_and_keeps_the_frame() {
 #[test]
 fn clicking_the_axis_the_pane_already_looks_along_flips_to_the_opposite_view() {
     let mut a = app(false);
-    let k = 0;
+    let k = PERSP;
     oblique(&mut a, k);
     {
         let p = end(&a, k, Ax::PosZ);
         click(&mut a, p)
     };
-    assert_eq!(a.scene.views[k].name, "Top");
+    close(look(&a, k), [0., 0., 1.]);
     // Looking down +Z, the +Z end-point is the front-most disc at the centre.
     assert_eq!(
         gizmo(&a, k).hit(centre(&a, k).0, centre(&a, k).1),
@@ -254,7 +283,6 @@ fn clicking_the_axis_the_pane_already_looks_along_flips_to_the_opposite_view() {
         let p = end(&a, k, Ax::PosZ);
         click(&mut a, p)
     };
-    assert_eq!(a.scene.views[k].name, "Bottom");
     close(look(&a, k), [0., 0., -1.]);
     {
         let p = end(&a, k, Ax::PosX);
@@ -264,7 +292,7 @@ fn clicking_the_axis_the_pane_already_looks_along_flips_to_the_opposite_view() {
         let p = end(&a, k, Ax::PosX);
         click(&mut a, p)
     };
-    assert_eq!(a.scene.views[k].name, "Left");
+    close(look(&a, k), [-1., 0., 0.]);
 }
 
 #[test]
@@ -288,7 +316,7 @@ fn hit_tests_are_per_pane_in_split_views() {
             .collect();
         click(&mut a, (x, y));
         assert_eq!(a.scene.active, k);
-        assert_eq!(a.scene.views[k].name, "Front");
+        close(look(&a, k), [0., -1., 0.]);
         let now: Vec<_> = (0..4)
             .filter(|&p| p != k)
             .map(|p| a.scene.views[p].camera)
@@ -349,7 +377,12 @@ fn dragging_the_gizmo_orbits_only_that_pane_and_never_snaps() {
     a.cursor(x, y);
     a.release(x, y);
     assert_ne!(a.scene.views[k].camera.rotation, turned);
-    assert!(!a.scene.views[k].camera.parallel, "no snap after a drag");
+    // A snap would look exactly along an axis; an orbit does not.
+    let d = look(&a, k);
+    assert!(
+        d.iter().all(|c| (c.abs() - 1.0).abs() > 1e-6),
+        "no snap after a drag: {d:?}"
+    );
 }
 fn before_name(a: &App, k: usize) -> String {
     // `oblique` leaves the pane's own name; an orbit never renames it.
@@ -400,7 +433,7 @@ fn a_running_command_does_not_take_a_gizmo_click_as_a_point() {
     let mut a = app(false);
     a.type_text("Line\n");
     let prompt = a.prompt();
-    let at = end(&a, 3, Ax::PosZ);
+    let at = end(&a, PERSP, Ax::PosZ);
     click(&mut a, at);
     assert_eq!(a.prompt(), prompt);
     assert!(a.scene.doc.objects.is_empty());
@@ -411,12 +444,12 @@ fn a_running_command_does_not_take_a_gizmo_click_as_a_point() {
 #[test]
 fn a_popup_above_the_gizmo_keeps_input_priority() {
     let mut a = app(false);
-    let (x, y) = centre(&a, 0);
-    let before = a.scene.views[0].camera;
+    let (x, y) = centre(&a, PERSP);
+    let before = a.scene.views[PERSP].camera;
     a.hud.choose_popup = Some(([x - 10., y - 10.], vec!["Choose object".into()]));
     encode(&mut a);
     a.click(x, y);
-    assert_eq!(a.scene.views[0].camera, before);
+    assert_eq!(a.scene.views[PERSP].camera, before);
     assert!(a.hud.choose_popup.is_none());
 }
 
@@ -448,7 +481,7 @@ fn offscreen_native_painter_changes_pixels_only_in_the_gizmo_boxes() {
         .iter()
         .map(|(k, g)| (*k, g.box_))
         .collect();
-    assert_eq!(boxes.len(), 4);
+    assert_eq!(boxes.len(), 1, "only the perspective pane");
     toggle(&mut a);
     assert!(a.hud.view_gizmos.is_empty());
     let off = paint(&mut a, &mut overlay);

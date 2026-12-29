@@ -77,7 +77,7 @@ viewer at identity.
   false`); `enabled`/`set_enabled` back the gizmo's independent FFI switch
   (`narwhal_ui_view_gizmo_enabled` / `narwhal_ui_view_gizmo_set_enabled`).
   The native host does not use this switch: it calls the Rust API with the gizmo
-  on and keeps its own `ViewGizmo` toggle (View > View options), on by default.
+  on and keeps its own saved `view_gizmo` setting, on by default.
 
 ## ABI
 
@@ -93,21 +93,24 @@ ViewGizmo Endpoint=40 Hit=80 Colors=192 DrawInput=280
 
 ## The native host
 
-`native/narwhal_host/src/view_gizmo.rs` builds one gizmo per visible pane from
-that pane's camera and rectangle (top-right corner, below the title strip) and
-paints ui_core's draw list through the overlay painter. `src/app/gizmo_input.rs`
-routes the pointer:
+`native/narwhal_host/src/view_gizmo.rs` builds one gizmo per visible
+**perspective** pane from that pane's camera and rectangle (top-right corner,
+below the title strip) and paints ui_core's draw list through the overlay
+painter. Parallel panes (Top, Front, Right, ...) have none; a pane that changes
+projection gains or loses its gizmo at the next frame. It is on by default and
+saved as the `view_gizmo` preference; the `ViewGizmo` command, View > View
+options > Axis gizmo and Options > View: Viewports > "Axis gizmo in perspective
+views" all set the same value. `src/app/gizmo_input.rs` routes the pointer:
 
 1. Hover: the front-most endpoint under the pointer is highlighted and the
-   backdrop shows while the pointer is over the footprint; only that pane's
-   gizmo reacts.
+   backdrop shows while the pointer is over the footprint.
 2. Press on a gizmo: its pane becomes active and the press is grabbed, so
    nothing underneath is picked, selected or placed, even while a command waits
    for a point.
-3. Release within the 4 px click slop on an endpoint: the pane takes the
-   `target_quat` view through the camera's axis-view operator (parallel, CPlane
-   aligned, target and distance kept) and is named Top/Bottom/Front/Back/
-   Right/Left. Clicking the axis already viewed flips to the opposite view.
+3. Release within the 4 px click slop on an endpoint: the pane turns to look
+   along that axis (`target_quat`) and stays a perspective view; target,
+   distance, CPlane and name are kept. Clicking the axis already viewed flips
+   to the opposite side.
 4. Drag past the slop: every move applies `orbit_drag` to that pane's camera
    rotation only. A drag never ends in a snap.
 5. View history: the press goes through `press_with`, which settles the view

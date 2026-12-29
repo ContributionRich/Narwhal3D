@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The axis orientation gizmo in every visible pane (see `crate::view_gizmo`).
+//! The axis orientation gizmo in every visible PERSPECTIVE pane (see
+//! `crate::view_gizmo`); parallel panes (Top, Front, Right, ...) have none, and a pane
+//! that changes projection follows at the next sync. On by default; `ViewGizmo`, the
+//! View-options item and Options > View > Viewports turn it on or off, saved as the
+//! `view_gizmo` preference.
 //!
 //! * A press on a gizmo makes its pane active and grabs it; nothing is picked or
 //!   placed underneath.
-//! * Released within the click slop on an axis end-point, the pane turns to that axis
-//!   view (parallel, CPlane aligned, target and distance kept, like the former corner
-//!   widget's face click). Clicking the end-point of the view the pane already looks
+//! * Released within the click slop on an axis end-point, the pane turns to look along
+//!   that axis and stays a perspective view (target, distance, CPlane and name kept).
+//!   Clicking the end-point of the view the pane already looks
 //!   along turns it to the opposite side (ui_core `target_quat`).
 //! * Dragged past the slop, the pane's camera orbits (ui_core `orbit_drag`); only its
 //!   rotation changes.
@@ -13,7 +17,7 @@
 //! The press runs through `press_with`, which settles the view history first, so each
 //! snap or whole drag is exactly one UndoView entry, like every other view change.
 use super::{App, Changed};
-use crate::view_gizmo::{axis_view_name, Gizmo, Grab};
+use crate::view_gizmo::{Gizmo, Grab};
 use narwhal_ui_core::view_gizmo as core;
 
 impl App {
@@ -28,6 +32,8 @@ impl App {
             .scene
             .visible_views()
             .into_iter()
+            // Only perspective panes show it; a pane that changes projection follows.
+            .filter(|&k| !self.scene.views[k].camera.parallel)
             .filter_map(|k| {
                 let mut g = Gizmo::new(
                     &self.scene.views[k].camera,
@@ -38,6 +44,18 @@ impl App {
                 Some((k, g))
             })
             .collect();
+    }
+
+    /// Turns the gizmo on or off (ViewGizmo, the View-options item and the Options
+    /// window) and keeps the choice in the preferences file.
+    pub(super) fn set_view_gizmo(&mut self, on: bool) {
+        self.hud.view_gizmo_enabled = on;
+        if let Some(path) = self.prefs_path.clone() {
+            if let Err(e) = crate::prefs::save_key(&path, "view_gizmo", on.into()) {
+                self.hud.cmd.message(format!("ViewGizmo: {e}"));
+            }
+        }
+        self.sync_view_gizmos();
     }
 
     /// Hover feedback for a pointer move; true when any gizmo changed.
@@ -111,11 +129,10 @@ impl App {
             return Some(Changed::default());
         };
         let view = self.scene.views.get_mut(grab.pane)?;
+        // The pane stays a perspective view looking along the axis (the gizmo shows
+        // only in perspective panes); its CPlane and name stay.
         let q = core::target_quat(axis, view.camera.rotation)?;
-        view.camera.axis_view(q);
-        if let Some(name) = axis_view_name(q) {
-            view.name = name.to_string();
-        }
+        view.camera.rotation = q;
         self.sync();
         Some(Changed {
             redraw: true,
@@ -138,6 +155,7 @@ mod tests {
         typed(&mut a, "ViewGizmo\n");
         a.sync();
         let k = a.scene.active;
+        assert!(!a.scene.views[k].camera.parallel);
         let (x, y) = a
             .hud
             .view_gizmos
@@ -147,10 +165,11 @@ mod tests {
             .1
             .endpoint(GizmoAxis::NegX)
             .unwrap();
+        let start = a.scene.views[k].camera.rotation;
         a.press_with(x, y, false, false);
         a.release(x, y);
         let left = *a.scene.camera();
-        assert_eq!(a.scene.views[k].name, "Left");
+        assert_ne!(left.rotation, start, "the click snapped");
         typed(&mut a, "-NamedView\nSave\nGizmo left\n");
         a.scene.camera_mut().set_named("Top");
         typed(&mut a, "-NamedView\nRestore\nGizmo left\n");
@@ -163,5 +182,71 @@ mod tests {
             );
             assert!((0..3).all(|i| (p[i] - q[i]).abs() < 1e-9), "{p:?} {q:?}");
         }
+    }
+
+    fn saved(path: &std::path::Path) -> Option<bool> {
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        v["view_gizmo"].as_bool()
+    }
+
+    /// The `view_gizmo` preference: on when absent, read at start, written by the
+    /// ViewGizmo command and by the Options window's check box, which shows the same
+    /// state; a restart keeps it.
+    #[test]
+    fn the_gizmo_setting_persists_and_matches_the_command_and_the_options_window() {
+        use narwhal_host_chrome::panels::options_dialog::OptionsHit;
+        use narwhal_host_chrome::Dialog;
+        let dir = std::env::temp_dir().join(format!("nw-gizmo-pref-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, r#"{"theme":"dark"}"#).unwrap();
+        let mut a = app();
+        a.load_prefs(prefs.clone());
+        assert!(a.hud.view_gizmo_enabled, "on when the preference is absent");
+        // The command turns it off and saves that, keeping other keys.
+        typed(&mut a, "ViewGizmo\n");
+        assert!(!a.hud.view_gizmo_enabled && a.hud.view_gizmos.is_empty());
+        assert_eq!(saved(&prefs), Some(false));
+        assert!(std::fs::read_to_string(&prefs).unwrap().contains("dark"));
+        // A restart reads it.
+        let mut b = app();
+        b.hud.view_gizmo_enabled = true;
+        b.load_prefs(prefs.clone());
+        assert!(!b.hud.view_gizmo_enabled, "a restart keeps it off");
+        // The Options window shows the same state; its check box turns it on.
+        b.enable_chrome().unwrap();
+        typed(&mut b, "Options\n");
+        let (bx, h) = match &b.hud.dialog {
+            Some(Dialog::Options(o)) => {
+                assert!(!o.gizmo, "the window matches the command");
+                (
+                    o.rect_of(OptionsHit::Gizmo).expect("painted check box"),
+                    b.height as f64,
+                )
+            }
+            other => panic!("{other:?}"),
+        };
+        b.click((bx[0] + bx[2]) / 2.0, h - (bx[1] + bx[3]) / 2.0);
+        assert!(matches!(&b.hud.dialog, Some(Dialog::Options(o)) if o.gizmo));
+        typed(&mut b, "\n");
+        assert!(b.hud.dialog.is_none());
+        assert!(b.hud.view_gizmo_enabled);
+        assert_eq!(saved(&prefs), Some(true));
+        assert!(
+            !b.hud.view_gizmos.is_empty(),
+            "shown again in the perspective pane"
+        );
+        // Cancel changes nothing.
+        typed(&mut b, "Options\n");
+        let bx = match &b.hud.dialog {
+            Some(Dialog::Options(o)) => o.rect_of(OptionsHit::Gizmo).unwrap(),
+            _ => unreachable!(),
+        };
+        b.click((bx[0] + bx[2]) / 2.0, h - (bx[1] + bx[3]) / 2.0);
+        typed(&mut b, "\u{1b}");
+        assert!(b.hud.view_gizmo_enabled);
+        assert_eq!(saved(&prefs), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
