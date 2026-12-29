@@ -2961,16 +2961,18 @@ impl Overlay {
 
     /// Loads the chrome's packaged toolbar and panel icons (ids from
     /// `narwhal_host_chrome::ICON_ID_BASE`); returns how many loaded. The folder is
-    /// `NARWHAL_ICONS_DIR`, else the source tree's `narwhal3d/icons`.
+    /// `NARWHAL_ICONS_DIR`, else the packaged `narwhal3d/icons` above the executable, else
+    /// the source tree's.
     pub fn register_icons(&mut self, gpu: &Gpu, ui: &mut HostUi) -> usize {
         let Some(chrome) = ui.chrome.as_mut() else {
             return 0;
         };
-        let dir = std::env::var_os("NARWHAL_ICONS_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../narwhal3d/icons")
-            });
+        let exe = std::env::current_exe().ok();
+        let dir = crate::packaged::icons_dir(
+            std::env::var_os("NARWHAL_ICONS_DIR"),
+            exe.as_deref(),
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        );
         chrome.register_icons(&mut self.painter, &gpu.device, &gpu.queue, &dir)
     }
 

@@ -72,6 +72,11 @@ pub(super) fn engine() -> Option<PathBuf> {
     } else {
         "narwhal-library-core"
     };
+    // A packaged host: the engine is a component beside the executable.
+    let exe = std::env::current_exe().ok();
+    if let Some(p) = crate::packaged::sibling(exe.as_deref(), name) {
+        return Some(p);
+    }
     let platform = if cfg!(windows) {
         "windows-x86_64"
     } else {
