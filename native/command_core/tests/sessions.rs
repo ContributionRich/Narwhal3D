@@ -8820,7 +8820,10 @@ fn boolean_union_merge_coplanar_faces_no_is_refused() {
     let merge = feed(s, &text(1, 10, "MergeCoplanarFaces=No")).unwrap();
     assert_eq!(
         (merge.transition, merge.message.as_str()),
-        (1, "BooleanUnion: MergeCoplanarFaces=No is not implemented yet")
+        (
+            1,
+            "BooleanUnion: MergeCoplanarFaces=No is not implemented yet"
+        )
     );
     assert_eq!(
         merge.prompt,
