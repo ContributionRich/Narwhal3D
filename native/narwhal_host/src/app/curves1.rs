@@ -1512,7 +1512,7 @@ impl App {
         }
         if let Some(p) = self.mesh_convert_prompt() {
             return Some(p);
-}
+        }
         if r.kind == Kind::OffsetMultiple {
             return Some(prompt(&self.offsets_prompt(r), &r.kind.options(r)));
         }
@@ -1623,7 +1623,8 @@ impl App {
             return quiet();
         }
         if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
-}
+            return quiet();
+        }
         if r.kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return quiet();
         }
@@ -2048,7 +2049,7 @@ impl App {
         }
         if matches!(kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
             return self.mesh_convert_input(&text);
-}
+        }
         if kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return self.offsets_distance(&text);
         }

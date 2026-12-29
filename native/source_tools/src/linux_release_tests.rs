@@ -252,11 +252,7 @@ fn contract_sets_are_exact_and_shared() {
     );
     let required = required_paths();
     for slot in ["runtime/linux-x86_64/bin/", "narwhal3d/native/"] {
-        for name in [
-            "libnarwhal_platform_core.so",
-            SO,
-            UI,
-        ] {
+        for name in ["libnarwhal_platform_core.so", SO, UI] {
             assert!(
                 required.contains(&*format!("usr/lib/narwhal3d/{slot}{name}")),
                 "{slot}{name}"
@@ -1281,7 +1277,10 @@ fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
     for name in NATIVE_COMPONENTS {
         if HOST_BUNDLED_COMPONENTS.contains(&name) {
             // Shipped only as the host bundle's copy: no stray slot copy.
-            assert!(!app.join(NATIVE_COMPONENT_RELATIVE).join(name).exists(), "{name}");
+            assert!(
+                !app.join(NATIVE_COMPONENT_RELATIVE).join(name).exists(),
+                "{name}"
+            );
             assert!(!app.join("narwhal3d/native").join(name).exists(), "{name}");
             continue;
         }

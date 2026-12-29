@@ -739,7 +739,9 @@ pub fn read_udif(dmg: &[u8]) -> R<Vec<u8>> {
     if !named("Name").is_some_and(|n| n.ends_with(ISO_PARTITION))
         || blkx[0].get("ID").and_then(crate::macos_release::Plist::str) != Some("-1")
     {
-        return Err(format!("blkx entry is not a whole-disk {ISO_PARTITION} partition"));
+        return Err(format!(
+            "blkx entry is not a whole-disk {ISO_PARTITION} partition"
+        ));
     }
     let mish = blkx[0]
         .get("Data")
@@ -866,7 +868,10 @@ mod tests {
         // DiskImages needs the whole-disk Apple_ISO partition label (MEASURED: macOS 14
         // hdiutil refuses a bare name with ID 0 with -192); verify must refuse that layout.
         assert!(udif(&img, "a(b").is_err());
-        let pos = dmg.windows(19).position(|w| w == b"<string>-1</string>").unwrap();
+        let pos = dmg
+            .windows(19)
+            .position(|w| w == b"<string>-1</string>")
+            .unwrap();
         let mut old = dmg.clone();
         old[pos + 8..pos + 10].copy_from_slice(b"00");
         assert!(read_udif(&old).unwrap_err().contains("whole-disk"));
