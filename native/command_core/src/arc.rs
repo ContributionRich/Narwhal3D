@@ -94,13 +94,17 @@ pub fn descriptor() -> Arc<Descriptor> {
                 toggle("Clockwise"),
                 // Documented: the end step of the Center flow offers Length.
                 mode("Length"),
+                // MEASURED (reference first prompt); not built yet, refused by name.
+                mode("Extension"),
             ],
             preselect_names: 0,
             cancel_on_empty_set: false,
             silent_empty_cancel: false,
             mode_switches: Vec::new(),
             step_options: vec![
-                (0..OPT_LENGTH).collect(),
+                // MEASURED (reference): "Center of arc ( Deformable  StartPoint  Tangent
+                // Extension )"; the other flow options stay typeable.
+                vec![2, 3, 6, OPT_LENGTH + 1],
                 (0..OPT_LENGTH).collect(),
                 (0..=OPT_LENGTH).collect(),
             ],

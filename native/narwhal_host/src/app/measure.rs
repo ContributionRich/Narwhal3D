@@ -859,7 +859,7 @@ impl App {
                 "Clear all undo and redo history? This cannot be undone. (Yes/No) <No>:"
             }
             Tool::Project if p.second => "Target surface:",
-            Tool::Project => "Object:",
+            Tool::Project => "Select curves and points to project:",
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             // The prompt shows the OutputLayer option it takes (Current or Input).
             Tool::ExtractControlPolygon | Tool::ExtractPt => {
@@ -962,13 +962,19 @@ impl App {
                 yn(p.copy)
             ),
             Tool::Project => {
-                let base = if p.second { "Target surface" } else { "Object" };
+                // MEASURED (reference): "Select curves and points to project ( Loose=No
+                // DeleteInput=No  OutputLayer=Current  Direction=CPlaneZ )".
+                let base = if p.second {
+                    "Target surface"
+                } else {
+                    "Select curves and points to project"
+                };
                 format!(
-                    "{base} ( Direction={}  DeleteInput={}  Loose={}  OutputLayer={} ):",
-                    if p.view { "View" } else { "CPlaneZ" },
-                    yn(p.delete_input),
+                    "{base} ( Loose={}  DeleteInput={}  OutputLayer={}  Direction={} ):",
                     yn(p.loose),
-                    p.output_layer
+                    yn(p.delete_input),
+                    p.output_layer,
+                    if p.view { "View" } else { "CPlaneZ" },
                 )
             }
             _ => return None,

@@ -5,7 +5,7 @@
 use narwhal_command_core::engine::{
     CommandId, EffectKind, Error, Input, Outcome, Payload, Session, Transition,
 };
-use narwhal_command_core::protocol::{CPlane, Context};
+use narwhal_command_core::protocol::{CPlane, Context, Value};
 use narwhal_command_core::{
     nc_session_create, nc_session_destroy, nc_session_effect_points, nc_session_feed,
     nc_session_preview_points, PointsRecord, ReplyRecord, SessionConfig, ABI_VERSION, CAPACITY,
@@ -43,7 +43,19 @@ fn arc_center_default_prompts_typed_angle_and_picked_end() {
     let ctx = Context::default();
     let (s, r0) = Session::new(CommandId::Arc, 10, &ctx);
     assert_eq!(r0.transition, Transition::Prompt);
-    assert!(r0.prompt.starts_with("Center of arc ("));
+    // MEASURED (reference): the first prompt lists exactly these.
+    assert_eq!(
+        r0.prompt,
+        "Center of arc ( Deformable=No  StartPoint  Tangent  Extension ):"
+    );
+    let (_, r_ext) = feed_text(s.clone(), 1, 10, "Extension", &ctx);
+    assert_eq!(
+        r_ext.message,
+        "Arc: the Extension option is not implemented yet"
+    );
+    assert_eq!(r_ext.prompt, r0.prompt);
+    // The other flow options are offered from the start-of-arc step.
+    let (_, r_start) = feed_text(s.clone(), 1, 10, "1,1,0", &ctx);
     for opt in [
         "Center",
         "Midpoint",
@@ -56,7 +68,11 @@ fn arc_center_default_prompts_typed_angle_and_picked_end() {
         "Counterclockwise=No",
         "Clockwise=No",
     ] {
-        assert!(r0.prompt.contains(opt), "missing {opt} in {:?}", r0.prompt);
+        assert!(
+            r_start.prompt.contains(opt),
+            "missing {opt} in {:?}",
+            r_start.prompt
+        );
     }
 
     // Center=(1,1,0), Start=(4,1,0), Angle=90 -> CCW quarter arc of radius 3.
@@ -384,15 +400,16 @@ fn arc_options_invalid_retry_enter_escape_and_tangent_handoff() {
     assert_eq!(r.message, "Counterclockwise=Yes");
     let (s, r) = feed_text(s, 3, 1, "Clockwise", &ctx);
     assert_eq!(r.message, "Clockwise=Yes");
-    assert!(r.prompt.contains("Counterclockwise=No"), "{:?}", r.prompt);
-    assert!(r.prompt.contains("Clockwise=Yes"), "{:?}", r.prompt);
+    let opt = |s: &Session, n: &str| s.protocol().option_value(n).cloned();
+    assert_eq!(opt(&s, "Counterclockwise"), Some(Value::Bool(false)));
+    assert_eq!(opt(&s, "Clockwise"), Some(Value::Bool(true)));
     // Radius belongs to Tangent: stored for the hand-off, and the reply says so.
     let (s, r) = feed_text(s, 4, 1, "Radius=5", &ctx);
     assert_eq!(
         r.message,
         "Radius=5 (used by Tangent; choose Tangent to draw a tangent arc)"
     );
-    assert!(r.prompt.contains("Radius=5"));
+    assert_eq!(opt(&s, "Radius"), Some(Value::Number(5.0)));
     let (s, r) = feed_text(s, 5, 1, "Radius", &ctx);
     assert_eq!(r.prompt, "Radius <5>:");
     let (s, r) = s.feed(6, 1, Input::Enter, &ctx).unwrap();
@@ -627,7 +644,11 @@ fn arc_center_clockwise_reverses_the_sweep() {
     let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
     let (s, _) = feed_text(s, 1, 1, "Clockwise", &ctx);
     let (s, r) = feed_text(s, 2, 1, "Counterclockwise", &ctx);
-    assert!(r.prompt.contains("Clockwise=No"), "{:?}", r.prompt);
+    assert_eq!(r.message, "Counterclockwise=Yes");
+    assert_eq!(
+        s.protocol().option_value("Clockwise"),
+        Some(&Value::Bool(false))
+    );
     let (s, _) = feed_text(s, 3, 1, "1,1,0", &ctx);
     let (s, _) = feed_text(s, 4, 1, "4,1,0", &ctx);
     let (_, r) = feed_text(s, 5, 1, "90", &ctx);
@@ -640,10 +661,13 @@ fn arc_center_clockwise_reverses_the_sweep() {
     // In a point-defined flow the toggle is refused by name and stays No.
     let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
     let (s, _) = feed_text(s, 1, 1, "StartPoint", &ctx);
-    let (_, r) = feed_text(s, 2, 1, "Clockwise", &ctx);
+    let (s, r) = feed_text(s, 2, 1, "Clockwise", &ctx);
     assert_eq!(
         r.message,
         "Arc: Clockwise applies to the Center flow; this flow's direction is set by its points"
     );
-    assert!(r.prompt.contains("Clockwise=No"), "{:?}", r.prompt);
+    assert_eq!(
+        s.protocol().option_value("Clockwise"),
+        Some(&Value::Bool(false))
+    );
 }

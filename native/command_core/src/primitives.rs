@@ -834,6 +834,10 @@ impl PrimState {
             (CommandId::Sphere, Some(Mode::FourPoint), _) => Some(&[]),
             (CommandId::Sphere, None, 0) => Some(&[5, 6, 8, 9, 7, 10]),
             (CommandId::Sphere, None, 1) if self.size == SizeMode::Radius => Some(&[0, 3, 1, 2]),
+            // MEASURED (reference): "Base of cylinder ( DirectionConstraint=Vertical  Solid=Yes
+            // 2Point  3Point  Tangent  FitPoints )". DirectionConstraint is not offered yet
+            // (Vertical/AroundCurve stay typeable); the size modes belong to the radius step.
+            (CommandId::Cylinder, None, 0) => Some(&[10, 6, 7, 8, 9]),
             _ => None,
         }
     }

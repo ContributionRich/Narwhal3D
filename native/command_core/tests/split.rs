@@ -498,3 +498,19 @@ fn the_host_feeds_in_order_and_outcomes_are_checked() {
         "One curve split into 2 pieces."
     );
 }
+
+/// MEASURED (reference): the first prompt lists Point, Isocurve and EdgeLoop; EdgeLoop is
+/// not built yet and says so by name without leaving the prompt.
+#[test]
+fn first_prompt_lists_edge_loop_and_refuses_it_by_name() {
+    let (mut d, first) = Drive::with(&[]);
+    assert!(
+        first.prompt.ends_with("( Point  Isocurve  EdgeLoop ):"),
+        "{}",
+        first.prompt
+    );
+    let r = d.line("EdgeLoop");
+    assert_eq!(r.transition, Transition::Prompt);
+    assert_eq!(r.message, "Split: EdgeLoop is not implemented yet");
+    assert_eq!(r.prompt, first.prompt);
+}

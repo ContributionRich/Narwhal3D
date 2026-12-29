@@ -4753,7 +4753,7 @@ fn loft_refuses_unknown_typed_names_and_keeps_prompting() {
 }
 
 #[test]
-fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
+fn rotate_copy_toggles_across_all_steps_and_loops_until_enter() {
     let selected = ["P"];
     let r = refs(&selected);
     let ctx = top(&r);
@@ -4777,42 +4777,48 @@ fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
         (1, "Copy expects Yes or No (got 'maybe')")
     );
     feed(s, &with_context(text(3, 3, "1,1,0"), &ctx)).unwrap();
-    let e = feed(s, &with_context(text(4, 3, "30"), &ctx)).unwrap();
-    assert_eq!((e.transition, e.effect_kind), (2, 11));
-    let pts = effect_points(s, 4, e.effect).unwrap();
+    // MEASURED (reference): Copy=Yes asks for another angle after each copy until Enter,
+    // and every copy is built by ONE effect (one Undo).
+    let again = feed(s, &with_context(text(4, 3, "30"), &ctx)).unwrap();
+    assert_eq!(
+        (again.transition, again.prompt.as_str()),
+        (
+            1,
+            "Angle or first reference point ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    feed(s, &with_context(text(5, 3, "90"), &ctx)).unwrap();
+    let e = feed(s, &with_context(input(6, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 33));
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    // Rows per copy: the three rotation rows, then the translation (the columns transposed).
     let want_30 = columns([
         ["0x1.bb67ae8584cabp-1", "0x1.fffffffffffffp-2", ZERO],
         ["-0x1.fffffffffffffp-2", "0x1.bb67ae8584cabp-1", ZERO],
         [ZERO, ZERO, ONE],
         ["0x1.4498517a7b354p-1", "-0x1.76cf5d0b09954p-2", ZERO],
     ]);
-    assert_eq!(bits(&pts[..4]), bits(&want_30));
-    assert_eq!(
-        pts.len(),
-        5,
-        "Rotate Copy carries its centre for UseLastCenter"
-    );
-    assert_eq!(pts[4], [1.0, 1.0, 0.0]);
-    assert_eq!(effect_names(s, 4, e.effect).unwrap(), ["P"]);
-    assert_eq!(
-        resolve(s, &outcome(4, e.effect, 3, OUTCOME_APPLIED, "Rotate1")).unwrap_err(),
-        MALFORMED,
-        "created copy must advance revision"
-    );
-    assert_eq!(
-        resolve(
-            s,
-            &outcome(4, e.effect, 4, OUTCOME_APPLIED, "Rotate1, Rotate2")
-        )
-        .unwrap_err(),
-        MALFORMED,
-        "at most one copy per name"
-    );
-    let done = resolve(s, &outcome(4, e.effect, 4, OUTCOME_APPLIED, "Rotate1")).unwrap();
+    let rows = |c: &[[f64; 3]]| -> Vec<[f64; 3]> {
+        let mut r: Vec<[f64; 3]> = (0..3).map(|i| [c[0][i], c[1][i], c[2][i]]).collect();
+        r.push(c[3]);
+        r
+    };
+    assert_eq!(pts.len(), 8, "two copies, four rows each");
+    assert_eq!(bits(&pts[..4]), bits(&rows(&want_30)));
+    assert_eq!(effect_names(s, 6, e.effect).unwrap(), ["P"]);
+    let done = resolve(s, &outcome(6, e.effect, 4, OUTCOME_APPLIED, "2")).unwrap();
     assert_eq!(
         (done.transition, done.message.as_str()),
-        (3, "Rotated 1 copy(ies): Rotate1")
+        (3, "Rotated 2 copy(ies)")
     );
+    nc_session_destroy(s);
+
+    // Enter before any copy still ends without a document change.
+    let (s, _) = create_command(10, 3, &ctx);
+    feed(s, &with_context(text(1, 3, "Copy=Yes"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "1,1,0"), &ctx)).unwrap();
+    let end = feed(s, &with_context(input(3, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_ne!(end.transition, 2, "{end:?}");
     nc_session_destroy(s);
 
     // Toggling Copy on then off returns to TRANSFORM_OBJECTS (10).
@@ -4858,20 +4864,24 @@ fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
         (bad.transition, bad.message.as_str()),
         (1, "Copy expects Yes or No (got 'bad')")
     );
-    let e = feed(s, &with_context(text(5, 3, "1,3,0"), &ctx)).unwrap();
-    assert_eq!((e.transition, e.effect_kind), (2, 11));
-    let pts = effect_points(s, 5, e.effect).unwrap();
-    let want_90 = columns([
-        ["0x1.1a62633145c07p-54", ONE, ZERO],
-        ["-0x1.0p+0", "0x1.1a62633145c07p-54", ZERO],
-        [ZERO, ZERO, ONE],
-        ["0x1.0p+1", ZERO, ZERO],
-    ]);
-    assert_eq!(bits(&pts[..4]), bits(&want_90));
-    assert_eq!(pts[4], [1.0, 1.0, 0.0]);
-    // Zero copies resolved at base revision.
-    let done = resolve(s, &outcome(5, e.effect, 3, OUTCOME_APPLIED, "")).unwrap();
-    assert_eq!(done.message, "Rotated 0 copy(ies): ");
+    let again = feed(s, &with_context(text(5, 3, "1,3,0"), &ctx)).unwrap();
+    assert_eq!(
+        (again.transition, again.prompt.as_str()),
+        (
+            1,
+            "Angle or first reference point ( Copy=Yes  UseLastCenter ):"
+        )
+    );
+    let e = feed(s, &with_context(input(6, 3, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 33));
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    let want_90 = [
+        [hex("0x1.1a62633145c07p-54"), hex("-0x1.0p+0"), 0.0],
+        [1.0, hex("0x1.1a62633145c07p-54"), 0.0],
+        [0.0, 0.0, 1.0],
+        [2.0, 0.0, 0.0],
+    ];
+    assert_eq!(bits(&pts), bits(&want_90));
     nc_session_destroy(s);
 
     // Toggling Copy at step 0 (Select objects to rotate) works before objects are confirmed.
@@ -4888,8 +4898,9 @@ fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
     feed(s, &text(2, 0, "P")).unwrap();
     feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
     feed(s, &text(4, 0, "1,1,0")).unwrap();
-    let e = feed(s, &text(5, 0, "30")).unwrap();
-    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    feed(s, &text(5, 0, "30")).unwrap();
+    let e = feed(s, &input(6, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 33));
     nc_session_destroy(s);
 }
 
@@ -6095,7 +6106,7 @@ fn cylinder(revision: u64) -> SessionHandle {
     let (s, first) = create_command(15, revision, ptr::null());
     assert_eq!(first.transition, 1);
     assert!(
-        first.prompt.starts_with("Base of cylinder ( Diameter "),
+        first.prompt.starts_with("Base of cylinder ( Solid=Yes "),
         "{}",
         first.prompt
     );

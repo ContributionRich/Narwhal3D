@@ -15,7 +15,9 @@ use crate::protocol::{Arg, Descriptor, OptionKind, OptionSpec, Protocol, StepKin
 use std::sync::{Arc, OnceLock};
 
 const NAME: &str = "Join";
-pub const SELECT_PROMPT: &str = "Select objects to join:";
+/// MEASURED (reference first prompt).
+pub const SELECT_PROMPT: &str =
+    "Select object for join. Curves, surfaces, polysurfaces, and SubDs must be open:";
 /// MEASURED `JoinCmd.execute`.
 pub const TOO_FEW: &str = "Join: select at least two objects to join";
 /// MEASURED help: "The Undo option removes the last selected object from the join

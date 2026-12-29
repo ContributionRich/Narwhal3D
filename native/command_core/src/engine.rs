@@ -2591,6 +2591,10 @@ pub struct Session {
     copy_last_vector: Option<[f64; 3]>,
     copy_vertical: bool,
     copy_in_place: bool,
+    /// Rotate Copy=Yes: the rotations placed so far (rows, as `CreateArrayPolar`). MEASURED
+    /// (reference): Rotate with Copy=Yes asks for another angle until Enter, and one Undo
+    /// removes every copy, so they are built by ONE effect at Enter.
+    rotate_copies: Vec<[[f64; 4]; 3]>,
     /// Rotate/Scale: the "Second reference point" step (or Mirror 3Point's third point).
     second: Option<Arg>,
     awaiting_second: bool,
@@ -2830,6 +2834,7 @@ impl Session {
             move_normal: false,
             move_normal_dir: None,
             copies: Vec::new(),
+            rotate_copies: Vec::new(),
             copy_last: None,
             copy_last_vector: None,
             copy_vertical: false,
@@ -3915,8 +3920,44 @@ impl Session {
                         | CommandId::Rotate3D
                         | CommandId::Orient
                         | CommandId::Orient3Pt),
+                    ) if c == CommandId::Rotate
+                        && !self.rotate_copies.is_empty()
+                        && self.protocol.args.len() <= 2 =>
+                    {
+                        Payload::CreateArrayPolar(array_polar::ArrayPolarRequest {
+                            names: self.object_set(),
+                            transforms: std::mem::take(&mut self.rotate_copies),
+                        })
+                    }
+                    Some(
+                        c @ (CommandId::Rotate
+                        | CommandId::Scale
+                        | CommandId::Mirror
+                        | CommandId::Scale2D
+                        | CommandId::Scale1D
+                        | CommandId::Rotate3D
+                        | CommandId::Orient
+                        | CommandId::Orient3Pt),
                     ) => {
                         match self.transform_and_factor(c) {
+                            Ok(Some((m, _, _)))
+                                if c == CommandId::Rotate
+                                    && matches!(
+                                        self.protocol.option_value("Copy"),
+                                        Some(Value::Bool(true))
+                                    ) =>
+                            {
+                                // Keep this rotation and ask for the next angle.
+                                self.rotate_copies.push(std::array::from_fn(|i| {
+                                    [m[0][i], m[1][i], m[2][i], m[3][i]]
+                                }));
+                                self.protocol.args.truncate(2);
+                                self.protocol.step_index = 2;
+                                self.second = None;
+                                self.awaiting_second = false;
+                                let reply = self.reply(request, Transition::Prompt, None, false);
+                                return (self, reply);
+                            }
                             Ok(Some((m, defining, factor))) => {
                                 self.scale_used = factor;
                                 let copy = matches!(
@@ -7124,6 +7165,21 @@ impl Session {
         if let Some(step) = next.transform_family_mode(input, ctx)? {
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Rotate)
+            && !self.rotate_copies.is_empty()
+            && self.protocol.step_index == 2
+            && !self.awaiting_second
+            && (input == Input::Enter
+                || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty()))
+        {
+            // MEASURED (reference): Enter ends the Copy=Yes angle loop and keeps the copies.
+            let step = Step {
+                message: None,
+                next: Next::Execute,
+                clear_selection: false,
+            };
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Rotate) {
             if let Input::Text(t) = input {
                 // MEASURED `_AngleCmd.on_mode`: UseLastCenter answers the centre prompt
@@ -9097,8 +9153,11 @@ impl Session {
                 if revision <= pending.base_revision {
                     return Err(Error::Malformed);
                 }
-                let message =
+                let mut message =
                     array_polar::applied_message(request, text).ok_or(Error::Malformed)?;
+                if self.command == Some(CommandId::Rotate) {
+                    message = format!("Rotated {text} copy(ies)");
+                }
                 next.revision = revision;
                 (Transition::Done, message)
             }

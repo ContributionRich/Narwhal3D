@@ -357,12 +357,17 @@ fn rational_quadratic(p: [P3; 3], w: f64) -> NurbsCurve {
 const KNOTS: [&str; 3] = ["Uniform", "Chord", "SqrtChrd"];
 
 fn interp_options(close: bool) -> Vec<OptionSpec> {
-    let mut v = vec![number("Degree", 3.0), enumerated("Knots", &KNOTS, "Chord")];
+    let mut v = interp_start_options();
     if close {
         v.push(mode("Close"));
     }
     v.push(mode("Undo"));
     v
+}
+
+/// MEASURED (reference): the "Start of curve" prompt offers no Undo (there is no point yet).
+fn interp_start_options() -> Vec<OptionSpec> {
+    vec![number("Degree", 3.0), enumerated("Knots", &KNOTS, "Chord")]
 }
 
 /// The running InterpCrv's (Degree, Knots style).
@@ -666,11 +671,16 @@ impl Running {
                 if n > 3 {
                     return self.proto.prompt_with_base(Some(base));
                 }
+                let options = if n == 1 {
+                    interp_start_options()
+                } else {
+                    interp_options(false)
+                };
                 let mut p = Protocol::new(descriptor(
                     "InterpCrv",
                     &[("Start of curve:", StepKind::Point)],
                     true,
-                    interp_options(false),
+                    options,
                 ));
                 let _ = p.begin(&Context::default());
                 let (degree, style) = interp_settings(&self.proto);
@@ -2339,7 +2349,7 @@ mod tests {
     fn interpcrv_passes_through_its_points_open_and_closed() {
         let mut a = four_views();
         typed(&mut a, "InterpCrv\n");
-        assert_eq!(last(&a), "Start of curve ( Degree=3  Knots=Chord  Undo ):");
+        assert_eq!(last(&a), "Start of curve ( Degree=3  Knots=Chord ):");
         typed(&mut a, "0,0,0\n4,3,0\n");
         assert_eq!(
             last(&a),
@@ -2387,10 +2397,7 @@ mod tests {
     fn interpcrv_degree_and_knots_are_remembered_and_built_exactly() {
         let mut a = four_views();
         typed(&mut a, "InterpCrv\nDegree\n1\nKnots\nUniform\n");
-        assert_eq!(
-            last(&a),
-            "Start of curve ( Degree=1  Knots=Uniform  Undo ):"
-        );
+        assert_eq!(last(&a), "Start of curve ( Degree=1  Knots=Uniform ):");
         typed(&mut a, "0,0,0\n4,3,0\n8,-1,0\n\n");
         let c = curve_at(&a, 0);
         // Degree 1 through three points: the polyline itself, uniform knots.
@@ -2398,10 +2405,7 @@ mod tests {
         assert_eq!(c.knots, vec![0.0, 0.5, 1.0]);
         // Remembered on the next run; the preview follows the degree (straight segments).
         typed(&mut a, "InterpCrv\n");
-        assert_eq!(
-            last(&a),
-            "Start of curve ( Degree=1  Knots=Uniform  Undo ):"
-        );
+        assert_eq!(last(&a), "Start of curve ( Degree=1  Knots=Uniform ):");
         typed(&mut a, "0,0,0\n4,3,0\n");
         let rows = a.curve3_preview([8.0, -1.0, 0.0]).unwrap();
         let pts: Vec<P3> = rows.into_iter().flatten().collect();

@@ -23,8 +23,18 @@ fn run(lines: &[&str]) -> (Session, PrimitiveRequest, String) {
 #[test]
 fn the_toggles_are_offered_with_their_defaults() {
     let (_, _, prompt) = run(&["0,0,0", "2", "3"]);
-    assert!(prompt.contains("Solid=Yes"), "{prompt}");
-    assert!(prompt.contains("BothSides=No"), "{prompt}");
+    // MEASURED (reference) first prompt, less DirectionConstraint (not offered yet).
+    assert_eq!(
+        prompt,
+        "Base of cylinder ( Solid=Yes  2Point  3Point  Tangent  FitPoints ):"
+    );
+    // BothSides is offered at the end of the cylinder (MEASURED help).
+    let ctx = Context::default();
+    let (s, _) = Session::new(CommandId::Cylinder, 0, &ctx);
+    let (s, _) = s.feed(1, 0, Input::Text("0,0,0"), &ctx).unwrap();
+    let (_, end) = s.feed(2, 0, Input::Text("2"), &ctx).unwrap();
+    assert!(end.prompt.starts_with("End of cylinder"), "{}", end.prompt);
+    assert!(end.prompt.contains("BothSides=No"), "{}", end.prompt);
 }
 
 #[test]
