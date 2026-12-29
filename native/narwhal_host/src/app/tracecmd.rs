@@ -193,6 +193,12 @@ fn bezier_chain(ctrl: &[P3]) -> NurbsCurve {
     }
 }
 
+/// Whether TracePicture can run here.
+#[cfg(test)]
+pub(super) fn has_helper() -> bool {
+    helper_path().is_some()
+}
+
 /// `trace_picture.helper_path`.
 fn helper_path() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("NARWHAL3D_PICTURE_TRACE") {

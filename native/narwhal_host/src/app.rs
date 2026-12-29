@@ -20352,6 +20352,9 @@ mod prompt_leak_tests;
 #[cfg(test)]
 #[path = "app/silent_enter_tests.rs"]
 mod silent_enter_tests;
+#[cfg(test)]
+#[path = "app/undo_every_command_tests.rs"]
+mod undo_every_command_tests;
 
 /// Per frame row: the world axis it reads and its sign.
 type AxisRows = [(usize, f64); 3];

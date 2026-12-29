@@ -1,0 +1,408 @@
+# The recorded inputs of the Undo test (#1269), one command a line; how to read them:
+# undo_every_command_tests.rs. `edit` makes one Undo step, `view` none and no change,
+# `exact` and `exact-view` are these two with the exact kernel (feature `exact`); a build
+# without it only checks that they undo whatever they do. Before `>>` stands what sets the command up.
+edit Line;0,0,0;5,0,0
+edit Point;0,0,0
+edit Points;0,0,0;1,0,0;
+edit Circle;0,0,0;2
+edit Polyline;0,0,0;2,0,0;2,2,0;
+edit Lines;0,0,0;2,0,0;3,3,0;
+edit Curve;0,0,0;1,1,0;2,0,0;3,1,0;
+edit HandleCurve;0,0,0;1,1,0;3,0,0;4,1,0;
+edit InterpCrv;0,0,0;1,1,0;2,0,0;
+edit +Rectangle1;CurveThroughPolyline
+edit +Point1 Point2 Point3;CurveThroughPt
+edit +Line1 Line2;TweenCurves;
+edit Box;0,0,0;2,2,0;3
+edit Rectangle;0,0,0;3,2,0
+edit Plane;0,0,0;3,2,0
+edit Ellipse;0,0,0;3,0,0;0,2,0
+edit Polygon;0,0,0;2,0,0
+edit Arc;0,0,0;2,0,0;90
+edit Conic;0,0,0;4,0,0;2,3,0;0.5
+edit Parabola;0,1,0;0,0,0;3,3,0
+edit Hyperbola;0,0,0;2,0,0;4,2,0
+edit Helix;0,0,0;0,0,5;2,0,0
+edit Spiral;0,0,0;0,0,5;2,0,0;4
+edit MeshBox;0,0,0;2,2,0;2;1;1;1
+edit MeshSphere;0,0,0;2;8;8
+exact Sphere;0,0,0;2
+exact Cylinder;0,0,0;2;4
+exact Cone;0,0,0;2;4
+exact Torus;0,0,0;3;1
+exact Ellipsoid;0,0,0;3,0,0;0,2,0;0,0,1
+exact TruncatedCone;0,0,0;2;3;1
+exact Tube;0,0,0;2;1;3
+exact Pyramid;0,0,0;2,0,0;3
+exact TruncatedPyramid;0,0,0;2,0,0;3;1
+exact Paraboloid;0,0,1;0,0,0;1,0,0
+exact SrfPt;0,0,0;2,0,0;2,2,0;0,2,1
+exact SrfPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,0
+exact +Point1 Point2 Point3;PlaneThroughPt
+exact +Circle1;ExtrudeCrv;3
+exact +Line1;Revolve;0,0,0;0,0,1;0;360
+exact +Line1 Curve1;Loft
+exact +Rectangle1;PlanarSrf
+exact +Line1 Line2;EdgeSrf
+exact +Rectangle1;PlanarSrf >> +*;ExtrudeSrf;2
+exact +Circle1;ExtrudeCrvTapered;3
+exact +Circle1;ExtrudeCrvToPoint;-7,-3,3
+exact +Rectangle1;PlanarSrf >> +*;ExtrudeSrfToPoint;-7.5,8,3
+exact Line;-9,7.5,0;-9,7.5,3;+Rectangle1;PlanarSrf >> +*;ExtrudeSrfAlongCrv;#Line3
+exact Line;-7,-3,0;-7,-3,3 >> +Circle1;ExtrudeCrvAlongCrv;#Line3
+exact +Box1 Box2;BooleanUnion
+exact +Box1;BooleanDifference;#Box2;
+exact +Box1;BooleanIntersection;#Box2;
+exact +Box1 Box2;Boolean2Objects;
+exact Line;4,0,0;8,0,0;Line;4,4,0;8,4,0;Line;4,0,0;4,4,0;Line;8,0,0;8,4,0 >> +Line3 Line4 Line5 Line6;NetworkSrf;
+exact +Line1 Line2 Curve1;Distribute;X
+exact +Curve1;BoundingBox
+exact +Box1;VolumeCentroid
+edit +Circle1;Offset;0.5;0,-3,0
+edit +Box1;Move;0,0,0;5,0,0
+edit +Box1;Rotate;0,0,0;45
+edit +Box1;Scale;0,0,0;2
+edit +Box1;Copy;0,0,0;5,0,0;
+edit +Line1;Array;2;2;1;3;3;0;
+edit +Box1;Rotate3D;0,0,0;1,0,0;45
+edit +Box1;Scale1D;0,0,0;1,0,0;2
+edit +Box1;Scale2D;0,0,0;2
+edit +Box1;Orient;0,0,0;1,0,0;5,0,0;6,1,0
+edit +Box1;Orient3Pt;0,0,0;1,0,0;0,1,0;5,0,0;6,0,0;5,0,1
+edit +Line1;ArrayPolar;0,0,0;4;360;
+edit +Point1;ArrayLinear;4;0,0,0;2,0,0
+edit +Point1;ArrayCrv;@-7,-9,0;3
+edit +Line1;Mirror;0,0,0;0,1,0
+edit +Line1;ScaleNU;0,0,0;2;3;1
+edit +Line1;Shear;0,0,0;1,0,0;30
+edit +Point1;Flow;@-7,-9,0;@-5,-7,0
+edit +Line1 Line2 Curve1;Align;Bottom;0,0,0
+edit +Line1;RemapCPlane;Front
+edit +Point1;Cut
+edit +Point1;CopyToClipboard >> Paste
+view +Point1;CopyToClipboard
+edit +Point1;Delete
+edit +Line1 Line2;Join
+edit +Line1 Line2;JoinCopy
+edit +Rectangle1;Explode
+edit +Arc1;CloseCrv
+edit +Curve1;Project
+edit +Curve1;ProjectToCPlane;
+edit Extend;2;@-9,-9,0;
+edit +Curve1;Divide;5
+edit +Box1;ExtractWireframe
+edit +Point1;Hide
+edit +Point1;Hide >> Show
+edit +Point1;Lock
+edit +Point1;Lock >> Unlock
+edit HideSwap
+edit LockSwap
+edit +Point1;Isolate
+edit +Point1;Isolate >> Unisolate
+edit +Point1;IsolateLock
+edit +Point1;IsolateLock >> UnisolateLock
+edit +Point1 Point2;Group
+edit +Point1 Point2;Group >> +Point3;AddToGroup;Group01
+edit +Point1 Point2;Group >> +Point1 Point2;SetGroupName;Team
+edit +Point1 Point2;Group >> +Point1 Point2;Ungroup
+edit +Point1 Point2;Group >> +Point1 Point2;UngroupAll
+edit +Point1;SetObjectName;Zed
+edit +Point1;Rename;Zed
+edit -Layer;L2
+edit -Layer;L2 >> Purge
+edit -Layer;L2 >> +Point1;ChangeLayer;L2
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
+edit -Layer;L2 >> +Point1;CopyToLayer;L2
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;OneLayerOff
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
+edit CPlane;1,1,0
+edit NamedCPlane;SaveAs;Base
+edit LayerStateManager;Save;One
+edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
+edit +Point1;NamedSelections;Save;One
+edit +Line1;SetUserText;Key;Value
+edit SetDocumentUserText;Key;Value
+edit +Circle1;Flip
+edit +Curve1;ChangeDegree;5
+edit Units;Meters;Yes
+edit Units;Meters;No
+edit +Curve1;Reparameterize;0;1
+edit +Curve1;Fair;
+edit +Curve1;FitCrv;
+edit Polyline;0,0,0;1,0,0;2,0,0;2,2,0; >> +Polyline1;SimplifyCrv
+edit +Rectangle1;FilletCorners;0.3
+edit +Line1;CrvStart
+edit +Line1;CrvEnd
+edit +Curve1;ExtractPt
+edit +Curve1;ExtractControlPolygon
+edit +Circle1;AreaCentroid
+edit +Line1 Line2;Intersect
+edit +Circle1;Hatch
+edit +Circle1;CenterMark
+edit Text;1,1,0;abc;Esc
+edit Leader;0,0,0;1,1,0;2,1,0;;note
+edit Dim;0,0,0;3,0,0;1,1,0
+edit DimAligned;0,0,0;3,1,0;1,2,0
+edit DimRotated;30;0,0,0;3,0,0;1,1,0
+edit DimOrdinate;1,1,0;2,3,0
+edit DimAngle;@-7,-9,0;@-5,-7,0;-6,-8,0
+edit DimRadius;@-5.5,-3,0;-4,-2,0
+edit DimDiameter;@-5.5,-3,0;-4,-2,0
+edit +Circle1;DimArea;-7,-3,0
+edit +Circle1;DimCurveLength;-7,-3,0;-8,-8,0;
+edit +MeshBox1;RebuildMeshNormals
+edit +MeshBox1;TriangulateMesh
+view Zoom
+view Plan
+view +Curve1;PointsOn
+view PointsOff
+view SelAll
+view SelNone
+view Invert
+view SelCrv
+view SelSrf
+view SelPolysrf
+view SelPt
+view SelClosedCrv
+view SelOpenCrv
+view SelDup
+view SelName;Line1
+view SelID;Line1
+view SelGroup;G
+view SelKey;K
+view SelValue;V
+view SelKeyValue;K;V
+view SelLayer;Default
+view SelLast
+view SelPrev
+view SelBadObjects
+view SelNonManifold
+view SelClosedSrf
+view SelOpenSrf
+view SelClosedPolysrf
+view SelOpenPolysrf
+view SelExtrusion
+view SelMesh
+view SelLine
+view SelPolyline
+view SelPlanarCrv
+view SelPlanarSrf
+view SelTrimmedSrf
+view SelUntrimmedSrf
+view SelShortCrv;1
+view SelSmall;1
+view SelLayerNumber;0
+view SelControls
+view SelWindow;-1,-1,0;1,1,0
+view SelCrossing;-1,-1,0;1,1,0
+view SelVisible;-1,-1,0;1,1,0
+view SelColor;0,0,0
+view SelChain;@-7,-9,0
+view SelDupAll
+view FindText;hello
+view Select;Line1;
+view Gumball
+view GumballAlignment;World
+view Snap
+view SetSnap;On
+view Ortho
+view SetOrtho;On
+view Osnap;Esc
+view DisableOsnap;Toggle
+view ProjectOsnap;Toggle
+view SnapToLocked;Toggle
+view Grid;Esc
+view Help
+view +Line1;Length
+view +Circle1;Area
+view Distance;0,0,0;1,0,0
+view Angle;0,0,0;1,0,0;0,0,0;0,1,0
+view Radius;@-5.5,-3,0;
+view Diameter;@-5.5,-3,0;
+view EvaluatePt;1,1,0;
+view EvaluateUVPt;@1,-7,0;1,-7,0
+view +Line1;Dir;Esc
+view +Line1;What
+view +Curve1;CurvatureGraph;
+view CurvatureGraphOff
+view +Curve1;ShowDir;Esc
+view ShowDirOff
+view +Curve1;Domain
+view +Circle1;AreaMoments
+view Audit
+view Planar
+view SynchronizeViews
+view RedoView
+view GetUserText;Line1;
+view GetDocumentUserText;
+view HidePt
+view ShowPt
+view InvertPt
+view Weight
+view CheckForUpdates
+view Options
+view ViewCaptureToClipboard
+view ClearUndo;No
+edit Catenary;0,0,0;10,0,0;;5,3,0
+edit Parabola3Pt;-2,4,0;1,1,0;2,4,0;2,10,0
+edit +Curve1;Rebuild;;Esc
+edit Fillet;Radius=0.5;#Line1;#Line2
+edit Chamfer;Distances;0.5;0.5;#Line1;#Line2
+edit CrvSeam;#Circle1;-7,-1.5,0;
+edit Circle;-6,-3,0;1.5 >> CurveBoolean;Circle1 Circle2;-8,-3,0;
+edit InsertKnot;Curve1;-6.5,0,0;
+edit +Line1;ChangeDegree;3;InsertKnot;Line1;-7,-9,0; >> RemoveKnot;Line1;-7,-9,0;
+edit InsertControlPoint;Line1;-7,-9,0;
+edit RemoveControlPoint;Curve1;-6,-1,0;
+edit InsertKink;Line1;-7,-9,0;
+edit DeleteSubCrv;Line1;-8,-9,0;-6,-9,0
+edit InsertLineIntoCrv;Circle1;-5.5,-3,0;-7,-1.5,0
+edit Line;-7,-10,0;-7,-8,0 >> Trim;#Line3;;-6,-9,0;
+edit Line;-7,-10,0;-7,-8,0 >> Split;#Line1;;#Line3;
+edit Line;-9,-9,0;-12,-9,0 >> +Line1 Line3;MergeCrv
+edit +Point1 Point2;Group >> RemoveFromGroup;Group01;+Point1;
+edit +Point1;Lock >> +Point1;UnlockSelected
+edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;MatchLayer;@4,4,0
+edit Polyline;0,0,0;1,0,0;2,0,0;2,2,0; >> +Polyline1;ReducePolyline;
+exact Sweep1;#Line1;#Circle1;
+exact Line;-9,-7,0;-5,-7,0;Line;-9,-9,0;-9,-7,0 >> Sweep2;#Line1;#Line3;#Line4;
+exact Shell;#Box1;0.5,-1.5,3;
+exact Line;0.5,-5,0;0.5,2,0 >> WireCut;#Line3;#Box1;;
+exact +Line1;Pipe;0.5;0.5;
+exact Slab;#Line1;Distance=1;-7,-8,0;2
+exact +Rectangle1;PlanarSrf >> +*;OffsetSrf;1;
+view CrvDeviation;@-7,-9,0;@-5,-7,0;Esc
+view Curvature;@-9,0,0;-6,0,0;Esc
+view SetDisplayMode Wireframe
+view SnapSize;2
+edit Import $DIR/plate.obj
+edit Import $DIR/plate.obj >> DupMeshEdge;@1,1.5,0;
+edit Import $DIR/plate.obj >> ExtractMeshFaces;@0.5,0.5,0;
+edit Import $DIR/pair.obj >> SwapMeshEdge;@0.5,0.5,0
+edit Import $DIR/two.obj >> +*;SplitDisjointMesh
+edit Import $DIR/turned.obj >> +*;UnifyMeshNormals
+edit Import $DIR/flat.obj >> +*;CullDegenerateMeshFaces
+edit Picture $DIR/block.png;0,0,0;4,2,0
+exact Picture $DIR/block.png;0,0,0;4,2,0 >> +*;TracePicture;Background=Color;
+view OptionsImport;$DIR/alias.txt
+view OptionsExport;$DIR/out.txt
+view SaveAs $DIR/a.3dm
+view Save $DIR/a.3dm
+view SaveAs $DIR/a.3dm >> IncrementalSave
+view +Line1;Export $DIR/b.3dm
+view Print $DIR/c.pdf
+edit Line;2,0,0;3,0,0;Circle;0,0,0;2 >> RailRevolve;Line3;Circle2;0,0,0;0,0,9
+exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf
+edit +Disc1;ShrinkTrimmedSrf
+exact ExtractSrf;@0,-2,3;
+exact +Box1;DupFaceBorder
+exact +Box1;Contour;0,0,0;5,0,0;1
+exact SplitFace;@0,-2,3;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
+exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> Untrim;@8,-6.5,0
+exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
+exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimHoles
+exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> MergeEdge;@6,-9,0;@8,-9,0
+exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;Cap
+exact FilletEdge;@0.5,-3,3;;
+exact ChamferEdge;@0.5,-3,3;;
+exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> FilletSrf;Radius=1;7,-7,0;5,-7,2
+exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> ChamferSrf;Distances=1;7,-7,0;5,-7,2
+exact +Rectangle1;PlanarSrf;+*;SetObjectName;A;Rectangle;-3,7.5,0;0,9,0;+*;PlanarSrf;+*;SetObjectName;B >> BlendSrf;A:2;B:4
+exact +Rectangle1;PlanarSrf;+*;SetObjectName;A;Rectangle;-3,7.5,0;0,9,0;+*;PlanarSrf;+*;SetObjectName;B >> MatchSrf;A:2;B:4
+exact MoveFace;#Box1;0.5,-1.5,3;0,0,0;0,0,1
+exact MoveEdge;#Box1;0.5,-3,3;0,0,0;0,0,1
+exact Circle;0,-2,3;0.5 >> +Circle2;MakeHole;@1,-1,3;
+exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3;
+exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MoveHole;0,-2,3;0,-2,3;0.5,-1.5,3
+exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;CopyHole;0,-2,3;0,-2,3;1,-1,3;
+exact-view +Box1;Volume
+exact-view +Box1;VolumeMoments
+exact-view +Box1;Hydrostatics;
+view New;Cancel
+view Open;Cancel
+view Exit;Cancel
+edit +Curve1;SetPt;SetX=No;SetY=No;1,1,2
+exact +Circle1;ExtrudeCrv;Solid=No;3 >> =Front;+*;Silhouette
+edit +Sheet1 Sheet2;MergeSrf
+edit +Sheet1 Sheet3;TweenSurfaces;
+edit ExtendSrf;@0.1,11,0;1
+edit +Pipe1;SrfSeam;12,1,0
+edit +Sheet1;Smash
+exact +Circle1;PlanarSrf >> +*;DupEdge
+exact +Circle1;PlanarSrf >> +*;DupBorder
+edit +Sheet1;CurveThroughSrfControlPt;0,10,0
+edit CageEdit;Curve1;;BoundingBox;;;
+edit Import $DIR/plate.obj >> +*;FillMeshHoles
+edit Import $DIR/plate.obj >> DupMeshHoleBoundary;1,1.5,0
+edit ExtractSubCrv;Rectangle1;-8,7.5,0;-7,7.5,0
+edit Line;-5,-6,0;-9,-6,0 >> MatchCrvDir;Line1;Line3
+edit Line;-5,1,0;0,1,0 >> Symmetry;Line3;0,1,0;0,0,0;0,5,0
+edit Line;-9,1,0;-12,3,0 >> BlendCrv;@-9.2,1.13,0;@-3.05,1.85,0
+edit +Point1;Hide >> ShowSelected;Point1;
+edit +Sheet2;Rotate3D;6,10,1;6,13,1;90 >> Connect;#Sheet1;2.9,11,0;#Sheet2;6,11,1
+view UndoView
+skip Undo: what the test itself is made of
+skip Redo: likewise
+edit +Line1;Bend;-9,-9,0;-5,-9,0;45
+edit +Point1 Point2 Point3;LineThroughPt
+edit MeshPlane;0,0,0;10,4,0
+edit MeshCylinder;0,0,0;3,0,0;5
+edit MeshCone;0,0,0;3;5
+edit Polyline;0,0,0;2,2,0;2,0,0;0,2,0; >> +*;IntersectSelf
+edit +Line1;MatchProperties;@-5,-7,0
+edit OrientOnCrv;#Point1;3,3,0;#Line1;-7,-9,0
+edit +Sheet1;PointsFromUV;1;1;
+view +MeshBox1;PolygonCount
+view TiltView;Angle;10
+exact Circle;0.5,-1.5,5;0.5 >> +Circle2;Boss;@0,-2,3
+exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-7,0;8,-7,0 >> +Line3;Fin;@8,-5,0;1
+edit +Pipe1;CutPlane;12,-3,0;12,3,0;
+edit +Sheet1;CreateUVCrv
+edit +Circle1;CurvatureGraph >> +Circle1;ExtractCurvatureGraph
+view GCon;#Line1;-5.1,-9,0;#Line2;-5,-8.9,0
+edit MeshTorus;0,0,0;3;1
+edit MeshEllipsoid;0,0,0;3,0,0;0,2,0;0,0,1;8;8
+edit MeshTruncatedCone;0,0,0;2;0,0,3;1;4;8
+edit +Rectangle1;MeshPolyline
+view +Line1;ShowEnds;
+exact SrfControlPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,1
+exact-view +Line1;IGESExport;$DIR/x.igs
+edit DeleteFaces;@0,4,2;
+exact ^0.5,-3,1.5;DeleteFace
+edit 3DFace;0,0,0;2,0,0;2,2,0;0,2,0;
+edit +Circle1;Convert;
+exact-view CutVolume;@3,0,2;@-0.5,-2.5,3
+edit ExtendDynamic;#Line1;2
+exact SplitFace;@0,-2,3;0.5,-1.5,3 >> MergeCoplanarFace;@-0.8,-2.8,3;@1.8,-0.2,3
+edit Line;-9,-9,0;-5,-6,0 >> +Line1 Line2 Line3;MeshFromLines
+exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MirrorHole;0,-2,3;;0.5,0,3;0.5,1,3
+view PerspectiveAngle 20
+edit RevCloud;0,0,0;4,0,0;4,4,0;0,4,0;
+view Revert;No
+edit Ribbon;#Line1;Distance=1;-7,-8,0
+exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.5,-1.5,3;90
+view SetActiveViewport Top
+view SetMaximizedViewport Right
+exact SplitFace;@0,-2,3;0.5,-1.5,3
+view 4View >> SwapView;Top
+edit +MeshBox1;ExtractMeshEdges
+view Isometric SE
+edit Curve;40,0,0;40,6,0;46,6,0;46,0,0;;InsertKnot;#*;43,4.5,0;43,4.5,0; >> +*;RemoveMultiKnot
+view RotateCamera 90
+view SynchronizeCPlanes
+edit +Curve1;Taper;-9,0,0;-3,0,0;2;1
+view Workspace List
+edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
+edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
+edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;
+edit Polyline;40,0,0;41,0,0;42,0,0; >> MoveCrv;#*;41.4,0,0;41.4,2,0
+view Layer
+view LockViewport
+view DragMode World
+view +Line1;RefreshShade
+view ClearAllMeshes
+view SelBox;-100,-100,0;100,100,0;50
+view SelVolumeSphere;0,0,0;50
