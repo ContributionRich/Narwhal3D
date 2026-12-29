@@ -1,5 +1,7 @@
 # Required native catenary and OBJ; obsolete STL adapters retired
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 These are source changes after 0.4.13, not new release assets.
 
 - Catenary planning now requires Rust. Original Linux/MSVC numeric and host captures preserve exact control points, knots, span counts, derivatives and named valid-input refusals. Nonfinite/malformed inputs and unresolved overflow refuse explicitly instead of publishing garbage. rhino3dm NURBS construction stays host integration; no curve becomes a polyline.

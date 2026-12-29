@@ -1,5 +1,7 @@
 # Narwhal geometry-core
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 `narwhal-geometry-core` is a dependency-free Rust `cdylib`/`staticlib` whose public,
 versioned C ABI is the ownership and validation boundary for a private C++17 OCCT
 adapter. It constructs, inspects, and topology-locally edits exact OCCT BReps. It

@@ -1,5 +1,7 @@
 # Object registry — additive ABI1 foundation
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 Status: integrated into live model constructors, queries, display associations,
 dirty tracking and the existing single Undo snapshot path. Linux development and
 focused real-model/geometry gates pass; final combined publication gate is pending.

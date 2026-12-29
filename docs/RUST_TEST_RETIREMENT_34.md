@@ -1,5 +1,7 @@
 # Gate 34: test transfer to Rust
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Python suites whose assertions are about Rust behaviour move beside the crate.
 Python stays only where a case drives Python production code, real sockets through
 that code, or a host SDK.

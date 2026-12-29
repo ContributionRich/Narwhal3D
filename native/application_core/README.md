@@ -1,5 +1,7 @@
 # Narwhal application core — document metadata, ABI 1
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 This crate owns persistent, process-local **document user-text state**, not a
 stateless optional accelerator. Its registry survives individual calls. Application
 adapters integrate this core with document Undo/Redo, persistence and runtime

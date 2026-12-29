@@ -1,5 +1,7 @@
 # Native format I/O — #1139 scoped checkpoint
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 Base: `d3e2badddf34a6e7c362b2755f44489e831783c9`.
 
 ## Qualified change

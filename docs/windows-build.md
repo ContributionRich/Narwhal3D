@@ -1,80 +1,14 @@
-# Windows build preparation
+# Windows notes
 
-## Current 0.4.15 Windows release
+Windows x86_64 is offered as a per-user installer (`Setup.exe`) and as a portable ZIP. Both are
+cross-built on Linux with the exact geometry kernel.
 
-The 0.4.15 **portable EXE**, `Narwhal_3D-0.4.15-Windows-x86_64.exe`, is published on the v0.4.15 GitHub release with its `.sha256` checksum. Only the EXE and checksum are published for this line; no ZIP is published. It was built from the tagged v0.4.15 source, the same source as the Linux AppImage, and includes the TracePicture helper `narwhal-picture-trace.exe`. The package includes the qualified Windows document observer and the exact-save helper `narwhal3d/kernel/bin/brep_writer-win32-amd64.exe`; its openNURBS license is `licenses/openNURBS-LICENSE.txt`.
+- **Installer:** needs no administrator rights and installs into
+  `%LOCALAPPDATA%\Programs\Narwhal3D`, with a Start-menu shortcut and `.3dm` association.
+- **Portable ZIP:** extract the whole folder and run `Narwhal3D.cmd`.
 
-Acceptance ran in a Windows 11 virtual machine with a software OpenGL driver, **not on a physical GPU**. The EXE is unsigned, so SmartScreen may warn. It manages its payload in a per-user cache. Users of the 0.4.8 ZIP download the EXE once; the 0.4.8 ZIP stays on the 0.4.8 release page unchanged.
-
-See [the release procedure](../packaging/RELEASING.md) for cache reuse, source freeze, assembly and actual-package acceptance. Build completion is not GUI/update qualification. The 0.4.7 record below is historical and must not be reused as proof for a new artifact.
-
-## Windows usability fixes after 0.4.15
-
-The source branch fixes multi-pattern native file filters for Picture, Open and
-Import, and separates Save As's proposed filename from its initial folder. Native
-Windows qualification verified PNG/JPG/JPEG and native-project/3DM file visibility
-and selection, Unicode paths, Save As naming/new paths, and cancellation. Further Save checks verified full `.narwhal` completion,
-explicit extensions, and refusal to overwrite an existing completed destination
-after the user declines its confirmation. This is
-dialog qualification, not a claim that placeholder project-list fixtures were
-opened as documents.
-
-Normal welcome/runtime/preflight launch is console-free on Windows. Runtime
-diagnostics are retained under `%LOCALAPPDATA%\Narwhal3D\logs` (or the temporary
-directory when LOCALAPPDATA is unavailable). Developers can explicitly request
-a console with `NARWHAL3D_DEBUG_CONSOLE=1`. Errors and startup-readiness monitoring
-remain active; graphical dialogs are not hidden. An owned real Windows launch
-with the rebuilt welcome and the qualified 0.4.15 runtime reached four viewports,
-reported no console handle before bootstrap or during sampling, retained logs,
-and exited both processes normally. This used software OpenGL, not a physical
-GPU, and was not acceptance of a newly assembled portable EXE. These source changes are not
-retroactively included in the published 0.4.15 EXE.
-
-### Download trust and publisher signing
-
-The published 0.4.15 EXE has no Authenticode signature. Browser download warnings,
-SmartScreen reputation and an unknown-publisher prompt are distinct from application
-console behavior. A checksum verifies downloaded bytes, not publisher identity.
-Use the official release page; do not disable Windows security to install it.
-
-A verified-publisher release requires maintainer-controlled, trusted code-signing
-credentials and a qualified signing/verification step. Self-signing or changing
-file names is not a substitute. Even a newly signed build is not a promise that
-every browser or reputation warning disappears immediately. Signing credentials
-are not included in this repository; no signed release is claimed here.
-
-## Historical 0.4.7 baseline
-
-Narwhal 3D's **0.4.7 Windows x86_64 portable ZIP** is an unsigned early preview, with asset name `Narwhal_3D-0.4.7-Windows-x86_64.zip`. It contains a native MSVC-built runtime, Windows CPython/OpenCASCADE dependencies, Rust native components, the native startup welcome window, and `Narwhal3D.exe`; it is not a renamed or wrapped Linux binary. Extract the complete folder and keep `Narwhal3D.exe` beside its `app` and `runtime` directories.
-
-## Platform limitations
-
-The ZIP remains an extremely early prerelease, not a supported Windows release or an installer. The 0.4.7 engineering build completed using a verified, unchanged native runtime; directory and ZIP verifiers passed. Actual extracted-final-ZIP WinBoat acceptance passed independently of Linux, as detailed below.
-
-GUI acceptance used temporary Mesa llvmpipe software rendering, not a simulated UI; it is **not physical-GPU certification**. Physical-GPU acceptance, remaining internal runtime PE identity cleanup, installer/file associations, and optional signing are still open. SmartScreen may warn because the preview is unsigned.
-
-## Measured 0.4.7 shipping evidence
-
-- Asset: `Narwhal_3D-0.4.7-Windows-x86_64.zip`, **355,197,176 bytes**, SHA-256 `23015f7338358f7fd62fcabada325bd615d06f0eb9f0898cac3279d0eb638290`.
-- Frozen public source: `94534c954dc77f1f1d22f2be6064bedcc8cd1f5b`; source epoch `1793144099` (ZIP timestamps checked at DOS two-second resolution). The release tag stays on this asset-build revision, not the separate documentation follow-up; no repackage is required.
-- The engineering builder completed resume-packaging with the existing compiled runtime unchanged, after verifying 138 native/patch/resource inputs. Package Rust cores were built/probed as needed. This is verified runtime reuse, not a claim of a fresh full runtime compile.
-- The exact-source public assembler used four verified native inputs. Both retained directory and final ZIP passed the public verifier before and after guest acceptance, including CRC, source/native inventory, hashes, launcher version and epoch checks.
-
-| Actual extracted-final-ZIP gate | Passed |
-|---|---:|
-| Background Gumball extrusion/scale/undo/refusal | 47/47 |
-| Meshed-master transform/round-trip combinations | 28/28 |
-| Gumball mouse press/drag/release: extrusion dot then scale handle | 24/24 |
-| Theme/preferences write | 184 checks |
-| Separate-process preferences restore/read | 194 checks |
-| Window overlays/seams | 112/112 |
-| Analytic representation, including fresh-process write/reopen | All six representation gates |
-
-The real foreground window ran at UI scale 1.0 and the native Window overlay callback drew successfully. Import guards checked packaged application, OCP and rhino3dm origins and hashes; no fake application or geometry modules were used. Every acceptance suite exited successfully with its required markers and no asynchronous Python tracebacks.
-
-WinBoat's display-only driver could not provide the required WGL context, so GUI tests used **Mesa 26.2.4 llvmpipe (LLVM 23.1.2), OpenGL 4.6**. Two pinned driver DLLs were temporarily added only to the disposable guest extraction. The temporary driver was removed, along with test-generated bytecode and owned test files, and the exact **7,705-file package inventory restored** and hash-checked. Neither driver DLL is in the shipping ZIP; its digest never changed.
-
-The standalone geometry audit was adapted privately to import real packaged modules under the extracted runtime. A separate meshed-master negative-control fixture needed a real unmeshed OCCT copy because the shipping proxy producer already meshes its master; its assertions and all 28 production-path combinations were retained. These were harness adaptations, not production package edits. SHA-256 checks integrity, not publisher authentication; the ZIP is not signed.
+The builds are not code-signed, so SmartScreen may ask you to choose **More info → Run anyway**.
+The external MCP server is not available on Windows yet.
 
 ## Exact native host cross build (maintainers, no Windows machine)
 
@@ -82,7 +16,7 @@ MEASURED 2026-12-24 on Linux, Wine 11.21 (host) and 11.23 (container). One scrip
 the Windows x86_64 native host **with** the exact OCCT kernel:
 
 ```sh
-scripts/cross_build_windows_exact.sh RHINO3DM_8_35_SDIST WORK_DIR [JOBS]
+scripts/cross_build_windows_exact.sh OPENNURBS_SDIST WORK_DIR [JOBS]
 ```
 
 It builds, offline and from pinned inputs only:
@@ -92,7 +26,7 @@ It builds, offline and from pinned inputs only:
    20 toolkits geometry_core links (~45 min at 12 jobs; cached by a stamp of commit, series
    hash and compiler version);
 2. `narwhal_geometry_core.dll` (feature `patched-occt`; OCCT and libstdc++ inside);
-3. openNURBS from the hash-checked rhino3dm 8.35.0 sdist (`build_opennurbs_cross.sh`);
+3. openNURBS from the pinned, hash-checked openNURBS source archive (`build_opennurbs_cross.sh`);
 4. `narwhal-host.exe --features exact,dialogs` and `narwhal-converter-supervisor.exe`
    (the exact Cap worker supervisor, required by the preflight);
 5. `WORK_DIR/dist`: the three files and `BUILD-INFO` (inputs, tool versions, SHA-256). If
@@ -104,7 +38,7 @@ package versions, rust 1.95.0). With podman:
 
 ```sh
 podman build --network host -t narwhal-win-cross -f scripts/windows-cross.Containerfile scripts
-podman run --rm --network none -v "$PWD:/src:Z" -v "$OCCT_SRC:/occt:Z" -v "$WORK:/work:Z"   -v "$CARGO_HOME/registry:/cargo/registry:Z" -e CARGO_HOME=/cargo -e HOME=/work/home   -e NARWHAL_OCCT_PRISTINE_SOURCE=/occt narwhal-win-cross   bash -c 'git config --global --add safe.directory "*"; /src/scripts/cross_build_windows_exact.sh /work/rhino3dm-8.35.0.tar.gz /work/out 12'
+podman run --rm --network none -v "$PWD:/src:Z" -v "$OCCT_SRC:/occt:Z" -v "$WORK:/work:Z"   -v "$CARGO_HOME/registry:/cargo/registry:Z" -e CARGO_HOME=/cargo -e HOME=/work/home   -e NARWHAL_OCCT_PRISTINE_SOURCE=/occt narwhal-win-cross   bash -c 'git config --global --add safe.directory "*"; /src/scripts/cross_build_windows_exact.sh /work/OPENNURBS_SDIST.tar.gz /work/out 12'
 ```
 
 (`--network none`: the cargo registry mounted must already hold the locked crates.)
@@ -131,90 +65,13 @@ Windows preflight refused exact Cap ("geometry supervisor ... was not found").
 
 Not covered: byte-identical builds across build directories (paths are embedded, so the
 host and container builds hash differently), the cross-platform maths-library rounding
-above, MSVC, signing, and an installer carrying the exact host. Nothing is published.
-## Reproducing the Windows build environment
-
-Download [`scripts/collect_windows_build_info.ps1`](../scripts/collect_windows_build_info.ps1) onto the Windows desktop. Open PowerShell in that folder. In the PowerShell window already open, run:
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\collect_windows_build_info.ps1
-```
-
-Alternatively, start a specific host explicitly:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\collect_windows_build_info.ps1
-pwsh.exe -NoProfile -ExecutionPolicy Bypass -File .\collect_windows_build_info.ps1
-```
-
-Administrator rights are not required. To omit the HTTPS reachability checks, append `-SkipNetworkChecks` to any invocation.
-
-The script creates these beside the user's normal Desktop files:
-
-```text
-Narwhal3D-Windows-Collection-YYYYMMDD-HHMMSS-milliseconds-random\
-Narwhal3D-Windows-Collection-YYYYMMDD-HHMMSS-milliseconds-random.zip
-```
-
-The folder contains a readable report, a JSON report, sharing instructions, and the collector's SHA-256. It does not build software, install packages, request elevation, or upload anything.
-
-Review the generated files before sharing the ZIP.
-
-## Information collected
-
-Only build-relevant information is recorded:
-
-- Windows version, build, and architecture;
-- 64-bit PowerShell status;
-- CPU core/thread counts and total RAM;
-- GPU names, driver versions, and reported adapter memory;
-- free space on the system drive;
-- Windows long-path status;
-- Visual Studio installations containing the MSVC x64 C++ tools;
-- Windows SDK and Developer Command Prompt status;
-- availability and versions of Git, CMake, Ninja, Python, MSVC, Rust, Cargo, and Inno Setup;
-- HTTPS reachability for the exact Narwhal/Blender revisions and Windows dependency wheels.
-
-Paths beneath the user profile and occurrences of the Windows user name are redacted. The collector deliberately does not gather computer/user names, serial numbers, IP or MAC addresses, Wi-Fi details, complete environment variables, registry exports, personal files, browser data, or CAD documents.
-
-## Prepare a machine with no build tools
-
-When the report shows no native toolchain, install these from their official installers or Windows Package Manager, reviewing each installer normally:
-
-1. **Visual Studio 2022 Build Tools or Community** with **Desktop development with C++**, MSVC v143, a current Windows 10/11 SDK, and CMake tools.
-2. **Git for Windows**, **CMake**, **Ninja**, **Python 3.13 x64**, and **Subversion**.
-3. Enable Windows long-path support and Git `core.longpaths`.
-4. Restart Windows so the SDK, compiler, and PATH changes are visible.
-
-Rust 1.95.0 is required by the current build script for the bundled document, converter, Grid Snap, native Explorer-dialog, and exact geometry components. Inno Setup remains optional until installer work begins. Automated package installation is deliberately deferred because Windows Package Manager cannot reliably add a missing Visual Studio workload to every already-installed/current Build Tools configuration.
-
-After restarting, run the collector again and return the new collection ZIP.
-
-## Build a new engineering candidate
-
-Windows release candidates are built on Linux from the patched kernel only: see
-"Exact native host release (built on Linux)" below. The former native-Windows MSVC preview
-builder (`scripts/build_windows_preview.ps1`, `windows-release assemble`) was retired with the
-legacy Python-hosted bundle, and so were its portable-ZIP verifier (`windows-release verify`)
-and the portable-EXE wrapper (`packaging/windows/portable`). Already published packages stay
-as recorded above; `verify-exact` is the only Windows package verifier.
-The shipping 0.4.7 ZIP passed those gates as recorded above;
-that result does not certify a newly assembled candidate.
-The Blender-based Windows runtime builder was deleted with the Blender host (gate 51).
-
-Code signing is a separate release credential. An unsigned preview can be tested, but Windows SmartScreen may warn when it is launched.
-
-## CorelDRAW boundary
-
-Narwhal's checked built-in codec handles the supported CDR v15 subset without external software. Pinned TraceDraw Rust crates are compiled into Narwhal's bundled helper for CDR v16-v18 Import/Open and opt-in v17 Export/Print. Unsupported generations and structures may use an explicitly configured local CLI fallback; malformed files are refused rather than silently changing parsers. The collector may probe a legacy TraceDraw evaluation URL for reachability, but that mutable nightly is not downloaded and is not treated as release provenance or a release input.
-
+above, MSVC, signing. The script publishes nothing.
 ## Exact native host release (built on Linux)
 
-`scripts/build_windows_release_exact.sh RHINO3DM_8_35_SDIST WORK VERSION [JOBS]` produces the
+`scripts/build_windows_release_exact.sh OPENNURBS_SDIST WORK VERSION [JOBS]` produces the
 whole Windows x86_64 release on a Linux machine (run it in `scripts/windows-cross.Containerfile`):
 the exact host, geometry core and supervisor (`cross_build_windows_exact.sh`), the welcome
-launcher, the exact-save helper `brep_writer` (MinGW-w64, linked with the same rhino3dm 8.35
+launcher, the exact-save helper `brep_writer` (MinGW-w64, linked with the same pinned
 openNURBS as the host), then `narwhal-source-tools windows-release assemble-exact` and
 `verify-exact` (`native/source_tools/src/windows_exact.rs`). Output in `WORK/release`:
 
@@ -225,7 +82,7 @@ openNURBS as the host), then `narwhal-source-tools windows-release assemble-exac
 `app/windows-exact-manifest.json`, a host without the `exact,dialogs` marker or not linking the
 shipped geometry DLL, a PE import that is neither shipped nor a Windows system DLL (a MinGW
 runtime DLL), a welcome without its launch contract, a helper without `ONBREP 1`, and any
-interpreter payload (`.py/.pyc/.pyd`, a Blender folder). Tests:
+interpreter payload or retired runtime folder. Tests:
 `cargo test --lib windows_exact` in `native/source_tools`.
 
 MEASURED under Wine 11 (private prefix, no display): `Narwhal3D.cmd` -> welcome `--launch`

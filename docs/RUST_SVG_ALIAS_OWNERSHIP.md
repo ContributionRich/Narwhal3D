@@ -1,5 +1,7 @@
 # Native SVG path and alias grammar ownership
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 SVG path parsing requires core ABI1 and owned SVG ABI14. Rust owns tokenization,
 Unicode numeric admission, absolute/relative commands, line/quadratic-to-cubic
 conversion, smooth-control reflection, historical elliptical-arc conversion,

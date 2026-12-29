@@ -1,5 +1,7 @@
 # Native formula, bearing and macro-planner ownership
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 The current source retires three more Python execution paths. Manufacturing
 geometry, file schemas, recovery and the single native Undo owner are unchanged.
 Rust handles success **and rejection**; native failure never triggers Python replay.

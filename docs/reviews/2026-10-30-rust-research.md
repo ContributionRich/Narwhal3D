@@ -1,5 +1,7 @@
 # Reviewed Rust and command-behavior work
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../technical-reference.md).
+
 This is development-source progress for the next release. It does not change the
 already-published Linux/Windows0.4.8 artifacts or automatically enter the separate
 Mac0.4.8 candidate.

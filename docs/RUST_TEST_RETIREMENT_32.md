@@ -1,5 +1,7 @@
 # Gate 32 B8: packaging/ABI test transfer to Rust
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Python tests whose behaviour is owned by Rust move to Rust integration tests.
 Python stays only where the test drives Python production code or a host SDK.
 

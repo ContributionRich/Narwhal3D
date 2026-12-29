@@ -1,5 +1,7 @@
 # Required native nearest-curve search and Rust selection acceptance
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 These are source changes after published 0.4.13 packages; existing downloads are unchanged. Matching native libraries must be rebuilt/staged before using the required curve-search adapter.
 
 ## Computation and host boundaries

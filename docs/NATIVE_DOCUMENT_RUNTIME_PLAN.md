@@ -1,5 +1,7 @@
 # Native document runtime: staged, reversible plan
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 The live document is a rhino3dm `File3dm` today. This plan moves document writing, and later
 document ownership, to a native openNURBS model (`native/document_mirror`) in stages. Every
 stage is opt-in first, switched on by evidence (never by date), and has a one-setting revert

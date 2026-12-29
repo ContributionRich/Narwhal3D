@@ -1,5 +1,7 @@
 # Modal event routing policy (#211): route ABI 1
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 `src/routing.rs` owns the modal routing policy: normalized events in, actions out.
 Python snapshots a Blender event and a few booleans, then executes the action.
 Each rule cites the `narwhal3d/ui.py` / `shell_input.py` branch it was measured from

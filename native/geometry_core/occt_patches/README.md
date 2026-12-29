@@ -1,5 +1,7 @@
 # OCCT patch series
 
+> **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
+
 `mitcad-occt-8.0.1.series` holds 584 patches to the official OpenCASCADE
 Technology (OCCT) source at tag `V8_0_1` (commit
 `b8f597c677811d1f9f4d8a97f5ae2825c0353a42`, the revision `build.rs` pins), applied

@@ -1,5 +1,7 @@
 # Required native preview sampling, triangulation and DXF reading
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 These are source improvements after the published 0.4.13 packages. Existing downloads are unchanged; rebuild and stage matching native libraries before running this source.
 
 ## Ownership and compatibility

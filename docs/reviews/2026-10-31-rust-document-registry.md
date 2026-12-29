@@ -1,5 +1,7 @@
 # Rust document registry and coordinated integration
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../technical-reference.md).
+
 Status: combined product qualification passed:316 top-level passing registrations
 (315 distinct labels), across the initial run and nine source-accounted continuations,
 not one uninterrupted run. Final publication uses the audited public-source workflow;

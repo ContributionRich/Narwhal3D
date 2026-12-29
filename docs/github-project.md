@@ -53,7 +53,7 @@ Use namespaced labels so issues remain searchable:
 - `agent-ready`: fully specified; expected behaviour, files and the test to extend are in the issue
 - `status: needs-info`: post a short design (inputs, prompts, defaults, result, test) before implementing
 - `area: onboarding`: clean-clone setup, tests and CI
-- `type: rust-port`: move computation from Python into a Rust crate
+- `type: rust-port`: move computation into a Rust crate
 - `area: ai-mcp`: in-app AI assistant and MCP server
 - `size: S`, `size: M`, `size: L`: rough effort
 

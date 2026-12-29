@@ -1,5 +1,7 @@
 # Required native owners and startup integration
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../technical-reference.md).
+
 ## Retired application implementations
 
 The application no longer ships alternative Python state machines for document

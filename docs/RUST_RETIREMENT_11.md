@@ -1,5 +1,7 @@
 # Native-only parsing and display formatting
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Current source consolidates three complete computation paths in the dependency-free
 Rust pure core. This is not a Python-free application: Blender/openNURBS/OCCT host
 integration and the existing unified Undo still retain their established adapters.

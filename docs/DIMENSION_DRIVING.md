@@ -1,5 +1,7 @@
 # Driving dimensions: unified, non-restrictive Dimension
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Status: native core implemented (`native/command_core/src/other_commands/dimension.rs`,
 `dimension_solve.rs`); host command, display and persistence are follow-ups.
 
@@ -152,7 +154,7 @@ Implemented now (`cargo +1.95.0 test --manifest-path native/command_core/Cargo.t
 
 Not runnable in this environment and still required before the command ships:
 
-- The Blender host suite for the `Dim` command, display, focus and prompts.
+- A host suite for the `Dim` command, display, focus and prompts.
 - Undo/Redo restoring both geometry and dimension state.
 - Save/reopen of dimensions and their states.
 - The pointer/picker interaction and the Settings-level state toggle.

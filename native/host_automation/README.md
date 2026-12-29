@@ -1,5 +1,7 @@
 # native/host_automation
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](../../docs/technical-reference.md).
+
 The AI/MCP host-side service for the native host. `automation_core::host_service::Service`
 owns the private automation channel and hands every admitted request to one execute
 callback. In the Blender host that callback is Python (`narwhal3d/automation_host.py`).

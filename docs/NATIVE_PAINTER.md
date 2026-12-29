@@ -1,5 +1,7 @@
 # Native draw lists, painter and text measurement (#214 / #217 / #213, blocker A4)
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 Status: design note plus the implemented opt-in painter (sections 3-6), Draw-list ABI 4.
 Inventory measured at public commit `ae1327c4`; ABI 2, region layers and the moved sites
 measured at `df01243c`; ABI 3, the right band, the 3D viewport group, inline painting

@@ -1,5 +1,7 @@
 # Native file I/O and background loading
 
+> **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
+
 These changes are in current source, not the published 0.4.12 binaries.
 
 ## What Rust owns
