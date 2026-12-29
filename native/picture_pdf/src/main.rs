@@ -163,10 +163,13 @@ fn limits() -> Result<(), String> {
         ) -> libc::c_int;
     }
     const SANDBOX_NAMED: u64 = 1;
-    for (resource, value) in [
-        (libc::RLIMIT_CPU, 20),
-        (libc::RLIMIT_FSIZE, 256 * 1024 * 1024),
-        (libc::RLIMIT_DATA, 1024 * 1024 * 1024),
+    // The Linux values except RLIMIT_AS: MEASURED (macOS 14.8.9 VM) setrlimit refuses a
+    // finite address-space or data limit for a running process, so memory stays bounded
+    // by the caller's converter supervisor only.
+    for (name, resource, value) in [
+        ("CPU", libc::RLIMIT_CPU, 12),
+        ("FSIZE", libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
+        ("NOFILE", libc::RLIMIT_NOFILE, 64),
     ] {
         let limit = libc::rlimit {
             rlim_cur: value,
@@ -174,7 +177,7 @@ fn limits() -> Result<(), String> {
         };
         // SAFETY: setrlimit reads a fully initialised rlimit.
         if unsafe { libc::setrlimit(resource, &limit) } != 0 {
-            return Err("could not apply PDF resource limits".into());
+            return Err(format!("could not apply the PDF {name} limit"));
         }
     }
     let mut error = std::ptr::null_mut();
