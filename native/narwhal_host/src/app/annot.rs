@@ -225,6 +225,35 @@ impl App {
         self.ask_annotation();
     }
 
+    /// The cursor's snapped point while Paraboloid's Focus mode waits for its end.
+    fn parab_cursor_point(&self) -> Option<P3> {
+        let p = self.annotating.as_ref()?;
+        if p.kind != Kind::Paraboloid || p.parab.vertex || p.points.len() != 2 {
+            return None;
+        }
+        let (x, y) = self.cursor?;
+        self.snapped(x, y).map(|s| s.point)
+    }
+
+    /// Paraboloid Focus mode's live readout (OURS: the reference shows the distance as
+    /// the end moves): as the cursor moves at the end step, the prompt line names the
+    /// focal distance the cursor's point would give. Replaces the prompt line in place
+    /// (never a new transcript line per motion).
+    pub(super) fn parab_live(&mut self) {
+        let Some(e) = self.parab_cursor_point() else {
+            return;
+        };
+        let p = self.annotating.as_ref().expect("checked");
+        let text = parab_focus_text(p.points[0], p.points[1], e);
+        let t = self.hud.cmd.transcript();
+        let Some(k) = t.len().checked_sub(1) else {
+            return;
+        };
+        if t[k].starts_with("End of paraboloid") && t[k] != text {
+            self.hud.cmd.replace_line(k, &text);
+        }
+    }
+
     fn ask_annotation(&mut self) {
         let Some(p) = &self.annotating else { return };
         let n = p.points.len();
@@ -250,6 +279,12 @@ impl App {
                 let d = [0, 1, 2].map(|i| p.points[1][i] - p.points[0][i]);
                 let f = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 t = format!("End of paraboloid, focus to vertex {}:", fmt_num(f));
+            }
+            // Focus mode: the end fixes the focal distance, read live at the cursor.
+            if !p.parab.vertex && n == 2 {
+                if let Some(e) = self.parab_cursor_point() {
+                    t = parab_focus_text(p.points[0], p.points[1], e);
+                }
             }
             self.sync();
             self.hud.cmd.message(t);
@@ -1029,12 +1064,21 @@ impl App {
         let t = match h.pending {
             Some("scale") => format!("Pattern scale <{}>:", fmt_num(h.scale)),
             Some("rotation") => format!("Pattern rotation <{}>:", fmt_num(h.rotation)),
+            _ if h.regions.is_some() => format!(
+                "Select regions to fill{}. Press Enter when done ( AllRegions ):",
+                match h.chosen.len() {
+                    0 => String::new(),
+                    n => format!(" ({n} picked)"),
+                }
+            ),
             _ => format!(
-                "Hatch, Enter accepts ( Pattern={}  Scale={}  Rotation={}  CombineRegions={} ):",
+                "Hatch, Enter accepts ( Pattern={}  Scale={}  Rotation={}  CombineRegions={}  \
+                 AllRegions={} ):",
                 h.pattern_name,
                 fmt_num(h.scale),
                 fmt_num(h.rotation),
-                if h.combine { "Yes" } else { "No" }
+                if h.combine { "Yes" } else { "No" },
+                if h.all_regions { "Yes" } else { "No" }
             ),
         };
         self.sync();
@@ -1059,6 +1103,26 @@ impl App {
                     h.pending = Some(which);
                 }
             }
+            self.hatch_ask = Some(h);
+            self.hatch_prompt();
+            return quiet();
+        }
+        if h.regions.is_some() {
+            return self.hatch_region_input(h, &t);
+        }
+        if t.is_empty() && !h.all_regions {
+            // AllRegions=No: the regions of the chosen curves, then which to fill.
+            let samples = self.hatch_samples(&h);
+            let regions = super::hatch_regions::regions(&samples);
+            if regions.is_empty() {
+                self.prop_prompt = None;
+                self.hud
+                    .cmd
+                    .message("Hatch: a hatch boundary must be a closed planar curve".to_string());
+                self.sync();
+                return quiet();
+            }
+            h.regions = Some((regions, samples));
             self.hatch_ask = Some(h);
             self.hatch_prompt();
             return quiet();
@@ -1110,6 +1174,13 @@ impl App {
                     _ => !h.combine,
                 }
             }
+            "allregions" => {
+                h.all_regions = match value {
+                    "yes" => true,
+                    "no" => false,
+                    _ => !h.all_regions,
+                }
+            }
             _ => self
                 .hud
                 .cmd
@@ -1118,6 +1189,106 @@ impl App {
         self.hatch_ask = Some(h);
         self.hatch_prompt();
         quiet()
+    }
+
+    /// The chosen curves of a hatch, in pick order.
+    fn hatch_curves(&self, h: &HatchAsk) -> Vec<Geometry> {
+        h.ids
+            .iter()
+            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
+            .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
+            .map(|o| o.geometry.clone())
+            .collect()
+    }
+
+    /// Each chosen curve's display sampling (the containment test's input).
+    fn hatch_samples(&self, h: &HatchAsk) -> Vec<Vec<P3>> {
+        self.hatch_curves(h)
+            .iter()
+            .map(|g| match g {
+                Geometry::Curve(c) => {
+                    let mut p = crate::tess::sample_curve(c, 0.0);
+                    p.pop();
+                    p
+                }
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// AllRegions=No, at "Select regions to fill": a point inside a region picks it (a
+    /// second pick drops it again), `AllRegions` takes every region, Enter fills the
+    /// picked ones (none picked cancels). OURS (flagged): the region is the innermost
+    /// one containing the point, by the loops' display sampling.
+    fn hatch_region_input(&mut self, mut h: HatchAsk, t: &str) -> Changed {
+        if t.is_empty() {
+            self.prop_prompt = None;
+            if h.chosen.is_empty() {
+                self.hud
+                    .cmd
+                    .message("Hatch cancelled: no region picked".to_string());
+                self.sync();
+                return quiet();
+            }
+            return self.hatch_make(h);
+        }
+        if t == "allregions" {
+            let n = h.regions.as_ref().map_or(0, |r| r.0.len());
+            h.chosen = (0..n).collect();
+            self.prop_prompt = None;
+            return self.hatch_make(h);
+        }
+        let v: Vec<f64> = t
+            .trim_start_matches('w')
+            .split(',')
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if v.len() == t.split(',').count() && (v.len() == 2 || v.len() == 3) {
+            let q = [v[0], v[1], v.get(2).copied().unwrap_or(0.0)];
+            return self.hatch_region_pick(h, q);
+        }
+        self.hud.cmd.message(format!("Unknown answer \"{t}\""));
+        self.hatch_ask = Some(h);
+        self.hatch_prompt();
+        quiet()
+    }
+
+    /// Toggles the region at `q` (AllRegions=No).
+    fn hatch_region_pick(&mut self, mut h: HatchAsk, q: P3) -> Changed {
+        let hit = h
+            .regions
+            .as_ref()
+            .and_then(|(r, s)| super::hatch_regions::region_at(s, r, q));
+        match hit {
+            Some(k) => match h.chosen.iter().position(|&c| c == k) {
+                Some(i) => {
+                    h.chosen.remove(i);
+                }
+                None => h.chosen.push(k),
+            },
+            None => self
+                .hud
+                .cmd
+                .message("Hatch: that point is in no region".to_string()),
+        }
+        self.hatch_ask = Some(h);
+        self.hatch_prompt();
+        quiet()
+    }
+
+    /// A viewport click while the regions are being picked.
+    pub(super) fn hatch_region_click(&mut self, x: f64, y: f64) -> Changed {
+        let Some(q) = self.snapped(x, y).map(|s| s.point) else {
+            return Changed::default();
+        };
+        let h = self.hatch_ask.take().expect("picking regions");
+        self.hatch_region_pick(h, q)
+    }
+
+    /// Whether Hatch is asking which regions to fill.
+    pub(super) fn hatch_picking_regions(&self) -> bool {
+        self.prop_prompt == Some("Hatch")
+            && self.hatch_ask.as_ref().is_some_and(|h| h.regions.is_some())
     }
 
     /// The document's hatch patterns by name, Solid first.
@@ -1136,13 +1307,7 @@ impl App {
     /// The hatch of the chosen curves, region by region (containment, any pick order);
     /// one hatch, or one per region, as ONE Undo step.
     fn hatch_make(&mut self, h: HatchAsk) -> Changed {
-        let curves: Vec<Geometry> = h
-            .ids
-            .iter()
-            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
-            .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
-            .map(|o| o.geometry.clone())
-            .collect();
+        let curves = self.hatch_curves(&h);
         let settings = HatchSettings {
             pattern: h.pattern,
             rotation: h.rotation.to_radians(),
@@ -1160,9 +1325,17 @@ impl App {
                     _ => Vec::new(),
                 })
                 .collect();
-            let regions = super::hatch_regions::regions(&samples);
+            let mut regions = super::hatch_regions::regions(&samples);
             if regions.is_empty() {
                 return Err("a hatch boundary must be a closed planar curve".to_string());
+            }
+            if h.regions.is_some() {
+                // AllRegions=No: only the picked regions, in pick order.
+                regions = h
+                    .chosen
+                    .iter()
+                    .filter_map(|&k| regions.get(k).cloned())
+                    .collect();
             }
             let archives = curves
                 .iter()
@@ -1322,6 +1495,100 @@ mod tests {
         typed(&mut a, "Height\n0.25\n1,0,0\nCd\n");
         assert_eq!(undos(&a), n + 2);
         assert_eq!(info(&a, newest(&a)).text_height_override, Some(0.25));
+    }
+
+    /// A hatch of a lines pattern draws its pattern, not a fill (display only): the
+    /// exact boundary curve as an edge and the pattern's lines clipped to the region.
+    /// The structures fixture's Grid is a continuous line at 0 degrees and a dashed one
+    /// (0.5 on, 0.25 off) at 90 degrees, one unit apart: in the square 0..4 that is the
+    /// full-width lines y = 1, 2, 3 and dashes no longer than 0.5 on the vertical lines
+    /// inside -- every piece inside the square, none along its edges. A Solid hatch
+    /// still fills.
+    #[test]
+    fn a_lines_pattern_hatch_draws_its_clipped_lines() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nw-hatch-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grid.3dm");
+        narwhal_host_document::testing::write_structures_fixture(&path).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", path.display()));
+        let n = a.scene.doc.objects.len();
+        typed(&mut a, "Polyline\nw0,0,0\nw4,0,0\nw4,4,0\nw0,4,0\nC\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let square = a.scene.doc.objects[n].geometry.clone();
+        a.scene.selected = vec![n as u32];
+        typed(&mut a, "Hatch\nPattern=Grid\n\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Created 1 hatch(es) (Grid)"), "{t}");
+        let Some(Geometry::Brep { faces, edges }) =
+            a.scene.doc.objects.last().map(|o| o.geometry.clone())
+        else {
+            panic!("{t}")
+        };
+        assert!(faces.is_empty(), "a lines pattern is not filled");
+        assert_eq!(Geometry::Curve(edges[0].clone()), square, "the exact loop");
+        let ends = |c: &NurbsCurve| {
+            let p = |k: usize| [0, 1, 2].map(|i| c.cvs[4 * k + i] / c.cvs[4 * k + 3]);
+            (p(0), p(c.cvs.len() / 4 - 1))
+        };
+        let segs: Vec<(P3, P3)> = edges[1..].iter().map(ends).collect();
+        assert!(!segs.is_empty());
+        for (p, q) in &segs {
+            for v in [p, q] {
+                assert!(
+                    (-1e-9..=4.0 + 1e-9).contains(&v[0]) && (-1e-9..=4.0 + 1e-9).contains(&v[1]),
+                    "outside the region: {p:?} {q:?}"
+                );
+            }
+        }
+        for y in [1.0, 2.0, 3.0] {
+            let full = segs.iter().any(|(p, q)| {
+                (p[1] - y).abs() < 1e-9
+                    && (q[1] - y).abs() < 1e-9
+                    && (p[0].min(q[0])).abs() < 1e-9
+                    && (p[0].max(q[0]) - 4.0).abs() < 1e-9
+            });
+            assert!(full, "the line y = {y} across the square: {segs:?}");
+        }
+        // The dashed family: pieces on at least three vertical lines inside the square,
+        // none longer than the 0.5 dash.
+        let vertical: Vec<&(P3, P3)> = segs
+            .iter()
+            .filter(|(p, q)| (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() > 1e-9)
+            .collect();
+        let mut xs: Vec<f64> = vertical.iter().map(|(p, _)| p[0]).collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        assert!(xs.len() >= 3, "{xs:?}");
+        assert!(xs.iter().all(|x| *x > 1e-6 && *x < 4.0 - 1e-6), "{xs:?}");
+        assert!(
+            vertical
+                .iter()
+                .all(|(p, q)| (p[1] - q[1]).abs() <= 0.5 + 1e-9),
+            "{vertical:?}"
+        );
+        // Nothing runs along the boundary (the y = 0 and y = 4 grid lines).
+        assert!(
+            segs.iter().all(|(p, q)| !((p[1] - q[1]).abs() < 1e-9
+                && (p[1].abs() < 1e-9 || (p[1] - 4.0).abs() < 1e-9))),
+            "{segs:?}"
+        );
+        // Solid still fills.
+        a.scene.selected = vec![n as u32];
+        typed(&mut a, "Hatch\n\n");
+        match a.scene.doc.objects.last().map(|o| &o.geometry) {
+            Some(Geometry::Brep { faces, .. }) => assert_eq!(faces.len(), 1),
+            g => panic!("{g:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Dim measures between two points; DimRadius / DimDiameter on a preselected circle
@@ -1752,6 +2019,9 @@ mod tests {
 
 /// Hatch's options while it asks them (OURS defaults: Solid, scale 1, rotation 0,
 /// CombineRegions=No -- one hatch per region).
+/// A hatch region: its outer loop and its holes (indices into the chosen curves).
+pub(super) type Region = (usize, Vec<usize>);
+
 #[derive(Clone, Debug)]
 pub(super) struct HatchAsk {
     pub ids: Vec<narwhal_host_document::Id>,
@@ -1761,6 +2031,13 @@ pub(super) struct HatchAsk {
     /// Degrees.
     pub rotation: f64,
     pub combine: bool,
+    /// AllRegions=Yes fills every region; No asks which regions to fill.
+    pub all_regions: bool,
+    /// AllRegions=No: the regions (outer loop, holes; indices into `ids`' curves) while
+    /// the regions are being picked, with each loop's sampling for the containment test.
+    pub regions: Option<(Vec<Region>, Vec<Vec<P3>>)>,
+    /// The picked regions (indices into `regions`), in pick order.
+    pub chosen: Vec<usize>,
     /// A bare Scale/Rotation asks its value next.
     pub pending: Option<&'static str>,
 }
@@ -1774,12 +2051,30 @@ impl Default for HatchAsk {
             scale: 1.0,
             rotation: 0.0,
             combine: false,
+            all_regions: true,
+            regions: None,
+            chosen: Vec::new(),
             pending: None,
         }
+    }
+}
+
+/// Focus mode's end prompt with the focal distance the end `e` gives (focus `f`,
+/// direction point `d`); an end on the axis names none.
+fn parab_focus_text(f: P3, d: P3, e: P3) -> String {
+    match super::paraboloid::Shape::from_focus(f, d, e) {
+        Ok(s) => format!("End of paraboloid, focus to vertex {}:", fmt_num(s.focal)),
+        Err(_) => "End of paraboloid:".into(),
     }
 }
 
 fn fmt_num(v: f64) -> String {
     let s = format!("{v:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// `fmt_num` for the tests of sibling modules.
+#[cfg(test)]
+pub(super) fn fmt_num_for_tests(v: f64) -> String {
+    fmt_num(v)
 }

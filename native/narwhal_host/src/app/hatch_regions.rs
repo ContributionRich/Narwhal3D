@@ -38,6 +38,24 @@ pub(super) fn regions(loops: &[Vec<P3>]) -> Vec<(usize, Vec<usize>)> {
         .collect()
 }
 
+/// The region (an index into `regions`) whose outer loop contains `q` and none of
+/// whose holes do -- the innermost region at `q` (islands are regions of their own).
+pub(super) fn region_at(
+    loops: &[Vec<P3>],
+    regions: &[(usize, Vec<usize>)],
+    q: P3,
+) -> Option<usize> {
+    let frame = loops.iter().find_map(|l| frame(l))?;
+    let flat: Vec<Vec<[f64; 2]>> = loops
+        .iter()
+        .map(|l| l.iter().map(&frame).collect())
+        .collect();
+    let q = frame(&q);
+    regions
+        .iter()
+        .position(|(o, holes)| inside(q, &flat[*o]) && !holes.iter().any(|h| inside(q, &flat[*h])))
+}
+
 /// The loop's plane as a projection to 2-D (Newell normal; None: degenerate).
 fn frame(l: &[P3]) -> Option<impl Fn(&P3) -> [f64; 2]> {
     let mut nrm = [0.0; 3];
@@ -131,5 +149,11 @@ mod tests {
         let mut r = regions(&l);
         r.sort();
         assert_eq!(r, vec![(0, vec![1]), (2, vec![])]);
+        // The region at a point: the ring between 2 and 3, the island inside 1, none
+        // in the hole between 1 and 2 or outside.
+        assert_eq!(region_at(&l, &r, [2.5, 0.0, 0.0]), Some(0));
+        assert_eq!(region_at(&l, &r, [0.0, 0.0, 0.0]), Some(1));
+        assert_eq!(region_at(&l, &r, [1.5, 0.0, 0.0]), None);
+        assert_eq!(region_at(&l, &r, [9.0, 0.0, 0.0]), None);
     }
 }

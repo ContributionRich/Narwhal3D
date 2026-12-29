@@ -498,13 +498,26 @@ Bytes export_model(const ONX_Model& m) {
         }
     o.u32(nds); o.bytes(dss.b.data(), dss.b.size());
     o.id(m.m_settings.CurrentDimensionStyleId());
-    // hatch patterns: id, name, fill type (0 solid, 1 lines), line count
+    // hatch patterns: id, name, fill type (0 solid, 1 lines), line count, the lines
     Out hps; uint32_t nhp = 0;
     ONX_ModelComponentIterator hpi(m, ON_ModelComponent::Type::HatchPattern);
     for (const ON_ModelComponent* c = hpi.FirstComponent(); c; c = hpi.NextComponent())
         if (const ON_HatchPattern* hp = ON_HatchPattern::Cast(c)) {
             hps.id(hp->Id()); hps.str(hp->Name()); hps.u8(static_cast<uint8_t>(hp->FillType()));
-            hps.u32(static_cast<uint32_t>(hp->HatchLineCount())); ++nhp;
+            const int nl = hp->HatchLineCount();
+            hps.u32(static_cast<uint32_t>(nl));
+            // each line: angle (radians), base x y, offset x y, dash count, dashes
+            for (int k = 0; k < nl; ++k) {
+                const ON_HatchLine* hl = hp->HatchLine(k);
+                const ON_2dPoint b = hl ? hl->Base() : ON_2dPoint::Origin;
+                const ON_2dVector f = hl ? hl->Offset() : ON_2dVector::ZeroVector;
+                hps.f64(hl ? hl->AngleRadians() : 0.0);
+                hps.f64(b.x); hps.f64(b.y); hps.f64(f.x); hps.f64(f.y);
+                const int nd = hl ? hl->DashCount() : 0;
+                hps.u32(static_cast<uint32_t>(nd));
+                for (int d = 0; d < nd; ++d) hps.f64(hl->Dash(d));
+            }
+            ++nhp;
         }
     o.u32(nhp); o.bytes(hps.b.data(), hps.b.size());
     return o.b;
@@ -2246,7 +2259,9 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
         model.m_settings.SetCurrentDimensionStyleId(dsid);
         ON_HatchPattern grid; ON_UUID hpid = ON_nil_uuid; hpid.Data4[6] = 0xAD; hpid.Data4[7] = 1;
         grid.SetId(hpid); grid.SetName(L"Grid"); grid.SetFillType(ON_HatchPattern::HatchFillType::Lines);
-        grid.AddHatchLine(ON_HatchLine(0.0)); grid.AddHatchLine(ON_HatchLine(ON_PI / 2));
+        ON_SimpleArray<double> solid_line, dash; dash.Append(0.5); dash.Append(-0.25);
+        grid.AddHatchLine(ON_HatchLine(0.0, ON_2dPoint::Origin, ON_2dVector(0.0, 1.0), solid_line));
+        grid.AddHatchLine(ON_HatchLine(ON_PI / 2, ON_2dPoint(0.1, 0.0), ON_2dVector(0.0, 1.0), dash));
         model.AddModelComponent(grid, false);
         model.SetDocumentUserString(L"Owner", L"Shop");
         model.SetDocumentUserString(L"Job", L"42");

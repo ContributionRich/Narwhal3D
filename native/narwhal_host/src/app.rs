@@ -7596,6 +7596,7 @@ impl App {
         if self.gum_follow.is_some() {
             self.gumball_follow_motion(x, y);
         }
+        self.parab_live();
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
             let on = !m.alt && self.press_on_object(at);
@@ -8648,6 +8649,11 @@ impl App {
             }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.hatch_picking_regions() => {
+                let c = self.hatch_region_click(x, y);
                 self.sync();
                 c
             }

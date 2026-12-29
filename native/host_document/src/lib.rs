@@ -508,6 +508,19 @@ pub struct HatchPattern {
     /// Solid fill; otherwise a lines pattern of `line_count` lines.
     pub solid: bool,
     pub line_count: u32,
+    /// The pattern's line families, as the file defines them.
+    pub lines: Vec<HatchLine>,
+}
+
+/// One line family of a hatch pattern (openNURBS ON_HatchLine): its angle (radians), a
+/// point it passes through and the offset to the next parallel line, both in pattern
+/// space, and its dashes (positive: drawn, negative: a gap; none: continuous).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HatchLine {
+    pub angle: f64,
+    pub base: [f64; 2],
+    pub offset: [f64; 2],
+    pub dashes: Vec<f64>,
 }
 
 /// A named construction plane (the z axis is x cross y).

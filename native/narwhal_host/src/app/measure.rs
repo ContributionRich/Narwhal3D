@@ -131,6 +131,9 @@ pub(super) struct Pending {
     /// The exact span is cut from the source: an ephemeral Intersect input,
     /// never a document object.
     subcrv_span: Option<NurbsCurve>,
+    /// The curve the pending span was cut from (ExtractPt `OutputLayer=Input` puts the
+    /// span's points on its layer).
+    subcrv_span_source: Option<hd::Id>,
     /// A clicked (bare) option that takes a value: the next answer is its value
     /// (`Name <current> ( choices ):`), Enter keeps the current one.
     value_for: Option<&'static str>,
@@ -219,6 +222,7 @@ impl Pending {
             subcrv_source: None,
             subcrv_points: Vec::new(),
             subcrv_span: None,
+            subcrv_span_source: None,
             value_for: None,
             chain: None,
             deformable: false,
@@ -833,7 +837,7 @@ impl App {
                 self.hud.cmd.message(t);
                 return;
             }
-            Tool::ChangeDegree => "Select the objects:",
+            Tool::ChangeDegree => "Select the objects ( SubCrv ):",
             // NEW (OURS prompts, #1210).
             Tool::ReducePolyline if p.second => {
                 let tolerance = fmt_g(self.document_tolerance(), 6);
@@ -868,7 +872,11 @@ impl App {
                 } else {
                     "Select curves or surfaces"
                 };
-                let t = format!("{what} ( OutputLayer={} ):", p.output_layer);
+                let t = if p.tool == Tool::ExtractPt {
+                    format!("{what} ( OutputLayer={}  SubCrv ):", p.output_layer)
+                } else {
+                    format!("{what} ( OutputLayer={} ):", p.output_layer)
+                };
                 self.sync();
                 self.hud.cmd.message(t);
                 return;
@@ -1240,7 +1248,10 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
-            _ => p.subcrv_span = Some(span),
+            _ => {
+                p.subcrv_span = Some(span);
+                p.subcrv_span_source = Some(source);
+            }
         }
         p.subcrv_source = None;
         p.subcrv_points.clear();
@@ -1689,8 +1700,9 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
-            (Tool::Intersect | Tool::Length, _)
-                if option_parts(&text).0.eq_ignore_ascii_case("SubCrv") =>
+            (tool, second)
+                if takes_subcrv(tool, second)
+                    && option_parts(&text).0.eq_ignore_ascii_case("SubCrv") =>
             {
                 // MEASURED in VM 2026-12-18: `subcrv` at the selection prompt
                 // enters "Select curve to temporarily shorten:" (VM wording)
@@ -1701,6 +1713,7 @@ impl App {
                 p.subcrv = true;
                 p.subcrv_source = None;
                 p.subcrv_span = None;
+                p.subcrv_span_source = None;
                 p.subcrv_points.clear();
                 self.ask_tool();
                 return quiet();
@@ -2215,7 +2228,16 @@ impl App {
             Tool::ExtractControlPolygon => {
                 return self.extract_control_polygon(&p.objects, p.output_layer == "Input")
             }
-            Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
+            Tool::ExtractPt => {
+                // A pending SubCrv span is read, never added: its control points are.
+                let span: Vec<(NurbsCurve, Option<hd::Id>)> = p
+                    .subcrv_span
+                    .clone()
+                    .map(|c| (c, p.subcrv_span_source))
+                    .into_iter()
+                    .collect();
+                return self.extract_points(&p.objects, p.output_layer == "Input", &span);
+            }
             Tool::AreaMoments => self.area_moments_report(&p.objects),
             Tool::VolumeMoments => self.volume_moments_report(&p.objects),
             Tool::Hydrostatics => self.hydrostatics_report(&p.objects),
@@ -2699,6 +2721,7 @@ impl App {
                 Geometry::Curve(c) => Some(c.order - 1),
                 _ => None,
             })
+            .or_else(|| p.subcrv_span.as_ref().map(|c| c.order - 1))
     }
 
     fn change_degree(&mut self, p: Pending, answer: &str) -> Changed {
@@ -2737,94 +2760,23 @@ impl App {
                 ));
                 continue;
             };
-            let current = c.order - 1;
-            if p.deformable && current != target {
-                // Deformable=Yes: simple (uniform) interior knots at the new degree,
-                // as many control points as before (at least degree + 1); the shape
-                // may change, by the reported deviation.
-                use narwhal_pure_core::rebuild_curve as rb;
-                let n = (c.cvs.len() / 4).max(target + 1);
-                match rb::rebuild_curve(
-                    c.order, &c.knots, &c.cvs, c.rational, n, target, false, tol,
-                ) {
-                    Ok(r) => {
-                        lines.push(format!(
-                            "{name}: degree {current} -> {target} (Deformable), max deviation {}",
-                            fmt_g(r.deviation, 6)
-                        ));
-                        new.push((
-                            id.0,
-                            Geometry::Curve(NurbsCurve {
-                                order: r.order,
-                                knots: r.knots,
-                                cvs: r.cvs,
-                                rational: false,
-                            }),
-                        ));
-                    }
-                    Err(e) => lines.push(format!("{name}: ChangeDegree: {e}")),
-                }
-            } else if current == target {
-                lines.push(format!(
-                    "{name}: already degree {current} (nothing to raise)"
-                ));
-            } else if current > target {
-                use narwhal_pure_core::curve_degree_approx as cda;
-                match cda::lower_degree_approx(
-                    c.order, &c.knots, &c.cvs, c.rational, target, tol, 0,
-                ) {
-                    Ok(r) => {
-                        new.push((
-                            id.0,
-                            Geometry::Curve(NurbsCurve {
-                                order: target + 1,
-                                knots: r.knots.clone(),
-                                cvs: r.cvs.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
-                                rational: false,
-                            }),
-                        ));
-                        lines.push(format!(
-                            "{name}: ChangeDegree: degree {current} -> {target}, max deviation {} (tolerance {})",
-                            fmt_g(r.max_deviation, 6),
-                            fmt_g(tol, 6)
-                        ));
-                    }
-                    Err(cda::LowerDegreeApproxError::ToleranceNotMet { best_deviation }) => {
-                        lines.push(format!(
-                            "{name}: ChangeDegree: cannot lower degree {current} -> {target} within \
-                             tolerance {} (best deviation {} exceeded tolerance with knot budget)",
-                            fmt_g(tol, 6),
-                            fmt_g(best_deviation, 6)
-                        ))
-                    }
-                    Err(_) => lines.push(format!(
-                        "{name}: ChangeDegree: invalid NURBS curve or degree-lowering parameters (-2)"
-                    )),
-                }
-            } else {
-                match narwhal_pure_core::curve_degree_approx::increase_degree(
-                    c.order, &c.knots, &c.cvs, target,
-                ) {
-                    Some((knots, cvs)) => {
-                        new.push((
-                            id.0,
-                            Geometry::Curve(NurbsCurve {
-                                order: target + 1,
-                                knots,
-                                cvs,
-                                rational: c.rational,
-                            }),
-                        ));
-                        lines.push(format!("{name}: degree raised {current} -> {target}"));
-                    }
-                    None => lines.push(format!(
-                        "{name}: could not raise degree from {current} to {target}"
-                    )),
-                }
+            let (out, line) = Self::change_degree_curve(&c, &name, target, p.deformable, tol);
+            lines.push(line);
+            if let Some(c) = out {
+                new.push((id.0, Geometry::Curve(c)));
             }
         }
+        // A SubCrv span (only READ from its source, "temporarily shorten"): its
+        // changed copy is a NEW curve, in the same Undo record (OURS: the documented
+        // input is "part of a curve"; the source keeps its degree).
+        let mut added: Vec<Geometry> = Vec::new();
+        if let Some(span) = &p.subcrv_span {
+            let (out, line) = Self::change_degree_curve(span, "SubCrv", target, p.deformable, tol);
+            lines.push(line);
+            added.extend(out.map(Geometry::Curve));
+        }
         let changed = new.len();
-        if changed > 0 {
+        if changed > 0 || !added.is_empty() {
             let names: Vec<String> = self
                 .scene
                 .doc
@@ -2834,17 +2786,30 @@ impl App {
                 .map(|o| o.id_string())
                 .collect();
             let keep = self.selection_names();
-            let done = self
-                .history
-                .modify_each(&mut self.scene.doc, &names, |id, g| {
-                    *g = new
-                        .iter()
-                        .find(|(i, _)| i == id)
-                        .expect("planned")
-                        .1
-                        .clone();
-                    Ok(())
-                });
+            let edit = |id: &[u8; 16], g: &mut Geometry| {
+                *g = new
+                    .iter()
+                    .find(|(i, _)| i == id)
+                    .expect("planned")
+                    .1
+                    .clone();
+                Ok(())
+            };
+            let done = if added.is_empty() {
+                self.history
+                    .modify_each(&mut self.scene.doc, &names, edit)
+                    .map(|_| ())
+            } else {
+                self.history
+                    .modify_and_add(
+                        &mut self.scene.doc,
+                        &names,
+                        edit,
+                        added.clone(),
+                        crate::edit::DEFAULT_COLOR,
+                    )
+                    .map(|_| ())
+            };
             self.scene.rebuild();
             self.select_names(&keep);
             if let Err(e) = done {
@@ -2858,12 +2823,101 @@ impl App {
         if changed < p.objects.len() {
             head += &format!(" -- {} not changed", p.objects.len() - changed);
         }
+        if !added.is_empty() {
+            head += ", 1 curve added from SubCrv";
+        }
         self.hud.cmd.message(head);
         for l in lines {
             self.hud.cmd.message(l);
         }
         self.sync();
         edited()
+    }
+
+    /// ChangeDegree on one curve: the changed curve (None: unchanged) and the line that
+    /// reports it.
+    fn change_degree_curve(
+        c: &NurbsCurve,
+        name: &str,
+        target: usize,
+        deformable: bool,
+        tol: f64,
+    ) -> (Option<NurbsCurve>, String) {
+        let mut lines: Vec<String> = Vec::new();
+        let mut out: Option<NurbsCurve> = None;
+        let current = c.order - 1;
+        if deformable && current != target {
+            // Deformable=Yes: simple (uniform) interior knots at the new degree,
+            // as many control points as before (at least degree + 1); the shape
+            // may change, by the reported deviation.
+            use narwhal_pure_core::rebuild_curve as rb;
+            let n = (c.cvs.len() / 4).max(target + 1);
+            match rb::rebuild_curve(c.order, &c.knots, &c.cvs, c.rational, n, target, false, tol) {
+                Ok(r) => {
+                    lines.push(format!(
+                        "{name}: degree {current} -> {target} (Deformable), max deviation {}",
+                        fmt_g(r.deviation, 6)
+                    ));
+                    out = Some(NurbsCurve {
+                        order: r.order,
+                        knots: r.knots,
+                        cvs: r.cvs,
+                        rational: false,
+                    });
+                }
+                Err(e) => lines.push(format!("{name}: ChangeDegree: {e}")),
+            }
+        } else if current == target {
+            lines.push(format!(
+                "{name}: already degree {current} (nothing to raise)"
+            ));
+        } else if current > target {
+            use narwhal_pure_core::curve_degree_approx as cda;
+            match cda::lower_degree_approx(c.order, &c.knots, &c.cvs, c.rational, target, tol, 0) {
+                Ok(r) => {
+                    out = Some(NurbsCurve {
+                        order: target + 1,
+                        knots: r.knots.clone(),
+                        cvs: r.cvs.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+                        rational: false,
+                    });
+                    lines.push(format!(
+                        "{name}: ChangeDegree: degree {current} -> {target}, max deviation {} (tolerance {})",
+                        fmt_g(r.max_deviation, 6),
+                        fmt_g(tol, 6)
+                    ));
+                }
+                Err(cda::LowerDegreeApproxError::ToleranceNotMet { best_deviation }) => {
+                    lines.push(format!(
+                        "{name}: ChangeDegree: cannot lower degree {current} -> {target} within \
+                         tolerance {} (best deviation {} exceeded tolerance with knot budget)",
+                        fmt_g(tol, 6),
+                        fmt_g(best_deviation, 6)
+                    ))
+                }
+                Err(_) => lines.push(format!(
+                    "{name}: ChangeDegree: invalid NURBS curve or degree-lowering parameters (-2)"
+                )),
+            }
+        } else {
+            match narwhal_pure_core::curve_degree_approx::increase_degree(
+                c.order, &c.knots, &c.cvs, target,
+            ) {
+                Some((knots, cvs)) => {
+                    out = Some(NurbsCurve {
+                        order: target + 1,
+                        knots,
+                        cvs,
+                        rational: c.rational,
+                    });
+                    lines.push(format!("{name}: degree raised {current} -> {target}"));
+                }
+                None => lines.push(format!(
+                    "{name}: could not raise degree from {current} to {target}"
+                )),
+            }
+        }
+        (out, lines.pop().unwrap_or_default())
     }
 
     fn document_tolerance(&self) -> f64 {
@@ -3488,6 +3542,17 @@ enum GroupTarget {
     Member(hd::Id),
 }
 
+/// The tools whose object step takes the shared `SubCrv` picker (MEASURED help: "Type
+/// subcrv to select part of a curve as input" on Intersect, Length, ChangeDegree and
+/// ExtractPt). `second`: the tool is past its object step (ChangeDegree's degree).
+fn takes_subcrv(tool: Tool, second: bool) -> bool {
+    match tool {
+        Tool::Intersect | Tool::Length | Tool::ExtractPt => true,
+        Tool::ChangeDegree => !second,
+        _ => false,
+    }
+}
+
 /// A typed `Name[=Yes|No]` option (bare toggles), case-insensitive.
 fn yes_no_option(text: &str, name: &str) -> Option<fn(bool) -> bool> {
     let t = text.trim().to_ascii_lowercase().replace(' ', "");
@@ -3556,6 +3621,9 @@ mod tests {
     fn select(a: &mut App, ks: &[u32]) {
         a.scene.selected = ks.to_vec();
         a.sync();
+    }
+    fn last_line(a: &App) -> String {
+        a.prompt()
     }
 
     /// Python DistanceCmd's two report lines for w0,0,0 -> w3,4,0 (MEASURED there).
@@ -3972,6 +4040,60 @@ mod tests {
             &a,
             "ChangeDegree: the degree must be a whole number of at least 1"
         ));
+    }
+
+    /// ChangeDegree and ExtractPt take the shared SubCrv picker (help: "Type subcrv to
+    /// select part of a curve as input"): the part (2,0,0)-(8,0,0) of a line is cut
+    /// exactly and only READ -- ChangeDegree adds its raised copy as a new curve in ONE
+    /// Undo record and ExtractPt places the part's control points; the source line is
+    /// untouched either way.
+    #[test]
+    fn change_degree_and_extract_pt_take_subcrv() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let source = a.scene.doc.objects[0].id_string();
+        let before = curve_of(&a, 0);
+        let u = undos(&a);
+        typed(&mut a, "ChangeDegree\n");
+        assert_eq!(last_line(&a), "Select the objects ( SubCrv ):");
+        typed(&mut a, &format!("SubCrv\n{source}\n2,0,0\n8,0,0\n"));
+        assert_eq!(last_line(&a), "Select the objects ( SubCrv ):");
+        typed(&mut a, "\n");
+        assert_eq!(last_line(&a), "Degree <1> ( Deformable=No ):");
+        typed(&mut a, "3\n");
+        assert_eq!(undos(&a), u + 1, "{:?}", a.hud.cmd.transcript());
+        assert!(said(&a, "0 objects changed, 1 curve added from SubCrv"));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(curve_of(&a, 0), before, "the source keeps its degree");
+        let c = curve_of(&a, 1);
+        assert_eq!(c.order, 4);
+        assert!((curve_length(&c).unwrap() - 6.0).abs() < 1e-9);
+        let p0 = [c.cvs[0] / c.cvs[3], c.cvs[1] / c.cvs[3]];
+        assert!((p0[0] - 2.0).abs() < 1e-9 && p0[1].abs() < 1e-9, "{p0:?}");
+
+        let mut b = app();
+        typed(&mut b, "Line\n0,0,0\n10,0,0\n");
+        let source = b.scene.doc.objects[0].id_string();
+        let before = curve_of(&b, 0);
+        typed(
+            &mut b,
+            &format!("ExtractPt\nsubcrv\n{source}\n8,0,0\n2,0,0\n\n"),
+        );
+        let pts: Vec<P3> = b
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pts.len(), 2, "{:?}", b.hud.cmd.transcript());
+        // Picked end first: the part runs from 8 to 2 (subcrv.htm direction rule).
+        assert!((pts[0][0] - 8.0).abs() < 1e-9 && (pts[1][0] - 2.0).abs() < 1e-9);
+        assert_eq!(b.scene.doc.objects.len(), 3, "the part is never added");
+        assert_eq!(curve_of(&b, 0), before, "the source is untouched");
     }
 
     fn curve_of(a: &App, k: usize) -> NurbsCurve {

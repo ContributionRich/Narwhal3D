@@ -19,8 +19,7 @@
 //!   along the CPlane Z axis (Contour's exact OCCT section path); lines repeat until
 //!   Enter, which cuts them all as ONE Undo record. `ExtendSection=No` bounds each plane
 //!   to its line's length. OURS: ExtendSection=Yes default; the sections are made at
-//!   Enter (the picked lines preview until then); AssignProperties, Output and
-//!   GroupObjectsBySectionPlane are not implemented yet and say so.
+//!   Enter (the picked lines preview until then).
 //!
 //! * MergeEdge: two picked adjacent edges of one exact solid or polysurface become ONE
 //!   exact edge (geometry_core `merge_edges_v1`: only that pair; faces untouched). A
@@ -32,8 +31,10 @@
 //! remainder keeps no recipe (no recipe kind removes faces); when the removed faces split
 //! it so the rest is no single valid shell, each remaining face stays its own surface. Contour: distance default 1; at most `MAX_PLANES` planes;
 //! `Range=Yes` keeps only the planes from the base point to the direction point (the
-//! direction pick doubles as the range's end); meshes, `AssignProperties=ByInputObject`,
-//! hatches and grouping are not implemented yet and say so by name.
+//! direction pick doubles as the range's end); meshes are not implemented yet and say so
+//! by name. Contour's AssignProperties, Output and GroupObjectsByContourPlane (typed at
+//! the base point prompt) take Section's output path: ByInputObject takes each input's
+//! layer and properties, and grouping makes one group per contour plane.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -140,6 +141,78 @@ pub(super) struct SectionOpts {
     curves_only: bool,
     /// One new group per section plane.
     group: bool,
+}
+
+/// One typed Section/Contour output option (`opt`, its lower-cased value if any) applied
+/// to `sec`; a bare name toggles. `group_word` is the command's own grouping option
+/// (MEASURED help: Section `GroupObjectsBySectionPlane`, Contour
+/// `GroupObjectsByContourPlane`). None: `opt` is not one of these options.
+fn section_option(
+    sec: &mut SectionOpts,
+    opt: &str,
+    val: Option<&str>,
+    group_word: &str,
+) -> Option<Result<(), String>> {
+    let opt = opt.to_ascii_lowercase();
+    let pick = |v: Option<&str>, yes: &str, no: &str, cur: bool| match v {
+        Some(v) if v == yes => Some(true),
+        Some(v) if v == no => Some(false),
+        None => Some(!cur),
+        Some(_) => None,
+    };
+    Some(match opt.as_str() {
+        "assignproperties" => match pick(val, "byinputobject", "bycurrentlayer", sec.by_input) {
+            Some(b) => {
+                sec.by_input = b;
+                Ok(())
+            }
+            None => Err("AssignProperties must be ByCurrentLayer or ByInputObject".into()),
+        },
+        "output" => match pick(val, "curvesonly", "all", sec.curves_only) {
+            Some(b) => {
+                sec.curves_only = b;
+                Ok(())
+            }
+            None => Err("Output must be All or CurvesOnly".into()),
+        },
+        o if o == group_word => match pick(val, "yes", "no", sec.group) {
+            Some(b) => {
+                sec.group = b;
+                Ok(())
+            }
+            None => Err(format!("{} must be Yes or No", group_name(group_word))),
+        },
+        _ => return None,
+    })
+}
+
+/// The display name of a grouping option word.
+fn group_name(word: &str) -> &'static str {
+    if word == CONTOUR_GROUP {
+        "GroupObjectsByContourPlane"
+    } else {
+        "GroupObjectsBySectionPlane"
+    }
+}
+
+/// Contour's grouping option, lower-cased (MEASURED help: GroupObjectsByContourPlane).
+const CONTOUR_GROUP: &str = "groupobjectsbycontourplane";
+/// Section's grouping option, lower-cased.
+const SECTION_GROUP: &str = "groupobjectsbysectionplane";
+
+/// The output options as the prompt shows them.
+fn section_opts_text(sec: SectionOpts, group_word: &str) -> String {
+    format!(
+        "AssignProperties={}  Output={}  {}={}",
+        if sec.by_input {
+            "ByInputObject"
+        } else {
+            "ByCurrentLayer"
+        },
+        if sec.curves_only { "CurvesOnly" } else { "All" },
+        group_name(group_word),
+        if sec.group { "Yes" } else { "No" }
+    )
 }
 
 pub(super) struct Running {
@@ -400,24 +473,17 @@ impl App {
                 "Select objects for section creation. Press Enter when done:".into()
             }
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
-            Step::Base => format!("Base point for contours ( Range={} ):", yn(r.range)),
+            Step::Base => format!(
+                "Base point for contours ( {}  Range={} ):",
+                section_opts_text(r.sec, CONTOUR_GROUP),
+                yn(r.range)
+            ),
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
             Step::Distance(..) => "Distance between contours <1>:".into(),
             Step::SecStart => format!(
-                "Start of section. Press Enter when done ( ExtendSection={}  \
-                 AssignProperties={}  Output={}  GroupObjectsBySectionPlane={} ):",
+                "Start of section. Press Enter when done ( ExtendSection={}  {} ):",
                 yn(r.extend),
-                if r.sec.by_input {
-                    "ByInputObject"
-                } else {
-                    "ByCurrentLayer"
-                },
-                if r.sec.curves_only {
-                    "CurvesOnly"
-                } else {
-                    "All"
-                },
-                yn(r.sec.group)
+                section_opts_text(r.sec, SECTION_GROUP)
             ),
             Step::SecEnd(_) => "End of section:".into(),
         })
@@ -606,7 +672,11 @@ impl App {
         let Some(Step::Distance(b, d)) = self.exc.as_ref().map(|r| r.step) else {
             return Changed::default();
         };
-        let set = self.exc.as_ref().map(|r| r.set.clone()).unwrap_or_default();
+        let (set, opts) = self
+            .exc
+            .as_ref()
+            .map(|r| (r.set.clone(), r.sec))
+            .unwrap_or_default();
         let n = unit(sub(d, b)).expect("checked at the direction pick");
         // Range: the direction point is also the end of the range.
         let range = self
@@ -614,7 +684,7 @@ impl App {
             .as_ref()
             .is_some_and(|r| r.range)
             .then(|| dot(sub(d, b), n));
-        self.contour_run(&set, b, n, dist, range)
+        self.contour_run(&set, b, n, dist, range, opts)
     }
 
     pub(super) fn exc_input(&mut self, line: &str) -> Changed {
@@ -707,6 +777,20 @@ impl App {
                 };
                 self.sync();
                 quiet()
+            }
+            Step::Base if typed_point(text).is_none() && !text.is_empty() => {
+                let (opt, val) = match text.split_once('=') {
+                    Some((o, v)) => (o.trim().to_string(), Some(v.trim().to_lowercase())),
+                    None => (text.to_string(), None),
+                };
+                match section_option(&mut r.sec, &opt, val.as_deref(), CONTOUR_GROUP) {
+                    Some(Ok(())) => {
+                        self.sync();
+                        quiet()
+                    }
+                    Some(Err(e)) => self.exc_say(format!("Contour: {e}")),
+                    None => self.exc_say(format!("Contour: {text} is not a point")),
+                }
             }
             Step::Base | Step::Direction(_) => match typed_point(text) {
                 Some(p) => self.exc_point(p),
@@ -890,6 +974,8 @@ impl App {
 
     /// Runs Contour: in a live session its OCCT work (bounds, sections, joins) on a
     /// worker, the command running until [`App::exact_jobs_poll`] commits it; else inline.
+    /// `opts`: AssignProperties, Output and GroupObjectsByContourPlane -- Section's own
+    /// output path (one group per contour plane).
     fn contour_run(
         &mut self,
         ids: &[hd::Id],
@@ -897,6 +983,7 @@ impl App {
         n: P3,
         distance: f64,
         range: Option<f64>,
+        opts: SectionOpts,
     ) -> Changed {
         self.sections_run(
             ids,
@@ -906,7 +993,7 @@ impl App {
                 distance,
                 range,
             },
-            SectionOpts::default(),
+            opts,
         )
     }
 
@@ -970,53 +1057,9 @@ impl App {
             self.sync();
             return quiet();
         }
-        let set = match opt.to_ascii_lowercase().as_str() {
-            "assignproperties" => match val.as_deref() {
-                Some("bycurrentlayer") => {
-                    r.sec.by_input = false;
-                    Ok(())
-                }
-                Some("byinputobject") => {
-                    r.sec.by_input = true;
-                    Ok(())
-                }
-                None => {
-                    r.sec.by_input = !r.sec.by_input;
-                    Ok(())
-                }
-                Some(_) => Err("AssignProperties must be ByCurrentLayer or ByInputObject"),
-            },
-            "output" => match val.as_deref() {
-                Some("all") => {
-                    r.sec.curves_only = false;
-                    Ok(())
-                }
-                Some("curvesonly") => {
-                    r.sec.curves_only = true;
-                    Ok(())
-                }
-                None => {
-                    r.sec.curves_only = !r.sec.curves_only;
-                    Ok(())
-                }
-                Some(_) => Err("Output must be All or CurvesOnly"),
-            },
-            "groupobjectsbysectionplane" => match val.as_deref() {
-                Some("yes") => {
-                    r.sec.group = true;
-                    Ok(())
-                }
-                Some("no") => {
-                    r.sec.group = false;
-                    Ok(())
-                }
-                None => {
-                    r.sec.group = !r.sec.group;
-                    Ok(())
-                }
-                Some(_) => Err("GroupObjectsBySectionPlane must be Yes or No"),
-            },
-            _ => return self.exc_say(format!("Section: {text} is not a point or an option")),
+        let set = match section_option(&mut r.sec, &opt, val.as_deref(), SECTION_GROUP) {
+            Some(set) => set,
+            None => return self.exc_say(format!("Section: {text} is not a point or an option")),
         };
         if let Err(e) = set {
             return self.exc_say(format!("Section: {e}"));
@@ -1854,9 +1897,9 @@ mod tests {
         solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
         a.scene.selected = vec![0];
         typed(&mut a, "Contour\n");
-        assert_eq!(a.prompt(), "Base point for contours ( Range=No ):");
+        assert_eq!(a.prompt(), "Base point for contours ( AssignProperties=ByCurrentLayer  Output=All  GroupObjectsByContourPlane=No  Range=No ):");
         typed(&mut a, "Range\n");
-        assert_eq!(a.prompt(), "Base point for contours ( Range=Yes ):");
+        assert_eq!(a.prompt(), "Base point for contours ( AssignProperties=ByCurrentLayer  Output=All  GroupObjectsByContourPlane=No  Range=Yes ):");
         let n = doc(&a).undo_count();
         typed(&mut a, "0,0,2\n0,0,7\n2.5\n");
         assert_eq!(doc(&a).undo_count(), n + 1, "{:?}", a.hud.cmd.transcript());
@@ -1883,6 +1926,85 @@ mod tests {
         assert!(last(&a).contains("contour planes"), "{}", last(&a));
         assert_eq!(doc(&a).undo_count(), n);
         assert!(curves_of(&a).is_empty());
+    }
+
+    /// Contour's AssignProperties / Output / GroupObjectsByContourPlane at the base point
+    /// prompt take Section's output path: ByInputObject puts every contour on the input's
+    /// layer with its colour, and grouping makes one group per contour plane. The
+    /// defaults keep the current layer and make no groups. Range says it is not there.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn contour_options_assign_properties_group_and_output() {
+        for by_input in [false, true] {
+            let mut a = app();
+            let id = solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
+            let authority = a.history.authority.as_mut().unwrap();
+            let current = authority.layer().unwrap();
+            let base = authority.doc.layers()[0].clone();
+            let other = hd::Layer {
+                id: hd::Id::new_random(),
+                name: "Other".into(),
+                ..base.clone()
+            };
+            let other = authority.step("Layer", |t| t.add_layer(other)).unwrap();
+            authority
+                .step("move", |t| {
+                    t.set_object_layer(id, other)?;
+                    t.set_object_color(id, hd::SOURCE_OBJECT, [200, 10, 20, 255])
+                })
+                .unwrap();
+            a.history.refresh(&mut a.scene.doc).unwrap();
+            a.scene.rebuild();
+            a.scene.selected = vec![0];
+            let groups = doc(&a).groups().len();
+            typed(&mut a, "Contour\n");
+            assert_eq!(
+                a.prompt(),
+                "Base point for contours ( AssignProperties=ByCurrentLayer  Output=All  \
+                 GroupObjectsByContourPlane=No  Range=No ):"
+            );
+            if by_input {
+                typed(
+                    &mut a,
+                    "AssignProperties\nGroupObjectsByContourPlane=Yes\nOutput=CurvesOnly\n",
+                );
+                assert_eq!(
+                    a.prompt(),
+                    "Base point for contours ( AssignProperties=ByInputObject  \
+                     Output=CurvesOnly  GroupObjectsByContourPlane=Yes  Range=No ):"
+                );
+                typed(&mut a, "Output=Some\n");
+                assert_eq!(last(&a), "Contour: Output must be All or CurvesOnly");
+            }
+            typed(&mut a, "0,0,2\n0,0,3\n5\n");
+            let made: Vec<_> = doc(&a)
+                .objects()
+                .filter(|o| o.id != id)
+                .map(|o| o.attributes.clone())
+                .collect();
+            // Planes at z = 2 and 7 (-3 and 12 miss the box).
+            assert_eq!(made.len(), 2, "{:?}", a.hud.cmd.transcript());
+            for at in &made {
+                if by_input {
+                    assert_eq!(at.layer, other);
+                    assert_eq!(
+                        (at.color_source, at.color),
+                        (hd::SOURCE_OBJECT, [200, 10, 20, 255])
+                    );
+                    assert_eq!(at.groups.len(), 1);
+                } else {
+                    assert_eq!(at.layer, current);
+                    assert!(at.groups.is_empty());
+                }
+            }
+            if by_input {
+                assert_ne!(made[0].groups, made[1].groups, "one group per plane");
+                assert_eq!(doc(&a).groups().len(), groups + 2);
+                assert!(last(&a).contains("in 2 group(s)"), "{}", last(&a));
+            } else {
+                assert_eq!(doc(&a).groups().len(), groups);
+            }
+        }
     }
 
     /// Section: each picked line is one plane perpendicular to the CPlane; Enter cuts them

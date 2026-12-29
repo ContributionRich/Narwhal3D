@@ -787,13 +787,14 @@ fn extract_control_polygon_of_solids_makes_net_meshes() {
     }
 }
 
-/// ExtractPt and ExtractControlPolygon show their OutputLayer option.
+/// ExtractPt and ExtractControlPolygon show their OutputLayer option (ExtractPt also
+/// its SubCrv).
 #[test]
 fn extract_prompts_show_output_layer() {
     let a = started("", &[], "ExtractPt");
     assert_eq!(
         a.prompt(),
-        "Select curves, surfaces, or meshes ( OutputLayer=Current ):"
+        "Select curves, surfaces, or meshes ( OutputLayer=Current  SubCrv ):"
     );
     let a = started("", &[], "ExtractControlPolygon");
     assert_eq!(
@@ -848,6 +849,48 @@ fn paraboloid_vertex_shows_focal_distance() {
     assert_eq!(a.prompt(), "End of paraboloid, focus to vertex 2:");
 }
 
+/// Paraboloid in Focus mode reads the focal distance live at the end step: the prompt
+/// line follows the cursor's point (replaced in place, not a line per motion), and an
+/// end on the axis names none.
+#[test]
+fn paraboloid_focus_shows_live_focal_distance() {
+    let mut a = started("", &[], "Paraboloid");
+    typed(&mut a, "0,0,1\n0,0,5\n");
+    assert_eq!(a.prompt(), "End of paraboloid:");
+    let mut over = Vec::new();
+    'find: for i in 1..40 {
+        for j in 1..40 {
+            let (x, y) = (
+                a.width as f64 * i as f64 / 40.0,
+                a.height as f64 * j as f64 / 40.0,
+            );
+            if let Some(s) = a.snapped(x, y) {
+                over.push(((x, y), s.point));
+                if over.len() == 2 {
+                    break 'find;
+                }
+            }
+        }
+    }
+    assert_eq!(over.len(), 2, "two viewport points");
+    for ((x, y), q) in over {
+        let lines = a.hud.cmd.transcript().len();
+        a.cursor(x, y);
+        let f = super::paraboloid::Shape::from_focus([0.0, 0.0, 1.0], [0.0, 0.0, 5.0], q)
+            .map(|s| s.focal);
+        let want = match f {
+            Ok(f) => format!(
+                "End of paraboloid, focus to vertex {}:",
+                super::annot::fmt_num_for_tests(f)
+            ),
+            Err(_) => "End of paraboloid:".to_string(),
+        };
+        assert_eq!(a.prompt(), want, "at {q:?}");
+        assert!(a.prompt().contains("focus to vertex"), "{q:?}");
+        assert_eq!(a.hud.cmd.transcript().len(), lines, "replaced in place");
+    }
+}
+
 /// Hatch: options shown; regions by containment (two disjoint squares -> two
 /// hatches; CombineRegions=Yes -> one); hatches are drawn.
 #[test]
@@ -864,7 +907,8 @@ fn hatch_options_regions_and_display() {
         let mut a = started(&setup, &[0, 1], "Hatch");
         assert_eq!(
             a.prompt(),
-            "Hatch, Enter accepts ( Pattern=Solid  Scale=1  Rotation=0  CombineRegions=No ):"
+            "Hatch, Enter accepts ( Pattern=Solid  Scale=1  Rotation=0  CombineRegions=No  \
+             AllRegions=Yes ):"
         );
         if combine {
             a.prompt_option_clicked("CombineRegions");
@@ -883,6 +927,76 @@ fn hatch_options_regions_and_display() {
             g => panic!("{g:?}"),
         }
     }
+}
+
+/// Hatch AllRegions=No asks which regions to fill: a ring (square in a square) and a
+/// separate square are two regions; a point inside the ring picks it (a second pick of
+/// the same region drops it, a point in the hole picks nothing), and Enter hatches only
+/// the picked region -- one hatch with the hole. `AllRegions` at the pick step takes
+/// every region; Enter with none picked cancels and makes nothing.
+#[test]
+fn hatch_all_regions_no_picks_the_regions() {
+    let sq = |x: f64, y: f64, r: f64| {
+        format!(
+            "Polyline\nw{},{},0\nw{},{},0\nw{},{},0\nw{},{},0\nC\n",
+            x - r,
+            y - r,
+            x + r,
+            y - r,
+            x + r,
+            y + r,
+            x - r,
+            y + r
+        )
+    };
+    let setup = format!(
+        "{}{}{}",
+        sq(0.0, 0.0, 3.0),
+        sq(0.0, 0.0, 1.0),
+        sq(10.0, 0.0, 1.0)
+    );
+    let regions_prompt = "Select regions to fill. Press Enter when done ( AllRegions ):";
+    // Pick the ring only.
+    let mut a = started(&setup, &[0, 1, 2], "Hatch");
+    typed(&mut a, "AllRegions=No\n");
+    assert!(a.prompt().ends_with("AllRegions=No ):"), "{}", a.prompt());
+    typed(&mut a, "\n");
+    assert_eq!(a.prompt(), regions_prompt);
+    typed(&mut a, "0,0,0\n");
+    assert_eq!(a.hud.cmd.transcript().last().unwrap(), regions_prompt);
+    assert!(a
+        .hud
+        .cmd
+        .transcript()
+        .iter()
+        .any(|l| l == "Hatch: that point is in no region"));
+    typed(&mut a, "2,0,0\n10,0,0\n10,0.5,0\n");
+    assert_eq!(
+        a.prompt(),
+        "Select regions to fill (1 picked). Press Enter when done ( AllRegions ):"
+    );
+    typed(&mut a, "\n");
+    let t = a.hud.cmd.transcript().join("\n");
+    assert!(t.contains("Created 1 hatch(es)"), "{t}");
+    assert_eq!(a.scene.doc.objects.len(), 4, "{t}");
+    match &a.scene.doc.objects[3].geometry {
+        crate::document::Geometry::Brep { faces, .. } => {
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].inner_loops.len(), 1, "the ring keeps its hole");
+        }
+        g => panic!("{g:?}"),
+    }
+    // AllRegions at the pick step: every region.
+    let mut b = started(&setup, &[0, 1, 2], "Hatch");
+    typed(&mut b, "AllRegions\n\nAllRegions\n");
+    let t = b.hud.cmd.transcript().join("\n");
+    assert!(t.contains("Created 2 hatch(es)"), "{t}");
+    // Nothing picked: cancelled, nothing made.
+    let mut c = started(&setup, &[0, 1, 2], "Hatch");
+    typed(&mut c, "AllRegions=No\n\n\n");
+    let t = c.hud.cmd.transcript().join("\n");
+    assert!(t.contains("Hatch cancelled: no region picked"), "{t}");
+    assert_eq!(c.scene.doc.objects.len(), 3);
 }
 
 /// RemoveFromGroup shows its Copy option at both steps.
