@@ -25,6 +25,9 @@ ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"
 # The dialog's parent window (portal `parent_window`), so the desktop returns the
 # keyboard focus to it when the chooser closes (X11 and Wayland via xdg-foreign).
 raw-window-handle = "0.6"
+# The pinned manylinux release image has no libwayland development files: load
+# libwayland-client at run time (as winit already does) instead of linking it at build time.
+wayland-backend = { version = "=0.3.17", features = ["dlopen"] }
 pollster = "=0.4.0"
 # Font lookup by family name: reads font files/config directly (no fc-match).
 fontdb = { version = "=0.24.0", default-features = false, features = ["std", "fs", "fontconfig"] }
