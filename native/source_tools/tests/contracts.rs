@@ -625,7 +625,6 @@ fn document_assets_links_licenses_and_source_omissions_are_load_bearing() {
         fs::write(&path, &before).unwrap();
         assert_eq!(checks::project(&tmp.0, &c).unwrap()["ok"], true);
     }
-    let path = tmp.0.join("docs/images/v05-shaded.png");
     // A truncated README landing screenshot is refused.
     let path = tmp.0.join(narwhal_source_tools::checks::README_SCREENSHOTS[0]);
     let before = fs::read(&path).unwrap();
