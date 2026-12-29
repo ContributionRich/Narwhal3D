@@ -8,9 +8,13 @@
 //! * `Extension`: a curve is picked near the end to extend; the line leaves that end
 //!   along the curve's tangent, to the projected pick or a typed length.
 //!
+//! * `Normal`: the start is picked on a curve; the line leaves it along the curve's
+//!   normal there (the curvature direction; on a straight piece, the CPlane normal
+//!   crossed with the tangent), to the projected pick or a typed length.
+//!
 //! MEASURED (help): the steps above. OURS: the prompt wording; the sub-options Point,
-//! FromFirstPoint, 2Curves and Planar are not offered yet, and `Normal` is still
-//! "not implemented yet". Each line is ONE Undo record; the selection is unchanged.
+//! FromFirstPoint, 2Curves and Planar are not offered yet, and `Normal` from a
+//! surface (with its IgnoreTrims) is still "not implemented yet". Each line is ONE Undo record; the selection is unchanged.
 
 use super::curves1::{is_closed, typed_point, under_cursor};
 use super::{App, Changed};
@@ -25,6 +29,7 @@ pub(super) enum Mode {
     Perpendicular,
     Tangent,
     Extension,
+    Normal,
 }
 
 impl Mode {
@@ -33,6 +38,7 @@ impl Mode {
             "Perpendicular" => Some(Self::Perpendicular),
             "Tangent" => Some(Self::Tangent),
             "Extension" => Some(Self::Extension),
+            "Normal" => Some(Self::Normal),
             _ => None,
         }
     }
@@ -76,6 +82,21 @@ fn redrawn(geometry: bool) -> Changed {
         geometry,
         upload: geometry,
     }
+}
+
+/// The unit normal of the curve at `t`: the curvature direction, or (where the curve
+/// is straight) `cplane_z x tangent`.
+fn curve_normal(c: &NurbsCurve, t: f64, cplane_z: P3) -> Option<P3> {
+    let n = nurbs(c)?;
+    let [_, d1, d2] = n.derivatives(t);
+    let tan = unit(d1)?;
+    let k = dot(d2, tan);
+    let perp = [0, 1, 2].map(|i| d2[i] - k * tan[i]);
+    let scale = dot(d1, d1);
+    if dot(perp, perp).sqrt() > 1e-10 * scale.max(1e-300) {
+        return unit(perp);
+    }
+    unit(cross(cplane_z, tan))
 }
 
 /// The curve end nearer `t`, and the unit direction leaving the curve there.
@@ -143,6 +164,8 @@ impl App {
                 (Mode::Tangent, true) => "End of tangent line:",
                 (Mode::Extension, false) => "Select curve to extend near its end:",
                 (Mode::Extension, true) => "End of line:",
+                (Mode::Normal, false) => "Start of normal line on a curve:",
+                (Mode::Normal, true) => "End of normal line. Type a length:",
             }
             .into(),
         )
@@ -177,6 +200,20 @@ impl App {
             } else {
                 self.line_mode_near(at)
             };
+        }
+        if let (Mode::Normal, true, Ok(d)) = (mode, picked, text.parse::<f64>()) {
+            if !(d != 0.0 && d.is_finite()) {
+                return self.line_mode_say("the length must not be 0");
+            }
+            let z = self.runner.cplane.z;
+            let pick = self.line_mode.as_ref().and_then(|r| r.pick.as_ref());
+            let Some((p, u)) = pick.and_then(|k| {
+                let p = nurbs(&k.curve)?.point(k.t);
+                Some((p, curve_normal(&k.curve, k.t, z)?))
+            }) else {
+                return self.line_mode_say("that curve has no normal there");
+            };
+            return self.line_mode_finish(p, [0, 1, 2].map(|k| p[k] + d * u[k]));
         }
         if let (Mode::Extension, true, Ok(d)) = (mode, picked, text.parse::<f64>()) {
             if !(d > 0.0 && d.is_finite()) {
@@ -225,8 +262,19 @@ impl App {
         };
         let o = &self.scene.doc.objects[k as usize];
         let id = hd::Id(o.id);
+        let surface = matches!(o.geometry, Geometry::Brep { .. } | Geometry::Solid(_));
         let Geometry::Curve(curve) = &o.geometry else {
             let name = self.label_of(id);
+            if surface
+                && self
+                    .line_mode
+                    .as_ref()
+                    .is_some_and(|r| r.mode == Mode::Normal)
+            {
+                return self.line_mode_say(&format!(
+                    "a normal line from a surface ('{name}') is not implemented yet"
+                ));
+            }
             return self.line_mode_say(&format!("'{name}' is not a curve"));
         };
         let curve = curve.clone();
@@ -268,6 +316,20 @@ impl App {
                     unit(cross(d1, sub(e, p)))
                 });
                 plane.and_then(|pl| tangent_foot(&pick.curve, pick.t, e, pl))
+            }
+            Mode::Normal => {
+                let z = self.runner.cplane.z;
+                let s = nurbs(&pick.curve).map(|n| n.point(pick.t));
+                match (s, curve_normal(&pick.curve, pick.t, z)) {
+                    (Some(s), Some(u)) => {
+                        let along = dot(sub(e, s), u);
+                        if along.abs() <= 1e-12 {
+                            return self.line_mode_say("the line would have no length");
+                        }
+                        return self.line_mode_finish(s, [0, 1, 2].map(|k| s[k] + along * u[k]));
+                    }
+                    _ => None,
+                }
             }
             Mode::Extension => match extension_end(&pick.curve, pick.t) {
                 Some((p, u)) => {
@@ -403,20 +465,56 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
-    /// Normal stays an honest refusal.
+    /// Normal on a circle: the line runs along the radius, to the projected end or a
+    /// typed length; one Undo record each.
     #[test]
-    fn normal_is_not_implemented() {
+    fn normal_from_a_circle() {
         let mut a = with_circle();
         typed(&mut a, "Line\nNormal\n");
+        assert_eq!(a.prompt(), "Start of normal line on a curve:");
+        typed(&mut a, "0,5,0\n");
+        assert_eq!(a.prompt(), "End of normal line. Type a length:");
+        typed(&mut a, "3,9,0\n");
+        let (s, e) = line_ends(&a);
         assert!(
-            a.hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|l| l.contains("not implemented yet")),
-            "{:?}",
-            a.hud.cmd.transcript()
+            close(s, [0.0, 5.0, 0.0]) && close(e, [0.0, 9.0, 0.0]),
+            "{s:?} {e:?}"
         );
-        assert!(a.line_mode.is_none());
+        typed(&mut a, "Line\nNormal\n5,0,0\n2\n");
+        let (s, e) = line_ends(&a);
+        assert!(close(s, [5.0, 0.0, 0.0]), "{s:?}");
+        // The curvature direction points at the centre.
+        assert!(close(e, [3.0, 0.0, 0.0]), "{e:?}");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// Off the CPlane the normal is the curvature direction, not a CPlane direction:
+    /// on a circle standing in the XZ plane it points at the centre.
+    #[test]
+    fn normal_from_a_standing_circle() {
+        let mut a = four_views();
+        typed(&mut a, "Circle\n3Point\n5,0,0\n0,0,5\n-5,0,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "Line\nNormal\n0,0,5\n2\n");
+        let (s, e) = line_ends(&a);
+        assert!(
+            close(s, [0.0, 0.0, 5.0]) && close(e, [0.0, 0.0, 3.0]),
+            "{s:?} {e:?}"
+        );
+    }
+
+    /// On a straight line the normal lies in the CPlane, across the line.
+    #[test]
+    fn normal_from_a_straight_line() {
+        let mut a = four_views();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\nNormal\n1,0,0\n7,-2,5\n");
+        let (s, e) = line_ends(&a);
+        assert!(
+            close(s, [1.0, 0.0, 0.0]) && close(e, [1.0, -2.0, 0.0]),
+            "{s:?} {e:?}"
+        );
     }
 }
