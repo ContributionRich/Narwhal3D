@@ -2,8 +2,8 @@
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
 use crate::{
     Attributes, BlockDefinition, DimStyle, Document, EmbeddedFile, Error, Geometry, Group,
-    HatchPattern, Id, Instance, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Payload,
-    Result,
+    HatchLine, HatchPattern, Id, Instance, Layer, Linetype, Material, NamedCPlane, NamedView,
+    Object, Payload, Result,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -322,11 +322,27 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
     let current_dim_style = r.id()?;
     let hatch_patterns = (0..r.u32()?)
         .map(|_| {
+            let (id, name, solid, line_count) = (r.id()?, r.str()?, r.u8()? == 0, r.u32()?);
+            let lines = (0..line_count)
+                .map(|_| {
+                    let angle = r.f64()?;
+                    let base = [r.f64()?, r.f64()?];
+                    let offset = [r.f64()?, r.f64()?];
+                    let dashes = (0..r.u32()?).map(|_| r.f64()).collect::<Result<Vec<_>>>()?;
+                    Ok(HatchLine {
+                        angle,
+                        base,
+                        offset,
+                        dashes,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
             Ok(HatchPattern {
-                id: r.id()?,
-                name: r.str()?,
-                solid: r.u8()? == 0,
-                line_count: r.u32()?,
+                id,
+                name,
+                solid,
+                line_count,
+                lines,
             })
         })
         .collect::<Result<Vec<_>>>()?;

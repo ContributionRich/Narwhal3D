@@ -1548,7 +1548,150 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
         }
         return Ok(Some(Geometry::Instance(parts)));
     }
-    Ok(from_display(doc.display(id).map_err(err)?))
+    let d = doc.display(id).map_err(err)?;
+    if let hd::display::DisplayGeometry::Hatch { plane, loops } = &d {
+        if let Some(g) = hatch_pattern_display(doc, id, *plane, loops) {
+            return Ok(Some(g));
+        }
+    }
+    Ok(from_display(d))
+}
+
+/// A hatch whose pattern is a lines pattern, as drawn (display only): its boundary loops
+/// as the exact curves, and the pattern's lines clipped to the hatch's regions
+/// (narwhal_pure_core `generate_pattern_lines`: exact line/boundary intersections, the
+/// regions by even-odd parity) as straight edges -- no fill. None: a Solid (or
+/// unreadable) pattern, drawn filled by `from_display`. The document keeps only the exact
+/// loops and the pattern's settings; these lines are never saved or measured.
+fn hatch_pattern_display(
+    doc: &hd::Document,
+    id: hd::Id,
+    plane: [[f64; 3]; 3],
+    loops: &[(bool, hd::display::NurbsCurve)],
+) -> Option<Geometry> {
+    use narwhal_pure_core::hatch as ph;
+    let settings = doc.annotation_info(id).ok()?.hatch?;
+    let pattern = doc
+        .hatch_patterns()
+        .iter()
+        .find(|p| p.id == settings.pattern)?;
+    if pattern.solid || pattern.lines.is_empty() || loops.is_empty() {
+        return None;
+    }
+    let curves: Vec<NurbsCurve> = loops.iter().map(|(_, c)| curve(c)).collect();
+    let segments = hatch_pattern_lines(
+        plane,
+        &curves,
+        &pattern
+            .lines
+            .iter()
+            .map(|l| ph::HatchLineDefinition {
+                angle_radians: l.angle,
+                base_point: l.base,
+                offset: l.offset,
+                dashes: l.dashes.clone(),
+            })
+            .collect::<Vec<_>>(),
+        settings.scale,
+        settings.rotation,
+    )
+    .ok()?;
+    // A pattern line that runs ALONG a boundary (a grid line on a square's edge) is
+    // dropped: the clip leaves stray pieces of it, and the boundary is drawn anyway.
+    let rims: Vec<Vec<[f64; 3]>> = curves
+        .iter()
+        .map(|c| crate::tess::sample_curve(c, 0.0))
+        .collect();
+    let on_rim = |q: [f64; 3]| {
+        rims.iter().any(|r| {
+            r.windows(2).any(|w| {
+                let (a, b) = (w[0], w[1]);
+                let ab = [0, 1, 2].map(|i| b[i] - a[i]);
+                let aq = [0, 1, 2].map(|i| q[i] - a[i]);
+                let l2: f64 = ab.iter().map(|v| v * v).sum();
+                let t = if l2 > 0.0 {
+                    ((0..3).map(|i| ab[i] * aq[i]).sum::<f64>() / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let d2: f64 = (0..3).map(|i| (aq[i] - t * ab[i]).powi(2)).sum();
+                d2 <= 1e-18 * (1.0 + l2)
+            })
+        })
+    };
+    let mut edges = curves.clone();
+    edges.extend(
+        segments
+            .into_iter()
+            .filter(|(a, b)| !on_rim([0, 1, 2].map(|i| (a[i] + b[i]) / 2.0)))
+            .map(|(a, b)| crate::edit::line_curve(a, b)),
+    );
+    Some(Geometry::Brep {
+        faces: Vec::new(),
+        edges,
+    })
+}
+
+/// The pattern lines (`lines`, at `scale` and `rotation` radians about the plane's
+/// origin) clipped to the region the exact loops bound in `plane` (origin, x, y).
+pub(crate) fn hatch_pattern_lines(
+    plane: [[f64; 3]; 3],
+    loops: &[NurbsCurve],
+    lines: &[narwhal_pure_core::hatch::HatchLineDefinition],
+    scale: f64,
+    rotation: f64,
+) -> Result<Vec<narwhal_pure_core::hatch::PatternLineSegment3d>, String> {
+    use narwhal_pure_core::hatch as ph;
+    let [o, x, y] = plane;
+    let z = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    let frame = ph::PlaneFrame {
+        origin: o,
+        x_axis: x,
+        y_axis: y,
+        z_axis: z,
+    };
+    let hl = |c: &NurbsCurve| ph::HatchLoop {
+        curve: ph::ExactCurve3d::nurbs(c.order, c.rational, c.knots.clone(), c.cvs.clone()),
+        plane: frame,
+    };
+    let (first, rest) = loops.split_first().ok_or("a hatch has no loops")?;
+    let name = "display";
+    let mut table = ph::HatchPatternTable::new_empty();
+    let mut id = [0u8; 16];
+    id[0] = 1;
+    table
+        .add_pattern(
+            id,
+            ph::HatchPattern {
+                name: name.into(),
+                description: String::new(),
+                fill_kind: ph::HatchFillKind::Pattern,
+                lines: lines.to_vec(),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    let hatch = ph::HatchObject {
+        plane: frame,
+        // One region of every loop: the clipping is even-odd over all the boundaries,
+        // so disjoint loops, holes and islands all clip as the fill would.
+        regions: vec![ph::HatchRegion {
+            outer: hl(first),
+            holes: rest.iter().map(hl).collect(),
+        }],
+        pattern_name: name.into(),
+        fill_kind: ph::HatchFillKind::Pattern,
+        pattern_scale: scale,
+        pattern_rotation: rotation,
+        base_point: o,
+        show_boundary: false,
+    };
+    hatch
+        .generate_pattern_lines(&table)
+        .map_err(|e| format!("{e:?}"))
 }
 
 /// OURS: dimension text precision (decimal places) until DimStyle precision is read.

@@ -55,6 +55,26 @@ fn reads_linetypes_dimension_styles_and_hatch_patterns() {
         .map(|h| (h.id, h.name.as_str(), h.solid, h.line_count))
         .collect();
     assert_eq!(hatches, [(tid(0xAD, 1), "Grid", false, 2)]);
+    // The pattern's line families: Grid is a continuous line at 0 degrees and a
+    // dashed one at 90 degrees through (0.1, 0), each one unit from the next.
+    let grid = &doc.hatch_patterns()[0];
+    let lines: Vec<_> = grid
+        .lines
+        .iter()
+        .map(|l| (l.angle, l.base, l.offset, l.dashes.clone()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (0.0, [0.0, 0.0], [0.0, 1.0], vec![]),
+            (
+                std::f64::consts::FRAC_PI_2,
+                [0.1, 0.0],
+                [0.0, 1.0],
+                vec![0.5, -0.25]
+            )
+        ]
+    );
 }
 
 #[test]

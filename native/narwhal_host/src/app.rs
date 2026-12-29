@@ -8634,6 +8634,11 @@ impl App {
                 self.sync();
                 c
             }
+            Click::Viewport if self.hatch_picking_regions() => {
+                let c = self.hatch_region_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.annotating.is_some() => {
                 let c = self.annotation_click(x, y);
                 self.sync();
