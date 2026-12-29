@@ -389,6 +389,42 @@ pub fn nearest_edge(
     best
 }
 
+/// The faces of a mesh with edge `a`-`b` split at the new vertex `m` (SplitMeshEdge,
+/// #1592): each face using the edge is cut through `m`, keeping its winding. A triangle
+/// `(a, b, c)` becomes `(a, m, c)` and `(m, b, c)`; a quad `(a, b, c, d)` becomes the
+/// triangles `(a, m, d)`, `(m, b, c)` and `(m, c, d)` (OURS: a fan from `m`). The other
+/// faces stay in place; the new ones take the cut face's place. `None` when no face uses
+/// the edge.
+pub fn split_edge(faces: &[Face], a: u32, b: u32, m: u32) -> Option<Vec<Face>> {
+    let mut out = Vec::with_capacity(faces.len() + 4);
+    let mut cut = false;
+    for f in faces {
+        let c = corners(f);
+        let n = c.len();
+        // The corner `i` where the edge runs c[i] -> c[i + 1], either way round.
+        let at = (0..n).find(|&i| {
+            let (p, q) = (c[i], c[(i + 1) % n]);
+            (p == a && q == b) || (p == b && q == a)
+        });
+        let Some(i) = at else {
+            out.push(*f);
+            continue;
+        };
+        cut = true;
+        let r: Vec<u32> = (0..n).map(|k| c[(i + k) % n]).collect();
+        let tri = |x: u32, y: u32, z: u32| [x, y, z, z];
+        if n == 3 {
+            out.push(tri(r[0], m, r[2]));
+            out.push(tri(m, r[1], r[2]));
+        } else {
+            out.push(tri(r[0], m, r[3]));
+            out.push(tri(m, r[1], r[2]));
+            out.push(tri(m, r[2], r[3]));
+        }
+    }
+    cut.then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,5 +633,41 @@ mod tests {
         assert_eq!(n.len(), 6);
         assert!(!n.contains(&[1, 2]) && !n.contains(&[4, 5]));
         assert_eq!(extract_edges(&v, &f, ExtractBy::Unwelded, true).len(), 8);
+    }
+
+    /// Every directed edge of a closed, consistently wound mesh appears exactly once.
+    fn wound_once(faces: &[Face]) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        faces.iter().all(|f| {
+            let c = corners(f);
+            (0..c.len()).all(|i| seen.insert([c[i], c[(i + 1) % c.len()]]))
+        })
+    }
+
+    #[test]
+    fn split_edge_cuts_both_faces_and_keeps_the_box_closed_and_wound() {
+        let mut v = CORNERS.to_vec();
+        // Between two quads (0-1) and between two triangles (2-7).
+        for (a, b) in [(0u32, 1u32), (7, 2)] {
+            let (pa, pb) = (v[a as usize], v[b as usize]);
+            v.push([0, 1, 2].map(|k| 0.25 * pa[k] + 0.75 * pb[k]));
+            let m = (v.len() - 1) as u32;
+            let before = if a == 0 {
+                FACES.to_vec()
+            } else {
+                split_edge(&FACES, 0, 1, 8).unwrap()
+            };
+            let f = split_edge(&before, a, b, m).unwrap();
+            // Two quads -> six triangles; two triangles -> four.
+            let more = if a == 0 { 4 } else { 2 };
+            assert_eq!(f.len(), before.len() + more);
+            assert!(naked_edges(&f).is_empty(), "{f:?}");
+            assert!(wound_once(&f), "{f:?}");
+            assert!((area(&v, &f) - area(&CORNERS, &FACES)).abs() < 1e-12);
+            assert!(!edges(&f).contains_key(&[a.min(b), a.max(b)]));
+            assert_eq!(edges(&f)[&[a.min(m), a.max(m)]].len(), 2);
+        }
+        // An edge no face uses: nothing to split.
+        assert_eq!(split_edge(&FACES, 0, 6, 8), None);
     }
 }

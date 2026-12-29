@@ -52,6 +52,8 @@ pub(super) enum Running {
     RotView(usize, Pose, bool, bool),
     /// Pan: view, start pose (for Esc), moved.
     Pan(usize, Pose, bool),
+    /// OrientCameraToSrf (#1590, `orient_cam`): its options and picked surface.
+    Orient(super::orient_cam::Orient),
 }
 
 /// A camera's target and rotation (RotateCamera's start, for Esc).
@@ -173,12 +175,14 @@ impl Running {
             Running::RotCam(..) => "RotateCamera",
             Running::RotView(..) => "RotateView",
             Running::Pan(..) => "Pan",
+            Running::Orient(_) => "OrientCameraToSrf",
         }
     }
 }
 
-pub(super) fn names() -> [&'static str; 9] {
+pub(super) fn names() -> [&'static str; 10] {
     [
+        "OrientCameraToSrf",
         "RotateView",
         "Pan",
         "SetActiveViewport",
@@ -210,6 +214,7 @@ impl App {
             "SetMaximizedViewport" => Running::Maximize,
             "Isometric" => Running::Iso(false),
             "SynchronizeCPlanes" => Running::SyncCp(true),
+            "OrientCameraToSrf" => Running::Orient(Default::default()),
             "RotateView" | "Pan" => {
                 let k = self.scene.active;
                 let c = &self.scene.views[k].camera;
@@ -293,6 +298,7 @@ impl App {
             Some(Running::RotCam(..)) => {
                 "Rotate the camera ( Down Left Right Up ). Press Enter when done:".to_string()
             }
+            Some(Running::Orient(o)) => self.orient_prompt(o),
             Some(Running::Angle) => format!(
                 "Perspective angle in degrees <{}>:",
                 format_num(round6(self.scene.camera().half_angle_deg()))
@@ -355,6 +361,9 @@ impl App {
         }
         if let Running::Iso(zoom) = run {
             return self.vpc_iso(zoom, text);
+        }
+        if let Running::Orient(o) = run {
+            return self.orient_input(o, text);
         }
         if let Running::SyncCp(set_view) = run {
             let (option, value) = text.split_once('=').unwrap_or((text, ""));
@@ -435,6 +444,7 @@ impl App {
                 self.hud.cmd.clear();
                 Some(self.vpc_sync_cplanes(k, set_view))
             }
+            Running::Orient(o) => Some(self.orient_press(o, x, y)),
             _ => None,
         }
     }

@@ -136,7 +136,7 @@ impl App {
     fn edit_meshes(
         &mut self,
         command: &str,
-        edit: fn(&hd::Document, hd::Id, &str) -> Result<Edit, String>,
+        edit: impl Fn(&hd::Document, hd::Id, &str) -> Result<Edit, String>,
     ) -> Result<(Vec<String>, bool), String> {
         self.ensure_authority()?;
         let picked: Vec<(hd::Id, bool)> = self
@@ -238,6 +238,90 @@ impl App {
                 triangles: drawn(&f),
             }),
         })
+    }
+
+    /// RebuildMesh (#1591) on the selected meshes, as ONE Undo record. Options typed after
+    /// the name: `PreserveTextureCoordinates=Yes|No` and `PreserveVertexColors=Yes|No`
+    /// (OURS default No for both, as each run starts).
+    pub(super) fn rebuild_mesh_command(&mut self, line: &str) -> Option<Changed> {
+        let mut words = line.split_whitespace();
+        let word = words.next()?.trim_start_matches(['_', '-', '!']);
+        if !word.eq_ignore_ascii_case("RebuildMesh") {
+            return None;
+        }
+        let name = "RebuildMesh";
+        self.hud.cmd.set_last(name);
+        let (mut texture, mut colours) = (false, false);
+        let mut bad = None;
+        for w in words {
+            let (key, value) = w.split_once('=').unwrap_or((w, "Yes"));
+            let yes = match value.to_ascii_lowercase().as_str() {
+                "yes" | "y" | "true" | "on" => true,
+                "no" | "n" | "false" | "off" => false,
+                _ => {
+                    bad = Some(w.to_string());
+                    break;
+                }
+            };
+            let is = |full: &str| {
+                full.to_ascii_lowercase()
+                    .starts_with(&key.to_ascii_lowercase())
+            };
+            if !key.is_empty() && is("PreserveTextureCoordinates") {
+                texture = yes;
+            } else if !key.is_empty() && is("PreserveVertexColors") {
+                colours = yes;
+            } else {
+                bad = Some(w.to_string());
+                break;
+            }
+        }
+        let result = match bad {
+            Some(w) => Err(format!(
+                "unknown option '{w}' (PreserveTextureCoordinates=Yes|No, \
+                 PreserveVertexColors=Yes|No)"
+            )),
+            None => self.edit_meshes(name, |doc, id, n| {
+                Self::rebuilt_mesh(doc, id, n, texture, colours)
+            }),
+        };
+        let (message, changed) = match result {
+            Ok((lines, changed)) => (lines.join("\n"), changed),
+            Err(e) => (format!("{name}: {e}; nothing changed"), false),
+        };
+        self.hud.cmd.message(message);
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: changed,
+            geometry: changed,
+        })
+    }
+
+    /// RebuildMesh on one mesh: texture coordinates, vertex colours (each unless kept),
+    /// surface parameters and curvatures removed; normals recomputed; vertices and faces
+    /// stay, so the picture does not change.
+    fn rebuilt_mesh(
+        doc: &hd::Document,
+        id: hd::Id,
+        name: &str,
+        texture: bool,
+        colours: bool,
+    ) -> Result<Edit, String> {
+        let err = |e: hd::Error| format!("'{name}': {}; not changed", e.message().trim());
+        match doc
+            .mesh_archive_rebuilt(id, texture, colours)
+            .map_err(err)?
+        {
+            None => Ok(Edit::Unchanged(format!(
+                "'{name}' has nothing to remove and its normals are current; not changed"
+            ))),
+            Some(archive) => Ok(Edit::Changed {
+                line: format!("rebuilt '{name}'"),
+                archive,
+                shown: None,
+            }),
+        }
     }
 
     /// RebuildMeshNormals on one mesh: face and vertex normals computed again from the
@@ -540,5 +624,54 @@ mod tests {
         );
         typed(&mut a, "Undo\n");
         assert!(normals(&a, id).iter().all(|v| (v[0] - 1.0).abs() < 1e-6));
+    }
+
+    /// #1591: RebuildMesh removes vertex colours and texture coordinates (each kept on
+    /// request), recomputes the normals, keeps vertices and faces, and is ONE Undo record.
+    #[test]
+    fn rebuild_mesh_strips_paint_unless_preserved_in_one_undo() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let square = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let faces = [[0, 1, 2, 2], [0, 2, 3, 3]];
+        let mesh = hd::build::mesh(&square, &faces).unwrap();
+        let wrong = hd::testing::mesh_set_normals(&mesh, &[[1., 0., 0.]; 4]).unwrap();
+        let painted = hd::testing::mesh_painted(&wrong).unwrap();
+        let paint = |a: &App, id: hd::Id| {
+            let doc = &a.history.authority.as_ref().unwrap().doc;
+            hd::testing::mesh_paint(&doc.geometry_archive(id).unwrap()).unwrap()
+        };
+        let mut a = app();
+        let id = add_archive(&mut a, painted.clone());
+        typed(&mut a, "RebuildMesh\n");
+        assert_eq!(
+            last(&a),
+            format!("RebuildMesh: rebuilt '{}'", a.label_of(id))
+        );
+        assert_eq!(paint(&a, id), (vec![], vec![]));
+        assert!(normals(&a, id).iter().all(|v| (v[2] - 1.0).abs() < 1e-6));
+        assert_eq!(stored(&a, id), (square.to_vec(), faces.to_vec()));
+        typed(&mut a, "RebuildMesh\n");
+        assert!(
+            last(&a).ends_with("normals are current; not changed"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            paint(&a, id),
+            (vec![0, 1, 2, 3], vec![0, 0, 1, 2, 2, 4, 3, 6])
+        );
+        assert!(normals(&a, id).iter().all(|v| (v[0] - 1.0).abs() < 1e-6));
+        // Preserved colours stay; texture coordinates still go.
+        let mut b = app();
+        let id = add_archive(&mut b, painted);
+        typed(&mut b, "RebuildMesh PreserveVertexColors=Yes\n");
+        assert_eq!(paint(&b, id), (vec![0, 1, 2, 3], vec![]));
+        typed(&mut b, "RebuildMesh Bogus=Yes\n");
+        assert!(
+            last(&b).contains("unknown option 'Bogus=Yes'"),
+            "{}",
+            last(&b)
+        );
     }
 }

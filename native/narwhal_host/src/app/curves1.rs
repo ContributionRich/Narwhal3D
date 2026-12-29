@@ -152,6 +152,7 @@ pub(super) enum Kind {
     DupMeshEdge,
     ExtractMeshFaces,
     SwapMeshEdge,
+    SplitMeshEdge,
     DupMeshHoleBoundary,
     SrfPtGrid,
     SrfControlPtGrid,
@@ -198,7 +199,7 @@ pub(super) enum Kind {
     MeshToNURB,
 }
 
-const NAMES: [(&str, Kind); 74] = [
+const NAMES: [(&str, Kind); 75] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -229,6 +230,7 @@ const NAMES: [(&str, Kind); 74] = [
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
+    ("SplitMeshEdge", Kind::SplitMeshEdge),
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
@@ -1075,9 +1077,11 @@ impl Kind {
             | Kind::Flow
             | Kind::Reparameterize
             | Kind::OrientOnCrv => "",
-            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge | Kind::DeleteFaces => {
-                ""
-            }
+            Kind::DupMeshEdge
+            | Kind::ExtractMeshFaces
+            | Kind::SwapMeshEdge
+            | Kind::SplitMeshEdge
+            | Kind::DeleteFaces => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid
             | Kind::SrfControlPtGrid
@@ -1102,7 +1106,11 @@ impl Kind {
     fn is_mesh_pick(self) -> bool {
         matches!(
             self,
-            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge | Kind::DeleteFaces
+            Kind::DupMeshEdge
+                | Kind::ExtractMeshFaces
+                | Kind::SwapMeshEdge
+                | Kind::SplitMeshEdge
+                | Kind::DeleteFaces
         )
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).

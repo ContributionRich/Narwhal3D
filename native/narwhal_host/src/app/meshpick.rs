@@ -39,6 +39,8 @@ pub(super) struct Session {
     make_copy: bool,
     /// DupMeshEdge: `BreakAngle` asked for its value.
     asking_angle: bool,
+    /// SplitMeshEdge (#1592): the picked edge waiting for its split location.
+    split: Option<(hd::Id, [u32; 2])>,
 }
 
 impl Session {
@@ -52,6 +54,7 @@ impl Session {
             lines: false,
             make_copy: false,
             asking_angle: false,
+            split: None,
         }
     }
 
@@ -65,6 +68,9 @@ impl Session {
             Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
+            // MEASURED steps (help SplitMeshEdge), OURS words.
+            Kind::SplitMeshEdge if self.split.is_some() => "Location of the split on the edge:",
+            Kind::SplitMeshEdge => "Select mesh edge to split. Press Enter when done:",
             _ => "Select mesh edge to swap:",
         };
         prompt(base, &self.options())
@@ -160,6 +166,12 @@ impl App {
         if self.mesh_session().asking_angle {
             return quiet();
         }
+        if let (Kind::SplitMeshEdge, Some((id, e))) = (kind, self.mesh_session().split) {
+            let Some(ray) = self.view_camera(x, y).map(|c| c.ray(x, y)) else {
+                return quiet();
+            };
+            return self.split_mesh_edge_at(id, e, SplitAt::Ray(ray.0, ray.1));
+        }
         if kind == Kind::DeleteFaces {
             return self.delete_faces_click(x, y);
         }
@@ -183,6 +195,10 @@ impl App {
         if kind == Kind::SwapMeshEdge {
             return self.swap_mesh_edge(hit.0, hit.1);
         }
+        if kind == Kind::SplitMeshEdge {
+            self.mesh_session().split = Some(hit);
+            return self.mesh_ask();
+        }
         let s = self.mesh_session();
         match s.edges.iter().position(|e| *e == hit) {
             Some(k) => {
@@ -200,8 +216,14 @@ impl App {
             Kind::DupMeshEdge => "DupMeshEdge",
             Kind::ExtractMeshFaces => "ExtractMeshFaces",
             Kind::DeleteFaces => "DeleteFaces",
+            Kind::SplitMeshEdge => "SplitMeshEdge",
             _ => "SwapMeshEdge",
         };
+        if let (Kind::SplitMeshEdge, Some((id, e))) = (s.kind, s.split) {
+            if let Some(p) = super::typed_point(text) {
+                return self.split_mesh_edge_at(id, e, SplitAt::Point(p));
+            }
+        }
         if s.asking_angle {
             s.asking_angle = false;
             if text.is_empty() {
@@ -231,6 +253,7 @@ impl App {
             Kind::DeleteFaces if !s.faces.is_empty() || !s.solid_faces.is_empty() => {
                 self.delete_picked_faces()
             }
+            Kind::SplitMeshEdge => self.curve_tool_end(String::new(), false),
             _ => self.curve_tool_cancel(),
         }
     }
@@ -523,6 +546,9 @@ impl App {
         };
         let mut out = Vec::new();
         for (id, v, f) in self.pickable_meshes() {
+            for (_, e) in s.split.iter().filter(|(k, _)| *k == id) {
+                out.push(vec![v[e[0] as usize], v[e[1] as usize]]);
+            }
             for (_, e) in s.edges.iter().filter(|(k, _)| *k == id) {
                 out.push(vec![v[e[0] as usize], v[e[1] as usize]]);
             }
@@ -541,6 +567,103 @@ impl App {
     }
 }
 
+/// Where SplitMeshEdge cuts its edge: the point of the edge nearest a typed point, or
+/// nearest the cursor's ray.
+#[derive(Clone, Copy, Debug)]
+enum SplitAt {
+    Point(P3),
+    Ray(P3, P3),
+}
+
+/// OURS: a split closer to an end than this fraction of the edge is refused.
+const SPLIT_END: f64 = 1e-6;
+
+/// The parameter `t` of the point of segment `a`-`b` nearest `at` (unclamped): `(1 - t) a
+/// + t b`.
+fn split_parameter(a: P3, b: P3, at: SplitAt) -> Option<f64> {
+    let sub = |p: P3, q: P3| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let dot = |p: P3, q: P3| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let e = sub(b, a);
+    let ee = dot(e, e);
+    if ee <= 0.0 {
+        return None;
+    }
+    let t = match at {
+        SplitAt::Point(p) => dot(sub(p, a), e) / ee,
+        SplitAt::Ray(o, d) => {
+            // Closest points of the edge's line and the ray's line.
+            let (dd, ed, w) = (dot(d, d), dot(e, d), sub(a, o));
+            let den = ee * dd - ed * ed;
+            if den.abs() <= 1e-12 * ee * dd {
+                return None;
+            }
+            (ed * dot(w, d) - dd * dot(w, e)) / den
+        }
+    };
+    t.is_finite().then_some(t)
+}
+
+impl App {
+    /// SplitMeshEdge: a vertex on the picked edge at `at`, every face using the edge cut
+    /// through it, as ONE Undo record; the command asks for the next edge.
+    fn split_mesh_edge_at(&mut self, id: hd::Id, e: [u32; 2], at: SplitAt) -> Changed {
+        const CMD: &str = "SplitMeshEdge";
+        let name = self.label_of(id);
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let Ok((mut v, f)) = doc.mesh_faces(id) else {
+            self.mesh_session().split = None;
+            return self.curve_tool_say(format!("{CMD}: '{name}' cannot be read"), false);
+        };
+        let (Some(&a), Some(&b)) = (v.get(e[0] as usize), v.get(e[1] as usize)) else {
+            self.mesh_session().split = None;
+            return self.curve_tool_say(format!("{CMD}: the edge is gone; pick another"), false);
+        };
+        let t = match split_parameter(a, b, at) {
+            Some(t) if t > SPLIT_END && t < 1.0 - SPLIT_END => t,
+            _ => {
+                return self.curve_tool_say(
+                    format!("{CMD}: the location is not inside the edge; pick another"),
+                    false,
+                )
+            }
+        };
+        let m = v.len() as u32;
+        let Some(faces) = mesh_edit::split_edge(&f, e[0], e[1], m) else {
+            self.mesh_session().split = None;
+            return self.curve_tool_say(format!("{CMD}: no face uses that edge"), false);
+        };
+        let archive = match doc.mesh_archive_with_edge_vertex(id, e, t, &faces) {
+            Ok(x) => x,
+            Err(err) => {
+                self.mesh_session().split = None;
+                let msg = format!("{CMD}: '{name}': {}; not changed", err.message().trim());
+                return self.curve_tool_say(msg, false);
+            }
+        };
+        v.push([0, 1, 2].map(|k| (1.0 - t) * a[k] + t * b[k]));
+        let shown = Geometry::Mesh {
+            vertices: v,
+            triangles: crate::app::meshcmds::drawn(&faces),
+        };
+        let names: Vec<String> = self.display_name(id).into_iter().collect();
+        self.history.authority.as_mut().expect("read").pending_edits = vec![(id.0, archive)];
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |_, g| {
+                g.clone_from(&shown);
+                Ok(())
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+        }
+        self.scene.rebuild();
+        self.mesh_session().split = None;
+        match r {
+            Ok(_) => self.curve_tool_say(format!("{CMD}: split an edge of '{name}'"), true),
+            Err(err) => self.curve_tool_end(format!("{CMD}: {err}; nothing changed"), false),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use crate::app::tests::{app, typed};
@@ -774,5 +897,71 @@ mod tests {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(stored(&a, id).1, vec![[0, 1, 2, 2], [0, 2, 3, 3]]);
+    }
+
+    /// #1592: a split goes on the picked edge at the typed or clicked location; both
+    /// faces of a shared edge are cut, one of a boundary edge; each split is ONE Undo
+    /// record; an end of the edge is refused and the command keeps asking.
+    #[test]
+    fn split_mesh_edge_cuts_the_faces_through_a_new_vertex() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let square = [[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]];
+        let faces = vec![[0, 1, 2, 2], [0, 2, 3, 3]];
+        let id = add(&mut a, &square, &faces);
+        a.scene.selected.clear();
+        typed(&mut a, "SplitMeshEdge\n");
+        assert_eq!(
+            a.prompt(),
+            "Select mesh edge to split. Press Enter when done:"
+        );
+        click_at(&mut a, [1.0, 1.0, 0.0]);
+        assert_eq!(a.prompt(), "Location of the split on the edge:");
+        typed(&mut a, "0,0,0\n");
+        assert!(last(&a).contains("not inside the edge"), "{}", last(&a));
+        typed(&mut a, "3,3,0\n");
+        assert!(
+            last(&a).starts_with("SplitMeshEdge: split an edge of"),
+            "{}",
+            last(&a)
+        );
+        let (v, f) = stored(&a, id);
+        assert_eq!(v.len(), 5);
+        assert!(
+            (0..3).all(|k| (v[4][k] - [3.0, 3.0, 0.0][k]).abs() < 1e-6),
+            "{v:?}"
+        );
+        assert_eq!(f.len(), 4);
+        let e = edges(&f);
+        assert!(!e.contains_key(&[0, 2]) && e[&[0, 4]].len() == 2 && e[&[2, 4]].len() == 2);
+        // Every new face still faces up (the winding is kept).
+        for face in &f {
+            let p = |k: u32| v[k as usize];
+            let (u, w) = (
+                [p(face[1])[0] - p(face[0])[0], p(face[1])[1] - p(face[0])[1]],
+                [p(face[2])[0] - p(face[0])[0], p(face[2])[1] - p(face[0])[1]],
+            );
+            assert!(u[0] * w[1] - u[1] * w[0] > 0.0, "{face:?} faces down");
+        }
+        // The command goes on: a boundary edge split by a click on it.
+        assert_eq!(
+            a.prompt(),
+            "Select mesh edge to split. Press Enter when done:"
+        );
+        click_at(&mut a, [2.0, 0.0, 0.0]);
+        click_at(&mut a, [2.0, 0.0, 0.0]);
+        let (v, f) = stored(&a, id);
+        assert_eq!((v.len(), f.len()), (6, 5), "{}", last(&a));
+        assert!(
+            (v[5][0] - 2.0).abs() < 1e-6 && v[5][1].abs() < 1e-6,
+            "{v:?}"
+        );
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+        // One Undo per split.
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id).1.len(), 4);
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id), (square.to_vec(), faces));
     }
 }

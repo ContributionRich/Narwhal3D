@@ -251,6 +251,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("RailRevolve", "Revolve a profile curve about an axis while its end follows a rail curve."),
     ("Rebuild", "Rebuild curves or untrimmed NURBS surfaces to a degree and control-point count."),
     ("RebuildMeshNormals", "Recompute the face and vertex normals of meshes from their faces."),
+    ("OrientCameraToSrf", "Aim the active view along a surface's exact normal at a picked point. Options Flip, SetConstructionPlane."),
+    ("RebuildMesh", "Strip texture coordinates and vertex colours from meshes and recompute normals. Options PreserveTextureCoordinates, PreserveVertexColors."),
     ("Rectangle", "Draw a rectangle. Pick two opposite corners in the construction plane, or a corner, a length and a width."),
     ("Redo", "Re-apply the most recently undone change."),
     ("RedoView", "Step forward through view changes undone by UndoView."),
@@ -349,6 +351,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
     ("Stretch", "Make the part of objects between two planes longer or shorter."),
     ("SwapMeshEdge", "Flip the shared diagonal between two mesh triangles."),
+    ("SplitMeshEdge", "Split a mesh edge at a picked location; the faces using it are cut through the new vertex."),
     ("SwapView", "Exchange the views of the active viewport and another one."),
     ("SrfSeam", "Move the seam of a closed surface to a picked location."),
     (

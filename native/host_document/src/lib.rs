@@ -2632,6 +2632,39 @@ impl Document {
         })
     }
 
+    /// The exact archive of a mesh object with texture coordinates (unless
+    /// `keep_texture`), vertex colours (unless `keep_colours`), surface parameters and
+    /// curvatures removed and its face and vertex normals recomputed; vertices and faces
+    /// stay. `None` when nothing would change. Additive (narwhal_host RebuildMesh, #1591).
+    pub fn mesh_archive_rebuilt(
+        &self,
+        id: Id,
+        keep_texture: bool,
+        keep_colours: bool,
+    ) -> Result<Option<Arc<[u8]>>> {
+        let keep = u32::from(keep_texture) | u32::from(keep_colours) << 1;
+        let b = ffi::mesh_rebuild(&self.geometry_archive(id)?, keep)?;
+        Ok(match b.split_first() {
+            Some((1, rest)) => Some(rest.into()),
+            _ => None,
+        })
+    }
+
+    /// The exact archive of a mesh object with a vertex added at `(1 - t) a + t b` of its
+    /// vertices `a` and `b` (its normal, colour and texture data interpolated; index = the
+    /// old vertex count) and its faces replaced by `faces`, which use it. Additive
+    /// (narwhal_host SplitMeshEdge, #1592).
+    pub fn mesh_archive_with_edge_vertex(
+        &self,
+        id: Id,
+        edge: [u32; 2],
+        t: f64,
+        faces: &[[u32; 4]],
+    ) -> Result<Arc<[u8]>> {
+        let more = ffi::mesh_add_edge_vertex(&self.geometry_archive(id)?, edge[0], edge[1], t)?;
+        Ok(ffi::mesh_set_faces(&more, faces)?.into())
+    }
+
     /// The exact archives of a mesh object cut into `count` meshes, `piece` naming the one
     /// each face goes to. Faces and vertices keep their order and place, with their normals,
     /// colours, texture data and n-gons; the geometry's user text goes to every piece. A

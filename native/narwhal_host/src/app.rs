@@ -106,6 +106,7 @@ mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
+mod orient_cam;
 mod parts;
 mod pick_constraint;
 mod picture;
@@ -1084,7 +1085,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 290] = [
+pub const HOST_RUN_COMMANDS: [&str; 293] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1184,6 +1185,7 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "UnifyMeshNormals",
     "CullDegenerateMeshFaces",
     "RebuildMeshNormals",
+    "RebuildMesh",
     "TriangulateMesh",
     "SplitDisjointMesh",
     "DupMeshHoleBoundary",
@@ -1245,6 +1247,8 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "Isometric",
     "SynchronizeCPlanes",
     "RotateCamera",
+    // OrientCameraToSrf (#1590): `viewport_cmds`, `orient_cam`.
+    "OrientCameraToSrf",
     "RotateView",
     "Pan",
     "ExtractMeshEdges",
@@ -1281,6 +1285,7 @@ pub const HOST_RUN_COMMANDS: [&str; 290] = [
     "DupMeshEdge",
     "ExtractMeshFaces",
     "SwapMeshEdge",
+    "SplitMeshEdge",
     "Symmetry",
     "ExtendSrf",
     "MergeSrf",
@@ -1435,7 +1440,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 286] = [
+pub const HOST_DISPATCH_KEYS: [&str; 289] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1445,9 +1450,11 @@ pub const HOST_DISPATCH_KEYS: [&str; 286] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
+    "rebuildmesh",
     "dupmeshedge",
     "extractmeshfaces",
     "swapmeshedge",
+    "splitmeshedge",
     // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).
     "hidept",
     "showpt",
@@ -1638,6 +1645,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 286] = [
     "isometric",
     "synchronizecplanes",
     "rotatecamera",
+    // OrientCameraToSrf (#1590): `viewport_cmds`, `orient_cam`.
+    "orientcameratosrf",
     "rotateview",
     "pan",
     // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
@@ -5636,6 +5645,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mode_command(word) {
+            return c;
+        }
+        if let Some(c) = self.rebuild_mesh_command(line) {
             return c;
         }
         if let Some(c) = self.mesh_command(word) {
