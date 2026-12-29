@@ -304,21 +304,24 @@ impl App {
 
     /// The Layers row context menu on layer row `row` at `at`: ui.py
     /// `NARWHAL_MT_layer_context` (title "Layer", `LAYER_MENU` rows and separators, in
-    /// the standard popup), placed by [`crate::ui::popup_fit`]. Rows today leaves to
-    /// `narwhal.menu_todo` say "not implemented yet"; New Sublayer works natively.
+    /// the standard popup), placed by [`crate::ui::popup_fit`]. Match Properties (no layer
+    /// picker yet) says "not implemented yet"; every other row works natively.
     pub(super) fn open_layer_menu(&mut self, row: u64, at: [f64; 2]) -> Changed {
         use narwhal_ui_core::layer_popup::MenuItem as M;
         // MEASURED ui.py LAYER_MENU (None = a separator).
         let menu: [Option<(&str, Option<M>)>; 15] = [
             Some(("Select Objects", Some(M::SelectObjects))),
-            Some(("Select Sublayer Objects", None)),
+            Some(("Select Sublayer Objects", Some(M::SelectSublayerObjects))),
             Some(("Change Object Layer", Some(M::ChangeObjectLayer))),
-            Some(("Copy Objects to Layer", None)),
+            Some(("Copy Objects to Layer", Some(M::CopyObjectsToLayer))),
             None,
             Some(("New Layer", Some(M::NewLayer))),
             Some(("New Sublayer", Some(M::NewSublayer))),
-            Some(("Duplicate Layer", None)),
-            Some(("Duplicate Layer and Objects", None)),
+            Some(("Duplicate Layer", Some(M::DuplicateLayer))),
+            Some((
+                "Duplicate Layer and Objects",
+                Some(M::DuplicateLayerAndObjects),
+            )),
             None,
             Some(("One Layer On", Some(M::OneLayerOn))),
             Some(("Match Properties", None)),

@@ -578,6 +578,12 @@ impl<'a> Transaction<'a> {
     /// copy takes the next free default name "Layer NN" (01, 02, ...; unused anywhere in
     /// the document) and becomes the current layer. Returns the new layer's id.
     pub fn duplicate_layer(&mut self, id: Id) -> Result<Id> {
+        self.duplicate_layer_with(id, true)
+    }
+
+    /// [`Self::duplicate_layer`], copying the layer's objects only when `objects` is
+    /// true (`false`: the layer with its attributes alone).
+    pub fn duplicate_layer_with(&mut self, id: Id, objects: bool) -> Result<Id> {
         let source = self
             .doc
             .layer(id)
@@ -604,7 +610,7 @@ impl<'a> Transaction<'a> {
         })?;
         for oid in self.doc.order.clone() {
             let o = &self.doc.objects[&oid];
-            if o.attributes.layer == id && o.attributes.mode != MODE_BLOCK_MEMBER {
+            if objects && o.attributes.layer == id && o.attributes.mode != MODE_BLOCK_MEMBER {
                 let mut o = self.doc.duplicate_object(oid)?;
                 o.attributes.layer = new;
                 self.add_object(o)?;

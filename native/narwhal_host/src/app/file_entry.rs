@@ -109,9 +109,26 @@ impl App {
     /// beside the document's file, never overwriting one (published by a hard link, or an
     /// exclusive create); the document keeps its own file and its unsaved state.
     pub(super) fn incremental_save(&mut self) -> Result<String, String> {
-        let current = self
-            .doc_file()
-            .ok_or("IncrementalSave: the model has no file yet -- save the model first")?;
+        self.save_copy("IncrementalSave", None)
+    }
+
+    /// DERIVED (help command list: "saves the current model, including unsaved data, to a
+    /// new file; the current date and time will be added to the file name"): a copy beside
+    /// the document's file named `<stem> <YYYY-MM-DD HH-MM-SS>` (OURS: the stamp format,
+    /// UTC, and the " 2", " 3"... suffix on a same-second collision); the document keeps
+    /// its own file and its unsaved state, like IncrementalSave.
+    pub(super) fn save_a_copy(&mut self) -> Result<String, String> {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.save_copy("SaveACopy", Some(secs))
+    }
+
+    fn save_copy(&mut self, label: &str, stamp: Option<u64>) -> Result<String, String> {
+        let current = self.doc_file().ok_or(format!(
+            "{label}: the model has no file yet -- save the model first"
+        ))?;
         let folder = current
             .parent()
             .map(std::path::Path::to_path_buf)
@@ -125,23 +142,26 @@ impl App {
         }
         if !folder.is_dir() {
             return Err(format!(
-                "IncrementalSave: the folder '{}' does not exist -- nothing was saved",
+                "{label}: the folder '{}' does not exist -- nothing was saved",
                 folder.display()
             ));
         }
         let next_name = |folder: &std::path::Path| -> Result<String, String> {
             let names: Vec<String> = std::fs::read_dir(folder)
-                .map_err(|e| format!("IncrementalSave: {e}"))?
+                .map_err(|e| format!("{label}: {e}"))?
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect();
+            if let Some(secs) = stamp {
+                return Ok(stamped_name(&filename, secs, &names));
+            }
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             narwhal_pure_core::incremental_save::next_incremental_name(
                 &filename,
                 &names,
                 cfg!(windows),
             )
-            .map_err(|e| format!("IncrementalSave: {e:?}"))
+            .map_err(|e| format!("{label}: {e:?}"))
         };
         let first = next_name(&folder)?;
         let (layout, views) = (self.scene.layout_json(), self.scene.document_views());
@@ -151,7 +171,7 @@ impl App {
         let (snapshot, _) = a
             .doc
             .narwhal_snapshot()
-            .map_err(|e| format!("IncrementalSave: {}", e.message()))?;
+            .map_err(|e| format!("{label}: {}", e.message()))?;
         let temporary = folder.join(format!(
             ".narwhal-incremental-{}-{}.narwhal",
             std::process::id(),
@@ -199,12 +219,12 @@ impl App {
         let _ = std::fs::remove_file(&temporary);
         let published = written.map_err(|e| {
             format!(
-                "IncrementalSave: could not save {}: {e}",
+                "{label}: could not save {}: {e}",
                 folder.join(&first).display()
             )
         })?;
         Ok(format!(
-            "IncrementalSave: saved copy {} -- the current model is unchanged",
+            "{label}: saved copy {} -- the current model is unchanged",
             published.display()
         ))
     }
@@ -416,4 +436,39 @@ mod tests {
         assert!(b.startup_import(broken).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
+}
+
+/// `<stem> <YYYY-MM-DD HH-MM-SS>.<ext>` for `secs` (UTC), with " 2", " 3"... appended
+/// when that name is already taken in `taken` (OURS; see `save_a_copy`).
+pub(super) fn stamped_name(filename: &str, secs: u64, taken: &[String]) -> String {
+    let (stem, ext) = match filename.rfind('.') {
+        Some(i) if i > 0 => (&filename[..i], &filename[i..]),
+        _ => (filename, ""),
+    };
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    // Civil-from-days (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let base = format!(
+        "{stem} {y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}",
+        tod / 3600,
+        tod % 3600 / 60,
+        tod % 60
+    );
+    let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    let mut name = format!("{base}{ext}");
+    let mut k = 2;
+    while !free(&name) {
+        name = format!("{base} {k}{ext}");
+        k += 1;
+    }
+    name
 }
