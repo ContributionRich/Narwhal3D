@@ -514,7 +514,16 @@ fn a_typed_radius_or_distances_is_remembered_even_when_cancelled() {
     let r = d.line("3");
     assert_eq!(
         StickyStore::completed(&d.session, &r),
-        Some((CommandId::Fillet, vec![("Radius", Value::Number(3.0))]))
+        Some((
+            CommandId::Fillet,
+            vec![
+                ("Radius", Value::Number(3.0)),
+                ("Join", Value::Bool(false)),
+                ("Trim", Value::Bool(true)),
+                ("ExtendArcsBy", Value::Text("Arc".into())),
+                ("ExtendOtherCurvesBy", Value::Text("Line".into())),
+            ]
+        ))
     );
     let r = d.input(Input::Cancel).unwrap();
     assert_eq!(r.transition, Transition::Cancelled);
@@ -532,9 +541,45 @@ fn a_typed_radius_or_distances_is_remembered_even_when_cancelled() {
         StickyStore::completed(&c.session, &r),
         Some((
             CommandId::Chamfer,
-            vec![("Distances", Value::Text("2,1".into()))]
+            vec![
+                ("Distances", Value::Text("2,1".into())),
+                ("Join", Value::Bool(false)),
+                ("Trim", Value::Bool(true)),
+                ("ExtendArcsBy", Value::Text("Arc".into())),
+                ("ExtendOtherCurvesBy", Value::Text("Line".into())),
+            ]
         ))
     );
+}
+
+/// MEASURED (live): Fillet's and Chamfer's ExtendArcsBy, Join, Trim and
+/// ExtendOtherCurvesBy carry into the next run of the same command.
+#[test]
+fn every_fillet_and_chamfer_option_carries_into_the_next_run() {
+    for command in [CommandId::Fillet, CommandId::Chamfer] {
+        let (mut d, _) = Drive::new(command, &[]);
+        for set in [
+            "ExtendArcsBy=Line",
+            "Join=Yes",
+            "Trim=No",
+            "ExtendOtherCurvesBy=Smooth",
+        ] {
+            d.line(set);
+        }
+        let r = d.input(Input::Cancel).unwrap();
+        let mut store = StickyStore::new();
+        store.record(StickyStore::completed(&d.session, &r));
+        let (fresh, first) = Session::new(command, 0, &Context::default());
+        let (_, first) = store.seed(fresh, first);
+        for want in [
+            "ExtendArcsBy=Line",
+            "Join=Yes",
+            "Trim=No",
+            "ExtendOtherCurvesBy=Smooth",
+        ] {
+            assert!(first.prompt.contains(want), "{command:?}: {}", first.prompt);
+        }
+    }
 }
 
 #[test]

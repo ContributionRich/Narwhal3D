@@ -5637,9 +5637,23 @@ impl Session {
     pub fn sticky_option_names(&self) -> &'static [&'static str] {
         match self.command {
             Some(CommandId::Extend) => &["Type", "Join"],
-            // MEASURED (R5 Fillet item 5, R5 Chamfer): the radius and distances carry over.
-            Some(CommandId::Fillet) => &["Radius"],
-            Some(CommandId::Chamfer) => &["Distances"],
+            // MEASURED (R5 Fillet item 5, R5 Chamfer): the radius and distances carry over;
+            // MEASURED (live, R28 pattern): ExtendArcsBy and the other options persist across
+            // runs of Fillet and of Chamfer.
+            Some(CommandId::Fillet) => &[
+                "Radius",
+                "Join",
+                "Trim",
+                "ExtendArcsBy",
+                "ExtendOtherCurvesBy",
+            ],
+            Some(CommandId::Chamfer) => &[
+                "Distances",
+                "Join",
+                "Trim",
+                "ExtendArcsBy",
+                "ExtendOtherCurvesBy",
+            ],
             // MEASURED `OffsetSrfCmd._sticky_distance`.
             Some(CommandId::OffsetSrf) => &["Distance"],
             // #502: "Remember the chosen value for the session". MEASURED (live): the next
