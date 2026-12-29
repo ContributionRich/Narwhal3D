@@ -25,6 +25,9 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("linux-native-build") {
         return linux_native_build::cli(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("linux-host-bundle") {
+        return linux_host_bundle::cli(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("gate-run") {
         std::process::exit(gate_runner::main(&args[1..]));
     }

@@ -2141,3 +2141,28 @@ fn put_native_host(app_root: &Path) {
         &fake_elf(&[], Some(h::OCCT_RUNPATH), None),
     );
 }
+
+#[test]
+fn assembler_preflights_the_staged_host_not_the_input_bundle() {
+    // The input host bundle has no geometry supervisor; the packaged one sits beside the
+    // staged host (NATIVE_COMPONENT_RELATIVE == the host's bin/). Preflighting the input
+    // bundle therefore refuses every real release (MEASURED in the first 0.5.0 dry run).
+    assert_eq!(
+        format!("{}/bin", crate::linux_native_host::HOST_ROOT_RELATIVE),
+        NATIVE_COMPONENT_RELATIVE
+    );
+    let source = include_str!("linux_assemble.rs");
+    let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+    let calls: Vec<usize> = code
+        .match_indices("probe_native_host(")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(calls.len(), 1, "one native-host preflight in assemble");
+    let staged = code.find("linux_native_host::stage(&host_bundle").unwrap();
+    assert!(calls[0] > staged, "preflight runs after the host is staged");
+    let call = &code[calls[0]..calls[0] + 80];
+    assert!(
+        call.contains("staged_host.join"),
+        "preflight targets the staged host: {call}"
+    );
+}
