@@ -524,3 +524,74 @@ fn rendered_draws_objects_in_their_own_colour() {
         "red objects drew red at only {red} of {px} px in Rendered"
     );
 }
+
+/// Wireframe silhouettes of moving objects do not stay behind at the old place while a
+/// Gumball move draws them moved (owner report): with everything moving (and the
+/// moved wires off) the pane is the empty scene's.
+#[test]
+fn a_wireframe_pane_mid_drag_leaves_no_silhouettes_behind() {
+    let Some(dev) = test_device() else { return };
+    let a = scene(8, false);
+    let cam = *a.scene.camera();
+    let empty = Renderer::new(&dev, viewport_format(&dev));
+    let bare = draw_gridless(&dev, &empty, &cam, Mode::Wireframe);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let still = draw_gridless(&dev, &r, &cam, Mode::Wireframe);
+    assert!(
+        differing(&bare, &still, 3) > 500,
+        "fixture: the scene shows"
+    );
+    r.draw_moved_wires = false;
+    r.set_moving(Some(DRAG));
+    let left = differing(&bare, &draw_gridless(&dev, &r, &cam, Mode::Wireframe), 3);
+    assert_eq!(left, 0, "{left} px of outline stayed behind");
+}
+
+/// Rendered shows an object's render material colour even when its display colour
+/// comes from its layer (owner report); Shaded keeps the display colour.
+#[test]
+fn rendered_uses_the_render_material_colour() {
+    let Some(dev) = test_device() else { return };
+    let mut a = scene(8, false);
+    a.scene.selected.clear();
+    {
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let layer = d.current_layer();
+        let mut t = d.begin("Gold");
+        let gold = t.add_material("Gold", [255, 200, 0, 255]).unwrap();
+        t.set_layer_material(layer, Some(gold)).unwrap();
+        t.commit();
+    }
+    let d = &a.history.authority.as_ref().unwrap().doc;
+    let rc = crate::authority::render_colors(d, &a.scene.doc);
+    assert_eq!(rc.len(), 8, "every object has the layer's material");
+    assert_eq!(
+        crate::authority::display_cache(d).unwrap().render_colors,
+        rc,
+        "the display cache carries them"
+    );
+    a.scene.doc.render_colors = rc;
+    a.sync();
+    let cam = *a.scene.camera();
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let gold = |img: &[u8]| {
+        img.chunks_exact(4)
+            .filter(|p| p[0] > 120 && p[1] > 80 && (p[0] as i32 - p[2] as i32) > 70)
+            .count()
+    };
+    let rendered = draw_gridless(&dev, &r, &cam, Mode::Rendered);
+    shot("rendered_material_gold", &cam, &rendered);
+    assert!(
+        gold(&rendered) > 500,
+        "gold at {} px in Rendered",
+        gold(&rendered)
+    );
+    let shaded = draw_gridless(&dev, &r, &cam, Mode::Shaded);
+    assert!(
+        gold(&shaded) < 50,
+        "Shaded keeps the display colour ({} gold px)",
+        gold(&shaded)
+    );
+}

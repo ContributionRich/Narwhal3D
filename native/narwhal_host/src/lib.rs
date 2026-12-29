@@ -962,7 +962,13 @@ impl Scene {
                 if wires && o.color[..3] == [0, 0, 0] {
                     return crate::ui::token("WIRE").map(|v| v as f32);
                 }
-                let c = o.color.map(|v| v as f32 / 255.0);
+                // A Rendered face shows the object's render material colour when it
+                // has one (OURS, owner report), whatever its display colour source.
+                let own = match (wires, mode == Mode::Rendered) {
+                    (false, true) => self.doc.render_colors.get(&o.id).copied(),
+                    _ => None,
+                };
+                let c = own.unwrap_or(o.color).map(|v| v as f32 / 255.0);
                 // Black (the default layer colour) would shade as a silhouette; faces fall
                 // back to a neutral material grey. MEASURED (parity pair select_kinds
                 // 01-made): today's Shaded (studio.sl) draws a face that looks straight at
@@ -1209,6 +1215,7 @@ impl Scene {
             wires: self.wires.clone(),
             selected: self.selected.clone(),
             face_colors: self.colors(mode, false),
+            render_colors: self.colors(Mode::Rendered, false),
             skip,
             outline_colors: wire_shaded.clone(),
             wire_wireframe: hide(self.colors(Mode::Wireframe, true)),

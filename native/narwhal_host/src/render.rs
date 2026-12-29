@@ -298,6 +298,14 @@ struct Vertex {
     pos: [f32; 3],
     normal: [f32; 3],
     color: [f32; 4],
+    /// The face's Rendered colour (sRGB bytes): the object's render material colour,
+    /// else its display colour ([`crate::document::Document::render_colors`]).
+    render: [u8; 4],
+}
+
+/// `c` as the bytes of [`Vertex::render`].
+fn rgba8(c: [f32; 4]) -> [u8; 4] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 #[repr(C)]
@@ -404,18 +412,18 @@ fn line(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>) -> L {
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
   return out(to_linear(v.color.rgb), v.color.a * cov);
 }
-struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32> };
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
-  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; return o;
+struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32>, @location(3) render: vec4<f32> };
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>, @location(3) rc: vec4<f32>) -> V {
+  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; o.render = rc; return o;
 }
 // A Gumball drag's moved preview: the unmoved display triangles under `u.model`, so a
 // pointer move rewrites one matrix instead of rebuilding and uploading the selection.
-@vertex fn vs_model(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
+@vertex fn vs_model(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>, @location(3) rc: vec4<f32>) -> V {
   var o: V;
   let w = (u.model * vec4<f32>(p, 1.0)).xyz;
   o.pos = u.view_proj * vec4<f32>(w, 1.0);
   o.normal = (u.normal_model * vec4<f32>(n, 0.0)).xyz;
-  o.color = c; o.world = w; return o;
+  o.color = c; o.world = w; o.render = rc; return o;
 }
 // Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
 // when the target cannot encode (a non-sRGB surface): the shader encodes instead.
@@ -488,7 +496,7 @@ fn lit(v: V) -> vec4<f32> {
 // old single-white Rendered ignored the object's colour.
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
+  return out(to_linear(v.render.rgb) * (0.35 + 0.65 * l), v.color.a);
 }
 // A moved object's faces in a Ghosted / X-Ray pane: lit, at most that mode's alpha.
 @fragment fn fs_lit_ghosted(v: V) -> @location(0) vec4<f32> {
@@ -1115,7 +1123,8 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
+        let attrs =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Unorm8x4];
         // `write_glass`: a blended pipeline that still writes depth (X-Ray faces, drawn
         // sorted back to front, so nearer faces blend over farther ones).
         let blended_vs = |vs: &str,
@@ -1824,6 +1833,7 @@ impl Renderer {
             &self.selected_outline,
             self.moving.is_some(),
             wireframe,
+            &self.selected_owner,
         )
     }
 
@@ -1843,6 +1853,7 @@ impl Renderer {
             &mut self.hull_cache,
             origin,
             shaded,
+            colors,
             colors,
             skip,
             &self.selected_owner,
@@ -2008,6 +2019,7 @@ impl Renderer {
                     pos: f32v(preview.positions[i as usize], self.origin),
                     normal: [n[0] as f32, n[1] as f32, n[2] as f32],
                     color,
+                    render: rgba8(color),
                 });
             }
         }
@@ -2395,6 +2407,7 @@ impl Renderer {
                                 pos: [0, 1, 2].map(|k| p[k] + d[k] * lift),
                                 normal: [0.0; 3],
                                 color: [0.0, 0.0, 0.0, 1.0],
+                                render: [0, 0, 0, 255],
                             });
                         }
                     }
@@ -2555,6 +2568,7 @@ impl Renderer {
                                 pos: f32v(*p, o),
                                 normal: [0., 0., 1.],
                                 color: [0., 0., 0., *a as f32],
+                                render: [0; 4],
                             })
                             .collect();
                         Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
@@ -2838,6 +2852,7 @@ fn pane_silhouettes(
     outline: &OutlineCache,
     selected: &[SelectedOutline],
     moving: bool,
+    selected_owner: &[bool],
 ) -> Vec<PaneSilhouette> {
     let mut jobs: Vec<(SilhouetteKey, SilhouetteSig, &Camera, Mode)> = Vec::new();
     for (cam, mode) in panes {
@@ -2859,6 +2874,7 @@ fn pane_silhouettes(
                                 selected,
                                 moving,
                                 mode == Mode::Wireframe,
+                                selected_owner,
                             ),
                             [0, 1, 2].map(|k| (e[k] - origin[k]) as f32),
                             cam.forward().map(|v| v as f32),
@@ -2901,10 +2917,15 @@ fn silhouette_groups_of<'a>(
     selected: &'a [SelectedOutline],
     moving: bool,
     wireframe: bool,
+    selected_owner: &[bool],
 ) -> Vec<SilhouetteGroup<'a>> {
     let mut groups = Vec::new();
     if wireframe {
-        for o in &outline.order {
+        // While a Gumball move draws the selection moved, its outline would stay
+        // behind at the old place: the moving objects' silhouettes are left out (their
+        // moved wires show them), as the selected silhouettes are. OURS (owner report).
+        let moved = |o: u32| moving && selected_owner.get(o as usize).copied().unwrap_or(false);
+        for o in outline.order.iter().filter(|&&o| !moved(o)) {
             groups.push((&outline.owners[o].closed[..], WIREFRAME_SILHOUETTE, false));
         }
         groups.push((&outline.across[..], WIREFRAME_SILHOUETTE, false));
@@ -3290,6 +3311,7 @@ fn selected_outline_groups(
                         pos: f32v(shaded.positions[i as usize], origin),
                         normal: [n[0] as f32, n[1] as f32, n[2] as f32],
                         color,
+                        render: rgba8(color),
                     }
                 })
             })
@@ -3386,6 +3408,7 @@ fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> 
                     pos: f32v(p, origin),
                     normal: [0.0; 3],
                     color: c,
+                    render: rgba8(c),
                 });
             }
         }
@@ -3403,6 +3426,8 @@ pub struct UploadInput {
     pub selected: Vec<u32>,
     /// Per object: face colour in the renderer's display mode.
     pub face_colors: Vec<[f32; 4]>,
+    /// Per object: face colour in a Rendered pane (render material, else display).
+    pub render_colors: Vec<[f32; 4]>,
     /// Per object: faces left out (Pictures, a drag's hidden objects).
     pub skip: Vec<bool>,
     /// Per object: the selected outline's colour.
@@ -3465,6 +3490,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         i.origin,
         &i.shaded,
         &i.face_colors,
+        &i.render_colors,
         &i.skip,
         &selected_owner,
     );
@@ -3476,7 +3502,14 @@ pub fn build(job: BuildJob) -> SceneBuild {
         &i.outline_colors,
         i.origin,
     );
-    let mut silhouettes = pane_silhouettes(&i.panes, i.origin, &outline, &selected_outline, moving);
+    let mut silhouettes = pane_silhouettes(
+        &i.panes,
+        i.origin,
+        &outline,
+        &selected_outline,
+        moving,
+        &selected_owner,
+    );
     let wires = wires_part(
         &i.wires,
         &i.wire_shaded,
@@ -3804,12 +3837,14 @@ pub struct ScenePart {
 
 /// The faces of `shaded` for upload (the opaque unselected first, then the opaque
 /// selected; glass apart), updating the outline and shadow caches.
+#[allow(clippy::too_many_arguments)]
 fn scene_part(
     outline: &mut OutlineCache,
     hull: &mut crate::shadow::HullCache,
     origin: P3,
     shaded: &Shaded,
     colors: &[[f32; 4]],
+    render: &[[f32; 4]],
     skip: &[bool],
     selected_owner: &[bool],
 ) -> ScenePart {
@@ -3827,12 +3862,17 @@ fn scene_part(
             continue;
         }
         let c = tinted(owner_color(colors, shaded.owner[k]), shaded.tint.get(k));
+        let rc = match render.get(shaded.owner[k] as usize) {
+            Some(&r) => rgba8(tinted(r, shaded.tint.get(k))),
+            None => rgba8(c),
+        };
         let tri = t.map(|i| {
             let n = shaded.normals[i as usize];
             Vertex {
                 pos: f32v(shaded.positions[i as usize], origin),
                 normal: [n[0] as f32, n[1] as f32, n[2] as f32],
                 color: c,
+                render: rc,
             }
         });
         if c[3] < 1.0 {
@@ -4579,6 +4619,7 @@ mod selected_outline_tests {
                             pos: f32v(shaded.positions[i as usize], origin),
                             normal: [n[0] as f32, n[1] as f32, n[2] as f32],
                             color,
+                            render: rgba8(color),
                         }
                     })
                 })
