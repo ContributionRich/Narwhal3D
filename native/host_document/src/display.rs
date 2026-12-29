@@ -82,6 +82,12 @@ pub enum DisplayGeometry {
     Points(Vec<[f64; 3]>),
     /// Text, a leader, a dimension or a text dot: its text and placement.
     Annotation(Annotation),
+    /// A hatch: its plane (origin, x axis, y axis) and its boundary loops, each with
+    /// whether it is an outer loop, as exact curves.
+    Hatch {
+        plane: [[f64; 3]; 3],
+        loops: Vec<(bool, NurbsCurve)>,
+    },
     /// Not displayable yet; named by its openNURBS class (never silently dropped).
     Unsupported(String),
 }
@@ -231,6 +237,16 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
     }
     let out = match r.u32()? {
         1 => DisplayGeometry::Curve(r.curve()?),
+        8 => {
+            let plane = [r.p3()?, r.p3()?, r.p3()?];
+            let n = r.count(1)?;
+            let mut loops = Vec::with_capacity(n);
+            for _ in 0..n {
+                let outer = r.u8()? != 0;
+                loops.push((outer, r.curve()?));
+            }
+            DisplayGeometry::Hatch { plane, loops }
+        }
         6 => DisplayGeometry::Surface(r.surface()?),
         2 => {
             let nf = r.count(1)?;

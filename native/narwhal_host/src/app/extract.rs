@@ -27,6 +27,28 @@ fn done(a: &mut App, msg: String, changed: bool) -> Changed {
 impl App {
     /// An exact solid's control points: each face of its native master in NURBS form
     /// (host_document's exact display), u-major per face.
+    /// Each exact face's control net (CV counts and points, u-major).
+    fn master_face_nets(&self, id: hd::Id) -> Option<Vec<([usize; 2], Vec<P3>)>> {
+        let d = &self.history.authority.as_ref()?.doc;
+        let hd::display::DisplayGeometry::Brep { faces, .. } = d.display(id).ok()? else {
+            return None;
+        };
+        (!faces.is_empty()).then(|| {
+            faces
+                .iter()
+                .map(|f| {
+                    let s = &f.surface;
+                    let pts = s
+                        .cvs
+                        .chunks_exact(4)
+                        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                        .collect();
+                    (s.count, pts)
+                })
+                .collect()
+        })
+    }
+
     fn master_face_points(&self, id: hd::Id) -> Option<Vec<P3>> {
         let d = &self.history.authority.as_ref()?.doc;
         let hd::display::DisplayGeometry::Brep { faces, .. } = d.display(id).ok()? else {
@@ -113,23 +135,22 @@ impl App {
                     polylines += 1;
                 }
                 Some(Geometry::Brep { faces, .. }) if !faces.is_empty() => {
-                    // NurbsSurface.Points: u-major, as the CVs are stored.
-                    let vertices: Vec<[f64; 3]> = faces
+                    // NurbsSurface.Points: u-major, as the CVs are stored; the mesh
+                    // has a quad (two triangles) per control-net cell.
+                    let nets = faces
                         .iter()
-                        .flat_map(|f| f.surface.cvs.chunks_exact(4).map(euclid))
+                        .map(|f| {
+                            let pts = f.surface.cvs.chunks_exact(4).map(euclid).collect();
+                            (f.surface.count, pts)
+                        })
                         .collect();
-                    out.push(Geometry::Mesh {
-                        vertices,
-                        triangles: Vec::new(),
-                    });
+                    out.push(net_mesh(nets));
                     attrs.extend(self.history.named("Mesh", [layer]));
                     meshes += 1;
                 }
-                Some(Geometry::Solid(_)) if self.master_face_points(id).is_some() => {
-                    out.push(Geometry::Mesh {
-                        vertices: self.master_face_points(id).expect("checked"),
-                        triangles: Vec::new(),
-                    });
+                // A solid: one mesh holding every face's control net.
+                Some(Geometry::Solid(_)) if self.master_face_nets(id).is_some() => {
+                    out.push(net_mesh(self.master_face_nets(id).expect("checked")));
                     attrs.extend(self.history.named("Mesh", [layer]));
                     meshes += 1;
                 }
@@ -471,14 +492,25 @@ mod tests {
         a.sync();
         let n = a.scene.doc.objects.len();
         typed(&mut a, "ExtractControlPolygon\n");
-        // A vertex-only mesh is not a valid ON_Mesh (openNURBS needs a face), so the
-        // native document refuses it by name; nothing is added.
+        // Every face's control net as one mesh (two triangles per net cell): the
+        // 6 planar faces' 2x2 nets, 24 vertices and 12 triangles.
         assert!(
-            said(&a, "ExtractControlPolygon: a mesh needs vertices and faces"),
+            said(
+                &a,
+                "ExtractControlPolygon: created 1 mesh(es) from surface(s)"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
-        assert_eq!(a.scene.doc.objects.len(), n);
+        assert_eq!(a.scene.doc.objects.len(), n + 1);
+        let Geometry::Mesh {
+            vertices,
+            triangles,
+        } = &a.scene.doc.objects[n].geometry
+        else {
+            panic!("a mesh")
+        };
+        assert_eq!((vertices.len(), triangles.len()), (24, 12));
     }
 
     /// ClearUndo (Python ClearUndoCmd): nothing to clear asks nothing; Enter keeps the
@@ -503,5 +535,28 @@ mod tests {
         );
         assert!(!a.history.can_undo() && !a.history.can_redo());
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+}
+
+/// Control nets (CV counts, u-major points) as one mesh: two triangles per net cell.
+pub(super) fn net_mesh(nets: Vec<([usize; 2], Vec<P3>)>) -> Geometry {
+    let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+    for ([nu, nv], pts) in nets {
+        if pts.len() != nu * nv {
+            continue;
+        }
+        let base = vertices.len() as u32;
+        let at = |i: usize, j: usize| base + (i * nv + j) as u32;
+        for i in 0..nu.saturating_sub(1) {
+            for j in 0..nv.saturating_sub(1) {
+                triangles.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+                triangles.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+        vertices.extend(pts);
+    }
+    Geometry::Mesh {
+        vertices,
+        triangles,
     }
 }

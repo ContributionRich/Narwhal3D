@@ -99,7 +99,8 @@ pub(super) struct Pending {
     cumulative: bool,
     /// BoundingBox `Output`: "Solids", "Curves" or "Meshes".
     output: &'static str,
-    /// RemoveFromGroup `Copy`.
+    /// RemoveFromGroup, Intersect and ReducePolyline `Copy` (ReducePolyline: Yes adds
+    /// the reduced polylines and keeps the input).
     copy: bool,
     /// Angle `TwoObjects`.
     two_objects: bool,
@@ -135,6 +136,9 @@ pub(super) struct Pending {
     value_for: Option<&'static str>,
     /// Length `SelChain`: picking the chain's curve, with its options.
     chain: Option<super::sel_chain::Options>,
+    /// ChangeDegree `Deformable` (Yes: simple interior knots, the shape may change;
+    /// No: a raise keeps the exact geometry).
+    deformable: bool,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -172,6 +176,7 @@ impl Tool {
             self,
             Tool::Area
                 | Tool::BoundingBox
+                | Tool::Rebuild
                 | Tool::AddToGroup
                 | Tool::RemoveFromGroup
                 | Tool::SetGroupName
@@ -216,6 +221,7 @@ impl Pending {
             subcrv_span: None,
             value_for: None,
             chain: None,
+            deformable: false,
         }
     }
 }
@@ -799,19 +805,43 @@ impl App {
             ][n.min(3)],
             Tool::AddToGroup if p.second => "Select group:",
             Tool::AddToGroup => "Select objects to add to group:",
-            Tool::RemoveFromGroup if p.second => "Select objects to remove from group:",
-            Tool::RemoveFromGroup => "Select group or type its name:",
+            // Both steps take the Copy option; the prompt shows it.
+            Tool::RemoveFromGroup => {
+                let what = if p.second {
+                    "Select objects to remove from group"
+                } else {
+                    "Select group or type its name"
+                };
+                let t = format!("{what} ( Copy={} ):", if p.copy { "Yes" } else { "No" });
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
             Tool::SetGroupName if p.second => "New group name:",
             Tool::SetGroupName => "Select groups to name:",
             Tool::UngroupAll => "",
             Tool::Rebuild => "Select curves or surfaces to rebuild:",
-            Tool::ChangeDegree if p.second => "Degree:",
+            // The prompt names its default: the first curve's current degree (Enter
+            // keeps it), so the step never waits behind a bare "Degree:".
+            Tool::ChangeDegree if p.second => {
+                let deformable = if p.deformable { "Yes" } else { "No" };
+                let t = match self.change_degree_default() {
+                    Some(d) => format!("Degree <{d}> ( Deformable={deformable} ):"),
+                    None => format!("Degree ( Deformable={deformable} ):"),
+                };
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
             Tool::ChangeDegree => "Select the objects:",
             // NEW (OURS prompts, #1210).
             Tool::ReducePolyline if p.second => {
                 let tolerance = fmt_g(self.document_tolerance(), 6);
+                let copy = if p.copy { "Yes" } else { "No" };
                 self.sync();
-                self.hud.cmd.message(format!("Tolerance <{tolerance}>:"));
+                self.hud
+                    .cmd
+                    .message(format!("Tolerance <{tolerance}> ( Copy={copy} ):"));
                 return;
             }
             Tool::ReducePolyline => "Select polylines to reduce:",
@@ -831,8 +861,18 @@ impl App {
             Tool::Project if p.second => "Target surface:",
             Tool::Project => "Object:",
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
-            Tool::ExtractControlPolygon => "Select curves or surfaces:",
-            Tool::ExtractPt => "Select curves, surfaces, or meshes:",
+            // The prompt shows the OutputLayer option it takes (Current or Input).
+            Tool::ExtractControlPolygon | Tool::ExtractPt => {
+                let what = if p.tool == Tool::ExtractPt {
+                    "Select curves, surfaces, or meshes"
+                } else {
+                    "Select curves or surfaces"
+                };
+                let t = format!("{what} ( OutputLayer={} ):", p.output_layer);
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
             Tool::Domain => "Select curve or surface ( SubCrv ):",
             Tool::Hatch => "Select closed planar curves:",
             Tool::VolumeMoments => {
@@ -1447,18 +1487,46 @@ impl App {
                 self.sync();
                 return quiet();
             }
+            // Copy before the group name, which any other text is.
+            (Tool::RemoveFromGroup, _) if option_parts(&text).0.eq_ignore_ascii_case("Copy") => {
+                let p = self.tooling.as_mut().expect("running");
+                p.copy = match option_parts(&text).1.map(|v| v.to_ascii_lowercase()) {
+                    Some(v) => matches!(v.as_str(), "yes" | "true" | "on"),
+                    None => !p.copy,
+                };
+                self.ask_tool();
+                return quiet();
+            }
             (Tool::RemoveFromGroup, false) if !text.is_empty() => {
                 return self.tool_group_target(GroupTarget::Name(text))
             }
+            (Tool::ChangeDegree, true) if yes_no_option(&text, "deformable").is_some() => {
+                let p = self.tooling.as_mut().expect("running");
+                p.deformable = yes_no_option(&text, "deformable").expect("checked")(p.deformable);
+                self.ask_tool();
+                return quiet();
+            }
             (Tool::ChangeDegree, true) => {
+                // Enter takes the default the prompt shows (the first curve's degree);
+                // with no curve to read one from, an empty answer cancels.
+                let default = self.change_degree_default();
                 let p = self.tooling.take().expect("running");
-                if text.is_empty() {
-                    // Python: an empty answer at a fixed prompt cancels.
-                    self.hud.cmd.message("ChangeDegree cancelled".to_string());
-                    self.sync();
-                    return quiet();
-                }
+                let text = match (text.is_empty(), default) {
+                    (false, _) => text,
+                    (true, Some(d)) => d.to_string(),
+                    (true, None) => {
+                        self.hud.cmd.message("ChangeDegree cancelled".to_string());
+                        self.sync();
+                        return quiet();
+                    }
+                };
                 return self.change_degree(p, &text);
+            }
+            (Tool::ReducePolyline, true) if yes_no_option(&text, "copy").is_some() => {
+                let p = self.tooling.as_mut().expect("running");
+                p.copy = yes_no_option(&text, "copy").expect("checked")(p.copy);
+                self.ask_tool();
+                return quiet();
             }
             (Tool::ReducePolyline, true) => {
                 let tolerance = if text.is_empty() {
@@ -1474,7 +1542,7 @@ impl App {
                     return quiet();
                 };
                 let p = self.tooling.take().expect("running");
-                return self.reduce_polylines(&p.objects, tolerance);
+                return self.reduce_polylines(&p.objects, tolerance, p.copy);
             }
             (Tool::SetGroupName, true) => {
                 let p = self.tooling.take().expect("running");
@@ -1505,14 +1573,6 @@ impl App {
                 let p = self.tooling.as_mut().expect("running");
                 p.typed_group = Some(m[0]);
                 p.second = true;
-                self.ask_tool();
-                return quiet();
-            }
-            (Tool::RemoveFromGroup, _) if option_parts(&text).0.eq_ignore_ascii_case("Copy") => {
-                p.copy = match option_parts(&text).1.map(|v| v.to_ascii_lowercase()) {
-                    Some(v) => matches!(v.as_str(), "yes" | "true" | "on"),
-                    None => !p.copy,
-                };
                 self.ask_tool();
                 return quiet();
             }
@@ -2630,6 +2690,17 @@ impl App {
     /// `increase_degree`, `NurbsCurve.IncreaseDegree`'s piecewise-Bezier elevation) or a
     /// tolerance-checked lowering (pure_core `lower_degree_approx`) at the document
     /// tolerance; every changed curve keeps its id, ONE Undo step.
+    /// The degree ChangeDegree offers by default: the first chosen curve's current one.
+    fn change_degree_default(&self) -> Option<usize> {
+        let p = self.tooling.as_ref()?;
+        p.objects
+            .iter()
+            .find_map(|id| match self.geometry_of(*id)? {
+                Geometry::Curve(c) => Some(c.order - 1),
+                _ => None,
+            })
+    }
+
     fn change_degree(&mut self, p: Pending, answer: &str) -> Changed {
         let degree: Option<f64> = answer.trim().parse().ok();
         let say = |a: &mut App, m: &str| {
@@ -2667,7 +2738,33 @@ impl App {
                 continue;
             };
             let current = c.order - 1;
-            if current == target {
+            if p.deformable && current != target {
+                // Deformable=Yes: simple (uniform) interior knots at the new degree,
+                // as many control points as before (at least degree + 1); the shape
+                // may change, by the reported deviation.
+                use narwhal_pure_core::rebuild_curve as rb;
+                let n = (c.cvs.len() / 4).max(target + 1);
+                match rb::rebuild_curve(
+                    c.order, &c.knots, &c.cvs, c.rational, n, target, false, tol,
+                ) {
+                    Ok(r) => {
+                        lines.push(format!(
+                            "{name}: degree {current} -> {target} (Deformable), max deviation {}",
+                            fmt_g(r.deviation, 6)
+                        ));
+                        new.push((
+                            id.0,
+                            Geometry::Curve(NurbsCurve {
+                                order: r.order,
+                                knots: r.knots,
+                                cvs: r.cvs,
+                                rational: false,
+                            }),
+                        ));
+                    }
+                    Err(e) => lines.push(format!("{name}: ChangeDegree: {e}")),
+                }
+            } else if current == target {
                 lines.push(format!(
                     "{name}: already degree {current} (nothing to raise)"
                 ));
@@ -2777,7 +2874,7 @@ impl App {
     /// ReducePolyline (#1210): the vertices within `tolerance` of the simplified path go
     /// (`narwhal_pure_core::reduce_polyline`). The ones that stay keep their exact control
     /// points and knots, and every changed polyline keeps its id. ONE Undo step.
-    fn reduce_polylines(&mut self, ids: &[hd::Id], tolerance: f64) -> Changed {
+    fn reduce_polylines(&mut self, ids: &[hd::Id], tolerance: f64, copy: bool) -> Changed {
         use narwhal_pure_core::reduce_polyline::{reduce_polyline, Reduction};
         let mut lines = Vec::new();
         let mut new: Vec<([u8; 16], Geometry)> = Vec::new();
@@ -2828,7 +2925,19 @@ impl App {
             }
         }
         let changed = new.len();
-        if changed > 0 {
+        if changed > 0 && copy {
+            // Copy=Yes: the reduced polylines are new objects (ONE Undo step).
+            let made = new.iter().map(|(_, g)| g.clone()).collect();
+            let r = self
+                .history
+                .add_all(&mut self.scene.doc, made, crate::edit::DEFAULT_COLOR);
+            self.scene.rebuild();
+            if let Err(e) = r {
+                self.hud.cmd.message(format!("ReducePolyline: {e}"));
+                self.sync();
+                return quiet();
+            }
+        } else if changed > 0 {
             let names: Vec<String> = self
                 .scene
                 .doc
@@ -4009,5 +4118,20 @@ mod tests {
             &a,
             "Rebuild: Degree must be a whole number of at least 1"
         ));
+    }
+}
+
+/// A typed `Name[=Yes|No]` option (bare toggles), case-insensitive.
+fn yes_no_option(text: &str, name: &str) -> Option<fn(bool) -> bool> {
+    let t = text.trim().to_ascii_lowercase().replace(' ', "");
+    let (w, v) = t.split_once('=').unwrap_or((&t, ""));
+    if w != name {
+        return None;
+    }
+    match v {
+        "" => Some(|b| !b),
+        "yes" => Some(|_| true),
+        "no" => Some(|_| false),
+        _ => None,
     }
 }

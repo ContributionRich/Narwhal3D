@@ -10,7 +10,9 @@
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
-use narwhal_host_document::annotation::{AnnotationPlane, DimensionKind, HatchSettings};
+use narwhal_host_document::annotation::{
+    AnnotationPlane, DimensionKind, HatchSettings, SOLID_PATTERN,
+};
 use narwhal_pure_core::dim_ordinate::{
     select_ordinate_axis, CPlaneFrame, OrdinateAxis, OrdinateDatumMode,
 };
@@ -242,7 +244,13 @@ impl App {
             return;
         }
         if p.kind == Kind::Paraboloid {
-            let t = App::parab_ask_text(n, p.parab);
+            let mut t = App::parab_ask_text(n, p.parab);
+            // Vertex mode knows the focal distance once the focus is picked.
+            if p.parab.vertex && n == 2 {
+                let d = [0, 1, 2].map(|i| p.points[1][i] - p.points[0][i]);
+                let f = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                t = format!("End of paraboloid, focus to vertex {}:", fmt_num(f));
+            }
             self.sync();
             self.hud.cmd.message(t);
             return;
@@ -567,6 +575,15 @@ impl App {
                         }
                     }
                 }
+                // Enter before two solids are chosen ends the command.
+                "" => {
+                    self.annotating = None;
+                    self.hud
+                        .cmd
+                        .message("Boolean2Objects cancelled".to_string());
+                    self.sync();
+                    return quiet();
+                }
                 "next" if p.objects.len() == 2 => return self.b2_next(),
                 "deleteinput" => {
                     p.delete = match value {
@@ -676,6 +693,13 @@ impl App {
             }
         }
         if line.trim().is_empty() {
+            // Paraboloid has no default point: Enter ends it rather than re-asking.
+            if p.kind == Kind::Paraboloid {
+                self.annotating = None;
+                self.hud.cmd.message("Paraboloid cancelled".to_string());
+                self.sync();
+                return quiet();
+            }
             if p.kind == Kind::DimCurveLength && p.leader && p.points.len() >= 2 {
                 return self.annotation_finish(None);
             }
@@ -920,32 +944,198 @@ impl App {
         self.hatch_of(&ids)
     }
 
-    /// The hatch of `ids`' curves (outer boundary first), Solid, rotation 0, scale 1;
-    /// ONE Undo step.
+    /// The chosen curves: ask the hatch options (Enter accepts them).
     pub(super) fn hatch_of(&mut self, ids: &[narwhal_host_document::Id]) -> Changed {
-        let curves: Vec<Geometry> = ids
-            .iter()
-            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
-            .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
-            .map(|o| o.geometry.clone())
-            .collect();
-        if curves.is_empty() {
+        let any_curve = ids.iter().any(|id| {
+            self.scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| o.id == id.0 && matches!(o.geometry, Geometry::Curve(_)))
+        });
+        if !any_curve {
             self.hud
                 .cmd
                 .message("Hatch: select closed planar curves".to_string());
             self.sync();
             return quiet();
         }
+        self.hatch_ask = Some(HatchAsk {
+            ids: ids.to_vec(),
+            ..HatchAsk::default()
+        });
+        self.prop_prompt = Some("Hatch");
+        self.hatch_prompt();
+        quiet()
+    }
+
+    fn hatch_prompt(&mut self) {
+        let Some(h) = &self.hatch_ask else { return };
+        let t = match h.pending {
+            Some("scale") => format!("Pattern scale <{}>:", fmt_num(h.scale)),
+            Some("rotation") => format!("Pattern rotation <{}>:", fmt_num(h.rotation)),
+            _ => format!(
+                "Hatch, Enter accepts ( Pattern={}  Scale={}  Rotation={}  CombineRegions={} ):",
+                h.pattern_name,
+                fmt_num(h.scale),
+                fmt_num(h.rotation),
+                if h.combine { "Yes" } else { "No" }
+            ),
+        };
+        self.sync();
+        self.hud.cmd.message(t);
+    }
+
+    /// A typed answer at the hatch options.
+    pub(super) fn hatch_input(&mut self, line: &str) -> Changed {
+        let t = line.trim().to_ascii_lowercase().replace(' ', "");
+        let mut h = self.hatch_ask.take().expect("hatch options");
+        let num = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite());
+        if let Some(which) = h.pending.take() {
+            match (which, t.is_empty(), num(&t)) {
+                (_, true, _) => {}
+                ("scale", _, Some(v)) if v > 0.0 => h.scale = v,
+                ("rotation", _, Some(v)) => h.rotation = v,
+                _ => {
+                    self.hud.cmd.message(format!(
+                        "Hatch: {which} must be a number{}",
+                        if which == "scale" { " above 0" } else { "" }
+                    ));
+                    h.pending = Some(which);
+                }
+            }
+            self.hatch_ask = Some(h);
+            self.hatch_prompt();
+            return quiet();
+        }
+        if t.is_empty() {
+            self.prop_prompt = None;
+            return self.hatch_make(h);
+        }
+        let (word, value) = t.split_once('=').unwrap_or((&t, ""));
+        let names = self.hatch_pattern_names();
+        match word {
+            "pattern" if value.is_empty() => {
+                // Bare: the next pattern of the document (Solid first).
+                let k = names
+                    .iter()
+                    .position(|(_, n)| *n == h.pattern_name)
+                    .unwrap_or(0);
+                let (id, n) = names[(k + 1) % names.len()].clone();
+                (h.pattern, h.pattern_name) = (id, n);
+            }
+            "pattern" => match names.iter().find(|(_, n)| n.eq_ignore_ascii_case(value)) {
+                Some((id, n)) => (h.pattern, h.pattern_name) = (*id, n.clone()),
+                None => self
+                    .hud
+                    .cmd
+                    .message(format!("Hatch: no hatch pattern named \"{value}\"")),
+            },
+            "scale" | "rotation" if value.is_empty() => {
+                h.pending = Some(if word == "scale" { "scale" } else { "rotation" })
+            }
+            "scale" => match num(value).filter(|v| *v > 0.0) {
+                Some(v) => h.scale = v,
+                None => self
+                    .hud
+                    .cmd
+                    .message("Hatch: scale must be a number above 0".to_string()),
+            },
+            "rotation" => match num(value) {
+                Some(v) => h.rotation = v,
+                None => self
+                    .hud
+                    .cmd
+                    .message("Hatch: rotation must be a number".to_string()),
+            },
+            "combineregions" => {
+                h.combine = match value {
+                    "yes" => true,
+                    "no" => false,
+                    _ => !h.combine,
+                }
+            }
+            _ => self
+                .hud
+                .cmd
+                .message(format!("Unknown answer \"{}\"", line.trim())),
+        }
+        self.hatch_ask = Some(h);
+        self.hatch_prompt();
+        quiet()
+    }
+
+    /// The document's hatch patterns by name, Solid first.
+    fn hatch_pattern_names(&self) -> Vec<(narwhal_host_document::Id, String)> {
+        let mut v = vec![(SOLID_PATTERN, "Solid".to_string())];
+        if let Some(a) = self.history.authority.as_ref() {
+            for p in a.doc.hatch_patterns() {
+                if p.id != SOLID_PATTERN {
+                    v.push((p.id, p.name.replace(' ', "_")));
+                }
+            }
+        }
+        v
+    }
+
+    /// The hatch of the chosen curves, region by region (containment, any pick order);
+    /// one hatch, or one per region, as ONE Undo step.
+    fn hatch_make(&mut self, h: HatchAsk) -> Changed {
+        let curves: Vec<Geometry> = h
+            .ids
+            .iter()
+            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
+            .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
+            .map(|o| o.geometry.clone())
+            .collect();
+        let settings = HatchSettings {
+            pattern: h.pattern,
+            rotation: h.rotation.to_radians(),
+            scale: h.scale,
+        };
         let made = (|| {
+            let samples: Vec<Vec<[f64; 3]>> = curves
+                .iter()
+                .map(|g| match g {
+                    Geometry::Curve(c) => {
+                        let mut p = crate::tess::sample_curve(c, 0.0);
+                        p.pop();
+                        p
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
+            let regions = super::hatch_regions::regions(&samples);
+            if regions.is_empty() {
+                return Err("a hatch boundary must be a closed planar curve".to_string());
+            }
             let archives = curves
                 .iter()
                 .map(crate::authority::encode)
                 .collect::<Result<Vec<_>, _>>()?;
+            let groups: Vec<Vec<(&[u8], bool)>> = regions
+                .iter()
+                .map(|(o, holes)| {
+                    std::iter::once((&archives[*o][..], true))
+                        .chain(holes.iter().map(|k| (&archives[*k][..], false)))
+                        .collect()
+                })
+                .collect();
+            let groups = if h.combine {
+                vec![groups.concat()]
+            } else {
+                groups
+            };
             self.ensure_authority()?;
             let a = self.history.authority.as_mut().ok_or("no document")?;
-            let refs: Vec<&[u8]> = archives.iter().map(|b| &b[..]).collect();
-            a.step("Hatch", |tx| tx.add_hatch(&refs, &HatchSettings::default()))
-                .map(|_| "Created hatch (Solid)".to_string())
+            let n = groups.len();
+            a.step("Hatch", |tx| {
+                for g in &groups {
+                    tx.add_hatch_loops(g, &settings)?;
+                }
+                Ok(())
+            })
+            .map(|_| format!("Created {n} hatch(es) ({})", h.pattern_name))
         })()
         .map_err(|e: String| format!("Hatch: {e}"));
         self.finish_annotation_edit(made)
@@ -1170,13 +1360,18 @@ mod tests {
         let circle = a.scene.doc.objects[k as usize].id_string();
         let n = undos(&a);
         typed(&mut a, &format!("{circle}\n\n"));
+        // The options step (Pattern, Scale, Rotation, CombineRegions); Enter accepts.
+        assert!(a
+            .prompt()
+            .starts_with("Hatch, Enter accepts ( Pattern=Solid"));
+        typed(&mut a, "\n");
         assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         assert_eq!(info(&a, newest(&a)).kind, K::Hatch);
         typed(&mut a, "Hatch\n\n");
         assert_eq!(last(&a), "Hatch cancelled");
         a.scene.selected = vec![k];
         let n = undos(&a);
-        typed(&mut a, "Hatch\n");
+        typed(&mut a, "Hatch\n\n");
         assert_eq!(undos(&a), n + 1, "{}", last(&a));
         let i = info(&a, newest(&a));
         assert_eq!(
@@ -1439,4 +1634,38 @@ mod tests {
         assert!((j.measurement - 8.0).abs() < 1e-12, "{}", j.measurement);
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// Hatch's options while it asks them (OURS defaults: Solid, scale 1, rotation 0,
+/// CombineRegions=No -- one hatch per region).
+#[derive(Clone, Debug)]
+pub(super) struct HatchAsk {
+    pub ids: Vec<narwhal_host_document::Id>,
+    pub pattern: narwhal_host_document::Id,
+    pub pattern_name: String,
+    pub scale: f64,
+    /// Degrees.
+    pub rotation: f64,
+    pub combine: bool,
+    /// A bare Scale/Rotation asks its value next.
+    pub pending: Option<&'static str>,
+}
+
+impl Default for HatchAsk {
+    fn default() -> Self {
+        HatchAsk {
+            ids: Vec::new(),
+            pattern: SOLID_PATTERN,
+            pattern_name: "Solid".into(),
+            scale: 1.0,
+            rotation: 0.0,
+            combine: false,
+            pending: None,
+        }
+    }
+}
+
+fn fmt_num(v: f64) -> String {
+    let s = format!("{v:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
