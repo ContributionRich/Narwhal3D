@@ -34,6 +34,11 @@ pub const DIST_REQUIRED: [&str; 4] = [
     "libnarwhal_geometry_core.dylib",
     "occt/libTKernel.dylib",
 ];
+/// Data folders the host reads at run time, under `Contents/Resources` (the host looks
+/// for `Resources/narwhal3d/icons` beside its `MacOS` folder, `narwhal_host::packaged`).
+/// MEASURED (0.5.0 DMGs): a bundle without the icon folder drew every toolbar button
+/// without its icon, so verify refuses one that is missing or holds no PNG.
+pub const RESOURCE_DATA: [&str; 1] = ["narwhal3d/icons"];
 const SYSTEM_PREFIXES: [&str; 2] = ["/usr/lib/", "/System/Library/"];
 /// Host-private path markers refused in every bundle byte (`--forbid` adds more, and the
 /// assembling user's HOME is always added). Container build roots such as `/work/out` are
@@ -393,6 +398,30 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
         return Err("PkgInfo is not APPL????".into());
     }
     check_icns(file(&format!("Resources/{ICON}.icns"))?)?;
+    let mut data_files = 0;
+    for dir in RESOURCE_DATA {
+        let prefix = format!("{c}/Resources/{dir}/");
+        let mut pngs = 0;
+        for (path, e) in tree.range(prefix.clone()..) {
+            if !path.starts_with(&prefix) {
+                break;
+            }
+            if let Entry::File { data, .. } = e {
+                data_files += 1;
+                if path.ends_with(".png") {
+                    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+                        return Err(format!("{path}: not a PNG"));
+                    }
+                    pngs += 1;
+                }
+            }
+        }
+        if pngs == 0 {
+            return Err(format!(
+                "Contents/Resources/{dir} is missing or holds no PNG (toolbar icons)"
+            ));
+        }
+    }
     let resources_bytes = file("_CodeSignature/CodeResources")?;
     let resources =
         plist_parse(std::str::from_utf8(resources_bytes).map_err(|_| "CodeResources not UTF-8")?)?;
@@ -561,6 +590,10 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
     ));
     report.push(format!("{sealed} nested files sealed by CodeResources; Info.plist and CodeResources bound to the main executable"));
     report.push(format!(
+        "{data_files} data files in Contents/Resources/{}",
+        RESOURCE_DATA.join(", ")
+    ));
+    report.push(format!(
         "Info.plist {BUNDLE_ID} {short}, minimum macOS {deployment}; no host path markers"
     ));
     Ok(report)
@@ -671,7 +704,14 @@ fn write(p: &Path, d: &[u8], mode: u32) -> R<()> {
 }
 
 /// Lay out the unsigned bundle at `app` from `dist`.
-pub fn stage_app(dist: &Path, arch: &str, version: &str, icon_png: &[u8], app: &Path) -> R<()> {
+pub fn stage_app(
+    dist: &Path,
+    arch: &str,
+    version: &str,
+    icon_png: &[u8],
+    data_root: &Path,
+    app: &Path,
+) -> R<()> {
     use std::os::unix::fs::PermissionsExt;
     let (triple, _) = arch_triple(arch)?;
     for f in DIST_REQUIRED {
@@ -716,6 +756,25 @@ pub fn stage_app(dist: &Path, arch: &str, version: &str, icon_png: &[u8], app: &
         &icns(icon_png)?,
         0o644,
     )?;
+    for dir in RESOURCE_DATA {
+        let src = data_root.join(dir);
+        let mut t = Tree::new();
+        read_tree(&src, "", &mut t).map_err(|e| format!("{}: {e}", src.display()))?;
+        let mut n = 0;
+        for (rel, e) in &t {
+            match e {
+                Entry::Symlink { .. } => return Err(format!("{dir}{rel} is a symlink")),
+                Entry::Dir { .. } => {}
+                Entry::File { data, .. } => {
+                    write(&c.join("Resources").join(dir).join(&rel[1..]), data, 0o644)?;
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 {
+            return Err(format!("{} is empty", src.display()));
+        }
+    }
     let mut dirs = vec![app.to_path_buf()];
     while let Some(d) = dirs.pop() {
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
@@ -761,6 +820,8 @@ pub struct Assembly {
     pub version: String,
     pub rcodesign: PathBuf,
     pub icon: PathBuf,
+    /// Root holding every [`RESOURCE_DATA`] folder (the source checkout).
+    pub data_root: PathBuf,
     pub out: PathBuf,
     pub epoch: i64,
     pub forbid: Vec<String>,
@@ -771,7 +832,7 @@ pub fn assemble(a: &Assembly) -> R<(PathBuf, Vec<String>)> {
     let icon = fs::read(&a.icon).map_err(|e| format!("{}: {e}", a.icon.display()))?;
     let stage = a.out.join(format!("stage-{}", a.arch));
     let app = stage.join(APP);
-    stage_app(&a.dist, &a.arch, &a.version, &icon, &app)?;
+    stage_app(&a.dist, &a.arch, &a.version, &icon, &a.data_root, &app)?;
     rcodesign_sign(&a.rcodesign, &app)?;
     let forbid = default_forbid(&a.forbid);
     let mut tree = Tree::new();
@@ -803,7 +864,7 @@ pub fn assemble(a: &Assembly) -> R<(PathBuf, Vec<String>)> {
     Ok((path, report))
 }
 
-const USAGE: &str = "usage:\n  macos-release assemble --dist DIR --arch arm64|x86_64 --version V --rcodesign PATH --out DIR [--icon PNG] [--epoch SECONDS] [--forbid TEXT]...\n  macos-release verify --dmg FILE --arch arm64|x86_64 --version V [--forbid TEXT]...\n  macos-release raw --dmg FILE --out ISO";
+const USAGE: &str = "usage:\n  macos-release assemble --dist DIR --arch arm64|x86_64 --version V --rcodesign PATH --out DIR [--icon PNG] [--data-root DIR] [--epoch SECONDS] [--forbid TEXT]...\n  macos-release verify --dmg FILE --arch arm64|x86_64 --version V [--forbid TEXT]...\n  macos-release raw --dmg FILE --out ISO";
 
 pub fn main(args: &[String]) -> i32 {
     match run(args) {
@@ -833,8 +894,8 @@ fn run(args: &[String]) -> R<Vec<String>> {
             .clone();
         match k {
             "--forbid" => forbid.push(v),
-            "--dist" | "--arch" | "--version" | "--rcodesign" | "--out" | "--icon" | "--epoch"
-            | "--dmg" => {
+            "--dist" | "--arch" | "--version" | "--rcodesign" | "--out" | "--icon"
+            | "--data-root" | "--epoch" | "--dmg" => {
                 if opt.insert(&k[2..], v).is_some() {
                     return Err(format!("{k} given twice"));
                 }
@@ -859,6 +920,11 @@ fn run(args: &[String]) -> R<Vec<String>> {
                     .get("icon")
                     .cloned()
                     .unwrap_or_else(|| "launch/narwhal3d.png".into())
+                    .into(),
+                data_root: opt
+                    .get("data-root")
+                    .cloned()
+                    .unwrap_or_else(|| ".".into())
                     .into(),
                 out: need("out")?.into(),
                 epoch: opt
@@ -910,6 +976,8 @@ mod tests {
             "/Contents/MacOS",
             "/Contents/MacOS/occt",
             "/Contents/Resources",
+            "/Contents/Resources/narwhal3d",
+            "/Contents/Resources/narwhal3d/icons",
             "/Contents/_CodeSignature",
         ] {
             t.insert(format!("{APP}{d}"), Entry::Dir { mode: 0o755 });
@@ -925,6 +993,7 @@ mod tests {
             ("Info.plist", info.clone()),
             ("PkgInfo", b"APPL????".to_vec()),
             ("Resources/narwhal3d.icns", icns(&png).unwrap()),
+            ("Resources/narwhal3d/icons/box.png", png.clone()),
             (
                 "Resources/BUILD-INFO",
                 b"source x\ntarget aarch64-apple-darwin deployment 11.3\n".to_vec(),
@@ -1178,6 +1247,18 @@ mod tests {
         let mut t = ok.clone();
         edit(&mut t, "Resources/narwhal3d.icns", |d| d[16] = b'J');
         red(&t, "icns has no PNG");
+        // MEASURED 0.5.0 layout: no icon folder at all (and its seal entry gone)
+        let mut t = ok.clone();
+        t.retain(|k, _| !k.contains("Resources/narwhal3d/"));
+        red(&t, "Resources/narwhal3d/icons is missing");
+        // an icon folder with no PNG
+        let mut t = ok.clone();
+        t.remove(&format!("{APP}/Contents/Resources/narwhal3d/icons/box.png"));
+        red(&t, "holds no PNG");
+        // a corrupt icon
+        let mut t = ok.clone();
+        edit(&mut t, "Resources/narwhal3d/icons/box.png", |d| d[1] = b'X');
+        red(&t, "not a PNG");
         // stale CodeResources entry
         let mut t = ok;
         t.remove(&format!("{APP}/Contents/PkgInfo"));

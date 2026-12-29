@@ -23,13 +23,21 @@ pub fn beside_exe(exe: &Path, rel: &Path) -> Vec<PathBuf> {
 }
 
 /// The toolbar icon folder: `NARWHAL_ICONS_DIR`, else the packaged `narwhal3d/icons`
-/// above the executable, else the source tree's (development builds).
+/// above the executable (a macOS app keeps it in `Contents/Resources`, beside
+/// `Contents/MacOS`), else the source tree's (development builds).
+///
+/// MEASURED (0.5.0 DMGs): the app shipped no icon folder and the host fell back to the
+/// build machine's path, so every toolbar button drew without its icon.
 pub fn icons_dir(env: Option<std::ffi::OsString>, exe: Option<&Path>, source: &Path) -> PathBuf {
     if let Some(dir) = env {
         return PathBuf::from(dir);
     }
     exe.into_iter()
-        .flat_map(|e| beside_exe(e, Path::new("narwhal3d/icons")))
+        .flat_map(|e| {
+            beside_exe(e, Path::new("narwhal3d/icons"))
+                .into_iter()
+                .chain(beside_exe(e, Path::new("Resources/narwhal3d/icons")))
+        })
         .find(|d| d.is_dir())
         .unwrap_or_else(|| source.join("narwhal3d/icons"))
 }
@@ -72,6 +80,22 @@ mod tests {
         assert_eq!(
             icons_dir(None, Some(&exe), source),
             source.join("narwhal3d/icons")
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn macos_app_icons_are_found_in_contents_resources() {
+        let root = std::env::temp_dir().join(format!("nw-packaged-mac-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let contents = root.join("Narwhal 3D.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::create_dir_all(contents.join("Resources/narwhal3d/icons")).unwrap();
+        let exe = contents.join("MacOS/narwhal-host");
+        let source = Path::new("/build/machine/repo");
+        assert_eq!(
+            icons_dir(None, Some(&exe), source),
+            contents.join("Resources/narwhal3d/icons")
         );
         fs::remove_dir_all(&root).unwrap();
     }
