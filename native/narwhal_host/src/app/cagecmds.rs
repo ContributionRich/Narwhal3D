@@ -2707,6 +2707,7 @@ mod tests {
         assert_eq!(a.scene.selected, vec![index(&a, cage1)]);
     }
 
+    #[cfg(feature = "exact")]
     fn settings_of(a: &App, cage_name: &str) -> Settings {
         parse_binding(&cage_text(a, cage_name)).unwrap().settings
     }

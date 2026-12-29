@@ -1251,7 +1251,7 @@ impl App {
             return self.tool_cancel();
         }
         self.hud.cmd.message(format!("Unknown answer \"{text}\""));
-        return quiet();
+        quiet()
     }
 
     /// Length `SelChain`: the chain through `id` joins the selection, then the Length

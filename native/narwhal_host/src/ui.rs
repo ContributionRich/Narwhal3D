@@ -757,6 +757,7 @@ pub fn option_key_color() -> [f64; 4] {
 ///   TEXT_STRONG and underlined; pressed = TEXT_STRONG with a 2x underline; the value
 ///   after `=` and a `<default>` Enter choice in TEXT_STRONG.
 /// * MEASURED 0.4.4: the activation letter in amber (`CMD_OPTION_KEY`).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_prompt_piece(
     l: &mut DrawList,
     x: f64,

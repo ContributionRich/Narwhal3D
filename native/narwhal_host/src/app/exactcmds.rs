@@ -933,21 +933,48 @@ impl App {
         }
         let set = match opt.to_ascii_lowercase().as_str() {
             "assignproperties" => match val.as_deref() {
-                Some("bycurrentlayer") => Ok(r.sec.by_input = false),
-                Some("byinputobject") => Ok(r.sec.by_input = true),
-                None => Ok(r.sec.by_input = !r.sec.by_input),
+                Some("bycurrentlayer") => {
+                    r.sec.by_input = false;
+                    Ok(())
+                }
+                Some("byinputobject") => {
+                    r.sec.by_input = true;
+                    Ok(())
+                }
+                None => {
+                    r.sec.by_input = !r.sec.by_input;
+                    Ok(())
+                }
                 Some(_) => Err("AssignProperties must be ByCurrentLayer or ByInputObject"),
             },
             "output" => match val.as_deref() {
-                Some("all") => Ok(r.sec.curves_only = false),
-                Some("curvesonly") => Ok(r.sec.curves_only = true),
-                None => Ok(r.sec.curves_only = !r.sec.curves_only),
+                Some("all") => {
+                    r.sec.curves_only = false;
+                    Ok(())
+                }
+                Some("curvesonly") => {
+                    r.sec.curves_only = true;
+                    Ok(())
+                }
+                None => {
+                    r.sec.curves_only = !r.sec.curves_only;
+                    Ok(())
+                }
                 Some(_) => Err("Output must be All or CurvesOnly"),
             },
             "groupobjectsbysectionplane" => match val.as_deref() {
-                Some("yes") => Ok(r.sec.group = true),
-                Some("no") => Ok(r.sec.group = false),
-                None => Ok(r.sec.group = !r.sec.group),
+                Some("yes") => {
+                    r.sec.group = true;
+                    Ok(())
+                }
+                Some("no") => {
+                    r.sec.group = false;
+                    Ok(())
+                }
+                None => {
+                    r.sec.group = !r.sec.group;
+                    Ok(())
+                }
                 Some(_) => Err("GroupObjectsBySectionPlane must be Yes or No"),
             },
             _ => return self.exc_say(format!("Section: {text} is not a point or an option")),
