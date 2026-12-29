@@ -29,7 +29,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("BoundingBox", "Create and report bounding boxes for selected objects."),
     ("Box", "Draw a box. Two base corners then height."),
     ("CPlane", "Set the origin and orientation of the active viewport's construction plane. Pick a new origin point or choose an option."),
-    ("CageEdit", "Limited cage edit (BoundingBox, Line, Rectangle, Box) that moves the captives' control points."),
+    ("CageEdit", "Deform objects with a control cage (BoundingBox, Line, Rectangle, Box, or an existing cage); edit the cage's points."),
     ("Cap", "Close the planar holes of surfaces and polysurfaces with exact planar faces."),
     ("Catenary", "Draw a hanging-chain curve from endpoints, axis and through point."),
     ("CenterMark", "Mark the exact centre of circles and arcs with a cross (Style=MarkAndLines adds centre lines)."),
