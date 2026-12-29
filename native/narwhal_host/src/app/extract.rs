@@ -10,7 +10,7 @@
 //! (a box: 6 faces x 4 = 24) agrees.
 
 use super::{App, Changed};
-use crate::document::Geometry;
+use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document as hd;
 
@@ -190,7 +190,14 @@ impl App {
     }
 
     /// ExtractPt on `ids`: a point object per control point (a mesh: per vertex).
-    pub(super) fn extract_points(&mut self, ids: &[hd::Id], input: bool) -> Changed {
+    /// `spans`: SubCrv parts (each with the curve it was cut from): their control points
+    /// too, the parts themselves never added.
+    pub(super) fn extract_points(
+        &mut self,
+        ids: &[hd::Id],
+        input: bool,
+        spans: &[(NurbsCurve, Option<hd::Id>)],
+    ) -> Changed {
         let euclid = |h: &[f64]| -> P3 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] };
         let mut out: Vec<Geometry> = Vec::new();
         let mut layers = Vec::new();
@@ -219,6 +226,16 @@ impl App {
                 }
                 None => skipped.push(name),
             }
+        }
+        for (c, source) in spans {
+            items += 1;
+            let layer = match source {
+                Some(id) if input => self.layer_id_of(*id),
+                _ => None,
+            };
+            let p: Vec<P3> = c.cvs.chunks_exact(4).map(euclid).collect();
+            layers.extend(std::iter::repeat_n(layer, p.len()));
+            out.extend(p.into_iter().map(Geometry::Point));
         }
         if items == 0 {
             return done(

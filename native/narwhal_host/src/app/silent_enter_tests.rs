@@ -787,13 +787,14 @@ fn extract_control_polygon_of_solids_makes_net_meshes() {
     }
 }
 
-/// ExtractPt and ExtractControlPolygon show their OutputLayer option.
+/// ExtractPt and ExtractControlPolygon show their OutputLayer option (ExtractPt also
+/// its SubCrv).
 #[test]
 fn extract_prompts_show_output_layer() {
     let a = started("", &[], "ExtractPt");
     assert_eq!(
         a.prompt(),
-        "Select curves, surfaces, or meshes ( OutputLayer=Current ):"
+        "Select curves, surfaces, or meshes ( OutputLayer=Current  SubCrv ):"
     );
     let a = started("", &[], "ExtractControlPolygon");
     assert_eq!(
