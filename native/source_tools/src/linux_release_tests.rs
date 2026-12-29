@@ -1132,6 +1132,7 @@ fn host_fixture(appdir: &Path) -> (Map<String, Value>, PathBuf) {
     put(&appdir.join(LOCK_RELATIVE), &lock_bytes);
     let mut binary = b"\x7fELF".to_vec();
     binary.extend_from_slice(HOST_BUILD_FEATURES_MARKER.as_bytes());
+    binary.extend_from_slice(crate::release_common::HOSTDOC_GEOMETRY_CORE_MARKER);
     let host = put(
         &appdir
             .join(APP_ROOT_RELATIVE)
@@ -2155,6 +2156,7 @@ fn put_native_host(app_root: &Path) {
             None,
         );
         bytes.extend_from_slice(crate::release_common::HOST_BUILD_FEATURES_MARKER);
+        bytes.extend_from_slice(crate::release_common::HOSTDOC_GEOMETRY_CORE_MARKER);
         bytes
     });
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();

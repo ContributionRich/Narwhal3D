@@ -103,6 +103,7 @@ pub fn verify(root: &Path) -> R<Value> {
             "{HOST} is not an exact + dialogs release build (no build-features marker)"
         ));
     }
+    crate::release_common::check_host_geometry_core(&bytes, HOST)?;
     let geometry = dynamic(&root.join(GEOMETRY), GEOMETRY)?;
     require_runpath(&geometry, GEOMETRY, GEOMETRY_RUNPATH)?;
     let occt = occt_names(root)?;
@@ -196,6 +197,7 @@ mod tests {
     fn host_elf(needed: &[&str], runpath: Option<&str>, rpath: Option<&str>) -> Vec<u8> {
         let mut bytes = fake_elf(needed, runpath, rpath);
         bytes.extend_from_slice(crate::release_common::HOST_BUILD_FEATURES_MARKER);
+        bytes.extend_from_slice(crate::release_common::HOSTDOC_GEOMETRY_CORE_MARKER);
         bytes
     }
     fn bundle(tag: &str) -> Dir {

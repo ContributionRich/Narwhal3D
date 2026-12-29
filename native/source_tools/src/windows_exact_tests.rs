@@ -11,6 +11,9 @@ fn exe(imports: &[(&str, &[&str])], marker: &[u8]) -> Vec<u8> {
     let mut data = pe(&[], imports);
     data[0x96..0x98].copy_from_slice(&0x0022u16.to_le_bytes()); // executable, not a DLL
     data.extend_from_slice(marker);
+    if marker == HOST_BUILD_FEATURES_MARKER {
+        data.extend_from_slice(crate::release_common::HOSTDOC_GEOMETRY_CORE_MARKER);
+    }
     data
 }
 

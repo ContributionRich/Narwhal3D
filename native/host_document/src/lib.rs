@@ -222,6 +222,14 @@ pub fn geometry_core_available() -> bool {
     occt::available()
 }
 
+/// The literal a host_document built WITH geometry_core carries; the release verifiers
+/// find it in the host's bytes and refuse the "geometry_core not linked" fallback. A whole
+/// literal per build, so a build without the kernel cannot contain the linked one.
+#[cfg(has_geometry_core)]
+pub const GEOMETRY_CORE_MARKER: &str = "NARWHAL_HOSTDOC_GEOMETRY_CORE_V1=linked;";
+#[cfg(not(has_geometry_core))]
+pub const GEOMETRY_CORE_MARKER: &str = "NARWHAL_HOSTDOC_GEOMETRY_CORE_V1=absent;";
+
 /// Is the openNURBS glue linked? Without it open/save/geometry calls fail by name.
 pub fn opennurbs_available() -> bool {
     ffi::available()

@@ -19,6 +19,28 @@ pub type R<T> = Result<T, String>;
 /// (`native/narwhal_host/src/build_features.rs`); found in the bytes, never executed, so a
 /// cross-built host is checked on any machine.
 pub const HOST_BUILD_FEATURES_MARKER: &[u8] = b"NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;";
+/// The literal a host whose document layer links geometry_core carries
+/// (`native/host_document/src/lib.rs` `GEOMETRY_CORE_MARKER`).
+pub const HOSTDOC_GEOMETRY_CORE_MARKER: &[u8] = b"NARWHAL_HOSTDOC_GEOMETRY_CORE_V1=linked;";
+/// host_document's fallback error, compiled in only when geometry_core is NOT linked.
+/// MEASURED: the published 0.5.0 Windows host contains it (every exact operation failed).
+pub const HOSTDOC_GEOMETRY_CORE_ABSENT: &[u8] = b"geometry_core not linked";
+
+/// Refuses a host whose document layer was built without the exact OCCT kernel.
+pub fn check_host_geometry_core(host: &[u8], name: &str) -> R<()> {
+    if contains(host, HOSTDOC_GEOMETRY_CORE_ABSENT) {
+        return Err(format!(
+            "{name}: its document layer was built without geometry_core \
+             (contains the \"geometry_core not linked\" fallback): exact Box/Loft/Boolean/STEP fail"
+        ));
+    }
+    if !contains(host, HOSTDOC_GEOMETRY_CORE_MARKER) {
+        return Err(format!(
+            "{name}: lacks the host_document geometry-core marker (document layer not built with exact OCCT)"
+        ));
+    }
+    Ok(())
+}
 pub const APPLICATION_CORE_ABI: u64 = 1;
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
 pub const APPLICATION_CORE_EXPORTS: [&str; 47] = [
@@ -302,5 +324,37 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod geometry_core_marker_tests {
+    use super::*;
+
+    /// The 0.5.0 Windows/macOS failure: a host carrying the fallback string (and no linked
+    /// marker) is refused; one carrying only the linked marker passes; a host with neither
+    /// (an older build) is refused too.
+    #[test]
+    fn a_host_document_without_geometry_core_is_refused() {
+        let good = [HOST_BUILD_FEATURES_MARKER, HOSTDOC_GEOMETRY_CORE_MARKER].concat();
+        assert_eq!(check_host_geometry_core(&good, "host"), Ok(()));
+        let fallback = [
+            HOST_BUILD_FEATURES_MARKER,
+            b"geometry_core not linked (set NARWHAL_GEOMETRY_CORE_DIR)",
+        ]
+        .concat();
+        assert!(check_host_geometry_core(&fallback, "host")
+            .unwrap_err()
+            .contains("not linked"));
+        let both = [good.as_slice(), HOSTDOC_GEOMETRY_CORE_ABSENT].concat();
+        assert!(check_host_geometry_core(&both, "host").is_err());
+        let absent = [
+            HOST_BUILD_FEATURES_MARKER,
+            b"NARWHAL_HOSTDOC_GEOMETRY_CORE_V1=absent;",
+        ]
+        .concat();
+        assert!(check_host_geometry_core(&absent, "host")
+            .unwrap_err()
+            .contains("marker"));
     }
 }

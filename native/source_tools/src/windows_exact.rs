@@ -179,6 +179,7 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<Value> {
     if !contains(&host, HOST_BUILD_FEATURES_MARKER) {
         return Err("narwhal-host.exe is not an exact + dialogs release build".into());
     }
+    crate::release_common::check_host_geometry_core(&host, "narwhal-host.exe")?;
     let welcome = read(root, WELCOME)?;
     if !WELCOME_MARKERS.iter().all(|m| contains(&welcome, m)) {
         return Err("narwhal-welcome.exe lacks its launch/request contract".into());
