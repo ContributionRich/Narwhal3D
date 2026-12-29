@@ -130,6 +130,9 @@ pub(super) struct Pending {
     /// The exact span is cut from the source: an ephemeral Intersect input,
     /// never a document object.
     subcrv_span: Option<NurbsCurve>,
+    /// A clicked (bare) option that takes a value: the next answer is its value
+    /// (`Name <current> ( choices ):`), Enter keeps the current one.
+    value_for: Option<&'static str>,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -209,6 +212,7 @@ impl Pending {
             subcrv_source: None,
             subcrv_points: Vec::new(),
             subcrv_span: None,
+            value_for: None,
         }
     }
 }
@@ -728,6 +732,11 @@ impl App {
     }
 
     fn ask_tool(&mut self) {
+        if let Some(text) = self.tool_option_prompt() {
+            self.sync();
+            self.hud.cmd.message(text);
+            return;
+        }
         let Some(p) = &self.tooling else { return };
         let n = p.points.len();
         let text = match p.tool {
@@ -811,6 +820,121 @@ impl App {
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
+    }
+
+    /// The step prompt of a tool whose step has options (or a pending option value),
+    /// with every option and its current value shown and clickable. `None`: the plain
+    /// prompt in `ask_tool`.
+    fn tool_option_prompt(&self) -> Option<String> {
+        let p = self.tooling.as_ref()?;
+        let yn = |b: bool| if b { "Yes" } else { "No" };
+        let units = |volume: bool| {
+            let cur = if volume {
+                VOLUME_UNITS.with(|u| u.get())
+            } else {
+                AREA_UNITS.with(|u| u.get())
+            };
+            let all: Vec<&str> = AREA_UNIT_CHOICES
+                .iter()
+                .map(|c| c.0)
+                .filter(|c| volume || *c != "Liter")
+                .collect();
+            (cur, all.join("  "))
+        };
+        if let Some(name) = p.value_for {
+            return Some(match name {
+                "Units" => {
+                    let (cur, all) = units(p.tool == Tool::Volume);
+                    format!("Units <{cur}> ( {all} ):")
+                }
+                "WaterLineElevation" => format!(
+                    "WaterLineElevation <{}>:",
+                    fmt_g(super::moments::hydro_options().waterline, 10)
+                ),
+                "OutputLayer" => format!(
+                    "Output layer <{}> ( Current  Input  TargetObject ):",
+                    p.output_layer
+                ),
+                _ => format!("{name}:"),
+            });
+        }
+        Some(match p.tool {
+            Tool::Area => format!(
+                "Select surfaces, polysurfaces, hatches, closed planar curves or polygon \
+                 meshes for area calculation ( Units={} ):",
+                units(false).0
+            ),
+            Tool::Volume => format!("Solid ( Units={} ):", units(true).0),
+            Tool::BoundingBox => format!(
+                "Select objects ( CoordinateSystem={}  Cumulative={}  Output={} ):",
+                if p.world { "World" } else { "CPlane" },
+                yn(p.cumulative),
+                p.output
+            ),
+            Tool::Angle if !p.two_objects && p.points.is_empty() => {
+                "Start of first line ( TwoObjects ):".to_string()
+            }
+            Tool::Intersect if !p.subcrv => format!(
+                "Select objects to intersect ( InfinitePlane={}  SubCrv ):",
+                yn(p.copy)
+            ),
+            Tool::Project => {
+                let base = if p.second { "Target surface" } else { "Object" };
+                format!(
+                    "{base} ( Direction={}  DeleteInput={}  Loose={}  OutputLayer={} ):",
+                    if p.view { "View" } else { "CPlaneZ" },
+                    yn(p.delete_input),
+                    yn(p.loose),
+                    p.output_layer
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    /// A bare (clicked) option name: toggles/cycles it, or opens its value step.
+    /// `true` when it was one of this step's options.
+    fn tool_bare_option(&mut self, text: &str) -> bool {
+        let Some(p) = self.tooling.as_mut() else {
+            return false;
+        };
+        let t = text.to_ascii_lowercase();
+        let value_for = match (p.tool, t.as_str()) {
+            (Tool::Area | Tool::Volume, "units") => Some("Units"),
+            (Tool::Hydrostatics, "waterlineelevation") => Some("WaterLineElevation"),
+            (Tool::Project, "outputlayer") => Some("OutputLayer"),
+            _ => None,
+        };
+        if let Some(v) = value_for {
+            p.value_for = Some(v);
+            return true;
+        }
+        match (p.tool, t.as_str()) {
+            (Tool::BoundingBox, "coordinatesystem") => p.world = !p.world,
+            (Tool::BoundingBox, "cumulative") => p.cumulative = !p.cumulative,
+            (Tool::BoundingBox, "output") => {
+                p.output = match p.output {
+                    "Solids" => "Curves",
+                    "Curves" => "Meshes",
+                    _ => "Solids",
+                }
+            }
+            (Tool::Project, "direction") => {
+                p.view = !p.view;
+            }
+            (Tool::Hydrostatics, "symmetric") => {
+                let o = super::moments::hydro_options();
+                let v = if o.symmetric { "No" } else { "Yes" };
+                super::moments::hydro_option(&format!("Symmetric={v}"));
+            }
+            (Tool::Hydrostatics, "longitude") => {
+                let o = super::moments::hydro_options();
+                let v = if o.along_y { "X" } else { "Y" };
+                super::moments::hydro_option(&format!("Longitude={v}"));
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn wants_points(&self) -> bool {
@@ -1011,6 +1135,21 @@ impl App {
             return Changed::default();
         };
         let tool = p.tool;
+        if let Some(name) = p.value_for.take() {
+            // The value step of a clicked option: Enter keeps the current value.
+            if text.is_empty() {
+                self.ask_tool();
+                return quiet();
+            }
+            return self.tool_input(&format!("{name}={text}"));
+        }
+        if !text.contains('=') && self.tool_bare_option(&text) {
+            self.ask_tool();
+            return quiet();
+        }
+        let Some(p) = self.tooling.as_mut() else {
+            return Changed::default();
+        };
         if matches!(tool, Tool::Distance | Tool::Angle) && !p.two_objects {
             let v: Vec<f64> = text
                 .split(',')

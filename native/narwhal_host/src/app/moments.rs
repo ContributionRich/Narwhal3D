@@ -233,7 +233,7 @@ pub(super) fn hydro_option(text: &str) -> Option<String> {
 pub(super) fn hydro_prompt() -> String {
     let o = hydro_options();
     format!(
-        "Select surface or polysurface for hydrostatics ( WaterLineElevation={} Symmetric={} \
+        "Select surface or polysurface for hydrostatics ( WaterLineElevation={}  Symmetric={}  \
          Longitude={} ):",
         fmt_g(o.waterline, 10),
         if o.symmetric { "Yes" } else { "No" },

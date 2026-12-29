@@ -360,12 +360,12 @@ impl App {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
             Step::Faces => format!(
-                "Select surfaces to extract. Press Enter when done ( Copy={} OutputLayer={} ):",
+                "Select surfaces to extract. Press Enter when done ( Copy={}  OutputLayer={} ):",
                 yn(r.copy),
                 if r.output_input { "Input" } else { "Current" }
             ),
             Step::Edges if r.kind == Kind::Untrim => format!(
-                "Select edge to untrim ( KeepTrimObjects={} All=No ):",
+                "Select edge to untrim ( KeepTrimObjects={}  All=No ):",
                 yn(r.keep_trims)
             ),
             Step::Objects if r.kind == Kind::Silhouette => {
@@ -383,8 +383,8 @@ impl App {
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
             Step::Distance(..) => "Distance between contours <1>:".into(),
             Step::SecStart => format!(
-                "Start of section. Press Enter when done ( ExtendSection={} \
-                 AssignProperties=ByCurrentLayer Output=All GroupObjectsBySectionPlane=No ):",
+                "Start of section. Press Enter when done ( ExtendSection={}  \
+                 AssignProperties=ByCurrentLayer  Output=All  GroupObjectsBySectionPlane=No ):",
                 yn(r.extend)
             ),
             Step::SecEnd(_) => "End of section:".into(),

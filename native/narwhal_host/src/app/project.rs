@@ -638,7 +638,11 @@ mod tests {
         let point = a.scene.doc.objects[2].id_string();
         typed(&mut a, &format!("Project\nLoose=Yes\n{line}\n{box_}\n"));
         let t = a.hud.cmd.transcript();
-        assert!(t.iter().any(|l| l == "Target surface:"), "{t:?}");
+        assert!(
+            t.iter()
+                .any(|l| l.starts_with("Target surface ( Direction=")),
+            "{t:?}"
+        );
         assert!(
             t.iter().any(|l| l.starts_with(&format!(
                 "Projected Line1 onto {box_} (Loose, approximate; max deviation "
