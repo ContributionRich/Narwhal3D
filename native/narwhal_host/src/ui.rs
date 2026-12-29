@@ -618,6 +618,13 @@ pub const CARD_H: f64 = 84.0;
 pub const BUTTON_W: f64 = 80.0;
 
 /// One prompt piece: its text and, for an option field, the token a click feeds.
+/// A history line that asks for input: ends with ':' (a step prompt, options in
+/// parentheses) or a "(Yes/No)" question; never an echoed "> command" line.
+pub fn prompt_shaped(line: &str) -> bool {
+    let l = line.trim_end();
+    !l.starts_with('>') && (l.ends_with(':') || l.ends_with("(Yes/No)"))
+}
+
 pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
     // MEASURED (pure_core options_prompt::assemble): "Base ( F1  F2=V ):", fields
     // separated by two spaces; enum value prompts use the same brackets.
@@ -661,6 +668,10 @@ pub struct HostUi {
     pub cmd: CommandLine,
     /// The running command's prompt; `None` shows the idle "Command:".
     pub prompt: Option<String>,
+    /// Transcript index from which a host session that posts its step prompts only
+    /// into the history waits (silent-Enter fix): its newest prompt-shaped line shows
+    /// in the bar, options clickable.
+    pub session_from: Option<usize>,
     pub completions: Vec<String>,
     /// The completion list is laid out (clicks still reach it) but not drawn: the
     /// frame presented just before a command that may open a blocking system chooser
@@ -920,6 +931,22 @@ impl Default for HostUi {
 }
 
 impl HostUi {
+    /// The prompt-bar text: the running command's prompt; else, while a host session
+    /// waits, its newest prompt-shaped history line since it began; else "Command:".
+    pub fn shown_prompt(&self) -> String {
+        if let Some(p) = &self.prompt {
+            return p.clone();
+        }
+        if let (Some(from), true) = (self.session_from, self.cmd.active) {
+            let t = self.cmd.transcript();
+            let start = from.min(t.len().saturating_sub(1));
+            if let Some(line) = t[start..].iter().rev().find(|l| prompt_shaped(l)) {
+                return line.clone();
+            }
+        }
+        PROMPT.to_string()
+    }
+
     pub fn new() -> Self {
         let mut state = statusbar::screenshot_state()
             .as_object()
@@ -940,6 +967,7 @@ impl HostUi {
             view_cubes: Vec::new(),
             cmd: CommandLine::new(),
             prompt: None,
+            session_from: None,
             completions: Vec::new(),
             completions_hidden: false,
             highlight: 0,
@@ -1875,7 +1903,7 @@ impl HostUi {
         let console_w = b.console[2] - b.console[0];
         let font = m::PROMPT_FONT * s;
         let input_font = m::CONSOLE_INPUT_FONT * s;
-        let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
+        let prompt = self.shown_prompt();
         let pieces = prompt_segments(&prompt);
         let mut options = Vec::new();
         let segments: Vec<SegmentInput> = pieces
@@ -2472,7 +2500,7 @@ impl HostUi {
         } else {
             let y0 = b.console[1];
             let console_w = b.console[2] - b.console[0];
-            let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
+            let prompt = self.shown_prompt();
             let pieces = prompt_segments(&prompt);
             let mut options = Vec::new();
             let mut segments: Vec<SegmentInput> = pieces

@@ -171,8 +171,7 @@ impl App {
             "Drag mode <{}> ( ControlPolygon  CPlane  UVN  View  World  Next ):",
             self.drag_plane.name()
         );
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     pub(super) fn dragmode_cancel(&mut self) -> Changed {

@@ -2,6 +2,7 @@
 //! The host's interaction state, shared by the window and the headless/scripted path:
 //! keys and clicks in, document edits and a UI draw state out. No windowing here.
 
+#[cfg(test)]
 use crate::cmdline::PROMPT;
 use crate::commands::{Effect, Runner, Step};
 use crate::document::Geometry;
@@ -340,6 +341,9 @@ pub struct App {
     zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     cagec: Option<cagecmds::Running>,
+    /// The current step prompt of a host session (`*_ask`), shown in the prompt bar
+    /// with its options clickable while that session runs (silent-Enter fix).
+    ask_prompt: Option<String>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// Setting, attribute and layer commands (`nzcmds`).
     nzc: Option<nzcmds::Running>,
@@ -2175,6 +2179,7 @@ impl App {
             tracing: None,
             trace_sticky: Vec::new(),
             cagec: None,
+            ask_prompt: None,
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
@@ -4073,6 +4078,16 @@ impl App {
             || self.selecting
             || self.pick_for.is_some()
             || self.cagec.is_some();
+        if !self.hud.cmd.active {
+            self.ask_prompt = None;
+        }
+        self.hud.session_from = if self.hud.cmd.active && !active {
+            self.hud
+                .session_from
+                .or(Some(self.hud.cmd.transcript().len().saturating_sub(1)))
+        } else {
+            None
+        };
         self.hud.prompt = self
             .runner
             .prompt()
@@ -8143,10 +8158,7 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
-            Click::Option(tok) => {
-                let step = self.runner.feed(Input::Text(&tok));
-                self.log(step)
-            }
+            Click::Option(tok) => self.prompt_option_clicked(&tok),
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
             Click::StatusMenu(name) => return self.status_menu(&name, [x, y]),
@@ -8385,13 +8397,23 @@ impl App {
         all
     }
 
+    /// A clicked prompt-bar option: the protocol runner's step takes it; a host
+    /// session (which owns the prompt when the runner is idle) takes it as typed.
+    pub(super) fn prompt_option_clicked(&mut self, tok: &str) -> Changed {
+        if self.runner.active_name().is_none() {
+            return self.session_option_clicked(tok);
+        }
+        let step = self.runner.feed(Input::Text(tok));
+        self.log(step)
+    }
+
     /// Idle prompt text, for tests.
     pub fn prompt(&self) -> String {
         self.runner
             .prompt()
             .map(str::to_string)
             .or_else(|| self.session_prompt())
-            .unwrap_or_else(|| PROMPT.to_string())
+            .unwrap_or_else(|| self.hud.shown_prompt())
     }
 }
 
@@ -8778,6 +8800,8 @@ impl App {
         let cagecmds::Follow {
             geoms: follow,
             edits,
+            note,
+            ..
         } = self.cage_follow(&picked, m)?;
         let names: Vec<String> = self
             .scene
@@ -8827,6 +8851,9 @@ impl App {
             a.pending_edits.clear();
         }
         let n = n?;
+        if let Some(note) = note {
+            self.hud.cmd.message(note);
+        }
         self.scene.rebuild();
         Ok(n)
     }
@@ -20057,6 +20084,9 @@ mod intake_cancel_tests;
 #[cfg(test)]
 #[path = "app/prompt_leak_tests.rs"]
 mod prompt_leak_tests;
+#[cfg(test)]
+#[path = "app/silent_enter_tests.rs"]
+mod silent_enter_tests;
 
 /// Per frame row: the world axis it reads and its sign.
 type AxisRows = [(usize, f64); 3];

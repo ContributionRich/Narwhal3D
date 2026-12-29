@@ -148,8 +148,12 @@ impl App {
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             None => return,
         };
-        self.sync();
-        self.hud.cmd.message(text);
+        if matches!(self.doc_prompt, Some(DocPrompt::Recover(_))) {
+            self.sync();
+            self.hud.cmd.message(text);
+            return;
+        }
+        self.post_ask(text);
     }
 
     /// Esc on a waiting document-state prompt.

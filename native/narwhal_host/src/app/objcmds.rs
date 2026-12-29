@@ -136,8 +136,7 @@ impl App {
     fn objc_ask(&mut self) {
         let Some(s) = &self.objc else { return };
         let text = s.prompt();
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     fn objc_end(&mut self, msg: Option<String>, changed: bool) -> Changed {

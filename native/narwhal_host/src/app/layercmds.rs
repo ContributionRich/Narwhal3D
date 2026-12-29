@@ -241,8 +241,7 @@ impl App {
     fn layc_ask(&mut self) {
         let Some(r) = &self.layc else { return };
         let text = r.proto.prompt();
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     fn layc_end(&mut self, msg: Option<String>) -> Changed {
