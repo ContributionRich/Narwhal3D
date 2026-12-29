@@ -237,6 +237,25 @@ impl Default for RectangleState {
 }
 
 impl RectangleState {
+    /// The MODE options in effect, by option name (the prompt underlines them; the
+    /// old app's `RectangleCmd.active_modes`: the shape mode and, independently,
+    /// Rounded).
+    pub fn mode_names(&self) -> Vec<&'static str> {
+        let mut out = match self.mode {
+            RectMode::Default => Vec::new(),
+            RectMode::Center => vec!["Center"],
+            RectMode::ThreePoint => vec!["3Point"],
+            RectMode::Vertical => vec!["Vertical"],
+            RectMode::EdgeMidpoint => vec!["EdgeMidpoint"],
+            RectMode::AroundCurve => vec!["AroundCurve"],
+            RectMode::Diagonal => vec!["Diagonal"],
+        };
+        if self.rounded {
+            out.push("Rounded");
+        }
+        out
+    }
+
     pub fn new() -> Self {
         Self::for_family(Family::Rectangle)
     }

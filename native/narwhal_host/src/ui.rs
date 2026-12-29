@@ -628,21 +628,209 @@ pub fn prompt_shaped(line: &str) -> bool {
 
 pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
     // MEASURED (pure_core options_prompt::assemble): "Base ( F1  F2=V ):", fields
-    // separated by two spaces; enum value prompts use the same brackets.
-    let (Some(open), true) = (prompt.find(" ( "), prompt.ends_with(" ):")) else {
-        return vec![(prompt.to_string(), None)];
+    // separated by two spaces; enum value prompts use the same brackets. Hand-written
+    // command prompts also put the list mid-sentence ("Base ( Copy=Yes ). Press Enter
+    // when done") or leave off the colon, and a few separate single words by one
+    // space ("( Down Left Right Up )"): every such list is clickable too.
+    let plain = || vec![(prompt.to_string(), None)];
+    let Some(open) = prompt.find(" ( ") else {
+        return plain();
     };
-    let inner = &prompt[open + 3..prompt.len() - 3];
-    let mut out = vec![(prompt[..open + 3].to_string(), None)];
-    for (i, field) in inner.split("  ").enumerate() {
-        if i > 0 {
-            out.push(("  ".into(), None));
-        }
-        let token = field.split('=').next().unwrap_or(field).to_string();
-        out.push((field.to_string(), Some(token)));
+    let Some(close) = prompt[open + 3..].find(" )").map(|c| open + 3 + c) else {
+        return plain();
+    };
+    let inner = &prompt[open + 3..close];
+    let fields: Vec<&str> = if inner.contains("  ") {
+        inner.split("  ").collect()
+    } else {
+        inner.split(' ').collect()
+    };
+    let is_field = |f: &str| {
+        let f = f.trim();
+        !f.is_empty() && f.chars().next().is_some_and(char::is_alphanumeric)
+    };
+    if !fields.iter().any(|f| is_field(f)) {
+        return plain();
     }
-    out.push((" ):".into(), None));
+    // Single-space lists are drawn with the usual two spaces so the chips stand apart.
+    let sep = "  ";
+    let mut out = vec![(prompt[..open + 3].to_string(), None)];
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push((sep.into(), None));
+        }
+        if is_field(field) {
+            let token = field.split('=').next().unwrap_or(field).to_string();
+            out.push((field.to_string(), Some(token)));
+        } else if !field.is_empty() {
+            out.push((field.to_string(), None));
+        }
+    }
+    out.push((prompt[close..].to_string(), None));
     out
+}
+
+/// Whether a console line is a question waiting for an answer: it ends in a colon or
+/// offers a bracketed option list.
+pub fn looks_like_prompt(line: &str) -> bool {
+    let t = line.trim_end();
+    t.ends_with(':') || prompt_segments(t).iter().any(|(_, tok)| tok.is_some())
+}
+
+/// How a prompt option chip is drawn this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OptionLook {
+    pub hovered: bool,
+    pub pressed: bool,
+    /// The option is a MODE in effect (old app `active_modes`): underlined.
+    pub active: bool,
+    /// The activation letter's character position in the option text, if any.
+    pub key: Option<usize>,
+}
+
+/// Activation letters for a prompt's option tokens, in prompt order: the same
+/// assignment `command_core` resolves a one-letter answer with (pure_core
+/// `options_owned::assign`, MEASURED `options.py::assign_keys`: first alphabetic
+/// letter no earlier option claimed). Character positions into each token.
+pub fn option_keys(tokens: &[String]) -> Vec<Option<usize>> {
+    use narwhal_pure_core::options_owned::{assign, Name};
+    let names: Option<Vec<Name>> = tokens
+        .iter()
+        .map(|t| {
+            let original: Vec<u32> = t.chars().map(u32::from).collect();
+            let folded: Vec<u32> = t.to_ascii_lowercase().chars().map(u32::from).collect();
+            let per = folded.iter().map(|c| vec![*c]).collect();
+            let alpha = t.chars().map(|c| c.is_ascii_alphabetic()).collect();
+            Name::new(original, folded, per, alpha).ok()
+        })
+        .collect();
+    names
+        .and_then(|n| assign(&n).ok())
+        .unwrap_or_else(|| vec![None; tokens.len()])
+}
+
+/// The token a one-letter answer picks at `prompt`: exact option names win (as in
+/// `command_core`'s resolver), then the option whose activation letter it is.
+pub fn option_for_key(prompt: &str, line: &str) -> Option<String> {
+    let t = line.trim();
+    let mut chars = t.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    if !c.is_ascii_alphabetic() {
+        return None;
+    }
+    let tokens: Vec<String> = prompt_segments(prompt)
+        .into_iter()
+        .filter_map(|(_, k)| k)
+        .collect();
+    if tokens.iter().any(|k| k.eq_ignore_ascii_case(t)) {
+        return None;
+    }
+    let keys = option_keys(&tokens);
+    let mut hits = tokens.iter().zip(keys).filter(|(k, pos)| {
+        pos.and_then(|p| k.chars().nth(p))
+            .is_some_and(|ch| ch.eq_ignore_ascii_case(&c))
+    });
+    let first = hits.next()?.0.clone();
+    hits.next().is_none().then_some(first)
+}
+
+/// The old app's activation-letter amber (MEASURED 0.4.4 `ui.py` `CMD_OPTION_KEY`
+/// (0.80, 0.30, 0.00) on the light bar; OURS: a lighter amber on the dark bar).
+pub fn option_key_color() -> [f64; 4] {
+    match theme() {
+        ThemeId::Dark => [1.0, 0.62, 0.20, 1.0],
+        _ => [0.80, 0.30, 0.00, 1.0],
+    }
+}
+
+/// One prompt piece at baseline `(x, base)` (y up), shared by every command's prompt.
+/// The look is the old app's command line, no boxes:
+/// * MEASURED 0.4.4 `narwhal3d/ui.py` (`efb0eb117`, prompt block of `draw_command_bar`):
+///   option text in the option blue (`CMD_OPTION`, here ACCENT) on the plain prompt
+///   text (`CMD_TEXT`, here PROMPT); an option in use underlined from `base - 3` to
+///   `base - 1.5` px in the option colour.
+/// * MEASURED Dec 2026 `ui_core::cmdbar_paint` / `f7e85ed9e^:narwhal3d/ui.py`: the
+///   hovered option drew in ACCENT, its underline in ACCENT.
+/// * OURS (keeps every state distinct with colour and underline only): hovered =
+///   TEXT_STRONG and underlined; pressed = TEXT_STRONG with a 2x underline; the value
+///   after `=` and a `<default>` Enter choice in TEXT_STRONG.
+/// * MEASURED 0.4.4: the activation letter in amber (`CMD_OPTION_KEY`).
+pub fn draw_prompt_piece(
+    l: &mut DrawList,
+    x: f64,
+    base: f64,
+    font: f64,
+    text: &str,
+    is_option: bool,
+    look: OptionLook,
+    measure: &mut dyn FnMut(&str, f64) -> f64,
+) -> Result<(), DrawListError> {
+    let k = font / 13.0;
+    if !is_option {
+        let mut cur = x;
+        let mut rest = text;
+        while let Some(a) = rest.find('<') {
+            let Some(b) = rest[a..].find('>').map(|b| a + b + 1) else {
+                break;
+            };
+            let head = &rest[..a];
+            l.text(cur, base, font, 0, token("PROMPT"), head.as_bytes())?;
+            cur += measure(head, font);
+            let d = &rest[a..b];
+            l.text(cur, base, font, 0, token("TEXT_STRONG"), d.as_bytes())?;
+            cur += measure(d, font);
+            rest = &rest[b..];
+        }
+        if !rest.is_empty() {
+            l.text(cur, base, font, 0, token("PROMPT"), rest.as_bytes())?;
+        }
+        return Ok(());
+    }
+    let ink = token(if look.hovered || look.pressed {
+        "TEXT_STRONG"
+    } else {
+        "ACCENT"
+    });
+    let (name, value) = match text.split_once('=') {
+        Some((n, v)) => (format!("{n}="), Some(v)),
+        None => (text.to_string(), None),
+    };
+    // The name, its activation letter in the old amber (0.4.4 `CMD_OPTION_KEY`).
+    let chars: Vec<char> = name.chars().collect();
+    let mut cx = x;
+    let mut run = |l: &mut DrawList, a: usize, b: usize, c: [f64; 4], cx: &mut f64| {
+        if a < b {
+            let part: String = chars[a..b].iter().collect();
+            l.text(*cx, base, font, 0, c, part.as_bytes())?;
+            *cx += measure(&part, font);
+        }
+        Ok::<(), DrawListError>(())
+    };
+    match look.key.filter(|&p| p < chars.len()) {
+        Some(p) => {
+            run(l, 0, p, ink, &mut cx)?;
+            run(l, p, p + 1, option_key_color(), &mut cx)?;
+            run(l, p + 1, chars.len(), ink, &mut cx)?;
+        }
+        None => run(l, 0, chars.len(), ink, &mut cx)?,
+    }
+    if let Some(v) = value {
+        l.text(cx, base, font, 0, token("TEXT_STRONG"), v.as_bytes())?;
+    }
+    // MEASURED 0.4.4: an option in use is underlined base-3 .. base-1.5 px. Hover adds
+    // the same underline (with the strong text), a press doubles it (OURS).
+    if look.active || look.hovered || look.pressed {
+        let w = measure(text, font);
+        let y0 = if look.pressed {
+            base - 4.5 * k
+        } else {
+            base - 3.0 * k
+        };
+        l.rect([x, y0, x + w, base - 1.5 * k], token("ACCENT"))?;
+    }
+    Ok(())
 }
 
 struct Layout {
@@ -706,6 +894,23 @@ pub struct HostUi {
     /// The visible view whose title arrow is under the pointer (today draws a white
     /// 16 % rounded box behind it, MEASURED ui.py `_draw_pane_title`, hover_tips 05).
     pub hover_title_arrow: Option<usize>,
+    /// The prompt option token under the pointer (old app: `hovered_option`, drawn in
+    /// ACCENT by ui_core `cmdbar_paint`), and the one a mouse button is held on.
+    pub hover_option: Option<String>,
+    /// The status pane under the pointer: a toggle chip lightens like a hovered
+    /// Blender widget (the old app's status bar was Blender buttons).
+    pub hover_status_pane: Option<String>,
+    /// The prompt is the newest console line (a host session's question), so the
+    /// history row skips that line rather than show it twice.
+    pub prompt_from_history: bool,
+    /// The console line that prompt came from, and how many lines there were when
+    /// the console was last idle (where a session's own lines begin).
+    prompt_line: Option<usize>,
+    /// The viewport tab under the pointer (index into `marks.tabs`).
+    pub hover_view_tab: Option<usize>,
+    /// The running command's MODE options in effect (underlined).
+    pub active_modes: Vec<String>,
+    pub pressed_option: Option<String>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
     /// The open "Choose object" menu: its top-left and row labels.
@@ -862,6 +1067,15 @@ pub fn draw_status_chips(
                 } else {
                     token("BAR_CHIP")
                 };
+                // A hovered toggle lightens toward its text colour (OURS amount, the
+                // Blender widget hover the old app's status buttons had).
+                let fill = if cell["hover"].as_bool().unwrap_or(false) {
+                    let t = token("BAR_TEXT");
+                    let k = |i: usize| fill[i] * 0.82 + t[i] * 0.18;
+                    [k(0), k(1), k(2), 1.0]
+                } else {
+                    fill
+                };
                 narwhal_host_chrome::round_rect(
                     l,
                     [x0, bottom, x1, top],
@@ -938,14 +1152,8 @@ impl HostUi {
         if let Some(p) = &self.prompt {
             return p.clone();
         }
-        if let (Some(from), true) = (self.session_from, self.cmd.active) {
-            let t = self.cmd.transcript();
-            let start = from.min(t.len().saturating_sub(1));
-            if let Some(line) = t[start..].iter().rev().find(|l| prompt_shaped(l)) {
-                return line.clone();
-            }
-        }
-        PROMPT.to_string()
+        self.session_line_prompt()
+            .map_or_else(|| PROMPT.to_string(), |(_, p)| p)
     }
 
     pub fn new() -> Self {
@@ -992,6 +1200,13 @@ impl HostUi {
             status_tip_dismissed: None,
             hover_menu_pane: None,
             hover_title_arrow: None,
+            hover_option: None,
+            hover_status_pane: None,
+            prompt_from_history: false,
+            prompt_line: None,
+            hover_view_tab: None,
+            active_modes: Vec::new(),
+            pressed_option: None,
             osnap_popup: None,
             choose_popup: None,
             choose_scroll: ([f64::NAN; 2], 0.0),
@@ -1440,6 +1655,13 @@ impl HostUi {
                 }
             }
         }
+        if let Some(pane) = self.hover_status_pane.as_deref() {
+            for c in &mut cells {
+                if c["id"].as_str() == Some(pane) {
+                    c["hover"] = Value::Bool(true);
+                }
+            }
+        }
         cells
     }
 
@@ -1569,6 +1791,103 @@ impl HostUi {
             (i, crate::viewchrome::Hit::Chip | crate::viewchrome::Hit::Arrow) => Some(i),
             _ => None,
         }
+    }
+
+    /// How many console lines the history row may show (see `prompt_from_history`).
+    fn history_shown(&self) -> u64 {
+        let t = self.cmd.transcript();
+        let n = t.len();
+        // A host session that sets its question as the prompt (`post_ask`) also posts
+        // it as the newest line: shown once, at the prompt.
+        let asked = self.cmd.active && self.prompt.is_some() && t.last() == self.prompt.as_ref();
+        (if asked || (self.prompt_from_history && self.prompt_line == Some(n.wrapping_sub(1))) {
+            n.saturating_sub(1)
+        } else {
+            n
+        }) as u64
+    }
+
+    /// The look of the prompt option `tok` (None: plain prompt text).
+    fn option_look(&self, tok: Option<&str>) -> OptionLook {
+        let Some(t) = tok else {
+            return OptionLook::default();
+        };
+        let tokens: Vec<String> = self
+            .prompt
+            .as_deref()
+            .map(prompt_segments)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, k)| k)
+            .collect();
+        let key = tokens
+            .iter()
+            .position(|k| k == t)
+            .and_then(|i| option_keys(&tokens)[i]);
+        OptionLook {
+            hovered: self.hover_option.as_deref() == Some(t),
+            pressed: self.pressed_option.as_deref() == Some(t),
+            active: self.active_modes.iter().any(|m| m == t),
+            key,
+        }
+    }
+
+    /// The history rows the last frame drew (transcript indices), for tests.
+    #[cfg(test)]
+    pub fn layout_history_rows(&self) -> Vec<usize> {
+        self.layout.as_ref().map_or(Vec::new(), |l| {
+            l.cmd
+                .items
+                .iter()
+                .filter(|i| i.kind == cmdbar::ITEM_HISTORY_ROW)
+                .map(|i| i.index as usize)
+                .collect()
+        })
+    }
+
+    /// The option hit rects the last frame drew, left to right, for tests.
+    #[cfg(test)]
+    pub fn layout_option_rects(&self) -> Vec<[f64; 4]> {
+        self.layout.as_ref().map_or(Vec::new(), |l| {
+            l.cmd
+                .items
+                .iter()
+                .filter(|i| i.kind == cmdbar::ITEM_OPTION_SEGMENT)
+                .map(|i| i.unclipped_rect)
+                .collect()
+        })
+    }
+
+    /// A host session's question posted as the newest console line, while it runs.
+    /// It is the newest question posted since the session started (`session_from`), so an
+    /// info line the session posts after asking does not take the prompt away.
+    fn session_line_prompt(&self) -> Option<(usize, String)> {
+        let from = self.session_from.filter(|_| self.cmd.active)?;
+        let t = self.cmd.transcript();
+        (from.min(t.len().saturating_sub(1))..t.len())
+            .rev()
+            .find(|&k| prompt_shaped(&t[k]) || (!t[k].starts_with('>') && looks_like_prompt(&t[k])))
+            .map(|k| (k, t[k].clone()))
+    }
+
+    /// The prompt option token under window pixel `x, y` in the last frame, if any.
+    pub fn option_at(&self, x: f64, y: f64, width: u32, height: u32) -> Option<String> {
+        // The app re-syncs its prompt on every move; a console-line prompt comes back
+        // only at the next frame, so it counts here too.
+        if self.prompt.is_none() && self.session_line_prompt().is_none() {
+            return None;
+        }
+        let b = self.bands(width, height);
+        let ly = height as f64 - y;
+        let c = b.console;
+        if !(ly >= c[1] && ly < c[3]) {
+            return None;
+        }
+        let l = self.layout.as_ref().filter(|l| l.height == height)?;
+        let h = l.cmd.hit(x, ly - c[1]);
+        (h.kind == cmdbar::HIT_OPTION)
+            .then(|| l.options.get(h.index as usize).cloned())
+            .flatten()
     }
 
     pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
@@ -1946,7 +2265,7 @@ impl HostUi {
             pad_x: m::COMMAND_MARGIN * s,
             pad_y: input_font,
             top_inset: 0.0,
-            history_count: self.cmd.transcript().len() as u64,
+            history_count: self.history_shown(),
             prompt_x_offset: space,
             selection_x0: sx0,
             selection_x1: sx1,
@@ -2005,15 +2324,11 @@ impl HostUi {
                 }
                 cmdbar::ITEM_TEXT_SEGMENT => {
                     let u = at(item.unclipped_rect);
-                    let (text, tok) = &pieces[item.index as usize];
-                    let c = if item.flags & cmdbar::ITEM_FLAG_HIGHLIGHTED != 0 {
-                        token("ACCENT")
-                    } else if tok.is_some() {
-                        token("PROMPT_OPTION")
-                    } else {
-                        token("PROMPT")
-                    };
-                    l.text(u[0], u[1], font, 0, c, text.as_bytes())?;
+                    let k = item.index as usize;
+                    let (text, tok) = &pieces[k];
+                    let look = self.option_look(tok.as_deref());
+                    let x = u[0];
+                    draw_prompt_piece(l, x, u[1], font, text, tok.is_some(), look, measure)?;
                 }
                 cmdbar::ITEM_MODE_UNDERLINE => l.rect(r, token("PROMPT"))?,
                 cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
@@ -2092,6 +2407,23 @@ impl HostUi {
         measure: &mut dyn FnMut(&str, f64) -> f64,
     ) -> Result<Vec<u8>, DrawListError> {
         let mut l = DrawList::new(width, height, 1)?;
+        // Host sessions (RotateCamera, CageEdit, layer and viewport commands...) post
+        // their question as a console line, often after the app synced its prompt.
+        // While one runs, that newest line IS the live prompt: it moves to the prompt
+        // row so its options are clickable chips like every other command's (the old
+        // app had one prompt renderer for all), and the history row skips it.
+        if self.prompt_from_history {
+            self.prompt = None;
+            self.prompt_from_history = false;
+        }
+        self.prompt_line = None;
+        if self.prompt.is_none() {
+            if let Some((k, p)) = self.session_line_prompt() {
+                self.prompt = Some(p);
+                self.prompt_from_history = true;
+                self.prompt_line = Some(k);
+            }
+        }
         // One element with an impossible coordinate must not blank every panel: it is
         // left out and reported once (`skipped_items`) -- the realenv hunt's float rect.
         l.skip_invalid_items(true);
@@ -2281,7 +2613,15 @@ impl HostUi {
                 flip([a[0], bottom - th, a[0] + a[2], bottom]),
                 token("PANEL_HEADER_BG"),
             )?;
-            for (r, (label, _, active)) in self.view_tab_boxes().iter().zip(&self.marks.tabs) {
+            for (k, (r, (label, _, active))) in self
+                .view_tab_boxes()
+                .iter()
+                .zip(&self.marks.tabs)
+                .enumerate()
+            {
+                if !*active && self.hover_view_tab == Some(k) {
+                    l.rect(flip(*r), token("TOOL_HOVER"))?;
+                }
                 if *active {
                     let b = token("BORDER");
                     l.rect(flip(*r), token("ACCENT_SOFT"))?;
@@ -2550,7 +2890,7 @@ impl HostUi {
                 line_h: LINE_H,
                 pad_x: PAD_X,
                 pad_y: PAD_Y,
-                history_count: self.cmd.transcript().len() as u64,
+                history_count: self.history_shown(),
                 input_x,
                 selection_x0: sx0,
                 selection_x1: sx1,
@@ -2606,12 +2946,10 @@ impl HostUi {
                         let base = r[1] + BASELINE;
                         let mut x = PAD_X;
                         for ((text, tok), seg) in pieces.iter().zip(&segments) {
-                            let c = token(if tok.is_some() {
-                                "PROMPT_OPTION"
-                            } else {
-                                "PROMPT"
-                            });
-                            l.text(x, base, FONT_PX, 0, c, text.as_bytes())?;
+                            let look = self.option_look(tok.as_deref());
+                            let opt = tok.is_some();
+                            let px = x;
+                            draw_prompt_piece(&mut l, px, base, FONT_PX, text, opt, look, measure)?;
                             x += seg.width;
                         }
                         let c = token("CONSOLE_INPUT");
@@ -3262,6 +3600,165 @@ mod tests {
     }
 
     #[test]
+    fn activation_letters_follow_the_resolver_and_pick_their_option() {
+        let toks: Vec<String> = [
+            "Deformable",
+            "Vertical",
+            "2Point",
+            "3Point",
+            "Tangent",
+            "AroundCurve",
+            "FitPoints",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        // MEASURED 0.4.4 comment: 2Point->P, 3Point->O (P taken).
+        assert_eq!(
+            option_keys(&toks),
+            [
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(0),
+                Some(0),
+                Some(0)
+            ]
+        );
+        let p = "Rotate the camera ( Down Left Right Up ). Press Enter when done:";
+        assert_eq!(option_for_key(p, "l").as_deref(), Some("Left"));
+        assert_eq!(option_for_key(p, " U ").as_deref(), Some("Up"));
+        assert_eq!(option_for_key(p, "x"), None);
+        assert_eq!(option_for_key(p, "Le"), None);
+        assert_eq!(option_for_key("Number <3>:", "a"), None);
+        let draw = |look: OptionLook| {
+            let mut l = DrawList::new(400, 100, 1).unwrap();
+            draw_prompt_piece(&mut l, 10.0, 20.0, 12.0, "Down", true, look, &mut mono).unwrap();
+            l.finish().unwrap()
+        };
+        let rest = draw(OptionLook::default());
+        assert_ne!(
+            rest,
+            draw(OptionLook {
+                key: Some(0),
+                ..Default::default()
+            })
+        );
+        let amber = option_key_color().map(|c| c as f32);
+        let keyed = draw(OptionLook {
+            key: Some(0),
+            ..Default::default()
+        });
+        let ops = narwhal_ui_paint_wgpu::decode_v4(&keyed).unwrap().ops;
+        assert!(
+            ops.iter().any(
+                |o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { text, color, .. }
+                if text == "D" && (0..3).all(|i| (color[i] - amber[i]).abs() < 1e-3))
+            ),
+            "the activation letter is amber: {ops:?}"
+        );
+        assert_ne!(
+            rest,
+            draw(OptionLook {
+                active: true,
+                ..Default::default()
+            })
+        );
+        assert_ne!(
+            draw(OptionLook {
+                active: true,
+                ..Default::default()
+            }),
+            draw(OptionLook {
+                hovered: true,
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn every_bracketed_option_list_is_clickable() {
+        let toks = |p: &str| -> Vec<String> {
+            prompt_segments(p)
+                .into_iter()
+                .filter_map(|(_, t)| t)
+                .collect()
+        };
+        let joined =
+            |p: &str| -> String { prompt_segments(p).into_iter().map(|(t, _)| t).collect() };
+        for p in [
+            "Center of rotation ( Copy=Yes )",
+            "Model units <Millimeters>: ( AbsoluteTolerance )",
+            "Select points: ( ... )",
+        ] {
+            assert_eq!(joined(p), p);
+        }
+        assert_eq!(
+            joined("Rotate the camera ( Down Left Right Up ). Press Enter when done:"),
+            "Rotate the camera ( Down  Left  Right  Up ). Press Enter when done:"
+        );
+        assert_eq!(toks("Center of rotation ( Copy=Yes )"), ["Copy"]);
+        assert_eq!(
+            toks("Rotate the camera ( Down Left Right Up ). Press Enter when done:"),
+            ["Down", "Left", "Right", "Up"]
+        );
+        assert!(toks("Select points: ( ... )").is_empty());
+    }
+
+    #[test]
+    fn option_states_and_default_draw_differently() {
+        let draw = |text: &str, opt: bool, look: OptionLook| {
+            let mut l = DrawList::new(400, 100, 1).unwrap();
+            draw_prompt_piece(&mut l, 10.0, 20.0, 12.0, text, opt, look, &mut mono).unwrap();
+            l.finish().unwrap()
+        };
+        let rest = draw("Copy=Yes", true, OptionLook::default());
+        let hover = draw(
+            "Copy=Yes",
+            true,
+            OptionLook {
+                hovered: true,
+                pressed: false,
+                ..Default::default()
+            },
+        );
+        let press = draw(
+            "Copy=Yes",
+            true,
+            OptionLook {
+                hovered: true,
+                pressed: true,
+                ..Default::default()
+            },
+        );
+        assert_ne!(rest, hover);
+        assert_ne!(hover, press);
+        assert_ne!(rest, draw("Copy=Yes", false, OptionLook::default()));
+        // The current value is not drawn in the option colour.
+        let flat = {
+            let mut l = DrawList::new(400, 100, 1).unwrap();
+            l.text(10.0, 20.0, 12.0, 0, token("ACCENT"), b"Copy=")
+                .unwrap();
+            l.text(10.0 + 35.0, 20.0, 12.0, 0, token("ACCENT"), b"Yes")
+                .unwrap();
+            l.finish().unwrap()
+        };
+        assert_ne!(rest, flat);
+        // At rest there is no box and no underline: text only.
+        let ops = narwhal_ui_paint_wgpu::decode_v4(&rest).unwrap().ops;
+        assert!(
+            ops.iter()
+                .all(|o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { .. })),
+            "{ops:?}"
+        );
+        assert_ne!(
+            draw("Radius <5>:", false, OptionLook::default()),
+            draw("Radius  5 :", false, OptionLook::default())
+        );
+    }
+
+    #[test]
     fn option_segments_and_completion_rows_hit_what_was_drawn() {
         let mut ui = HostUi::new();
         ui.prompt = Some("Start of line ( BothSides=No  Normal ):".into());
@@ -3693,6 +4190,29 @@ mod tests {
         ] {
             assert_eq!(at(id), want, "{id} vs today");
         }
+    }
+
+    #[test]
+    fn a_hovered_status_toggle_draws_lighter() {
+        let state = statusbar::screenshot_state();
+        let mut cells = statusbar::layout_cells(
+            state.as_object().unwrap(),
+            narwhal_host_chrome::metrics::COORDINATE_SLOT_W,
+            statusbar::STATUSBAR_UNITS_PER_CHAR,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let draw = |cells: &[Value]| {
+            let mut l = DrawList::new(1920, 30, 1).unwrap();
+            let mut measure = |t: &str, px: f64| t.chars().count() as f64 * px * 0.5;
+            draw_status_chips(&mut l, cells, 1920.0, 30.0, 1.0, &mut measure).unwrap();
+            l.finish().unwrap()
+        };
+        let rest = draw(&cells);
+        let k = cells.iter().position(|c| c["id"] == "ortho").unwrap();
+        assert_eq!(cells[k]["widget"], "operator");
+        cells[k]["hover"] = Value::Bool(true);
+        assert_ne!(rest, draw(&cells));
     }
 
     /// MEASURED today (fresh-eyes #11 pair): the Units / Absolute Tolerance pulldowns

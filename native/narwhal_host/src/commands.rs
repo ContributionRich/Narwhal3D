@@ -427,6 +427,15 @@ impl Runner {
         self.active.as_ref().map(|a| a.prompt.as_str())
     }
 
+    /// The running command's MODE options in effect (`Session::active_modes`; the
+    /// old app underlined these at the prompt).
+    pub fn active_modes(&self) -> Vec<String> {
+        self.active
+            .as_ref()
+            .map(|a| a.session.active_modes())
+            .unwrap_or_default()
+    }
+
     /// The live FilletEdge / ChamferEdge session's state.
     pub fn bevel_state(&self) -> Option<narwhal_command_core::engine::BevelStateSnapshot> {
         self.active.as_ref()?.session.bevel_state().ok()

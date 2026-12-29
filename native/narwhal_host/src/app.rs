@@ -4262,6 +4262,9 @@ impl App {
             .ref_prompt()
             .or_else(|| self.runner.prompt().map(str::to_string))
             .or_else(|| self.session_prompt());
+        // A console-line prompt is re-derived at the next frame (`HostUi::encode`).
+        self.hud.prompt_from_history = false;
+        self.hud.active_modes = self.runner.active_modes();
         #[cfg(test)]
         if let Some(p) = &self.hud.prompt {
             if self.prompts_seen.last() != Some(p) {
@@ -6850,6 +6853,14 @@ impl App {
         } else {
             self.hud.key(key, mods, text)
         };
+        // A one-letter answer is the option whose activation letter it is (drawn in
+        // amber at the prompt): host sessions resolve it here, like command_core does.
+        let action = match action {
+            Action::Run(line) => {
+                Action::Run(ui::option_for_key(&self.hud.shown_prompt(), &line).unwrap_or(line))
+            }
+            a => a,
+        };
         let mut changed = match action {
             Action::None => return Changed::default(),
             Action::Redraw => Changed {
@@ -7357,6 +7368,10 @@ impl App {
         self.hud.status_tip = None;
         self.hud.hover_menu_pane = None;
         self.hud.hover_title_arrow = None;
+        self.hud.hover_option = None;
+        self.hud.pressed_option = None;
+        self.hud.hover_status_pane = None;
+        self.hud.hover_view_tab = None;
         let _ = self.chrome_input(ChromeInput::PointerMove {
             x: -1.0e6,
             y: -1.0e6,
@@ -7370,8 +7385,15 @@ impl App {
     /// Any mouse button went down: today's status-pane tooltip goes and stays away
     /// while the pointer remains on that pane.
     pub fn pointer_pressed(&mut self) -> Changed {
+        // A press on a prompt option shows it pressed until the click lands.
+        let pressed = self.hud.hover_option.clone();
+        let option_changed = pressed != self.hud.pressed_option;
+        self.hud.pressed_option = pressed;
         let Some((x, y)) = self.hud.status_tip.take() else {
-            return Changed::default();
+            return Changed {
+                redraw: option_changed,
+                ..Default::default()
+            };
         };
         self.hud.status_tip_dismissed = self.hud.status_pane_at(x, y, self.width, self.height);
         Changed {
@@ -7403,6 +7425,23 @@ impl App {
         }
         self.hud.hover_menu_pane = menu_pane;
         self.hud.hover_title_arrow = arrow;
+        let tab = self.hud.view_tab_at(x, y);
+        if tab != self.hud.hover_view_tab {
+            c.redraw = true;
+            self.hud.hover_view_tab = tab;
+        }
+        if pane != self.hud.hover_status_pane {
+            c.redraw = true;
+            self.hud.hover_status_pane = pane.clone();
+        }
+        let opt = self.hud.option_at(x, y, self.width, self.height);
+        if opt != self.hud.hover_option {
+            c.redraw = true;
+            if opt.is_none() {
+                self.hud.pressed_option = None;
+            }
+            self.hud.hover_option = opt;
+        }
         if pane != self.hud.status_tip_dismissed {
             self.hud.status_tip_dismissed = None;
         }
@@ -8375,7 +8414,10 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
-            Click::Option(tok) => self.prompt_option_clicked(&tok),
+            Click::Option(tok) => {
+                self.hud.pressed_option = None;
+                self.prompt_option_clicked(&tok)
+            }
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
             Click::StatusMenu(name) => return self.status_menu(&name, [x, y]),
@@ -10049,6 +10091,130 @@ pub(crate) mod tests {
         let mut a = App::new(scene, Mode::Shaded, H);
         a.hud.encode(W, H, &mut mono).unwrap();
         a
+    }
+
+    #[test]
+    fn a_session_option_letter_picks_the_option() {
+        let mut a = app();
+        typed(&mut a, "RotateCamera\n");
+        let before = format!("{:?}", a.scene.camera().rotation);
+        typed(&mut a, "d\n");
+        assert_ne!(format!("{:?}", a.scene.camera().rotation), before);
+    }
+
+    #[test]
+    fn engine_tracked_modes_are_reported_for_underlining() {
+        let mut bad = Vec::new();
+        for (cmd, answer, want) in [
+            ("Circle", "2Point", "2Point"),
+            ("Circle", "3Point", "3Point"),
+            ("Rectangle", "Center", "Center"),
+            ("Rectangle", "Rounded", "Rounded"),
+            ("Ellipse", "Diameter", "Diameter"),
+            ("Polygon", "Edge", "Edge"),
+            ("Arc", "StartPoint", "StartPoint"),
+        ] {
+            let mut a = app();
+            typed(&mut a, &format!("{cmd}\n"));
+            typed(&mut a, &format!("{answer}\n"));
+            if !a.hud.active_modes.iter().any(|m| m == want) {
+                bad.push(format!(
+                    "{cmd} {answer}: {:?} at {:?}",
+                    a.hud.active_modes, a.hud.prompt
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn the_mode_in_effect_is_reported_for_underlining() {
+        // Move's Vertical is a protocol MODE switch (command_core `mode_switches`).
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, "Move\n");
+        assert!(a.hud.active_modes.is_empty(), "{:?}", a.hud.active_modes);
+        typed(&mut a, "v\n");
+        assert_eq!(
+            a.hud.active_modes,
+            ["Vertical"],
+            "{:?} {:?}",
+            a.hud.prompt,
+            a.hud.cmd.transcript()
+        );
+    }
+
+    #[test]
+    fn a_session_keeps_its_question_after_an_info_line_and_shows_it_once() {
+        let mut a = app();
+        typed(&mut a, "RotateCamera\n");
+        let q = "Rotate the camera ( Down Left Right Up ). Press Enter when done:";
+        assert_eq!(a.hud.prompt.as_deref(), Some(q));
+        // The question is the newest line: the history row leaves it to the prompt.
+        let n = a.hud.cmd.transcript().len();
+        let shown = |a: &App| {
+            a.hud
+                .layout_history_rows()
+                .into_iter()
+                .map(|k| a.hud.cmd.transcript()[k].clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(!shown(&a).iter().any(|l| l == q), "{:?}", shown(&a));
+        a.hud.cmd.message("an info line");
+        a.hud.encode(W, H, &mut mono).unwrap();
+        assert_eq!(a.hud.prompt.as_deref(), Some(q));
+        assert_eq!(a.hud.cmd.transcript().len(), n + 1);
+        assert_eq!(shown(&a).last().map(String::as_str), Some("an info line"));
+    }
+
+    #[test]
+    fn a_hovered_view_tab_draws_lit() {
+        let mut a = app();
+        a.enable_chrome().unwrap();
+        a.hud.encode(W, H, &mut mono).unwrap();
+        let boxes = a.hud.view_tab_boxes();
+        let k = a.hud.marks.tabs.iter().position(|t| !t.2 && t.1.is_some());
+        let k = k.expect("an inactive view tab");
+        assert!(!boxes.is_empty(), "view tabs are drawn");
+        let r = boxes[k];
+        a.cursor((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        assert_eq!(a.hud.hover_view_tab, Some(k));
+        let lit = a.hud.encode(W, H, &mut mono).unwrap();
+        a.hud.hover_view_tab = None;
+        assert_ne!(lit, a.hud.encode(W, H, &mut mono).unwrap());
+    }
+
+    #[test]
+    fn a_session_prompt_option_is_a_chip_that_hovers_presses_and_applies() {
+        let mut a = app();
+        typed(&mut a, "RotateCamera\n");
+        let p = a.hud.prompt.clone().unwrap_or_default();
+        assert!(p.starts_with("Rotate the camera ( Down"), "{p}");
+        let mut at = None;
+        'scan: for yi in 0..H {
+            for xi in (0..W).step_by(2) {
+                let (x, y) = (xi as f64, yi as f64);
+                if a.hud.option_at(x, y, W, H).as_deref() == Some("Down") {
+                    at = Some((x + 2.0, y));
+                    break 'scan;
+                }
+            }
+        }
+        let (x, y) = at.expect("Down is a clickable option");
+        let before = format!("{:?}", a.scene.camera().rotation);
+        let plain = a.hud.encode(W, H, &mut mono).unwrap();
+        assert!(a.cursor(x, y).redraw);
+        assert_eq!(a.hud.hover_option.as_deref(), Some("Down"));
+        let hovered = a.hud.encode(W, H, &mut mono).unwrap();
+        assert_ne!(plain, hovered, "hover must change the drawing");
+        assert!(a.pointer_pressed().redraw);
+        assert_eq!(a.hud.pressed_option.as_deref(), Some("Down"));
+        let pressed = a.hud.encode(W, H, &mut mono).unwrap();
+        assert_ne!(pressed, hovered, "pressed must differ from hovered");
+        a.click(x, y);
+        assert_eq!(a.hud.pressed_option, None);
+        assert_ne!(format!("{:?}", a.scene.camera().rotation), before);
     }
 
     pub(crate) fn typed(a: &mut App, s: &str) {

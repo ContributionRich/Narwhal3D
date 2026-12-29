@@ -918,6 +918,16 @@ pub const ICON_ID_BASE: u32 = 1000;
 /// A rounded rectangle (list coordinates) with an optional one-pixel `border` outside a
 /// `fill` inset by one pixel -- the way today's painter draws boxes and chips
 /// (ui_core `cmdbar_paint::round_rect`, same corner tessellation).
+/// A 1 px outline of `r` in `c`: the shared hover/focus edge for panel controls
+/// that have no hover state of their own (OURS; the old Blender panels lit every
+/// widget under the pointer).
+pub fn hover_edge(l: &mut DrawList, r: Rect, c: [f64; 4]) -> Result<(), DrawListError> {
+    l.rect([r[0], r[1], r[2], r[1] + 1.0], c)?;
+    l.rect([r[0], r[3] - 1.0, r[2], r[3]], c)?;
+    l.rect([r[0], r[1], r[0] + 1.0, r[3]], c)?;
+    l.rect([r[2] - 1.0, r[1], r[2], r[3]], c)
+}
+
 pub fn round_rect(
     l: &mut DrawList,
     r: Rect,
@@ -2044,6 +2054,12 @@ impl Chrome {
             let bx = (panel[0] + m::OSNAP_CHECK_X * s).round();
             let by = (cy - cb / 2.0).round();
             let b = [bx, by, bx + cb, by + cb];
+            if self.hover == Some(Target::OsnapRow(*row)) {
+                l.rect(
+                    [panel[0], row_bot, panel[2], row_top],
+                    rgba(t, "LAYER_HOVER"),
+                )?;
+            }
             if *on {
                 round_rect(l, b, 2.0 * s, rgba(t, "ACCENT"), None)?;
                 // The check mark: two strokes, white.
@@ -2819,6 +2835,9 @@ impl Chrome {
                 text.as_bytes(),
             )?;
             l.clip_pop()?;
+            if !focus && self.hover == Some(Target::LayerSearch) {
+                hover_edge(l, sb, rgba(t, "ACCENT"))?;
+            }
             hits.push((sb, Target::LayerSearch));
             [body[0], body[1], body[2], sb[1] - metrics.search_pad]
         } else {
@@ -3031,6 +3050,9 @@ impl Chrome {
                             body[2],
                             y + size + (line_h - size) / 2.0,
                         ];
+                        if self.hover.as_ref() == Some(&Target::Property(f.clone())) {
+                            l.rect(r, rgba(t, "LAYER_HOVER"))?;
+                        }
                         hits.push((r, Target::Property(f)));
                     }
                     if !label.is_empty() {

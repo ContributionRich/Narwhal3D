@@ -359,3 +359,84 @@ fn properties_draw_dim_labels_and_muted_values() {
         "Details button"
     );
 }
+
+/// Every panel control that answers a click shows the pointer over it: the drawing
+/// with the pointer on the control differs from the drawing without it.
+#[test]
+fn panel_controls_light_up_under_the_pointer() {
+    let cases: Vec<(ChromeState, Box<dyn Fn(&Target) -> bool>)> = vec![
+        (
+            ChromeState {
+                dock_tab: DockTab::BugReport,
+                ..Default::default()
+            },
+            Box::new(|t| {
+                matches!(
+                    t,
+                    Target::ReportCategory | Target::ReportText | Target::ReportSubmit
+                )
+            }),
+        ),
+        (
+            ChromeState {
+                dock_tab: DockTab::Layers,
+                osnap: vec![("End".into(), true, 0), ("Near".into(), false, 1)],
+                ..Default::default()
+            },
+            Box::new(|t| matches!(t, Target::LayerSearch | Target::OsnapRow(_))),
+        ),
+        (
+            ChromeState {
+                dock_tab: DockTab::Properties,
+                selection: vec![boxy()],
+                ..Default::default()
+            },
+            Box::new(|t| matches!(t, Target::Property(_))),
+        ),
+    ];
+    let mut seen = 0;
+    let mut names: Vec<String> = Vec::new();
+    for (s, wanted) in cases {
+        let mut c = chrome();
+        let rest = lay(&mut c, &s);
+        let targets: Vec<(Rect, Target)> = c
+            .frame()
+            .hits
+            .iter()
+            .filter(|(_, t)| wanted(t))
+            .cloned()
+            .collect();
+        assert!(!targets.is_empty(), "{:?}: no controls drawn", s.dock_tab);
+        let mut done = BTreeSet::new();
+        for (r, t) in targets {
+            if !done.insert(format!("{t:?}")) {
+                continue;
+            }
+            let (x, y) = ((r[0] + r[2]) / 2.0, H as f64 - (r[1] + r[3]) / 2.0);
+            c.event(Input::PointerMove { x, y });
+            assert_eq!(c.hover(), Some(&t), "pointer reaches {t:?}");
+            let lit = lay(&mut c, &s);
+            assert_ne!(rest, lit, "{t:?} must show hover");
+            c.event(Input::PointerMove {
+                x: -1.0e6,
+                y: -1.0e6,
+            });
+            seen += 1;
+            names.push(format!("{t:?}"));
+        }
+    }
+    for want in [
+        "ReportCategory",
+        "ReportText",
+        "ReportSubmit",
+        "LayerSearch",
+        "OsnapRow",
+        "Property",
+    ] {
+        assert!(
+            names.iter().any(|n| n.starts_with(want)),
+            "{want} not checked: {names:?}"
+        );
+    }
+    assert!(seen >= 6, "{seen} controls checked");
+}
