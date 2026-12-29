@@ -50,6 +50,7 @@ mod grips;
 mod gumball_follow;
 mod gumball_menu;
 mod gumball_object_frame;
+mod hatch_regions;
 mod input;
 mod paraboloid;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
@@ -274,6 +275,10 @@ pub struct App {
     pub(crate) selection_rows_key: Option<(Vec<narwhal_host_document::Id>, u64)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
+    /// SetObjectName's AppendCounter option (MEASURED default No).
+    name_counter: bool,
+    /// Hatch's options while it asks them (with `prop_prompt` "Hatch").
+    hatch_ask: Option<annot::HatchAsk>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
     doc_prompt: Option<docstate::DocPrompt>,
     /// Exit was allowed (nothing unsaved, or saved/discarded on request).
@@ -2132,6 +2137,8 @@ impl App {
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
+            name_counter: false,
+            hatch_ask: None,
             doc_prompt: None,
             exit_approved: false,
             doc_guard: Default::default(),
@@ -5681,7 +5688,7 @@ impl App {
                 self.prop_prompt = Some(which);
                 self.sync();
                 self.hud.cmd.message(if which == "SetObjectName" {
-                    "New object name:".to_string()
+                    self.object_name_prompt()
                 } else {
                     "Layer name or path (A::B):".to_string()
                 });
@@ -5691,6 +5698,12 @@ impl App {
                 })
             }
         }
+    }
+
+    /// SetObjectName's prompt with its option.
+    fn object_name_prompt(&self) -> String {
+        let yn = if self.name_counter { "Yes" } else { "No" };
+        format!("New object name ( AppendCounter={yn} ):")
     }
 
     /// after_layer_edit, keeping the selected objects selected (the edit keeps their ids).
@@ -6831,6 +6844,10 @@ impl App {
                 self.hud.cmd.clear();
                 self.doc_prompt_input(&line)
             }
+            Action::Run(line) if self.prop_prompt == Some("Hatch") => {
+                self.hud.cmd.clear();
+                self.hatch_input(&line)
+            }
             Action::Run(line) if self.prop_prompt == Some("SelColor") => {
                 self.prop_prompt = None;
                 self.hud.cmd.clear();
@@ -6844,6 +6861,20 @@ impl App {
                 }
                 self.sel_color(line.trim())
             }
+            Action::Run(line)
+                if self.prop_prompt == Some("SetObjectName")
+                    && object_name_option(&line).is_some() =>
+            {
+                self.hud.cmd.clear();
+                self.name_counter = object_name_option(&line).expect("checked")(self.name_counter);
+                let t = self.object_name_prompt();
+                self.hud.cmd.message(t);
+                self.sync();
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");
                 self.hud.cmd.clear();
@@ -6851,9 +6882,23 @@ impl App {
                 let done = match self.history.authority.as_mut() {
                     None => Err("no document".to_string()),
                     Some(_) if line.trim().is_empty() => Ok(format!("{which}: cancelled")),
-                    Some(a) if which == "SetObjectName" => a
-                        .set_properties(&ids, Some(line.trim()), None)
-                        .map(|n| format!("Named {n} object(s) {:?}", line.trim())),
+                    Some(a) if which == "SetObjectName" => {
+                        // MEASURED: typing "" removes the name.
+                        let base = match line.trim() {
+                            "\"\"" => "",
+                            t => t,
+                        };
+                        let names: Vec<String> = (1..=ids.len())
+                            .map(
+                                |i| match (self.name_counter && !base.is_empty(), ids.len()) {
+                                    (true, _) => format!("{base} {i}"),
+                                    _ => base.to_string(),
+                                },
+                            )
+                            .collect();
+                        a.set_object_names(&ids, &names)
+                            .map(|n| format!("Named {n} object(s) {base:?}"))
+                    }
                     Some(a) => a.find_layer(&line).and_then(|l| {
                         a.set_properties(&ids, None, Some(l))
                             .map(|n| format!("Moved {n} object(s) to layer {:?}", line.trim()))
@@ -9020,7 +9065,9 @@ impl App {
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
     fn gumball_press(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> bool {
         // MEASURED ui.py (gumball hover/press): no handle reacts while a command runs.
-        if self.runner.active_name().is_some() {
+        // Nor while a host command waits for an answer (a click there must not grab
+        // the gumball behind the prompt).
+        if self.runner.active_name().is_some() || self.hud.cmd.active {
             return false;
         }
         let Some(view) = self.scene.view_at(x, y) else {
@@ -20180,4 +20227,15 @@ fn permuted_box((lo, hi): (P3, P3), rows: AxisRows) -> (P3, P3) {
     };
     let (a, b, c) = (pick(0), pick(1), pick(2));
     ([a.0, b.0, c.0], [a.1, b.1, c.1])
+}
+
+/// A typed SetObjectName option: `AppendCounter[=Yes|No]` (bare toggles).
+fn object_name_option(line: &str) -> Option<fn(bool) -> bool> {
+    let t = line.trim().to_ascii_lowercase().replace(' ', "");
+    match t.as_str() {
+        "appendcounter" => Some(|b| !b),
+        "appendcounter=yes" => Some(|_| true),
+        "appendcounter=no" => Some(|_| false),
+        _ => None,
+    }
 }

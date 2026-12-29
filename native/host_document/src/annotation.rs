@@ -372,6 +372,32 @@ impl Transaction<'_> {
         self.add_geometry(bytes)
     }
 
+    /// A hatch of several regions: each loop's archive with whether it is an outer
+    /// boundary (each outer loop followed by its holes; the first must be outer).
+    pub fn add_hatch_loops(
+        &mut self,
+        loops: &[(&[u8], bool)],
+        settings: &HatchSettings,
+    ) -> Result<Id> {
+        let doc = self.document();
+        doc.check_hatch_settings(settings)?;
+        let mut plan = u32::MAX.to_le_bytes().to_vec();
+        plan.extend_from_slice(&(loops.len() as u32).to_le_bytes());
+        for (b, outer) in loops {
+            plan.push(u8::from(*outer));
+            plan.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            plan.extend_from_slice(b);
+        }
+        let bytes = doc.native.build_hatch(
+            &plan,
+            &settings.pattern.0,
+            settings.rotation,
+            settings.scale,
+            doc.tolerance,
+        )?;
+        self.add_geometry(bytes)
+    }
+
     fn replace_geometry(&mut self, id: Id, geometry: Vec<u8>) -> Result<()> {
         let doc = self.document();
         let mut object = doc

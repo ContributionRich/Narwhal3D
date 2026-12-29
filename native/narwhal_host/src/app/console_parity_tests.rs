@@ -196,7 +196,7 @@ fn selection_commands_prompt_for_objects_then_run() {
         let ran = match *name {
             "Explode" => "not exploded",
             "What" => "named \"Line1\"",
-            "SetObjectName" => "New object name:",
+            "SetObjectName" => "New object name ( AppendCounter=No ):",
             "ChangeLayer" => "Layer name or path",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",
             "Export" => "Export",

@@ -1151,6 +1151,30 @@ impl Authority {
 impl Authority {
     /// Properties edits on `ids` as ONE Undo step: `name` (SetObjectName) and/or `layer`
     /// (ChangeLayer / ChangeToCurrentLayer). Returns how many objects changed.
+    /// Names each object its own name (`names[i]` for `ids[i]`) as ONE Undo step.
+    pub fn set_object_names(&mut self, ids: &[hd::Id], names: &[String]) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Err("select objects first".into());
+        }
+        let mut t = self.doc.begin("Properties");
+        let done = (|| {
+            for (id, n) in ids.iter().zip(names) {
+                t.set_object_name(*id, n)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        match done {
+            Ok(()) => {
+                t.commit();
+                Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
     pub fn set_properties(
         &mut self,
         ids: &[hd::Id],
@@ -1701,7 +1725,84 @@ pub(crate) fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> 
         }
         // Annotations (text, dimensions, leaders) are not drawn by the host yet.
         D::Annotation(a) => Some(annotation(&a)),
+        D::Hatch { plane, loops } => Some(hatch(plane, &loops)),
         D::Points(_) | D::Unsupported(_) => None,
+    }
+}
+
+/// A hatch as drawn: one planar face per outer loop with the inner loops inside it
+/// as holes (the fill), and every loop as an edge. The loops stay the exact curves;
+/// the face's degree-1 surface only spans them so the renderer can fill it.
+fn hatch(plane: [[f64; 3]; 3], loops: &[(bool, hd::display::NurbsCurve)]) -> Geometry {
+    let [o, x, y] = plane;
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let uv = |p: [f64; 3]| {
+        let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+        [dot(d, x), dot(d, y)]
+    };
+    let curves: Vec<(bool, NurbsCurve)> = loops.iter().map(|(b, c)| (*b, curve(c))).collect();
+    // A loop's control polygon in the plane (it bounds the curve: convex hull).
+    let poly = |c: &NurbsCurve| -> Vec<[f64; 2]> {
+        c.cvs
+            .chunks_exact(4)
+            .map(|h| uv([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
+            .collect()
+    };
+    let inside = |q: [f64; 2], pg: &[[f64; 2]]| {
+        let mut odd = false;
+        for i in 0..pg.len() {
+            let (a, b) = (pg[i], pg[(i + 1) % pg.len()]);
+            if (a[1] > q[1]) != (b[1] > q[1])
+                && q[0] < a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            {
+                odd = !odd;
+            }
+        }
+        odd
+    };
+    let mut faces = Vec::new();
+    for (_, c) in curves.iter().filter(|(b, _)| *b) {
+        let pg = poly(c);
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for q in &pg {
+            for i in 0..2 {
+                lo[i] = lo[i].min(q[i]);
+                hi[i] = hi[i].max(q[i]);
+            }
+        }
+        let at = |u: f64, v: f64| [0, 1, 2].map(|i| o[i] + u * x[i] + v * y[i]);
+        let mut cvs = Vec::new();
+        for (u, v) in [
+            (lo[0], lo[1]),
+            (lo[0], hi[1]),
+            (hi[0], lo[1]),
+            (hi[0], hi[1]),
+        ] {
+            let p = at(u, v);
+            cvs.extend([p[0], p[1], p[2], 1.0]);
+        }
+        let inner_loops = curves
+            .iter()
+            .filter(|(b, h)| !*b && poly(h).first().is_some_and(|q| inside(*q, &pg)))
+            .map(|(_, h)| vec![h.clone()])
+            .collect();
+        faces.push(Face {
+            surface: NurbsSurface {
+                order: [2, 2],
+                count: [2, 2],
+                knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+                cvs,
+                rational: false,
+            },
+            planar: true,
+            outer_loop: vec![c.clone()],
+            inner_loops,
+            uv_loops: Vec::new(),
+        });
+    }
+    Geometry::Brep {
+        faces,
+        edges: curves.into_iter().map(|(_, c)| c).collect(),
     }
 }
 

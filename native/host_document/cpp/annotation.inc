@@ -206,10 +206,20 @@ uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const
         const ONX_Model& m = static_cast<const Model*>(model)->model;
         if (!(scale > 0.0) || !std::isfinite(rotation)) throw std::runtime_error("a hatch needs a positive scale and a finite rotation");
         In in{plan, n};
-        const uint32_t count = in.u32();
+        // Plan v1: count, then the loops (the first is the outer boundary). Plan v2
+        // (count 0xFFFFFFFF): count, then each loop's outer flag (u8) and archive --
+        // several outer loops, each followed by its holes.
+        uint32_t count = in.u32();
+        const bool flagged = count == 0xFFFFFFFFu;
+        if (flagged) count = in.u32();
         if (count == 0) throw std::runtime_error("a hatch needs a boundary");
         std::vector<std::unique_ptr<ON_Curve>> curves;
-        for (uint32_t i = 0; i < count; ++i) curves.push_back(typed_from<ON_Curve>(in.blob(), "a curve"));
+        std::vector<bool> outer;
+        for (uint32_t i = 0; i < count; ++i) {
+            outer.push_back(flagged ? in.u8() != 0 : i == 0);
+            curves.push_back(typed_from<ON_Curve>(in.blob(), "a curve"));
+        }
+        if (!outer[0]) throw std::runtime_error("a hatch starts with an outer boundary");
         ON_Plane plane;
         if (!curves[0]->IsClosed() || !curves[0]->IsPlanar(&plane, tolerance))
             throw std::runtime_error("a hatch boundary must be a closed planar curve");
@@ -228,7 +238,7 @@ uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const
         for (int i = 0; i < loops.Count(); ++i) {
             std::unique_ptr<ON_Curve> c2(loops[i]->DuplicateCurve());
             if (!c2 || !c2->Transform(to_plane) || !c2->ChangeDimension(2)) throw std::runtime_error("a hatch boundary cannot be moved into its plane");
-            ON_HatchLoop* loop = new ON_HatchLoop(c2.release(), i ? ON_HatchLoop::ltInner : ON_HatchLoop::ltOuter);
+            ON_HatchLoop* loop = new ON_HatchLoop(c2.release(), outer[i] ? ON_HatchLoop::ltOuter : ON_HatchLoop::ltInner);
             h.AddLoop(loop);
         }
         h.SetPatternIndex(nhd_pattern_index(m, pattern16));

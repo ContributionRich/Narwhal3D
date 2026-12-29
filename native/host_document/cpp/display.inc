@@ -5,7 +5,7 @@
 // the renderer samples these for display only.
 namespace {
 
-enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7 };
+enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7, D_HATCH = 8 };
 // Annotation kinds in a D_ANNOTATION record.
 enum AnnotationKind : uint8_t { A_TEXT = 1, A_LEADER = 2, A_LINEAR_DIMENSION = 3, A_OTHER_DIMENSION = 4, A_TEXT_DOT = 5 };
 
@@ -139,6 +139,18 @@ Bytes display_of(const ON_Geometry& g) {
             throw std::runtime_error("unknown annotation class " + std::string(ON_String(ON_wString(g.ClassId()->ClassName())).Array()));
         }
         put_annotation(o, kind, an->PlainText(), an->Plane(), measurement, pts);
+    } else if (const ON_Hatch* h = ON_Hatch::Cast(&g)) {
+        // Its plane and every boundary loop (outer flag + exact 3-D NURBS curve); the
+        // fill is triangulated by the renderer for display only.
+        o.u32(D_HATCH);
+        const ON_Plane& pl = h->Plane();
+        for (const ON_3dVector& v : {ON_3dVector(pl.origin), pl.xaxis, pl.yaxis}) { o.f64(v.x); o.f64(v.y); o.f64(v.z); }
+        o.u32(static_cast<uint32_t>(h->LoopCount()));
+        for (int i = 0; i < h->LoopCount(); ++i) {
+            std::unique_ptr<ON_Curve> c(h->LoopCurve3d(i));
+            o.u8(h->Loop(i) && h->Loop(i)->Type() == ON_HatchLoop::ltOuter ? 1 : 0);
+            if (!put_nurbs_curve(o, c.get(), false)) throw std::runtime_error("a hatch loop has no NURBS form");
+        }
     } else if (g.HasBrepForm()) {
         // Extrusions, SubD and other brep-capable objects: their exact brep form.
         std::unique_ptr<ON_Brep> form(g.BrepForm(nullptr));
