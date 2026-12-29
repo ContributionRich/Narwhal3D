@@ -212,6 +212,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
             "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",
             "RefreshShade" => "Refreshed the shading of 1 object",
+            "MoveTargetToObjects" => "View target moved to 2.5,0,0",
             "Group" => "Grouped 1 objects as Group01",
             "Ungroup" => "Removed 0 group(s)",
             _ => "Flipped 1 object",

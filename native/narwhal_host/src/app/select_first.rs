@@ -47,6 +47,11 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ),
     // OURS prompt (#1529).
     ("RefreshShade", "Select objects to refresh shading:"),
+    // OURS prompt (#1577).
+    (
+        "MoveTargetToObjects",
+        "Select objects to move the view target to:",
+    ),
     // Group: MEASURED prompt (help Group); Ungroup: OURS prompt in the same words.
     ("Group", "Select objects to group:"),
     ("Ungroup", "Select objects to ungroup:"),
