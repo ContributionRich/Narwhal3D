@@ -308,8 +308,7 @@ impl App {
             None if r.command == sel::SELECT_TEXT => r.find.prompt(),
             None => sel::threshold_prompt(r.command, r.threshold).unwrap_or_default(),
         };
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     pub(super) fn selc_cancel(&mut self) -> Changed {

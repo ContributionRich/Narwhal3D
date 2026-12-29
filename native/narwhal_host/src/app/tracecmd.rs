@@ -433,8 +433,7 @@ impl App {
         self.trace_refresh_preview();
         let Some(r) = &self.tracing else { return };
         let text = r.proto.prompt();
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     fn trace_step(&mut self, step: Step) -> Changed {

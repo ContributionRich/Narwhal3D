@@ -21,9 +21,11 @@
 //! lattice is an affine image of the rest lattice and every point of the rest captive is
 //! inside the cage, the captive becomes its rest copy under that affine map (a solid
 //! replayed from its recipe; anything else through openNURBS's exact transform of the
-//! archive). Any other cage edit would need an approximation (today's control-point
-//! route is labelled approx), so it is refused by name and nothing moves; nothing is
-//! ever faceted. A cage moved as a whole object leaves its captives where they are
+//! archive). Any other cage edit takes the APPROX control-point route for points,
+//! meshes, curves and untrimmed surfaces (NURBS degree, knots and weights kept), named
+//! in the history with the measured maximum deviation from the exact deformation;
+//! trimmed surfaces, polysurfaces and solids are refused by name and nothing moves.
+//! Nothing is ever faceted. A cage moved as a whole object leaves its captives where they are
 //! (today's app refreshes only on cage POINT edits); the next point edit then rebuilds
 //! them from the rest copies against the moved cage, as today.
 //!
@@ -298,6 +300,151 @@ pub(crate) fn parse_binding(text: &str) -> Option<Binding> {
 pub(crate) struct Follow {
     pub geoms: Vec<([u8; 16], Geometry)>,
     pub edits: Vec<([u8; 16], std::sync::Arc<[u8]>)>,
+    /// Set when a captive took the APPROXIMATE control-point route: names it and
+    /// reports the measured deviation from the exact deformation.
+    pub note: Option<String>,
+    pub deviation: f64,
+}
+
+/// Homogeneous de Boor: the point of a NURBS of `order` with `knots` (openNURBS
+/// convention, no end knots) and homogeneous `cvs` (stride 4, `stride` between CVs).
+fn nurbs_point(order: usize, knots: &[f64], cvs: &[[f64; 4]], t: f64) -> P3 {
+    let p = order - 1;
+    let n = cvs.len();
+    // Full knot vector with the two openNURBS-omitted end knots.
+    let mut k = Vec::with_capacity(knots.len() + 2);
+    k.push(knots[0]);
+    k.extend_from_slice(knots);
+    k.push(*knots.last().unwrap_or(&0.0));
+    let mut span = p;
+    while span + 1 < n && t >= k[span + 1] {
+        span += 1;
+    }
+    let mut d: Vec<[f64; 4]> = (0..=p).map(|j| cvs[span - p + j]).collect();
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let i = span - p + j;
+            let den = k[i + p + 1 - r] - k[i];
+            let a = if den.abs() < 1e-300 {
+                0.0
+            } else {
+                (t - k[i]) / den
+            };
+            let prev = d[j - 1];
+            for (c, v) in d[j].iter_mut().enumerate() {
+                *v = (1.0 - a) * prev[c] + a * *v;
+            }
+        }
+    }
+    let h = d[p];
+    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+}
+
+fn quads(cvs: &[f64]) -> Vec<[f64; 4]> {
+    cvs.chunks_exact(4)
+        .map(|h| [h[0], h[1], h[2], h[3]])
+        .collect()
+}
+
+/// The control-point route (APPROX): every Euclidean control point through the cage,
+/// its weight kept.
+fn deform_cvs(cage: &Cage, lat: &[P3], cvs: &mut [f64]) {
+    for h in cvs.chunks_exact_mut(4) {
+        let w = h[3];
+        let q = cage.deform(lat, [h[0] / w, h[1] / w, h[2] / w]);
+        h[0] = q[0] * w;
+        h[1] = q[1] * w;
+        h[2] = q[2] * w;
+    }
+}
+
+fn dist(a: P3, b: P3) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn samples(order: usize, knots: &[f64], n: usize) -> Vec<f64> {
+    let (a, b) = (knots[order - 2], knots[knots.len() - order + 1]);
+    (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect()
+}
+
+/// The non-affine cage edit of a rest captive by the control-point route. Points and
+/// mesh vertices map exactly; a curve or an untrimmed surface keeps its NURBS structure
+/// (degree, knots, weights) and only APPROXIMATES the exact deformation, so the
+/// returned deviation is the measured maximum distance between the result and the
+/// exactly deformed rest points at sampled parameters.
+pub(crate) fn approx_deform(
+    cage: &Cage,
+    lat: &[P3],
+    rest: &Geometry,
+) -> Result<(Geometry, f64), String> {
+    let mut g = rest.clone();
+    let dev = match &mut g {
+        Geometry::Point(p) => {
+            *p = cage.deform(lat, *p);
+            0.0
+        }
+        Geometry::Mesh { vertices, .. } => {
+            for v in vertices.iter_mut() {
+                *v = cage.deform(lat, *v);
+            }
+            0.0
+        }
+        Geometry::Curve(c) => {
+            let before = quads(&c.cvs);
+            deform_cvs(cage, lat, &mut c.cvs);
+            let after = quads(&c.cvs);
+            samples(c.order, &c.knots, 64)
+                .into_iter()
+                .map(|t| {
+                    let exact = cage.deform(lat, nurbs_point(c.order, &c.knots, &before, t));
+                    dist(exact, nurbs_point(c.order, &c.knots, &after, t))
+                })
+                .fold(0.0, f64::max)
+        }
+        Geometry::Brep { faces, edges } if crate::authority::surface_object(faces, edges) => {
+            let s = &mut faces[0].surface;
+            let before = quads(&s.cvs);
+            deform_cvs(cage, lat, &mut s.cvs);
+            let after = quads(&s.cvs);
+            let [nu, nv] = s.count;
+            let row =
+                |cv: &[[f64; 4]], i: usize| -> Vec<[f64; 4]> { cv[i * nv..(i + 1) * nv].to_vec() };
+            let point = |cv: &[[f64; 4]], u: f64, v: f64| -> P3 {
+                // v first within each u row, then u across the rows (homogeneous).
+                let col: Vec<[f64; 4]> = (0..nu)
+                    .map(|i| {
+                        let q = nurbs_point(s.order[1], &s.knots[1], &row(cv, i), v);
+                        let w = homog_w(s.order[1], &s.knots[1], &row(cv, i), v);
+                        [q[0] * w, q[1] * w, q[2] * w, w]
+                    })
+                    .collect();
+                nurbs_point(s.order[0], &s.knots[0], &col, u)
+            };
+            let mut dev: f64 = 0.0;
+            for u in samples(s.order[0], &s.knots[0], 16) {
+                for v in samples(s.order[1], &s.knots[1], 16) {
+                    let exact = cage.deform(lat, point(&before, u, v));
+                    dev = dev.max(dist(exact, point(&after, u, v)));
+                }
+            }
+            dev
+        }
+        _ => {
+            return Err(
+                "deforming this captive by a non-affine cage edit is not implemented yet \
+                 (trimmed surfaces, polysurfaces and solids move only under an affine cage \
+                 edit); nothing was moved"
+                    .into(),
+            )
+        }
+    };
+    Ok((g, dev))
+}
+
+/// The homogeneous weight of the NURBS point (the weights' own B-spline).
+fn homog_w(order: usize, knots: &[f64], cvs: &[[f64; 4]], t: f64) -> f64 {
+    let w: Vec<[f64; 4]> = cvs.iter().map(|h| [h[3], 0.0, 0.0, 1.0]).collect();
+    nurbs_point(order, knots, &w, t)[0]
 }
 
 /// Row-major 4x4 of a 3x4 affine.
@@ -410,8 +557,7 @@ impl App {
     fn cagec_ask(&mut self) {
         let Some(r) = &self.cagec else { return };
         let text = Self::cagec_prompt(r);
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     fn cagec_end(&mut self, msg: String) -> Changed {
@@ -886,10 +1032,8 @@ impl App {
                 .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
                 .collect();
             let cage = &b.cage;
-            let a = cage
-                .affine_map(&lattice(cage, &new)?)
-                .map(|a| m16(&a))
-                .ok_or(NON_AFFINE)?;
+            let lat = lattice(cage, &new)?;
+            let affine = cage.affine_map(&lat).map(|a| m16(&a));
             // The edited cage keeps its binding text byte for byte.
             let cage_bytes = hd::build::with_user_string(
                 &crate::authority::encode(&Geometry::Curve(nc))?,
@@ -954,6 +1098,25 @@ impl App {
                 if out.geoms.iter().any(|(k, _)| *k == co.id) {
                     return Err(format!("CageEdit: {cid} is held by two edited cages"));
                 }
+                let Some(a) = affine else {
+                    if solid {
+                        return Err(NON_AFFINE.into());
+                    }
+                    let (g, dev) = approx_deform(cage, &lat, &rest_geom)
+                        .map_err(|e| format!("CageEdit: {cid}: {e}"))?;
+                    if dev > 0.0 {
+                        let worst = out.deviation.max(dev);
+                        out.deviation = worst;
+                        out.note = Some(format!(
+                            "CageEdit: approx (control-point route): the captives keep \
+                             their NURBS structure; max deviation from the exact \
+                             deformation {}",
+                            format_num(worst)
+                        ));
+                    }
+                    out.geoms.push((co.id, g));
+                    continue;
+                };
                 let geom = if solid {
                     let mut g = rest_geom;
                     crate::geom::transform(&mut g, &a)?;
@@ -1217,6 +1380,66 @@ mod tests {
         );
         let cage = a.scene.doc.objects.last().unwrap();
         (line, cage.id_string(), cage.id)
+    }
+
+    /// A single cage point moved (not affine): a curve captive follows by the named
+    /// APPROX control-point route, the deviation is reported, ONE Undo restores it.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn non_affine_cage_edit_deforms_curve_by_named_approx_route() {
+        let mut a = app();
+        let (line, cage_name, cage_id) = line_cage(&mut a);
+        let before = cvs(&a, &line);
+        let cage_before = cvs(&a, &cage_name);
+        // The cage corner nearest the line's end (4,2,1).
+        let k = (0..cage_before.len())
+            .min_by(|&i, &j| {
+                dist(cage_before[i], [4.0, 2.0, 1.0])
+                    .total_cmp(&dist(cage_before[j], [4.0, 2.0, 1.0]))
+            })
+            .unwrap();
+        a.sel_points = vec![(cage_id, k)];
+        a.move_points(&crate::geom::translation([0.0, 0.0, 3.0]))
+            .expect("non-affine edit of a curve captive");
+        let after = cvs(&a, &line);
+        close(after[0], before[0]);
+        close(after[1], [4.0, 2.0, 4.0]);
+        let msg = a.hud.cmd.transcript().join("\n");
+        assert!(msg.contains("approx (control-point route)"), "{msg}");
+        typed(&mut a, "Undo\n");
+        close(cvs(&a, &line)[1], before[1]);
+        close(cvs(&a, &cage_name)[k], cage_before[k]);
+    }
+
+    /// The control-point route's reported deviation is measured: zero for an affine
+    /// lattice, positive for a curved image of a straight segment.
+    #[test]
+    fn approx_deviation_is_measured() {
+        let cage = Cage::new(
+            [0.0; 3],
+            [[4.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]],
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .expect("cage");
+        let rest = cage.rest_points();
+        let line = Geometry::Curve(crate::document::NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 4.0, 2.0, 1.0, 1.0],
+            rational: false,
+        });
+        let (_, d0) = approx_deform(&cage, &rest, &line).unwrap();
+        assert!(d0 < 1e-12, "{d0}");
+        let mut moved = rest.clone();
+        // Lift the corner (4,0,0): the diagonal's exact image bends.
+        let i = moved
+            .iter()
+            .position(|p| dist(*p, [4.0, 0.0, 0.0]) < 1e-9)
+            .unwrap();
+        moved[i][2] += 2.0;
+        let (_, d1) = approx_deform(&cage, &moved, &line).unwrap();
+        assert!(d1 > 0.05, "{d1}");
     }
 
     #[cfg_attr(not(feature = "exact"), allow(dead_code))]

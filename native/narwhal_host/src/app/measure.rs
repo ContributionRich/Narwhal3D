@@ -1075,6 +1075,14 @@ impl App {
             (Tool::AddToGroup, true) if !text.is_empty() => {
                 return self.tool_group_target(GroupTarget::Name(text))
             }
+            (Tool::AddToGroup, true) => {
+                // Enter without picking a group or typing its name: nothing to add to
+                // (it used to reach an unreachable!() and abort the app).
+                self.tooling = None;
+                self.hud.cmd.message("AddToGroup cancelled".to_string());
+                self.sync();
+                return quiet();
+            }
             (Tool::RemoveFromGroup, false) if !text.is_empty() => {
                 return self.tool_group_target(GroupTarget::Name(text))
             }

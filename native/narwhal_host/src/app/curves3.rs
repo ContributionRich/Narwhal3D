@@ -1078,8 +1078,7 @@ impl App {
     fn curve3_ask(&mut self) {
         let Some(r) = &self.crv3 else { return };
         let text = r.prompt(&self.crv3_sticky);
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     fn curve3_end(&mut self, msg: Option<String>, changed: bool) -> Changed {

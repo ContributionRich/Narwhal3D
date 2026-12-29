@@ -45,7 +45,27 @@ impl App {
                 self.gum_menu.strength
             ));
         }
+        if self.hud.cmd.active {
+            if let Some(p) = &self.ask_prompt {
+                return Some(p.clone());
+            }
+        }
         None
+    }
+
+    /// A clicked prompt option while a host session owns the prompt: the same as
+    /// typing its name and pressing Enter.
+    pub(super) fn session_option_clicked(&mut self, tok: &str) -> super::Changed {
+        self.hud.cmd.clear();
+        self.type_text(&format!("{tok}\n"))
+    }
+
+    /// Shows a host session's step prompt: in the prompt bar (options clickable) and
+    /// in the command history.
+    pub(super) fn post_ask(&mut self, text: String) {
+        self.ask_prompt = Some(text.clone());
+        self.sync();
+        self.hud.cmd.message(text);
     }
 }
 

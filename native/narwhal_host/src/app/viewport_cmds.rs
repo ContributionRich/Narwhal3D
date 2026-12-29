@@ -299,8 +299,7 @@ impl App {
             ),
             None => return,
         };
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     pub(super) fn vpc_cancel(&mut self) -> Changed {

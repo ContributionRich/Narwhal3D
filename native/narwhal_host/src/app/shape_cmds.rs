@@ -596,8 +596,7 @@ impl App {
                 None => "Depth point or depth. Press Enter to cut through:".to_string(),
             },
         };
-        self.sync();
-        self.hud.cmd.message(text);
+        self.post_ask(text);
     }
 
     fn convert_options(&self, r: &Running) -> String {
