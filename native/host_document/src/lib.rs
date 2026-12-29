@@ -2621,6 +2621,13 @@ impl Document {
         Ok(ffi::mesh_set_faces(&self.geometry_archive(id)?, faces)?.into())
     }
 
+    /// The exact archive of a mesh object with its vertices moved to `points` (one per
+    /// vertex, in order). Faces, normals, colours, texture data, n-gons and user text stay.
+    /// Additive (narwhal_host AlignVertices, #1518).
+    pub fn mesh_archive_with_vertices(&self, id: Id, points: &[[f64; 3]]) -> Result<Arc<[u8]>> {
+        Ok(ffi::mesh_move_vertices(&self.geometry_archive(id)?, points)?.into())
+    }
+
     /// The exact archive of a mesh object with its face and vertex normals recomputed from
     /// its faces, or `None` when the stored vertex normals agree already. Additive
     /// (narwhal_host RebuildMeshNormals).
