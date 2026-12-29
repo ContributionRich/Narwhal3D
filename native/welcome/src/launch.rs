@@ -228,6 +228,14 @@ pub fn run_with(
     }
 }
 
+/// The package formats a launcher may declare (`--package-format`); anything else is refused.
+fn package_format(value: &str) -> Result<&'static str, String> {
+    match value {
+        "windows-setup" => Ok("windows-setup"),
+        other => Err(format!("unknown package format {other:?}")),
+    }
+}
+
 fn run_inner(
     own: &[String],
     forwarded: &[OsString],
@@ -246,6 +254,10 @@ fn run_inner(
             "--platform" => platform = Some(value.clone()),
             "--arch" => arch = Some(value.clone()),
             "--entry" => entry = Some(PathBuf::from(value)),
+            // The installer records how this copy was installed; the update check reads it.
+            "--package-format" => {
+                std::env::set_var("NARWHAL3D_PACKAGE_FORMAT", package_format(value)?)
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -435,6 +447,14 @@ fn report_startup_failure(env: &impl Fn(&str) -> Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_installer_package_format_is_accepted() {
+        assert_eq!(package_format("windows-setup"), Ok("windows-setup"));
+        for bad in ["", "windows-portable-exe", "appimage", "Windows-Setup"] {
+            assert!(package_format(bad).is_err(), "{bad}");
+        }
+    }
     use std::fs;
     use std::path::PathBuf;
 

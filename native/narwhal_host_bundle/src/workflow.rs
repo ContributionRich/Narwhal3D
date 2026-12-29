@@ -165,6 +165,22 @@ fn cargo(repo: &Path, work: &Path, libs: &Path, source: &Path) -> Command {
         );
     c
 }
+/// The bundled host is the shipped release host: optimised, with the exact kernel and the
+/// native file dialogs (`narwhal-host --build-features` prints `exact,dialogs;`). A debug or
+/// `exact`-only host is a development build and must never be bundled.
+pub const HOST_BUILD_ARGS: [&str; 9] = [
+    "rustc",
+    "--offline",
+    "--locked",
+    "--release",
+    "--bin",
+    "narwhal-host",
+    "--features",
+    "exact,dialogs",
+    "--manifest-path",
+];
+/// Cargo output directory of [`HOST_BUILD_ARGS`].
+pub const HOST_PROFILE_DIR: &str = "release";
 pub fn link_owned(args: &[std::ffi::OsString]) -> Result<()> {
     let [repo, work, source, libs, on_source, on_build] = args else {
         return Err(fail(
@@ -238,16 +254,7 @@ pub fn link_owned(args: &[std::ffi::OsString]) -> Result<()> {
         .env("NARWHAL_HOST_REQUIRE_OPENNURBS", "1")
         .env("NARWHAL_OPENNURBS_TREE", on_source)
         .env("NARWHAL_OPENNURBS_BUILD", on_build)
-        .args([
-            "rustc",
-            "--offline",
-            "--locked",
-            "--bin",
-            "narwhal-host",
-            "--features",
-            "exact",
-            "--manifest-path",
-        ])
+        .args(HOST_BUILD_ARGS)
         .arg(repo.join("native/narwhal_host/Cargo.toml"))
         .args(["--", "-C", "strip=debuginfo", "-C"])
         .arg(format!(
@@ -267,7 +274,10 @@ pub fn link_owned(args: &[std::ffi::OsString]) -> Result<()> {
     if !status.success() {
         return Err(fail(format!("host link-time build failed: {status}")));
     }
-    let host_path = work.join("target/debug/narwhal-host");
+    let host_path = work
+        .join("target")
+        .join(HOST_PROFILE_DIR)
+        .join("narwhal-host");
     require_owned(&host_path, "bin/narwhal-host")?;
     fs::write(
         work.join("LINKED-SHA256.tsv"),
@@ -320,6 +330,18 @@ pub fn configure_occt(source: &Path, work: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owned_host_is_the_release_host_with_exact_and_dialogs() {
+        let at = |flag: &str| HOST_BUILD_ARGS.iter().position(|a| *a == flag);
+        assert!(
+            at("--release").is_some(),
+            "build-owned must build the release profile"
+        );
+        assert_eq!(HOST_PROFILE_DIR, "release");
+        let features = at("--features").expect("features");
+        assert_eq!(HOST_BUILD_ARGS[features + 1], "exact,dialogs");
+        assert_eq!(HOST_BUILD_ARGS.last(), Some(&"--manifest-path"));
+    }
     #[test]
     fn rewrite_is_opt_in_and_never_for_owned() {
         assert!(may_rewrite(false, false).is_err());

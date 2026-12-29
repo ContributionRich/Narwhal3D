@@ -306,7 +306,7 @@ fn gumball_at(a: &mut App) -> Option<(f64, f64)> {
     })
 }
 
-/// The owner's report: after a Gumball move of a Library item (kk) the Gumball "bounces
+/// A bug report: after a Gumball move of a Library item (kk) the Gumball "bounces
 /// around the screen". In a live session the release moves the exact solid on a worker;
 /// meanwhile the Gumball must stay where the drag left it (not jump back to the unmoved
 /// selection), and it must stay there, frame after frame, once the move commits.

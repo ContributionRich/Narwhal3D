@@ -76,7 +76,7 @@ rm -rf "$OUT"
 "$TOOLS" windows-release assemble-exact --dist "$DIST" --welcome "$WELCOME" \
   --exact-save-helper "$HELPER" --source-root "$ROOT" --version "$VERSION" \
   --source-revision "$REVISION" --source-date-epoch "$EPOCH" --output-dir "$OUT" >&2
-NAME=Narwhal_3D-$VERSION-Windows-x86_64-exact
+NAME=Narwhal_3D-$VERSION-Windows-x86_64
 "$TOOLS" windows-release verify-exact "$OUT/$NAME.zip" \
   --expected-version "$VERSION" --expected-source-revision "$REVISION"
 
