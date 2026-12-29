@@ -17,9 +17,9 @@
 //!
 //! Only CONTROL POINTS are mapped. A captive NURBS curve or surface therefore stays an
 //! exact NURBS of the same degree and knots -- it is never sampled or tessellated.
-//! Points outside the active domain are left where they are (OURS: inside-only behavior,
-//! not reference parity). The documented Global region DOES affect points outside the
-//! cage; that extrapolation is not implemented here.
+//! `Cage::deform` leaves points outside the active domain where they are;
+//! `Cage::deform_extrapolated` is the Global region, which moves them by the cage
+//! polynomial continued past the box (MEASURED reference).
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -119,11 +119,17 @@ fn greville(n: usize, p: usize) -> Vec<f64> {
 
 /// All `n` basis values at `u` (zero outside the support).
 fn basis(n: usize, p: usize, u: f64) -> Vec<f64> {
+    basis_extended(n, p, u.clamp(0.0, 1.0))
+}
+
+/// All `n` basis values at `u`; outside [0, 1] the first (u < 0) or last (u > 1) span's
+/// polynomials continued (MEASURED reference Global region: the cage polynomial is
+/// extrapolated, never clamped).
+fn basis_extended(n: usize, p: usize, u: f64) -> Vec<f64> {
     if p == 0 || n == 1 {
         return vec![1.0; 1].into_iter().chain(vec![0.0; n - 1]).collect();
     }
     let k = knots(n, p);
-    let u = u.clamp(0.0, 1.0);
     // span index s with k[s] <= u < k[s+1], the last span closed at u = 1
     let mut s = p;
     while s < n - 1 && u >= k[s + 1] {
@@ -273,6 +279,44 @@ impl Cage {
         let b: Vec<Vec<f64>> = (0..3)
             .map(|d| basis(self.counts[d], self.degrees[d], uvw[d]))
             .collect();
+        self.displace(rest_points, cage_points, point, &b)
+    }
+
+    /// Unclamped rest parameters (u, v, w) of any world point (a flat direction is 0).
+    pub fn local_extended(&self, point: [f64; 3]) -> [f64; 3] {
+        let rel = sub(point, self.origin);
+        [0, 1, 2].map(|d| {
+            let length2 = dot(self.axes[d], self.axes[d]);
+            if length2 == 0.0 {
+                0.0
+            } else {
+                dot(rel, self.axes[d]) / length2
+            }
+        })
+    }
+
+    /// The deformed position of ANY `point`: inside the cage exactly [`Cage::deform`];
+    /// outside, the cage polynomial extrapolated (each end span's basis continued, no
+    /// clamping). MEASURED (reference Global region, Box 4x4x4 degree 3): raising the
+    /// x = 10 face by 3 moves (x, 5, 5) by dz = 3 (x / 10)^3 also for x < 0 and x > 10.
+    pub fn deform_extrapolated(&self, cage_points: &[[f64; 3]], point: [f64; 3]) -> [f64; 3] {
+        let rest = self.rest_points();
+        let uvw = self.local_extended(point);
+        let b: Vec<Vec<f64>> = (0..3)
+            .map(|d| basis_extended(self.counts[d], self.degrees[d], uvw[d]))
+            .collect();
+        self.displace(&rest, cage_points, point, &b)
+    }
+
+    /// `point + sum b0_i b1_j b2_k (q_ijk - q_rest_ijk)` for the per-axis basis values `b`.
+    #[allow(clippy::needless_range_loop)]
+    fn displace(
+        &self,
+        rest_points: &[[f64; 3]],
+        cage_points: &[[f64; 3]],
+        point: [f64; 3],
+        b: &[Vec<f64>],
+    ) -> [f64; 3] {
         let mut out = point;
         for k in 0..self.counts[2] {
             if b[2][k] == 0.0 {
@@ -935,6 +979,40 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_controller_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MEASURED (reference Global region, Box 0..10 control 4x4x4 degree 3): raising the
+    /// x = 10 face by 3 moves (x, 5, 5) by 3 (x / 10)^3 inside AND outside the box.
+    #[test]
+    fn global_region_extrapolates_the_cage_polynomial() {
+        let cage = Cage::new(
+            [0.0; 3],
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            [3; 3],
+            [4; 3],
+        )
+        .unwrap();
+        let mut lat = cage.rest_points();
+        for k in 0..4 {
+            for j in 0..4 {
+                lat[cage.index(3, j, k)][2] += 3.0;
+            }
+        }
+        for (x, dz) in [(20.0, 24.0), (-5.0, -0.375), (5.0, 0.375), (11.0, 3.993)] {
+            let q = cage.deform_extrapolated(&lat, [x, 5.0, 5.0]);
+            assert!((q[2] - 5.0 - dz).abs() < 1e-9, "x={x}: {q:?}");
+            assert!(
+                (q[0] - x).abs() < 1e-9 && (q[1] - 5.0).abs() < 1e-9,
+                "{q:?}"
+            );
+        }
+        // Inside it is exactly `deform`; outside `deform` leaves the point alone.
+        let inside = [3.0, 2.0, 7.0];
+        assert_eq!(
+            cage.deform_extrapolated(&lat, inside),
+            cage.deform(&lat, inside)
+        );
+        assert_eq!(cage.deform(&lat, [20.0, 5.0, 5.0]), [20.0, 5.0, 5.0]);
+    }
 
     fn apply(m: &[[f64; 4]; 3], p: [f64; 3]) -> [f64; 3] {
         let mut out = [0.0; 3];

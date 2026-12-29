@@ -1601,7 +1601,7 @@ mod tests {
         let mut r = Runner::new();
         let (prompt, m) = scale_by(&mut r, None, true);
         assert!(
-            prompt.starts_with("Scale factor or first reference point ("),
+            prompt.starts_with("Scale factor or first reference point <1> ("),
             "{prompt}"
         );
         assert_eq!(m, crate::geom::from_columns(scaling_columns(1.0)));

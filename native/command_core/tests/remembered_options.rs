@@ -123,12 +123,12 @@ fn diagonal(r: &Reply) -> [f64; 3] {
 fn scale_factor_default_is_shown_and_taken_by_enter() {
     let sel = vec!["P".to_owned()];
     let store = StickyStore::new();
-    // Fresh: no default shown, Enter is 1, and the factor used is reported.
+    // Fresh: `<1>` shown (MEASURED reference), Enter is 1, the factor used is reported.
     let (mut d, _) = start(CommandId::Scale, &store, &sel);
     let r = d.line("0,0,0");
     assert_eq!(
         r.prompt,
-        "Scale factor or first reference point ( Copy=No  Rigid=No  SubCrv ):"
+        "Scale factor or first reference point <1> ( Copy=No  Rigid=No  SubCrv ):"
     );
     let r = d.input(Input::Enter);
     assert_eq!(diagonal(&r), [1.0; 3]);

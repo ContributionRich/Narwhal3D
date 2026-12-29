@@ -31,7 +31,8 @@ use narwhal_pure_core::nearest::{search, Nurbs};
 use std::sync::{Arc, OnceLock};
 
 const NAME: &str = "Split";
-pub const SELECT: &str = "Select objects to split. Press Enter when done:";
+/// MEASURED (reference): the first prompt has no "Press Enter when done".
+pub const SELECT: &str = "Select objects to split:";
 pub const CUTTERS: &str = "Select cutting objects:";
 /// MEASURED (research_all_13 #167): the `Point` prompt lists no options.
 pub const POINT_PROMPT: &str = "Point to split curve. Press Enter when done:";
