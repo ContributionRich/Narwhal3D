@@ -1,0 +1,8 @@
+# PDF Picture renderer for macOS: upstream source tarballs, built from source by
+# scripts/cross_build_macos_exact.sh (step 5c) into static pdfinfo + pdftoppm.
+# sha256  file  url
+0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289  freetype-2.13.3.tar.xz  https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
+60c4da1d5b7f0aa8d158da48e8f8afa9773c1c8baa5d21974df61f1886b8ce8e  libpng-1.6.44.tar.xz  https://download.sourceforge.net/libpng/libpng-1.6.44.tar.xz
+99130559e7d62e8d695f2c0eaeef912c5828d5b84a0537dcb24c9678c9d5b76b  libjpeg-turbo-3.0.4.tar.gz  https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.0.4/libjpeg-turbo-3.0.4.tar.gz
+90e3896fed910c376aaf79cdd98bdfdaf98c6472efd8e1debf0a854938cbda6a  openjpeg-2.5.2.tar.gz  https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.2.tar.gz
+97453fbddf0c9a9eafa0ea45ac710d3d49bcf23a62e864585385d3c0b4403174  poppler-24.08.0.tar.xz  https://poppler.freedesktop.org/poppler-24.08.0.tar.xz

@@ -28,12 +28,42 @@ pub const ICON: &str = "narwhal3d";
 pub const RCODESIGN_SHA256: &str =
     "dab9a7465f96aba3c81e793775510f745b91a46b6418e89f7317b5d8fc7bcea2";
 /// Every dist file the app needs; the load-command check proves the dylib set is closed.
-pub const DIST_REQUIRED: [&str; 4] = [
+pub const DIST_REQUIRED: [&str; 12] = [
     "narwhal-host",
     "narwhal-converter-supervisor",
     "libnarwhal_geometry_core.dylib",
     "occt/libTKernel.dylib",
+    HELPERS[0],
+    HELPERS[1],
+    HELPERS[2],
+    HELPERS[3],
+    HELPERS[4],
+    HELPERS[5],
+    HELPERS[6],
+    HELPERS[7],
 ];
+/// Helper programs the host finds beside itself in `Contents/MacOS`
+/// (`narwhal_host::packaged::sibling`), as the Linux AppImage ships them.
+/// MEASURED (0.5.0 DMGs): none were shipped, so Library, TracePicture, the welcome window
+/// and the document core reported "unavailable" on macOS. `pdfinfo`/`pdftoppm` are the
+/// PDF Picture renderer, built statically from `packaging/macos-pdf.lock` sources.
+pub const HELPERS: [&str; 8] = [
+    "narwhal-library-core",
+    "narwhal-picture-trace",
+    "narwhal-document-core",
+    "narwhal-welcome",
+    "narwhal-automation",
+    "narwhal-picture-pdf",
+    "pdfinfo",
+    "pdftoppm",
+];
+/// License texts of the PDF renderer, required beside it in `Contents/Resources`.
+pub const PDF_LICENSES: [&str; 2] = ["pdf-licenses/poppler-COPYING", "pdf-licenses/SOURCES.lock"];
+/// Data folders the host reads at run time, under `Contents/Resources` (the host looks
+/// for `Resources/narwhal3d/icons` beside its `MacOS` folder, `narwhal_host::packaged`).
+/// MEASURED (0.5.0 DMGs): a bundle without the icon folder drew every toolbar button
+/// without its icon, so verify refuses one that is missing or holds no PNG.
+pub const RESOURCE_DATA: [&str; 1] = ["narwhal3d/icons"];
 const SYSTEM_PREFIXES: [&str; 2] = ["/usr/lib/", "/System/Library/"];
 /// Host-private path markers refused in every bundle byte (`--forbid` adds more, and the
 /// assembling user's HOME is always added). Container build roots such as `/work/out` are
@@ -324,6 +354,23 @@ fn normalize(path: &str) -> Option<String> {
     Some(out.join("/"))
 }
 
+/// The release manifest the welcome reads for "Installed version" (welcome
+/// `application_root`): `Contents/Resources/packaging/release-manifest.json`.
+pub const MANIFEST: &str = "packaging/release-manifest.json";
+
+/// `{"identity":{"version":V,"source_revision":R}}`, R from BUILD-INFO's `source` line.
+pub fn release_manifest(version: &str, build_info: &str) -> R<String> {
+    let revision = build_info
+        .lines()
+        .find_map(|l| l.strip_prefix("source "))
+        .ok_or("BUILD-INFO has no source line")?
+        .trim();
+    Ok(format!(
+        "{}\n",
+        serde_json::json!({"identity": {"version": version, "source_revision": revision}})
+    ))
+}
+
 fn deployment_target(build_info: &str) -> R<(String, String)> {
     let line = build_info
         .lines()
@@ -393,6 +440,46 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
         return Err("PkgInfo is not APPL????".into());
     }
     check_icns(file(&format!("Resources/{ICON}.icns"))?)?;
+    let mut data_files = 0;
+    for dir in RESOURCE_DATA {
+        let prefix = format!("{c}/Resources/{dir}/");
+        let mut pngs = 0;
+        for (path, e) in tree.range(prefix.clone()..) {
+            if !path.starts_with(&prefix) {
+                break;
+            }
+            if let Entry::File { data, .. } = e {
+                data_files += 1;
+                if path.ends_with(".png") {
+                    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+                        return Err(format!("{path}: not a PNG"));
+                    }
+                    pngs += 1;
+                }
+            }
+        }
+        if pngs == 0 {
+            return Err(format!(
+                "Contents/Resources/{dir} is missing or holds no PNG (toolbar icons)"
+            ));
+        }
+    }
+    for h in HELPERS {
+        match tree.get(&format!("{c}/MacOS/{h}")) {
+            Some(Entry::File { data, .. }) if macho::is_macho(data) => {}
+            _ => return Err(format!("missing helper program Contents/MacOS/{h}")),
+        }
+    }
+    for l in PDF_LICENSES {
+        file(&format!("Resources/{l}"))?;
+    }
+    if file(&format!("Resources/{MANIFEST}"))?.as_slice()
+        != release_manifest(version, &build_info)?.as_bytes()
+    {
+        return Err(format!(
+            "Contents/Resources/{MANIFEST} does not name {version} and the BUILD-INFO source"
+        ));
+    }
     let resources_bytes = file("_CodeSignature/CodeResources")?;
     let resources =
         plist_parse(std::str::from_utf8(resources_bytes).map_err(|_| "CodeResources not UTF-8")?)?;
@@ -560,6 +647,11 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
         "{machos} Mach-O ({arch}), all signed, load commands resolve inside the bundle"
     ));
     report.push(format!("{sealed} nested files sealed by CodeResources; Info.plist and CodeResources bound to the main executable"));
+    report.push(format!("helpers beside the host: {}", HELPERS.join(", ")));
+    report.push(format!(
+        "{data_files} data files in Contents/Resources/{}",
+        RESOURCE_DATA.join(", ")
+    ));
     report.push(format!(
         "Info.plist {BUNDLE_ID} {short}, minimum macOS {deployment}; no host path markers"
     ));
@@ -671,7 +763,14 @@ fn write(p: &Path, d: &[u8], mode: u32) -> R<()> {
 }
 
 /// Lay out the unsigned bundle at `app` from `dist`.
-pub fn stage_app(dist: &Path, arch: &str, version: &str, icon_png: &[u8], app: &Path) -> R<()> {
+pub fn stage_app(
+    dist: &Path,
+    arch: &str,
+    version: &str,
+    icon_png: &[u8],
+    data_root: &Path,
+    app: &Path,
+) -> R<()> {
     use std::os::unix::fs::PermissionsExt;
     let (triple, _) = arch_triple(arch)?;
     for f in DIST_REQUIRED {
@@ -699,6 +798,9 @@ pub fn stage_app(dist: &Path, arch: &str, version: &str, icon_png: &[u8], app: &
             Entry::File { data, .. } if rel == "BUILD-INFO" => {
                 write(&c.join("Resources/BUILD-INFO"), data, 0o644)?
             }
+            Entry::File { data, .. } if rel.starts_with("Resources/") && !macho::is_macho(data) => {
+                write(&c.join(rel), data, 0o644)?
+            }
             Entry::File { data, .. } if macho::is_macho(data) => {
                 write(&c.join("MacOS").join(rel), data, 0o755)?
             }
@@ -712,10 +814,34 @@ pub fn stage_app(dist: &Path, arch: &str, version: &str, icon_png: &[u8], app: &
     )?;
     write(&c.join("PkgInfo"), b"APPL????", 0o644)?;
     write(
+        &c.join(format!("Resources/{MANIFEST}")),
+        release_manifest(version, &build_info)?.as_bytes(),
+        0o644,
+    )?;
+    write(
         &c.join(format!("Resources/{ICON}.icns")),
         &icns(icon_png)?,
         0o644,
     )?;
+    for dir in RESOURCE_DATA {
+        let src = data_root.join(dir);
+        let mut t = Tree::new();
+        read_tree(&src, "", &mut t).map_err(|e| format!("{}: {e}", src.display()))?;
+        let mut n = 0;
+        for (rel, e) in &t {
+            match e {
+                Entry::Symlink { .. } => return Err(format!("{dir}{rel} is a symlink")),
+                Entry::Dir { .. } => {}
+                Entry::File { data, .. } => {
+                    write(&c.join("Resources").join(dir).join(&rel[1..]), data, 0o644)?;
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 {
+            return Err(format!("{} is empty", src.display()));
+        }
+    }
     let mut dirs = vec![app.to_path_buf()];
     while let Some(d) = dirs.pop() {
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
@@ -761,6 +887,8 @@ pub struct Assembly {
     pub version: String,
     pub rcodesign: PathBuf,
     pub icon: PathBuf,
+    /// Root holding every [`RESOURCE_DATA`] folder (the source checkout).
+    pub data_root: PathBuf,
     pub out: PathBuf,
     pub epoch: i64,
     pub forbid: Vec<String>,
@@ -771,7 +899,7 @@ pub fn assemble(a: &Assembly) -> R<(PathBuf, Vec<String>)> {
     let icon = fs::read(&a.icon).map_err(|e| format!("{}: {e}", a.icon.display()))?;
     let stage = a.out.join(format!("stage-{}", a.arch));
     let app = stage.join(APP);
-    stage_app(&a.dist, &a.arch, &a.version, &icon, &app)?;
+    stage_app(&a.dist, &a.arch, &a.version, &icon, &a.data_root, &app)?;
     rcodesign_sign(&a.rcodesign, &app)?;
     let forbid = default_forbid(&a.forbid);
     let mut tree = Tree::new();
@@ -803,7 +931,7 @@ pub fn assemble(a: &Assembly) -> R<(PathBuf, Vec<String>)> {
     Ok((path, report))
 }
 
-const USAGE: &str = "usage:\n  macos-release assemble --dist DIR --arch arm64|x86_64 --version V --rcodesign PATH --out DIR [--icon PNG] [--epoch SECONDS] [--forbid TEXT]...\n  macos-release verify --dmg FILE --arch arm64|x86_64 --version V [--forbid TEXT]...\n  macos-release raw --dmg FILE --out ISO";
+const USAGE: &str = "usage:\n  macos-release assemble --dist DIR --arch arm64|x86_64 --version V --rcodesign PATH --out DIR [--icon PNG] [--data-root DIR] [--epoch SECONDS] [--forbid TEXT]...\n  macos-release verify --dmg FILE --arch arm64|x86_64 --version V [--forbid TEXT]...\n  macos-release raw --dmg FILE --out ISO";
 
 pub fn main(args: &[String]) -> i32 {
     match run(args) {
@@ -833,8 +961,8 @@ fn run(args: &[String]) -> R<Vec<String>> {
             .clone();
         match k {
             "--forbid" => forbid.push(v),
-            "--dist" | "--arch" | "--version" | "--rcodesign" | "--out" | "--icon" | "--epoch"
-            | "--dmg" => {
+            "--dist" | "--arch" | "--version" | "--rcodesign" | "--out" | "--icon"
+            | "--data-root" | "--epoch" | "--dmg" => {
                 if opt.insert(&k[2..], v).is_some() {
                     return Err(format!("{k} given twice"));
                 }
@@ -859,6 +987,11 @@ fn run(args: &[String]) -> R<Vec<String>> {
                     .get("icon")
                     .cloned()
                     .unwrap_or_else(|| "launch/narwhal3d.png".into())
+                    .into(),
+                data_root: opt
+                    .get("data-root")
+                    .cloned()
+                    .unwrap_or_else(|| ".".into())
                     .into(),
                 out: need("out")?.into(),
                 epoch: opt
@@ -910,6 +1043,10 @@ mod tests {
             "/Contents/MacOS",
             "/Contents/MacOS/occt",
             "/Contents/Resources",
+            "/Contents/Resources/narwhal3d",
+            "/Contents/Resources/narwhal3d/icons",
+            "/Contents/Resources/pdf-licenses",
+            "/Contents/Resources/packaging",
             "/Contents/_CodeSignature",
         ] {
             t.insert(format!("{APP}{d}"), Entry::Dir { mode: 0o755 });
@@ -925,6 +1062,15 @@ mod tests {
             ("Info.plist", info.clone()),
             ("PkgInfo", b"APPL????".to_vec()),
             ("Resources/narwhal3d.icns", icns(&png).unwrap()),
+            ("Resources/narwhal3d/icons/box.png", png.clone()),
+            ("Resources/pdf-licenses/poppler-COPYING", b"GPL".to_vec()),
+            ("Resources/pdf-licenses/SOURCES.lock", b"lock".to_vec()),
+            (
+                "Resources/packaging/release-manifest.json",
+                release_manifest(version, "source x\n")
+                    .unwrap()
+                    .into_bytes(),
+            ),
             (
                 "Resources/BUILD-INFO",
                 b"source x\ntarget aarch64-apple-darwin deployment 11.3\n".to_vec(),
@@ -950,6 +1096,19 @@ mod tests {
                 ),
             ),
         ];
+        let mut files = files;
+        for h in HELPERS {
+            files.push((
+                Box::leak(format!("MacOS/{h}").into_boxed_str()),
+                synth(
+                    macho::CPU_ARM64,
+                    "",
+                    &["/usr/lib/libSystem.B.dylib"],
+                    &[],
+                    Some(h),
+                ),
+            ));
+        }
         let mut files2 = String::new();
         for (rel, d) in &files {
             let mode = if macho::is_macho(d) { 0o755 } else { 0o644 };
@@ -1036,7 +1195,7 @@ mod tests {
     fn sound_bundle_verifies_in_tree_and_dmg_form() {
         let t = bundle(V);
         let r = verify_app(&t, "arm64", V, &default_forbid(&[])).unwrap();
-        assert!(r[0].starts_with("3 Mach-O (arm64)"), "{r:?}");
+        assert!(r[0].starts_with("11 Mach-O (arm64)"), "{r:?}");
         let mut v = t.clone();
         v.insert(
             "Applications".into(),
@@ -1178,6 +1337,44 @@ mod tests {
         let mut t = ok.clone();
         edit(&mut t, "Resources/narwhal3d.icns", |d| d[16] = b'J');
         red(&t, "icns has no PNG");
+        // MEASURED 0.5.0 layout: no icon folder at all (and its seal entry gone)
+        let mut t = ok.clone();
+        t.retain(|k, _| !k.contains("Resources/narwhal3d/"));
+        red(&t, "Resources/narwhal3d/icons is missing");
+        // an icon folder with no PNG
+        let mut t = ok.clone();
+        t.remove(&format!("{APP}/Contents/Resources/narwhal3d/icons/box.png"));
+        red(&t, "holds no PNG");
+        // a corrupt icon
+        let mut t = ok.clone();
+        edit(&mut t, "Resources/narwhal3d/icons/box.png", |d| d[1] = b'X');
+        red(&t, "not a PNG");
+        // MEASURED 0.5.0 layout: a helper program missing beside the host
+        for h in HELPERS {
+            let mut t = ok.clone();
+            t.remove(&format!("{APP}/Contents/MacOS/{h}"));
+            red(&t, &format!("missing helper program Contents/MacOS/{h}"));
+        }
+        // MEASURED 0.5.0 layout: no release manifest, so the welcome said "Not provided"
+        let mut t = ok.clone();
+        t.remove(&format!("{APP}/Contents/Resources/{MANIFEST}"));
+        red(
+            &t,
+            "missing Contents/Resources/packaging/release-manifest.json",
+        );
+        let mut t = ok.clone();
+        edit(&mut t, &format!("Resources/{MANIFEST}"), |d| {
+            *d = release_manifest("0.4.1", "source x\n")
+                .unwrap()
+                .into_bytes()
+        });
+        red(&t, "does not name");
+        // the PDF renderer without its license texts
+        for l in PDF_LICENSES {
+            let mut t = ok.clone();
+            t.remove(&format!("{APP}/Contents/Resources/{l}"));
+            red(&t, &format!("missing Contents/Resources/{l}"));
+        }
         // stale CodeResources entry
         let mut t = ok;
         t.remove(&format!("{APP}/Contents/PkgInfo"));
