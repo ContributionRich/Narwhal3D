@@ -354,6 +354,23 @@ fn normalize(path: &str) -> Option<String> {
     Some(out.join("/"))
 }
 
+/// The release manifest the welcome reads for "Installed version" (welcome
+/// `application_root`): `Contents/Resources/packaging/release-manifest.json`.
+pub const MANIFEST: &str = "packaging/release-manifest.json";
+
+/// `{"identity":{"version":V,"source_revision":R}}`, R from BUILD-INFO's `source` line.
+pub fn release_manifest(version: &str, build_info: &str) -> R<String> {
+    let revision = build_info
+        .lines()
+        .find_map(|l| l.strip_prefix("source "))
+        .ok_or("BUILD-INFO has no source line")?
+        .trim();
+    Ok(format!(
+        "{}\n",
+        serde_json::json!({"identity": {"version": version, "source_revision": revision}})
+    ))
+}
+
 fn deployment_target(build_info: &str) -> R<(String, String)> {
     let line = build_info
         .lines()
@@ -455,6 +472,13 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
     }
     for l in PDF_LICENSES {
         file(&format!("Resources/{l}"))?;
+    }
+    if file(&format!("Resources/{MANIFEST}"))?.as_slice()
+        != release_manifest(version, &build_info)?.as_bytes()
+    {
+        return Err(format!(
+            "Contents/Resources/{MANIFEST} does not name {version} and the BUILD-INFO source"
+        ));
     }
     let resources_bytes = file("_CodeSignature/CodeResources")?;
     let resources =
@@ -790,6 +814,11 @@ pub fn stage_app(
     )?;
     write(&c.join("PkgInfo"), b"APPL????", 0o644)?;
     write(
+        &c.join(format!("Resources/{MANIFEST}")),
+        release_manifest(version, &build_info)?.as_bytes(),
+        0o644,
+    )?;
+    write(
         &c.join(format!("Resources/{ICON}.icns")),
         &icns(icon_png)?,
         0o644,
@@ -1017,6 +1046,7 @@ mod tests {
             "/Contents/Resources/narwhal3d",
             "/Contents/Resources/narwhal3d/icons",
             "/Contents/Resources/pdf-licenses",
+            "/Contents/Resources/packaging",
             "/Contents/_CodeSignature",
         ] {
             t.insert(format!("{APP}{d}"), Entry::Dir { mode: 0o755 });
@@ -1035,6 +1065,12 @@ mod tests {
             ("Resources/narwhal3d/icons/box.png", png.clone()),
             ("Resources/pdf-licenses/poppler-COPYING", b"GPL".to_vec()),
             ("Resources/pdf-licenses/SOURCES.lock", b"lock".to_vec()),
+            (
+                "Resources/packaging/release-manifest.json",
+                release_manifest(version, "source x\n")
+                    .unwrap()
+                    .into_bytes(),
+            ),
             (
                 "Resources/BUILD-INFO",
                 b"source x\ntarget aarch64-apple-darwin deployment 11.3\n".to_vec(),
@@ -1319,6 +1355,20 @@ mod tests {
             t.remove(&format!("{APP}/Contents/MacOS/{h}"));
             red(&t, &format!("missing helper program Contents/MacOS/{h}"));
         }
+        // MEASURED 0.5.0 layout: no release manifest, so the welcome said "Not provided"
+        let mut t = ok.clone();
+        t.remove(&format!("{APP}/Contents/Resources/{MANIFEST}"));
+        red(
+            &t,
+            "missing Contents/Resources/packaging/release-manifest.json",
+        );
+        let mut t = ok.clone();
+        edit(&mut t, &format!("Resources/{MANIFEST}"), |d| {
+            *d = release_manifest("0.4.1", "source x\n")
+                .unwrap()
+                .into_bytes()
+        });
+        red(&t, "does not name");
         // the PDF renderer without its license texts
         for l in PDF_LICENSES {
             let mut t = ok.clone();

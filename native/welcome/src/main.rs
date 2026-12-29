@@ -525,10 +525,30 @@ fn checkout_head(git: &Path, root: &Path) -> Option<String> {
 /// executable (then of the runtime) holding a release manifest or a `.git`.
 fn application_root(runtime: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
-    let found = [exe.as_deref(), Some(runtime)]
+    application_root_from([exe.as_deref(), Some(runtime)])
+}
+
+/// The first ancestor (6 levels) of `paths` that is a checkout or a packaged release. A
+/// macOS app keeps its manifest in `Contents/Resources/packaging` (sealed by the bundle
+/// signature), so for `Contents` the root is `Contents/Resources`.
+/// MEASURED (0.5.0 DMG, macOS 14 VM): without it the welcome said "Not provided".
+fn application_root_from<'a>(paths: impl IntoIterator<Item = Option<&'a Path>>) -> Option<PathBuf> {
+    let found = paths
         .into_iter()
         .flatten()
         .flat_map(|p| p.ancestors().skip(1).take(6))
+        .map(|dir| {
+            let resources = dir.join("Resources");
+            if resources
+                .join("packaging")
+                .join("release-manifest.json")
+                .is_file()
+            {
+                resources
+            } else {
+                dir.to_path_buf()
+            }
+        })
         .find(|dir| {
             dir.join(".git").exists()
                 || dir
@@ -536,8 +556,7 @@ fn application_root(runtime: &Path) -> Option<PathBuf> {
                     .join("release-manifest.json")
                     .is_file()
                 || dir.join("windows-release-manifest.json").is_file()
-        })
-        .map(Path::to_path_buf);
+        });
     found
 }
 
@@ -3260,6 +3279,30 @@ mod tests {
         assert_eq!(
             build_identity(Some(&root), None).as_deref(),
             Some("0.5.0 afa61f7c")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A macOS app: the welcome in `Contents/MacOS` finds the manifest in
+    /// `Contents/Resources/packaging` and names the release.
+    #[test]
+    fn macos_app_manifest_in_resources_names_the_release() {
+        use super::{application_root_from, build_identity};
+        let root = temporary_dir("macapp");
+        let contents = root.join("Narwhal 3D.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::create_dir_all(contents.join("Resources/packaging")).unwrap();
+        fs::write(
+            contents.join("Resources/packaging/release-manifest.json"),
+            r#"{"identity":{"version":"0.5.0","source_revision":"65d8ff2fd3d0"}}"#,
+        )
+        .unwrap();
+        let welcome = contents.join("MacOS/narwhal-welcome");
+        let found = application_root_from([Some(welcome.as_path())]).unwrap();
+        assert_eq!(found, contents.join("Resources"));
+        assert_eq!(
+            build_identity(Some(&found), None).as_deref(),
+            Some("0.5.0 65d8ff2f")
         );
         fs::remove_dir_all(root).unwrap();
     }

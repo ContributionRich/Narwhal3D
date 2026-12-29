@@ -163,9 +163,9 @@ fn limits() -> Result<(), String> {
         ) -> libc::c_int;
     }
     const SANDBOX_NAMED: u64 = 1;
-    // The Linux values except RLIMIT_AS: MEASURED (macOS 14.8.9 VM) setrlimit refuses a
-    // finite address-space or data limit for a running process, so memory stays bounded
-    // by the caller's converter supervisor only.
+    // The Linux values except RLIMIT_AS: MEASURED (macOS 14.8.9 x86_64 VM) setrlimit
+    // returns EINVAL for RLIMIT_AS (512 MiB) and RLIMIT_DATA (1 GiB), while CPU, FSIZE and
+    // NOFILE apply, so memory stays bounded by the caller's converter supervisor only.
     for (name, resource, value) in [
         ("CPU", libc::RLIMIT_CPU, 12),
         ("FSIZE", libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
