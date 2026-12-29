@@ -15,6 +15,7 @@
 //! * Vertices within `tolerance` of each other are one vertex (a mesh's split normals or
 //!   texture seams store one point twice); a face that then repeats a corner is skipped.
 
+use crate::detmath::DetMath;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -74,7 +75,7 @@ pub fn weld(vertices: &[P3], tolerance: f64) -> (Vec<P3>, Vec<u32>) {
                     ];
                     for &j in grid.get(&c).into_iter().flatten() {
                         let q = points[j as usize];
-                        let d = (0..3).map(|a| (p[a] - q[a]).powi(2)).sum::<f64>().sqrt();
+                        let d = (0..3).map(|a| (p[a] - q[a]).dpowi(2)).sum::<f64>().sqrt();
                         if d <= tolerance {
                             found = Some(j);
                             break 'search;

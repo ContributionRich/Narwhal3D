@@ -417,6 +417,7 @@ pub fn reduce(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
 
     /// An `n` x `n` grid of unit quads in z = 0, as triangles.
     fn grid(n: u32) -> (Vec<P3>, Vec<[u32; 3]>) {
@@ -444,7 +445,7 @@ mod tests {
             let th = std::f64::consts::PI * r as f64 / rings as f64 - std::f64::consts::FRAC_PI_2;
             for k in 0..around {
                 let ph = std::f64::consts::TAU * k as f64 / around as f64;
-                v.push([th.cos() * ph.cos(), th.cos() * ph.sin(), th.sin()]);
+                v.push([th.dcos() * ph.dcos(), th.dcos() * ph.dsin(), th.dsin()]);
             }
         }
         v.push([0.0, 0.0, 1.0]);
@@ -543,8 +544,8 @@ mod tests {
             let a = std::f64::consts::TAU * i as f64 / n as f64;
             for j in 0..m {
                 let b = std::f64::consts::TAU * j as f64 / m as f64;
-                let r = 3.0 + b.cos();
-                v.push([r * a.cos(), r * a.sin(), b.sin()]);
+                let r = 3.0 + b.dcos();
+                v.push([r * a.dcos(), r * a.dsin(), b.dsin()]);
             }
         }
         let at = |i: u32, j: u32| (i % n) * m + j % m;

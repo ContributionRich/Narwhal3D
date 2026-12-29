@@ -5,7 +5,7 @@ let linux_asset = format!("Narwhal_3D-{source_version}-x86_64.AppImage");
 let setup_asset = format!("Narwhal_3D-{source_version}-Windows-x86_64-Setup.exe");
 let zip_asset = format!("Narwhal_3D-{source_version}-Windows-x86_64.zip");
 out.check(readme.lines().count() < 150,"README remains a short landing page (under 150 lines)");
-out.check(has(&readme,"GPL-3.0-or-later"),"README identifies the project GPL license");
+out.check(has(&readme,"[GPL-3.0-or-later](LICENSE)") && has(&readme,"alt=\"License: GPL-3.0-or-later\""),"README identifies the project GPL license in its badge and licence section");
 out.check(rx("(?i)early\\s+(?:preview|prerelease|pre-release)",&readme),"README warns that the application is an early preview");
 out.check(landing_line == version_line,format!("README download button names the current release line v{version_line}"));
 out.check(has(&readme_links,"https://github.com/ContributionRich/Narwhal3D/releases/latest") && !readme_links.iter().any(|link| has(link,"/releases/download/") || has(link,"/releases/tag/")),"README downloads point at the latest release, never a pinned (retired) asset or tag");
