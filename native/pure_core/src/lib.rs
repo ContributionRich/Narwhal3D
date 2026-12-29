@@ -233,6 +233,7 @@ pub mod srf_seam;
 pub mod stl;
 pub mod stl_export;
 pub mod stl_import;
+pub mod stretch;
 pub mod subcrv;
 pub mod surface;
 pub mod surface_display;

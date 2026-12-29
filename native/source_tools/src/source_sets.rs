@@ -625,6 +625,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/tests/stl_import.rs",
             "native/pure_core/src/stl_export.rs",
             "native/pure_core/tests/stl_export.rs",
+            "native/pure_core/src/stretch.rs",
             "native/pure_core/src/subcrv.rs",
             "native/pure_core/src/surface.rs",
             "native/pure_core/src/surface_display.rs",
