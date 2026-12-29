@@ -1770,9 +1770,30 @@ impl Document {
             .objects
             .get(&id)
             .ok_or_else(|| Error::new("no such object"))?;
+        self.move_source_from(source, format, || self.geometry_archive(id))
+    }
+
+    /// [`Self::move_source`] of an object that is NOT (yet) in this document -- e.g. an
+    /// unpublished intermediate of an AI modeling batch, made by [`Self::new_object`] or
+    /// [`Self::object_from_master`]. Its geometry must carry its own archive.
+    pub fn move_source_of(&self, object: &Object) -> Result<MoveSource> {
+        self.move_source_from(object, self.bintools_format(), || {
+            match &object.geometry.payload {
+                Payload::Archive(bytes) => Ok(bytes.clone()),
+                Payload::Source => Err(Error::new("object geometry is not materialized")),
+            }
+        })
+    }
+
+    fn move_source_from(
+        &self,
+        source: &Object,
+        format: u32,
+        archive_of: impl FnOnce() -> Result<Arc<[u8]>>,
+    ) -> Result<MoveSource> {
         let form = source.geometry.user_string(DOCUMENT_FORM_KEY);
         let archive = if source.master.is_none() || form.is_none() || form == Some("exact") {
-            Some(self.geometry_archive(id)?)
+            Some(archive_of()?)
         } else {
             None
         };

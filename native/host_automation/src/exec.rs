@@ -759,10 +759,10 @@ fn fact(
     // A kernel solid (it reports a volume) is measured on its exact OCCT master, as the
     // reference measures the geometry and not its display proxy: a NURBS sphere proxy's
     // openNURBS box is its control hull (MEASURED: y -1.46..5.46 for r=2 at y=2).
-    if volume.is_some() {
-        if let Ok(exact) = doc.exact_bounds(o.id) {
-            bbox = exact;
-        }
+    if volume.is_some()
+        && let Ok(exact) = doc.exact_bounds(o.id)
+    {
+        bbox = exact;
     }
     let mut row = json!({"step":step.id,"object_id":o.id.to_uuid_string(),"name":o.attributes.name,
         "valid":true,"type":reads::storage_type(&o.geometry.class),
@@ -946,19 +946,31 @@ fn construct(
             rotation_degrees,
             axis,
         } => {
-            let Source::Document(src) = resolve(doc, built, source)? else {
-                return Err("native_intermediate_transform_unavailable");
-            };
             let m = transform_matrix(*translation, *scale, *center, *rotation_degrees, *axis);
-            // Exact: openNURBS transforms the curve/surface/brep itself; an OCCT master is
-            // refused by host_document (only the kernel may move it -- gate 5).
-            let moved = doc
-                .transformed_object(src.id, &m)
-                .map_err(|_| "analytic_master_transform_unavailable")?;
-            let mut copy = doc
-                .duplicate_object(src.id)
-                .map_err(|_| "modeling_publication_failed")?;
-            copy.geometry = moved.geometry;
+            // Exact: openNURBS transforms the curve/surface/brep itself and an OCCT master
+            // moves by OCCT with its recipe's xform composed (gate 5). An earlier step's
+            // unpublished intermediate (#1598) moves the same way from its own archive.
+            let copy = match resolve(doc, built, source)? {
+                Source::Document(src) => {
+                    let moved = doc
+                        .transformed_object(src.id, &m)
+                        .map_err(|_| "analytic_master_transform_unavailable")?;
+                    let mut copy = doc
+                        .duplicate_object(src.id)
+                        .map_err(|_| "modeling_publication_failed")?;
+                    copy.geometry = moved.geometry;
+                    copy.master = moved.master;
+                    copy
+                }
+                Source::Intermediate(src) => {
+                    let mut moved = doc
+                        .move_source_of(src)
+                        .and_then(|s| s.transformed(&m))
+                        .map_err(|_| "analytic_master_transform_unavailable")?;
+                    moved.id = Id::new_random();
+                    moved
+                }
+            };
             let volume = None;
             let closed = closed_of(&copy);
             named(copy, closed, volume)
@@ -971,8 +983,10 @@ fn construct(
             visible,
             user_text,
         } => {
+            // Batch validation refuses an earlier step here before staging
+            // (attributes_require_existing_replacement); this is the backstop.
             let Source::Document(src) = resolve(doc, built, source)? else {
-                return Err("native_intermediate_attributes_unavailable");
+                return Err("attributes_require_existing_replacement");
             };
             let mut copy = doc
                 .duplicate_object(src.id)

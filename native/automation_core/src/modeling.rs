@@ -3428,7 +3428,9 @@ pub fn schema() -> Value {
         ),
         (
             "attributes",
-            json!({"source":reference,
+            // #1598: an in-place edit of a document object (validate refuses an earlier
+            // step with attributes_require_existing_replacement), so not `reference`.
+            json!({"source":{"type":"string","format":"uuid","maxLength":48,"description":"An existing object UUID from tool results (not an earlier step ID); the step's replace must be the same UUID."},
             "name":{"type":["string","null"],"minLength":1,"maxLength":96},
             "layer_id":{"type":["string","null"],"format":"uuid"},
             "color":{"type":["array","null"],"items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},

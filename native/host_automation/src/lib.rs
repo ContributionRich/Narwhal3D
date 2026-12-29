@@ -509,6 +509,8 @@ impl HostAutomation {
                 if let Err(code) = modeling::validate_mcp(tool, args) {
                     if exec::is_document_settings_refusal(code)
                         || modeling::is_attribute_limit_refusal(code)
+                        // #1598: an earlier-step source is refused by name before staging.
+                        || code == "attributes_require_existing_replacement"
                     {
                         let req_id = args.get("request_id").and_then(Value::as_str);
                         let advice = self.advice(req_id, "refused", Some(code), true);
