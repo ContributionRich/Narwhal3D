@@ -11,6 +11,8 @@ pub mod authority;
 pub mod automation;
 pub mod build_features;
 pub mod buttons;
+#[cfg(feature = "exact")]
+pub mod cage_exact;
 pub mod camera;
 pub mod clip;
 pub mod cmdline;
