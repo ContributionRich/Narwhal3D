@@ -15,7 +15,8 @@
 //!
 //! * SetSnap / SetOrtho / ProjectOsnap / SnapToLocked (`_NewValueMixin`): the prompt
 //!   shows the state, "<state>. New value ( On  Off  Toggle ):"; an option sets it,
-//!   Enter keeps it.
+//!   Enter keeps it. CullControlPolygon (#1538, `cull_points`) asks the same way; Enter
+//!   toggles.
 //! * OptionsImport / OptionsExport: the Alias scope only (the command catalog's alias
 //!   table), the same `alias=macro` text and atomic import as `alias_table.py`.
 use super::{iges_export, App, Changed};
@@ -35,6 +36,7 @@ pub(super) enum Kind {
     SetPlanar,
     ProjectOsnap,
     SnapToLocked,
+    CullControlPolygon,
     Rename,
     SetUserText,
     SetDocumentUserText,
@@ -49,12 +51,13 @@ pub(super) enum Kind {
     SelLayerNumber,
 }
 
-const KINDS: [(&str, Kind); 17] = [
+const KINDS: [(&str, Kind); 18] = [
     ("SetSnap", Kind::SetSnap),
     ("SetOrtho", Kind::SetOrtho),
     ("SetPlanar", Kind::SetPlanar),
     ("ProjectOsnap", Kind::ProjectOsnap),
     ("SnapToLocked", Kind::SnapToLocked),
+    ("CullControlPolygon", Kind::CullControlPolygon),
     ("Rename", Kind::Rename),
     ("SetUserText", Kind::SetUserText),
     ("SetDocumentUserText", Kind::SetDocumentUserText),
@@ -137,7 +140,7 @@ fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
         Kind::SetSnap | Kind::SetOrtho | Kind::SetPlanar => {
             descriptor(name, &[], toggles("On", "Off"), 0, false, false)
         }
-        Kind::ProjectOsnap | Kind::SnapToLocked => {
+        Kind::ProjectOsnap | Kind::SnapToLocked | Kind::CullControlPolygon => {
             descriptor(name, &[], toggles("Enable", "Disable"), 0, false, false)
         }
         Kind::Rename => descriptor(
@@ -388,6 +391,7 @@ impl App {
             Kind::SnapToLocked => {
                 format!("Snap to locked objects {}", en(self.osnap.snap_to_locked))
             }
+            Kind::CullControlPolygon => self.cull.state(),
             _ => return None,
         })
     }
@@ -396,7 +400,15 @@ impl App {
     /// (today's prompt line), never logged into the history.
     pub(super) fn nzc_prompt(&self) -> Option<String> {
         let r = self.nzc.as_ref()?;
-        let base = self.nzc_state(r.kind).map(|s| format!("{s}. New value:"));
+        let base = self.nzc_state(r.kind).map(|s| {
+            // OURS (#1538): Enter toggles here; the others keep their value.
+            let enter = if r.kind == Kind::CullControlPolygon {
+                " <Toggle>"
+            } else {
+                ""
+            };
+            format!("{s}. New value{enter}:")
+        });
         Some(r.proto.prompt_with_base(base.as_deref()))
     }
 
@@ -460,6 +472,9 @@ impl App {
         // The setting commands: Enter keeps the state (`_NewValueMixin._feed`).
         if r.proto.steps().is_empty() {
             if text.is_empty() && !r.proto.has_pending_option() {
+                if r.kind == Kind::CullControlPolygon {
+                    return self.nzc_setting(Kind::CullControlPolygon, "Toggle");
+                }
                 return self.nzc_end(None, false);
             }
             let (step, event) = r.proto.feed_text_with_option_event(line, &ctx);
@@ -606,6 +621,10 @@ impl App {
                     }
                 ))
             }
+            Kind::CullControlPolygon => {
+                self.cull.on = pick(self.cull.on);
+                Some(format!("{}.", self.cull.state()))
+            }
             _ => {
                 self.osnap.snap_to_locked = pick(self.osnap.snap_to_locked);
                 Some(format!(
@@ -682,7 +701,8 @@ impl App {
             | Kind::SetOrtho
             | Kind::SetPlanar
             | Kind::ProjectOsnap
-            | Kind::SnapToLocked => Ok((String::new(), false)),
+            | Kind::SnapToLocked
+            | Kind::CullControlPolygon => Ok((String::new(), false)),
         };
         match result {
             Ok((msg, changed)) => {

@@ -61,6 +61,7 @@ pub mod curvex_cut_policy;
 /// Re-exported so `crate::detmath::DetMath` paths keep working.
 pub use narwhal_detmath as detmath;
 pub mod crv_seam;
+pub mod cull_control_polygon;
 pub mod cv_weights;
 pub mod dim_aligned;
 pub mod dim_angle;
