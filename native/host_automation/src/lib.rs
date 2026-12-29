@@ -155,7 +155,7 @@ impl Inspector for NoInspector {
 
 /// True for an advertised modeling-scope tool this host admits only to refuse by name.
 fn unimplemented_modeling_tool(tool: &str) -> bool {
-    modeling::MCP_MODELING_TOOLS.contains(&tool)
+    modeling::mcp_modeling_tools().any(|t| t == tool)
         && !MODELING_TOOLS.contains(&tool)
         && !SAVE_TOOLS.contains(&tool)
         && !VIEW_TOOLS.contains(&tool)
@@ -242,6 +242,7 @@ pub struct HostAutomation {
     binding: Binding,
     pub(crate) producer: Box<dyn Producer>,
     inspector: Box<dyn Inspector>,
+    has_inspector: bool,
     pub(crate) pending: Option<Staged>,
     pub(crate) used_ids: std::collections::BTreeSet<String>,
     pub(crate) ext: extension::Records,
@@ -287,6 +288,7 @@ impl HostAutomation {
             binding,
             producer: Box::new(NoSolids),
             inspector: Box::new(NoInspector),
+            has_inspector: false,
             pending: None,
             used_ids: Default::default(),
             ext: Default::default(),
@@ -304,37 +306,31 @@ impl HostAutomation {
     /// The host's exact inspector. Without one `narwhal.inspect` is refused by name.
     pub fn set_inspector(&mut self, inspector: Box<dyn Inspector>) {
         self.inspector = inspector;
+        self.has_inspector = true;
     }
 
-    /// The allowlist to hand `Service::new` (sorted, as the Blender host does).
+    /// True for an advertised tool this host admits only to refuse by name
+    /// (`tool_not_implemented`). The capability manifest marks exactly these blocked with
+    /// that code (#1597), so it and dispatch cannot disagree.
+    pub fn refuses_as_unimplemented(&self, tool: &str) -> bool {
+        UNIMPLEMENTED_READ_TOOLS.contains(&tool)
+            || unimplemented_modeling_tool(tool)
+            || (INSPECT_TOOLS.contains(&tool) && !self.has_inspector)
+    }
+
+    /// The allowlist to hand `Service::new` (sorted, as the Blender host does): every tool
+    /// the MCP server advertises in this scope (`modeling::mcp_tool_names`, #1597) and this
+    /// host's own `narwhal.save_result`.
     pub fn tools(&self) -> Vec<String> {
-        let mut tools: Vec<String> = READ_TOOLS
-            .iter()
-            .chain(UI_READ_TOOLS.iter())
-            .chain(ATTRIBUTE_READ_TOOLS.iter())
-            .chain(SUB_OBJECT_READ_TOOLS.iter())
-            .chain(HISTORY_READ_TOOLS.iter())
-            .chain(BLOCK_READ_TOOLS.iter())
-            .chain(EVENT_READ_TOOLS.iter())
-            .chain(UNIMPLEMENTED_READ_TOOLS.iter())
-            .map(|s| s.to_string())
+        let mut tools: Vec<String> = modeling::mcp_tool_names(self.modeling)
+            .into_iter()
+            .map(str::to_string)
             .collect();
         if self.modeling {
-            tools.extend(
-                MODELING_TOOLS
-                    .iter()
-                    .chain(SAVE_TOOLS.iter())
-                    .chain(VIEW_TOOLS.iter())
-                    .map(|s| s.to_string()),
-            );
-            tools.extend(
-                modeling::MCP_MODELING_TOOLS
-                    .iter()
-                    .filter(|t| INSPECT_TOOLS.contains(t) || unimplemented_modeling_tool(t))
-                    .map(|s| s.to_string()),
-            );
+            tools.extend(SAVE_TOOLS.iter().map(|s| s.to_string()));
         }
         tools.sort();
+        tools.dedup();
         tools
     }
 

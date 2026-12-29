@@ -2669,7 +2669,7 @@ fn every_advertised_tool_answers_or_is_refused_by_name() {
         let mut r = Rig::new(modeling);
         let mut advertised = reads.clone();
         if modeling {
-            advertised.extend(narwhal_automation::modeling::MCP_MODELING_TOOLS);
+            advertised.extend(narwhal_automation::modeling::mcp_modeling_tools());
         }
         for tool in advertised {
             assert!(
@@ -2786,4 +2786,63 @@ fn inspect_reaches_the_host_inspector_or_is_refused_by_name() {
         r.err("narwhal.inspect", json!({"object_id":id})),
         "application_unavailable"
     );
+}
+
+/// #1597: the capabilities manifest lists exactly the tools the server advertises (one
+/// table: `modeling::mcp_tool_names`), the poll companions included, and an entry is
+/// executable exactly when dispatch serves it: a tool refused as not implemented is
+/// marked so with that code, and an executable one is never refused as unknown,
+/// not allowed or not implemented.
+#[test]
+fn the_manifest_lists_what_is_advertised_and_says_what_dispatch_does() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_automation::capability_manifest::mcp_entry_name;
+    for modeling in [false, true] {
+        let mut r = Rig::new(modeling);
+        let manifest = r.ok("narwhal.capabilities", json!({}));
+        let entries = manifest["entries"].as_array().unwrap().clone();
+        let listed: Vec<String> = entries
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_string())
+            .collect();
+        let advertised: Vec<String> = narwhal_automation::modeling::mcp_tool_names(modeling)
+            .into_iter()
+            .map(mcp_entry_name)
+            .collect();
+        assert_eq!(listed, advertised, "modeling={modeling}");
+        if modeling {
+            for poll in ["narwhal_model_result", "narwhal_model_cancel"] {
+                let e = entries.iter().find(|e| e["name"] == poll).unwrap();
+                assert_eq!(e["executable"], true, "{e}");
+            }
+        }
+        for (entry, tool) in entries
+            .iter()
+            .zip(narwhal_automation::modeling::mcp_tool_names(modeling))
+        {
+            let (kind, v) = r.call(tool, json!({}));
+            let code = if kind == "error" {
+                v.as_str().unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
+            let blockers = entry["blockers"].as_array().unwrap();
+            if code == "tool_not_implemented" {
+                assert_eq!(entry["executable"], false, "{tool}: {entry}");
+                assert!(
+                    blockers.iter().any(|b| b == "tool_not_implemented"),
+                    "{tool}: {entry}"
+                );
+            }
+            if entry["executable"] == true {
+                assert!(
+                    !matches!(code.as_str(), "tool_not_allowed" | "tool_not_implemented")
+                        && !code.contains("Unknown tool"),
+                    "{tool} is executable in the manifest but dispatch says {code}"
+                );
+            }
+        }
+    }
 }
