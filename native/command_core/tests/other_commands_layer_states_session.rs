@@ -762,30 +762,32 @@ fn two_independent_sessions_cancellation_retry_and_named_refusal() {
         other => panic!("expected retryable AwaitInput on Point, got {other:?}"),
     }
 
-    let retry_ambiguous = s2
+    // OURS (owner decision 2026-12-29): at the state-name prompt an abbreviation of an
+    // option (`Re` for Restore/Rename) is the NAME, so a fresh Save session saves "Re".
+    let mut input3 = base_input(Some(LayerStateActionV1::Save), &[], live.clone());
+    input3.correlation.session_id = SESSION_ALT;
+    let (mut s3, _) = Session::begin(input3).expect("begin s3");
+    let named_re = s3
         .feed(parsed_event(
             SESSION_ALT,
-            3,
+            2,
             ParsedInputV1::Text("Re".to_owned()),
         ))
-        .expect("ambiguous option retry");
-    match retry_ambiguous.outcome {
-        StepOutcomeV1::AwaitInput {
-            prompt,
-            diagnostic: Some(diag),
-            ..
-        } => {
-            assert_eq!(prompt.active_action, Some(LayerStateActionV1::Save));
-            assert!(diag.retryable);
-            assert!(diag.diagnostic.contains("is ambiguous"));
+        .expect("abbreviation is the name");
+    match named_re.outcome {
+        StepOutcomeV1::AwaitService { request, .. } => {
+            assert!(
+                format!("{request:?}").contains("ValidateSave { name: \"Re\""),
+                "{request:?}"
+            );
         }
-        other => panic!("expected retryable AwaitInput on ambiguous Re, got {other:?}"),
+        other => panic!("expected the name Re to be saved, got {other:?}"),
     }
 
     let retry_blank = s2
         .feed(parsed_event(
             SESSION_ALT,
-            4,
+            3,
             ParsedInputV1::Family(FamilyOptionActionV1::StateName("   ".to_owned())),
         ))
         .expect("blank state name retry");
@@ -805,7 +807,7 @@ fn two_independent_sessions_cancellation_retry_and_named_refusal() {
     let s2_svc = s2
         .feed(parsed_event(
             SESSION_ALT,
-            5,
+            4,
             ParsedInputV1::Text("Fresh".to_owned()),
         ))
         .expect("s2 Fresh");
@@ -817,7 +819,7 @@ fn two_independent_sessions_cancellation_retry_and_named_refusal() {
     let refused = s2
         .feed(EventV1 {
             schema_version: SCHEMA_VERSION_V1,
-            correlation: corr(SESSION_ALT, 6, DOC_D, REV_R),
+            correlation: corr(SESSION_ALT, 5, DOC_D, REV_R),
             value: EventValueV1::ServiceReply(ServiceReplyV1 {
                 schema_version: SCHEMA_VERSION_V1,
                 correlation: ServiceCorrelationV1 {
@@ -831,7 +833,7 @@ fn two_independent_sessions_cancellation_retry_and_named_refusal() {
                     error: ErrorV1 {
                         schema_version: SCHEMA_VERSION_V1,
                         code: ErrorCodeV1::UnsupportedRoute,
-                        correlation: Some(corr(SESSION_ALT, 6, DOC_D, REV_R)),
+                        correlation: Some(corr(SESSION_ALT, 5, DOC_D, REV_R)),
                         field: FamilyFieldV1::ServiceReply,
                         diagnostic: "state owner rejected save".to_owned(),
                         retryable: false,

@@ -717,7 +717,8 @@ pub fn option_for_key(prompt: &str, line: &str) -> Option<String> {
     let (Some(c), None) = (chars.next(), chars.next()) else {
         return None;
     };
-    if !c.is_ascii_alphabetic() {
+    // A free-text name prompt takes the letter as the name (owner decision 2026-12-29).
+    if !c.is_ascii_alphabetic() || narwhal_command_core::protocol::free_name_prompt(prompt) {
         return None;
     }
     let tokens: Vec<String> = prompt_segments(prompt)

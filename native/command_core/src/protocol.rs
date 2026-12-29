@@ -300,6 +300,34 @@ pub fn strip(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
+/// OURS (owner decision 2026-12-29): a prompt that takes a free-text NAME (an object,
+/// layer, group, block, named view/CPlane/position, layer state, key or text). There a
+/// typed single letter or word IS the name, never an option's activation letter or an
+/// abbreviation: options are chosen by clicking, `Option=value`, or the full option word.
+/// Read from the prompt's own words (before its ` ( options )` list): `name`/`names`/`key`
+/// as a word, or a prompt that is a text answer (`Text:`, `New text <…>:`).
+pub fn free_name_prompt(prompt: &str) -> bool {
+    let base = strip(prompt.split(" ( ").next().unwrap_or(prompt));
+    let words: Vec<&str> = base
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let first_text = words
+        .first()
+        .is_some_and(|w| w.eq_ignore_ascii_case("text"))
+        && words.get(1).is_none_or(|w| w.eq_ignore_ascii_case("key"));
+    let new_text = words.len() >= 2
+        && words[0].eq_ignore_ascii_case("new")
+        && words[1].eq_ignore_ascii_case("text");
+    first_text
+        || new_text
+        || words.iter().any(|w| {
+            ["name", "names", "key"]
+                .iter()
+                .any(|k| w.eq_ignore_ascii_case(k))
+        })
+}
+
 fn ascii_name(name: &str) -> Name {
     let original: Vec<u32> = name.chars().map(u32::from).collect();
     let folded: Vec<u32> = name.to_ascii_lowercase().chars().map(u32::from).collect();
@@ -615,6 +643,20 @@ impl Protocol {
         self.kind()
     }
 
+    /// The step being prompted for takes a free-text name (`free_name_prompt`).
+    pub fn at_free_name_step(&self) -> bool {
+        let Some(kind) = self.kind() else {
+            return false;
+        };
+        !matches!(
+            kind,
+            StepKind::Point | StepKind::Number | StepKind::Distance | StepKind::DistanceOrPoint
+        ) && self
+            .active_steps()
+            .get(self.step_index)
+            .is_some_and(|s| free_name_prompt(&s.0))
+    }
+
     fn kind(&self) -> Option<StepKind> {
         let steps = self.active_steps();
         let kind = steps.get(self.step_index).map(|s| s.1)?;
@@ -702,6 +744,18 @@ impl Protocol {
         let Some(q) = query(name_part) else {
             return OptionHit::None;
         };
+        // At a free-text name step only an option's full word is the option: a letter
+        // or an abbreviation is the name being typed (`free_name_prompt`).
+        if self.pending_option.is_none()
+            && self.at_free_name_step()
+            && !self
+                .desc
+                .options
+                .iter()
+                .any(|o| o.name.eq_ignore_ascii_case(name_part))
+        {
+            return OptionHit::None;
+        }
         let Ok(hit) = owned::resolve(&names, &q) else {
             return OptionHit::None;
         };
