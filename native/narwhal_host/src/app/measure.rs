@@ -167,6 +167,7 @@ impl Tool {
             self,
             Tool::Area
                 | Tool::BoundingBox
+                | Tool::Rebuild
                 | Tool::AddToGroup
                 | Tool::RemoveFromGroup
                 | Tool::SetGroupName
@@ -762,7 +763,17 @@ impl App {
             Tool::SetGroupName => "Select groups to name:",
             Tool::UngroupAll => "",
             Tool::Rebuild => "Select curves or surfaces to rebuild:",
-            Tool::ChangeDegree if p.second => "Degree:",
+            // The prompt names its default: the first curve's current degree (Enter
+            // keeps it), so the step never waits behind a bare "Degree:".
+            Tool::ChangeDegree if p.second => {
+                let t = match self.change_degree_default() {
+                    Some(d) => format!("Degree <{d}>:"),
+                    None => "Degree:".to_string(),
+                };
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
             Tool::ChangeDegree => "Select the objects:",
             // NEW (OURS prompts, #1210).
             Tool::ReducePolyline if p.second => {
@@ -1087,13 +1098,19 @@ impl App {
                 return self.tool_group_target(GroupTarget::Name(text))
             }
             (Tool::ChangeDegree, true) => {
+                // Enter takes the default the prompt shows (the first curve's degree);
+                // with no curve to read one from, an empty answer cancels.
+                let default = self.change_degree_default();
                 let p = self.tooling.take().expect("running");
-                if text.is_empty() {
-                    // Python: an empty answer at a fixed prompt cancels.
-                    self.hud.cmd.message("ChangeDegree cancelled".to_string());
-                    self.sync();
-                    return quiet();
-                }
+                let text = match (text.is_empty(), default) {
+                    (false, _) => text,
+                    (true, Some(d)) => d.to_string(),
+                    (true, None) => {
+                        self.hud.cmd.message("ChangeDegree cancelled".to_string());
+                        self.sync();
+                        return quiet();
+                    }
+                };
                 return self.change_degree(p, &text);
             }
             (Tool::ReducePolyline, true) => {
@@ -2278,6 +2295,17 @@ impl App {
     /// `increase_degree`, `NurbsCurve.IncreaseDegree`'s piecewise-Bezier elevation) or a
     /// tolerance-checked lowering (pure_core `lower_degree_approx`) at the document
     /// tolerance; every changed curve keeps its id, ONE Undo step.
+    /// The degree ChangeDegree offers by default: the first chosen curve's current one.
+    fn change_degree_default(&self) -> Option<usize> {
+        let p = self.tooling.as_ref()?;
+        p.objects
+            .iter()
+            .find_map(|id| match self.geometry_of(*id)? {
+                Geometry::Curve(c) => Some(c.order - 1),
+                _ => None,
+            })
+    }
+
     fn change_degree(&mut self, p: Pending, answer: &str) -> Changed {
         let degree: Option<f64> = answer.trim().parse().ok();
         let say = |a: &mut App, m: &str| {

@@ -168,9 +168,12 @@ fn selection_commands_prompt_for_objects_then_run() {
         a.sync();
         typed(&mut a, &format!("{name}\n"));
         assert_eq!(a.prompt(), *prompt, "{name}: {:?}", transcript(&a));
-        // Enter with nothing selected says so and stays.
+        // Enter with nothing selected ends the command (release blocker: no command
+        // may wait for Enter after Enter with nothing happening); start it again.
         typed(&mut a, "\n");
-        assert_eq!(last(&a), "Nothing selected", "{name}");
+        assert_eq!(last(&a), format!("{name} cancelled"), "{name}");
+        assert_eq!(a.prompt(), super::PROMPT, "{name}");
+        typed(&mut a, &format!("{name}\n"));
         assert_eq!(a.prompt(), *prompt, "{name}");
         // A click picks the line; Enter runs the command on it.
         let (x, y) = snap::project(a.scene.camera(), [2.5, 0.0, 0.0]).unwrap();

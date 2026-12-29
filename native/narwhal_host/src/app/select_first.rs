@@ -2,7 +2,7 @@
 //! Commands that act on the selection prompt for one when nothing is selected, as
 //! today's app does (its first step is an `objects_multi` step), instead of refusing:
 //! a click toggles an object, a typed name adds it, Enter runs the command on the
-//! selection, Esc cancels.
+//! selection (with nothing selected Enter cancels it), Esc cancels.
 use super::{App, Changed};
 
 /// MEASURED (today's `COMMANDS[...].steps[0]`): the commands whose first step selects
@@ -84,7 +84,7 @@ impl App {
     }
 
     /// A typed line at the selection prompt: an object name adds it; Enter runs the
-    /// command on the selection (with nothing selected it says so and stays).
+    /// command on the selection (with nothing selected it cancels).
     pub(super) fn pick_for_input(&mut self, line: &str) -> Changed {
         let text = line.trim();
         if !text.is_empty() {
@@ -101,9 +101,9 @@ impl App {
             return redraw();
         }
         if self.scene.selected.is_empty() {
-            self.hud.cmd.message("Nothing selected".to_string());
-            self.sync();
-            return redraw();
+            // Enter with nothing picked ends the command (it never waits for Enter
+            // after Enter with nothing happening).
+            return self.pick_for_cancel();
         }
         let (cmd, _) = self.pick_for.take().expect("pick_for is running");
         self.pick_resumed = true;

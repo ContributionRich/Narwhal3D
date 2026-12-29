@@ -567,6 +567,15 @@ impl App {
                         }
                     }
                 }
+                // Enter before two solids are chosen ends the command.
+                "" => {
+                    self.annotating = None;
+                    self.hud
+                        .cmd
+                        .message("Boolean2Objects cancelled".to_string());
+                    self.sync();
+                    return quiet();
+                }
                 "next" if p.objects.len() == 2 => return self.b2_next(),
                 "deleteinput" => {
                     p.delete = match value {
@@ -676,6 +685,13 @@ impl App {
             }
         }
         if line.trim().is_empty() {
+            // Paraboloid has no default point: Enter ends it rather than re-asking.
+            if p.kind == Kind::Paraboloid {
+                self.annotating = None;
+                self.hud.cmd.message("Paraboloid cancelled".to_string());
+                self.sync();
+                return quiet();
+            }
             if p.kind == Kind::DimCurveLength && p.leader && p.points.len() >= 2 {
                 return self.annotation_finish(None);
             }

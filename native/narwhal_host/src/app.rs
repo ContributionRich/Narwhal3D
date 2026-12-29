@@ -6836,6 +6836,7 @@ impl App {
                 self.hud.cmd.clear();
                 if line.trim().is_empty() {
                     self.hud.cmd.message("SelColor: cancelled");
+                    self.sync();
                     return Changed {
                         redraw: true,
                         ..Default::default()

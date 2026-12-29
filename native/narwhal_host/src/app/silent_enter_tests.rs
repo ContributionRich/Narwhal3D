@@ -90,3 +90,140 @@ fn cageedit_steps_show_in_the_bar_and_options_click() {
     assert!(a.cagec.is_none());
     assert_eq!(a.hud.prompt, None);
 }
+
+/// The group/property and build commands (audit batches B3 and B4).
+const B3_B4: &[&str] = &[
+    "AddToGroup",
+    "RemoveFromGroup",
+    "SetGroupName",
+    "ChangeLayer",
+    "SetObjectName",
+    "SelColor",
+    "Select",
+    "ClearUndo",
+    "ChangeDegree",
+    "ReducePolyline",
+    "Rebuild",
+    "ExtractControlPolygon",
+    "ExtractPt",
+    "Hatch",
+    "Boolean2Objects",
+    "Paraboloid",
+];
+
+/// Starting documents: empty, a selected line, a selected closed polyline, two
+/// selected overlapping boxes.
+const SETUPS: [(&str, &[u32]); 4] = [
+    ("", &[]),
+    ("Line\nw0,0,0\nw4,2,0\n", &[0]),
+    ("Polyline\nw0,0,0\nw1,0,0\nw1,1,0\nw0,1,0\nC\n", &[0]),
+    ("Box\nw0,0,0\nw4,4,0\n4\nBox\nw2,2,0\nw6,6,0\n4\n", &[0, 1]),
+];
+
+fn started(setup: &str, sel: &[u32], name: &str) -> App {
+    let mut a = app();
+    typed(&mut a, setup);
+    a.scene.selected = sel.to_vec();
+    a.sync();
+    typed(&mut a, &format!("{name}\n"));
+    a
+}
+
+fn waiting(a: &App) -> bool {
+    a.hud.cmd.active && a.runner.active_name().is_none()
+}
+
+/// Steps reached by viewport clicks (point picks and object picks) show their prompt
+/// too: the gate above drives only Enter.
+#[test]
+fn b3_b4_steps_after_clicks_show_their_prompt() {
+    let mut bad = Vec::new();
+    for name in B3_B4 {
+        for (setup, sel) in SETUPS {
+            let mut a = started(setup, sel, name);
+            for step in 0..6 {
+                if !waiting(&a) {
+                    break;
+                }
+                if a.prompt() == PROMPT {
+                    bad.push(format!(
+                        "{name} ({setup:?}, click {step}): bar idle, {:?}",
+                        last(&a)
+                    ));
+                    break;
+                }
+                // Off the objects' middles (and the gumball), on the boxes' faces.
+                let p = [0.5 + step as f64, 0.25 + 0.5 * step as f64, 0.0];
+                let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+                a.click(x, y);
+                a.hud
+                    .encode(super::tests::W, super::tests::H, &mut super::tests::mono)
+                    .unwrap();
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "silent steps after clicks:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// Enter always ends these commands within a few presses: never "hit Enter till
+/// something happens" with the same prompt coming back.
+#[test]
+fn b3_b4_enter_never_repeats_the_same_prompt() {
+    let mut bad = Vec::new();
+    for name in B3_B4 {
+        for (setup, sel) in SETUPS {
+            let mut a = started(setup, sel, name);
+            for _ in 0..3 {
+                if !waiting(&a) {
+                    break;
+                }
+                let before = a.prompt();
+                typed(&mut a, "\n");
+                if waiting(&a) && a.prompt() == before {
+                    bad.push(format!(
+                        "{name} ({setup:?}): Enter left {before:?}, {:?}",
+                        last(&a)
+                    ));
+                    break;
+                }
+            }
+            if waiting(&a) {
+                bad.push(format!(
+                    "{name} ({setup:?}): still waiting after 3 Enters: {:?}",
+                    a.prompt()
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "Enter loops:\n{}", bad.join("\n"));
+}
+
+/// ChangeDegree names its default (the curve's degree) and Enter takes it.
+#[test]
+fn changedegree_shows_and_takes_the_current_degree() {
+    let mut a = started(SETUPS[1].0, SETUPS[1].1, "ChangeDegree");
+    assert_eq!(a.prompt(), "Degree <1>:");
+    typed(&mut a, "\n");
+    assert!(last(&a).contains("already degree 1"), "{:?}", last(&a));
+    assert!(!waiting(&a));
+    let mut a = started(SETUPS[1].0, SETUPS[1].1, "ChangeDegree");
+    typed(&mut a, "3\n");
+    match &a.scene.doc.objects.last().unwrap().geometry {
+        crate::document::Geometry::Curve(c) => assert_eq!(c.order, 4),
+        g => panic!("{g:?}"),
+    }
+}
+
+/// SelColor's Enter leaves the bar idle at once (it used to keep the stale prompt).
+#[test]
+fn selcolor_enter_cancels_in_one_press() {
+    let mut a = started("", &[], "SelColor");
+    typed(&mut a, "\n");
+    assert_eq!(last(&a), "SelColor: cancelled");
+    assert!(!a.hud.cmd.active);
+    assert_eq!(a.prompt(), PROMPT);
+}
