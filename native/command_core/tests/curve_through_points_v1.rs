@@ -150,7 +150,10 @@ fn descriptor_and_prompt_transitions_match_curvethroughpt_contract() {
         .feed(2, 5, InputV1::Text("CurveType".into()), &ctx)
         .unwrap();
     assert_eq!(r2.transition, TransitionV1::Prompt);
-    assert_eq!(r2.prompt, "CurveType <ControlPoint> ( ControlPoint  Interpolated ):");
+    assert_eq!(
+        r2.prompt,
+        "CurveType <ControlPoint> ( ControlPoint  Interpolated ):"
+    );
 
     let (s3, r3) = s2.feed(3, 5, InputV1::Enter, &ctx).unwrap();
     assert_eq!(r3.message, "CurveType unchanged");
