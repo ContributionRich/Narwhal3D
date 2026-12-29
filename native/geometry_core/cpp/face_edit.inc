@@ -815,8 +815,8 @@ TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
   int n = 0;
   constexpr double kSquare = 1e-12;
   auto line = [&](const gp_Pnt& p, const gp_Dir& a, const TopoDS_Face& face) {
-    const double far = reach + p.Distance(box.CornerMin()) + p.Distance(box.CornerMax());
-    silhouette_add_cut(builder, out, n, BRepBuilderAPI_MakeEdge(gp_Lin(p, a), -far, far).Edge(),
+    const double extent = reach + p.Distance(box.CornerMin()) + p.Distance(box.CornerMax());
+    silhouette_add_cut(builder, out, n, BRepBuilderAPI_MakeEdge(gp_Lin(p, a), -extent, extent).Edge(),
                        face);
   };
   auto circle = [&](const gp_Pnt& c, const gp_Dir& normal, double r, const TopoDS_Face& face) {
