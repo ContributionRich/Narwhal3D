@@ -5551,7 +5551,7 @@ fn boolean_union_preselection_typed_dedupe_options_and_outcomes() {
     assert_eq!(first.transition, 1);
     assert_eq!(
         first.prompt,
-        "Select surfaces or polysurfaces to union ( DeleteInput=Yes ):"
+        "Select surfaces or polysurfaces to union ( DeleteInput=Yes  MergeCoplanarFaces=Yes ):"
     );
     let empty = feed(s, &input(1, 10, INPUT_ENTER)).unwrap();
     assert_eq!(
@@ -5565,7 +5565,7 @@ fn boolean_union_preselection_typed_dedupe_options_and_outcomes() {
     );
     assert_eq!(
         toggled.prompt,
-        "Select surfaces or polysurfaces to union ( DeleteInput=No ):"
+        "Select surfaces or polysurfaces to union ( DeleteInput=No  MergeCoplanarFaces=Yes ):"
     );
     let a = feed(s, &text(3, 10, "A")).unwrap();
     assert_eq!(a.message, "A added (1 so far) -- press Enter when done");
@@ -8810,4 +8810,21 @@ fn preview_points(s: SessionHandle) -> Result<Vec<[f64; 3]>, i32> {
         return Err(status);
     }
     Ok(buffer[..record.count as usize].to_vec())
+}
+
+/// MEASURED (live): BooleanUnion offers MergeCoplanarFaces=Yes (what the exact union does);
+/// No is refused by name and the option stays Yes.
+#[test]
+fn boolean_union_merge_coplanar_faces_no_is_refused() {
+    let (s, _) = create_bool(20, 10, &[]);
+    let merge = feed(s, &text(1, 10, "MergeCoplanarFaces=No")).unwrap();
+    assert_eq!(
+        (merge.transition, merge.message.as_str()),
+        (1, "BooleanUnion: MergeCoplanarFaces=No is not implemented yet")
+    );
+    assert_eq!(
+        merge.prompt,
+        "Select surfaces or polysurfaces to union ( DeleteInput=Yes  MergeCoplanarFaces=Yes ):"
+    );
+    nc_session_destroy(s);
 }
