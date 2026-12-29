@@ -48,6 +48,7 @@ mod extend_srf;
 mod extract;
 mod file_dialogs;
 mod file_entry;
+mod gizmo_input;
 mod grips;
 mod gumball_follow;
 mod gumball_menu;
@@ -504,6 +505,8 @@ pub struct App {
     float_resize: Option<(f64, f64)>,
     /// A docked-panel width drag: the pointer's offset from the panel's left edge.
     dock_resize: Option<f64>,
+    /// A press on a viewport's axis gizmo: a click snaps, a drag orbits that pane.
+    gizmo_grab: Option<crate::view_gizmo::Grab>,
     /// Answers the file choosers instead of the desktop's (tests). None: the desktop's.
     pub chooser: Option<file_dialogs::Chooser>,
     /// A system file chooser ran: the window should take the keyboard focus back.
@@ -1399,7 +1402,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
     "options",
     "optionsimport",
     "optionsexport",
-    "viewcube",
+    "viewgizmo",
     "units",
     "print",
     "picture",
@@ -2334,6 +2337,7 @@ impl App {
             float_drag: None,
             float_resize: None,
             dock_resize: None,
+            gizmo_grab: None,
             chooser: None,
             refocus: false,
             pick_for: None,
@@ -2793,8 +2797,8 @@ impl App {
         let mut words = line.split_whitespace();
         let name = words.next()?.trim_start_matches(['_', '-', '!']);
         let s = &mut self.scene;
-        if name.eq_ignore_ascii_case("ViewCube") {
-            self.hud.view_cube_enabled = !self.hud.view_cube_enabled;
+        if name.eq_ignore_ascii_case("ViewGizmo") {
+            self.hud.view_gizmo_enabled = !self.hud.view_gizmo_enabled;
             return Some(Ok(()));
         }
         if name.eq_ignore_ascii_case("MaxViewport") {
@@ -4293,26 +4297,8 @@ impl App {
             self.hud.completions = completions;
         }
         self.sync_cplane();
+        self.sync_view_gizmos();
         let occluder = self.mode.opaque().then_some(&*self.scene.shaded);
-        self.hud.view_cubes = self
-            .scene
-            .visible_views()
-            .into_iter()
-            .filter_map(|k| {
-                let mut cube = crate::view_cube::Cube::new(
-                    &self.scene.views[k].camera,
-                    [self.width, self.height],
-                    self.hud.chrome_state.scale,
-                    self.hud.view_cube_enabled,
-                )?;
-                if let Some((x, y)) = self.cursor {
-                    if let Some(hit) = cube.hit(x, y) {
-                        cube.hover = [hit.face, hit.cell_u, hit.cell_v];
-                    }
-                }
-                Some((k, cube))
-            })
-            .collect();
         let mut marks = Marks::default();
 
         let cams: Vec<&crate::camera::Camera> = self
@@ -7453,6 +7439,9 @@ impl App {
             self.popup_still = Some(None);
         }
         let mut c = self.cursor_moved(x, y);
+        if self.gizmo_hover(x, y) {
+            c.redraw = true;
+        }
         // Today's status-pane tooltip follows the pointer onto a button pane, and goes
         // with any press, menu or popup.
         let pane = self.hud.status_pane_at(x, y, self.width, self.height);
@@ -7508,6 +7497,9 @@ impl App {
     }
 
     fn cursor_moved(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(c) = self.gizmo_move(x, y) {
+            return c;
+        }
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
             return Changed {
@@ -7904,6 +7896,9 @@ impl App {
             if std::mem::take(&mut job.swallowed_press) {
                 return Changed::default();
             }
+        }
+        if let Some(c) = self.gizmo_release(x, y) {
+            return c;
         }
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
@@ -8427,27 +8422,8 @@ impl App {
         }
         let click = self.hud.click(x, y, self.width, self.height);
         if matches!(click, Click::Viewport) {
-            if let Some((pane, hit)) = self
-                .hud
-                .view_cubes
-                .iter()
-                .find_map(|(pane, cube)| cube.hit(x, y).map(|hit| (*pane, hit)))
-            {
-                self.scene.active = pane;
-                let cam = self.scene.camera_mut();
-                if hit.axis != 0 {
-                    cam.axis_view(hit.quat);
-                    self.scene.views[pane].name =
-                        narwhal_ui_core::view_cube::FACE_NAMES[hit.face as usize].to_string();
-                } else {
-                    cam.rotation = hit.quat;
-                }
-                self.sync();
-                return Changed {
-                    redraw: true,
-                    upload: true,
-                    ..Default::default()
-                };
+            if let Some(c) = self.gizmo_press(x, y) {
+                return c;
             }
             // Today's app shows the recovery offer as a notice, never a held prompt: a
             // pick in the viewport moves on from it.
@@ -10137,6 +10113,10 @@ pub(crate) mod tests {
             .camera_mut()
             .zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]);
         let mut a = App::new(scene, Mode::Shaded, H);
+        // The axis gizmo is chrome over each pane's top-right corner. In this small
+        // window's four views it covers picks these feature tests aim at, so they run
+        // without it; the gizmo's own witnesses turn it on (`ViewGizmo`).
+        a.hud.view_gizmo_enabled = false;
         a.hud.encode(W, H, &mut mono).unwrap();
         a
     }

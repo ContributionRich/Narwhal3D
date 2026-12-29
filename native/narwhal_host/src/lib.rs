@@ -45,7 +45,7 @@ pub mod strokefont;
 pub mod supervised;
 pub mod tess;
 pub mod ui;
-pub mod view_cube;
+pub mod view_gizmo;
 pub mod viewchrome;
 
 use camera::Camera;

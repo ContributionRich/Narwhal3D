@@ -1,11 +1,9 @@
 # Axis orientation gizmo: Rust core and host boundary (#1307)
 
-This adds a second viewport orientation widget, an **axis orientation gizmo**:
-six axis endpoints that follow the camera orientation, with no cube, no face
-polygons and no 3x3 grid. It is additive alongside the existing view cube
-widget (#1097 / PR #1098), which keeps its module, exports, routing stage and
-tests intact. A host selects which widget to use through the independent
-off-by-default View-options switches.
+The viewport orientation widget is an **axis orientation gizmo**: six axis
+endpoints that follow the camera orientation, with no face polygons and no 3x3
+grid. It replaced the earlier corner widget (#1097), whose module, exports,
+routing stage and tests were removed.
 
 ## Clean-room and IP note
 
@@ -15,9 +13,7 @@ translated, and no third-party icons, bitmaps, SVGs or exact colour values
 were reused. Every shape is original geometry generated in Rust, and every
 colour comes from `native/ui_core/src/theme.rs` tokens (`AXIS_X`, `AXIS_Y`,
 `AXIS_Z`, `TITLE_CHIP_BG`, `CHIP_TEXT`, `ACCENT`). Keep the terminology
-neutral ("axis orientation gizmo") in code, docs and future PRs; this is
-important for avoiding patent, trademark and copyright claims or other IP
-issues.
+neutral ("axis orientation gizmo") in code, docs and future PRs.
 
 ## What is in `ui_core`
 
@@ -31,11 +27,8 @@ issues.
   in a two-pass call; a disabled gizmo still returns a valid, empty list.
   `layout` writes zero endpoints, `hit` reports `NO_AXIS` and `draw` paints
   nothing while the View-options switch is off (fail closed).
-- `view_cube.rs`, `view_cube_ffi.rs` and `view_cube_tests.rs` — unchanged: the
-  cube's face polygons, 3x3 cells, 26 edge/corner snaps, `ViewCube` routing
-  stage and `narwhal_ui_view_cube_*` ABI 1 exports remain available.
-- `routing.rs` — the pointer plan keeps `PTR_VIEW_CUBE`/`ViewCube` and adds a
-  separate `PTR_VIEW_GIZMO`/`ViewGizmo` claim: the gizmo is chrome before
+- `routing.rs` — the `PTR_VIEW_GIZMO`/`ViewGizmo` claim (bit 37, the removed
+  widget's hit, is reserved and plans nothing): the gizmo is chrome before
   selection or a point pick, never over the floating autocomplete list, and the
   `GIZMO_DRAG` capture owner holds pointer moves and the left release until
   the drag ends.
@@ -51,7 +44,7 @@ The identity view quaternion is Top view. Each world unit axis is rotated by
 `conj(camera_quat)` into view space `v`; its endpoint is
 `centre + ring_radius * (v.x, v.y)` with depth `v.z` (larger is nearer). Region
 pixels use the same bottom-left origin and +y-up convention as the viewport
-chrome and the view cube widget, so +Y is up on screen. Layout returns
+chrome, so +Y is up on screen. Layout returns
 endpoints back to front by depth, so +X is right, +Y is up and +Z is toward the
 viewer at identity.
 
@@ -83,50 +76,49 @@ viewer at identity.
 - **View options:** off by default (`AxisGizmoOptions::default().enabled ==
   false`); `enabled`/`set_enabled` back the gizmo's independent FFI switch
   (`narwhal_ui_view_gizmo_enabled` / `narwhal_ui_view_gizmo_set_enabled`).
-  The view cube keeps its own off-by-default switch, so a host can select
-  either widget without changing the other.
+  The native host does not use this switch: it calls the Rust API with the gizmo
+  on and keeps its own `ViewGizmo` toggle (View > View options), on by default.
 
-## ABI change
+## ABI
 
-This is an additive ABI change. View Cube ABI 1 (`narwhal_ui_view_cube_abi`
-and its `layout`, `hit`, `draw`, `enabled`, `set_enabled` exports) and its
-struct layouts are unchanged. The gizmo adds a new export family,
-`narwhal_ui_view_gizmo_*` (view-gizmo ABI 1), with its own documents and
-struct layouts in the C header, README, `EXPORTS`, `release_ui_core.json`,
-`scripts/test_release_ui_core.py` and the source manifests. No existing export
-was renamed or removed, and the `ViewGizmo` routing stage has its own code
-(50) next to the cube's stage code (49).
-
-Struct sizes confirmed with a C11 probe against `narwhal_ui_core.h`:
+View-gizmo ABI 1 is the `narwhal_ui_view_gizmo_*` export family, documented in
+the C header, README, `EXPORTS`, `release_ui_core.json` and the source
+manifests. The `ViewGizmo` routing stage has code 50; code 49 (the removed
+widget's stage) is not reused. Struct sizes confirmed with a C11 probe against
+`narwhal_ui_core.h`:
 
 ```text
-ViewCube Face=88 Hit=112 Colors=128 DrawInput=224
 ViewGizmo Endpoint=40 Hit=80 Colors=192 DrawInput=280
 ```
 
-## What a host does
+## The native host
 
-`native/narwhal_host` does not exist in this checkout; the native host wiring is
-tracked by #1099 and must use this ABI rather than add a second implementation.
-The host boundary is:
+`native/narwhal_host/src/view_gizmo.rs` builds one gizmo per visible pane from
+that pane's camera and rectangle (top-right corner, below the title strip) and
+paints ui_core's draw list through the overlay painter. `src/app/gizmo_input.rs`
+routes the pointer:
 
-1. Read `view_rotation`, the viewport region size, the corner-button rectangle
-   and the DPI scale; compute the box with `box_for_region` (the FFI exposes the
-   same `(x0, y0, size)` input convention).
-2. Call `narwhal_ui_view_gizmo_draw` with the box, region, hovered endpoint,
-   pointer-inside flag, theme colours and font, then paint the returned NWDL
-   bytes with `ui_paint_wgpu` (or any thin GPU adapter).
-3. Call `narwhal_ui_view_gizmo_hit` for hover/click. The reply carries the
-   hit endpoint, inside flag, endpoint geometry and target quaternion.
-4. On click, snap the view using the returned target quaternion and the host's
-   own axis-view operator so the construction grid follows. On drag, route
-   moves/releases through the `GIZMO_DRAG` capture stages and apply the Rust
-   orbit-drag orientation step without changing target or zoom.
-5. Bind `narwhal_ui_view_gizmo_set_enabled` to **View options** (and keep
-   `narwhal_ui_view_cube_set_enabled` for the cube). Both switches are off by
-   default; whichever widget the host enables reports its own hit bit
-   (`PTR_VIEW_CUBE` / `PTR_VIEW_GIZMO`), and both hit paths stay fail-closed
-   while their switch is off.
+1. Hover: the front-most endpoint under the pointer is highlighted and the
+   backdrop shows while the pointer is over the footprint; only that pane's
+   gizmo reacts.
+2. Press on a gizmo: its pane becomes active and the press is grabbed, so
+   nothing underneath is picked, selected or placed, even while a command waits
+   for a point.
+3. Release within the 4 px click slop on an endpoint: the pane takes the
+   `target_quat` view through the camera's axis-view operator (parallel, CPlane
+   aligned, target and distance kept) and is named Top/Bottom/Front/Back/
+   Right/Left. Clicking the axis already viewed flips to the opposite view.
+4. Drag past the slop: every move applies `orbit_drag` to that pane's camera
+   rotation only. A drag never ends in a snap.
+5. View history: the press goes through `press_with`, which settles the view
+   history first, so each snap and each whole drag is one UndoView/RedoView
+   step, and the resulting view saves and restores with NamedView.
+
+The snap is immediate; the 200 ms `transition_quat` animation is not yet used
+by the host.
+
+Host witnesses: `native/narwhal_host/tests/view_gizmo_acceptance.rs` and the
+unit tests in `src/app/gizmo_input.rs` and `src/app/viewmenu.rs`.
 
 ## Mutation evidence
 

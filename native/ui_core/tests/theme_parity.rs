@@ -79,11 +79,12 @@ fn axis_z_theme_token_is_declared_in_both_palettes() {
     )
     .unwrap();
     let palettes = query_json(0, b"");
-    for (name, expected) in [
-        ("light", [58, 120, 212]),
-        ("dark", [74, 143, 232]),
-    ] {
-        assert_eq!(palettes[name]["AXIS_Z"], serde_json::json!(expected), "{name} AXIS_Z");
+    for (name, expected) in [("light", [58, 120, 212]), ("dark", [74, 143, 232])] {
+        assert_eq!(
+            palettes[name]["AXIS_Z"],
+            serde_json::json!(expected),
+            "{name} AXIS_Z"
+        );
         assert_eq!(
             golden["themes"][name]["tokens"]["AXIS_Z"],
             serde_json::json!(expected),

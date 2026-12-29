@@ -805,31 +805,31 @@ mod tests {
         assert!(super::super::tests::last(&a).contains("Active or All"));
     }
 
-    /// V18 (policy recorded in docs/VIEW_CUBE.md): a cube face click and SetView both
-    /// keep the camera target and distance and the selection; the cube face aligns
+    /// V18 (policy recorded in docs/VIEW_GIZMO.md): a gizmo end-point click and SetView
+    /// both keep the camera target and distance and the selection; the gizmo aligns
     /// the CPlane with the view, SetView keeps the pane's CPlane.
     #[test]
-    fn view_cube_and_set_view_keep_target_scale_and_selection() {
+    fn view_gizmo_and_set_view_keep_target_scale_and_selection() {
         let mut a = four_views();
+        typed(&mut a, "ViewGizmo\n");
+        assert!(a.hud.view_gizmo_enabled);
         a.scene.selected = vec![0];
-        typed(&mut a, "ViewCube\n");
         let k = 1; // Perspective
         {
             let c = &mut a.scene.views[k].camera;
             c.target = [3.0, 4.0, 5.0];
             c.distance = 42.0;
             c.cplane = crate::camera::CPLANE_RIGHT;
-            // Looking straight down: the cube's centre is its Top face.
+            // Looking straight down; the -Y end-point turns it to Front.
             c.rotation = crate::camera::VIEW_TOP;
             c.parallel = false;
         }
         a.scene.active = k;
         a.sync();
-        let cube = &a.hud.view_cubes.iter().find(|(p, _)| *p == k).unwrap().1;
-        let (x, y) = (
-            cube.box_[0] + cube.box_[2] / 2.0,
-            a.height as f64 - cube.box_[1] - cube.box_[2] / 2.0,
-        );
+        let gizmo = &a.hud.view_gizmos.iter().find(|(p, _)| *p == k).unwrap().1;
+        let (x, y) = gizmo
+            .endpoint(narwhal_ui_core::view_gizmo::GizmoAxis::NegY)
+            .unwrap();
         a.press_with(x, y, false, false);
         a.release(x, y);
         let c = a.scene.views[k].camera;
@@ -838,9 +838,9 @@ mod tests {
         assert_ne!(
             c.cplane,
             crate::camera::CPLANE_RIGHT,
-            "the cube aligns the CPlane"
+            "the gizmo aligns the CPlane"
         );
-        assert_eq!(a.scene.selected, [0], "the cube keeps the selection");
+        assert_eq!(a.scene.selected, [0], "the gizmo keeps the selection");
         a.scene.views[k].camera.cplane = crate::camera::CPLANE_RIGHT;
         typed(&mut a, "SetView World Front\n");
         let c = a.scene.views[k].camera;

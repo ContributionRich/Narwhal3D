@@ -1,8 +1,6 @@
 //! C ABI for the axis orientation gizmo (view-gizmo ABI 1, #1307).
 //!
-//! Additive alongside the existing view-cube ABI 1 (#1097): none of the
-//! `narwhal_ui_view_cube_*` exports, structs or the `ViewCube` routing stage
-//! change. The gizmo's endpoint layout, hit test, draw list and independent
+//! The gizmo's endpoint layout, hit test, draw list and
 //! View-options switch are exposed under their own `narwhal_ui_view_gizmo_*`
 //! export family.
 //!
@@ -251,14 +249,13 @@ fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 }
 
 /// View-options switch state for the axis orientation gizmo (0 off, 1 on).
-/// Independent of the view-cube switch and off until a host enables it.
+/// Off until a host enables it.
 #[no_mangle]
 pub extern "C" fn narwhal_ui_view_gizmo_enabled() -> u32 {
     u32::from(enabled())
 }
 
 /// Set the gizmo's View-options switch; returns its previous state (0 or 1).
-/// Does not change the view cube's switch.
 #[no_mangle]
 pub extern "C" fn narwhal_ui_view_gizmo_set_enabled(value: u32) -> u32 {
     u32::from(set_enabled(value != 0))

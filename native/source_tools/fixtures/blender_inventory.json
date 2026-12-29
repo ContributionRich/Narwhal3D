@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 492,
+  "count": 482,
   "sites": [
     {
       "file": "native/automation_core/src/host_service.rs",
@@ -1738,51 +1738,6 @@
       "occurrence": 1
     },
     {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 2
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 3
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 4
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 5
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 6
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 7
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 8
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 9
-    },
-    {
       "file": "native/narwhal_host/tests/viewport_layout.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -2180,11 +2135,6 @@
     {
       "file": "native/ui_core/src/user_keymap.rs",
       "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
-      "file": "native/ui_core/src/view_cube.rs",
-      "symbol": "gpu",
       "occurrence": 1
     },
     {

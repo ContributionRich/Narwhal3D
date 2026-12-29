@@ -45,7 +45,7 @@ pub(super) fn rotation_of(direction: [f64; 3], up: [f64; 3]) -> Option<[f64; 4]>
     let d = norm(direction)?;
     let k = up[0] * d[0] + up[1] * d[1] + up[2] * d[2];
     let u = norm([0, 1, 2].map(|i| up[i] - k * d[i]))?;
-    narwhal_ui_core::view_cube::quat_from_columns(cross(d, u), u, d.map(|c| -c))
+    narwhal_ui_core::view_gizmo::quat_from_columns(cross(d, u), u, d.map(|c| -c))
 }
 
 impl App {

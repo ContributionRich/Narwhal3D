@@ -3,12 +3,11 @@
 //!
 //! The widget is an orientation indicator, not document geometry. Six world
 //! unit axes (+/-X, +/-Y, +/-Z) are rotated into view space; in region pixels
-//! (origin bottom-left, +y up, like the viewport chrome and the view cube)
+//! (origin bottom-left, +y up, like the viewport chrome)
 //! the screen is `centre + R * (v.x, v.y)` with depth `v.z` (larger is nearer).
 //! With the identity view quaternion the camera looks from +Z (Top view), so
 //! +X points right, +Y points up and +Z points toward the viewer. This widget
-//! is separate from the view cube (`view_cube`): it draws axis endpoints only,
-//! with no cube, face polygons or 3x3 grid.
+//! draws axis endpoints only, with no face polygons or 3x3 grid.
 //!
 //! The module owns everything the host paints: the draw list carries the
 //! tessellated discs, positive-axis spokes, hover backdrop/highlight and labels
@@ -316,7 +315,7 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// Rotation mapping view axes to `(right, up, back)` world columns.
-fn quat_from_columns(right: [f64; 3], up: [f64; 3], back: [f64; 3]) -> Option<Quat> {
+pub fn quat_from_columns(right: [f64; 3], up: [f64; 3], back: [f64; 3]) -> Option<Quat> {
     let m = [
         [right[0], up[0], back[0]],
         [right[1], up[1], back[1]],

@@ -339,9 +339,6 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
     # Dependents need only the source-qualified library above; its behaviour suites run
     # in their own group so one failing suite cannot block every later group (KEEP_GOING).
     gate_group ui-core-tests --after ui-core --uses heavy
-    run "Rust UI-core view-cube cell mutation (red/green)" cargo +1.95.0 test \
-        --manifest-path native/ui_core/Cargo.toml --test view_cube_cell_mutations \
-        --locked --offline -- --ignored --nocapture
     run "Rust UI-core view-gizmo depth/axis mutation (red/green)" cargo +1.95.0 test \
         --manifest-path native/ui_core/Cargo.toml --test view_gizmo_mutations \
         --locked --offline -- --ignored --nocapture
