@@ -93,9 +93,10 @@ pub mod v1 {
     /// MEASURED prompt for captive selection (`CageEditCmd.steps[0]`).
     pub const PROMPT_SELECT_CAPTIVES: &str = "Select captive objects:";
 
-    /// OURS prompt for limited structure-preserving mode notice.
-    pub const LIMITATION_NOTICE: &str =
-        "Limited mode: structure-preserving only; Global/Local influence and refitting are not implemented yet.";
+    /// OURS: why an option the app's CageEdit handles is refused here: this offline
+    /// session only admits the structure-preserving route.
+    pub const OFFLINE_NOTICE: &str =
+        "this offline session admits the structure-preserving route only; the app's CageEdit command handles it";
 
     const FRAME_TOLERANCE: f64 = 1e-12;
     const NIL_ID: [u8; 16] = [0u8; 16];
@@ -1931,7 +1932,7 @@ pub mod v1 {
                         format!(
                             "CageEdit: {} is not implemented yet ({})",
                             opt.name(),
-                            LIMITATION_NOTICE
+                            OFFLINE_NOTICE
                         ),
                         true,
                     ),
@@ -1939,11 +1940,11 @@ pub mod v1 {
                 ParsedInputV1::Text(text) => {
                     let trimmed = text.trim();
                     let msg = if trimmed.eq_ignore_ascii_case("global") {
-                        format!("CageEdit: Global influence is not implemented yet ({LIMITATION_NOTICE})")
+                        format!("CageEdit: Global influence is not implemented yet ({OFFLINE_NOTICE})")
                     } else if trimmed.eq_ignore_ascii_case("local") {
-                        format!("CageEdit: Local influence is not implemented yet ({LIMITATION_NOTICE})")
+                        format!("CageEdit: Local influence is not implemented yet ({OFFLINE_NOTICE})")
                     } else if trimmed.eq_ignore_ascii_case("refit") {
-                        format!("CageEdit: Refitting is not implemented yet ({LIMITATION_NOTICE})")
+                        format!("CageEdit: Refitting is not implemented yet ({OFFLINE_NOTICE})")
                     } else {
                         format!("CageEdit: unexpected text input {trimmed:?} at current prompt")
                     };

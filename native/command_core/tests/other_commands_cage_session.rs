@@ -449,6 +449,9 @@ fn parameter_gates_and_captive_kind_refusals_emit_no_binding_plan() {
                 assert_eq!(d.code, ErrorCodeV1::UnsupportedRoute);
                 assert!(d.diagnostic.contains(needle));
                 assert!(d.diagnostic.contains("not implemented yet"));
+                // No stale "Limited mode" notice: the app's CageEdit has Global/Local.
+                assert!(!d.diagnostic.contains("Limited mode"), "{}", d.diagnostic);
+                assert!(d.diagnostic.contains("offline session"), "{}", d.diagnostic);
             }
             other => panic!("expected UnsupportedRoute for {needle}, got {other:?}"),
         }
