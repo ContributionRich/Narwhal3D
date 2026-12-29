@@ -271,8 +271,26 @@ impl App {
             }
             (Kind::Leader, _) if n == 0 => "Start of leader (arrow end):",
             (Kind::Leader, _) => "Next point. Press Enter when done:",
-            (Kind::Dim | Kind::DimAligned, _) if n == 0 => "First dimension point:",
-            (Kind::Dim | Kind::DimAligned, _) if n == 1 => "Second dimension point:",
+            (Kind::Dim, _) => {
+                // Help Dim: Horizontal / Vertical align the dimension with the CPlane
+                // x / y axis; unforced, the dimension line's placement picks one.
+                let (h, v) = match p.angle {
+                    Some(0.0) => ("Horizontal=Yes", "Vertical"),
+                    Some(_) => ("Horizontal", "Vertical=Yes"),
+                    None => ("Horizontal", "Vertical"),
+                };
+                let step = match n {
+                    0 => "First dimension point",
+                    1 => "Second dimension point",
+                    _ => "Dimension location",
+                };
+                let t = format!("{step} ( {h}  {v} ):");
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
+            (Kind::DimAligned, _) if n == 0 => "First dimension point:",
+            (Kind::DimAligned, _) if n == 1 => "Second dimension point:",
             (Kind::DimRadius | Kind::DimDiameter, _) if p.curves.is_empty() => {
                 "Select curve to dimension:"
             }
@@ -530,6 +548,26 @@ impl App {
                 return quiet();
             }
         }
+        if p.kind == Kind::Dim {
+            // Horizontal / Vertical force the axis (toggle off back to placement).
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let (word, value) = t.split_once('=').unwrap_or((&t, ""));
+            let want = match word {
+                "horizontal" => Some(0.0),
+                "vertical" => Some(90.0),
+                _ => None,
+            };
+            if let Some(w) = want {
+                let on = match value {
+                    "yes" => true,
+                    "no" => false,
+                    _ => p.angle != Some(w),
+                };
+                p.angle = if on { Some(w) } else { None };
+                self.ask_annotation();
+                return quiet();
+            }
+        }
         if p.kind == Kind::DimRotated && p.angle.is_none() && p.direction.is_empty() {
             let t = line.trim();
             // OURS: Enter takes the default 0.
@@ -759,12 +797,29 @@ impl App {
                     a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
                         .map(|_| "Created leader".into())
                 }
-                Kind::Dim | Kind::DimAligned => {
-                    let kind = if p.kind == Kind::Dim {
-                        DimensionKind::Linear
-                    } else {
-                        DimensionKind::Aligned
+                Kind::Dim => {
+                    // Measured along the CPlane x (horizontal) or y (vertical) axis.
+                    let vertical = match p.angle {
+                        Some(a) => a != 0.0,
+                        None => dim_placement_is_vertical(x, y, o, pts[0], pts[1], pts[2]),
                     };
+                    let plane = if vertical {
+                        AnnotationPlane {
+                            origin: o,
+                            x_axis: y,
+                            y_axis: x.map(|c| -c),
+                        }
+                    } else {
+                        plane_at(o)
+                    };
+                    let q = [pts[0], pts[1], pts[2], pts[2]];
+                    a.step("Dimension", |tx| {
+                        tx.add_dimension(DimensionKind::Linear, &q, &plane)
+                    })
+                    .map(|_| "Created dimension".into())
+                }
+                Kind::DimAligned => {
+                    let kind = DimensionKind::Aligned;
                     let q = [pts[0], pts[1], pts[2], pts[2]];
                     a.step("Dimension", |tx| tx.add_dimension(kind, &q, &plane_at(o)))
                         .map(|_| "Created dimension".into())
@@ -1140,6 +1195,25 @@ impl App {
         .map_err(|e: String| format!("Hatch: {e}"));
         self.finish_annotation_edit(made)
     }
+}
+
+/// Dim without Horizontal/Vertical forced (OURS, the usual drafting rule): a
+/// dimension line placed beside the two points (outside their CPlane x span and
+/// within their y span) is vertical; anywhere else it is horizontal. Points that
+/// share an x coordinate always give a vertical dimension, a shared y a horizontal one.
+fn dim_placement_is_vertical(x: P3, y: P3, o: P3, a: P3, b: P3, at: P3) -> bool {
+    let uv = |q: P3| (dot(sub(q, o), x), dot(sub(q, o), y));
+    let ((ua, va), (ub, vb), (u, v)) = (uv(a), uv(b), uv(at));
+    let tol = 1e-9 * (1.0 + (ua - ub).abs() + (va - vb).abs());
+    if (ua - ub).abs() <= tol {
+        return true;
+    }
+    if (va - vb).abs() <= tol {
+        return false;
+    }
+    let outside_x = u < ua.min(ub) || u > ua.max(ub);
+    let inside_y = v >= va.min(vb) && v <= va.max(vb);
+    outside_x && inside_y
 }
 
 /// The document's annotation, for tests.
@@ -1525,6 +1599,46 @@ mod tests {
     /// DimRotated: (0,0)-(10,0) at 60 degrees measures 10 cos 60 = 5 along the turned
     /// direction, which is the saved dimension plane's x axis; two picked direction
     /// points give the same angle; points that do not differ along it are refused.
+    /// Dim draws horizontal or vertical linear dimensions (help Dim): the dimension
+    /// line's placement picks the axis, Horizontal / Vertical force it. (0,0)-(3,4)
+    /// measures 3 horizontally and 4 vertically; one Undo step each.
+    #[test]
+    fn dim_horizontal_or_vertical() {
+        let mut a = app();
+        let n = undos(&a);
+        typed(&mut a, "Dim\n");
+        assert_eq!(last(&a), "First dimension point ( Horizontal  Vertical ):");
+        let made = |a: &mut App, keys: &str| {
+            typed(a, keys);
+            let i = info(a, newest(a));
+            assert_eq!(i.kind, K::Dimension(DimensionKind::Linear));
+            (i.measurement, i.plane.x_axis)
+        };
+        // Above the points: horizontal.
+        let (m, xa) = made(&mut a, "0,0,0\n3,4,0\n1,6,0\n");
+        assert!(
+            (m - 3.0).abs() < 1e-9 && (xa[0] - 1.0).abs() < 1e-12,
+            "{m} {xa:?}"
+        );
+        // Beside them: vertical.
+        let (m, xa) = made(&mut a, "Dim\n0,0,0\n3,4,0\n5,2,0\n");
+        assert!(
+            (m - 4.0).abs() < 1e-9 && (xa[1] - 1.0).abs() < 1e-12,
+            "{m} {xa:?}"
+        );
+        // Forced: Vertical above the points, Horizontal beside them.
+        typed(&mut a, "Dim\nVertical\n");
+        assert_eq!(
+            last(&a),
+            "First dimension point ( Horizontal  Vertical=Yes ):"
+        );
+        let (m, _) = made(&mut a, "0,0,0\n3,4,0\n1,6,0\n");
+        assert!((m - 4.0).abs() < 1e-9, "{m}");
+        let (m, _) = made(&mut a, "Dim\n0,0,0\nHorizontal\n3,4,0\n5,2,0\n");
+        assert!((m - 3.0).abs() < 1e-9, "{m}");
+        assert_eq!(undos(&a), n + 4);
+    }
+
     #[test]
     fn dim_rotated() {
         let mut a = app();

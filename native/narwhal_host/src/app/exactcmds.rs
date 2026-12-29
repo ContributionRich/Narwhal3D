@@ -31,8 +31,9 @@
 //! replayed (and carries it); a recipe-less master has every other face removed; the
 //! remainder keeps no recipe (no recipe kind removes faces); when the removed faces split
 //! it so the rest is no single valid shell, each remaining face stays its own surface. Contour: distance default 1; at most `MAX_PLANES` planes;
-//! meshes, `Range`, `AssignProperties=ByInputObject`, hatches and grouping are not
-//! implemented yet and say so by name.
+//! `Range=Yes` keeps only the planes from the base point to the direction point (the
+//! direction pick doubles as the range's end); meshes, `AssignProperties=ByInputObject`,
+//! hatches and grouping are not implemented yet and say so by name.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -168,6 +169,8 @@ pub(super) struct Running {
     pub(super) all_coplanar: bool,
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both).
     pub(super) direction: u32,
+    /// Contour: Range -- only the planes from the base point to the direction point.
+    range: bool,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -319,6 +322,7 @@ impl App {
             explode: true,
             all_coplanar: false,
             direction: 0,
+            range: false,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -396,7 +400,7 @@ impl App {
                 "Select objects for section creation. Press Enter when done:".into()
             }
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
-            Step::Base => "Base point for contours:".into(),
+            Step::Base => format!("Base point for contours ( Range={} ):", yn(r.range)),
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
             Step::Distance(..) => "Distance between contours <1>:".into(),
             Step::SecStart => format!(
@@ -604,7 +608,13 @@ impl App {
         };
         let set = self.exc.as_ref().map(|r| r.set.clone()).unwrap_or_default();
         let n = unit(sub(d, b)).expect("checked at the direction pick");
-        self.contour_run(&set, b, n, dist)
+        // Range: the direction point is also the end of the range.
+        let range = self
+            .exc
+            .as_ref()
+            .is_some_and(|r| r.range)
+            .then(|| dot(sub(d, b), n));
+        self.contour_run(&set, b, n, dist, range)
     }
 
     pub(super) fn exc_input(&mut self, line: &str) -> Changed {
@@ -681,6 +691,23 @@ impl App {
                 quiet()
             }
             Step::SecStart | Step::SecEnd(_) => self.section_input(text),
+            Step::Base
+                if text
+                    .split('=')
+                    .next()
+                    .is_some_and(|w| w.trim().eq_ignore_ascii_case("range")) =>
+            {
+                r.range = match text
+                    .split_once('=')
+                    .map(|(_, v)| v.trim().to_ascii_lowercase())
+                {
+                    Some(v) if v == "yes" => true,
+                    Some(v) if v == "no" => false,
+                    _ => !r.range,
+                };
+                self.sync();
+                quiet()
+            }
             Step::Base | Step::Direction(_) => match typed_point(text) {
                 Some(p) => self.exc_point(p),
                 None if text.is_empty() => self.exc_cancel(),
@@ -863,10 +890,22 @@ impl App {
 
     /// Runs Contour: in a live session its OCCT work (bounds, sections, joins) on a
     /// worker, the command running until [`App::exact_jobs_poll`] commits it; else inline.
-    fn contour_run(&mut self, ids: &[hd::Id], base: P3, n: P3, distance: f64) -> Changed {
+    fn contour_run(
+        &mut self,
+        ids: &[hd::Id],
+        base: P3,
+        n: P3,
+        distance: f64,
+        range: Option<f64>,
+    ) -> Changed {
         self.sections_run(
             ids,
-            Planes::Family { base, n, distance },
+            Planes::Family {
+                base,
+                n,
+                distance,
+                range,
+            },
             SectionOpts::default(),
         )
     }
@@ -1172,8 +1211,14 @@ fn shape_bounds(s: &Arc<[u8]>) -> Option<[f64; 6]> {
 /// each plane's exact sections joined into polycurves, and the curves' crossing points.
 /// The cutting planes of Contour or Section.
 pub(super) enum Planes {
-    /// Contour: every plane `distance` apart through `base`, normal `n`.
-    Family { base: P3, n: P3, distance: f64 },
+    /// Contour: every plane `distance` apart through `base`, normal `n`; with Range,
+    /// only those from `base` to `range` along `n` (the direction point's distance).
+    Family {
+        base: P3,
+        n: P3,
+        distance: f64,
+        range: Option<f64>,
+    },
     /// Section: one plane per picked line (start, end, unit normal), through the line and
     /// along the CPlane Z axis; `extend` false bounds it to the line's length.
     Lines {
@@ -1195,13 +1240,24 @@ impl Planes {
         let diag = dot(sub(hi, lo), sub(hi, lo)).sqrt().max(1.0);
         let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
         match self {
-            Planes::Family { base, n, distance } => {
-                let (k0, k1) = stations(lo, hi, *base, *n, *distance).ok_or_else(|| {
+            Planes::Family {
+                base,
+                n,
+                distance,
+                range,
+            } => {
+                let (mut k0, mut k1) = stations(lo, hi, *base, *n, *distance).ok_or_else(|| {
                     format!(
                         "more than {MAX_PLANES} contour planes at that distance -- use a \
-                         larger distance"
+                             larger distance"
                     )
                 })?;
+                if let Some(end) = range {
+                    // OURS: inclusive of both range ends (to rounding).
+                    let last = (end / distance + 1e-9).floor() as i64;
+                    k0 = k0.max(0);
+                    k1 = k1.min(last);
+                }
                 Ok((k0..=k1)
                     .map(|k| {
                         let o = along(*base, *n, k as f64 * distance);
@@ -1786,6 +1842,29 @@ mod tests {
                 let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
                 assert!((r - 2.0).abs() < 1e-9, "{p:?}");
             }
+        }
+    }
+
+    /// Range=Yes: only the planes from the base point to the direction point. A box 10
+    /// high from z 2 towards z 7 at 2.5: z 2, 4.5 and 7 (without Range also -0.5 .. 9.5).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn contour_range_keeps_the_planes_between_the_points() {
+        let mut a = app();
+        solid(&mut a, r#"{"kind":"box","dx":4,"dy":3,"dz":10}"#);
+        a.scene.selected = vec![0];
+        typed(&mut a, "Contour\n");
+        assert_eq!(a.prompt(), "Base point for contours ( Range=No ):");
+        typed(&mut a, "Range\n");
+        assert_eq!(a.prompt(), "Base point for contours ( Range=Yes ):");
+        let n = doc(&a).undo_count();
+        typed(&mut a, "0,0,2\n0,0,7\n2.5\n");
+        assert_eq!(doc(&a).undo_count(), n + 1, "{:?}", a.hud.cmd.transcript());
+        let mut zs: Vec<f64> = curves_of(&a).iter().map(|c| at(c, 0.3)[2]).collect();
+        zs.sort_by(f64::total_cmp);
+        assert_eq!(zs.len(), 3, "{zs:?}");
+        for (z, want) in zs.iter().zip([2.0, 4.5, 7.0]) {
+            assert!((z - want).abs() < 1e-9, "{zs:?}");
         }
     }
 
