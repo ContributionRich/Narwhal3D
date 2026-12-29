@@ -381,7 +381,7 @@ edit Line;-9,-9,0;-5,-6,0 >> +Line1 Line2 Line3;MeshFromLines
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MirrorHole;0,-2,3;;0.5,0,3;0.5,1,3
 view PerspectiveAngle 20
 edit RevCloud;0,0,0;4,0,0;4,4,0;0,4,0;
-view Revert;No
+view Revert
 edit Ribbon;#Line1;Distance=1;-7,-8,0
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.5,-1.5,3;90
 view SetActiveViewport Top
@@ -391,8 +391,8 @@ view 4View >> SwapView;Top
 edit +MeshBox1;ExtractMeshEdges
 view Isometric SE
 edit Curve;40,0,0;40,6,0;46,6,0;46,0,0;;InsertKnot;#*;43,4.5,0;43,4.5,0; >> +*;RemoveMultiKnot
-view RotateCamera 90
-view SynchronizeCPlanes
+view RotateCamera;Left;
+view SynchronizeCPlanes;Esc
 edit +Curve1;Taper;-9,0,0;-3,0,0;2;1
 view Workspace List
 edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
@@ -406,3 +406,18 @@ view +Line1;RefreshShade
 view ClearAllMeshes
 view SelBox;-100,-100,0;100,100,0;50
 view SelVolumeSphere;0,0,0;50
+view Properties
+view Pan;Left;
+view RotateView;Left;
+view NamedView;List
+view OrthoAngle;45
+view SetPlanar;On
+view CullControlPolygon;Toggle
+view MoveUVN
+edit +Circle1 Arc1;OffsetMultiple;0.5;-7,-3,0;-7,5,0
+edit +Curve1;Stretch;-9,0,0;-3,0,0;-1,0,0
+edit +Sheet1;Mesh;
+edit +MeshBox1;ReduceMesh;
+edit +MeshBox1;MeshToNURB
+view EditText;Esc
+exact +Box1;Section;-2,-1.5,0;5,-1.5,0;
