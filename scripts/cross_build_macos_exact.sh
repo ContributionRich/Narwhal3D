@@ -17,7 +17,8 @@
 #   2. geometry_core -> libnarwhal_geometry_core.dylib (install name @rpath/...);
 #   3. openNURBS (scripts/build_opennurbs_cross.sh, sdist hash-checked);
 #   4. narwhal-host --features exact,dialogs (rpaths @loader_path, @loader_path/occt);
-#   5. narwhal-converter-supervisor;
+#   5. narwhal-converter-supervisor, then the helpers narwhal-library-core,
+#      narwhal-picture-trace, narwhal-document-core and narwhal-welcome;
 #   6. WORK_DIR/dist-ARCH: narwhal-host, the supervisor, libnarwhal_geometry_core.dylib and
 #      occt/, then checks without a Mac: Mach-O architecture, every load command resolves
 #      inside dist or the system (/usr/lib, /System), no build path in any rpath or
@@ -32,6 +33,18 @@ usage() {
   exit 2
 }
 [[ $# -ge 1 ]] || usage
+
+if [[ $1 == pdf-fetch ]]; then
+  [[ $# -ge 2 ]] || usage
+  mkdir -p "$2"
+  while read -r sum file url; do
+    [[ -z $sum || $sum == \#* ]] && continue
+    [[ -f $2/$file ]] || curl -sSLf -o "$2/$file.part" "$url" && { [[ ! -f $2/$file.part ]] || mv "$2/$file.part" "$2/$file"; }
+    echo "$sum  $2/$file" | sha256sum -c --quiet - || { echo "error: $file does not match macos-pdf.lock" >&2; exit 1; }
+  done <"$(dirname "$0")/../packaging/macos-pdf.lock"
+  echo "pdf sources: $2"
+  exit 0
+fi
 
 if [[ $1 == toolchain ]]; then
   [[ $# -ge 3 ]] || usage
@@ -175,16 +188,98 @@ cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
   --manifest-path "$ROOT/native/converter_supervisor/Cargo.toml" --target-dir "$WORK/target-supervisor" >&2
 SUPERVISOR=$WORK/target-supervisor/$TARGET/release/narwhal-converter-supervisor
 
+# ---- 5b. helper programs the host finds beside itself (packaged::sibling) ------------
+# Same set as the Linux AppImage (narwhal-picture-pdf and its renderer: step 5c).
+HELPERS=()
+build_helper() { # crate-dir binary
+  log "building $2 ($TARGET)"
+  cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
+    --manifest-path "$ROOT/native/$1/Cargo.toml" --target-dir "$WORK/target-$1" --bin "$2" >&2
+  HELPERS+=("$WORK/target-$1/$TARGET/release/$2")
+}
+build_helper library_core narwhal-library-core
+build_helper picture_trace narwhal-picture-trace
+build_helper document_core narwhal-document-core
+build_helper welcome narwhal-welcome
+build_helper automation_core narwhal-automation
+
+# ---- 5c. PDF Picture renderer: static pdfinfo + pdftoppm from pinned upstream source ---
+# packaging/macos-pdf.lock pins every tarball by sha256; NARWHAL_MACOS_PDF_SOURCES holds
+# them (fetch: scripts/cross_build_macos_exact.sh pdf-fetch DIR, needs network once).
+# Poppler is static (Splash only, libjpeg-turbo, OpenJPEG, libpng, FreeType; zlib from the
+# SDK), so pdfinfo/pdftoppm load only system libraries. OURS: no fontconfig on macOS
+# (generic font configuration): fonts a PDF does not embed are not substituted.
+PDF_SRC=$(realpath "${NARWHAL_MACOS_PDF_SOURCES:?set NARWHAL_MACOS_PDF_SOURCES to the macos-pdf.lock tarballs}")
+PDF_LOCK=$ROOT/packaging/macos-pdf.lock
+PDF=$WORK/pdf-$ARCH
+PDF_PREFIX=$PDF/prefix
+PDF_STAMP="$(sha256sum "$PDF_LOCK" | cut -d' ' -f1) $TARGET $("$CXX" -dumpversion) $MACOSX_DEPLOYMENT_TARGET static-v1"
+pdf_cmake() { # src build extra-args...
+  local s=$1 b=$2; shift 2
+  cmake -G Ninja -S "$s" -B "$b" -DCMAKE_SYSTEM_NAME=Darwin \
+    -DCMAKE_SYSTEM_PROCESSOR="$ARCH" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+    -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_AR="$(command -v "$AR")" \
+    -DCMAKE_RANLIB="$(command -v "$RANLIB")" \
+    -DCMAKE_INSTALL_NAME_TOOL="$(command -v "$PREFIX-install_name_tool")" \
+    -DCMAKE_FIND_ROOT_PATH="$PDF_PREFIX;$SDKROOT" -DCMAKE_PREFIX_PATH="$PDF_PREFIX" \
+    -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PDF_PREFIX" \
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@" >"$b.configure.log" 2>&1 || {
+      tail -30 "$b.configure.log" >&2; exit 1; }
+  ninja -C "$b" -j "$JOBS" install >"$b.build.log" 2>&1 || { tail -30 "$b.build.log" >&2; exit 1; }
+}
+if [[ -f $PDF/STAMP && $(cat "$PDF/STAMP") == "$PDF_STAMP" ]]; then
+  log "PDF renderer for $TARGET is current"
+else
+  rm -rf "$PDF"; mkdir -p "$PDF/src"
+  while read -r sum file _url; do
+    [[ -z $sum || $sum == \#* ]] && continue
+    echo "$sum  $PDF_SRC/$file" | sha256sum -c --quiet - || { echo "error: $file does not match macos-pdf.lock" >&2; exit 1; }
+    mkdir -p "$PDF/src/${file%%.tar.*}"
+    tar -xf "$PDF_SRC/$file" -C "$PDF/src/${file%%.tar.*}" --strip-components=1
+  done <"$PDF_LOCK"
+  log "building the PDF renderer libraries ($TARGET)"
+  pdf_cmake "$PDF/src/libjpeg-turbo-3.0.4" "$PDF/b-jpeg" -DENABLE_SHARED=OFF -DWITH_SIMD=OFF -DWITH_TURBOJPEG=OFF
+  pdf_cmake "$PDF/src/libpng-1.6.44" "$PDF/b-png" -DPNG_SHARED=OFF -DPNG_TESTS=OFF -DPNG_TOOLS=OFF -DPNG_FRAMEWORK=OFF
+  pdf_cmake "$PDF/src/freetype-2.13.3" "$PDF/b-freetype" -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON \
+    -DFT_DISABLE_BZIP2=ON -DFT_REQUIRE_PNG=ON -DFT_REQUIRE_ZLIB=ON
+  pdf_cmake "$PDF/src/openjpeg-2.5.2" "$PDF/b-openjpeg" -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF
+  log "building Poppler pdfinfo + pdftoppm ($TARGET)"
+  pdf_cmake "$PDF/src/poppler-24.08.0" "$PDF/b-poppler" -DENABLE_UTILS=ON -DENABLE_CPP=OFF \
+    -DENABLE_GLIB=OFF -DENABLE_GOBJECT_INTROSPECTION=OFF -DENABLE_QT5=OFF -DENABLE_QT6=OFF \
+    -DENABLE_BOOST=OFF -DENABLE_LCMS=OFF -DENABLE_LIBCURL=OFF -DENABLE_NSS3=OFF -DENABLE_GPGME=OFF \
+    -DENABLE_LIBTIFF=OFF -DENABLE_DCTDECODER=libjpeg -DENABLE_LIBOPENJPEG=openjpeg2 \
+    -DFONT_CONFIGURATION=generic -DBUILD_GTK_TESTS=OFF -DBUILD_QT5_TESTS=OFF -DBUILD_QT6_TESTS=OFF \
+    -DBUILD_CPP_TESTS=OFF -DBUILD_MANUAL_TESTS=OFF -DENABLE_ZLIB_UNCOMPRESS=OFF \
+    -DRUN_GPERF_IF_PRESENT=OFF -DCMAKE_INSTALL_RPATH=@loader_path
+  mkdir -p "$PDF/licenses"
+  cp "$PDF/src/poppler-24.08.0/COPYING" "$PDF/licenses/poppler-COPYING"
+  cp "$PDF/src/freetype-2.13.3/LICENSE.TXT" "$PDF/licenses/freetype-LICENSE.TXT"
+  cp "$PDF/src/freetype-2.13.3/docs/FTL.TXT" "$PDF/licenses/freetype-FTL.TXT"
+  cp "$PDF/src/libpng-1.6.44/LICENSE" "$PDF/licenses/libpng-LICENSE"
+  cp "$PDF/src/libjpeg-turbo-3.0.4/LICENSE.md" "$PDF/licenses/libjpeg-turbo-LICENSE.md"
+  cp "$PDF/src/openjpeg-2.5.2/LICENSE" "$PDF/licenses/openjpeg-LICENSE"
+  cp "$PDF_LOCK" "$PDF/licenses/SOURCES.lock"
+  printf '%s\n' "$PDF_STAMP" >"$PDF/STAMP"
+fi
+for t in pdfinfo pdftoppm; do HELPERS+=("$PDF_PREFIX/bin/$t"); done
+build_helper picture_pdf narwhal-picture-pdf
+
 # ---- 6. dist + checks without a Mac --------------------------------------------------
 DIST=$WORK/dist-$ARCH
 rm -rf "$DIST"; mkdir -p "$DIST/occt"
-cp "$HOST" "$SUPERVISOR" "$GC_DYLIB" "$DIST/"
+cp "$HOST" "$SUPERVISOR" "$GC_DYLIB" "${HELPERS[@]}" "$DIST/"
 # every toolkit ninja built: the 20 named ones and their dependencies (TKBinL, TKCAF, ...);
 # the load-command check below proves the set is closed
 cp -L "$OCCT_LIB"/libTK*.dylib "$DIST/occt/"
+# data files the app keeps in Contents/Resources (macos-release assemble copies Resources/)
+mkdir -p "$DIST/Resources/pdf-licenses"
+cp "$PDF/licenses/"* "$DIST/Resources/pdf-licenses/"
 cpu=$ARCH
 mach_o=()
-while IFS= read -r -d '' f; do mach_o+=("$f"); done < <(find "$DIST" -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do mach_o+=("$f"); done < <(find "$DIST" -type f -not -path "$DIST/Resources/*" -print0 | sort -z)
 fail=0
 for f in "${mach_o[@]}"; do
   rel=${f#$DIST/}

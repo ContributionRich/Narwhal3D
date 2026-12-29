@@ -28,12 +28,37 @@ pub const ICON: &str = "narwhal3d";
 pub const RCODESIGN_SHA256: &str =
     "dab9a7465f96aba3c81e793775510f745b91a46b6418e89f7317b5d8fc7bcea2";
 /// Every dist file the app needs; the load-command check proves the dylib set is closed.
-pub const DIST_REQUIRED: [&str; 4] = [
+pub const DIST_REQUIRED: [&str; 12] = [
     "narwhal-host",
     "narwhal-converter-supervisor",
     "libnarwhal_geometry_core.dylib",
     "occt/libTKernel.dylib",
+    HELPERS[0],
+    HELPERS[1],
+    HELPERS[2],
+    HELPERS[3],
+    HELPERS[4],
+    HELPERS[5],
+    HELPERS[6],
+    HELPERS[7],
 ];
+/// Helper programs the host finds beside itself in `Contents/MacOS`
+/// (`narwhal_host::packaged::sibling`), as the Linux AppImage ships them.
+/// MEASURED (0.5.0 DMGs): none were shipped, so Library, TracePicture, the welcome window
+/// and the document core reported "unavailable" on macOS. `pdfinfo`/`pdftoppm` are the
+/// PDF Picture renderer, built statically from `packaging/macos-pdf.lock` sources.
+pub const HELPERS: [&str; 8] = [
+    "narwhal-library-core",
+    "narwhal-picture-trace",
+    "narwhal-document-core",
+    "narwhal-welcome",
+    "narwhal-automation",
+    "narwhal-picture-pdf",
+    "pdfinfo",
+    "pdftoppm",
+];
+/// License texts of the PDF renderer, required beside it in `Contents/Resources`.
+pub const PDF_LICENSES: [&str; 2] = ["pdf-licenses/poppler-COPYING", "pdf-licenses/SOURCES.lock"];
 /// Data folders the host reads at run time, under `Contents/Resources` (the host looks
 /// for `Resources/narwhal3d/icons` beside its `MacOS` folder, `narwhal_host::packaged`).
 /// MEASURED (0.5.0 DMGs): a bundle without the icon folder drew every toolbar button
@@ -422,6 +447,15 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
             ));
         }
     }
+    for h in HELPERS {
+        match tree.get(&format!("{c}/MacOS/{h}")) {
+            Some(Entry::File { data, .. }) if macho::is_macho(data) => {}
+            _ => return Err(format!("missing helper program Contents/MacOS/{h}")),
+        }
+    }
+    for l in PDF_LICENSES {
+        file(&format!("Resources/{l}"))?;
+    }
     let resources_bytes = file("_CodeSignature/CodeResources")?;
     let resources =
         plist_parse(std::str::from_utf8(resources_bytes).map_err(|_| "CodeResources not UTF-8")?)?;
@@ -589,6 +623,7 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
         "{machos} Mach-O ({arch}), all signed, load commands resolve inside the bundle"
     ));
     report.push(format!("{sealed} nested files sealed by CodeResources; Info.plist and CodeResources bound to the main executable"));
+    report.push(format!("helpers beside the host: {}", HELPERS.join(", ")));
     report.push(format!(
         "{data_files} data files in Contents/Resources/{}",
         RESOURCE_DATA.join(", ")
@@ -738,6 +773,9 @@ pub fn stage_app(
             Entry::Dir { .. } => {}
             Entry::File { data, .. } if rel == "BUILD-INFO" => {
                 write(&c.join("Resources/BUILD-INFO"), data, 0o644)?
+            }
+            Entry::File { data, .. } if rel.starts_with("Resources/") && !macho::is_macho(data) => {
+                write(&c.join(rel), data, 0o644)?
             }
             Entry::File { data, .. } if macho::is_macho(data) => {
                 write(&c.join("MacOS").join(rel), data, 0o755)?
@@ -978,6 +1016,7 @@ mod tests {
             "/Contents/Resources",
             "/Contents/Resources/narwhal3d",
             "/Contents/Resources/narwhal3d/icons",
+            "/Contents/Resources/pdf-licenses",
             "/Contents/_CodeSignature",
         ] {
             t.insert(format!("{APP}{d}"), Entry::Dir { mode: 0o755 });
@@ -994,6 +1033,8 @@ mod tests {
             ("PkgInfo", b"APPL????".to_vec()),
             ("Resources/narwhal3d.icns", icns(&png).unwrap()),
             ("Resources/narwhal3d/icons/box.png", png.clone()),
+            ("Resources/pdf-licenses/poppler-COPYING", b"GPL".to_vec()),
+            ("Resources/pdf-licenses/SOURCES.lock", b"lock".to_vec()),
             (
                 "Resources/BUILD-INFO",
                 b"source x\ntarget aarch64-apple-darwin deployment 11.3\n".to_vec(),
@@ -1019,6 +1060,19 @@ mod tests {
                 ),
             ),
         ];
+        let mut files = files;
+        for h in HELPERS {
+            files.push((
+                Box::leak(format!("MacOS/{h}").into_boxed_str()),
+                synth(
+                    macho::CPU_ARM64,
+                    "",
+                    &["/usr/lib/libSystem.B.dylib"],
+                    &[],
+                    Some(h),
+                ),
+            ));
+        }
         let mut files2 = String::new();
         for (rel, d) in &files {
             let mode = if macho::is_macho(d) { 0o755 } else { 0o644 };
@@ -1105,7 +1159,7 @@ mod tests {
     fn sound_bundle_verifies_in_tree_and_dmg_form() {
         let t = bundle(V);
         let r = verify_app(&t, "arm64", V, &default_forbid(&[])).unwrap();
-        assert!(r[0].starts_with("3 Mach-O (arm64)"), "{r:?}");
+        assert!(r[0].starts_with("11 Mach-O (arm64)"), "{r:?}");
         let mut v = t.clone();
         v.insert(
             "Applications".into(),
@@ -1259,6 +1313,18 @@ mod tests {
         let mut t = ok.clone();
         edit(&mut t, "Resources/narwhal3d/icons/box.png", |d| d[1] = b'X');
         red(&t, "not a PNG");
+        // MEASURED 0.5.0 layout: a helper program missing beside the host
+        for h in HELPERS {
+            let mut t = ok.clone();
+            t.remove(&format!("{APP}/Contents/MacOS/{h}"));
+            red(&t, &format!("missing helper program Contents/MacOS/{h}"));
+        }
+        // the PDF renderer without its license texts
+        for l in PDF_LICENSES {
+            let mut t = ok.clone();
+            t.remove(&format!("{APP}/Contents/Resources/{l}"));
+            red(&t, &format!("missing Contents/Resources/{l}"));
+        }
         // stale CodeResources entry
         let mut t = ok;
         t.remove(&format!("{APP}/Contents/PkgInfo"));

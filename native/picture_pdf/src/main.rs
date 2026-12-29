@@ -151,7 +151,40 @@ fn limits() -> Result<(), String> {
     }
     Ok(())
 }
-#[cfg(not(target_os = "linux"))]
+/// macOS: CPU, file-size and data limits, and the system "no-network" sandbox profile
+/// (inherited by pdfinfo/pdftoppm), in place of Linux's rlimits + seccomp socket filter.
+#[cfg(target_os = "macos")]
+fn limits() -> Result<(), String> {
+    extern "C" {
+        fn sandbox_init(
+            profile: *const libc::c_char,
+            flags: u64,
+            errorbuf: *mut *mut libc::c_char,
+        ) -> libc::c_int;
+    }
+    const SANDBOX_NAMED: u64 = 1;
+    for (resource, value) in [
+        (libc::RLIMIT_CPU, 20),
+        (libc::RLIMIT_FSIZE, 256 * 1024 * 1024),
+        (libc::RLIMIT_DATA, 1024 * 1024 * 1024),
+    ] {
+        let limit = libc::rlimit {
+            rlim_cur: value,
+            rlim_max: value,
+        };
+        // SAFETY: setrlimit reads a fully initialised rlimit.
+        if unsafe { libc::setrlimit(resource, &limit) } != 0 {
+            return Err("could not apply PDF resource limits".into());
+        }
+    }
+    let mut error = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated built-in profile name; errorbuf is an out pointer.
+    if unsafe { sandbox_init(c"no-network".as_ptr(), SANDBOX_NAMED, &mut error) } != 0 {
+        return Err("could not contain PDF network access".into());
+    }
+    Ok(())
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn limits() -> Result<(), String> {
     Err("PDF Pictures currently require Linux Poppler and the native converter supervisor".into())
 }
@@ -173,14 +206,24 @@ impl Renderer {
         let bin = exe.parent().ok_or("PDF helper has no runtime directory")?;
         let info = bin.join("pdfinfo");
         let raster = bin.join("pdftoppm");
-        for (path, directory) in [
+        // macOS: pdfinfo/pdftoppm are static (scripts/cross_build_macos_exact.sh 5c) and
+        // use no fontconfig, so no library or data folder belongs to the bundle there.
+        #[cfg(not(target_os = "macos"))]
+        let members = vec![
             (bin.to_path_buf(), true),
             (info.clone(), false),
             (raster.clone(), false),
             (bin.join("pdf-libs"), true),
             (bin.join("pdf-data"), true),
             (bin.join("pdf-data/fonts.conf"), false),
-        ] {
+        ];
+        #[cfg(target_os = "macos")]
+        let members = vec![
+            (bin.to_path_buf(), true),
+            (info.clone(), false),
+            (raster.clone(), false),
+        ];
+        for (path, directory) in members {
             let metadata = fs::symlink_metadata(&path)
                 .map_err(|_| format!("bundled PDF renderer missing: {}; developer use requires --developer-system-poppler", path.display()))?;
             if metadata.file_type().is_symlink()
@@ -235,6 +278,11 @@ fn tool(
     let stderr = cwd.join(format!("{name}.stderr"));
     let mut command = Command::new(program);
     command.args(args).env_clear().env("LC_ALL", "C");
+    #[cfg(target_os = "macos")]
+    if renderer.bundled.is_some() {
+        command.env("XDG_CACHE_HOME", cwd);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(bin) = &renderer.bundled {
         command
             .env("LD_LIBRARY_PATH", bin.join("pdf-libs"))
