@@ -4080,6 +4080,7 @@ impl App {
             .or_else(|| self.session_prompt());
         // A console-line prompt is re-derived at the next frame (`HostUi::encode`).
         self.hud.prompt_from_history = false;
+        self.hud.active_modes = self.runner.active_modes();
         #[cfg(test)]
         if let Some(p) = &self.hud.prompt {
             if self.prompts_seen.last() != Some(p) {
@@ -6644,6 +6645,15 @@ impl App {
             Action::Cancel
         } else {
             self.hud.key(key, mods, text)
+        };
+        // A one-letter answer is the option whose activation letter it is (drawn in
+        // amber at the prompt): host sessions resolve it here, like command_core does.
+        let action = match action {
+            Action::Run(line) => match self.hud.shown_prompt() {
+                Some(p) => Action::Run(ui::option_for_key(&p, &line).unwrap_or(line)),
+                None => Action::Run(line),
+            },
+            a => a,
         };
         let mut changed = match action {
             Action::None => return Changed::default(),
@@ -9825,6 +9835,33 @@ pub(crate) mod tests {
         let mut a = App::new(scene, Mode::Shaded, H);
         a.hud.encode(W, H, &mut mono).unwrap();
         a
+    }
+
+    #[test]
+    fn a_session_option_letter_picks_the_option() {
+        let mut a = app();
+        typed(&mut a, "RotateCamera\n");
+        let before = format!("{:?}", a.scene.camera().rotation);
+        typed(&mut a, "d\n");
+        assert_ne!(format!("{:?}", a.scene.camera().rotation), before);
+    }
+
+    #[test]
+    fn the_mode_in_effect_is_reported_for_underlining() {
+        // Move's Vertical is a protocol MODE switch (command_core `mode_switches`).
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, "Move\n");
+        assert!(a.hud.active_modes.is_empty(), "{:?}", a.hud.active_modes);
+        typed(&mut a, "v\n");
+        assert_eq!(
+            a.hud.active_modes,
+            ["Vertical"],
+            "{:?} {:?}",
+            a.hud.prompt,
+            a.hud.cmd.transcript()
+        );
     }
 
     #[test]

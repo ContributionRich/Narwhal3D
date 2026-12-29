@@ -674,6 +674,67 @@ pub fn looks_like_prompt(line: &str) -> bool {
 pub struct OptionLook {
     pub hovered: bool,
     pub pressed: bool,
+    /// The option is a MODE in effect (old app `active_modes`): underlined.
+    pub active: bool,
+    /// The activation letter's character position in the option text, if any.
+    pub key: Option<usize>,
+}
+
+/// Activation letters for a prompt's option tokens, in prompt order: the same
+/// assignment `command_core` resolves a one-letter answer with (pure_core
+/// `options_owned::assign`, MEASURED `options.py::assign_keys`: first alphabetic
+/// letter no earlier option claimed). Character positions into each token.
+pub fn option_keys(tokens: &[String]) -> Vec<Option<usize>> {
+    use narwhal_pure_core::options_owned::{assign, Name};
+    let names: Option<Vec<Name>> = tokens
+        .iter()
+        .map(|t| {
+            let original: Vec<u32> = t.chars().map(u32::from).collect();
+            let folded: Vec<u32> = t.to_ascii_lowercase().chars().map(u32::from).collect();
+            let per = folded.iter().map(|c| vec![*c]).collect();
+            let alpha = t.chars().map(|c| c.is_ascii_alphabetic()).collect();
+            Name::new(original, folded, per, alpha).ok()
+        })
+        .collect();
+    names
+        .and_then(|n| assign(&n).ok())
+        .unwrap_or_else(|| vec![None; tokens.len()])
+}
+
+/// The token a one-letter answer picks at `prompt`: exact option names win (as in
+/// `command_core`'s resolver), then the option whose activation letter it is.
+pub fn option_for_key(prompt: &str, line: &str) -> Option<String> {
+    let t = line.trim();
+    let mut chars = t.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    if !c.is_ascii_alphabetic() {
+        return None;
+    }
+    let tokens: Vec<String> = prompt_segments(prompt)
+        .into_iter()
+        .filter_map(|(_, k)| k)
+        .collect();
+    if tokens.iter().any(|k| k.eq_ignore_ascii_case(t)) {
+        return None;
+    }
+    let keys = option_keys(&tokens);
+    let mut hits = tokens.iter().zip(keys).filter(|(k, pos)| {
+        pos.and_then(|p| k.chars().nth(p))
+            .is_some_and(|ch| ch.eq_ignore_ascii_case(&c))
+    });
+    let first = hits.next()?.0.clone();
+    hits.next().is_none().then_some(first)
+}
+
+/// The old app's activation-letter amber (MEASURED 0.4.4 `ui.py` `CMD_OPTION_KEY`
+/// (0.80, 0.30, 0.00) on the light bar; OURS: a lighter amber on the dark bar).
+pub fn option_key_color() -> [f64; 4] {
+    match theme() {
+        ThemeId::Dark => [1.0, 0.62, 0.20, 1.0],
+        _ => [0.80, 0.30, 0.00, 1.0],
+    }
 }
 
 /// One prompt piece at baseline `(x, base)` (y up), shared by every command's prompt.
@@ -684,9 +745,10 @@ pub struct OptionLook {
 ///   `base - 1.5` px in the option colour.
 /// * MEASURED Dec 2026 `ui_core::cmdbar_paint` / `f7e85ed9e^:narwhal3d/ui.py`: the
 ///   hovered option drew in ACCENT, its underline in ACCENT.
-/// * OURS (keeps every state distinct with colour and underline only): hovered = the
-///   option underlined; pressed = TEXT_STRONG with a 2x underline; the value after `=`
-///   and a `<default>` Enter choice in TEXT_STRONG.
+/// * OURS (keeps every state distinct with colour and underline only): hovered =
+///   TEXT_STRONG and underlined; pressed = TEXT_STRONG with a 2x underline; the value
+///   after `=` and a `<default>` Enter choice in TEXT_STRONG.
+/// * MEASURED 0.4.4: the activation letter in amber (`CMD_OPTION_KEY`).
 pub fn draw_prompt_piece(
     l: &mut DrawList,
     x: f64,
@@ -718,21 +780,40 @@ pub fn draw_prompt_piece(
         }
         return Ok(());
     }
-    let ink = if look.pressed {
+    let ink = token(if look.hovered || look.pressed {
         "TEXT_STRONG"
     } else {
         "ACCENT"
+    });
+    let (name, value) = match text.split_once('=') {
+        Some((n, v)) => (format!("{n}="), Some(v)),
+        None => (text.to_string(), None),
     };
-    match text.split_once('=') {
-        Some((name, value)) => {
-            let head = format!("{name}=");
-            l.text(x, base, font, 0, token(ink), head.as_bytes())?;
-            let vx = x + measure(&head, font);
-            l.text(vx, base, font, 0, token("TEXT_STRONG"), value.as_bytes())?;
+    // The name, its activation letter in the old amber (0.4.4 `CMD_OPTION_KEY`).
+    let chars: Vec<char> = name.chars().collect();
+    let mut cx = x;
+    let mut run = |l: &mut DrawList, a: usize, b: usize, c: [f64; 4], cx: &mut f64| {
+        if a < b {
+            let part: String = chars[a..b].iter().collect();
+            l.text(*cx, base, font, 0, c, part.as_bytes())?;
+            *cx += measure(&part, font);
         }
-        None => l.text(x, base, font, 0, token(ink), text.as_bytes())?,
+        Ok::<(), DrawListError>(())
+    };
+    match look.key.filter(|&p| p < chars.len()) {
+        Some(p) => {
+            run(l, 0, p, ink, &mut cx)?;
+            run(l, p, p + 1, option_key_color(), &mut cx)?;
+            run(l, p + 1, chars.len(), ink, &mut cx)?;
+        }
+        None => run(l, 0, chars.len(), ink, &mut cx)?,
     }
-    if look.hovered || look.pressed {
+    if let Some(v) = value {
+        l.text(cx, base, font, 0, token("TEXT_STRONG"), v.as_bytes())?;
+    }
+    // MEASURED 0.4.4: an option in use is underlined base-3 .. base-1.5 px. Hover adds
+    // the same underline (with the strong text), a press doubles it (OURS).
+    if look.active || look.hovered || look.pressed {
         let w = measure(text, font);
         let y0 = if look.pressed {
             base - 4.5 * k
@@ -816,6 +897,8 @@ pub struct HostUi {
     idle_len: usize,
     /// The viewport tab under the pointer (index into `marks.tabs`).
     pub hover_view_tab: Option<usize>,
+    /// The running command's MODE options in effect (underlined).
+    pub active_modes: Vec<String>,
     pub pressed_option: Option<String>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
@@ -1101,6 +1184,7 @@ impl HostUi {
             prompt_line: None,
             idle_len: 0,
             hover_view_tab: None,
+            active_modes: Vec::new(),
             pressed_option: None,
             osnap_popup: None,
             choose_popup: None,
@@ -1703,10 +1787,31 @@ impl HostUi {
         let Some(t) = tok else {
             return OptionLook::default();
         };
+        let tokens: Vec<String> = self
+            .prompt
+            .as_deref()
+            .map(prompt_segments)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, k)| k)
+            .collect();
+        let key = tokens
+            .iter()
+            .position(|k| k == t)
+            .and_then(|i| option_keys(&tokens)[i]);
         OptionLook {
             hovered: self.hover_option.as_deref() == Some(t),
             pressed: self.pressed_option.as_deref() == Some(t),
+            active: self.active_modes.iter().any(|m| m == t),
+            key,
         }
+    }
+
+    /// The prompt the user sees now (a host session's question included).
+    pub fn shown_prompt(&self) -> Option<String> {
+        self.prompt
+            .clone()
+            .or_else(|| self.session_line_prompt().map(|(_, p)| p))
     }
 
     /// The history rows the last frame drew (transcript indices), for tests.
@@ -3481,6 +3586,84 @@ mod tests {
     }
 
     #[test]
+    fn activation_letters_follow_the_resolver_and_pick_their_option() {
+        let toks: Vec<String> = [
+            "Deformable",
+            "Vertical",
+            "2Point",
+            "3Point",
+            "Tangent",
+            "AroundCurve",
+            "FitPoints",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        // MEASURED 0.4.4 comment: 2Point->P, 3Point->O (P taken).
+        assert_eq!(
+            option_keys(&toks),
+            [
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(0),
+                Some(0),
+                Some(0)
+            ]
+        );
+        let p = "Rotate the camera ( Down Left Right Up ). Press Enter when done:";
+        assert_eq!(option_for_key(p, "l").as_deref(), Some("Left"));
+        assert_eq!(option_for_key(p, " U ").as_deref(), Some("Up"));
+        assert_eq!(option_for_key(p, "x"), None);
+        assert_eq!(option_for_key(p, "Le"), None);
+        assert_eq!(option_for_key("Number <3>:", "a"), None);
+        let draw = |look: OptionLook| {
+            let mut l = DrawList::new(400, 100, 1).unwrap();
+            draw_prompt_piece(&mut l, 10.0, 20.0, 12.0, "Down", true, look, &mut mono).unwrap();
+            l.finish().unwrap()
+        };
+        let rest = draw(OptionLook::default());
+        assert_ne!(
+            rest,
+            draw(OptionLook {
+                key: Some(0),
+                ..Default::default()
+            })
+        );
+        let amber = option_key_color().map(|c| c as f32);
+        let keyed = draw(OptionLook {
+            key: Some(0),
+            ..Default::default()
+        });
+        let ops = narwhal_ui_paint_wgpu::decode_v4(&keyed).unwrap().ops;
+        assert!(
+            ops.iter().any(
+                |o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { text, color, .. }
+                if text == "D" && (0..3).all(|i| (color[i] - amber[i]).abs() < 1e-3))
+            ),
+            "the activation letter is amber: {ops:?}"
+        );
+        assert_ne!(
+            rest,
+            draw(OptionLook {
+                active: true,
+                ..Default::default()
+            })
+        );
+        assert_ne!(
+            draw(OptionLook {
+                active: true,
+                ..Default::default()
+            }),
+            draw(OptionLook {
+                hovered: true,
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
     fn every_bracketed_option_list_is_clickable() {
         let toks = |p: &str| -> Vec<String> {
             prompt_segments(p)
@@ -3523,6 +3706,7 @@ mod tests {
             OptionLook {
                 hovered: true,
                 pressed: false,
+                ..Default::default()
             },
         );
         let press = draw(
@@ -3531,6 +3715,7 @@ mod tests {
             OptionLook {
                 hovered: true,
                 pressed: true,
+                ..Default::default()
             },
         );
         assert_ne!(rest, hover);
