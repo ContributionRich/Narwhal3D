@@ -85,7 +85,8 @@ pub const SELECTED_HIDDEN_ALPHA: f32 = 0.34;
 pub enum Mode {
     Shaded,
     Wireframe,
-    /// White background, no grid, white lit objects without edges; curves still draw.
+    /// White background, no grid, objects lit in their own colour without edges; curves
+    /// still draw.
     Rendered,
     /// Shaded faces at `GHOSTED_XRAY_ALPHA` over each other and the grid, edges shown.
     Ghosted,
@@ -264,6 +265,30 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
 pub const RENDERED_BACKGROUND: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 /// MEASURED pure_core display_modes `GHOSTED_XRAY_ALPHA` (Blender `xray_alpha`).
 pub const GHOSTED_ALPHA: f32 = narwhal_pure_core::display_modes::GHOSTED_XRAY_ALPHA as f32;
+/// How a moving object's faces draw in a pane of each display mode: as that mode
+/// draws the still objects' faces. OURS (owner bug report): a Gumball move in a
+/// Wireframe pane drew the object shaded until the release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragFaces {
+    /// No faces: the moved wires show the object (Wireframe, the line modes).
+    None,
+    Lit,
+    /// Rendered's own-colour faces.
+    White,
+    Ghosted,
+    XRay,
+}
+
+pub fn drag_faces(mode: Mode) -> DragFaces {
+    match mode {
+        Mode::Shaded => DragFaces::Lit,
+        Mode::Rendered => DragFaces::White,
+        Mode::Ghosted => DragFaces::Ghosted,
+        Mode::XRay => DragFaces::XRay,
+        Mode::Wireframe | Mode::Technical | Mode::Pen | Mode::Artistic => DragFaces::None,
+    }
+}
+
 /// OURS: X-Ray's face opacity (mostly shaded; what is behind still shows).
 pub const XRAY_ALPHA: f32 = 0.7;
 
@@ -446,7 +471,8 @@ fn studio(base: vec3<f32>, n: vec3<f32>, i: vec3<f32>) -> vec3<f32> {
   let e = dot(sc, vec3<f32>(1.0 / 3.0));
   return diff * base * (1.0 - e) + spec * sc;
 }
-@fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
+@fragment fn fs_lit(v: V) -> @location(0) vec4<f32> { return lit(v); }
+fn lit(v: V) -> vec4<f32> {
   var n = normalize(v.normal);
   if (dot(n, u.light.xyz) < 0.0) { n = -n; }
   let nv = normalize(vec3<f32>(dot(u.vx.xyz, n), dot(u.vy.xyz, n), dot(u.vz.xyz, n)));
@@ -457,10 +483,21 @@ fn studio(base: vec3<f32>, n: vec3<f32>, i: vec3<f32>) -> vec3<f32> {
   }
   return out(studio(to_linear(v.color.rgb), nv, i), v.color.a);
 }
-// Rendered: every object in the single colour white (ui.py set_display_mode).
+// Rendered: each object in its own colour (the face colour it carries: display colour,
+// by layer / object / material), lit by the headlight. OURS (owner bug report): the
+// old single-white Rendered ignored the object's colour.
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return out(vec3<f32>(0.35 + 0.65 * l), v.color.a);
+  return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
+}
+// A moved object's faces in a Ghosted / X-Ray pane: lit, at most that mode's alpha.
+@fragment fn fs_lit_ghosted(v: V) -> @location(0) vec4<f32> {
+  let c = lit(v);
+  return vec4<f32>(c.rgb, min(c.a, GHOSTED_ALPHA_));
+}
+@fragment fn fs_lit_xray(v: V) -> @location(0) vec4<f32> {
+  let c = lit(v);
+  return vec4<f32>(c.rgb, min(c.a, XRAY_ALPHA_));
 }
 // Line modes: faces and paper in the paint colour, with per-pixel grain.
 @fragment fn fs_paint(v: V) -> @location(0) vec4<f32> {
@@ -883,6 +920,13 @@ pub struct Renderer {
     /// A Gumball move drag's preview: drawn unmoved under `preview_model` (world space,
     /// row-major) with its own uniforms, so each pointer move only rewrites the matrix.
     lit_model: wgpu::RenderPipeline,
+    /// `lit_model`'s Rendered, Ghosted and X-Ray variants ([`drag_faces`]).
+    white_model: wgpu::RenderPipeline,
+    ghosted_model: wgpu::RenderPipeline,
+    xray_model: wgpu::RenderPipeline,
+    /// The preview is the selection's own moved display (uploaded with its colours), not
+    /// a construction ghost: it draws by each pane's display mode ([`drag_faces`]).
+    preview_is_object: bool,
     preview_uniforms: wgpu::Buffer,
     preview_bind: wgpu::BindGroup,
     preview_model: Option<[f64; 16]>,
@@ -1004,7 +1048,12 @@ impl Renderer {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewport"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(
+                SHADER
+                    .replace("GHOSTED_ALPHA_", &format!("{GHOSTED_ALPHA:?}"))
+                    .replace("XRAY_ALPHA_", &format!("{XRAY_ALPHA:?}"))
+                    .into(),
+            ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -1139,6 +1188,34 @@ impl Renderer {
             true,
             false,
             false,
+        );
+        // The moved object's faces in the other face modes (see [`drag_faces`]).
+        let white_model = blended_vs(
+            "vs_model",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_white",
+            2,
+            true,
+            false,
+            false,
+        );
+        let ghosted_model = blended_vs(
+            "vs_model",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit_ghosted",
+            2,
+            true,
+            true,
+            true,
+        );
+        let xray_model = blended_vs(
+            "vs_model",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit_xray",
+            2,
+            true,
+            true,
+            true,
         );
         let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
             blended_w(topology, fragment, bias, depth, glass, false)
@@ -1544,6 +1621,10 @@ impl Renderer {
             uniforms,
             bind,
             lit_model,
+            white_model,
+            ghosted_model,
+            xray_model,
+            preview_is_object: false,
             preview_uniforms,
             preview_bind,
             preview_model: None,
@@ -1931,6 +2012,7 @@ impl Renderer {
             }
         }
         self.preview = Self::upload(gpu, &v);
+        self.preview_is_object = colors.is_some();
     }
 
     /// Draws the preview under the world-space affine `m` (row-major; None: as
@@ -2563,22 +2645,35 @@ impl Renderer {
                     1.0,
                 );
             }
+            // A moved selection's faces draw as this pane's mode draws faces (none in
+            // Wireframe or a line mode, where its moved wires show it); a construction
+            // ghost (an extrusion's sides) stays shaded in every mode.
+            let faces = drag_faces(mode);
             if let Some(p) = &self.preview {
-                if self.preview_model.is_some() {
-                    pass.set_pipeline(&self.lit_model);
-                    pass.set_bind_group(0, &self.preview_bind, &[]);
+                let faces = if self.preview_is_object {
+                    faces
                 } else {
-                    pass.set_pipeline(&self.lit);
+                    DragFaces::Lit
+                };
+                if faces != DragFaces::None {
+                    if self.preview_model.is_some() {
+                        pass.set_pipeline(self.model_pipeline(faces));
+                        pass.set_bind_group(0, &self.preview_bind, &[]);
+                    } else {
+                        pass.set_pipeline(&self.lit);
+                    }
+                    pass.set_vertex_buffer(0, p.buffer.slice(..));
+                    pass.draw(0..p.count, 0..1);
+                    pass.set_bind_group(0, &self.bind, &[]);
                 }
-                pass.set_vertex_buffer(0, p.buffer.slice(..));
-                pass.draw(0..p.count, 0..1);
-                pass.set_bind_group(0, &self.bind, &[]);
             }
             // A Gumball move drag: the selection's own faces under the drag matrix.
-            if let (Some(_), Some(s)) = (&self.moving, &self.shaded) {
+            if let (Some(_), Some(s), false) =
+                (&self.moving, &self.shaded, faces == DragFaces::None)
+            {
                 let split = self.shaded_split.min(s.count);
                 if split < s.count {
-                    pass.set_pipeline(&self.lit_model);
+                    pass.set_pipeline(self.model_pipeline(faces));
                     pass.set_bind_group(0, &self.preview_bind, &[]);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
                     pass.draw(split..s.count, 0..1);
@@ -2633,6 +2728,16 @@ impl Renderer {
             }
         }
         gpu.queue.submit([enc.finish()]);
+    }
+
+    /// The moved-faces pipeline for `faces` (not [`DragFaces::None`]).
+    fn model_pipeline(&self, faces: DragFaces) -> &wgpu::RenderPipeline {
+        match faces {
+            DragFaces::White => &self.white_model,
+            DragFaces::Ghosted => &self.ghosted_model,
+            DragFaces::XRay => &self.xray_model,
+            DragFaces::Lit | DragFaces::None => &self.lit_model,
+        }
     }
 
     /// A wire buffer: whole, or (a Gumball move drag) only the unselected owners' runs.
