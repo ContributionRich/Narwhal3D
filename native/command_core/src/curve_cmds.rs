@@ -161,6 +161,8 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     mode("Close"),
                     mode("Sharp"),
                     mode("Undo"),
+                    // MEASURED (live): shown second; Yes is refused as not implemented.
+                    option("SubDFriendly", OptionKind::Toggle, Some(Value::Bool(false))),
                 ],
                 preselect_names: 0,
                 cancel_on_empty_set: false,
@@ -356,10 +358,11 @@ pub fn curve_prompt(protocol: &Protocol) -> String {
         1 => "Next point:",
         _ => "Next point. Press Enter when done:",
     };
-    let shown: &[usize] = if n >= 3 {
-        &[0, 1, 2, 3, 4, 5]
-    } else {
-        &[0, 1, 2, 5]
+    // MEASURED (live): SubDFriendly after Degree; Undo from the second prompt.
+    let shown: &[usize] = match n {
+        0 => &[0, 6, 1, 2],
+        1 | 2 => &[0, 6, 1, 2, 5],
+        _ => &[0, 6, 1, 2, 3, 4, 5],
     };
     protocol.prompt_with_base_and_options(Some(base), Some(shown))
 }
@@ -556,6 +559,12 @@ impl CurveState {
         };
         match event {
             Some(OptionEvent::Mode(name)) => return Ok(self.on_mode(protocol, &name)),
+            Some(OptionEvent::Set(name, Value::Bool(true))) if name == "SubDFriendly" => {
+                protocol.set_option_value("SubDFriendly", Value::Bool(false));
+                return Ok(Step::stay(Some(
+                    "Curve: SubDFriendly=Yes is not implemented yet".into(),
+                )));
+            }
             Some(OptionEvent::Set(name, Value::Number(v))) if name == "Degree" => {
                 if !(v.fract() == 0.0 && (1.0..=CURVE_MAX_DEGREE).contains(&v)) {
                     protocol.set_option_value("Degree", Value::Number(self.degree));
