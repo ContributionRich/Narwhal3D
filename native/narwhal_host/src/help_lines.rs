@@ -230,6 +230,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Polyline", "Draw a polyline. Enter points; empty input finishes."),
     ("Print", "Print the active viewport as vectors to PDF, AI, SVG, DXF, or CDR. Press Enter to choose the file."),
     ("Project", "Project the selected curve or point onto the active construction plane or a target surface."),
+    ("Properties", "Show the Properties panel for the selected objects."),
     ("ProjectOsnap", "Project object snaps to the construction plane."),
     ("ProjectToCPlane", "Flatten selected objects onto the active construction plane."),
     ("Purge", "Purge unused layers, groups, linetypes or materials (the other unused types are not implemented)."),
@@ -378,7 +379,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("What", "Show the type, geometry and measurements of the selected object(s)."),
     ("WireCut", "Cut solids with a curve swept through them, to a depth or all the way."),
     ("Workspace", "Save, open, list, delete, import or export an arrangement of viewports and panels, or reset it."),
-    ("Zoom", "Frame objects in the viewport. Options: Extents / Selected / All / 1to1 / Dynamic (Extents, Selected, 1to1, and Dynamic implemented)."),
+    ("Zoom", "Frame objects in the viewport. Options: Extents / Selected / All / 1to1 / Dynamic / Factor <n> / In / Out."),
 ];
 
 /// `"Name: description"` for the command named `name` (any case), if today has one.

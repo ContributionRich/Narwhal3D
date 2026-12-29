@@ -40,6 +40,8 @@ const DYN_PROMPT: &str = "Zoom Dynamic (hold left mouse button and drag up/down,
 
 /// `views.ASSUMED_SCREEN_DPI` (OURS #64: assumed, not monitor-calibrated).
 const ASSUMED_DPI: f64 = 96.0;
+/// OURS: the factor Zoom In / Zoom Out scale the view by.
+const ZOOM_IN_OUT_FACTOR: f64 = 2.0;
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
@@ -116,10 +118,12 @@ impl App {
             return None;
         }
         self.hud.cmd.set_last("Zoom");
-        let options = ["Extents", "Selected", "All", "1to1", "Dynamic"];
+        let options = [
+            "Extents", "Selected", "All", "1to1", "Dynamic", "Factor", "In", "Out",
+        ];
         let mut every = false;
         let mut msg = None;
-        for w in words {
+        while let Some(w) = words.next() {
             let w = w.trim_start_matches('_');
             let hits: Vec<&str> = options
                 .iter()
@@ -148,6 +152,36 @@ impl App {
                 }
                 "1to1" => {
                     msg = Some(self.zoom_1to1(every));
+                    break;
+                }
+                // MEASURED (help: Zoom Factor: greater than 1 zooms in, between 0 and 1
+                // out; In / Out zoom in / out). OURS: In / Out use a factor of 2.
+                "Factor" | "In" | "Out" => {
+                    let factor = match option {
+                        "In" => Some(ZOOM_IN_OUT_FACTOR),
+                        "Out" => Some(1.0 / ZOOM_IN_OUT_FACTOR),
+                        _ => words.next().and_then(|v| v.parse::<f64>().ok()),
+                    };
+                    msg = Some(match factor {
+                        Some(f) if f.is_finite() && f > 0.0 => {
+                            let panes: Vec<usize> = if every {
+                                (0..self.scene.views.len()).collect()
+                            } else {
+                                vec![self.scene.active]
+                            };
+                            for p in panes {
+                                self.scene.views[p].camera.distance /= f;
+                            }
+                            format!(
+                                "Zoomed by a factor of {}",
+                                narwhal_command_core::text::format_num(f)
+                            )
+                        }
+                        _ => {
+                            "Zoom Factor: type a factor greater than 0 on the line (Zoom Factor 2)"
+                                .into()
+                        }
+                    });
                     break;
                 }
                 _ => {
@@ -390,6 +424,31 @@ mod tests {
         assert!(last(&a).starts_with("Zoomed to 1:1"), "{}", last(&a));
         let ppu = a.scene.camera().pixels_per_unit();
         assert!((ppu - 96.0 / 25.4).abs() < 1e-9, "{ppu}");
+        assert_eq!(a.scene.doc.objects.len(), 2, "view only");
+        // Factor > 1 zooms in, 0..1 out; In / Out halve / double the distance.
+        let d = a.scene.camera().distance;
+        typed(&mut a, "Zoom Factor 4\n");
+        assert_eq!(last(&a), "Zoomed by a factor of 4");
+        assert!((a.scene.camera().distance - d / 4.0).abs() < 1e-9);
+        typed(&mut a, "Zoom Factor 0.5\n");
+        assert!((a.scene.camera().distance - d / 2.0).abs() < 1e-9);
+        typed(&mut a, "Zoom Out\n");
+        assert!((a.scene.camera().distance - d).abs() < 1e-9);
+        typed(&mut a, "Zoom In\n");
+        assert!((a.scene.camera().distance - d / 2.0).abs() < 1e-9);
+        let still = a.scene.camera().distance;
+        typed(&mut a, "Zoom Factor -1\n");
+        assert!(
+            last(&a).starts_with("Zoom Factor: type a factor"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.camera().distance, still);
+        let others: Vec<f64> = a.scene.views.iter().map(|v| v.camera.distance).collect();
+        typed(&mut a, "Zoom All In\n");
+        for (v, o) in a.scene.views.iter().zip(others) {
+            assert!((v.camera.distance - o / 2.0).abs() < 1e-9);
+        }
         assert_eq!(a.scene.doc.objects.len(), 2, "view only");
     }
 

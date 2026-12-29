@@ -57,6 +57,19 @@ pub const VIEW_TOP: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
 pub const VIEW_FRONT: [f64; 4] = [0.7071, 0.7071, 0.0, 0.0];
 pub const VIEW_RIGHT: [f64; 4] = [0.5, 0.5, 0.5, 0.5];
 pub const VIEW_PERSP: [f64; 4] = [0.836518, 0.482962, 0.129406, 0.224139];
+/// DERIVED (help: SetView World Bottom/Back/Left look from the opposite side of Top,
+/// Front and Right): Bottom is Top turned half about world X; Back and Left are Front
+/// and Right turned half about world Z. Parallel projections, used only by SetView.
+pub const VIEW_BOTTOM: [f64; 4] = [0.0, 1.0, 0.0, 0.0];
+#[allow(clippy::approx_constant)]
+pub const VIEW_BACK: [f64; 4] = [0.0, 0.0, 0.7071, 0.7071];
+pub const VIEW_LEFT: [f64; 4] = [0.5, 0.5, -0.5, -0.5];
+/// The world views SetView offers beyond [`NAMED_VIEWS`].
+pub const SETVIEW_OPPOSITE: [(&str, [f64; 4]); 3] = [
+    ("Bottom", VIEW_BOTTOM),
+    ("Back", VIEW_BACK),
+    ("Left", VIEW_LEFT),
+];
 /// MEASURED (views.py): camera distances from the origin target.
 pub const PERSP_DISTANCE: f64 = 146.058;
 pub const ORTHO_DISTANCE: f64 = 31.494;

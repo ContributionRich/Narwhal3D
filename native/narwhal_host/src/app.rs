@@ -1030,7 +1030,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 276] = [
+pub const HOST_RUN_COMMANDS: [&str; 277] = [
     // ArraySrf, Bounce, ContinueCurve, MoveCrv (#1523-#1526): `step_cmds`.
     "ArraySrf",
     "Bounce",
@@ -1278,6 +1278,7 @@ pub const HOST_RUN_COMMANDS: [&str; 276] = [
     "CageEdit",
     "NamedCPlane",
     "Layer",
+    "Properties",
     "MatchLayer",
     "CopyToLayer",
     "DupLayer",
@@ -1367,7 +1368,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 275] = [
+pub const HOST_DISPATCH_KEYS: [&str; 276] = [
     // ArraySrf, Bounce, ContinueCurve (#1523-#1525): `step_cmds`.
     "arraysrf",
     "bounce",
@@ -1634,6 +1635,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     "gumballalignment",
     "hyperbola",
     "layer",
+    // Properties shows the Properties panel (`layercmds`).
+    "properties",
     "namedcplane",
     "parabola3pt",
     "plan",
@@ -2743,12 +2746,24 @@ impl App {
         if view.eq_ignore_ascii_case("World") {
             view = words.next().unwrap_or("");
         }
+        if let Some((n, q)) = crate::camera::SETVIEW_OPPOSITE
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(view))
+        {
+            // Parallel, opposite side of Top/Front/Right; target, distance and CPlane stay.
+            let cam = s.camera_mut();
+            let len = q.iter().map(|c| c * c).sum::<f64>().sqrt();
+            cam.rotation = q.map(|c| c / len);
+            cam.parallel = true;
+            s.views[s.active].name = n.to_string();
+            return Some(Ok(()));
+        }
         let Some(v) = crate::camera::NAMED_VIEWS
             .iter()
             .find(|v| v.name.eq_ignore_ascii_case(view))
         else {
             return Some(Err(format!(
-                "SetView: type \"SetView World Top|Front|Right|Perspective\" ({} is not implemented in the native host yet)",
+                "SetView: type \"SetView World Top|Bottom|Front|Back|Right|Left|Perspective\" ({} is not implemented in the native host yet)",
                 if view.is_empty() { "the interactive prompt" } else { view }
             )));
         };
@@ -10578,9 +10593,32 @@ pub(crate) mod tests {
             crate::camera::CPLANE_FRONT,
             "the CPlane stays"
         );
-        typed(&mut a, "SetView Bottom\n");
+        // Bottom/Back/Left: parallel views from the opposite side; the CPlane stays.
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+        for (name, right, up, eye) in [
+            (
+                "Bottom",
+                [1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 0.0, -1.0],
+            ),
+            ("Back", [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            ("Left", [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+        ] {
+            typed(&mut a, &format!("SetView World {name}\n"));
+            let v = &a.scene.views[2];
+            assert_eq!(v.name, name);
+            assert!(v.camera.parallel, "{name} is parallel");
+            assert_eq!(v.camera.cplane, crate::camera::CPLANE_FRONT, "{name}");
+            let [r, u, e] = v.camera.view_axes();
+            assert!(
+                near(r, right) && near(u, up) && near(e, eye),
+                "{name}: {r:?} {u:?} {e:?}"
+            );
+        }
+        typed(&mut a, "SetView TwoPointPerspective\n");
         assert!(
-            last(&a).contains("Bottom is not implemented"),
+            last(&a).contains("TwoPointPerspective is not implemented"),
             "{}",
             last(&a)
         );
