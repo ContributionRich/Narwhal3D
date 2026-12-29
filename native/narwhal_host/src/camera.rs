@@ -55,6 +55,9 @@ pub const VIEW_TOP: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
 // The app stores the measured 4-digit value (normalized on use), not FRAC_1_SQRT_2.
 #[allow(clippy::approx_constant)]
 pub const VIEW_FRONT: [f64; 4] = [0.7071, 0.7071, 0.0, 0.0];
+// Back: the measured 4-digit value as well (normalized on use).
+#[allow(clippy::approx_constant)]
+pub const VIEW_BACK: [f64; 4] = [0.0, 0.0, 0.7071, 0.7071];
 pub const VIEW_RIGHT: [f64; 4] = [0.5, 0.5, 0.5, 0.5];
 pub const VIEW_PERSP: [f64; 4] = [0.836518, 0.482962, 0.129406, 0.224139];
 /// MEASURED (views.py): camera distances from the origin target.
@@ -119,7 +122,7 @@ pub const OPPOSITE_VIEWS: [NamedView; 3] = [
     },
     NamedView {
         name: "Back",
-        rotation: [0.0, 0.0, 0.7071, 0.7071],
+        rotation: VIEW_BACK,
         distance: ORTHO_DISTANCE,
         parallel: true,
         cplane: CPLANE_FRONT,

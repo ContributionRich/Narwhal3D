@@ -266,6 +266,41 @@ impl App {
     }
 }
 
+/// `<stem> <YYYY-MM-DD HH-MM-SS>.<ext>` for `secs` (UTC), with " 2", " 3"... appended
+/// when that name is already taken in `taken` (OURS; see `save_a_copy`).
+pub(super) fn stamped_name(filename: &str, secs: u64, taken: &[String]) -> String {
+    let (stem, ext) = match filename.rfind('.') {
+        Some(i) if i > 0 => (&filename[..i], &filename[i..]),
+        _ => (filename, ""),
+    };
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    // Civil-from-days (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let base = format!(
+        "{stem} {y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}",
+        tod / 3600,
+        tod % 3600 / 60,
+        tod % 60
+    );
+    let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    let mut name = format!("{base}{ext}");
+    let mut k = 2;
+    while !free(&name) {
+        name = format!("{base} {k}{ext}");
+        k += 1;
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,39 +471,4 @@ mod tests {
         assert!(b.startup_import(broken).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
-}
-
-/// `<stem> <YYYY-MM-DD HH-MM-SS>.<ext>` for `secs` (UTC), with " 2", " 3"... appended
-/// when that name is already taken in `taken` (OURS; see `save_a_copy`).
-pub(super) fn stamped_name(filename: &str, secs: u64, taken: &[String]) -> String {
-    let (stem, ext) = match filename.rfind('.') {
-        Some(i) if i > 0 => (&filename[..i], &filename[i..]),
-        _ => (filename, ""),
-    };
-    let days = (secs / 86_400) as i64;
-    let tod = secs % 86_400;
-    // Civil-from-days (proleptic Gregorian).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    let base = format!(
-        "{stem} {y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}",
-        tod / 3600,
-        tod % 3600 / 60,
-        tod % 60
-    );
-    let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
-    let mut name = format!("{base}{ext}");
-    let mut k = 2;
-    while !free(&name) {
-        name = format!("{base} {k}{ext}");
-        k += 1;
-    }
-    name
 }
