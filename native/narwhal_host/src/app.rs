@@ -4429,7 +4429,8 @@ impl App {
             || section
             || self.crv3.is_some()
             || self.crv_tool.is_some()
-            || self.inserting.is_some();
+            || self.inserting.is_some()
+            || self.cagec_wants_point();
         let snapped = self
             .cursor
             .filter(|_| wants_snap)
@@ -4473,7 +4474,7 @@ impl App {
             self.hud.set_coordinates(coordinates);
         }
         let mut ghost = None;
-        if active || section || self.crv3.is_some() {
+        if active || section || self.crv3.is_some() || self.cagec_wants_point() {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
                 if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
@@ -4488,6 +4489,7 @@ impl App {
                 .and_then(|s| self.curve3_preview(s.point))
                 .or_else(|| snapped.and_then(|s| self.section_preview(s.point)))
                 .or_else(|| snapped.and_then(|s| self.command_curve_preview(s.point)))
+                .or_else(|| snapped.and_then(|s| self.cagec_preview(s.point)))
                 .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
                 .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
                 .unwrap_or_default();
@@ -6036,7 +6038,8 @@ impl App {
                     .or(self.shapec_step_kind())
                     .or(self.nzc_step_kind())
                     .or(self.exc_step_kind())
-                    .or(self.trace_step_kind()),
+                    .or(self.trace_step_kind())
+                    .or(self.cagec_step_kind()),
                 Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
             );
         clickable

@@ -2,32 +2,54 @@
 //! CageEdit (#1303): bind captive objects to a control cage and re-deform them when
 //! the cage's points are edited.
 //!
-//! Ported from `narwhal3d/surface_commands.py` (`CageEditCmd`) and `narwhal3d/cage.py`:
-//! the same prompts, options, messages and sticky values. Controllers BoundingBox,
-//! Line, Rectangle and Box; the cage frame, lattice and affine detection are
-//! `pure_core::cage`, and the controller axes are command_core's `cage_session`
-//! (`ControllerModeV1`). The cage is a degree-1 polyline whose vertices are the lattice
-//! points in serpentine order, carrying its binding as object user text
-//! (`Narwhal3D:Cage`), created as ONE Undo step.
+//! Ported from `narwhal3d/surface_commands.py` (`CageEditCmd`) and `narwhal3d/cage.py`,
+//! extended to the measured prompt flow: captives -> `Select control object`
+//! (BoundingBox Line Rectangle Box Deformation PreserveStructure Rigid, or an existing
+//! cage / a line picked as the control object) -> `Coordinate system` (CPlane World
+//! 3Point, ObjectPlane for coplanar captives) -> `Cage parameters` (PointCount/Degree for
+//! one direction, U/V for two, X/Y/Z for three) -> `Region to edit` (Global Local Other).
+//! The cage frame, lattice and affine detection are `pure_core::cage`, and the controller
+//! axes are command_core's `cage_session` (`ControllerModeV1`). The cage is a degree-1
+//! polyline whose vertices are the lattice points in serpentine order, carrying its
+//! binding as object user text (`Narwhal3D:Cage`), created as ONE Undo step.
 //!
-//! The binding is stored exactly as today's app stores it: a JSON object (`origin`,
-//! `axes`, `degrees`, `counts`, `captives`) as the cage polyline's GEOMETRY user text,
-//! each captive `{"id", "rest"}` where `rest` is the standalone object encoding
-//! (`version`, `archive3dm`, `opennurbs`, base64 `data` of the object's openNURBS
-//! archive) of the captive as it was when caged. Cages therefore round-trip both ways.
+//! The binding is stored as today's app stores it: a JSON object (`origin`, `axes`,
+//! `degrees`, `counts`, `captives`) as the cage polyline's GEOMETRY user text, each
+//! captive `{"id", "rest"}` where `rest` is the standalone object encoding of the
+//! captive's openNURBS archive as it was when caged. The command's options follow as a
+//! VERSIONED `narwhal` object (`version` 2: deformation, preserveStructure, rigid,
+//! region); a binding without it (today's app) is the legacy mode: Fast, structure kept,
+//! not rigid, Global.
 //!
 //! Editing cage points (`move_points`) rebuilds every captive from its REST copy in the
-//! SAME Undo step, as `cage.refresh` does. Only EXACT edits are done: when the new
-//! lattice is an affine image of the rest lattice and every point of the rest captive is
-//! inside the cage, the captive becomes its rest copy under that affine map (a solid
-//! replayed from its recipe; anything else through openNURBS's exact transform of the
-//! archive). Any other cage edit takes the APPROX control-point route for points,
-//! meshes, curves and untrimmed surfaces (NURBS degree, knots and weights kept), named
-//! in the history with the measured maximum deviation from the exact deformation;
-//! trimmed surfaces, polysurfaces and solids are refused by name and nothing moves.
-//! Nothing is ever faceted. A cage moved as a whole object leaves its captives where they are
-//! (today's app refreshes only on cage POINT edits); the next point edit then rebuilds
-//! them from the rest copies against the moved cage, as today.
+//! SAME Undo step, as `cage.refresh` does:
+//! * Rigid=Yes: the captive is translated, exactly, by the influence-weighted cage
+//!   displacement of its bounding-box centre (OURS: translation only), so every kind of
+//!   object -- solids included -- follows exactly.
+//! * Global region and a lattice that is an affine image of the rest lattice, with every
+//!   point of the captive inside the cage: the captive becomes its rest copy under that
+//!   affine map, exactly (a solid replayed from its recipe; anything else through
+//!   openNURBS's exact transform of the archive).
+//! * Anything else takes the APPROX control-point route for points, meshes, curves and
+//!   untrimmed surfaces: Fast (or PreserveStructure=Yes) keeps the NURBS structure
+//!   (degree, knots, weights); Accurate with PreserveStructure=No first refines the
+//!   knots exactly (knot insertion) until the measured deviation from the exact
+//!   deformation is within the model tolerance (or a refinement limit is reached). The
+//!   history names the route and reports the measured maximum deviation. Trimmed
+//!   surfaces, polysurfaces and solids are refused by name under a non-affine edit and
+//!   nothing moves (Rigid=Yes moves them exactly). Nothing is ever faceted.
+//!
+//! Regions (influence weight w, the displacement scaled by w): Global w = 1 (points
+//! outside the cage stay -- OURS, no extrapolation); Local w = 1 within `radius` of the
+//! cage, falling to 0 at `radius + falloff` by `1 - 3t^2 + 2t^3`; Other (Sphere,
+//! Cylinder, Box) the same law SQUARED about the region's solid. DERIVED: the reference's
+//! sampled Local values match the smoothstep and its Other values its square; the exact
+//! reference laws are unmeasured. Outside the cage a Local/Other point takes the
+//! displacement of its nearest cage point.
+//!
+//! A cage moved as a whole object leaves its captives where they are (today's app
+//! refreshes only on cage POINT edits); the next point edit then rebuilds them from the
+//! rest copies against the moved cage, as today.
 //!
 //! OURS: a solid's inside test uses its exact tight bounding box corners; a solid with
 //! an exact master but no recipe is refused at creation (its rest copy could not be
@@ -46,11 +68,13 @@ pub(crate) const CAGE_KEY: &str = "Narwhal3D:Cage";
 /// affine cage move.
 pub(crate) const CAGE_DEFORM_KEY: &str = "Narwhal3D:CageDeformation";
 const CAGE_AFFINE_VALUE: &str = "affine";
-const LIMITATION: &str = "Limited mode: structure-preserving only; \
-                          Global/Local influence and refitting are not implemented yet.";
+const LIMITATION: &str = "Global leaves points outside the cage where they are; a \
+                          non-affine edit approximates curves and surfaces (deviation \
+                          reported) and moves solids only with Rigid=Yes.";
 const NON_AFFINE: &str = "CageEdit: this cage edit is not an affine map of the cage, so \
-                          deforming its captives would need an approximation \
-                          (not implemented yet); nothing was moved";
+                          deforming a solid, polysurface or trimmed surface would need an \
+                          approximation (not implemented yet; Rigid=Yes moves it \
+                          exactly); nothing was moved";
 const CONTROLLERS: [Ctl; 4] = [Ctl::BoundingBox, Ctl::Line, Ctl::Rectangle, Ctl::Box];
 const PARAMS: [&str; 6] = [
     "XPointCount",
@@ -60,6 +84,10 @@ const PARAMS: [&str; 6] = [
     "YDegree",
     "ZDegree",
 ];
+/// OURS: refinement levels (each halves every knot span) for Accurate.
+const REFINE_LEVELS: usize = 6;
+/// OURS: no refinement past this many control points.
+const REFINE_MAX_CVS: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
@@ -67,20 +95,204 @@ enum Stage {
     Control,
     Pick(usize),
     Coords,
+    ThreePoint(usize),
     Params,
     Region,
+    OtherKind,
+    RegionStep(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Coord {
+    World,
+    CPlane,
+    ThreePoint,
+    ObjectPlane,
+}
+
+/// The region a cage edit influences.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RegionKind {
+    Global,
+    Local,
+    Sphere,
+    Cylinder,
+    Box,
+}
+
+impl RegionKind {
+    fn label(self) -> &'static str {
+        match self {
+            RegionKind::Global => "Global",
+            RegionKind::Local => "Local",
+            RegionKind::Sphere => "Sphere",
+            RegionKind::Cylinder => "Cylinder",
+            RegionKind::Box => "Box",
+        }
+    }
+    fn parse(s: &str) -> Option<RegionKind> {
+        [
+            RegionKind::Global,
+            RegionKind::Local,
+            RegionKind::Sphere,
+            RegionKind::Cylinder,
+            RegionKind::Box,
+        ]
+        .into_iter()
+        .find(|k| k.label() == s)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RStep {
+    Point(&'static str),
+    Radius,
+    Falloff,
+}
+
+fn region_steps(k: RegionKind) -> &'static [RStep] {
+    match k {
+        RegionKind::Global => &[],
+        RegionKind::Local => &[RStep::Radius, RStep::Falloff],
+        RegionKind::Sphere => &[
+            RStep::Point("Center of sphere:"),
+            RStep::Radius,
+            RStep::Falloff,
+        ],
+        RegionKind::Cylinder => &[
+            RStep::Point("Center of base:"),
+            RStep::Radius,
+            RStep::Point("End of cylinder:"),
+            RStep::Falloff,
+        ],
+        RegionKind::Box => &[
+            RStep::Point("First corner of box:"),
+            RStep::Point("Opposite corner of box:"),
+            RStep::Falloff,
+        ],
+    }
+}
+
+/// Where a cage edit acts and how strongly (see the module doc).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Influence {
+    pub kind: RegionKind,
+    pub points: Vec<P3>,
+    pub radius: f64,
+    pub falloff: f64,
+}
+
+impl Influence {
+    pub(crate) fn global() -> Influence {
+        Influence {
+            kind: RegionKind::Global,
+            points: Vec::new(),
+            radius: 0.0,
+            falloff: 0.0,
+        }
+    }
+
+    /// The influence weight at `p` for the rest cage `cage`.
+    pub(crate) fn weight(&self, cage: &Cage, p: P3) -> f64 {
+        let smooth = |outside: f64| -> f64 {
+            if outside <= 0.0 {
+                1.0
+            } else if self.falloff <= 0.0 || outside >= self.falloff {
+                0.0
+            } else {
+                let t = outside / self.falloff;
+                1.0 - 3.0 * t * t + 2.0 * t * t * t
+            }
+        };
+        let sq = |w: f64| w * w;
+        let pt = |k: usize| self.points.get(k).copied().unwrap_or([0.0; 3]);
+        match self.kind {
+            RegionKind::Global => 1.0,
+            RegionKind::Local => smooth(dist(p, clamp_to_cage(cage, p)) - self.radius),
+            RegionKind::Sphere => sq(smooth(dist(p, pt(0)) - self.radius)),
+            RegionKind::Cylinder => {
+                let (a, b) = (pt(0), pt(1));
+                let axis = sub(b, a);
+                let len2 = dot(axis, axis);
+                let t = if len2 > 0.0 {
+                    dot(sub(p, a), axis) / len2
+                } else {
+                    0.0
+                };
+                let foot = add(a, scale(axis, t));
+                let radial = (dist(p, foot) - self.radius).max(0.0);
+                let axial = if t < 0.0 {
+                    -t * len2.sqrt()
+                } else if t > 1.0 {
+                    (t - 1.0) * len2.sqrt()
+                } else {
+                    0.0
+                };
+                sq(smooth((radial * radial + axial * axial).sqrt()))
+            }
+            RegionKind::Box => {
+                let (a, b) = (pt(0), pt(1));
+                let d: f64 = (0..3)
+                    .map(|i| {
+                        let (lo, hi) = (a[i].min(b[i]), a[i].max(b[i]));
+                        let e = (lo - p[i]).max(p[i] - hi).max(0.0);
+                        e * e
+                    })
+                    .sum::<f64>()
+                    .sqrt();
+                sq(smooth(d))
+            }
+        }
+    }
+}
+
+/// The options a binding was made with.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Settings {
+    pub accurate: bool,
+    pub preserve: bool,
+    pub rigid: bool,
+    pub influence: Influence,
+}
+
+impl Settings {
+    /// A binding without options (today's app): its only route, Fast with the structure
+    /// kept, Global.
+    fn legacy() -> Settings {
+        Settings {
+            accurate: false,
+            preserve: true,
+            rigid: false,
+            influence: Influence::global(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Sticky {
     cplane: bool,
     values: [f64; 6],
+    accurate: bool,
+    preserve: bool,
+    rigid: bool,
+    radius: f64,
+    falloff: f64,
 }
 
 thread_local! {
     /// OURS (as today): coordinate system, point counts and degrees persist across runs.
+    /// MEASURED: Deformation, PreserveStructure and Rigid are sticky (defaults Accurate,
+    /// No, No).
     static STICKY: RefCell<Sticky> = const {
-        RefCell::new(Sticky { cplane: false, values: [4.0, 4.0, 4.0, 3.0, 3.0, 3.0] })
+        RefCell::new(Sticky {
+            cplane: false,
+            values: [4.0, 4.0, 4.0, 3.0, 3.0, 3.0],
+            accurate: true,
+            preserve: false,
+            rigid: false,
+            radius: 1.0,
+            falloff: 1.0,
+        })
     };
 }
 
@@ -91,11 +303,28 @@ pub(super) struct Running {
     /// captive prompt.
     control_step: bool,
     captives: Vec<String>,
-    cplane: bool,
+    coord: Coord,
     values: [f64; 6],
     points: Vec<P3>,
     height: Option<f64>,
     pending: Option<usize>,
+    accurate: bool,
+    preserve: bool,
+    rigid: bool,
+    /// The 3Point coordinate system's picks (origin, X direction, Y direction).
+    frame_picks: Vec<P3>,
+    /// The captives' own plane, offered as ObjectPlane when they are coplanar.
+    object_plane: Option<[P3; 3]>,
+    /// The Cage parameters shown: (option name, index into `values`).
+    param_names: Vec<(String, usize)>,
+    /// A line picked as the control object: its ends are the Line controller.
+    from_object: bool,
+    /// An existing cage picked as the control object: the captives join it.
+    existing: Option<[u8; 16]>,
+    region: RegionKind,
+    region_points: Vec<P3>,
+    radius: f64,
+    falloff: f64,
 }
 
 fn mode_message(c: Ctl) -> &'static str {
@@ -119,10 +348,28 @@ fn pick_prompts(c: Ctl) -> &'static [&'static str] {
     }
 }
 
-/// Indices into [`PARAMS`] of the controller's active axes, in option order.
-fn param_indices(c: Ctl) -> Vec<usize> {
-    let n = c.active_axes().len();
-    (0..n).chain(3..3 + n).collect()
+const THREE_POINT_PROMPTS: [&str; 3] = [
+    "Origin of coordinate system:",
+    "X axis direction:",
+    "Y axis direction:",
+];
+
+/// MEASURED option names: one direction `PointCount`/`Degree`, two `U`/`V`, three
+/// `X`/`Y`/`Z`. `active` are the lattice directions (0..3) that have extent.
+fn named_params(active: &[usize]) -> Vec<(String, usize)> {
+    let letters: &[&str] = match active.len() {
+        1 => &[""],
+        2 => &["U", "V"],
+        _ => &["X", "Y", "Z"],
+    };
+    let mut out = Vec::new();
+    for (l, &d) in letters.iter().zip(active) {
+        out.push((format!("{l}PointCount"), d));
+    }
+    for (l, &d) in letters.iter().zip(active) {
+        out.push((format!("{l}Degree"), 3 + d));
+    }
+    out
 }
 
 /// Lattice indices (i fastest) in the order the cage polyline visits them
@@ -165,6 +412,103 @@ fn format_num(v: f64) -> String {
     }
 }
 
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "Yes"
+    } else {
+        "No"
+    }
+}
+
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn scale(a: P3, s: f64) -> P3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn unit(a: P3) -> Option<P3> {
+    let l = dot(a, a).sqrt();
+    (l > 1e-12 && l.is_finite()).then(|| scale(a, 1.0 / l))
+}
+
+/// The nearest point of the rest cage's solid (its parameter box) to `p`.
+fn clamp_to_cage(cage: &Cage, p: P3) -> P3 {
+    let rel = sub(p, cage.origin);
+    let mut q = cage.origin;
+    for a in cage.axes {
+        let l2 = dot(a, a);
+        if l2 > 0.0 {
+            q = add(q, scale(a, (dot(rel, a) / l2).clamp(0.0, 1.0)));
+        }
+    }
+    q
+}
+
+/// The point map of a cage edit: the cage displacement scaled by the influence weight.
+/// Global inside the cage is exactly `Cage::deform`; Local/Other points outside the cage
+/// take the displacement of their nearest cage point.
+fn point_map<'a>(cage: &'a Cage, lat: &'a [P3], inf: &'a Influence) -> impl Fn(P3) -> P3 + 'a {
+    move |p| {
+        if inf.kind == RegionKind::Global {
+            return cage.deform(lat, p);
+        }
+        let w = inf.weight(cage, p);
+        if w == 0.0 {
+            return p;
+        }
+        let q = clamp_to_cage(cage, p);
+        add(p, scale(sub(cage.deform(lat, q), q), w))
+    }
+}
+
+/// An orthonormal frame `[x, y, z]` of coplanar `points`, None when they are not
+/// coplanar (relative 1e-9) or are collinear.
+fn plane_of(points: &[P3]) -> Option<[P3; 3]> {
+    let p0 = *points.first()?;
+    let far = points
+        .iter()
+        .copied()
+        .max_by(|a, b| dist(*a, p0).total_cmp(&dist(*b, p0)))?;
+    let size = dist(far, p0);
+    let x = unit(sub(far, p0))?;
+    let side = points
+        .iter()
+        .map(|p| cross(x, sub(*p, p0)))
+        .max_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b)))?;
+    if dot(side, side).sqrt() <= 1e-9 * size {
+        return None;
+    }
+    let z = unit(side)?;
+    if points
+        .iter()
+        .any(|p| dot(sub(*p, p0), z).abs() > 1e-9 * size)
+    {
+        return None;
+    }
+    Some([x, cross(z, x), z])
+}
+
+/// The 3Point frame: X toward the second pick, Y toward the third in that plane.
+fn three_point_frame(o: P3, px: P3, py: P3) -> Option<[P3; 3]> {
+    let x = unit(sub(px, o))?;
+    let v = sub(py, o);
+    let y = unit(sub(v, scale(x, dot(v, x))))?;
+    Some([x, y, cross(x, y)])
+}
+
 /// The exact points whose containment decides an exact cage move: control points of
 /// curves and surfaces, the point itself, mesh vertices, and a solid's exact tight
 /// bounding box corners. A kind no cage can hold is refused by name (`_unsupported`).
@@ -198,12 +542,26 @@ fn captive_points(g: &Geometry) -> Result<Vec<P3>, String> {
     }
 }
 
+/// The centre of the points' bounding box.
+fn bbox_center(pts: &[P3]) -> P3 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in pts {
+        for i in 0..3 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    [0, 1, 2].map(|i| 0.5 * (lo[i] + hi[i]))
+}
+
 /// The cage binding as stored on the cage polyline (`cage._build_cage_from_frame`).
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
     pub cage: Cage,
     /// (captive id, its rest archive when the binding carries one).
     pub captives: Vec<(String, Option<Vec<u8>>)>,
+    pub settings: Settings,
     /// The binding text as stored, kept byte for byte when the cage is edited.
     pub text: String,
 }
@@ -227,8 +585,13 @@ fn decode_rest(v: &serde_json::Value) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// The binding text, keys in today's order and `json.dumps` separators.
-pub(crate) fn binding_json(cage: &Cage, captives: &[(String, serde_json::Value)]) -> String {
+/// The binding text, keys in today's order and `json.dumps` separators; the versioned
+/// `narwhal` options follow the captives when given.
+pub(crate) fn binding_json(
+    cage: &Cage,
+    captives: &[(String, serde_json::Value)],
+    settings: Option<&Settings>,
+) -> String {
     let j = |v: serde_json::Value| v.to_string();
     let rest = |v: &serde_json::Value| {
         format!(
@@ -237,8 +600,23 @@ pub(crate) fn binding_json(cage: &Cage, captives: &[(String, serde_json::Value)]
         )
     };
     let list = |v: serde_json::Value| j(v).replace(',', ", ");
+    let options = settings.map_or(String::new(), |s| {
+        let i = &s.influence;
+        format!(
+            ", \"narwhal\": {{\"version\": 2, \"deformation\": \"{}\", \
+             \"preserveStructure\": {}, \"rigid\": {}, \"region\": {{\"kind\": \"{}\", \
+             \"points\": {}, \"radius\": {}, \"falloff\": {}}}}}",
+            if s.accurate { "Accurate" } else { "Fast" },
+            s.preserve,
+            s.rigid,
+            i.kind.label(),
+            list(serde_json::json!(i.points)),
+            serde_json::json!(i.radius),
+            serde_json::json!(i.falloff),
+        )
+    });
     format!(
-        "{{\"origin\": {}, \"axes\": {}, \"degrees\": {}, \"counts\": {}, \"captives\": [{}]}}",
+        "{{\"origin\": {}, \"axes\": {}, \"degrees\": {}, \"counts\": {}, \"captives\": [{}]{options}}}",
         list(serde_json::json!(cage.origin)),
         list(serde_json::json!(cage.axes)),
         list(serde_json::json!(cage.degrees)),
@@ -253,6 +631,40 @@ pub(crate) fn binding_json(cage: &Cage, captives: &[(String, serde_json::Value)]
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+fn parse_settings(v: Option<&serde_json::Value>) -> Option<Settings> {
+    let Some(v) = v else {
+        return Some(Settings::legacy());
+    };
+    if v.get("version")?.as_u64()? != 2 {
+        return None; // a newer binding than this build reads
+    }
+    let r = v.get("region")?;
+    let points = r
+        .get("points")?
+        .as_array()?
+        .iter()
+        .map(|p| {
+            let a = p.as_array()?;
+            Some([
+                a.first()?.as_f64()?,
+                a.get(1)?.as_f64()?,
+                a.get(2)?.as_f64()?,
+            ])
+        })
+        .collect::<Option<Vec<P3>>>()?;
+    Some(Settings {
+        accurate: v.get("deformation")?.as_str()? == "Accurate",
+        preserve: v.get("preserveStructure")?.as_bool()?,
+        rigid: v.get("rigid")?.as_bool()?,
+        influence: Influence {
+            kind: RegionKind::parse(r.get("kind")?.as_str()?)?,
+            points,
+            radius: r.get("radius")?.as_f64()?,
+            falloff: r.get("falloff")?.as_f64()?,
+        },
+    })
 }
 
 pub(crate) fn parse_binding(text: &str) -> Option<Binding> {
@@ -289,6 +701,7 @@ pub(crate) fn parse_binding(text: &str) -> Option<Binding> {
     Some(Binding {
         cage,
         captives,
+        settings: parse_settings(v.get("narwhal"))?,
         text: text.to_string(),
     })
 }
@@ -346,12 +759,12 @@ fn quads(cvs: &[f64]) -> Vec<[f64; 4]> {
         .collect()
 }
 
-/// The control-point route (APPROX): every Euclidean control point through the cage,
+/// The control-point route (APPROX): every Euclidean control point through the map,
 /// its weight kept.
-fn deform_cvs(cage: &Cage, lat: &[P3], cvs: &mut [f64]) {
+fn deform_cvs(map: &dyn Fn(P3) -> P3, cvs: &mut [f64]) {
     for h in cvs.chunks_exact_mut(4) {
         let w = h[3];
-        let q = cage.deform(lat, [h[0] / w, h[1] / w, h[2] / w]);
+        let q = map([h[0] / w, h[1] / w, h[2] / w]);
         h[0] = q[0] * w;
         h[1] = q[1] * w;
         h[2] = q[2] * w;
@@ -367,84 +780,219 @@ fn samples(order: usize, knots: &[f64], n: usize) -> Vec<f64> {
     (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect()
 }
 
-/// The non-affine cage edit of a rest captive by the control-point route. Points and
-/// mesh vertices map exactly; a curve or an untrimmed surface keeps its NURBS structure
-/// (degree, knots, weights) and only APPROXIMATES the exact deformation, so the
-/// returned deviation is the measured maximum distance between the result and the
-/// exactly deformed rest points at sampled parameters.
-pub(crate) fn approx_deform(
-    cage: &Cage,
-    lat: &[P3],
-    rest: &Geometry,
-) -> Result<(Geometry, f64), String> {
-    let mut g = rest.clone();
-    let dev = match &mut g {
-        Geometry::Point(p) => {
-            *p = cage.deform(lat, *p);
-            0.0
-        }
-        Geometry::Mesh { vertices, .. } => {
-            for v in vertices.iter_mut() {
-                *v = cage.deform(lat, *v);
+/// The midpoints of every nonempty knot span of the domain.
+fn span_midpoints(order: usize, knots: &[f64]) -> Vec<f64> {
+    let dom = &knots[order - 2..knots.len() - order + 2];
+    dom.windows(2)
+        .filter(|w| w[1] > w[0])
+        .map(|w| 0.5 * (w[0] + w[1]))
+        .collect()
+}
+
+/// Exact knot insertion of every `ts` into a 1-D homogeneous control polygon.
+fn insert_all(
+    order: usize,
+    knots: &mut Vec<f64>,
+    cvs: &mut Vec<f64>,
+    rational: bool,
+    ts: &[f64],
+) -> Result<(), String> {
+    use narwhal_pure_core::nurbs_kinks::{insert_control_point, InsertedKink};
+    for &t in ts {
+        match insert_control_point(order, knots, cvs, rational, t) {
+            Some(InsertedKink::Inserted {
+                knots: k, cvs: c, ..
+            }) => {
+                *knots = k;
+                *cvs = c;
             }
-            0.0
+            Some(_) => {}
+            None => return Err("the curve could not be refined".into()),
         }
-        Geometry::Curve(c) => {
-            let before = quads(&c.cvs);
-            deform_cvs(cage, lat, &mut c.cvs);
-            let after = quads(&c.cvs);
-            samples(c.order, &c.knots, 64)
-                .into_iter()
-                .map(|t| {
-                    let exact = cage.deform(lat, nurbs_point(c.order, &c.knots, &before, t));
-                    dist(exact, nurbs_point(c.order, &c.knots, &after, t))
-                })
-                .fold(0.0, f64::max)
-        }
-        Geometry::Brep { faces, edges } if crate::authority::surface_object(faces, edges) => {
-            let s = &mut faces[0].surface;
-            let before = quads(&s.cvs);
-            deform_cvs(cage, lat, &mut s.cvs);
-            let after = quads(&s.cvs);
-            let [nu, nv] = s.count;
-            let row =
-                |cv: &[[f64; 4]], i: usize| -> Vec<[f64; 4]> { cv[i * nv..(i + 1) * nv].to_vec() };
-            let point = |cv: &[[f64; 4]], u: f64, v: f64| -> P3 {
-                // v first within each u row, then u across the rows (homogeneous).
-                let col: Vec<[f64; 4]> = (0..nu)
-                    .map(|i| {
-                        let q = nurbs_point(s.order[1], &s.knots[1], &row(cv, i), v);
-                        let w = homog_w(s.order[1], &s.knots[1], &row(cv, i), v);
-                        [q[0] * w, q[1] * w, q[2] * w, w]
-                    })
-                    .collect();
-                nurbs_point(s.order[0], &s.knots[0], &col, u)
+    }
+    Ok(())
+}
+
+/// Refines a surface in direction `dir` (0 = u) at `ts`, exactly.
+fn refine_surface(
+    s: &mut crate::document::NurbsSurface,
+    dir: usize,
+    ts: &[f64],
+) -> Result<(), String> {
+    let [nu, nv] = s.count;
+    let (lines, len) = if dir == 0 { (nv, nu) } else { (nu, nv) };
+    let at = |a: usize, b: usize| if dir == 0 { b * nv + a } else { a * nv + b };
+    let mut new_lines = Vec::with_capacity(lines);
+    let mut new_knots = s.knots[dir].clone();
+    for a in 0..lines {
+        let mut line: Vec<f64> = (0..len)
+            .flat_map(|b| s.cvs[4 * at(a, b)..4 * at(a, b) + 4].to_vec())
+            .collect();
+        let mut k = s.knots[dir].clone();
+        insert_all(s.order[dir], &mut k, &mut line, s.rational, ts)?;
+        new_knots = k;
+        new_lines.push(line);
+    }
+    let new_len = new_lines.first().map_or(len, |l| l.len() / 4);
+    let mut count = s.count;
+    count[dir] = new_len;
+    let mut cvs = vec![0.0; 4 * count[0] * count[1]];
+    for (a, line) in new_lines.iter().enumerate() {
+        for b in 0..new_len {
+            let idx = if dir == 0 {
+                b * count[1] + a
+            } else {
+                a * count[1] + b
             };
-            let mut dev: f64 = 0.0;
-            for u in samples(s.order[0], &s.knots[0], 16) {
-                for v in samples(s.order[1], &s.knots[1], 16) {
-                    let exact = cage.deform(lat, point(&before, u, v));
-                    dev = dev.max(dist(exact, point(&after, u, v)));
-                }
-            }
-            dev
+            cvs[4 * idx..4 * idx + 4].copy_from_slice(&line[4 * b..4 * b + 4]);
         }
-        _ => {
-            return Err(
-                "deforming this captive by a non-affine cage edit is not implemented yet \
-                 (trimmed surfaces, polysurfaces and solids move only under an affine cage \
-                 edit); nothing was moved"
-                    .into(),
-            )
-        }
-    };
-    Ok((g, dev))
+    }
+    s.cvs = cvs;
+    s.count = count;
+    s.knots[dir] = new_knots;
+    Ok(())
 }
 
 /// The homogeneous weight of the NURBS point (the weights' own B-spline).
 fn homog_w(order: usize, knots: &[f64], cvs: &[[f64; 4]], t: f64) -> f64 {
     let w: Vec<[f64; 4]> = cvs.iter().map(|h| [h[3], 0.0, 0.0, 1.0]).collect();
     nurbs_point(order, knots, &w, t)[0]
+}
+
+fn surface_point(s: &crate::document::NurbsSurface, cv: &[[f64; 4]], u: f64, v: f64) -> P3 {
+    let [nu, nv] = s.count;
+    let row = |i: usize| -> Vec<[f64; 4]> { cv[i * nv..(i + 1) * nv].to_vec() };
+    // v first within each u row, then u across the rows (homogeneous).
+    let col: Vec<[f64; 4]> = (0..nu)
+        .map(|i| {
+            let q = nurbs_point(s.order[1], &s.knots[1], &row(i), v);
+            let w = homog_w(s.order[1], &s.knots[1], &row(i), v);
+            [q[0] * w, q[1] * w, q[2] * w, w]
+        })
+        .collect();
+    nurbs_point(s.order[0], &s.knots[0], &col, u)
+}
+
+/// What the control-point route did to one captive.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Approx {
+    pub geometry: Geometry,
+    /// The measured maximum distance from the exact deformation at sampled parameters.
+    pub deviation: f64,
+    /// Exact knot-refinement levels applied first (Accurate, PreserveStructure=No).
+    pub levels: usize,
+}
+
+/// The non-affine cage edit of a rest captive by the control-point route. Points and
+/// mesh vertices map exactly; a curve or an untrimmed surface keeps its NURBS structure
+/// (degree, knots, weights) and only APPROXIMATES the exact deformation, so the
+/// returned deviation is the measured maximum distance between the result and the
+/// exactly mapped rest points at sampled parameters. With `refine_to` (Accurate,
+/// PreserveStructure=No) the rest shape is first refined by EXACT knot insertion, span
+/// halving, until the deviation is within that tolerance or [`REFINE_LEVELS`] /
+/// [`REFINE_MAX_CVS`] is reached.
+pub(crate) fn deform_by(
+    map: &dyn Fn(P3) -> P3,
+    rest: &Geometry,
+    refine_to: Option<f64>,
+) -> Result<Approx, String> {
+    let mut levels = 0;
+    let mut current = rest.clone();
+    loop {
+        let mut g = current.clone();
+        let dev = match &mut g {
+            Geometry::Point(p) => {
+                *p = map(*p);
+                0.0
+            }
+            Geometry::Mesh { vertices, .. } => {
+                for v in vertices.iter_mut() {
+                    *v = map(*v);
+                }
+                0.0
+            }
+            Geometry::Curve(c) => {
+                let before = quads(&c.cvs);
+                deform_cvs(map, &mut c.cvs);
+                let after = quads(&c.cvs);
+                samples(c.order, &c.knots, 64)
+                    .into_iter()
+                    .map(|t| {
+                        let exact = map(nurbs_point(c.order, &c.knots, &before, t));
+                        dist(exact, nurbs_point(c.order, &c.knots, &after, t))
+                    })
+                    .fold(0.0, f64::max)
+            }
+            Geometry::Brep { faces, edges } if crate::authority::surface_object(faces, edges) => {
+                let s = &mut faces[0].surface;
+                let before = quads(&s.cvs);
+                deform_cvs(map, &mut s.cvs);
+                let after = quads(&s.cvs);
+                let mut dev: f64 = 0.0;
+                for u in samples(s.order[0], &s.knots[0], 16) {
+                    for v in samples(s.order[1], &s.knots[1], 16) {
+                        let exact = map(surface_point(s, &before, u, v));
+                        dev = dev.max(dist(exact, surface_point(s, &after, u, v)));
+                    }
+                }
+                dev
+            }
+            _ => {
+                return Err(
+                    "deforming this captive by a non-affine cage edit is not implemented yet \
+                     (trimmed surfaces, polysurfaces and solids move only under an affine cage \
+                     edit or with Rigid=Yes); nothing was moved"
+                        .into(),
+                )
+            }
+        };
+        let Some(tol) = refine_to else {
+            return Ok(Approx {
+                geometry: g,
+                deviation: dev,
+                levels,
+            });
+        };
+        let too_big = match &current {
+            Geometry::Curve(c) => c.cvs.len() / 4 * 2 > REFINE_MAX_CVS,
+            Geometry::Brep { faces, .. } => {
+                faces[0].surface.count[0] * faces[0].surface.count[1] * 4 > REFINE_MAX_CVS
+            }
+            _ => true,
+        };
+        if dev <= tol || levels >= REFINE_LEVELS || too_big {
+            return Ok(Approx {
+                geometry: g,
+                deviation: dev,
+                levels,
+            });
+        }
+        match &mut current {
+            Geometry::Curve(c) => {
+                let ts = span_midpoints(c.order, &c.knots);
+                insert_all(c.order, &mut c.knots, &mut c.cvs, c.rational, &ts)?;
+            }
+            Geometry::Brep { faces, .. } => {
+                let s = &mut faces[0].surface;
+                for dir in 0..2 {
+                    let ts = span_midpoints(s.order[dir], &s.knots[dir]);
+                    refine_surface(s, dir, &ts)?;
+                }
+            }
+            _ => unreachable!("only curves and surfaces are refined"),
+        }
+        levels += 1;
+    }
+}
+
+/// [`deform_by`] with the Global cage map and no refinement (Fast).
+#[cfg(test)]
+pub(crate) fn approx_deform(
+    cage: &Cage,
+    lat: &[P3],
+    rest: &Geometry,
+) -> Result<(Geometry, f64), String> {
+    deform_by(&|p| cage.deform(lat, p), rest, None).map(|a| (a.geometry, a.deviation))
 }
 
 /// Row-major 4x4 of a 3x4 affine.
@@ -494,21 +1042,100 @@ impl App {
             controller: Ctl::BoundingBox,
             control_step: true,
             captives,
-            cplane: s.cplane,
+            coord: if s.cplane {
+                Coord::CPlane
+            } else {
+                Coord::World
+            },
             values: s.values,
             points: Vec::new(),
             height: None,
             pending: None,
+            accurate: s.accurate,
+            preserve: s.preserve,
+            rigid: s.rigid,
+            frame_picks: Vec::new(),
+            object_plane: None,
+            param_names: Vec::new(),
+            from_object: false,
+            existing: None,
+            region: RegionKind::Global,
+            region_points: Vec::new(),
+            radius: s.radius,
+            falloff: s.falloff,
         });
+        self.cagec_refresh_params();
         self.cagec_ask();
         Some(quiet())
     }
 
+    /// The Cage parameters for the current controller: a BoundingBox cage drops the
+    /// directions in which the captives are flat (MEASURED: a planar captive gets a U/V
+    /// control).
+    fn cagec_refresh_params(&mut self) {
+        let Some(r) = self.cagec.as_ref() else { return };
+        let active: Vec<usize> = if r.controller == Ctl::BoundingBox {
+            match (self.cagec_points(r), self.cagec_axes(r)) {
+                (Ok(pts), Some(axes)) if !pts.is_empty() => (0..3)
+                    .filter(|&d| {
+                        let t: Vec<f64> = pts.iter().map(|p| dot(*p, axes[d])).collect();
+                        let lo = t.iter().copied().fold(f64::INFINITY, f64::min);
+                        let hi = t.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        hi - lo > 0.0
+                    })
+                    .collect(),
+                _ => vec![0, 1, 2],
+            }
+        } else {
+            (0..r.controller.active_axes().len()).collect()
+        };
+        let active = if active.is_empty() {
+            vec![0, 1, 2]
+        } else {
+            active
+        };
+        let names = named_params(&active);
+        if let Some(r) = self.cagec.as_mut() {
+            r.param_names = names;
+        }
+    }
+
+    /// Every captive's exact containment points.
+    fn cagec_points(&self, r: &Running) -> Result<Vec<P3>, String> {
+        let mut out = Vec::new();
+        for name in &r.captives {
+            if let Some(o) = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| &o.id_string() == name)
+            {
+                out.extend(captive_points(&o.geometry)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The BoundingBox frame of the chosen coordinate system.
+    fn cagec_axes(&self, r: &Running) -> Option<[P3; 3]> {
+        let [_, x, y, z] = self.scene.camera().cplane;
+        match r.coord {
+            Coord::World => Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            Coord::CPlane => Some([x, y, z]),
+            Coord::ThreePoint => match r.frame_picks.as_slice() {
+                [o, px, py] => three_point_frame(*o, *px, *py),
+                _ => None,
+            },
+            Coord::ObjectPlane => r.object_plane,
+        }
+    }
+
     fn cagec_visible(r: &Running) -> Vec<String> {
         let params = || {
-            param_indices(r.controller)
-                .into_iter()
-                .map(|i| format!("{}={}", PARAMS[i], format_num(r.values[i])))
+            r.param_names
+                .iter()
+                .map(|(n, i)| format!("{n}={}", format_num(r.values[*i])))
                 .collect::<Vec<_>>()
         };
         let ctls = || {
@@ -519,29 +1146,69 @@ impl App {
         };
         match r.stage {
             Stage::Captives => [ctls(), params()].concat(),
-            Stage::Control => ctls(),
-            Stage::Pick(_) => Vec::new(),
-            Stage::Coords => vec!["CPlane".into(), "World".into()],
+            Stage::Control => [
+                ctls(),
+                vec![
+                    format!(
+                        "Deformation={}",
+                        if r.accurate { "Accurate" } else { "Fast" }
+                    ),
+                    format!("PreserveStructure={}", yes_no(r.preserve)),
+                    format!("Rigid={}", yes_no(r.rigid)),
+                ],
+            ]
+            .concat(),
+            Stage::Pick(_) | Stage::ThreePoint(_) | Stage::RegionStep(_) => Vec::new(),
+            Stage::Coords => {
+                let mut v = vec!["CPlane".into(), "World".into(), "3Point".into()];
+                if r.object_plane.is_some() {
+                    v.push("ObjectPlane".into());
+                }
+                v
+            }
             Stage::Params => params(),
-            Stage::Region => vec!["Global".into()],
+            Stage::Region => vec!["Global".into(), "Local".into(), "Other".into()],
+            Stage::OtherKind => vec!["Sphere".into(), "Cylinder".into(), "Box".into()],
         }
     }
 
     fn cagec_prompt(r: &Running) -> String {
         if let Some(i) = r.pending {
-            return format!("{}:", PARAMS[i]);
+            let name = r
+                .param_names
+                .iter()
+                .find(|(_, k)| *k == i)
+                .map_or(PARAMS[i].to_string(), |(n, _)| n.clone());
+            return format!("{name}:");
         }
-        let coords = format!(
-            "Coordinate system <{}>:",
-            if r.cplane { "CPlane" } else { "World" }
-        );
+        let coord = match r.coord {
+            Coord::World => "World",
+            Coord::CPlane => "CPlane",
+            Coord::ThreePoint => "3Point",
+            Coord::ObjectPlane => "ObjectPlane",
+        };
+        let coords = format!("Coordinate system <{coord}>:");
+        let step = match r.stage {
+            Stage::RegionStep(k) => match region_steps(r.region).get(k) {
+                Some(RStep::Point(p)) => p.to_string(),
+                Some(RStep::Radius) => format!("Radius <{}>:", format_num(r.radius)),
+                Some(RStep::Falloff) => {
+                    format!("Falloff distance <{}>:", format_num(r.falloff))
+                }
+                None => String::new(),
+            },
+            _ => String::new(),
+        };
         let base = match r.stage {
             Stage::Captives => "Select captive objects:",
             Stage::Control => "Select control object:",
             Stage::Pick(k) => pick_prompts(r.controller)[k],
             Stage::Coords => coords.as_str(),
+            Stage::ThreePoint(k) => THREE_POINT_PROMPTS[k],
             Stage::Params => "Cage parameters:",
             Stage::Region => "Region to edit <Global>:",
+            Stage::OtherKind => "Region type <Sphere>:",
+            Stage::RegionStep(_) => step.as_str(),
         };
         let cps = |s: &str| s.chars().map(u32::from).collect::<Vec<u32>>();
         let fields: Vec<Vec<u32>> = Self::cagec_visible(r).iter().map(|f| cps(f)).collect();
@@ -571,9 +1238,92 @@ impl App {
         self.cagec_end("CageEdit cancelled".into())
     }
 
+    /// The step a viewport click answers: objects at the captive and control prompts, a
+    /// point (the pick crosshair) at every point step.
     pub(super) fn cagec_step_kind(&self) -> Option<narwhal_command_core::protocol::StepKind> {
-        (self.cagec.as_ref()?.stage == Stage::Captives)
-            .then_some(narwhal_command_core::protocol::StepKind::ObjectsMulti)
+        use narwhal_command_core::protocol::StepKind as K;
+        let r = self.cagec.as_ref()?;
+        match r.stage {
+            Stage::Captives => Some(K::ObjectsMulti),
+            Stage::Control => Some(K::Objects),
+            Stage::Pick(k) if r.controller == Ctl::Box && k == 2 => Some(K::DistanceOrPoint),
+            Stage::Pick(_) | Stage::ThreePoint(_) => Some(K::Point),
+            Stage::RegionStep(k) => match region_steps(r.region).get(k) {
+                Some(RStep::Point(_)) => Some(K::Point),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// CageEdit is waiting for a picked point (snap, crosshair and preview).
+    pub(super) fn cagec_wants_point(&self) -> bool {
+        use narwhal_command_core::protocol::StepKind as K;
+        matches!(self.cagec_step_kind(), Some(K::Point | K::DistanceOrPoint))
+    }
+
+    /// The live preview at a point step with the cursor at `at`: the line, rectangle or
+    /// box being picked, the 3Point axes, or the region's box.
+    pub(super) fn cagec_preview(&self, at: P3) -> Option<Vec<Vec<P3>>> {
+        let r = self.cagec.as_ref()?;
+        let [_, x, y, z] = self.scene.camera().cplane;
+        let rect = |a: P3, b: P3, lift: P3| -> Vec<P3> {
+            let d = sub(b, a);
+            let (dx, dy) = (scale(x, dot(d, x)), scale(y, dot(d, y)));
+            let c = [a, add(a, dx), add(add(a, dx), dy), add(a, dy), a];
+            c.iter().map(|p| add(*p, lift)).collect()
+        };
+        let wires = match r.stage {
+            Stage::Pick(k) => match (r.controller, k, r.points.as_slice()) {
+                (Ctl::Line, 1, [a]) => vec![vec![*a, at]],
+                (Ctl::Rectangle | Ctl::Box, 1, [a]) => vec![rect(*a, at, [0.0; 3])],
+                (Ctl::Box, 2, [a, b]) => {
+                    let h = scale(z, dot(sub(at, *a), z));
+                    let base = rect(*a, *b, [0.0; 3]);
+                    let top = rect(*a, *b, h);
+                    let mut w = vec![base.clone(), top.clone()];
+                    for i in 0..4 {
+                        w.push(vec![base[i], top[i]]);
+                    }
+                    w
+                }
+                _ => Vec::new(),
+            },
+            Stage::ThreePoint(k) => match r.frame_picks.as_slice() {
+                [o] if k == 1 => vec![vec![*o, at]],
+                [o, px] if k == 2 => vec![vec![*o, *px], vec![*o, at]],
+                _ => Vec::new(),
+            },
+            Stage::RegionStep(k) => match (r.region, k, r.region_points.as_slice()) {
+                (RegionKind::Box, 1, [a]) => {
+                    let (lo, hi) = (
+                        [0, 1, 2].map(|i| a[i].min(at[i])),
+                        [0, 1, 2].map(|i| a[i].max(at[i])),
+                    );
+                    let c =
+                        |m: usize| [0, 1, 2].map(|i| if m >> i & 1 == 1 { hi[i] } else { lo[i] });
+                    let edges = [
+                        (0, 1),
+                        (1, 3),
+                        (3, 2),
+                        (2, 0),
+                        (4, 5),
+                        (5, 7),
+                        (7, 6),
+                        (6, 4),
+                        (0, 4),
+                        (1, 5),
+                        (2, 6),
+                        (3, 7),
+                    ];
+                    edges.iter().map(|(p, q)| vec![c(*p), c(*q)]).collect()
+                }
+                (RegionKind::Cylinder, 2, [a]) => vec![vec![*a, at]],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        (!wires.is_empty()).then_some(wires)
     }
 
     /// The stage after the one just answered.
@@ -581,17 +1331,50 @@ impl App {
         let Some(r) = self.cagec.as_mut() else {
             return quiet();
         };
-        let picks = pick_prompts(r.controller).len();
+        let picks = if r.from_object {
+            0
+        } else {
+            pick_prompts(r.controller).len()
+        };
+        let steps = region_steps(r.region).len();
         r.stage = match r.stage {
             Stage::Captives if r.control_step => Stage::Control,
+            Stage::Captives | Stage::Control if r.existing.is_some() => {
+                return self.cagec_execute()
+            }
             Stage::Captives | Stage::Control if picks > 0 => Stage::Pick(0),
-            Stage::Captives | Stage::Control => Stage::Coords,
+            Stage::Captives | Stage::Control if r.controller == Ctl::BoundingBox => Stage::Coords,
+            Stage::Captives | Stage::Control => Stage::Params,
             Stage::Pick(k) if k + 1 < picks => Stage::Pick(k + 1),
-            Stage::Pick(_) if r.controller == Ctl::BoundingBox => Stage::Coords,
-            Stage::Pick(_) | Stage::Coords => Stage::Params,
-            Stage::Params if r.controller == Ctl::BoundingBox => Stage::Region,
-            Stage::Params | Stage::Region => return self.cagec_execute(),
+            Stage::Pick(_) => Stage::Params,
+            Stage::Coords if r.coord == Coord::ThreePoint => {
+                r.frame_picks.clear();
+                Stage::ThreePoint(0)
+            }
+            Stage::Coords => Stage::Params,
+            Stage::ThreePoint(k) if k < 2 => Stage::ThreePoint(k + 1),
+            Stage::ThreePoint(_) => Stage::Params,
+            Stage::Params => Stage::Region,
+            Stage::Region if r.region == RegionKind::Global => return self.cagec_execute(),
+            Stage::Region if r.region == RegionKind::Local => Stage::RegionStep(0),
+            Stage::Region => Stage::OtherKind,
+            Stage::OtherKind => Stage::RegionStep(0),
+            Stage::RegionStep(k) if k + 1 < steps => Stage::RegionStep(k + 1),
+            Stage::RegionStep(_) => return self.cagec_execute(),
         };
+        let entering = r.stage;
+        if entering == Stage::Coords {
+            let pts = self.cagec_points(self.cagec.as_ref().expect("running"));
+            let plane = pts.ok().and_then(|p| plane_of(&p));
+            let r = self.cagec.as_mut().expect("running");
+            r.object_plane = plane;
+            if plane.is_none() && r.coord == Coord::ObjectPlane {
+                r.coord = Coord::World;
+            }
+        }
+        if entering == Stage::Params {
+            self.cagec_refresh_params();
+        }
         self.cagec_ask();
         quiet()
     }
@@ -616,6 +1399,23 @@ impl App {
         }
     }
 
+    /// `NAME=value` for a toggle option at the control prompt.
+    fn cagec_set_toggle(r: &mut Running, opt: &str, value: &str) -> bool {
+        let v = value.to_ascii_lowercase();
+        let yes = match v.as_str() {
+            "yes" | "y" | "true" | "accurate" => true,
+            "no" | "n" | "false" | "fast" => false,
+            _ => return false,
+        };
+        match opt {
+            "Deformation" if v != "yes" && v != "no" => r.accurate = yes,
+            "PreserveStructure" => r.preserve = yes,
+            "Rigid" => r.rigid = yes,
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn cagec_input(&mut self, line: &str) -> Changed {
         let Some(r) = self.cagec.as_mut() else {
             return Changed::default();
@@ -629,14 +1429,18 @@ impl App {
             self.cagec_ask();
             return quiet();
         }
-        // NAME=value for a parameter option.
+        // NAME=value for a parameter or toggle option.
         if let Some((name, value)) = text.split_once('=') {
             if let Some(opt) = Self::cagec_option(r, name.trim()) {
-                if let Some(i) = PARAMS.iter().position(|p| *p == opt) {
+                if let Some(&(_, i)) = r.param_names.iter().find(|(n, _)| *n == opt) {
                     match narwhal_command_core::text::parse_number(value.trim(), "") {
                         Ok(v) => r.values[i] = v,
                         Err(e) => self.hud.cmd.message(format!("CageEdit: {e}")),
                     }
+                    self.cagec_ask();
+                    return quiet();
+                }
+                if Self::cagec_set_toggle(r, &opt, value.trim()) {
                     self.cagec_ask();
                     return quiet();
                 }
@@ -661,6 +1465,7 @@ impl App {
                         return self.cagec_cancel();
                     }
                     r.captives = names;
+                    self.cagec_refresh_params();
                     return self.cagec_next();
                 }
                 for word in text.split_whitespace() {
@@ -677,32 +1482,69 @@ impl App {
                             .message(format!("CageEdit: no object named {word:?}")),
                     }
                 }
+                self.cagec_refresh_params();
                 self.cagec_ask();
                 quiet()
             }
-            Stage::Pick(k) => {
-                let height_step = r.controller == Ctl::Box && k == 2;
-                if height_step {
-                    if let Ok(h) = narwhal_command_core::text::parse_number(text, "mm") {
-                        r.height = Some(h);
+            Stage::Control if !text.is_empty() => match self.cagec_object(text) {
+                Some(name) => self.cagec_control_object(&name),
+                None => {
+                    self.hud.cmd.message(
+                        "CageEdit: choose one of: BoundingBox Line Rectangle Box, pick a \
+                         control object, or press Enter",
+                    );
+                    self.cagec_ask();
+                    quiet()
+                }
+            },
+            Stage::Pick(_) | Stage::ThreePoint(_) => {
+                if let Stage::Pick(k) = r.stage {
+                    if r.controller == Ctl::Box && k == 2 {
+                        if let Ok(h) = narwhal_command_core::text::parse_number(text, "mm") {
+                            r.height = Some(h);
+                            return self.cagec_next();
+                        }
+                    }
+                }
+                self.cagec_typed_point(text)
+            }
+            Stage::RegionStep(k) => match region_steps(r.region).get(k).copied() {
+                Some(RStep::Point(_)) => self.cagec_typed_point(text),
+                Some(step) => {
+                    if text.is_empty() {
                         return self.cagec_next();
                     }
-                }
-                let [origin, x, y, z] = self.scene.camera().cplane;
-                let plane = narwhal_command_core::protocol::CPlane { origin, x, y, z };
-                let last = r.points.last().copied();
-                match narwhal_command_core::text::parse_point(text, &plane, last, "mm") {
-                    Ok(q) => self.cagec_point(q),
-                    Err(e) => {
-                        self.hud.cmd.message(format!("CageEdit: {e}"));
-                        self.cagec_ask();
-                        quiet()
+                    match narwhal_command_core::text::parse_number(text, "mm") {
+                        Ok(v) if v.is_finite() && v >= 0.0 => {
+                            if step == RStep::Radius {
+                                r.radius = v;
+                            } else {
+                                r.falloff = v;
+                            }
+                            self.cagec_next()
+                        }
+                        Ok(_) => {
+                            self.hud
+                                .cmd
+                                .message("CageEdit: the distance must not be negative");
+                            self.cagec_ask();
+                            quiet()
+                        }
+                        Err(e) => {
+                            self.hud.cmd.message(format!("CageEdit: {e}"));
+                            self.cagec_ask();
+                            quiet()
+                        }
                     }
                 }
-            }
+                None => self.cagec_next(),
+            },
             _ if text.is_empty() => {
                 if r.stage == Stage::Control {
                     return self.cagec_choose("BoundingBox");
+                }
+                if r.stage == Stage::OtherKind {
+                    return self.cagec_choose("Sphere");
                 }
                 self.cagec_next()
             }
@@ -721,28 +1563,134 @@ impl App {
         }
     }
 
-    /// A picked point at a controller pick step (the Box height from a point is its
-    /// signed distance along the CPlane normal from the first base corner).
+    fn cagec_typed_point(&mut self, text: &str) -> Changed {
+        let [origin, x, y, z] = self.scene.camera().cplane;
+        let plane = narwhal_command_core::protocol::CPlane { origin, x, y, z };
+        let Some(r) = self.cagec.as_ref() else {
+            return quiet();
+        };
+        let last = match r.stage {
+            Stage::ThreePoint(_) => r.frame_picks.last(),
+            Stage::RegionStep(_) => r.region_points.last(),
+            _ => r.points.last(),
+        }
+        .copied();
+        match narwhal_command_core::text::parse_point(text, &plane, last, "mm") {
+            Ok(q) => self.cagec_point(q),
+            Err(e) => {
+                self.hud.cmd.message(format!("CageEdit: {e}"));
+                self.cagec_ask();
+                quiet()
+            }
+        }
+    }
+
+    /// A picked point at a point step (the Box height from a point is its signed
+    /// distance along the CPlane normal from the first base corner).
     fn cagec_point(&mut self, q: P3) -> Changed {
         let z = self.scene.camera().cplane[3];
         let Some(r) = self.cagec.as_mut() else {
             return quiet();
         };
-        let Stage::Pick(k) = r.stage else {
-            return quiet();
-        };
-        if r.controller == Ctl::Box && k == 2 {
-            let b = r.points[0];
-            r.height = Some((0..3).map(|i| (q[i] - b[i]) * z[i]).sum());
-        } else {
-            r.points.push(q);
+        match r.stage {
+            Stage::Pick(k) => {
+                if r.controller == Ctl::Box && k == 2 {
+                    let b = r.points[0];
+                    r.height = Some((0..3).map(|i| (q[i] - b[i]) * z[i]).sum());
+                } else {
+                    r.points.push(q);
+                }
+            }
+            Stage::ThreePoint(k) => {
+                r.frame_picks.truncate(k);
+                r.frame_picks.push(q);
+                if k == 2 {
+                    let f = &r.frame_picks;
+                    if three_point_frame(f[0], f[1], f[2]).is_none() {
+                        r.frame_picks.truncate(2);
+                        self.hud.cmd.message(
+                            "CageEdit: the three points must not be collinear; pick the Y \
+                             axis direction again",
+                        );
+                        self.cagec_ask();
+                        return quiet();
+                    }
+                } else if k == 1 && dist(r.frame_picks[0], q) <= 1e-12 {
+                    r.frame_picks.truncate(1);
+                    self.hud
+                        .cmd
+                        .message("CageEdit: the X axis direction must differ from the origin");
+                    self.cagec_ask();
+                    return quiet();
+                }
+            }
+            Stage::RegionStep(_) => r.region_points.push(q),
+            _ => return quiet(),
         }
         self.cagec_next()
     }
 
+    /// An object picked (or named) at the control prompt: an existing cage takes the
+    /// captives; a straight two-point line is the Line controller. Anything else is
+    /// refused by name and the prompt stays.
+    fn cagec_control_object(&mut self, name: &str) -> Changed {
+        let Some(o) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+        else {
+            return quiet();
+        };
+        let id = o.id;
+        let line = match &o.geometry {
+            Geometry::Curve(c) if c.order == 2 && c.cvs.len() == 8 => {
+                let p = |k: usize| {
+                    let h = &c.cvs[4 * k..4 * k + 4];
+                    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+                };
+                Some([p(0), p(1)])
+            }
+            _ => None,
+        };
+        let r = self.cagec.as_ref().expect("running");
+        if r.captives.contains(&name.to_string()) {
+            self.hud
+                .cmd
+                .message("CageEdit: a captive cannot be its own control object");
+            self.cagec_ask();
+            return quiet();
+        }
+        if self.cage_binding_of(id).is_some() {
+            let r = self.cagec.as_mut().expect("running");
+            r.existing = Some(id);
+            self.hud
+                .cmd
+                .message(format!("CageEdit: the captives join the cage {name}"));
+            return self.cagec_next();
+        }
+        if let Some([a, b]) = line.filter(|[a, b]| dist(*a, *b) > 0.0) {
+            let r = self.cagec.as_mut().expect("running");
+            r.controller = Ctl::Line;
+            r.points = vec![a, b];
+            r.from_object = true;
+            self.hud
+                .cmd
+                .message(format!("CageEdit: the line {name} is the Line controller"));
+            return self.cagec_next();
+        }
+        self.hud.cmd.message(format!(
+            "CageEdit: {name} cannot be a control object yet (only an existing cage or a \
+             straight line); choose a controller"
+        ));
+        self.cagec_ask();
+        quiet()
+    }
+
     fn cagec_choose(&mut self, opt: &str) -> Changed {
         let r = self.cagec.as_mut().expect("running");
-        if let Some(i) = PARAMS.iter().position(|p| *p == opt) {
+        if let Some(&(_, i)) = r.param_names.iter().find(|(n, _)| n == opt) {
             r.pending = Some(i);
             self.cagec_ask();
             return quiet();
@@ -751,6 +1699,9 @@ impl App {
             r.controller = *c;
             r.points.clear();
             r.height = None;
+            r.from_object = false;
+            self.cagec_refresh_params();
+            let r = self.cagec.as_mut().expect("running");
             if r.stage == Stage::Control {
                 self.hud.cmd.message(mode_message(*c));
                 return self.cagec_next();
@@ -761,12 +1712,35 @@ impl App {
             return quiet();
         }
         match opt {
-            "CPlane" | "World" => {
-                r.cplane = opt == "CPlane";
-                self.cagec_next()
+            "Deformation" => r.accurate = !r.accurate,
+            "PreserveStructure" => r.preserve = !r.preserve,
+            "Rigid" => r.rigid = !r.rigid,
+            "CPlane" | "World" | "3Point" | "ObjectPlane" => {
+                r.coord = match opt {
+                    "CPlane" => Coord::CPlane,
+                    "World" => Coord::World,
+                    "3Point" => Coord::ThreePoint,
+                    _ => Coord::ObjectPlane,
+                };
+                return self.cagec_next();
             }
-            _ => self.cagec_next(), // Global
+            "Global" | "Local" => {
+                r.region = RegionKind::parse(opt).expect("region");
+                return self.cagec_next();
+            }
+            "Other" => {
+                r.region = RegionKind::Sphere;
+                return self.cagec_next();
+            }
+            "Sphere" | "Cylinder" | "Box" => {
+                r.region = RegionKind::parse(opt).expect("region");
+                r.region_points.clear();
+                return self.cagec_next();
+            }
+            _ => return self.cagec_next(),
         }
+        self.cagec_ask();
+        quiet()
     }
 
     pub(super) fn cagec_click(&mut self, x: f64, y: f64) -> Changed {
@@ -784,7 +1758,14 @@ impl App {
                 self.cagec_ask();
                 quiet()
             }
-            Stage::Pick(_) => match self.snapped(x, y).map(|s| s.point) {
+            Stage::Control => match self.pick_object(x, y) {
+                Some(k) => {
+                    let name = self.scene.doc.objects[k as usize].id_string();
+                    self.cagec_control_object(&name)
+                }
+                None => Changed::default(),
+            },
+            _ if self.cagec_wants_point() => match self.snapped(x, y).map(|s| s.point) {
                 Some(q) => self.cagec_point(q),
                 None => Changed::default(),
             },
@@ -815,17 +1796,28 @@ impl App {
 
     fn cagec_execute(&mut self) -> Changed {
         let r = self.cagec.take().expect("running");
-        match self.cage_create(&r) {
+        let result = match r.existing {
+            Some(id) => self.cage_join(&r, id),
+            None => self.cage_create(&r),
+        };
+        match result {
             Ok(msg) => {
                 {
                     STICKY.with(|s| {
                         let mut s = s.borrow_mut();
-                        if r.controller == Ctl::BoundingBox {
-                            s.cplane = r.cplane;
+                        if r.controller == Ctl::BoundingBox
+                            && matches!(r.coord, Coord::World | Coord::CPlane)
+                        {
+                            s.cplane = r.coord == Coord::CPlane;
                         }
-                        for i in param_indices(r.controller) {
-                            s.values[i] = r.values[i];
+                        for (_, i) in &r.param_names {
+                            s.values[*i] = r.values[*i];
                         }
+                        s.accurate = r.accurate;
+                        s.preserve = r.preserve;
+                        s.rigid = r.rigid;
+                        s.radius = r.radius;
+                        s.falloff = r.falloff;
                     });
                 }
                 self.cagec_end(msg)
@@ -834,9 +1826,12 @@ impl App {
         }
     }
 
-    /// `CageEditCmd.execute`: validates, builds the cage and adds it with its binding as
-    /// ONE Undo step. Err is the reason (shown after "CageEdit: ").
-    fn cage_create(&mut self, r: &Running) -> Result<String, String> {
+    /// The rest copies of the captives (`(id, encoded rest)`) and their exact points.
+    #[allow(clippy::type_complexity)]
+    fn cage_rests(
+        &self,
+        r: &Running,
+    ) -> Result<(Vec<(String, serde_json::Value)>, Vec<P3>), String> {
         let mut captives = Vec::new();
         let mut points = Vec::new();
         for name in &r.captives {
@@ -875,14 +1870,104 @@ impl App {
         if captives.is_empty() {
             return Err("select the objects to edit".into());
         }
-        let n = r.controller.active_axes().len();
-        let idx = param_indices(r.controller);
+        Ok((captives, points))
+    }
+
+    fn cagec_settings(r: &Running) -> Settings {
+        Settings {
+            accurate: r.accurate,
+            preserve: r.preserve,
+            rigid: r.rigid,
+            influence: Influence {
+                kind: r.region,
+                points: if r.region == RegionKind::Global || r.region == RegionKind::Local {
+                    Vec::new()
+                } else {
+                    r.region_points.clone()
+                },
+                radius: if r.region == RegionKind::Global {
+                    0.0
+                } else {
+                    r.radius
+                },
+                falloff: if r.region == RegionKind::Global {
+                    0.0
+                } else {
+                    r.falloff
+                },
+            },
+        }
+    }
+
+    /// An existing cage picked as the control object: the captives join its binding
+    /// (their rest copies as they are now), as ONE Undo step. Only a cage at rest takes
+    /// new captives: a rest copy is the captive's shape in the REST cage.
+    fn cage_join(&mut self, r: &Running, id: [u8; 16]) -> Result<String, String> {
+        let b = self
+            .cage_binding_of(id)
+            .ok_or("the control object is no longer a cage")?;
+        let Some(o) = self.scene.doc.objects.iter().find(|o| o.id == id) else {
+            return Err("the cage is not in the document".into());
+        };
+        let Geometry::Curve(c) = &o.geometry else {
+            return Err("the cage is no longer a polyline".into());
+        };
+        let verts: Vec<P3> = c
+            .cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        let lat = lattice(&b.cage, &verts)?;
+        if lat
+            .iter()
+            .zip(b.cage.rest_points())
+            .any(|(p, q)| dist(*p, q) > 1e-9)
+        {
+            return Err(
+                "the cage has been edited; adding captives to an edited cage is not \
+                 implemented yet. Nothing was changed."
+                    .into(),
+            );
+        }
+        let (mut captives, _) = self.cage_rests(r)?;
+        let v: serde_json::Value = serde_json::from_str(&b.text).map_err(|e| e.to_string())?;
+        let mut all: Vec<(String, serde_json::Value)> = v["captives"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| Some((c.get("id")?.as_str()?.to_string(), c.get("rest")?.clone())))
+            .collect();
+        captives.retain(|(n, _)| !all.iter().any(|(k, _)| k == n));
+        let added = captives.len();
+        all.extend(captives);
+        let settings = v.get("narwhal").map(|_| b.settings.clone());
+        let json = binding_json(&b.cage, &all, settings.as_ref());
+        let cage_name = o.id_string();
+        let auth = self.history.authority.as_mut().ok_or("no document")?;
+        let n = auth
+            .doc
+            .with_geometry_user_string(narwhal_host_document::Id(id), CAGE_KEY, Some(&json))
+            .map_err(|e| e.to_string())?;
+        auth.step("CageEdit", |t| t.replace_object(n))?;
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(format!(
+            "{added} object(s) added to the cage {cage_name}; edit its points to deform them."
+        ))
+    }
+
+    /// `CageEditCmd.execute`: validates, builds the cage and adds it with its binding as
+    /// ONE Undo step. Err is the reason (shown after "CageEdit: ").
+    fn cage_create(&mut self, r: &Running) -> Result<String, String> {
+        let (captives, points) = self.cage_rests(r)?;
+        let idx: Vec<usize> = r.param_names.iter().map(|(_, i)| *i).collect();
         let vals: Vec<f64> = idx.iter().map(|&i| r.values[i]).collect();
         if vals.iter().any(|v| !v.is_finite() || v.fract() != 0.0) {
             return Err("PointCount and Degree must be finite whole numbers".into());
         }
-        let (counts, degrees) = vals.split_at(n);
-        if counts
+        let half = idx.len() / 2;
+        if vals[..half]
             .iter()
             .any(|&c| c < 2.0 || c > MAX_CAGE_POINT_COUNT as f64)
         {
@@ -890,23 +1975,25 @@ impl App {
                 "PointCount must be at least 2 and at most 64 (implementation limit)".into(),
             );
         }
-        if degrees.iter().any(|&d| !(1.0..=63.0).contains(&d)) {
+        if vals[half..].iter().any(|&d| !(1.0..=63.0).contains(&d)) {
             return Err("Degree must be from 1 to 63 (implementation limit)".into());
         }
-        let cu = |k: usize| counts[k] as usize;
-        let du = |k: usize| degrees[k] as usize;
+        let cu = |k: usize| r.values[k] as usize;
+        let du = |k: usize| r.values[3 + k] as usize;
         let [_, x, y, z] = self.scene.camera().cplane;
         let plane = [x, y, z];
         let p = &r.points;
         let cage = match r.controller {
             Ctl::BoundingBox => {
-                let axes = if r.cplane {
-                    plane
-                } else {
-                    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-                };
-                Cage::bounding(&points, axes, [du(0), du(1), du(2)], [cu(0), cu(1), cu(2)])
-                    .map_err(|code| {
+                let axes = self
+                    .cagec_axes(r)
+                    .ok_or("the coordinate system is not valid. Nothing was created.")?;
+                // A flat direction (not a shown parameter) is dropped by `bounding`;
+                // give it a valid count so it is not refused.
+                let c = |k: usize| if idx.contains(&k) { cu(k) } else { 2 };
+                let d = |k: usize| if idx.contains(&(3 + k)) { du(k) } else { 1 };
+                Cage::bounding(&points, axes, [d(0), d(1), d(2)], [c(0), c(1), c(2)]).map_err(
+                    |code| {
                         format!(
                             "{}. Nothing was created.",
                             match code {
@@ -915,7 +2002,8 @@ impl App {
                                 _ => "the cage frame is not valid",
                             }
                         )
-                    })?
+                    },
+                )?
             }
             Ctl::Line => Cage::from_line(p[0], p[1], du(0), cu(0))
                 .ok_or("Line controller requires two distinct points. Nothing was created.")?,
@@ -950,7 +2038,7 @@ impl App {
             );
         }
         let poly = Geometry::Curve(crate::geom::polyline(&verts));
-        let json = binding_json(&cage, &captives);
+        let json = binding_json(&cage, &captives, Some(&Self::cagec_settings(r)));
         // The binding is GEOMETRY user text, as `cage.SetUserString` stores it.
         let bytes = narwhal_host_document::build::with_user_string(
             &crate::authority::encode(&poly)?,
@@ -975,6 +2063,7 @@ impl App {
         let shape = cage
             .counts
             .iter()
+            .filter(|c| **c > 1)
             .map(|c| c.to_string())
             .collect::<Vec<_>>()
             .join(" x ");
@@ -992,8 +2081,8 @@ impl App {
 
     /// What editing the picked cage points `picked` by `m` does to the captives
     /// (`ui._refresh_cage_captives` -> `cage.refresh`): each captive is rebuilt from its
-    /// rest copy under the cage's exact affine map. Err refuses the whole edit by name
-    /// (nothing moves).
+    /// rest copy by the route the module doc describes. Err refuses the whole edit by
+    /// name (nothing moves).
     pub(super) fn cage_follow(
         &self,
         picked: &[([u8; 16], usize)],
@@ -1004,6 +2093,7 @@ impl App {
         let mut cages: Vec<[u8; 16]> = picked.iter().map(|(id, _)| *id).collect();
         cages.sort_unstable();
         cages.dedup();
+        let tol = self.model_tolerance();
         for id in cages {
             let Some(b) = self.cage_binding_of(id) else {
                 continue;
@@ -1032,8 +2122,11 @@ impl App {
                 .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
                 .collect();
             let cage = &b.cage;
+            let set = &b.settings;
             let lat = lattice(cage, &new)?;
-            let affine = cage.affine_map(&lat).map(|a| m16(&a));
+            let map = point_map(cage, &lat, &set.influence);
+            let global = set.influence.kind == RegionKind::Global;
+            let affine = cage.affine_map(&lat).filter(|_| global).map(|a| m16(&a));
             // The edited cage keeps its binding text byte for byte.
             let cage_bytes = hd::build::with_user_string(
                 &crate::authority::encode(&Geometry::Curve(nc))?,
@@ -1087,34 +2180,62 @@ impl App {
                         false,
                     ),
                 };
-                // Every point of the rest captive must be inside the rest cage.
-                let pts = captive_points(&rest_geom).map_err(|e| format!("CageEdit: {e}"))?;
-                if pts.iter().any(|p| cage.local(*p).is_none()) {
-                    return Err(format!(
-                        "CageEdit: {cid} is not entirely inside its cage, so deforming it \
-                         would need an approximation (not implemented yet); nothing was moved"
-                    ));
-                }
                 if out.geoms.iter().any(|(k, _)| *k == co.id) {
                     return Err(format!("CageEdit: {cid} is held by two edited cages"));
                 }
-                let Some(a) = affine else {
-                    if solid {
-                        return Err(NON_AFFINE.into());
+                let pts = captive_points(&rest_geom).map_err(|e| format!("CageEdit: {e}"))?;
+                let inside = pts.iter().all(|p| cage.local(*p).is_some());
+                // The exact affine route: Rigid (a translation), or a Global affine edit
+                // of a captive entirely inside the cage.
+                let exact = if set.rigid {
+                    let c = bbox_center(&pts);
+                    Some(crate::geom::translation(sub(map(c), c)))
+                } else if inside {
+                    affine
+                } else {
+                    None
+                };
+                let Some(a) = exact else {
+                    let structured = solid
+                        || !matches!(
+                            &rest_geom,
+                            Geometry::Point(_) | Geometry::Mesh { .. } | Geometry::Curve(_)
+                        ) && !matches!(&rest_geom, Geometry::Brep { faces, edges }
+                                if crate::authority::surface_object(faces, edges));
+                    if structured {
+                        return Err(if global && affine.is_some() {
+                            format!(
+                                "CageEdit: {cid} is not entirely inside its cage, so deforming \
+                                 it would need an approximation (not implemented yet); nothing \
+                                 was moved"
+                            )
+                        } else {
+                            NON_AFFINE.into()
+                        });
                     }
-                    let (g, dev) = approx_deform(cage, &lat, &rest_geom)
+                    let refine = (set.accurate && !set.preserve).then_some(tol);
+                    let ap = deform_by(&map, &rest_geom, refine)
                         .map_err(|e| format!("CageEdit: {cid}: {e}"))?;
-                    if dev > 0.0 {
-                        let worst = out.deviation.max(dev);
+                    if ap.deviation > 0.0 || ap.levels > 0 {
+                        let worst = out.deviation.max(ap.deviation);
                         out.deviation = worst;
+                        let route = if ap.levels > 0 {
+                            format!(
+                                "control-point route, Accurate: knots refined exactly {} \
+                                 time(s) toward the tolerance {}",
+                                ap.levels,
+                                format_num(tol)
+                            )
+                        } else {
+                            "control-point route".to_string()
+                        };
                         out.note = Some(format!(
-                            "CageEdit: approx (control-point route): the captives keep \
-                             their NURBS structure; max deviation from the exact \
-                             deformation {}",
+                            "CageEdit: approx ({route}): the captives keep their NURBS \
+                             degree and weights; max deviation from the exact deformation {}",
                             format_num(worst)
                         ));
                     }
-                    out.geoms.push((co.id, g));
+                    out.geoms.push((co.id, ap.geometry));
                     continue;
                 };
                 let geom = if solid {
@@ -1208,8 +2329,8 @@ mod tests {
         );
         assert_eq!(
             last(&a),
-            "Select captive objects ( BoundingBox  Line  Rectangle  Box  XPointCount=4  \
-             XDegree=3 ):"
+            "Select captive objects ( BoundingBox  Line  Rectangle  Box  PointCount=4  \
+             Degree=3 ):"
         );
         typed(&mut a, "\n");
         assert_eq!(last(&a), "CageEdit cancelled");
@@ -1220,7 +2341,8 @@ mod tests {
         typed(&mut a, &format!("CageEdit\n{line}\n\n"));
         assert_eq!(
             last(&a),
-            "Select control object ( BoundingBox  Line  Rectangle  Box ):"
+            "Select control object ( BoundingBox  Line  Rectangle  Box  \
+             Deformation=Accurate  PreserveStructure=No  Rigid=No ):"
         );
         typed(&mut a, "zz\n");
         assert_eq!(
@@ -1232,11 +2354,21 @@ mod tests {
                 .nth(1)
                 .cloned()
                 .unwrap_or_default(),
-            "CageEdit: choose one of: BoundingBox Line Rectangle Box, or press Enter"
+            "CageEdit: choose one of: BoundingBox Line Rectangle Box, pick a control object, \
+             or press Enter"
         );
         typed(&mut a, "\n");
-        assert_eq!(last(&a), "Coordinate system <World> ( CPlane  World ):");
-        typed(&mut a, "\nXPointCount=1\n\n\n");
+        assert_eq!(
+            last(&a),
+            "Coordinate system <World> ( CPlane  World  3Point ):"
+        );
+        typed(&mut a, "\n");
+        // The line is flat in Z: a U/V control (MEASURED naming).
+        assert_eq!(
+            last(&a),
+            "Cage parameters ( UPointCount=4  VPointCount=4  UDegree=3  VDegree=3 ):"
+        );
+        typed(&mut a, "UPointCount=1\n\n\n");
         assert_eq!(
             last(&a),
             "CageEdit: PointCount must be at least 2 and at most 64 (implementation limit)"
@@ -1403,9 +2535,9 @@ mod tests {
             .expect("non-affine edit of a curve captive");
         let after = cvs(&a, &line);
         close(after[0], before[0]);
-        close(after[1], [4.0, 2.0, 4.0]);
+        close(*after.last().unwrap(), [4.0, 2.0, 4.0]);
         let msg = a.hud.cmd.transcript().join("\n");
-        assert!(msg.contains("approx (control-point route)"), "{msg}");
+        assert!(msg.contains("approx (control-point route"), "{msg}");
         typed(&mut a, "Undo\n");
         close(cvs(&a, &line)[1], before[1]);
         close(cvs(&a, &cage_name)[k], cage_before[k]);
@@ -1548,6 +2680,7 @@ mod tests {
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
         a.scene.selected.clear();
+        a.sel_points.clear();
         typed(&mut a, "SelControls\n");
         assert!(a.scene.selected.is_empty());
         assert!(last(&a).contains("No objects added"), "{}", last(&a));
@@ -1558,6 +2691,7 @@ mod tests {
         };
         let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
         a.scene.selected.clear();
+        a.sel_points.clear();
         let n0 = steps(&a);
         typed(&mut a, "SelControls\n");
         let mut want = vec![index(&a, cage1), index(&a, cage2)];
@@ -1568,7 +2702,455 @@ mod tests {
         a.scene.selected = vec![index(&a, cage2)];
         typed(&mut a, "Hide\n");
         a.scene.selected.clear();
+        a.sel_points.clear();
         typed(&mut a, "SelControls\n");
         assert_eq!(a.scene.selected, vec![index(&a, cage1)]);
+    }
+
+    fn settings_of(a: &App, cage_name: &str) -> Settings {
+        parse_binding(&cage_text(a, cage_name)).unwrap().settings
+    }
+
+    fn reset_sticky() {
+        STICKY.with(|s| {
+            let mut s = s.borrow_mut();
+            s.accurate = true;
+            s.preserve = false;
+            s.rigid = false;
+            s.cplane = false;
+            s.radius = 1.0;
+            s.falloff = 1.0;
+        });
+    }
+
+    /// MEASURED control prompt: Deformation (Accurate/Fast), PreserveStructure and Rigid
+    /// toggle when chosen, take NAME=value, are stored in the versioned binding and stick.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn control_prompt_toggles_are_stored_and_sticky() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Line\nw0,0,0\nw4,2,1\n");
+        let line = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("CageEdit\n{line}\n\nDeformation\n"));
+        assert!(last(&a).contains("Deformation=Fast"), "{}", last(&a));
+        typed(&mut a, "PreserveStructure\nRigid=Yes\n");
+        assert!(
+            last(&a).ends_with("Deformation=Fast  PreserveStructure=Yes  Rigid=Yes ):"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "BoundingBox\n\n\n\n");
+        let cage = a.scene.doc.objects.last().unwrap().id_string();
+        let s = settings_of(&a, &cage);
+        assert!(!s.accurate && s.preserve && s.rigid, "{s:?}");
+        assert!(cage_text(&a, &cage).contains("\"narwhal\": {\"version\": 2"));
+        // Sticky into the next run.
+        typed(&mut a, &format!("CageEdit\n{line}\n\n"));
+        assert!(
+            last(&a).ends_with("Deformation=Fast  PreserveStructure=Yes  Rigid=Yes ):"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "\x1b");
+        reset_sticky();
+    }
+
+    /// Rigid=Yes: a non-affine edit (one cage point) moves even an exact SOLID captive,
+    /// exactly, by the cage displacement of its centre; still six planes; one Undo.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn rigid_moves_a_solid_exactly_under_a_non_affine_edit() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Box\nw0,0,0\nw2,2,0\n2\n");
+        let bx = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("CageEdit\n{bx}\n\nRigid\nBoundingBox\n\n"));
+        typed(
+            &mut a,
+            "XPointCount=2\nYPointCount=2\nZPointCount=2\nXDegree=1\nYDegree=1\nZDegree=1\n\n\n",
+        );
+        let cage = a.scene.doc.objects.last().unwrap();
+        let (cage_name, cage_id) = (cage.id_string(), cage.id);
+        assert!(settings_of(&a, &cage_name).rigid);
+        // Every corner up by 4 except none: lift ALL top corners by 4 and one bottom
+        // corner by 4 -- not affine.
+        let pts = cvs(&a, &cage_name);
+        let top: Vec<usize> = (0..8).filter(|&k| pts[k][2] > 1.0).collect();
+        let bottom = (0..8).find(|&k| pts[k][2] < 1.0).unwrap();
+        a.sel_points = top.iter().map(|&k| (cage_id, k)).collect();
+        a.sel_points.push((cage_id, bottom));
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n0 = steps(&a);
+        a.move_points(&crate::geom::translation([0.0, 0.0, 4.0]))
+            .expect("rigid follows a non-affine edit");
+        assert_eq!(steps(&a), n0 + 1);
+        let o = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == bx)
+            .unwrap();
+        let Geometry::Solid(s) = &o.geometry else {
+            panic!("still an exact solid")
+        };
+        let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
+        // Centre (1,1,1): trilinear weights of the five moved corners 5/8 -> +2.5 in Z.
+        for (g, w) in lo.iter().chain(&hi).zip([0.0, 0.0, 2.5, 2.0, 2.0, 4.5]) {
+            assert!((g - w).abs() <= 1e-6, "{lo:?} {hi:?}");
+        }
+        let summary = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .exact_solid_summary(narwhal_host_document::Id(o.id));
+        assert_eq!(summary.unwrap(), "6 faces: Plane 6, closed");
+        reset_sticky();
+    }
+
+    /// Accurate with PreserveStructure=No refines the knots EXACTLY until the measured
+    /// deviation is within the tolerance; Fast keeps the structure and its larger error.
+    #[test]
+    fn accurate_refines_to_tolerance_fast_keeps_structure() {
+        let cage = Cage::new(
+            [0.0; 3],
+            [[4.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]],
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .unwrap();
+        let mut lat = cage.rest_points();
+        let i = lat
+            .iter()
+            .position(|p| dist(*p, [4.0, 0.0, 0.0]) < 1e-9)
+            .unwrap();
+        lat[i][2] += 2.0;
+        let line = Geometry::Curve(crate::document::NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 4.0, 2.0, 1.0, 1.0],
+            rational: false,
+        });
+        let map = |p| cage.deform(&lat, p);
+        let fast = deform_by(&map, &line, None).unwrap();
+        let acc = deform_by(&map, &line, Some(1e-3)).unwrap();
+        assert_eq!(fast.levels, 0);
+        assert!(fast.deviation > 0.05, "{}", fast.deviation);
+        assert!(acc.levels > 0 && acc.deviation <= 1e-3, "{acc:?}");
+        let Geometry::Curve(c) = &acc.geometry else {
+            panic!()
+        };
+        assert_eq!(c.order, 2, "degree kept");
+        assert!(c.cvs.len() / 4 > 2, "refined");
+        // A surface refines in both directions.
+        let srf = Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: crate::document::NurbsSurface {
+                    order: [2, 2],
+                    count: [2, 2],
+                    knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+                    // z = x / 4: the cage's Z weight varies along the surface.
+                    cvs: vec![
+                        0.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 1.0, 4.0, 0.0, 1.0, 1.0, 4.0, 2.0, 1.0,
+                        1.0,
+                    ],
+                    rational: false,
+                },
+                planar: true,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        };
+        let f = deform_by(&map, &srf, None).unwrap();
+        let s = deform_by(&map, &srf, Some(1e-3)).unwrap();
+        assert!(
+            s.levels > 0 && s.deviation <= 1e-3 && s.deviation < f.deviation,
+            "{s:?}"
+        );
+    }
+
+    /// Region weights: Local is the smoothstep of the distance past `radius` from the
+    /// cage; Other/Sphere its square (DERIVED from the reference samples at x = 5).
+    #[test]
+    fn region_weights_follow_the_falloff_laws() {
+        let cage = Cage::from_line([0.0; 3], [10.0, 0.0, 0.0], 1, 2).unwrap();
+        let local = Influence {
+            kind: RegionKind::Local,
+            points: Vec::new(),
+            radius: 1.0,
+            falloff: 1.0,
+        };
+        let w = |i: &Influence, p: P3| i.weight(&cage, p);
+        assert_eq!(w(&local, [5.0, 1.0, 0.0]), 1.0);
+        assert!((w(&local, [5.0, 1.5, 0.0]) - 0.5).abs() < 1e-12);
+        assert!((w(&local, [5.0, 1.9, 0.0]) - 0.028).abs() < 1e-9);
+        assert_eq!(w(&local, [5.0, 2.0, 0.0]), 0.0);
+        assert_eq!(w(&local, [-1.0, 0.0, 0.0]), 1.0, "within radius of the end");
+        let sphere = Influence {
+            kind: RegionKind::Sphere,
+            points: vec![[5.0, 0.0, 0.0]],
+            radius: 1.0,
+            falloff: 1.0,
+        };
+        assert!((w(&sphere, [5.0, 1.5, 0.0]) - 0.25).abs() < 1e-12);
+        assert_eq!(w(&sphere, [11.0, 0.0, 0.0]), 0.0);
+        let cyl = Influence {
+            kind: RegionKind::Cylinder,
+            points: vec![[5.0, 0.0, -1.0], [5.0, 0.0, 1.0]],
+            radius: 1.0,
+            falloff: 1.0,
+        };
+        assert_eq!(w(&cyl, [5.0, 0.5, 0.0]), 1.0);
+        assert!((w(&cyl, [5.0, 1.5, 0.0]) - 0.25).abs() < 1e-12);
+        assert_eq!(w(&cyl, [5.0, 0.0, 3.0]), 0.0);
+        let bx = Influence {
+            kind: RegionKind::Box,
+            points: vec![[4.0, -1.0, -1.0], [6.0, 1.0, 1.0]],
+            radius: 0.0,
+            falloff: 1.0,
+        };
+        assert_eq!(w(&bx, [5.0, 0.0, 0.0]), 1.0);
+        assert!((w(&bx, [5.0, 1.5, 0.0]) - 0.25).abs() < 1e-12);
+        // The map: half the displacement at w = 0.5.
+        let mut lat = cage.rest_points();
+        lat[1][1] += 2.0;
+        let m = point_map(&cage, &lat, &local);
+        let full = cage.deform(&lat, [5.0, 1.5, 0.0]);
+        let half = m([5.0, 1.5, 0.0]);
+        close(half, [5.0, 1.5 + 0.5 * (full[1] - 1.5), 0.0]);
+        close(m([5.0, 2.5, 0.0]), [5.0, 2.5, 0.0]);
+    }
+
+    /// Region to edit: Local asks radius and falloff, Other a region type and its picks;
+    /// the binding stores them, and a Local edit moves a nearby point partially.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn local_and_other_regions_are_prompted_stored_and_applied() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Point\nw5,1.5,0\n");
+        let pt = a.scene.doc.objects.last().unwrap().id_string();
+        typed(
+            &mut a,
+            &format!("CageEdit\n{pt}\n\nLine\nw0,0,0\nw10,0,0\n"),
+        );
+        assert_eq!(last(&a), "Cage parameters ( PointCount=4  Degree=3 ):");
+        typed(&mut a, "PointCount=2\nDegree=1\n\n");
+        assert_eq!(
+            last(&a),
+            "Region to edit <Global> ( Global  Local  Other ):"
+        );
+        typed(&mut a, "Local\n");
+        assert_eq!(last(&a), "Radius <1>:");
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Falloff distance <1>:");
+        typed(&mut a, "\n");
+        let cage = a.scene.doc.objects.last().unwrap();
+        let (cage_name, cage_id) = (cage.id_string(), cage.id);
+        let s = settings_of(&a, &cage_name);
+        assert_eq!(s.influence.kind, RegionKind::Local);
+        assert_eq!((s.influence.radius, s.influence.falloff), (1.0, 1.0));
+        // Lift the end control point by 2 in Y: the point gets half the displacement.
+        a.sel_points = vec![(cage_id, 1)];
+        a.move_points(&crate::geom::translation([0.0, 2.0, 0.0]))
+            .unwrap();
+        let o = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == pt)
+            .unwrap();
+        let Geometry::Point(p) = o.geometry else {
+            panic!()
+        };
+        close(p, [5.0, 2.0, 0.0]);
+        // Other -> Sphere with its picks.
+        typed(&mut a, "Point\nw5,0,0\n");
+        let pt2 = a.scene.doc.objects.last().unwrap().id_string();
+        a.scene.selected.clear();
+        a.sel_points.clear();
+        typed(
+            &mut a,
+            &format!("CageEdit\n{pt2}\n\nLine\nw0,0,0\nw10,0,0\n\nOther\n"),
+        );
+        assert_eq!(
+            last(&a),
+            "Region type <Sphere> ( Sphere  Cylinder  Box ):",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Center of sphere:");
+        assert!(a.cagec_wants_point());
+        typed(&mut a, "w5,0,0\n2\n0.5\n");
+        let cage2 = a.scene.doc.objects.last().unwrap().id_string();
+        let s = settings_of(&a, &cage2);
+        assert_eq!(s.influence.kind, RegionKind::Sphere);
+        assert_eq!(s.influence.points, vec![[5.0, 0.0, 0.0]]);
+        assert_eq!((s.influence.radius, s.influence.falloff), (2.0, 0.5));
+        reset_sticky();
+    }
+
+    /// 3Point: the BoundingBox cage is built in the picked frame (here rotated 90 degrees
+    /// about Z, so its first axis runs along world Y).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn three_point_coordinate_system_frames_the_cage() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Line\nw0,0,0\nw1,3,2\n");
+        let line = a.scene.doc.objects.last().unwrap().id_string();
+        typed(
+            &mut a,
+            &format!("CageEdit\n{line}\n\nBoundingBox\n3Point\n"),
+        );
+        assert_eq!(last(&a), "Origin of coordinate system:");
+        assert!(a.cagec_wants_point());
+        typed(&mut a, "w0,0,0\nw0,1,0\n");
+        assert_eq!(last(&a), "Y axis direction:");
+        // Collinear third point: refused, asked again.
+        typed(&mut a, "w0,5,0\n");
+        assert_eq!(last(&a), "Y axis direction:");
+        typed(&mut a, "w-1,0,0\n");
+        assert!(
+            last(&a).starts_with("Cage parameters ( XPointCount="),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "\n\n");
+        let cage = a.scene.doc.objects.last().unwrap().id_string();
+        let b = parse_binding(&cage_text(&a, &cage)).unwrap();
+        close(b.cage.axes[0], [0.0, 3.0, 0.0]);
+        close(b.cage.axes[1], [-1.0, 0.0, 0.0]);
+        close(b.cage.axes[2], [0.0, 0.0, 2.0]);
+        reset_sticky();
+    }
+
+    /// ObjectPlane is offered only for coplanar captives and frames a 2-D (U/V) cage in
+    /// their plane.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn object_plane_for_coplanar_captives() {
+        reset_sticky();
+        let mut a = app();
+        // A tilted triangle polyline in the plane x = z.
+        typed(&mut a, "Polyline\nw0,0,0\nw2,0,2\nw0,3,0\n\n");
+        let pl = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("CageEdit\n{pl}\n\nBoundingBox\n"));
+        assert_eq!(
+            last(&a),
+            "Coordinate system <World> ( CPlane  World  3Point  ObjectPlane ):"
+        );
+        typed(&mut a, "ObjectPlane\n");
+        assert!(
+            last(&a).starts_with("Cage parameters ( UPointCount="),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "\n\n");
+        let cage = a.scene.doc.objects.last().unwrap().id_string();
+        let b = parse_binding(&cage_text(&a, &cage)).unwrap();
+        assert_eq!(
+            b.cage.counts.iter().filter(|c| **c > 1).count(),
+            2,
+            "a U/V cage"
+        );
+        let n = [1.0 / 2f64.sqrt(), 0.0, -1.0 / 2f64.sqrt()];
+        for ax in b.cage.axes {
+            assert!(dot(ax, n).abs() < 1e-9, "{ax:?} lies in the plane");
+        }
+        reset_sticky();
+    }
+
+    /// An existing cage picked as the control object takes the new captive (one Undo
+    /// step); a picked line is the Line controller; any other object is refused by name.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn existing_cage_or_line_as_control_object() {
+        reset_sticky();
+        let mut a = app();
+        let (_, cage_name, cage_id) = line_cage(&mut a);
+        typed(&mut a, "Line\nw1,1,0.5\nw2,1,0.5\n");
+        let l2 = a.scene.doc.objects.last().unwrap().id_string();
+        let n = a.scene.doc.objects.len();
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n0 = steps(&a);
+        typed(&mut a, &format!("CageEdit\n{l2}\n\n{cage_name}\n"));
+        assert!(last(&a).contains("added to the cage"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), n, "no new cage");
+        assert_eq!(steps(&a), n0 + 1);
+        let b = a.cage_binding_of(cage_id).unwrap();
+        assert_eq!(b.captives.len(), 2);
+        scale_all_x2(&mut a, cage_id);
+        close(cvs(&a, &l2)[1], [4.0, 1.0, 0.5]);
+        // A line as the control object.
+        typed(&mut a, "Point\nw3,0,0\n");
+        let pt = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "Line\nw0,0,0\nw10,0,0\n");
+        let ctl = a.scene.doc.objects.last().unwrap().id_string();
+        a.scene.selected.clear();
+        a.sel_points.clear();
+        typed(&mut a, &format!("CageEdit\n{pt}\n\n{ctl}\n"));
+        assert_eq!(
+            last(&a),
+            "Cage parameters ( PointCount=2  Degree=1 ):",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n\n");
+        let cage = a.scene.doc.objects.last().unwrap().id_string();
+        let b = parse_binding(&cage_text(&a, &cage)).unwrap();
+        close(b.cage.axes[0], [10.0, 0.0, 0.0]);
+        // A point is no control object.
+        a.scene.selected.clear();
+        a.sel_points.clear();
+        typed(&mut a, &format!("CageEdit\n{l2}\n\n{pt}\n"));
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("cannot be a control object yet")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(last(&a).starts_with("Select control object"));
+        typed(&mut a, "\x1b");
+        reset_sticky();
+    }
+
+    /// The controller pick steps show the pick crosshair and a live preview of the
+    /// cage being picked.
+    #[test]
+    fn pick_steps_show_crosshair_and_live_preview() {
+        reset_sticky();
+        let mut a = crate::app::tests::four_views();
+        a.scene.active = 0;
+        let (x, y) = crate::snap::project(&a.scene.views[0].camera, [0.0; 3]).unwrap();
+        typed(&mut a, "Point\nw1,1,0\n");
+        let pt = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("CageEdit\n{pt}\n\n"));
+        assert!(!a.pick_cursor(x, y), "the control prompt picks objects");
+        typed(&mut a, "Rectangle\n");
+        assert!(a.pick_cursor(x, y), "first corner: the crosshair");
+        assert!(a.cagec_preview([2.0, 3.0, 0.0]).is_none());
+        typed(&mut a, "0,0,0\n");
+        let w = a.cagec_preview([2.0, 3.0, 0.0]).expect("rectangle preview");
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].len(), 5);
+        close(w[0][2], [2.0, 3.0, 0.0]);
+        typed(&mut a, "\x1b");
+        typed(&mut a, &format!("CageEdit\n{pt}\n\nBox\n0,0,0\n2,2,0\n"));
+        assert!(a.pick_cursor(x, y), "the height step");
+        let w = a.cagec_preview([0.0, 0.0, 5.0]).expect("box preview");
+        assert_eq!(w.len(), 6, "base, top and four uprights");
+        close(w[1][0], [0.0, 0.0, 5.0]);
+        typed(&mut a, "\x1b");
     }
 }

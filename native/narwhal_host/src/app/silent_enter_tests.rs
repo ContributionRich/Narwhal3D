@@ -62,7 +62,10 @@ fn cageedit_steps_show_in_the_bar_and_options_click() {
     typed(&mut a, "CageEdit\n");
     assert_eq!(
         a.hud.prompt.as_deref(),
-        Some("Select control object ( BoundingBox  Line  Rectangle  Box ):")
+        Some(
+            "Select control object ( BoundingBox  Line  Rectangle  Box  \
+             Deformation=Accurate  PreserveStructure=No  Rigid=No ):"
+        )
     );
     // The option segment is clickable and routes to the session.
     let pieces = crate::ui::prompt_segments(a.hud.prompt.as_deref().unwrap());
@@ -72,7 +75,7 @@ fn cageedit_steps_show_in_the_bar_and_options_click() {
     a.prompt_option_clicked("BoundingBox");
     assert_eq!(
         a.hud.prompt.as_deref(),
-        Some("Coordinate system <World> ( CPlane  World ):")
+        Some("Coordinate system <World> ( CPlane  World  3Point ):")
     );
     a.prompt_option_clicked("CPlane");
     assert!(a
@@ -80,11 +83,11 @@ fn cageedit_steps_show_in_the_bar_and_options_click() {
         .prompt
         .as_deref()
         .unwrap()
-        .starts_with("Cage parameters ( XPointCount=4"));
+        .starts_with("Cage parameters ( UPointCount=4"));
     typed(&mut a, "\n");
     assert_eq!(
         a.hud.prompt.as_deref(),
-        Some("Region to edit <Global> ( Global ):")
+        Some("Region to edit <Global> ( Global  Local  Other ):")
     );
     typed(&mut a, "\n");
     assert!(a.cagec.is_none());
