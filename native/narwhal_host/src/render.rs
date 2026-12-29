@@ -3007,7 +3007,7 @@ fn closed_edge(
     }
 }
 
-/// One owner's outline: its triangles (positions and normals, what the outline reads),
+/// One object's outline: its triangles (positions and normals, what the outline reads),
 /// the edges its own triangles close, and the edges left open (closed by a neighbour or
 /// never), in opening order.
 struct OwnerOutline {
@@ -3032,7 +3032,7 @@ fn owner_groups(owners: &[u32]) -> Vec<(u32, Vec<usize>)> {
 }
 
 /// Per-owner outline edges kept across scene uploads (OURS): a background tessellation
-/// swap changes one solid's triangles, so only that owner's edges are rebuilt; the others
+/// swap changes one solid's triangles, so only that object's edges are rebuilt; the others
 /// are reused after an exact comparison of their triangles. The open edges are then
 /// matched across owners in the scene's order, so a manifold scene's edges equal
 /// [`outline_edges`] over every triangle (MEASURED 200 solids arriving one at a time:
@@ -3050,7 +3050,7 @@ struct OutlineCache {
 }
 
 impl OutlineCache {
-    /// Rebuilds the outline of `groups` (each owner's triangle indices into `tris`, in
+    /// Rebuilds the outline of `groups` (each object's triangle indices into `tris`, in
     /// scene order), reusing every owner whose triangles did not change.
     fn rebuild<'a>(
         &mut self,
@@ -3106,7 +3106,7 @@ impl OutlineCache {
         }
     }
 
-    /// Every outline edge: each owner's own, then those across owners.
+    /// Every outline edge: each object's own, then those across owners.
     fn edges(&self) -> impl Iterator<Item = &OutlineEdge> {
         self.order
             .iter()
@@ -3130,10 +3130,10 @@ enum SelectedOutline {
     Scanned(Vec<OutlineEdge>, [f32; 4]),
 }
 
-/// One selected owner's non-crease outline edges and its colour.
+/// One selected object's non-crease outline edges and its colour.
 type OwnerRim = (Vec<OutlineEdge>, [f32; 4]);
 
-/// The outline edges of each selected owner's triangles, in selection order.
+/// The outline edges of each selected object's triangles, in selection order.
 #[cfg(test)]
 fn selected_outline(
     shaded: &Shaded,
@@ -3148,7 +3148,7 @@ fn selected_outline(
         .collect()
 }
 
-/// [`selected_outline`] per owner (each drawn owner's non-crease edges and colour, in
+/// [`selected_outline`] per owner (each drawn object's non-crease edges and colour, in
 /// selection order), and the triangles it scanned. The triangles are grouped by owner
 /// ONCE: scanning every triangle per selected object was O(triangles x selected) per
 /// upload (MEASURED 200 objects, all selected: ~350 ms per scene upload on the UI

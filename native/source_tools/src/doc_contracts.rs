@@ -1,62 +1,40 @@
 {
-// Text contracts migrated mechanically; surrounding native checks cover assets/links/TOML.
-out.check((readme.lines().collect::<Vec<_>>()).len() < 150,"README remains a short landing page (under 150 lines)");
+// Text contracts of the public 0.5 documentation; surrounding native checks cover assets/links/TOML.
+let version_line = source_version.rsplit_once('.').map_or(source_version, |(line, _)| line);
+let linux_asset = format!("Narwhal_3D-{source_version}-x86_64.AppImage");
+let setup_asset = format!("Narwhal_3D-{source_version}-Windows-x86_64-Setup.exe");
+let zip_asset = format!("Narwhal_3D-{source_version}-Windows-x86_64.zip");
+out.check(readme.lines().count() < 150,"README remains a short landing page (under 150 lines)");
 out.check(has(&readme,"GPL-3.0-or-later"),"README identifies the project GPL license");
 out.check(rx("(?i)early\\s+(?:preview|prerelease|pre-release)",&readme),"README warns that the application is an early preview");
-out.check(rx("View\\W+Theme\\b",&readme),"README explains the View → Theme switch");
-for asset in [format!("Narwhal_3D-{}-x86_64.AppImage",landing_version),format!("Narwhal_3D-{}-Windows-x86_64.exe",landing_version)] {
-out.check(has(&readme_links,format!("https://github.com/ContributionRich/Narwhal3D/releases/download/v{}/{}",landing_version,asset)),format!("README offers a direct Markdown download for {}",asset));
-}
-out.check(!((readme_links).iter().any(|link| link.to_ascii_lowercase().ends_with(".dmg"))),"README offers no unsupported-platform package");
-out.check(!has(&readme,"A Windows build for this line is not published yet"),"README drops the stale Windows not-published statements and 0.4.8 Windows link");
-out.check(!((readme_links).iter().any(|link| has(&link,"/releases/download/") && !has(&link,format!("/v{}/",landing_version)))),"README has no stale release download targets");
-out.check(!has(&readme_images,"docs/readme-command-loft.gif"),"README uses the workspace screenshots rather than the old command GIF");
-out.check(((image_data).len() == 2) && (image_data[0].0 == image_data[1].0),"light/dark screenshots have the same frame dimensions");
-out.check(((image_data).len() == 2) && (image_data[0].1 != image_data[1].1),"light/dark screenshots have different image data, not just metadata");
-for link in ["../STATUS.md","../COMPATIBILITY.md","../ROADMAP.md","gaps.md","../CONTRIBUTING.md","../SUPPORT.md","../SECURITY.md","images/bugreport.png","windows-build.md"] {
+out.check(landing_line == version_line,format!("README download button names the current release line v{version_line}"));
+out.check(has(&readme_links,"https://github.com/ContributionRich/Narwhal3D/releases/latest") && !readme_links.iter().any(|link| has(link,"/releases/download/") || has(link,"/releases/tag/")),"README downloads point at the latest release, never a pinned (retired) asset or tag");
+out.check(!readme_links.iter().any(|link| link.to_ascii_lowercase().ends_with(".dmg")) && rx("(?i)macos[^\\n]*experimental",&readme),"README marks macOS experimental and links no disk image");
+out.check(has(&readme_links,"docs/windows-build.md") && has(&readme_links,"docs/macos-build.md"),"README links the Windows and macOS notes");
+out.check(has(&readme,"Setup.exe") && has(&readme,"Narwhal3D.cmd") && has(&readme,".sha256"),"README explains the Windows installer, portable ZIP and checksums");
+out.check(!has(&readme_images,"docs/readme-command-loft.gif") && README_SCREENSHOTS.iter().all(|i| has(&readme_images,*i) || has(&readme,&format!("src=\"{i}\""))),"README embeds the 0.5 screenshots rather than the old command GIF");
+out.check(image_data.len() == 3 && image_data[0].1 != image_data[1].1 && image_data[1].1 != image_data[2].1 && image_data[0].1 != image_data[2].1,"README screenshots are three different images");
+for link in ["../STATUS.md","../COMPATIBILITY.md","../ROADMAP.md","gaps.md","../CONTRIBUTING.md","../SUPPORT.md","../SECURITY.md","windows-build.md","macos-build.md"] {
 out.check(has(&union(&reference_links,&reference_images),link),format!("technical reference links {}",link));
 }
-out.check(has(&technical_reference,"**Release: 0.4.7.**") && has(&technical_reference,format!("chmod +x Narwhal_3D-{}-x86_64.AppImage",landing_version)) && has(&technical_reference,format!("./Narwhal_3D-{}-x86_64.AppImage",landing_version)) && has(&technical_reference,"Narwhal_3D-0.4.7-Windows-x86_64.zip") && has(&technical_reference,"native startup welcome window"),"technical reference preserves the historical baseline and gives current Linux launch commands");
-out.check(has(&technical_reference,"--version 0.4.7") && has(&technical_reference,"dist/Narwhal_3D-0.4.7-x86_64.AppImage") && has(&technical_reference,"--expected-version 0.4.7") && has(&technical_reference,"The examples below build **0.4.7**") && !has(&technical_reference,"--version 0.4.6") && !has(&technical_reference,"--expected-version 0.4.6"),"technical reference assembly and verification examples target release 0.4.7");
-out.check((["document geometry separate from viewport tessellation","Triangles generated for shaded display are not treated as manufacturing geometry","STEP export refuses geometry that has no exact analytic representation","exact checksum-protected OCCT BReps for every analytic master","some OCCT-created multi-face solids cannot be encoded as exact `.3dm` Breps","It never presents a faceted STEP fallback as exact geometry"]).iter().all(|term| has(&technical_reference,term)),"technical reference retains exact-geometry guarantees and packaged interchange limitations");
-out.check((["GPL-3.0-or-later","THIRD_PARTY_NOTICES","separately licensed open-source components"]).iter().all(|term| has(&technical_reference,term)),"technical reference retains project and third-party license information");
-out.check(has(&status,"**Release: 0.4.7.**") && has(&status,"Narwhal_3D-0.4.7-x86_64.AppImage") && has(&status,"Narwhal_3D-0.4.7-Windows-x86_64.zip") && has(&status,"Final Linux source release gates, including the full suite") && has(&status,"AppDir/extracted-AppImage verification passed") && has(&status,"Package inventory and archive digest were unchanged after acceptance"),"STATUS identifies 0.4.7 and records completed frozen-candidate Linux gates");
-out.check(has(&packaging,"this release is `0.4.7`") && has(&packaging,"Narwhal_3D-0.4.7-x86_64.AppImage") && has(&packaging,"--version 0.4.7") && has(&packaging,"--expected-version 0.4.7") && has(&packaging,"frozen 0.4.7 shipping candidate passed the final sanitized-source and asset gates") && has(&packaging,"Future candidates still require their own gates") && has(&packaging,"does not claim byte-for-byte native build reproducibility"),"packaging guide pins 0.4.7 and distinguishes completed gates from future builds");
-out.check(has(&release_notes,"## 0.4.7 — 2026-10-27\n") && has(&release_notes,"Narwhal_3D-0.4.7-x86_64.AppImage") && has(&release_notes,"Narwhal_3D-0.4.7-Windows-x86_64.zip") && has(&changelog,"## 0.4.6 — 2026-10-24\n") && has(&release_notes,"5a40d6d1eee16b26f4e6b5714862c711cafad797"),"changelog dates release 0.4.7 and preserves historical 0.4.6 provenance");
-out.check((["Loft","SrfPt","CageEdit","Segment/Edge","FilletEdge","Theme and visibility preferences","tooltips","light/dark palette","status bar","Gumball","window-level overlay","CPlane grids","layer colour picker","all six geometry gates","Gumball-created curve extrusions now scale correctly after being displayed","detached exact master without inherited display triangulation","Final Linux source release gates, including the full suite","AppDir/extracted-AppImage verification passed","clean-copy and overlay mutations went RED"]).iter().all(|term| has(&release_notes,term)),"0.4.7 release notes retain feature, fix and validation coverage");
-for (name,text) in [("technical reference",technical_reference.as_str()),("STATUS",status.as_str()),("packaging guide",packaging.as_str()),("changelog",release_notes)] {
-let lower=text.to_lowercase();
-out.check(has(&lower,"0.4.7 appimage has been built and its inventory verified") && has(&lower,"290 bundled elfs") && has(&lower,"glibc 2.28") && has(&lower,"glibc 2.35") && has(&lower,"glibc 2.43") && has(&lower,"must not ship"),format!("{} records measured Linux portability and excludes development binaries",name));
+out.check(has(&technical_reference,"extremely early prerelease"),"technical reference keeps the early-prerelease warning");
+out.check((["document geometry separate from viewport tessellation","Triangles generated for shaded display","STEP export refuses"]).iter().all(|term| has(&technical_reference,term)),"technical reference retains exact-geometry guarantees");
+out.check((["GPL-3.0-or-later","THIRD_PARTY_NOTICES"]).iter().all(|term| has(&technical_reference,term)),"technical reference retains project and third-party license information");
+out.check(has(&status,&format!("Version {version_line} is")) && (["AppImage","installer and portable ZIP","experimental","not code-signed","Not implemented"]).iter().all(|t| has(&status,t)),"STATUS names the release line, every platform package and its limits");
+out.check(has(&changelog,&format!("\n## {source_version}\n")) && has(&changelog,&format!("{version_line} is a fresh start")) && has(&release_notes,&format!("does not update itself to {version_line}")),"changelog opens with the current release and its upgrade note");
+out.check(has(&changelog,"## 0.4.15 — 2026-11-28\n") && !has(&changelog,"/releases/tag/v0.4") && !has(&changelog,"/releases/download/v0.4"),"changelog keeps 0.4.x history without links to retired releases");
+out.check([&linux_asset,&setup_asset,&zip_asset].iter().all(|a| has(&notes,a.as_str())) && has(&notes,".sha256") && has(&notes,"not code-signed") && has(&notes,&format!("will not update itself to {version_line}")),format!("{release_notes_path} names the updater-matched assets, checksums and limits"));
+out.check(has(&releasing,"Narwhal_3D-VERSION-Windows-x86_64-Setup.exe") && has(&releasing,"Narwhal_3D-VERSION-Windows-x86_64.zip") && !has(&releasing,"-exact.zip") && !has(&releasing,"-exact-Setup.exe"),"release procedure uses the asset names the updater matches");
+out.check(has(&packaging,"exact,dialogs") && has(&packaging,"GLIBC 2.35") && has(&packaging,"RELEASING.md"),"packaging guide pins the release host features and the glibc ceiling");
+out.check(has(&windows_guide,"Setup.exe") && has(&windows_guide,"Narwhal3D.cmd") && has(&windows_guide,"exact,dialogs") && has(&windows_guide,"not code-signed"),"Windows guide covers installer, portable ZIP, release host and signing");
+out.check(has(&macos_guide,"experimental") && has(&macos_guide,"ad-hoc") && has(&macos_guide,"not ours to redistribute"),"macOS guide is experimental, ad-hoc signed and keeps the SDK private");
+for (name,text) in [("README",readme.as_str()),("STATUS",status.as_str()),("technical reference",technical_reference.as_str()),("packaging guide",packaging.as_str()),("release procedure",releasing.as_str()),("Windows guide",windows_guide.as_str()),("release notes",notes.as_str())] {
+out.check(!rx("(?i)\\bblender\\b|frozen on the `?0\\.4",text),format!("{name} describes the native app, not the retired 0.4 runtime or version cap"));
 }
-out.check(has(&technical_reference,"extremely early prerelease") && has(&technical_reference,"on the `0.5.x` line") && !has(&technical_reference,"frozen on the `0.4.x` line"),"technical reference pins the owner-required early-prerelease 0.5.x release line");
 out.check(((1..11).collect::<Vec<_>>()).iter().all(|phase| has(&roadmap,format!("## Phase {} ",phase))),"the outcome roadmap contains all ten ordered phases");
 out.check(has(&roadmap,"Stable-release gates") && has(&roadmap,"Exact manufacturing geometry"),"the roadmap pins release and manufacturing-geometry gates");
 out.check((["Complete","Partial","Missing","Deferred"]).iter().all(|term| has(&gaps,term)),"the gaps inventory defines honest status categories");
 out.check((["Curve creation","Surface creation and editing","Solids and B-rep topology","Mesh domain","SubD domain","Drafting and layouts","UI and accessibility","Performance and reliability","Import, export, and print","Platform and packaging"]).iter().all(|section| has(&gaps,section)),"the gaps inventory spans the full product scope");
 out.check((["bug.yml","command.yml","ui.yml","performance.yml","import-export.yml","feature.yml","config.yml"]).iter().all(|p|form_names.contains(*p)),"focused GitHub issue forms and template configuration are present");
-out.check((cross_platform_forms).iter().all(|name| has(&form_text[*name],"AppImage") && has(&form_text[*name],"Windows portable ZIP")) && !has(&form_text["bug.yml"],"0.2.0 AppImage"),"runtime issue forms accept Linux, Windows, and source reports");
-out.check(has(&windows_guide,"0.4.7 Windows x86_64 portable ZIP") && has(&windows_guide,"Narwhal_3D-0.4.7-Windows-x86_64.zip") && has(&windows_guide,"native startup welcome window") && has(&windows_guide,"windows-release assemble-exact") && !has(&windows_guide,"-NarwhalRevision $Revision") && !has(&windows_guide,"-Version 0.4.6") && has(&windows_guide,"## Platform limitations") && has(&windows_guide,"shipping 0.4.7 ZIP passed those gates") && has(&windows_guide,"not a claim of a fresh full runtime compile") && has(&windows_guide,"7,705-file package inventory restored") && has(&windows_guide,"Neither driver DLL is in the shipping ZIP") && has(&windows_guide,"that result does not certify a newly assembled candidate"),"Windows guide records verified runtime reuse, acceptance and exact inventory restoration");
-for (name,text) in [("technical reference",technical_reference.as_str()),("STATUS",status.as_str()),("Windows guide",windows_guide.as_str()),("changelog",release_notes)] {
-let lower=text.to_lowercase();
-out.check(has(&lower,"engineering build completed using a verified, unchanged native runtime") && has(&lower,"directory and zip verifiers passed") && has(&lower,"actual extracted-final-zip winboat acceptance passed") && has(&lower,"all six representation gates") && has(&lower,"unsigned") && has(&lower,"portable") && has(&lower.replace("**",""),"early preview") && has(&lower,"physical-gpu acceptance") && has(&lower,"file associations"),format!("{} records independent Windows acceptance without dropping preview limitations",name));
-out.check(has(&lower,"temporary mesa llvmpipe software rendering") && has(&lower.replace("**",""),"not physical-gpu certification") && has(&lower,"temporary driver was removed") && has(&lower,"package inventory restored"),format!("{} distinguishes real VM GUI acceptance from physical-GPU certification",name));
-}
-for (name,text) in [("technical reference",technical_reference.as_str()),("STATUS",status.as_str()),("packaging guide",packaging.as_str()),("changelog",release_notes)] {
-let lower=text.to_lowercase();
-out.check(has(&lower,"pristine ubuntu-desktop") || has(&lower,"pristine ubuntu desktop"),format!("{} retains the untested clean-Ubuntu limitation",name));
-out.check(has(&lower,"optional gpu-backend") || has(&lower,"optional gpu backend"),format!("{} retains optional GPU-backend limitations",name));
-out.check(has(&lower,"unsigned") && has(&lower,"full suite"),format!("{} records full Linux source gates without implying a signed AppImage",name));
-}
-for (name,text,size,digest) in [("technical reference Linux",technical_reference.as_str(),"437,832,184","6097aa60cdc8702e59370f83b66d13a6de42da2c3b10c0a4cc3cded753cd67a9"),("technical reference Windows",technical_reference.as_str(),"355,197,176","23015f7338358f7fd62fcabada325bd615d06f0eb9f0898cac3279d0eb638290"),("packaging guide",packaging.as_str(),"437,832,184","6097aa60cdc8702e59370f83b66d13a6de42da2c3b10c0a4cc3cded753cd67a9"),("Windows guide",windows_guide.as_str(),"355,197,176","23015f7338358f7fd62fcabada325bd615d06f0eb9f0898cac3279d0eb638290")] {
-out.check(has(&text,size) && has(&text,format!("`{}`",digest)),format!("{} pins the shipping asset size and SHA-256",name));
-}
-for (name,text) in [("technical reference",technical_reference.as_str()),("STATUS",status.as_str()),("changelog",release_notes)] {
-out.check((["24/24","184/194","112/112"]).iter().all(|term| has(text,term)),format!("{} records actual Windows Gumball, preferences and overlay counts",name));
-}
-out.check((["24/24","184 checks","194 checks","112/112","47/47","28/28","Mesa 26.2.4 llvmpipe","OpenGL 4.6","fresh-process write/reopen"]).iter().all(|term| has(&windows_guide,term)),"Windows guide retains the measured extracted-package acceptance detail");
-for (name,text) in [("technical reference",technical_reference.as_str()),("STATUS",status.as_str()),("packaging guide",packaging.as_str()),("Windows guide",windows_guide.as_str()),("changelog",release_notes)] {
-out.check(!(rx("Narwhal_3D-0\\.4\\.6-(?:x86_64\\.AppImage|Windows-x86_64\\.zip)",text)) && !has(&text,"0.4.7 is in preparation") && !has(&text,"0.4.7` is in preparation") && !has(&text,"0.4.7 in preparation") && !has(&text,"0.4.7 — pending release") && !has(&text.to_lowercase(),"no 0.4.7 assets are available yet") && !((["full windows compile and extracted-zip validation are pending","no new windows validation pass is claimed","full tests are still required after the metadata freeze","publication waits for","remain publication gates after the metadata freeze","publishing 0.4.7 remains gated","physical-gpu/real-window acceptance"]).iter().any(|stale| has(&text.to_lowercase(),stale))),format!("{} has no stale asset filenames or pending-release framing",name));
-out.check(has(&text,"94534c954dc77f1f1d22f2be6064bedcc8cd1f5b") && has(&text,"1793144099") && has(&text,"asset-build revision") && has(&text,"documentation follow-up"),format!("{} separates frozen asset source/epoch from the documentation follow-up",name));
-}
-
+out.check((cross_platform_forms).iter().all(|name| has(&form_text[*name],"AppImage") && has(&form_text[*name],"Windows portable ZIP")),"runtime issue forms accept Linux, Windows, and source reports");
 }
