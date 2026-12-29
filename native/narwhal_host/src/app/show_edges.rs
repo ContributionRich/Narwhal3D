@@ -297,7 +297,11 @@ mod tests {
             typed(&mut a, "Box\n0,0,0\n2,2,0\n3\n");
             a.scene.selected = vec![0];
             typed(&mut a, "ShowEdges\n");
-            assert!(last(&a).contains("has no exact shape"), "{:?}", said(&a));
+            assert!(
+                last(&a).contains("need a native host built with the `exact` feature"),
+                "{:?}",
+                said(&a)
+            );
             return;
         }
         typed(&mut a, "Circle\n0,0,0\n2\n");

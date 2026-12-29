@@ -266,6 +266,9 @@ pub fn fill_holes(vertices: &[V3], triangles: &[[u32; 3]]) -> Result<Filling, Un
     Ok(out)
 }
 
+/// The triangles that fill one hole, or why the hole stays open.
+pub type Filled = Result<Vec<[u32; 3]>, Open>;
+
 /// FillMeshHole: fills only the hole whose border has the edge from vertex `edge[0]` to
 /// `edge[1]` (either way round; vertices at equal coordinates are one corner). `Ok(None)`:
 /// that edge is not on a hole's border.
@@ -273,7 +276,7 @@ pub fn fill_hole(
     vertices: &[V3],
     triangles: &[[u32; 3]],
     edge: [u32; 2],
-) -> Result<Option<Result<Vec<[u32; 3]>, Open>>, Unclear> {
+) -> Result<Option<Filled>, Unclear> {
     let (place, mesh) = prepared(vertices, triangles)?;
     let Some(e) = edge
         .iter()
