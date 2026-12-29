@@ -378,7 +378,7 @@ fn sublayer_stored_before_its_parent_in_the_opened_file_keeps_the_parent() {
     }
     let s = Scratch::new("bl-child-first-file");
     let src = fixture(&s);
-    let mut doc = Document::open_3dm(&src).unwrap();
+    let doc = Document::open_3dm(&src).unwrap();
     let template = doc.layers()[0].clone();
     let mut doc = Document::open_3dm(&src).unwrap();
     let (p, c) = (
