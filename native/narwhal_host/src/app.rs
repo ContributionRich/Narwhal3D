@@ -4078,6 +4078,19 @@ impl App {
             .prompt()
             .map(str::to_string)
             .or_else(|| self.session_prompt());
+        // Host sessions (RotateCamera, CageEdit, layer and viewport commands...) post
+        // their question as a console line. While one runs, that newest line IS the
+        // live prompt: it moves to the prompt row so its options are clickable chips
+        // like every other command's (the old app had one prompt renderer for all).
+        self.hud.prompt_from_history = false;
+        if self.hud.prompt.is_none() && self.hud.cmd.active {
+            if let Some(last) = self.hud.cmd.transcript().last() {
+                if ui::looks_like_prompt(last) {
+                    self.hud.prompt = Some(last.clone());
+                    self.hud.prompt_from_history = true;
+                }
+            }
+        }
         #[cfg(test)]
         if let Some(p) = &self.hud.prompt {
             if self.prompts_seen.last() != Some(p) {
@@ -7137,6 +7150,9 @@ impl App {
         self.hud.status_tip = None;
         self.hud.hover_menu_pane = None;
         self.hud.hover_title_arrow = None;
+        self.hud.hover_option = None;
+        self.hud.pressed_option = None;
+        self.hud.hover_status_pane = None;
         let _ = self.chrome_input(ChromeInput::PointerMove {
             x: -1.0e6,
             y: -1.0e6,
@@ -7150,8 +7166,15 @@ impl App {
     /// Any mouse button went down: today's status-pane tooltip goes and stays away
     /// while the pointer remains on that pane.
     pub fn pointer_pressed(&mut self) -> Changed {
+        // A press on a prompt option shows it pressed until the click lands.
+        let pressed = self.hud.hover_option.clone();
+        let option_changed = pressed != self.hud.pressed_option;
+        self.hud.pressed_option = pressed;
         let Some((x, y)) = self.hud.status_tip.take() else {
-            return Changed::default();
+            return Changed {
+                redraw: option_changed,
+                ..Default::default()
+            };
         };
         self.hud.status_tip_dismissed = self.hud.status_pane_at(x, y, self.width, self.height);
         Changed {
@@ -7183,6 +7206,18 @@ impl App {
         }
         self.hud.hover_menu_pane = menu_pane;
         self.hud.hover_title_arrow = arrow;
+        if pane != self.hud.hover_status_pane {
+            c.redraw = true;
+            self.hud.hover_status_pane = pane.clone();
+        }
+        let opt = self.hud.option_at(x, y, self.width, self.height);
+        if opt != self.hud.hover_option {
+            c.redraw = true;
+            if opt.is_none() {
+                self.hud.pressed_option = None;
+            }
+            self.hud.hover_option = opt;
+        }
         if pane != self.hud.status_tip_dismissed {
             self.hud.status_tip_dismissed = None;
         }
@@ -8144,8 +8179,18 @@ impl App {
                 ..Default::default()
             },
             Click::Option(tok) => {
-                let step = self.runner.feed(Input::Text(&tok));
-                self.log(step)
+                self.hud.pressed_option = None;
+                if self.runner.prompt().is_some() {
+                    let step = self.runner.feed(Input::Text(&tok));
+                    self.log(step)
+                } else {
+                    // A host session's prompt (CageEdit, camera, layer...): the click
+                    // is the token typed at that prompt plus Enter, so every option
+                    // list the user sees answers a click the same way.
+                    self.hud.cmd.clear();
+                    self.hud.cmd.paste(&tok);
+                    return self.key(Key::Ret, 0, "");
+                }
             }
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
@@ -9785,6 +9830,38 @@ pub(crate) mod tests {
         let mut a = App::new(scene, Mode::Shaded, H);
         a.hud.encode(W, H, &mut mono).unwrap();
         a
+    }
+
+    #[test]
+    fn a_session_prompt_option_is_a_chip_that_hovers_presses_and_applies() {
+        let mut a = app();
+        typed(&mut a, "RotateCamera\n");
+        let p = a.hud.prompt.clone().unwrap_or_default();
+        assert!(p.starts_with("Rotate the camera ( Down"), "{p}");
+        let mut at = None;
+        'scan: for yi in 0..H {
+            for xi in (0..W).step_by(2) {
+                let (x, y) = (xi as f64, yi as f64);
+                if a.hud.option_at(x, y, W, H).as_deref() == Some("Down") {
+                    at = Some((x + 2.0, y));
+                    break 'scan;
+                }
+            }
+        }
+        let (x, y) = at.expect("Down is a clickable option");
+        let before = format!("{:?}", a.scene.camera().rotation);
+        let plain = a.hud.encode(W, H, &mut mono).unwrap();
+        assert!(a.cursor(x, y).redraw);
+        assert_eq!(a.hud.hover_option.as_deref(), Some("Down"));
+        let hovered = a.hud.encode(W, H, &mut mono).unwrap();
+        assert_ne!(plain, hovered, "hover must change the drawing");
+        assert!(a.pointer_pressed().redraw);
+        assert_eq!(a.hud.pressed_option.as_deref(), Some("Down"));
+        let pressed = a.hud.encode(W, H, &mut mono).unwrap();
+        assert_ne!(pressed, hovered, "pressed must differ from hovered");
+        a.click(x, y);
+        assert_eq!(a.hud.pressed_option, None);
+        assert_ne!(format!("{:?}", a.scene.camera().rotation), before);
     }
 
     pub(crate) fn typed(a: &mut App, s: &str) {
