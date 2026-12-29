@@ -10,7 +10,7 @@
 //! one direction, U/V for two, X/Y/Z for three) -> `Region to edit` (Global Local Other).
 //! The cage frame, lattice and affine detection are `pure_core::cage`, and the controller
 //! axes are command_core's `cage_session` (`ControllerModeV1`). The cage is a degree-1
-//! polyline whose vertices are the lattice points in serpentine order, carrying its
+//! polyline whose vertices are the lattice points in serpentine order (a flat cage: a NURBS surface), carrying its
 //! binding as object user text (`Narwhal3D:Cage`), created as ONE Undo step.
 //!
 //! The binding is stored as today's app stores it: a JSON object (`origin`, `axes`,
@@ -36,8 +36,13 @@
 //!   knots exactly (knot insertion) until the measured deviation from the exact
 //!   deformation is within the model tolerance (or a refinement limit is reached). The
 //!   history names the route and reports the measured maximum deviation. Trimmed
-//!   surfaces, polysurfaces and solids are refused by name under a non-affine edit and
-//!   nothing moves (Rigid=Yes moves them exactly). Nothing is ever faceted.
+//!   surfaces, polysurfaces and solids (an exact recipe, or an OCCT master kept in the
+//!   binding as `rest.master`) take the exact OCCT route of `crate::cage_exact`:
+//!   converted to NURBS, poles mapped, faces, trims and edges kept, refused by name
+//!   unless valid (and airtight when the rest copy was). Nothing is ever faceted.
+//!
+//! A flat (2-D) cage is a real NURBS surface (`surface_cage`), a 1-D or 3-D cage the
+//! serpentine polyline; both carry the same binding.
 //!
 //! Regions (influence weight w, the displacement scaled by w): Global w = 1 (points
 //! outside the cage stay -- OURS, no extrapolation); Local w = 1 within `radius` of the
@@ -69,12 +74,11 @@ pub(crate) const CAGE_KEY: &str = "Narwhal3D:Cage";
 pub(crate) const CAGE_DEFORM_KEY: &str = "Narwhal3D:CageDeformation";
 const CAGE_AFFINE_VALUE: &str = "affine";
 const LIMITATION: &str = "Global leaves points outside the cage where they are; a \
-                          non-affine edit approximates curves and surfaces (deviation \
-                          reported) and moves solids only with Rigid=Yes.";
-const NON_AFFINE: &str = "CageEdit: this cage edit is not an affine map of the cage, so \
-                          deforming a solid, polysurface or trimmed surface would need an \
-                          approximation (not implemented yet; Rigid=Yes moves it \
-                          exactly); nothing was moved";
+                          non-affine edit maps control points, so it approximates curves, \
+                          surfaces and solids (deviation reported).";
+const NON_AFFINE: &str = "CageEdit: deforming a polysurface or trimmed surface without \
+                          an exact master by a non-affine cage edit is not implemented yet \
+                          (Rigid=Yes moves it exactly); nothing was moved";
 const CONTROLLERS: [Ctl; 4] = [Ctl::BoundingBox, Ctl::Line, Ctl::Rectangle, Ctl::Box];
 const PARAMS: [&str; 6] = [
     "XPointCount",
@@ -555,12 +559,16 @@ fn bbox_center(pts: &[P3]) -> P3 {
     [0, 1, 2].map(|i| 0.5 * (lo[i] + hi[i]))
 }
 
-/// The cage binding as stored on the cage polyline (`cage._build_cage_from_frame`).
+/// One bound captive: (id, rest archive, exact master of a recipe-less rest copy).
+pub(crate) type Captive = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// The cage binding as stored on the cage object (`cage._build_cage_from_frame`).
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
     pub cage: Cage,
-    /// (captive id, its rest archive when the binding carries one).
-    pub captives: Vec<(String, Option<Vec<u8>>)>,
+    /// (captive id, its rest archive when the binding carries one, and the exact OCCT
+    /// master of a rest copy that has no recipe -- OURS `rest.master`, BinTools base64).
+    pub captives: Vec<Captive>,
     pub settings: Settings,
     /// The binding text as stored, kept byte for byte when the cage is edited.
     pub text: String,
@@ -595,8 +603,13 @@ pub(crate) fn binding_json(
     let j = |v: serde_json::Value| v.to_string();
     let rest = |v: &serde_json::Value| {
         format!(
-            "{{\"version\": {}, \"archive3dm\": {}, \"opennurbs\": {}, \"data\": {}}}",
-            v["version"], v["archive3dm"], v["opennurbs"], v["data"]
+            "{{\"version\": {}, \"archive3dm\": {}, \"opennurbs\": {}, \"data\": {}{}}}",
+            v["version"],
+            v["archive3dm"],
+            v["opennurbs"],
+            v["data"],
+            v.get("master")
+                .map_or(String::new(), |m| format!(", \"master\": {m}"))
         )
     };
     let list = |v: serde_json::Value| j(v).replace(',', ", ");
@@ -695,7 +708,12 @@ pub(crate) fn parse_binding(text: &str) -> Option<Binding> {
         .iter()
         .filter_map(|c| {
             let id = c.get("id")?.as_str()?.to_string();
-            Some((id, c.get("rest").and_then(decode_rest)))
+            let rest = c.get("rest");
+            let master = rest.and_then(|r| r.get("master")?.as_str()).and_then(|m| {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.decode(m).ok()
+            });
+            Some((id, rest.and_then(decode_rest), master))
         })
         .collect();
     Some(Binding {
@@ -985,6 +1003,37 @@ pub(crate) fn deform_by(
     }
 }
 
+/// The non-affine cage edit of an exact solid, polysurface or trimmed surface by the
+/// exact OCCT route ([`crate::cage_exact`]). OURS: PreserveStructure=Yes keeps every
+/// degree; otherwise surfaces and edges are raised exactly to degree 3 first so a flat
+/// face bends smoothly, and Accurate also refines by exact knot insertion until the
+/// measured deviation is within the model tolerance (or [`REFINE_LEVELS`]).
+#[cfg(feature = "exact")]
+fn exact_cage_route(
+    source: &crate::exact::Source,
+    map: &dyn Fn(P3) -> P3,
+    set: &Settings,
+    tol: f64,
+) -> Result<(Geometry, f64), String> {
+    let degree = if set.preserve { 1 } else { 3 };
+    let refine = (set.accurate && !set.preserve).then_some(tol);
+    let d = crate::cage_exact::cage_deform(source, map, degree, refine, REFINE_LEVELS as i32)?;
+    Ok((
+        Geometry::Solid(crate::exact::Source::Master(d.bytes)),
+        d.deviation,
+    ))
+}
+
+#[cfg(not(feature = "exact"))]
+fn exact_cage_route(
+    _: &crate::exact::Source,
+    _: &dyn Fn(P3) -> P3,
+    _: &Settings,
+    _: f64,
+) -> Result<(Geometry, f64), String> {
+    Err("deforming an exact solid by a non-affine cage edit needs the exact build".into())
+}
+
 /// [`deform_by`] with the Global cage map and no refinement (Fast).
 #[cfg(test)]
 pub(crate) fn approx_deform(
@@ -1003,6 +1052,101 @@ fn m16(a: &[[f64; 4]; 3]) -> [f64; 16] {
     }
     m[15] = 1.0;
     m
+}
+
+/// The two active lattice directions of a flat (2-D) cage, or None.
+fn flat_dirs(cage: &Cage) -> Option<[usize; 2]> {
+    let a: Vec<usize> = (0..3).filter(|d| cage.counts[*d] > 1).collect();
+    (a.len() == 2).then(|| [a[0], a[1]])
+}
+
+/// OURS: a 2-D cage (flat captives, the Rectangle controller) is a real NURBS SURFACE
+/// whose control point (i, j) is the lattice point i along its first active direction
+/// and j along its second, with the cage's own degrees and clamped uniform knots
+/// (`pure_core::cage` knots without their end knots, the openNURBS convention). At rest
+/// it is exactly the flat cage rectangle (B-splines reproduce the Greville rest
+/// lattice's linear field); edited, it is the very surface its flat captives follow.
+fn surface_cage(cage: &Cage, lat: &[P3]) -> Option<Geometry> {
+    let [a, b] = flat_dirs(cage)?;
+    let knots = |d: usize| -> Vec<f64> {
+        let (n, p) = (cage.counts[d], cage.degrees[d]);
+        let spans = n - p;
+        let mut k = vec![0.0; p];
+        k.extend((1..spans).map(|i| i as f64 / spans as f64));
+        k.extend(std::iter::repeat_n(1.0, p));
+        k
+    };
+    let (na, nb) = (cage.counts[a], cage.counts[b]);
+    let mut cvs = Vec::with_capacity(4 * na * nb);
+    for i in 0..na {
+        for j in 0..nb {
+            let mut ijk = [0usize; 3];
+            ijk[a] = i;
+            ijk[b] = j;
+            let p = lat[cage.index(ijk[0], ijk[1], ijk[2])];
+            cvs.extend_from_slice(&[p[0], p[1], p[2], 1.0]);
+        }
+    }
+    Some(Geometry::Brep {
+        faces: vec![crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: [cage.degrees[a] + 1, cage.degrees[b] + 1],
+                count: [na, nb],
+                knots: [knots(a), knots(b)],
+                cvs,
+                rational: false,
+            },
+            planar: false,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        }],
+        edges: Vec::new(),
+    })
+}
+
+/// The cage object's control points (homogeneous): a polyline's CVs, or a surface
+/// cage's.
+fn cage_cvs_mut(g: &mut Geometry) -> Option<&mut Vec<f64>> {
+    match g {
+        Geometry::Curve(c) => Some(&mut c.cvs),
+        Geometry::Brep { faces, edges } if crate::authority::surface_object(faces, edges) => {
+            Some(&mut faces[0].surface.cvs)
+        }
+        _ => None,
+    }
+}
+
+/// The lattice (index order) read back from the cage object: a polyline's vertices
+/// in serpentine order, or a surface cage's control points (see [`surface_cage`]).
+fn cage_lattice(cage: &Cage, g: &Geometry) -> Result<Vec<P3>, String> {
+    let lost = || "CageEdit: the cage has lost points; it cannot drive its captives".to_string();
+    let mut g = g.clone();
+    let surface = matches!(g, Geometry::Brep { .. });
+    let verts = dehom(
+        cage_cvs_mut(&mut g).ok_or("CageEdit: the cage is no longer a polyline or a surface")?,
+    );
+    if !surface {
+        return lattice(cage, &verts);
+    }
+    let [a, b] = flat_dirs(cage).ok_or_else(lost)?;
+    if verts.len() != cage.counts[a] * cage.counts[b] {
+        return Err(lost());
+    }
+    let mut out = cage.rest_points();
+    for (k, v) in verts.iter().enumerate() {
+        let mut ijk = [0usize; 3];
+        ijk[a] = k / cage.counts[b];
+        ijk[b] = k % cage.counts[b];
+        out[cage.index(ijk[0], ijk[1], ijk[2])] = *v;
+    }
+    Ok(out)
+}
+
+fn dehom(cvs: &[f64]) -> Vec<P3> {
+    cvs.chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect()
 }
 
 /// The lattice (index order) read back from the cage polyline's vertices.
@@ -1855,17 +1999,19 @@ impl App {
             let ho = doc
                 .object(narwhal_host_document::Id(o.id))
                 .ok_or("no document object")?;
-            if ho.master.is_some() && ho.geometry.recipe().is_none() {
-                return Err(format!(
-                    "{name:?} is an exact solid without a recipe, so a cage could not \
-                     rebuild it exactly from its rest copy (not implemented yet). \
-                     Nothing was created."
-                ));
-            }
             let rest = doc
                 .geometry_archive(narwhal_host_document::Id(o.id))
                 .map_err(|e| e.to_string())?;
-            captives.push((name.clone(), encode_rest(&rest)?));
+            let mut entry = encode_rest(&rest)?;
+            // An exact master with no recipe (a joined polysurface, a trimmed surface):
+            // its rest copy carries the master itself, so it rebuilds exactly (OURS).
+            if let (Some(m), None) = (&ho.master, ho.geometry.recipe()) {
+                use base64::Engine as _;
+                entry["master"] = base64::engine::general_purpose::STANDARD
+                    .encode(&m.bintools[..])
+                    .into();
+            }
+            captives.push((name.clone(), entry));
         }
         if captives.is_empty() {
             return Err("select the objects to edit".into());
@@ -1909,15 +2055,7 @@ impl App {
         let Some(o) = self.scene.doc.objects.iter().find(|o| o.id == id) else {
             return Err("the cage is not in the document".into());
         };
-        let Geometry::Curve(c) = &o.geometry else {
-            return Err("the cage is no longer a polyline".into());
-        };
-        let verts: Vec<P3> = c
-            .cvs
-            .chunks_exact(4)
-            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
-            .collect();
-        let lat = lattice(&b.cage, &verts)?;
+        let lat = cage_lattice(&b.cage, &o.geometry)?;
         if lat
             .iter()
             .zip(b.cage.rest_points())
@@ -2037,7 +2175,9 @@ impl App {
                     .into(),
             );
         }
-        let poly = Geometry::Curve(crate::geom::polyline(&verts));
+        // A flat cage is a real NURBS surface; a 1-D or 3-D one the serpentine polyline.
+        let poly = surface_cage(&cage, &rest)
+            .unwrap_or_else(|| Geometry::Curve(crate::geom::polyline(&verts)));
         let json = binding_json(&cage, &captives, Some(&Self::cagec_settings(r)));
         // The binding is GEOMETRY user text, as `cage.SetUserString` stores it.
         let bytes = narwhal_host_document::build::with_user_string(
@@ -2101,13 +2241,12 @@ impl App {
             let Some(o) = self.scene.doc.objects.iter().find(|o| o.id == id) else {
                 continue;
             };
-            let Geometry::Curve(c) = &o.geometry else {
-                return Err("CageEdit: the cage is no longer a polyline".into());
-            };
-            let mut nc = c.clone();
+            let mut nc = o.geometry.clone();
+            let ncv = cage_cvs_mut(&mut nc)
+                .ok_or("CageEdit: the cage is no longer a polyline or a surface")?;
             for (pid, k) in picked {
                 if *pid == id {
-                    if let Some(h) = nc.cvs.get_mut(4 * k..4 * k + 4) {
+                    if let Some(h) = ncv.get_mut(4 * k..4 * k + 4) {
                         let w = h[3];
                         let p = crate::geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
                         h[0] = p[0] * w;
@@ -2116,20 +2255,15 @@ impl App {
                     }
                 }
             }
-            let new: Vec<P3> = nc
-                .cvs
-                .chunks_exact(4)
-                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
-                .collect();
             let cage = &b.cage;
             let set = &b.settings;
-            let lat = lattice(cage, &new)?;
+            let lat = cage_lattice(cage, &nc)?;
             let map = point_map(cage, &lat, &set.influence);
             let global = set.influence.kind == RegionKind::Global;
             let affine = cage.affine_map(&lat).filter(|_| global).map(|a| m16(&a));
             // The edited cage keeps its binding text byte for byte.
             let cage_bytes = hd::build::with_user_string(
-                &crate::authority::encode(&Geometry::Curve(nc))?,
+                &crate::authority::encode(&nc)?,
                 CAGE_KEY,
                 Some(&b.text),
             )
@@ -2142,7 +2276,7 @@ impl App {
                 .as_ref()
                 .ok_or("no document")?
                 .layer()?;
-            for (cid, rest) in &b.captives {
+            for (cid, rest, master) in &b.captives {
                 let Some(co) = self
                     .scene
                     .doc
@@ -2164,11 +2298,17 @@ impl App {
                         true,
                     ),
                     None if parsed.geometry.user_string(hd::MASTER_KEY).is_some() => {
-                        return Err(format!(
-                            "CageEdit: the rest copy of {cid} is an exact solid without a \
-                             recipe, so it cannot be rebuilt exactly (not implemented yet); \
-                             nothing was moved"
-                        ));
+                        let Some(m) = master else {
+                            return Err(format!(
+                                "CageEdit: the rest copy of {cid} is an exact solid without a \
+                                 recipe or a kept master (a cage made by an older version), so \
+                                 it cannot be rebuilt exactly; nothing was moved"
+                            ));
+                        };
+                        (
+                            Geometry::Solid(crate::exact::Source::Master(m.clone())),
+                            true,
+                        )
                     }
                     None => (
                         hd::display::decode(rest)
@@ -2202,16 +2342,24 @@ impl App {
                             Geometry::Point(_) | Geometry::Mesh { .. } | Geometry::Curve(_)
                         ) && !matches!(&rest_geom, Geometry::Brep { faces, edges }
                                 if crate::authority::surface_object(faces, edges));
+                    if let (true, Geometry::Solid(source)) = (structured, &rest_geom) {
+                        // The exact OCCT route (`cage_exact`): NURBS-converted, poles
+                        // mapped, topology kept, valid and airtight or refused by name.
+                        let (geom, dev) = exact_cage_route(source, &map, set, tol)
+                            .map_err(|e| format!("CageEdit: {cid}: {e}; nothing was moved"))?;
+                        let worst = out.deviation.max(dev);
+                        out.deviation = worst;
+                        out.note = Some(format!(
+                            "CageEdit: approx (exact OCCT control-point route): the captives \
+                             keep their faces, trims and edges as smooth NURBS; max deviation \
+                             from the exact deformation {}",
+                            format_num(worst)
+                        ));
+                        out.geoms.push((co.id, geom));
+                        continue;
+                    }
                     if structured {
-                        return Err(if global && affine.is_some() {
-                            format!(
-                                "CageEdit: {cid} is not entirely inside its cage, so deforming \
-                                 it would need an approximation (not implemented yet); nothing \
-                                 was moved"
-                            )
-                        } else {
-                            NON_AFFINE.into()
-                        });
+                        return Err(format!("{NON_AFFINE} ({cid})"));
                     }
                     let refine = (set.accurate && !set.preserve).then_some(tol);
                     let ap = deform_by(&map, &rest_geom, refine)
@@ -2283,13 +2431,13 @@ mod tests {
             .iter()
             .find(|o| o.id_string() == name)
             .unwrap();
-        let Geometry::Curve(c) = &o.geometry else {
-            panic!("not a curve")
-        };
-        c.cvs
-            .chunks_exact(4)
-            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
-            .collect()
+        let mut g = o.geometry.clone();
+        dehom(cage_cvs_mut(&mut g).expect("a curve or a surface"))
+    }
+
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
+    fn cage_points(a: &App, name: &str) -> Vec<P3> {
+        cvs(a, name)
     }
 
     #[cfg_attr(not(feature = "exact"), allow(dead_code))]
@@ -2378,10 +2526,10 @@ mod tests {
 
     /// BoundingBox cage around a curve and a box solid: one Undo step; moving ALL cage
     /// points (affine) moves both captives exactly in the same step; moving one point
-    /// (not affine) is refused by name and nothing moves.
+    /// (not affine) deforms the solids by the exact OCCT route.
     #[cfg(feature = "exact")]
     #[test]
-    fn cage_moves_captives_exactly_in_one_undo_step_and_refuses_non_affine() {
+    fn cage_moves_captives_exactly_in_one_undo_step_and_deforms_solids_exactly() {
         let mut a = app();
         typed(&mut a, "Line\nw0,0,0\nw4,2,1\n");
         let line = a.scene.doc.objects.last().unwrap().id_string();
@@ -2460,18 +2608,31 @@ mod tests {
         let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
         close(lo, [2.0, 3.0, 0.0]);
         close(hi, [6.0, 5.0, 2.0]);
-        // One cage point alone: not affine -> refused, nothing moves.
+        // One cage point alone: not affine. The curve takes the control-point route and
+        // the solids the exact OCCT route: still exact, closed, same faces.
         a.sel_points = vec![(cage_id, 0)];
-        let before = cvs(&a, &cage_name);
-        let e = a
-            .move_points(&crate::geom::translation([0.0, 0.0, 3.0]))
-            .unwrap_err();
-        assert!(e.contains("not an affine map"), "{e}");
-        assert_eq!(cvs(&a, &cage_name), before);
-        close(cvs(&a, &line)[1], [8.0, 2.0, 1.0]);
+        a.move_points(&crate::geom::translation([0.0, 0.0, 3.0]))
+            .expect("a non-affine edit deforms solids by the exact OCCT route");
+        close(cvs(&a, &line)[0], [0.0, 0.0, 3.0]);
+        for (name, faces) in [(&bx, "6 faces"), (&cyl, "3 faces")] {
+            let o = a.scene.doc.objects.iter().find(|o| &o.id_string() == name);
+            let summary = a
+                .history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .exact_solid_summary(narwhal_host_document::Id(o.unwrap().id))
+                .unwrap();
+            assert!(
+                summary.starts_with(faces) && summary.ends_with("closed"),
+                "{summary}"
+            );
+        }
         // Undo restores cage and captives together.
         typed(&mut a, "Undo\n");
-        close(cvs(&a, &line)[1], [4.0, 2.0, 1.0]);
+        close(cvs(&a, &line)[0], [0.0, 0.0, 0.0]);
+        close(cvs(&a, &line)[1], [8.0, 2.0, 1.0]);
     }
 
     /// Today's app's binding for a 2x2x2 degree-1 cage around the line (0,0,0)-(4,2,1),
@@ -2812,6 +2973,152 @@ mod tests {
         reset_sticky();
     }
 
+    /// The exact OCCT route without Rigid: a box solid bent by one lifted cage corner
+    /// stays ONE exact master with its six faces, now smooth B-splines (never facets),
+    /// valid and airtight; its top corner follows the cage corner exactly, the history
+    /// names the route and its measured deviation, and one Undo restores it.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn non_affine_edit_bends_a_solid_by_the_exact_occt_route() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Box\nw0,0,0\nw2,2,0\n2\n");
+        let bx = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("CageEdit\n{bx}\n\nBoundingBox\n\n"));
+        typed(
+            &mut a,
+            "XPointCount=2\nYPointCount=2\nZPointCount=2\nXDegree=1\nYDegree=1\nZDegree=1\n\n\n",
+        );
+        let cage = a.scene.doc.objects.last().unwrap();
+        let (cage_name, cage_id) = (cage.id_string(), cage.id);
+        let pts = cvs(&a, &cage_name);
+        let corner = (0..8)
+            .find(|&k| pts[k][0] > 1.0 && pts[k][1] > 1.0 && pts[k][2] > 1.0)
+            .unwrap();
+        a.sel_points = vec![(cage_id, corner)];
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n0 = steps(&a);
+        a.move_points(&crate::geom::translation([0.0, 0.0, 1.0]))
+            .expect("the exact OCCT route");
+        assert_eq!(steps(&a), n0 + 1, "one Undo step");
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("exact OCCT control-point route"), "{said}");
+        let dev: f64 = said
+            .rsplit("exact deformation ")
+            .next()
+            .and_then(|t| t.split_whitespace().next())
+            .and_then(|t| t.parse().ok())
+            .expect("the measured deviation");
+        assert!(
+            dev > 0.0 && dev < 0.5,
+            "a measured, nonzero deviation: {said}"
+        );
+        let o = a.scene.doc.objects.iter().find(|o| o.id_string() == bx);
+        let Some(Geometry::Solid(s @ crate::exact::Source::Master(bytes))) = o.map(|o| &o.geometry)
+        else {
+            panic!("an exact OCCT master")
+        };
+        let i = crate::exact::inspect_brep(bytes).unwrap();
+        assert_eq!((i.valid, i.airtight, i.face_count), (1, 1, 6), "{i:?}");
+        assert_eq!(i.kinds[6], 6, "six smooth B-spline faces: {i:?}");
+        // The lifted corner (2,2,2) is a vertex of the box: it moves exactly to z=3.
+        let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
+        assert!(
+            (hi[2] - 3.0).abs() < 1e-6 && lo[2].abs() < 1e-6,
+            "{lo:?} {hi:?}"
+        );
+        // The volume grew (the top bulges up) but less than a uniform lift would.
+        assert!(i.volume > 8.0 + 1e-3 && i.volume < 16.0, "{}", i.volume);
+        typed(&mut a, "Undo\n");
+        let o = a.scene.doc.objects.iter().find(|o| o.id_string() == bx);
+        assert!(matches!(
+            o.map(|o| &o.geometry),
+            Some(Geometry::Solid(crate::exact::Source::Recipe(_)))
+        ));
+        reset_sticky();
+    }
+
+    /// A joined polysurface and a trimmed surface (exact masters without a recipe) are
+    /// caged with their masters kept in the binding, and bend by the exact OCCT route:
+    /// same faces and edges, valid, the measured deviation reported.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn non_affine_edit_bends_polysurfaces_and_trimmed_surfaces_exactly() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n5,10,0\n");
+        typed(&mut a, "Plane\n5,0,0\n10,10,0\n");
+        typed(&mut a, "SelAll\nJoin\n");
+        let poly = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "SelNone\nPlane\n0,12,0\n10,20,0\n");
+        typed(&mut a, "Line\n4,11,0\n4,21,0\n");
+        let n = a.scene.doc.objects.len();
+        let (srf, cut) = (
+            a.scene.doc.objects[n - 2].id_string(),
+            a.scene.doc.objects[n - 1].id_string(),
+        );
+        typed(&mut a, &format!("Trim\n{cut}\n\n8,15,0\n\n"));
+        let trimmed = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() != poly && o.id_string() != cut)
+            .unwrap()
+            .id_string();
+        let _ = srf;
+        typed(&mut a, &format!("Delete\n{cut}\n\n"));
+        let masters = |a: &App, name: &str| {
+            let o = a.scene.doc.objects.iter().find(|o| o.id_string() == name);
+            match o.map(|o| &o.geometry) {
+                Some(Geometry::Solid(crate::exact::Source::Master(b))) => {
+                    crate::exact::inspect_brep(b).unwrap()
+                }
+                g => panic!("{name}: not an exact master: {g:?}"),
+            }
+        };
+        let (p0, t0) = (masters(&a, &poly), masters(&a, &trimmed));
+        typed(
+            &mut a,
+            &format!("CageEdit\n{poly} {trimmed}\n\nBoundingBox\n\n"),
+        );
+        typed(
+            &mut a,
+            "UPointCount=3\nVPointCount=3\nUDegree=2\nVDegree=2\n\n\n",
+        );
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("Created Cage"), "{said}");
+        let cage = a.scene.doc.objects.last().unwrap();
+        let (cage_name, cage_id) = (cage.id_string(), cage.id);
+        let pts = cage_points(&a, &cage_name);
+        let c = bbox_center(&pts);
+        let middle = (0..pts.len())
+            .min_by(|&i, &j| dist(pts[i], c).total_cmp(&dist(pts[j], c)))
+            .unwrap();
+        a.sel_points = vec![(cage_id, middle)];
+        a.move_points(&crate::geom::translation([0.0, 0.0, 2.0]))
+            .expect("the exact OCCT route");
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("exact OCCT control-point route"), "{said}");
+        for (name, before) in [(&poly, p0), (&trimmed, t0)] {
+            let i = masters(&a, name);
+            assert_eq!(i.valid, 1, "{name}: {i:?}");
+            assert_eq!(
+                (i.face_count, i.edge_count, i.airtight),
+                (before.face_count, before.edge_count, before.airtight),
+                "{name}: topology kept"
+            );
+            assert_eq!(i.kinds[6], i.face_count, "{name}: smooth NURBS faces");
+            let o = a.scene.doc.objects.iter().find(|o| &o.id_string() == name);
+            let Some(Geometry::Solid(s)) = o.map(|o| &o.geometry) else {
+                unreachable!()
+            };
+            let (_, hi) = crate::exact::tight_bounds(s).unwrap();
+            assert!(hi[2] > 1e-3, "{name} bent upward: {hi:?}");
+        }
+        reset_sticky();
+    }
+
     /// Accurate with PreserveStructure=No refines the knots EXACTLY until the measured
     /// deviation is within the tolerance; Fast keeps the structure and its larger error.
     #[test]
@@ -3123,6 +3430,70 @@ mod tests {
         );
         assert!(last(&a).starts_with("Select control object"));
         typed(&mut a, "\x1b");
+        reset_sticky();
+    }
+
+    /// A flat (2-D) cage is a real NURBS surface: at rest it IS the cage rectangle, and
+    /// after a point edit a flat captive's control points lie on that very surface.
+    #[test]
+    fn flat_cage_is_a_real_nurbs_surface_its_captives_follow() {
+        reset_sticky();
+        let mut a = app();
+        typed(&mut a, "Polyline\nw1,1,0\nw2,2,0\nw3,1,0\n\n");
+        let ln = a.scene.doc.objects.last().unwrap().id_string();
+        typed(
+            &mut a,
+            &format!("CageEdit\n{ln}\n\nRectangle\nw0,0,0\nw4,4,0\n"),
+        );
+        typed(
+            &mut a,
+            "UPointCount=3\nVPointCount=3\nUDegree=2\nVDegree=2\n\n\n",
+        );
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("Created Cage"), "{said}");
+        let cage = a.scene.doc.objects.last().unwrap();
+        let (cage_name, cage_id) = (cage.id_string(), cage.id);
+        let Geometry::Brep { faces, edges } = &cage.geometry else {
+            panic!("a surface cage: {:?}", cage.geometry)
+        };
+        assert!(crate::authority::surface_object(faces, edges));
+        let s = faces[0].surface.clone();
+        assert_eq!((s.order, s.count), ([3, 3], [3, 3]));
+        assert_eq!(
+            s.knots,
+            [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]]
+        );
+        let eval = |s: &crate::document::NurbsSurface, u: f64, v: f64| {
+            surface_point(s, &quads(&s.cvs), u, v)
+        };
+        // At rest: the flat rectangle, linear in (u, v).
+        for (u, v) in [(0.0, 0.0), (0.25, 0.5), (1.0, 0.75)] {
+            close(eval(&s, u, v), [4.0 * u, 4.0 * v, 0.0]);
+        }
+        // Lift the middle control point; the captive follows the edited surface.
+        let pts = cage_points(&a, &cage_name);
+        let mid = (0..pts.len())
+            .find(|&k| (pts[k][0] - 2.0).abs() < 1e-9 && (pts[k][1] - 2.0).abs() < 1e-9)
+            .unwrap();
+        a.sel_points = vec![(cage_id, mid)];
+        a.move_points(&crate::geom::translation([0.0, 0.0, 2.0]))
+            .expect("a flat cage edit");
+        let o = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == cage_name);
+        let Some(Geometry::Brep { faces, .. }) = o.map(|o| &o.geometry) else {
+            panic!("still a surface cage")
+        };
+        let s = faces[0].surface.clone();
+        // The map keeps x and y here (only z moved), so each CV sits over its own (u, v).
+        for p in cvs(&a, &ln) {
+            let on = eval(&s, p[0] / 4.0, p[1] / 4.0);
+            assert!((0..3).all(|c| (p[c] - on[c]).abs() < 1e-9), "{p:?} {on:?}");
+        }
+        assert!(cvs(&a, &ln).iter().any(|p| p[2] > 0.3), "the middle rose");
         reset_sticky();
     }
 
