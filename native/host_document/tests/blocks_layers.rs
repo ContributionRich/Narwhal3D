@@ -321,3 +321,86 @@ fn layer_path_creates_parents_and_duplicate_copies_one_layer_only() {
         "Undo restores the current layer"
     );
 }
+
+/// #1554: a sublayer listed before its parent keeps the parent through .3dm and .narwhal
+/// save and reopen -- both layers new, and both layers already in the opened file.
+#[test]
+fn sublayer_listed_before_its_parent_keeps_the_parent_on_save_and_reopen() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("bl-child-first");
+    let src = fixture(&s);
+    let reopened = |doc: &mut Document, child: Id, name: &str| {
+        let out = s.file(&format!("{name}.3dm"));
+        doc.save_3dm(&out).unwrap();
+        let a = Document::open_3dm(&out).unwrap().layer_full_path(child);
+        let nw = s.file(&format!("{name}.narwhal"));
+        doc.save_narwhal(&nw).unwrap();
+        let b = Document::open_narwhal(&nw).unwrap().layer_full_path(child);
+        (a, b)
+    };
+    let both = |p: &str| (Some(p.to_string()), Some(p.to_string()));
+    // row 1: parent first
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let template = doc.layers()[0].clone();
+    let (p, c) = (
+        layer("P", Id::NIL, &template),
+        layer("C", Id::NIL, &template),
+    );
+    let mut tx = doc.begin("Layers");
+    tx.add_layer(p.clone()).unwrap();
+    tx.add_layer(c.clone()).unwrap();
+    tx.move_layer(c.id, p.id).unwrap();
+    assert!(tx.commit());
+    assert_eq!(reopened(&mut doc, c.id, "r1"), both("P::C"));
+    // row 2: child first, both new
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let (p, c) = (
+        layer("P", Id::NIL, &template),
+        layer("C", Id::NIL, &template),
+    );
+    let mut tx = doc.begin("Layers");
+    tx.add_layer(c.clone()).unwrap();
+    tx.add_layer(p.clone()).unwrap();
+    tx.move_layer(c.id, p.id).unwrap();
+    assert!(tx.commit());
+    assert_eq!(doc.layer_full_path(c.id).as_deref(), Some("P::C"));
+    assert_eq!(reopened(&mut doc, c.id, "r2"), both("P::C"));
+}
+
+/// #1554 row 3: both layers already in the opened file, child first, then moved under the
+/// parent -- the read side must keep a parent stored after its sublayer.
+#[test]
+fn sublayer_stored_before_its_parent_in_the_opened_file_keeps_the_parent() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("bl-child-first-file");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let template = doc.layers()[0].clone();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let (p, c) = (
+        layer("P", Id::NIL, &template),
+        layer("C", Id::NIL, &template),
+    );
+    let mut tx = doc.begin("Layers");
+    tx.add_layer(c.clone()).unwrap();
+    tx.add_layer(p.clone()).unwrap();
+    assert!(tx.commit());
+    let flat = s.file("flat.3dm");
+    doc.save_3dm(&flat).unwrap();
+    let mut doc = Document::open_3dm(&flat).unwrap();
+    let mut tx = doc.begin("Move layer");
+    tx.move_layer(c.id, p.id).unwrap();
+    assert!(tx.commit());
+    assert_eq!(doc.layer_full_path(c.id).as_deref(), Some("P::C"));
+    let out = s.file("r3.3dm");
+    doc.save_3dm(&out).unwrap();
+    let a = Document::open_3dm(&out).unwrap().layer_full_path(c.id);
+    let nw = s.file("r3.narwhal");
+    doc.save_narwhal(&nw).unwrap();
+    let b = Document::open_narwhal(&nw).unwrap().layer_full_path(c.id);
+    assert_eq!((a.as_deref(), b.as_deref()), (Some("P::C"), Some("P::C")));
+}

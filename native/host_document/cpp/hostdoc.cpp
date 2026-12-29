@@ -510,10 +510,54 @@ Bytes export_model(const ONX_Model& m) {
     return o.b;
 }
 
+// Sets each (layer, parent) link openNURBS dropped because the parent was not in the model
+// yet; skips a link to an absent layer or one that would make a cycle.
+void set_layer_parents(ONX_Model& model, const std::vector<std::pair<ON_UUID, ON_UUID>>& links) {
+    for (const auto& [id, parent] : links) {
+        ON_ModelComponentReference ref = model.LayerFromId(id);
+        ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+        if (!l || l->ParentLayerId() == parent || model.LayerFromId(parent).IsEmpty()) continue;
+        bool cycle = false;
+        ON_UUID at = parent;
+        for (int guard = 0; at != ON_nil_uuid && guard < 100000; ++guard) {
+            if (at == id) { cycle = true; break; }
+            const ON_Layer* up = ON_Layer::Cast(model.LayerFromId(at).ModelComponent());
+            at = up ? up->ParentLayerId() : ON_nil_uuid;
+        }
+        if (!cycle) l->SetParentLayerId(parent);
+    }
+}
+
+// openNURBS resolves a layer's parent id against the layers added before it, so a sublayer
+// stored ahead of its parent comes back top-level (#1554). Read the layer table again, raw,
+// and give every such layer back the parent the file names, when that layer is present and
+// the link makes no cycle.
+void restore_layer_parents(ONX_Model& model, const Bytes& bytes) {
+    BoundedReadArchive a(bytes.size(), bytes.data());
+    int version = 0; ON_String comments; ON_3dmProperties properties; ON_3dmSettings settings;
+    if (!a.Read3dmStartSection(&version, comments) || !a.Read3dmProperties(properties) ||
+        !a.Read3dmSettings(settings))
+        return;
+    if (a.BeginRead3dmBitmapTable() && !a.EndRead3dmBitmapTable()) return;
+    if (a.BeginRead3dmTextureMappingTable() && !a.EndRead3dmTextureMappingTable()) return;
+    if (a.BeginRead3dmMaterialTable() && !a.EndRead3dmMaterialTable()) return;
+    if (a.BeginRead3dmLinetypeTable() && !a.EndRead3dmLinetypeTable()) return;
+    if (!a.BeginRead3dmLayerTable()) return;
+    std::vector<std::pair<ON_UUID, ON_UUID>> links;
+    for (;;) {
+        ON_Layer* raw = nullptr;
+        if (a.Read3dmLayer(&raw) <= 0 || !raw) { delete raw; break; }
+        if (raw->ParentLayerId() != ON_nil_uuid) links.emplace_back(raw->Id(), raw->ParentLayerId());
+        delete raw;
+    }
+    a.EndRead3dmLayerTable();
+    set_layer_parents(model, links);
+}
+
 bool read_bytes(ONX_Model& model, const Bytes& bytes, std::string& why) {
     BoundedReadArchive archive(bytes.size(), bytes.data());
     ON_wString text; ON_TextLog log(text);
-    if (model.Read(archive, &log)) return true;
+    if (model.Read(archive, &log)) { restore_layer_parents(model, bytes); return true; }
     why = log_string(text);
     return false;
 }
@@ -1405,6 +1449,7 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
         fresh.m_settings.m_ModelUnitsAndTolerances.m_relative_tolerance = in.f64();
         const uint32_t nl = in.u32();
         UuidSet planned_layers;
+        std::vector<std::pair<ON_UUID, ON_UUID>> new_parents;
         for (uint32_t i = 0; i < nl; ++i) {
             const ON_UUID id = in.id();
             planned_layers.insert(id);
@@ -1425,8 +1470,11 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
             ON_Layer l;
             l.SetId(id);
             take_layer(in, l);
+            if (l.ParentLayerId() != ON_nil_uuid) new_parents.emplace_back(id, l.ParentLayerId());
             if (fresh.AddModelComponent(l, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new layer");
         }
+        // a new sublayer planned ahead of its parent lost the parent on adding (#1554)
+        set_layer_parents(fresh, new_parents);
         // layers of the opened file the plan no longer holds were deleted (the host refuses a
         // layer that still has objects or children, so nothing is orphaned here)
         std::vector<ON_UUID> deleted_layers;
