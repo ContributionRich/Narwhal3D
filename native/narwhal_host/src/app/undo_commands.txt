@@ -286,7 +286,7 @@ edit Import $DIR/two.obj >> +*;SplitDisjointMesh
 edit Import $DIR/turned.obj >> +*;UnifyMeshNormals
 edit Import $DIR/flat.obj >> +*;CullDegenerateMeshFaces
 edit Picture $DIR/block.png;0,0,0;4,2,0
-exact Picture $DIR/block.png;0,0,0;4,2,0 >> +*;TracePicture;Background=Color;
+exact Picture $DIR/block.png;0,0,0;40,20,0 >> +*;TracePicture;Background=Color;
 view OptionsImport;$DIR/alias.txt
 view OptionsExport;$DIR/out.txt
 view SaveAs $DIR/a.3dm
