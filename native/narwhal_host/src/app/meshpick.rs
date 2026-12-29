@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The mesh commands that pick parts of a mesh: DupMeshEdge (#1387), ExtractMeshFaces
-//! (#1389) and SwapMeshEdge (#1392). A child module of `curves1`, sharing its running-tool
-//! state. Edges and faces are those openNURBS stores (`Document::mesh_faces`); the stored
+//! (#1389), SwapMeshEdge (#1392), CollapseMeshVertex (#1594) and CollapseMeshEdge
+//! (#1595). A child module of `curves1`, sharing its running-tool state. Edges and faces are those openNURBS stores (`Document::mesh_faces`); the stored
 //! mesh is rewritten with `Document::mesh_archive_with_faces`, so its other data stays.
 //! Each command is ONE Undo record.
 //!
@@ -14,7 +14,7 @@ use crate::authority::NewAttrs;
 use crate::document::Geometry;
 use crate::tess::P3;
 use narwhal_host_document as hd;
-use narwhal_pure_core::mesh_edit::{self, Face, SwapRefused};
+use narwhal_pure_core::mesh_edit::{self, CollapseRefused, Face, SwapRefused};
 
 // DeleteFaces (#1484): a child module, so it shares the mesh-part session.
 #[path = "delete_faces.rs"]
@@ -65,6 +65,9 @@ impl Session {
             Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
+            // DERIVED (help steps), OURS words (#1594, #1595).
+            Kind::CollapseMeshVertex => "Select mesh vertex to collapse:",
+            Kind::CollapseMeshEdge => "Select mesh edge to collapse:",
             _ => "Select mesh edge to swap:",
         };
         prompt(base, &self.options())
@@ -163,6 +166,12 @@ impl App {
         if kind == Kind::DeleteFaces {
             return self.delete_faces_click(x, y);
         }
+        if kind == Kind::CollapseMeshVertex {
+            return match self.mesh_vertex_at(x, y) {
+                Some((id, k)) => self.collapse_mesh_vertex(id, k),
+                None => quiet(),
+            };
+        }
         if kind == Kind::ExtractMeshFaces {
             let Some(hit) = self.mesh_face_at(x, y) else {
                 return quiet();
@@ -183,6 +192,9 @@ impl App {
         if kind == Kind::SwapMeshEdge {
             return self.swap_mesh_edge(hit.0, hit.1);
         }
+        if kind == Kind::CollapseMeshEdge {
+            return self.collapse_mesh_edge(hit.0, hit.1, x, y);
+        }
         let s = self.mesh_session();
         match s.edges.iter().position(|e| *e == hit) {
             Some(k) => {
@@ -200,6 +212,8 @@ impl App {
             Kind::DupMeshEdge => "DupMeshEdge",
             Kind::ExtractMeshFaces => "ExtractMeshFaces",
             Kind::DeleteFaces => "DeleteFaces",
+            Kind::CollapseMeshVertex => "CollapseMeshVertex",
+            Kind::CollapseMeshEdge => "CollapseMeshEdge",
             _ => "SwapMeshEdge",
         };
         if s.asking_angle {
@@ -516,6 +530,125 @@ impl App {
         }
     }
 
+    /// The mesh vertex drawn nearest to window pixel (x, y), within the curve pick radius
+    /// (#1594). OURS: only vertices some face uses.
+    fn mesh_vertex_at(&self, x: f64, y: f64) -> Option<(hd::Id, u32)> {
+        let cam = self.view_camera(x, y)?;
+        let mut best: Option<(f64, hd::Id, u32)> = None;
+        for (id, v, f) in self.pickable_meshes() {
+            let mut used: Vec<u32> = f.iter().flatten().copied().collect();
+            used.sort_unstable();
+            used.dedup();
+            for k in used {
+                let Some((sx, sy)) = crate::snap::project(cam, v[k as usize]) else {
+                    continue;
+                };
+                let d = (sx - x).hypot(sy - y);
+                if d <= crate::pick::CURVE_PICK_PX && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, id, k));
+                }
+            }
+        }
+        best.map(|(_, id, k)| (id, k))
+    }
+
+    /// CollapseMeshVertex (#1594): vertex `k` merges into the vertex at the other end of its
+    /// shortest edge.
+    fn collapse_mesh_vertex(&mut self, id: hd::Id, k: u32) -> Changed {
+        const NAME: &str = "CollapseMeshVertex";
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let Ok((v, f)) = doc.mesh_faces(id) else {
+            let name = self.label_of(id);
+            return self.curve_tool_say(format!("{NAME}: '{name}' cannot be read"), false);
+        };
+        match mesh_edit::nearest_neighbour(&v, &f, k) {
+            Some(to) => self.collapse_mesh(NAME, id, k, to),
+            None => self.curve_tool_say(
+                format!("{NAME}: the vertex has no edge; pick another"),
+                false,
+            ),
+        }
+    }
+
+    /// CollapseMeshEdge (#1595): the edge's two ends become the one nearer the pick.
+    /// OURS: that end stays where it is (collapsing to the midpoint is not implemented yet).
+    fn collapse_mesh_edge(&mut self, id: hd::Id, e: [u32; 2], x: f64, y: f64) -> Changed {
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let Ok((v, _)) = doc.mesh_faces(id) else {
+            let name = self.label_of(id);
+            return self
+                .curve_tool_say(format!("CollapseMeshEdge: '{name}' cannot be read"), false);
+        };
+        let away = |k: u32| {
+            self.view_camera(x, y)
+                .and_then(|cam| crate::snap::project(cam, v[k as usize]))
+                .map_or(f64::INFINITY, |(sx, sy)| (sx - x).hypot(sy - y))
+        };
+        let (keep, gone) = if away(e[1]) < away(e[0]) {
+            (e[1], e[0])
+        } else {
+            (e[0], e[1])
+        };
+        self.collapse_mesh("CollapseMeshEdge", id, gone, keep)
+    }
+
+    /// Vertex `from` merged into `to` as ONE Undo record; the command ends. A refusal says
+    /// why and keeps asking.
+    fn collapse_mesh(&mut self, name: &str, id: hd::Id, from: u32, to: u32) -> Changed {
+        let label = self.label_of(id);
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let Ok((v, f)) = doc.mesh_faces(id) else {
+            return self.curve_tool_say(format!("{name}: '{label}' cannot be read"), false);
+        };
+        let faces = match mesh_edit::collapse(&f, from, to) {
+            Ok(faces) => faces,
+            Err(why) => {
+                let why = match why {
+                    CollapseRefused::NotAnEdge => "the two vertices share no edge",
+                    CollapseRefused::NonManifold => "it would leave three faces on one edge",
+                    CollapseRefused::NoFaceLeft => "it would leave the mesh no face",
+                };
+                return self.curve_tool_say(format!("{name}: {why}; pick another"), false);
+            }
+        };
+        let archive = match doc.mesh_archive_with_faces(id, &faces) {
+            Ok(a) => a,
+            Err(e) => {
+                let msg = format!("{name}: '{label}': {}", e.message().trim());
+                return self.curve_tool_end(msg, false);
+            }
+        };
+        // The stored mesh drops the vertex no face uses; the drawn one does too.
+        let (vertices, drawn) = mesh_edit::compact(&v, &faces);
+        let shown = Geometry::Mesh {
+            vertices,
+            triangles: crate::app::meshcmds::drawn(&drawn),
+        };
+        let removed = f.len() - faces.len();
+        let names: Vec<String> = self.display_name(id).into_iter().collect();
+        self.history.authority.as_mut().expect("read").pending_edits = vec![(id.0, archive)];
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |_, g| {
+                g.clone_from(&shown);
+                Ok(())
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+        }
+        self.scene.rebuild();
+        match r {
+            Ok(_) => self.curve_tool_end(
+                format!(
+                    "{name}: collapsed a vertex of '{label}'; {} removed",
+                    count(removed, "face")
+                ),
+                true,
+            ),
+            Err(e) => self.curve_tool_end(format!("{name}: {e}; nothing changed"), false),
+        }
+    }
+
     /// The picked edges and the outlines of the picked faces, drawn while the command runs.
     pub(super) fn mesh_pick_wires(&self) -> Vec<Vec<P3>> {
         let Some(s) = self.crv_tool.as_ref().and_then(|r| r.mesh.as_deref()) else {
@@ -774,5 +907,88 @@ mod tests {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(stored(&a, id).1, vec![[0, 1, 2, 2], [0, 2, 3, 3]]);
+    }
+
+    /// #1594: the centre of a 2 x 2 quad grid merges into its nearest neighbour; no vertex
+    /// moves, one goes, two quads become triangles; one Undo restores the grid. A lone
+    /// triangle's vertex is refused and the command keeps asking.
+    #[test]
+    fn collapse_mesh_vertex_merges_into_the_nearest_neighbour() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        // The centre (4) is nearest to vertex 1 (0.5 away; the others are 1 away).
+        let v: Vec<[f64; 3]> = (0..9)
+            .map(|k| [(k % 3) as f64, (k / 3) as f64, 0.0])
+            .map(|p| if p == [1., 0., 0.] { [1., 0.5, 0.] } else { p })
+            .collect();
+        let grid: Vec<Face> = vec![[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]];
+        let id = add(&mut a, &v, &grid);
+        a.scene.selected.clear();
+        typed(&mut a, "CollapseMeshVertex\n");
+        assert_eq!(a.prompt(), "Select mesh vertex to collapse:");
+        let steps = a.history.authority.as_ref().unwrap().doc.undo_count();
+        click_at(&mut a, v[4]);
+        let said = last(&a);
+        assert!(
+            said.starts_with("CollapseMeshVertex: collapsed a vertex of '")
+                && said.ends_with("'; 0 faces removed"),
+            "{said}"
+        );
+        let (nv, nf) = stored(&a, id);
+        let mut want = v.clone();
+        want.remove(4);
+        assert_eq!(nv, want, "no vertex moves");
+        // Into vertex 1 (the nearest), the indices past 4 one lower.
+        assert_eq!(
+            nf,
+            vec![[0, 1, 3, 3], [1, 2, 4, 4], [3, 1, 6, 5], [1, 4, 7, 6]]
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            steps + 1
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id), (v, grid));
+
+        let mut b = app();
+        let tri = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.]];
+        add(&mut b, &tri, &[[0, 1, 2, 2]]);
+        b.scene.selected.clear();
+        typed(&mut b, "CollapseMeshVertex\n");
+        click_at(&mut b, tri[0]);
+        assert_eq!(
+            last(&b),
+            "CollapseMeshVertex: it would leave the mesh no face; pick another"
+        );
+        assert_eq!(b.prompt(), "Select mesh vertex to collapse:");
+    }
+
+    /// #1595: a boundary edge of two triangles collapses into its end nearer the pick; the
+    /// triangle on it goes; one Undo restores the pair.
+    #[test]
+    fn collapse_mesh_edge_keeps_the_end_nearer_the_pick() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let square = [[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]];
+        let pair: Vec<Face> = vec![[0, 1, 2, 2], [0, 2, 3, 3]];
+        for (at, kept) in [([3.0, 0.0, 0.0], 1), ([1.0, 0.0, 0.0], 0)] {
+            let mut a = app();
+            let id = add(&mut a, &square, &pair);
+            a.scene.selected.clear();
+            typed(&mut a, "CollapseMeshEdge\n");
+            assert_eq!(a.prompt(), "Select mesh edge to collapse:");
+            click_at(&mut a, at);
+            let said = last(&a);
+            assert!(
+                said.starts_with("CollapseMeshEdge: collapsed a vertex of '")
+                    && said.ends_with("'; 1 face removed"),
+                "{said}"
+            );
+            let (v, f) = stored(&a, id);
+            assert_eq!(f.len(), 1);
+            assert!(v.contains(&square[kept]), "{v:?}");
+            assert!(!v.contains(&square[1 - kept]), "{v:?}");
+            typed(&mut a, "Undo\n");
+            assert_eq!(stored(&a, id), (square.to_vec(), pair.clone()));
+        }
     }
 }

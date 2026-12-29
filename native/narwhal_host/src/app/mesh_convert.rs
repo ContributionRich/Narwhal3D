@@ -8,6 +8,8 @@
 //!   faces meet on their shared edges, so its mesh is closed. Each run is ONE Undo step.
 //! * ReduceMesh: fewer polygons for the selected meshes
 //!   (`narwhal_pure_core::mesh_reduce`), all of them in ONE Undo step.
+//! * ExtractRenderMesh (#1596): Mesh at its default density, no prompt; non-surfaces
+//!   are skipped with a count. ONE Undo step.
 //! * MeshToNURB: each selected mesh as one polysurface of a NURBS surface per face
 //!   (`narwhal_pure_core::mesh_to_nurb`), tagged mesh-derived (faceted by definition, so
 //!   STEP export and the analytic audit never take it for exact geometry). ONE Undo step;
@@ -367,6 +369,43 @@ impl App {
             self.scene.keep_after_rebuild = self.scene.selected_ids();
         }
         done.map(|_| (lines, true))
+    }
+
+    /// ExtractRenderMesh (#1596): a separate mesh of each selected surface, polysurface or
+    /// solid, made as Mesh makes it at its default density (OURS: the render mesh is the
+    /// display tessellation, so the mesh asked for is Mesh's); the sources stay. Curves and
+    /// the other objects are skipped with a count (a curve has a render mesh only when
+    /// piped, which is not implemented yet). ONE Undo step.
+    pub(super) fn extract_render_meshes(&mut self, ids: &[hd::Id]) -> Changed {
+        const NAME: &str = "ExtractRenderMesh";
+        let (solids, rest): (Vec<hd::Id>, Vec<hd::Id>) = ids.iter().partition(|id| {
+            matches!(
+                self.geometry_of(**id),
+                Some(Geometry::Brep { .. } | Geometry::Solid(_))
+            )
+        });
+        let mut lines = Vec::new();
+        if !rest.is_empty() {
+            let n = rest.len();
+            let what = if n == 1 { "object" } else { "objects" };
+            lines.push(format!(
+                "{NAME}: skipped {n} {what} with no render mesh to extract"
+            ));
+        }
+        if solids.is_empty() {
+            lines.push(format!("{NAME}: nothing added"));
+            return self.curve_tool_end(lines.join("\n"), false);
+        }
+        match self.mesh_objects(&solids, Session::default()) {
+            Ok((done, changed)) => {
+                lines.extend(done.into_iter().map(|l| format!("{NAME}: {l}")));
+                self.curve_tool_end(lines.join("\n"), changed)
+            }
+            Err(e) => {
+                lines.push(format!("{NAME}: {e}; nothing added"));
+                self.curve_tool_end(lines.join("\n"), false)
+            }
+        }
     }
 
     /// MeshToNURB: one mesh-derived polysurface per mesh, ONE Undo step; the meshes stay.

@@ -281,3 +281,45 @@ fn mesh_to_nurb_one_face_per_polygon() {
     typed(&mut a, "MeshToNURB\n");
     assert!(said(&a).contains("of 2 faceted surfaces"), "{}", said(&a));
 }
+
+/// ExtractRenderMesh (#1596): a plane and a line preselected give one mesh of the plane's
+/// area at Mesh's default density, with no prompt, in ONE Undo step; the line is skipped
+/// and counted; the plane stays.
+#[test]
+fn extract_render_mesh_meshes_surfaces_and_skips_curves() {
+    needs_opennurbs();
+    let mut a = app();
+    typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+    typed(&mut a, "Line\n0,5,0\n4,5,0\n");
+    assert_eq!(a.scene.doc.objects.len(), 2);
+    a.scene.selected = vec![0, 1];
+    let before = steps(&a);
+    typed(&mut a, "ExtractRenderMesh\n");
+    let s = said(&a);
+    assert!(
+        s.contains("ExtractRenderMesh: skipped 1 object with no render mesh to extract"),
+        "{s}"
+    );
+    assert!(s.contains("ExtractRenderMesh: added 1 mesh of "), "{s}");
+    assert_eq!(steps(&a), before + 1, "one Undo step");
+    assert_eq!(a.scene.doc.objects.len(), 3);
+    assert!(matches!(
+        a.scene.doc.objects[0].geometry,
+        Geometry::Brep { .. }
+    ));
+    let m = mesh_at(&a, 2);
+    let (area, _, closed) = measured(&m);
+    assert!((area - 12.0).abs() < 1e-9 && !closed, "{area}");
+    typed(&mut a, "Undo\n");
+    assert_eq!(a.scene.doc.objects.len(), 2);
+    // Only a curve: nothing is added and no Undo step is made.
+    a.scene.selected = vec![1];
+    let before = steps(&a);
+    typed(&mut a, "ExtractRenderMesh\n");
+    assert!(
+        said(&a).ends_with("ExtractRenderMesh: nothing added"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before);
+}
