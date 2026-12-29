@@ -131,6 +131,9 @@ edit Units;Meters;Yes
 edit Units;Meters;No
 edit +Curve1;Reparameterize;0;1
 edit +Curve1;Fair;
+edit +Circle1;ModifyRadius;3
+edit AlignProfiles;#Rectangle1;#Circle1
+edit SoftEditCrv;#Curve1;-7,1,0;-7,3,0
 edit +Curve1;FitCrv;
 edit Polyline;0,0,0;1,0,0;2,0,0;2,2,0; >> +Polyline1;SimplifyCrv
 edit +Rectangle1;FilletCorners;0.3

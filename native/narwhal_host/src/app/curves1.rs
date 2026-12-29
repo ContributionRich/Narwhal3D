@@ -57,6 +57,14 @@ mod set_pt;
 // Fair (#1434): a child module, so it shares this module's running-tool state.
 #[path = "fair.rs"]
 mod fair;
+// ModifyRadius (#1580) and AlignProfiles (#1581): the same.
+#[path = "align_profiles.rs"]
+mod align_profiles;
+#[path = "modify_radius.rs"]
+mod modify_radius;
+// SoftEditCrv (#1586): the same.
+#[path = "soft_edit_crv.rs"]
+mod soft_edit_crv;
 // Bend (#1437): a child module, so it shares this module's running-tool state.
 #[path = "bend.rs"]
 mod bend;
@@ -196,9 +204,12 @@ pub(super) enum Kind {
     Mesh,
     ReduceMesh,
     MeshToNURB,
+    ModifyRadius,
+    AlignProfiles,
+    SoftEditCrv,
 }
 
-const NAMES: [(&str, Kind); 74] = [
+const NAMES: [(&str, Kind); 77] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -273,6 +284,9 @@ const NAMES: [(&str, Kind); 74] = [
     ("Mesh", Kind::Mesh),
     ("ReduceMesh", Kind::ReduceMesh),
     ("MeshToNURB", Kind::MeshToNURB),
+    ("ModifyRadius", Kind::ModifyRadius),
+    ("AlignProfiles", Kind::AlignProfiles),
+    ("SoftEditCrv", Kind::SoftEditCrv),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -347,6 +361,10 @@ pub(super) struct Running {
     set_pt: set_pt::Session,
     /// Fair's tolerance and option.
     fair: fair::Session,
+    /// ModifyRadius' options.
+    modify_radius: modify_radius::Session,
+    /// SoftEditCrv's options and picks.
+    soft_edit: soft_edit_crv::Session,
     /// Bend's options.
     bend: bend::Session,
     /// OffsetMultiple's option, distance and sides.
@@ -878,6 +896,9 @@ impl Kind {
             Kind::MoveUVN => r.uvn.options(),
             Kind::SetPt if r.first.is_some() => r.set_pt.options(),
             Kind::Fair if r.first.is_some() => r.fair.options(),
+            Kind::ModifyRadius if r.first.is_some() => r.modify_radius.options(),
+            Kind::AlignProfiles => vec!["SubCrv".to_string()],
+            Kind::SoftEditCrv if r.first.is_some() => r.soft_edit.options(),
             Kind::Bend if r.first.is_some() => r.bend.options(),
             Kind::Taper if r.first.is_some() => r.taper.options(),
             Kind::OffsetMultiple => r.offsets.options(),
@@ -1054,6 +1075,11 @@ impl Kind {
             Kind::SetPt => "Select objects to set:",
             // NEW (OURS prompts, #1434): the tolerance step has a number in it.
             Kind::Fair => "Select curves to fair:",
+            // NEW (OURS prompts, #1580, #1581).
+            Kind::ModifyRadius => "Select arcs or circles to change the radius of:",
+            Kind::AlignProfiles if r.first.is_some() => "Select curve to change:",
+            Kind::AlignProfiles => "Select curve to align to:",
+            Kind::SoftEditCrv => "Select curve to edit:",
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
@@ -1152,6 +1178,7 @@ impl Kind {
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
             || (self == Kind::Symmetry && r.first.is_some())
+            || (self == Kind::SoftEditCrv && r.first.is_some())
             || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
             || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
@@ -1275,6 +1302,8 @@ impl App {
             uvn: Default::default(),
             set_pt: Default::default(),
             fair: Default::default(),
+            modify_radius: Default::default(),
+            soft_edit: Default::default(),
             bend: Default::default(),
             taper: Default::default(),
             offsets: Default::default(),
@@ -1325,6 +1354,14 @@ impl App {
             Kind::Fair if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.fair_begin(ids));
+            }
+            Kind::SoftEditCrv if ids.len() == 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.soft_edit_begin(ids));
+            }
+            Kind::ModifyRadius if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.modify_radius_begin(ids));
             }
             Kind::Ribbon if ids.len() == 1 => {
                 self.crv_tool = Some(r);
@@ -1513,6 +1550,12 @@ impl App {
         if r.kind == Kind::Fair && r.first.is_some() {
             return Some(prompt(&self.fair_prompt(), &r.kind.options(r)));
         }
+        if r.kind == Kind::SoftEditCrv && r.first.is_some() {
+            return Some(prompt(self.soft_edit_prompt(), &r.kind.options(r)));
+        }
+        if r.kind == Kind::ModifyRadius && r.first.is_some() {
+            return Some(prompt(&self.modify_radius_prompt(), &r.kind.options(r)));
+        }
         if let Some(p) = self.mesh_convert_prompt() {
             return Some(p);
         }
@@ -1634,6 +1677,9 @@ impl App {
         if r.kind == Kind::Fair && r.first.is_some() {
             return quiet();
         }
+        if r.kind == Kind::ModifyRadius && r.first.is_some() {
+            return quiet();
+        }
         if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
             return quiet();
         }
@@ -1705,6 +1751,8 @@ impl App {
             || r.kind == Kind::SelChain
             || r.kind == Kind::Ribbon
             || r.kind == Kind::RailRevolve
+            || r.kind == Kind::AlignProfiles
+            || (r.kind == Kind::SoftEditCrv && r.first.is_none())
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -1727,6 +1775,7 @@ impl App {
                 self.points_uv_place(id, q)
             }
             Kind::MeshTorus => self.mesh_torus_point(q),
+            Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::Face3D => self.face3d_point(q),
             Kind::Points => {
                 r.points.push(q);
@@ -1981,6 +2030,9 @@ impl App {
                 self.extract_from(ids[0])
             }
             Kind::Fair => self.fair_begin(ids),
+            Kind::ModifyRadius => self.modify_radius_begin(ids),
+            Kind::AlignProfiles => self.align_profiles_objects(ids),
+            Kind::SoftEditCrv => self.soft_edit_begin(ids),
             Kind::OffsetMultiple => self.offsets_begin(ids),
             Kind::Ribbon => self.ribbon_begin(&ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
@@ -2067,6 +2119,9 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if kind == Kind::Fair && r.first.is_some() {
             return self.fair_input(&text);
+        }
+        if kind == Kind::ModifyRadius && r.first.is_some() {
+            return self.modify_radius_input(&text);
         }
         if matches!(kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
             return self.mesh_convert_input(&text);
@@ -2461,6 +2516,23 @@ impl App {
             (Kind::Ribbon, _) => {
                 if let Err(e) = r.ribbon.set(opt, value) {
                     return self.curve_tool_say(format!("Ribbon: {e}"), false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::AlignProfiles, _) => {
+                self.curve_tool_say("AlignProfiles: SubCrv is not implemented yet".into(), false)
+            }
+            (Kind::SoftEditCrv, _) => {
+                if let Err(e) = r.soft_edit.set(opt, value) {
+                    return self.curve_tool_say(format!("SoftEditCrv: {e}"), false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::ModifyRadius, _) => {
+                if let Err(e) = r.modify_radius.set(opt, value) {
+                    return self.curve_tool_say(format!("ModifyRadius: {e}"), false);
                 }
                 self.ask_curve_tool();
                 quiet()
