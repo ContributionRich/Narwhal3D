@@ -37,8 +37,12 @@ use std::sync::Arc;
 
 pub(super) enum Running {
     Align,
+    /// OrthoAngle: `Ortho angle <current>:`.
+    OrthoAngle,
     /// NamedCPlane: the option waiting for its value.
     Named(Option<&'static str>),
+    /// -NamedView (`named_view`): the option waiting for its value, and Rename's old name.
+    NamedView(Option<&'static str>, Option<String>),
     Grid {
         proto: Protocol,
         valid: GridSettings,
@@ -51,7 +55,14 @@ pub(super) enum Running {
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
-    vec!["Grid", "SnapSize", "GumballAlignment", "NamedCPlane"]
+    vec![
+        "Grid",
+        "SnapSize",
+        "GumballAlignment",
+        "NamedCPlane",
+        "NamedView",
+        "OrthoAngle",
+    ]
 }
 
 const NAMED_OPTIONS: [&str; 6] = ["SaveAs", "Restore", "Rename", "Delete", "Sort", "List"];
@@ -200,8 +211,18 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
+        if name == "NamedView" {
+            self.setc = Some(Running::NamedView(None, None));
+            self.setc_ask();
+            return Some(quiet());
+        }
         if name == "NamedCPlane" {
             self.setc = Some(Running::Named(None));
+            self.setc_ask();
+            return Some(quiet());
+        }
+        if name == "OrthoAngle" {
+            self.setc = Some(Running::OrthoAngle);
             self.setc_ask();
             return Some(quiet());
         }
@@ -237,9 +258,13 @@ impl App {
 
     fn setc_ask(&mut self) {
         let text = match &self.setc {
+            Some(Running::NamedView(o, old)) => super::named_view::prompt(*o, old.as_deref()),
             Some(Running::Named(Some(o))) => format!("{o}:"),
             Some(Running::Named(None)) => {
                 "NamedCPlane ( SaveAs  Restore  Rename  Delete  Sort  List ):".to_string()
+            }
+            Some(Running::OrthoAngle) => {
+                format!("Ortho angle <{}>:", format_num(self.ortho_angle))
             }
             Some(Running::Align) => format!(
                 "Gumball alignment <{}> ( CPlane  Object  World  View  Cycle ):",
@@ -264,7 +289,9 @@ impl App {
     pub(super) fn setc_cancel(&mut self) -> Changed {
         let name = match self.setc.take() {
             Some(Running::Align) => "GumballAlignment",
+            Some(Running::OrthoAngle) => "OrthoAngle",
             Some(Running::Named(_)) => "NamedCPlane",
+            Some(Running::NamedView(..)) => "NamedView",
             Some(Running::Grid { .. }) => "Grid",
             Some(Running::SnapSize { .. }) => "SnapSize",
             None => "",
@@ -276,6 +303,75 @@ impl App {
 
     pub(super) fn setc_input(&mut self, line: &str) -> Changed {
         match self.setc.as_mut() {
+            Some(Running::OrthoAngle) => {
+                let text = line.trim();
+                if !text.is_empty() {
+                    match text.parse::<f64>() {
+                        // OURS: the step must divide a turn into at least two parts.
+                        Ok(v) if v.is_finite() && v > 0.0 && v <= 180.0 => {
+                            self.setc = None;
+                            self.ortho_angle = v;
+                        }
+                        _ => {
+                            self.hud
+                                .cmd
+                                .message("Ortho angle must be more than 0 and at most 180.");
+                            self.setc_ask();
+                            return quiet();
+                        }
+                    }
+                }
+                self.setc = None;
+                self.sync();
+                quiet()
+            }
+            Some(Running::NamedView(pending, old)) => {
+                let text = line.trim().to_string();
+                let option = match pending.take() {
+                    Some(o) => o,
+                    None if text.is_empty() => {
+                        self.setc = None;
+                        self.sync();
+                        return quiet();
+                    }
+                    None => {
+                        let w = text.to_ascii_lowercase();
+                        let hits: Vec<&'static str> = super::named_view::OPTIONS
+                            .into_iter()
+                            .filter(|o| o.to_ascii_lowercase().starts_with(&w))
+                            .collect();
+                        let [o] = hits[..] else {
+                            self.hud.cmd.message(format!(
+                                "NamedView: unknown option {}",
+                                narwhal_command_core::text::repr(&text)
+                            ));
+                            self.setc_ask();
+                            return quiet();
+                        };
+                        if o != "List" {
+                            *pending = Some(o);
+                            self.setc_ask();
+                            return quiet();
+                        }
+                        o
+                    }
+                };
+                if option == "Rename" && old.is_none() {
+                    *old = Some(text);
+                    *pending = Some(option);
+                    self.setc_ask();
+                    return quiet();
+                }
+                let (value, new) = match old.take() {
+                    Some(o) => (o, text),
+                    None => (text, String::new()),
+                };
+                self.setc = None;
+                let msg = self.named_view(option, &value, &new);
+                self.hud.cmd.message(msg);
+                self.sync();
+                quiet()
+            }
             Some(Running::Named(pending)) => {
                 let text = line.trim();
                 let (option, value) = match pending.take() {
@@ -687,8 +783,15 @@ impl App {
     }
 }
 
-fn names_all() -> [&'static str; 4] {
-    ["Grid", "SnapSize", "GumballAlignment", "NamedCPlane"]
+fn names_all() -> [&'static str; 6] {
+    [
+        "Grid",
+        "SnapSize",
+        "GumballAlignment",
+        "NamedCPlane",
+        "NamedView",
+        "OrthoAngle",
+    ]
 }
 
 #[cfg(test)]
@@ -860,5 +963,32 @@ mod tests {
         typed(&mut a, "SnapSize\n-1\n");
         assert!(last(&a).starts_with("SnapSize:"), "{}", last(&a));
         assert!(a.scene.views.iter().all(|v| v.grid.snap_spacing == 2.0));
+    }
+
+    #[test]
+    fn ortho_angle_prompts_validates_and_reaches_ortho() {
+        let mut a = app();
+        let n = a.history.authority.as_ref().map(|x| x.doc.undo_count());
+        typed(&mut a, "OrthoAngle\n");
+        assert_eq!(last(&a), "Ortho angle <90>:");
+        typed(&mut a, "45\n");
+        assert!(a.setc.is_none());
+        assert_eq!(a.modes().ortho_angle, 45.0, "the ortho step");
+        typed(&mut a, "OrthoAngle\n");
+        assert_eq!(last(&a), "Ortho angle <45>:");
+        // Enter keeps the shown value.
+        typed(&mut a, "\n");
+        assert_eq!(a.modes().ortho_angle, 45.0);
+        // Invalid input says why, keeps the value and asks again.
+        typed(&mut a, "OrthoAngle\n0\n");
+        assert!(a.setc.is_some());
+        assert_eq!(a.modes().ortho_angle, 45.0);
+        typed(&mut a, "30\n");
+        assert_eq!(a.modes().ortho_angle, 30.0);
+        assert_eq!(
+            a.history.authority.as_ref().map(|x| x.doc.undo_count()),
+            n,
+            "not an Undo step"
+        );
     }
 }

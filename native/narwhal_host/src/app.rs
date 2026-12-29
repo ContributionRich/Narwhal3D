@@ -98,6 +98,7 @@ mod meshcmds;
 mod moments;
 mod move_bg;
 mod move_hole;
+mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
@@ -332,8 +333,12 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
+    /// The Ortho step in degrees (OrthoAngle; session setting, default 90).
+    ortho_angle: f64,
     /// SetActiveViewport / SetMaximizedViewport / SwapView / PerspectiveAngle waiting.
     vpc: Option<viewport_cmds::Running>,
+    /// RotateView's sticky Angle in degrees.
+    rotate_view_angle: f64,
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
     dragmode_wait: bool,
@@ -1190,6 +1195,8 @@ pub const HOST_RUN_COMMANDS: [&str; 276] = [
     "Isometric",
     "SynchronizeCPlanes",
     "RotateCamera",
+    "RotateView",
+    "Pan",
     "ExtractMeshEdges",
     "LockViewport",
     "DragMode",
@@ -1277,6 +1284,9 @@ pub const HOST_RUN_COMMANDS: [&str; 276] = [
     "GumballAlignment",
     "CageEdit",
     "NamedCPlane",
+    "NamedView",
+    "OrthoAngle",
+    "SetPlanar",
     "Layer",
     "Properties",
     "MatchLayer",
@@ -1567,6 +1577,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     "isometric",
     "synchronizecplanes",
     "rotatecamera",
+    "rotateview",
+    "pan",
     // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
     "extractmeshedges",
     // #1527-#1530 (`view_tools`).
@@ -1637,6 +1649,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 275] = [
     "layer",
     "properties",
     "namedcplane",
+    "namedview",
     "parabola3pt",
     "plan",
     "projectosnap",
@@ -2165,7 +2178,9 @@ impl App {
             curv_graph: Default::default(),
             selc: None,
             setc: None,
+            ortho_angle: 90.0,
             vpc: None,
+            rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
             zoomdyn: None,
@@ -3714,6 +3729,7 @@ impl App {
             // off while held when on); it only ever acts with a previous point.
             ortho: self.hud.flag("ortho") != self.shift,
             grid_spacing: self.scene.views[self.scene.active].grid.snap_spacing,
+            ortho_angle: self.ortho_angle,
         }
     }
 
@@ -12211,6 +12227,7 @@ pub(crate) mod tests {
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
+            ortho_angle: 90.0,
         };
         let s = snap::snap(
             a.scene.camera(),
@@ -15904,6 +15921,7 @@ mod exact_solids {
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
+            ortho_angle: 90.0,
         };
         let at = |a: &App, m: narwhal_host_snaps::Mode, near: P3| {
             let mut s = narwhal_host_snaps::Settings::default();
@@ -16554,6 +16572,7 @@ mod exact_solids {
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
+            ortho_angle: 90.0,
         };
         let mut s = narwhal_host_snaps::Settings::default();
         s.only(m);
@@ -19975,6 +19994,7 @@ mod layers_acceptance {
                 grid: false,
                 ortho: false,
                 grid_spacing: 1.0,
+                ortho_angle: 90.0,
             },
             (None, None),
             &a.osnap,

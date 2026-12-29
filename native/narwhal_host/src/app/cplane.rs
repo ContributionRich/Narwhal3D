@@ -11,11 +11,15 @@
 //! closest point (pure_core NURBS evaluator); Surface sets the tangent plane at the
 //! exact closest point of the picked surface / polysurface / solid's OCCT shape (X along
 //! du, pure_core `cplane_surface_tangent`); All=Yes moves the origin of every viewport,
-//! keeping each orientation, as ONE Undo step. Undo / Redo walk the shared document
-//! history when its next step is this viewport's CPlane change. Refused by name (the
+//! keeping each orientation, as ONE Undo step, and with Through moves every
+//! viewport's plane along its own normal through the point (one step). Vertical sets a plane perpendicular
+//! to the current one (Y = old Z, X toward the picked point within the old plane); ZAxis
+//! sets Z toward a picked point (X from the old X); Surface Flip reverses the tangent
+//! plane (Z and Y negated). Surface IgnoreTrims is not implemented yet. Undo / Redo
+//! walk the shared document history when its next step is this viewport's CPlane change. Refused by name (the
 //! plane is unchanged):
 //! Gumball with no Gumball shown (Gumball otherwise takes the Gumball's origin and its
-//! aligned or turned axes), and All=Yes with any other option, as today.
+//! aligned or turned axes), and All=Yes with any other option.
 use super::{App, Changed};
 use crate::{camera, document::Geometry, tess::P3};
 use narwhal_host_select::{Key, PartKind};
@@ -30,6 +34,8 @@ pub(super) struct Pending {
     rotate_ref: bool,
     /// Curve / Surface: the picked object's id.
     curve: Option<[u8; 16]>,
+    /// Surface: Flip reverses the tangent plane (Z and Y negated, X kept).
+    flip: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -42,6 +48,8 @@ enum Mode {
     Through,
     Curve,
     Surface,
+    Vertical,
+    ZAxis,
 }
 
 pub(super) const WORLD: [(&str, [P3; 4]); 6] = [
@@ -109,6 +117,7 @@ impl App {
             all: false,
             rotate_ref: false,
             curve: None,
+            flip: false,
         });
         let args: Vec<_> = words.collect();
         if args.is_empty() {
@@ -128,7 +137,7 @@ impl App {
         let o = self.scene.views[p.viewport].camera.cplane[0];
         let origin = format!(
             "CPlane origin <{:.3},{:.3},{:.3}> ( All={}  Curve  Elevation  Gumball  Object  \
-             Rotate  Surface  Through  View  World  3Point  Undo  Redo ):",
+             Rotate  Surface  Through  View  World  Vertical  ZAxis  3Point  Undo  Redo ):",
             o[0],
             o[1],
             o[2],
@@ -142,8 +151,13 @@ impl App {
             Mode::Through => "Point for CPlane to pass through:",
             Mode::Curve if p.curve.is_none() => "Select curve:",
             Mode::Curve => "Point on curve for CPlane:",
-            Mode::Surface if p.curve.is_none() => "Select surface:",
-            Mode::Surface => "Point on surface for CPlane:",
+            Mode::Surface if p.curve.is_none() => "Select surface ( Flip ):",
+            Mode::Surface => "Point on surface for CPlane ( Flip ):",
+            // OURS: prompt wording (the documented steps: an origin, then a direction).
+            Mode::Vertical if p.points.is_empty() => "Origin of vertical CPlane:",
+            Mode::Vertical => "X axis direction:",
+            Mode::ZAxis if p.points.is_empty() => "CPlane origin:",
+            Mode::ZAxis => "Z axis direction:",
             Mode::Rotate => match (p.points.len(), p.rotate_ref) {
                 (0, _) => "Start of rotation axis:",
                 (1, _) => "End of rotation axis:",
@@ -256,6 +270,23 @@ impl App {
                 );
             }
         }
+        if p.mode == Mode::Surface && word.len() >= 2 && "ignoretrims".starts_with(word.as_str()) {
+            self.hud
+                .cmd
+                .message("CPlane: Surface IgnoreTrims is not implemented yet");
+            self.cplane_prompt();
+            return changed();
+        }
+        if p.mode == Mode::Surface && word.len() >= 2 && "flip".starts_with(word.as_str()) {
+            p.flip = !p.flip;
+            self.hud.cmd.message(if p.flip {
+                "CPlane: Surface direction reversed"
+            } else {
+                "CPlane: Surface direction restored"
+            });
+            self.cplane_prompt();
+            return changed();
+        }
         if matches!(p.mode, Mode::Curve | Mode::Surface) && p.curve.is_none() {
             let surface = p.mode == Mode::Surface;
             let name = line.trim();
@@ -305,6 +336,8 @@ impl App {
             "through",
             "view",
             "world",
+            "vertical",
+            "zaxis",
             "3point",
             "undo",
             "redo",
@@ -319,12 +352,12 @@ impl App {
         };
         if generic
             && p.all
-            && !matches!(word.as_str(), "all" | "elevation" | "origin")
+            && !matches!(word.as_str(), "all" | "elevation" | "origin" | "through")
             && option.len() == 1
         {
             let shown = [
-                "Curve", "Gumball", "Object", "Rotate", "Surface", "Through", "View", "World",
-                "3Point", "Undo", "Redo",
+                "Curve", "Gumball", "Object", "Rotate", "Surface", "View", "World", "Vertical",
+                "ZAxis", "3Point", "Undo", "Redo",
             ]
             .into_iter()
             .find(|n| n.to_ascii_lowercase() == word)
@@ -393,6 +426,14 @@ impl App {
             }
             "world" => {
                 p.mode = Mode::World;
+                p.points.clear();
+            }
+            "vertical" if generic => {
+                p.mode = Mode::Vertical;
+                p.points.clear();
+            }
+            "zaxis" if generic => {
+                p.mode = Mode::ZAxis;
                 p.points.clear();
             }
             "3point" => {
@@ -489,9 +530,38 @@ impl App {
 
     /// All=Yes: every viewport's origin moves, each orientation kept, ONE Undo step.
     fn cplane_all_origins(&mut self, q: P3) -> Changed {
+        let frames = self.scene.views.iter().map(|v| {
+            let mut f = v.camera.cplane;
+            f[0] = q;
+            Ok(f)
+        });
+        let frames: Vec<_> = frames.collect();
+        self.cplane_all(
+            frames,
+            "CPlane: construction plane origins set in all viewports",
+        )
+    }
+
+    /// Through with All=Yes: every viewport's plane moves along ITS OWN normal so its
+    /// xy plane passes through `q`, each orientation kept, ONE Undo step.
+    fn cplane_all_through(&mut self, q: P3) -> Changed {
+        let frames = self.scene.views.iter().map(|v| {
+            narwhal_pure_core::cplane_ops::cplane_through(&frame9(&v.camera.cplane), q)
+                .map(frame4)
+                .map_err(|_| "CPlane: Through failed (degenerate input)".to_string())
+        });
+        let frames: Vec<_> = frames.collect();
+        self.cplane_all(
+            frames,
+            "CPlane: construction planes moved through the point in all viewports",
+        )
+    }
+
+    fn cplane_all(&mut self, frames: Vec<Result<[P3; 4], String>>, done: &str) -> Changed {
         self.cplaning = None;
         let current: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
         let result = (|| {
+            let frames = frames.into_iter().collect::<Result<Vec<_>, String>>()?;
             let a = self
                 .history
                 .authority
@@ -501,9 +571,7 @@ impl App {
                 .bind_viewport_cplanes(&current)
                 .map_err(|e| e.message().to_string())?;
             let mut tx = a.doc.begin("CPlane");
-            for (k, f) in current.iter().enumerate() {
-                let mut f = *f;
-                f[0] = q;
+            for (k, f) in frames.into_iter().enumerate() {
                 tx.set_viewport_cplane(k, f)
                     .map_err(|e| e.message().to_string())?;
             }
@@ -514,9 +582,7 @@ impl App {
             Ok(()) => {
                 self.sync_history_cplanes();
                 self.scene.refresh_wires();
-                self.hud
-                    .cmd
-                    .message("CPlane: construction plane origins set in all viewports");
+                self.hud.cmd.message(done);
             }
             Err(e) => self.hud.cmd.message(e),
         }
@@ -655,7 +721,16 @@ impl App {
             Err(e) => Err(e),
         };
         match frame {
-            Ok(f) => self.cplane_apply(frame4(f)),
+            Ok(f) => {
+                let [o, x, y, z] = frame4(f);
+                let flip = self.cplaning.as_ref().is_some_and(|p| p.flip);
+                let n = |v: P3| [-v[0], -v[1], -v[2]];
+                self.cplane_apply(if flip {
+                    [o, x, n(y), n(z)]
+                } else {
+                    [o, x, y, z]
+                })
+            }
             Err(e) => {
                 self.cplaning = None;
                 self.hud
@@ -699,6 +774,9 @@ impl App {
             return self.cplane_apply(frame);
         }
         let frame = frame9(&self.scene.views[p.viewport].camera.cplane);
+        if p.mode == Mode::Through && p.all {
+            return self.cplane_all_through(q);
+        }
         if p.mode == Mode::Through {
             return self.cplane_result(
                 "Through",
@@ -715,6 +793,28 @@ impl App {
             return match p.curve {
                 Some(id) => self.cplane_surface_at(id, q),
                 None => changed(),
+            };
+        }
+        if matches!(p.mode, Mode::Vertical | Mode::ZAxis) {
+            let Some(&o) = p.points.first() else {
+                p.points.push(q);
+                self.cplane_prompt();
+                return changed();
+            };
+            let [_, x, _, z] = self.scene.views[p.viewport].camera.cplane;
+            return if p.mode == Mode::Vertical {
+                // Perpendicular to the current plane: X toward the pick projected into the
+                // current plane, Y along the current Z.
+                let d = sub(q, o);
+                let h = dot(d, z);
+                let xq = [q[0] - z[0] * h, q[1] - z[1] * h, q[2] - z[2] * h];
+                self.cplane_three(o, xq, add(o, z))
+            } else {
+                // Z toward the pick; X from the current X (as Curve does).
+                self.cplane_result(
+                    "ZAxis",
+                    narwhal_pure_core::cplane_ops::cplane_from_xz(o, x, sub(q, o)),
+                )
             };
         }
         if p.mode == Mode::Rotate {
@@ -812,6 +912,14 @@ impl App {
 }
 fn add(a: P3, b: P3) -> P3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[cfg(test)]
@@ -1031,7 +1139,7 @@ mod tests {
         assert_eq!(
             last(&a),
             "CPlane origin <0.000,0.000,0.000> ( All=No  Curve  Elevation  Gumball  Object  \
-             Rotate  Surface  Through  View  World  3Point  Undo  Redo ):"
+             Rotate  Surface  Through  View  World  Vertical  ZAxis  3Point  Undo  Redo ):"
         );
         typed(&mut a, "\n");
         assert!(a.cplaning.is_none(), "Enter keeps the plane");
@@ -1129,12 +1237,101 @@ mod tests {
         assert_eq!(a.scene.camera().cplane, before);
         typed(&mut a, "\u{1b}");
         typed(&mut a, &format!("CPlane\nSurface\n{cyl}\n"));
-        assert_eq!(last(&a), "Point on surface for CPlane:");
+        assert_eq!(last(&a), "Point on surface for CPlane ( Flip ):");
         typed(&mut a, "w0,9,2.5\n");
         let f = a.scene.camera().cplane;
         let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-7);
         assert!(near(f[0], [0.0, 2.0, 2.5]), "{f:?}");
         assert!(near(f[3], [0.0, 1.0, 0.0]), "outward radial normal: {f:?}");
         assert!(a.cplaning.is_none());
+    }
+}
+
+#[cfg(test)]
+mod b17_tests {
+    use super::*;
+    use crate::app::tests::{app, typed};
+    fn near(a: P3, b: P3) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12)
+    }
+
+    /// Vertical: perpendicular to the current plane (Y = old Z), X toward the pick
+    /// projected into the current plane; ZAxis: Z toward the pick, X from the old X.
+    #[test]
+    fn vertical_and_zaxis_options() {
+        let mut a = app();
+        typed(&mut a, "CPlane World Top\n");
+        typed(&mut a, "CPlane\nVertical\n");
+        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        assert_eq!(last(&a), "Origin of vertical CPlane:");
+        typed(&mut a, "w1,2,3\n");
+        assert_eq!(last(&a), "X axis direction:");
+        typed(&mut a, "w1,7,9\n");
+        let f = a.scene.camera().cplane;
+        assert!(a.cplaning.is_none());
+        assert!(near(f[0], [1.0, 2.0, 3.0]), "{f:?}");
+        assert!(near(f[1], [0.0, 1.0, 0.0]), "{f:?}");
+        assert!(near(f[2], [0.0, 0.0, 1.0]), "{f:?}");
+        assert!(near(f[3], [1.0, 0.0, 0.0]), "{f:?}");
+        typed(&mut a, "CPlane World Top\nCPlane\nZAxis\nw1,2,3\n");
+        assert_eq!(last(&a), "Z axis direction:");
+        typed(&mut a, "w1,2,-4\n");
+        let f = a.scene.camera().cplane;
+        assert!(near(f[0], [1.0, 2.0, 3.0]), "{f:?}");
+        assert!(near(f[1], [1.0, 0.0, 0.0]), "{f:?}");
+        assert!(near(f[3], [0.0, 0.0, -1.0]), "{f:?}");
+        assert!(near(f[2], [0.0, -1.0, 0.0]), "{f:?}");
+    }
+
+    /// Through with All=Yes: each viewport moves along its own normal, ONE Undo step.
+    #[test]
+    fn through_all_moves_every_plane_along_its_own_normal() {
+        let mut a = app();
+        let before: Vec<_> = a.scene.views.iter().map(|v| v.camera.cplane).collect();
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = steps(&a);
+        typed(&mut a, "CPlane\nAll=Yes\nThrough\nw7,8,9\n");
+        assert!(a.cplaning.is_none());
+        assert_eq!(steps(&a), n + 1);
+        for (v, b) in a.scene.views.iter().zip(&before) {
+            let [o, x, y, z] = v.camera.cplane;
+            assert_eq!([x, y, z], [b[1], b[2], b[3]], "orientation kept");
+            let d = dot(sub([7.0, 8.0, 9.0], o), z);
+            assert!(d.abs() < 1e-12, "plane passes through the point: {o:?}");
+            let moved = sub(o, b[0]);
+            let along = dot(moved, z);
+            assert!(near(moved, [z[0] * along, z[1] * along, z[2] * along]));
+        }
+        assert!(a
+            .scene
+            .views
+            .iter()
+            .any(|v| v.camera.cplane != before[0] && v.camera.cplane[0] != before[0][0]));
+    }
+
+    /// Surface Flip reverses the tangent plane: Z and Y negated, X and origin kept.
+    #[test]
+    #[cfg(feature = "exact")]
+    fn surface_flip_reverses_the_normal() {
+        let mut a = app();
+        typed(&mut a, "CPlane World Top\nCylinder\n0,0,0\n2\n5\n");
+        let cyl = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "CPlane\nSurface\nIgnoreTrims\n");
+        let t = a.hud.cmd.transcript();
+        assert_eq!(
+            t[t.len() - 2],
+            "CPlane: Surface IgnoreTrims is not implemented yet"
+        );
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, &format!("CPlane\nSurface\nFlip\n{cyl}\nw0,9,2.5\n"));
+        let f = a.scene.camera().cplane;
+        let close = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-7);
+        assert!(close(f[0], [0.0, 2.0, 2.5]), "{f:?}");
+        assert!(
+            close(f[3], [0.0, -1.0, 0.0]),
+            "flipped inward normal: {f:?}"
+        );
+        let z = narwhal_pure_core::cplane::cross(f[1], f[2]).unwrap();
+        assert!(close(z, f[3]), "right-handed after flip: {f:?}");
     }
 }

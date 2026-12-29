@@ -344,6 +344,7 @@ mod tests {
                 grid: false,
                 ortho: false,
                 grid_spacing: 1.0,
+                ortho_angle: 90.0,
             };
             let got = crate::snap::snap(
                 a.scene.camera(),

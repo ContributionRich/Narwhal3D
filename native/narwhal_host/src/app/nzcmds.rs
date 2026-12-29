@@ -32,6 +32,7 @@ use std::sync::Arc;
 pub(super) enum Kind {
     SetSnap,
     SetOrtho,
+    SetPlanar,
     ProjectOsnap,
     SnapToLocked,
     Rename,
@@ -48,9 +49,10 @@ pub(super) enum Kind {
     SelLayerNumber,
 }
 
-const KINDS: [(&str, Kind); 16] = [
+const KINDS: [(&str, Kind); 17] = [
     ("SetSnap", Kind::SetSnap),
     ("SetOrtho", Kind::SetOrtho),
+    ("SetPlanar", Kind::SetPlanar),
     ("ProjectOsnap", Kind::ProjectOsnap),
     ("SnapToLocked", Kind::SnapToLocked),
     ("Rename", Kind::Rename),
@@ -132,7 +134,7 @@ fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
     use StepKind::{Objects, ObjectsMulti, Text};
     let toggles = |a: &str, b: &str| vec![mode(a), mode(b), mode("Toggle")];
     match kind {
-        Kind::SetSnap | Kind::SetOrtho => {
+        Kind::SetSnap | Kind::SetOrtho | Kind::SetPlanar => {
             descriptor(name, &[], toggles("On", "Off"), 0, false, false)
         }
         Kind::ProjectOsnap | Kind::SnapToLocked => {
@@ -381,6 +383,7 @@ impl App {
         Some(match kind {
             Kind::SetSnap => format!("Grid snap is {}", on(self.hud.flag("grid_snap"))),
             Kind::SetOrtho => format!("Ortho is {}", on(self.hud.flag("ortho"))),
+            Kind::SetPlanar => format!("Planar is {}", on(self.hud.flag("planar"))),
             Kind::ProjectOsnap => format!("Osnap projection is {}", en(self.osnap.project)),
             Kind::SnapToLocked => {
                 format!("Snap to locked objects {}", en(self.osnap.snap_to_locked))
@@ -578,11 +581,11 @@ impl App {
             _ => !cur,
         };
         let msg = match kind {
-            Kind::SetSnap | Kind::SetOrtho => {
-                let key = if kind == Kind::SetSnap {
-                    "grid_snap"
-                } else {
-                    "ortho"
+            Kind::SetSnap | Kind::SetOrtho | Kind::SetPlanar => {
+                let key = match kind {
+                    Kind::SetSnap => "grid_snap",
+                    Kind::SetOrtho => "ortho",
+                    _ => "planar",
                 };
                 let want = pick(self.hud.flag(key));
                 if self.hud.flag(key) != want {
@@ -675,9 +678,11 @@ impl App {
                 let t = text_arg(&p, 0);
                 self.nzc_layer(kind, None, Some(&t))
             }
-            Kind::SetSnap | Kind::SetOrtho | Kind::ProjectOsnap | Kind::SnapToLocked => {
-                Ok((String::new(), false))
-            }
+            Kind::SetSnap
+            | Kind::SetOrtho
+            | Kind::SetPlanar
+            | Kind::ProjectOsnap
+            | Kind::SnapToLocked => Ok((String::new(), false)),
         };
         match result {
             Ok((msg, changed)) => {
@@ -1284,6 +1289,19 @@ mod tests {
         assert!(a.hud.flag("ortho"));
         typed(&mut a, "SetOrtho\nOff\n");
         assert!(!a.hud.flag("ortho"));
+        typed(&mut a, "SetPlanar\n");
+        let planar = a.hud.flag("planar");
+        let state = if planar { "on" } else { "off" };
+        assert_eq!(
+            a.prompt(),
+            format!("Planar is {state}. New value ( On  Off  Toggle ):")
+        );
+        typed(&mut a, "Toggle\n");
+        assert_eq!(a.hud.flag("planar"), !planar);
+        typed(&mut a, "SetPlanar\nOn\n");
+        assert!(a.hud.flag("planar"));
+        typed(&mut a, "SetPlanar\nOff\n");
+        assert!(!a.hud.flag("planar"));
         typed(&mut a, "ProjectOsnap\nEnable\n");
         assert!(a.osnap.project);
         assert_eq!(last(&a), "Osnap projection is enabled.");

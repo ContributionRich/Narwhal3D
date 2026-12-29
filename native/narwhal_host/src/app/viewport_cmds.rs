@@ -48,6 +48,10 @@ pub(super) enum Running {
     /// RotateCamera: the view, its target and rotation at the start and whether it
     /// has turned.
     RotCam(usize, Pose, bool),
+    /// RotateView: view, start pose (for Esc), turned, waiting for an Angle value.
+    RotView(usize, Pose, bool, bool),
+    /// Pan: view, start pose (for Esc), moved.
+    Pan(usize, Pose, bool),
 }
 
 /// A camera's target and rotation (RotateCamera's start, for Esc).
@@ -60,6 +64,10 @@ pub(super) struct Pose {
 /// RotateCamera's step: MEASURED (view options: a keyboard rotation step is a sixtieth
 /// of a circle, six degrees).
 pub(super) const ROTATE_STEP: f64 = 6.0;
+
+/// OURS: Pan's step as a fraction of the viewport's shorter side (the step size is a
+/// view option whose default the docs do not state).
+pub(super) const PAN_FRACTION: f64 = 0.1;
 
 /// Isometric's quadrants: name and the eye direction's X and Y signs (Z is +).
 const QUADRANTS: [(&str, f64, f64); 4] = [
@@ -163,12 +171,16 @@ impl Running {
             Running::Iso(_) => "Isometric",
             Running::SyncCp(_) => "SynchronizeCPlanes",
             Running::RotCam(..) => "RotateCamera",
+            Running::RotView(..) => "RotateView",
+            Running::Pan(..) => "Pan",
         }
     }
 }
 
-pub(super) fn names() -> [&'static str; 7] {
+pub(super) fn names() -> [&'static str; 9] {
     [
+        "RotateView",
+        "Pan",
         "SetActiveViewport",
         "SetMaximizedViewport",
         "SwapView",
@@ -198,6 +210,19 @@ impl App {
             "SetMaximizedViewport" => Running::Maximize,
             "Isometric" => Running::Iso(false),
             "SynchronizeCPlanes" => Running::SyncCp(true),
+            "RotateView" | "Pan" => {
+                let k = self.scene.active;
+                let c = &self.scene.views[k].camera;
+                let start = Pose {
+                    target: c.target,
+                    rotation: c.rotation,
+                };
+                if name == "Pan" {
+                    Running::Pan(k, start, false)
+                } else {
+                    Running::RotView(k, start, false, false)
+                }
+            }
             "RotateCamera" => {
                 let k = self.scene.active;
                 let c = &self.scene.views[k].camera;
@@ -254,6 +279,17 @@ impl App {
                  <{active}> ( SetView={} ):",
                 shown(v)
             ),
+            Some(Running::RotView(_, _, _, true)) => {
+                format!("Rotation angle <{}>:", format_num(self.rotate_view_angle))
+            }
+            Some(Running::RotView(..)) => format!(
+                "Rotate the view ( Angle={}  Down  Left  Right  Up ). Press Enter when done:",
+                format_num(self.rotate_view_angle)
+            ),
+            Some(Running::Pan(..)) => {
+                "Pan the view ( Down  In  Left  Out  Right  Up ). Press Enter when done:"
+                    .to_string()
+            }
             Some(Running::RotCam(..)) => {
                 "Rotate the camera ( Down Left Right Up ). Press Enter when done:".to_string()
             }
@@ -268,7 +304,12 @@ impl App {
     }
 
     pub(super) fn vpc_cancel(&mut self) -> Changed {
-        if let Some(Running::RotCam(k, start, _)) = self.vpc {
+        if let Some(
+            Running::RotCam(k, start, _)
+            | Running::RotView(k, start, ..)
+            | Running::Pan(k, start, _),
+        ) = self.vpc
+        {
             if let Some(v) = self.scene.views.get_mut(k) {
                 v.camera.target = start.target;
                 v.camera.rotation = start.rotation;
@@ -303,6 +344,12 @@ impl App {
         let text = line.trim();
         if run == Running::Angle {
             return self.vpc_angle(text);
+        }
+        if let Running::RotView(k, start, turned, asking) = run {
+            return self.vpc_rotate_view(k, start, turned, asking, text);
+        }
+        if let Running::Pan(k, start, moved) = run {
+            return self.vpc_pan(k, start, moved, text);
         }
         if let Running::RotCam(k, start, turned) = run {
             return self.vpc_rotate_camera(k, start, turned, text);
@@ -508,6 +555,146 @@ impl App {
             turned = true;
         }
         self.vpc = Some(Running::RotCam(k, start, turned));
+        self.scene.refresh_wires();
+        self.vpc_ask();
+        let mut c = view_changed();
+        c.upload = true;
+        c
+    }
+
+    /// RotateView: Left / Right turn the camera about the world Z axis through the
+    /// target, Up / Down about the view's right axis through the target (eye moves,
+    /// target and distance stay); Angle sets the sticky step (default 6 degrees,
+    /// MEASURED). OURS: the turn axes and their senses (the camera moves the named way).
+    fn vpc_rotate_view(
+        &mut self,
+        k: usize,
+        start: Pose,
+        mut turned: bool,
+        asking: bool,
+        text: &str,
+    ) -> Changed {
+        let again = |app: &mut App, turned, asking| {
+            app.vpc = Some(Running::RotView(k, start, turned, asking));
+            app.scene.refresh_wires();
+            app.vpc_ask();
+            let mut c = view_changed();
+            c.upload = true;
+            c
+        };
+        if asking {
+            if !text.is_empty() {
+                match narwhal_command_core::text::parse_number(text, "mm") {
+                    Ok(d) if d.is_finite() && d != 0.0 => self.rotate_view_angle = d,
+                    _ => self
+                        .hud
+                        .cmd
+                        .message("RotateView: the angle must be a nonzero number of degrees"),
+                }
+            }
+            return again(self, turned, false);
+        }
+        if text.is_empty() {
+            self.vpc = None;
+            if !turned {
+                self.hud.cmd.message("RotateView: view unchanged");
+            }
+            self.sync();
+            return view_changed();
+        }
+        for w in text.split_whitespace() {
+            let lower = w.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("angle=") {
+                match v.parse::<f64>() {
+                    Ok(d) if d.is_finite() && d != 0.0 => self.rotate_view_angle = d,
+                    _ => self
+                        .hud
+                        .cmd
+                        .message("RotateView: the angle must be a nonzero number of degrees"),
+                }
+                continue;
+            }
+            let hits: Vec<&str> = ["Angle", "Down", "Left", "Right", "Up"]
+                .into_iter()
+                .filter(|o| o.to_ascii_lowercase().starts_with(&lower))
+                .collect();
+            let step = self.rotate_view_angle;
+            let Some(v) = self.scene.views.get_mut(k) else {
+                self.vpc = None;
+                return view_changed();
+            };
+            let right = v.camera.view_axes()[0];
+            let (axis, degrees) = match hits[..] {
+                ["Angle"] => return again(self, turned, true),
+                ["Left"] => ([0.0, 0.0, 1.0], -step),
+                ["Right"] => ([0.0, 0.0, 1.0], step),
+                ["Up"] => (right, -step),
+                ["Down"] => (right, step),
+                _ => {
+                    self.hud.cmd.message(format!(
+                        "RotateView: unknown option {}; type Angle, Down, Left, Right or Up",
+                        narwhal_command_core::text::repr(w)
+                    ));
+                    return again(self, turned, false);
+                }
+            };
+            let (s, c) = (degrees.to_radians() / 2.0).sin_cos();
+            let q = qmul(
+                [c, axis[0] * s, axis[1] * s, axis[2] * s],
+                v.camera.rotation,
+            );
+            let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+            v.camera.rotation = q.map(|x| x / n);
+            turned = true;
+        }
+        again(self, turned, false)
+    }
+
+    /// Pan: Left / Right / Up / Down move the view parallel to the view plane by a
+    /// step; In / Out move camera and target along the view direction. The scene moves
+    /// the named way (MEASURED view options default: objects pan in the key's
+    /// direction). OURS: the step is a tenth of the viewport's shorter side, In / Out
+    /// one wheel notch of dolly.
+    fn vpc_pan(&mut self, k: usize, start: Pose, mut moved: bool, text: &str) -> Changed {
+        if text.is_empty() {
+            self.vpc = None;
+            if !moved {
+                self.hud.cmd.message("Pan: view unchanged");
+            }
+            self.sync();
+            return view_changed();
+        }
+        for w in text.split_whitespace() {
+            let lower = w.to_ascii_lowercase();
+            let hits: Vec<&str> = ["Down", "In", "Left", "Out", "Right", "Up"]
+                .into_iter()
+                .filter(|o| o.to_ascii_lowercase().starts_with(&lower))
+                .collect();
+            let Some(v) = self.scene.views.get_mut(k) else {
+                self.vpc = None;
+                return view_changed();
+            };
+            let step = PAN_FRACTION * v.camera.width.min(v.camera.height).max(1.0);
+            match hits[..] {
+                ["Left"] => v.camera.pan(-step, 0.0),
+                ["Right"] => v.camera.pan(step, 0.0),
+                ["Up"] => v.camera.pan(0.0, -step),
+                ["Down"] => v.camera.pan(0.0, step),
+                ["In"] => v.camera.dolly(1.0),
+                ["Out"] => v.camera.dolly(-1.0),
+                _ => {
+                    self.vpc = Some(Running::Pan(k, start, moved));
+                    self.hud.cmd.message(format!(
+                        "Pan: unknown option {}; type Down, In, Left, Out, Right or Up",
+                        narwhal_command_core::text::repr(w)
+                    ));
+                    self.vpc_ask();
+                    return view_changed();
+                }
+            }
+            moved = true;
+        }
+        self.vpc = Some(Running::Pan(k, start, moved));
         self.scene.refresh_wires();
         self.vpc_ask();
         let mut c = view_changed();
@@ -1090,5 +1277,94 @@ mod tests {
         assert_eq!((c.target, c.rotation), (before.target, before.rotation));
         typed(&mut a, "RotateCamera\n\n");
         assert_eq!(last(&a), "RotateCamera: view unchanged");
+    }
+
+    #[test]
+    fn rotate_view_orbits_the_target_by_a_sticky_angle() {
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        let before = a.scene.views[p].camera;
+        let doc = doc_state(&a);
+        typed(&mut a, "RotateView\n");
+        assert_eq!(
+            last(&a),
+            "Rotate the view ( Angle=6  Down  Left  Right  Up ). Press Enter when done:"
+        );
+        typed(&mut a, "Left\n");
+        let c = a.scene.views[p].camera;
+        assert!(close(c.target, before.target) && c.distance == before.distance);
+        // The eye turned 6 degrees about world Z through the target, toward the left.
+        let e0 = before.eye().map(|v| v);
+        let e1 = c.eye();
+        let h = |e: P3| {
+            (e[1] - before.target[1])
+                .atan2(e[0] - before.target[0])
+                .to_degrees()
+        };
+        assert!((h(e1) - h(e0) + 6.0).abs() < 1e-9, "{} {}", h(e0), h(e1));
+        assert!((e1[2] - e0[2]).abs() < 1e-9);
+        let left = before.view_axes()[0].map(|v| -v);
+        let moved: f64 = (0..3).map(|k| (e1[k] - e0[k]) * left[k]).sum();
+        assert!(moved > 0.0, "the camera moved left");
+        typed(&mut a, "Right\nUp\n");
+        let c = a.scene.views[p].camera;
+        assert!(c.eye()[2] > e0[2], "Up raises the camera");
+        typed(&mut a, "Down\n");
+        assert!(close(a.scene.views[p].camera.eye(), e0));
+        typed(&mut a, "Angle\n");
+        assert_eq!(last(&a), "Rotation angle <6>:");
+        typed(&mut a, "90\nLeft\n\n");
+        let e = a.scene.views[p].camera.eye();
+        assert!((h(e) - h(e0) + 90.0).abs() < 1e-9, "{}", h(e));
+        assert!(a.vpc.is_none());
+        typed(&mut a, "RotateView\n");
+        assert!(last(&a).contains("Angle=90"), "the Angle is sticky");
+        a.vpc_cancel();
+        assert_eq!(doc_state(&a), doc);
+    }
+
+    #[test]
+    fn pan_moves_the_scene_the_named_way_and_esc_restores() {
+        let mut a = four_views();
+        let p = pane(&a, "Top");
+        a.scene.active = p;
+        let before = a.scene.views[p].camera;
+        typed(&mut a, "Pan\n");
+        assert_eq!(
+            last(&a),
+            "Pan the view ( Down  In  Left  Out  Right  Up ). Press Enter when done:"
+        );
+        // A world point's screen position moves the named way.
+        let q = before.target;
+        let at = |a: &App| crate::snap::project(&a.scene.views[p].camera, q).unwrap();
+        let (x0, y0) = at(&a);
+        let step = PAN_FRACTION * before.width.min(before.height);
+        typed(&mut a, "Left\n");
+        let (x, y) = at(&a);
+        assert!(
+            (x - (x0 - step)).abs() < 1e-6 && (y - y0).abs() < 1e-6,
+            "{x} {y}"
+        );
+        typed(&mut a, "Right\nDown\n");
+        let (x, y) = at(&a);
+        assert!(
+            (x - x0).abs() < 1e-6 && (y - (y0 + step)).abs() < 1e-6,
+            "{x} {y}"
+        );
+        typed(&mut a, "Up\nIn\n");
+        let c = a.scene.views[p].camera;
+        let fwd: f64 = (0..3)
+            .map(|k| (c.target[k] - q[k]) * before.forward()[k])
+            .sum();
+        assert!(
+            fwd > 0.0 && c.distance == before.distance,
+            "In moves along the view"
+        );
+        a.vpc_cancel();
+        let c = a.scene.views[p].camera;
+        assert_eq!((c.target, c.rotation), (before.target, before.rotation));
+        typed(&mut a, "Pan\n\n");
+        assert_eq!(last(&a), "Pan: view unchanged");
     }
 }
