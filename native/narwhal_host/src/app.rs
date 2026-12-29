@@ -4078,19 +4078,8 @@ impl App {
             .prompt()
             .map(str::to_string)
             .or_else(|| self.session_prompt());
-        // Host sessions (RotateCamera, CageEdit, layer and viewport commands...) post
-        // their question as a console line. While one runs, that newest line IS the
-        // live prompt: it moves to the prompt row so its options are clickable chips
-        // like every other command's (the old app had one prompt renderer for all).
+        // A console-line prompt is re-derived at the next frame (`HostUi::encode`).
         self.hud.prompt_from_history = false;
-        if self.hud.prompt.is_none() && self.hud.cmd.active {
-            if let Some(last) = self.hud.cmd.transcript().last() {
-                if ui::looks_like_prompt(last) {
-                    self.hud.prompt = Some(last.clone());
-                    self.hud.prompt_from_history = true;
-                }
-            }
-        }
         #[cfg(test)]
         if let Some(p) = &self.hud.prompt {
             if self.prompts_seen.last() != Some(p) {

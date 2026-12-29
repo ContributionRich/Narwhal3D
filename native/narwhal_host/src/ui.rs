@@ -644,7 +644,8 @@ pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
     if !fields.iter().any(|f| is_field(f)) {
         return plain();
     }
-    let sep = if inner.contains("  ") { "  " } else { " " };
+    // Single-space lists are drawn with the usual two spaces so the chips stand apart.
+    let sep = "  ";
     let mut out = vec![(prompt[..open + 3].to_string(), None)];
     for (i, field) in fields.iter().enumerate() {
         if i > 0 {
@@ -1690,7 +1691,11 @@ impl HostUi {
     /// How many console lines the history row may show (see `prompt_from_history`).
     fn history_shown(&self) -> u64 {
         let n = self.cmd.transcript().len();
-        (if self.prompt_from_history { n.saturating_sub(1) } else { n }) as u64
+        (if self.prompt_from_history {
+            n.saturating_sub(1)
+        } else {
+            n
+        }) as u64
     }
 
     /// The look of the prompt option `tok` (None: plain prompt text).
@@ -1704,9 +1709,17 @@ impl HostUi {
         }
     }
 
+    /// A host session's question posted as the newest console line, while it runs.
+    fn session_line_prompt(&self) -> Option<String> {
+        let last = self.cmd.transcript().last()?;
+        (self.cmd.active && looks_like_prompt(last)).then(|| last.clone())
+    }
+
     /// The prompt option token under window pixel `x, y` in the last frame, if any.
     pub fn option_at(&self, x: f64, y: f64, width: u32, height: u32) -> Option<String> {
-        if self.prompt.is_none() {
+        // The app re-syncs its prompt on every move; a console-line prompt comes back
+        // only at the next frame, so it counts here too.
+        if self.prompt.is_none() && self.session_line_prompt().is_none() {
             return None;
         }
         let b = self.bands(width, height);
@@ -2237,6 +2250,21 @@ impl HostUi {
         measure: &mut dyn FnMut(&str, f64) -> f64,
     ) -> Result<Vec<u8>, DrawListError> {
         let mut l = DrawList::new(width, height, 1)?;
+        // Host sessions (RotateCamera, CageEdit, layer and viewport commands...) post
+        // their question as a console line, often after the app synced its prompt.
+        // While one runs, that newest line IS the live prompt: it moves to the prompt
+        // row so its options are clickable chips like every other command's (the old
+        // app had one prompt renderer for all), and the history row skips it.
+        if self.prompt_from_history {
+            self.prompt = None;
+            self.prompt_from_history = false;
+        }
+        if self.prompt.is_none() {
+            if let Some(p) = self.session_line_prompt() {
+                self.prompt = Some(p);
+                self.prompt_from_history = true;
+            }
+        }
         // One element with an impossible coordinate must not blank every panel: it is
         // left out and reported once (`skipped_items`) -- the realenv hunt's float rect.
         l.skip_invalid_items(true);
@@ -3404,19 +3432,24 @@ mod tests {
     #[test]
     fn every_bracketed_option_list_is_clickable() {
         let toks = |p: &str| -> Vec<String> {
-            prompt_segments(p).into_iter().filter_map(|(_, t)| t).collect()
+            prompt_segments(p)
+                .into_iter()
+                .filter_map(|(_, t)| t)
+                .collect()
         };
-        let joined = |p: &str| -> String {
-            prompt_segments(p).into_iter().map(|(t, _)| t).collect()
-        };
+        let joined =
+            |p: &str| -> String { prompt_segments(p).into_iter().map(|(t, _)| t).collect() };
         for p in [
             "Center of rotation ( Copy=Yes )",
-            "Rotate the camera ( Down Left Right Up ). Press Enter when done:",
             "Model units <Millimeters>: ( AbsoluteTolerance )",
             "Select points: ( ... )",
         ] {
             assert_eq!(joined(p), p);
         }
+        assert_eq!(
+            joined("Rotate the camera ( Down Left Right Up ). Press Enter when done:"),
+            "Rotate the camera ( Down  Left  Right  Up ). Press Enter when done:"
+        );
         assert_eq!(toks("Center of rotation ( Copy=Yes )"), ["Copy"]);
         assert_eq!(
             toks("Rotate the camera ( Down Left Right Up ). Press Enter when done:"),
@@ -3435,8 +3468,22 @@ mod tests {
             l.finish().unwrap()
         };
         let rest = draw("Copy=Yes", true, OptionLook::default());
-        let hover = draw("Copy=Yes", true, OptionLook { hovered: true, pressed: false });
-        let press = draw("Copy=Yes", true, OptionLook { hovered: true, pressed: true });
+        let hover = draw(
+            "Copy=Yes",
+            true,
+            OptionLook {
+                hovered: true,
+                pressed: false,
+            },
+        );
+        let press = draw(
+            "Copy=Yes",
+            true,
+            OptionLook {
+                hovered: true,
+                pressed: true,
+            },
+        );
         assert_ne!(rest, hover);
         assert_ne!(hover, press);
         assert_ne!(rest, draw("Copy=Yes", false, OptionLook::default()));
