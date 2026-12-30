@@ -10,8 +10,25 @@
 //! ONE Undo record.
 //!
 //! OURS (flagged): the path runs from the end nearer the pick; `DeleteInput=Yes` deletes
-//! the profiles (the path stays); defaults Solid=No, DeleteInput=No (sticky). `SubCurve`,
-//! `ToBoundary`, `SplitAtTangents` and `Output=SubD` say "not implemented yet".
+//! the profiles (the path stays); defaults Solid=No, DeleteInput=No,
+//! SplitAtTangents=No (sticky). `Output=SubD` says "not implemented yet".
+//!
+//! * `SubCurve` (help: "the extruded surface starts from the beginning of the curve, not
+//!   the first picked point; picking the points only establishes the extrusion
+//!   distance"): after the path, two points are picked along it (each projected to its
+//!   closest point on the path); the path used is its EXACT sub-curve from its start to
+//!   the arc length between the two picks (knot insertion, `nurbs_trim`). OURS: the
+//!   distance is the absolute arc length between the picks.
+//! * `ToBoundary` (help: "extrude the object to a boundary surface"): after the path, a
+//!   boundary surface or polysurface is picked; the profiles are extruded in the path's
+//!   direction and cut by it in OCCT (`extrude_to_boundary`, the piece touching the
+//!   profile kept). OURS V1 limit, refused by name: the path must be a straight line
+//!   (a curved path to a boundary is not implemented yet).
+//! * `SplitAtTangents=Yes` (help: "tangent points on the input curve are extruded as
+//!   joined edges [Yes] or as surface kinks [No]"): the profile is split exactly at every
+//!   interior full-multiplicity knot and each piece becomes its own face, sewn into ONE
+//!   polysurface. OURS: every C0 joint of the profile counts (tangent or kinked); the
+//!   path is not split.
 use super::boolean_bg::{Build, Built};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -22,6 +39,32 @@ use serde_json::{json, Value};
 pub(super) struct Sticky {
     pub(super) solid: bool,
     pub(super) delete_input: bool,
+    pub(super) split_at_tangents: bool,
+}
+
+/// One run's SubCurve / ToBoundary state (one-shot options typed at the path prompt).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Run {
+    pub(super) sub_curve: bool,
+    pub(super) to_boundary: bool,
+    /// The path picked (oriented), awaiting the SubCurve points or the boundary.
+    pub(super) path: Option<NurbsCurve>,
+    /// SubCurve: the picks projected on the path, as parameters.
+    pub(super) picks: Vec<f64>,
+}
+
+impl Run {
+    /// The prompt after the path (None: the path prompt itself).
+    pub(super) fn prompt(&self) -> Option<&'static str> {
+        self.path.as_ref()?;
+        Some(if self.to_boundary {
+            "Select boundary surface or polysurface"
+        } else if self.picks.is_empty() {
+            "Start of the extrusion distance along the path curve"
+        } else {
+            "End of the extrusion distance along the path curve"
+        })
+    }
 }
 
 fn yn(b: bool) -> &'static str {
@@ -35,14 +78,15 @@ fn yn(b: bool) -> &'static str {
 /// The options shown at the prompts.
 pub(super) fn options(s: &Sticky) -> String {
     format!(
-        "( Solid={}  DeleteInput={}  Output=Surface  SubCurve  ToBoundary  SplitAtTangents )",
+        "( Solid={}  DeleteInput={}  Output=Surface  SubCurve  ToBoundary  SplitAtTangents={} )",
         yn(s.solid),
-        yn(s.delete_input)
+        yn(s.delete_input),
+        yn(s.split_at_tangents)
     )
 }
 
 /// A typed option; Err is the message to show.
-pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
+pub(super) fn option(word: &str, s: &mut Sticky, run: &mut Run) -> Result<(), String> {
     let (name, value) = match word.split_once('=') {
         Some((n, v)) => (
             n.trim().to_ascii_lowercase(),
@@ -63,11 +107,15 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             Some("surface") | None => {}
             _ => return Err("ExtrudeCrvAlongCrv: Output=SubD is not implemented yet".into()),
         },
-        "subcurve" => return Err("ExtrudeCrvAlongCrv: SubCurve is not implemented yet".into()),
-        "toboundary" => return Err("ExtrudeCrvAlongCrv: ToBoundary is not implemented yet".into()),
-        "splitattangents" => {
-            return Err("ExtrudeCrvAlongCrv: SplitAtTangents is not implemented yet".into())
+        "subcurve" => {
+            run.sub_curve = true;
+            run.to_boundary = false;
         }
+        "toboundary" => {
+            run.to_boundary = true;
+            run.sub_curve = false;
+        }
+        "splitattangents" => s.split_at_tangents = flag(s.split_at_tangents)?,
         _ => return Err(format!("ExtrudeCrvAlongCrv: unknown option {word:?}")),
     }
     Ok(())
@@ -161,25 +209,144 @@ pub(super) fn recipe(profile: &NurbsCurve, path: &NurbsCurve) -> Value {
         "loops": [{"outer": true, "trims": trims}]}]}})
 }
 
+/// The profile's pieces at its interior full-multiplicity knots (exact partitions).
+pub(super) fn pieces(c: &NurbsCurve) -> Vec<NurbsCurve> {
+    let mut out = Vec::new();
+    let mut rest = c.clone();
+    for u in crate::geom::full_knots(c) {
+        if let Some((l, r)) = crate::geom::split_at_full_knot(&rest, u) {
+            out.push(l);
+            rest = r;
+        }
+    }
+    out.push(rest);
+    out
+}
+
+/// One `brep_data` of several faces (each face's edges re-indexed); OCCT sews the
+/// coincident edges into ONE polysurface.
+fn merged(parts: Vec<Value>) -> Value {
+    let (mut edges, mut faces) = (Vec::new(), Vec::new());
+    for p in parts {
+        let base = edges.len() as u64;
+        edges.extend(p["data"]["edges"].as_array().cloned().unwrap_or_default());
+        for mut f in p["data"]["faces"].as_array().cloned().unwrap_or_default() {
+            for l in f["loops"].as_array_mut().into_iter().flatten() {
+                for t in l["trims"].as_array_mut().into_iter().flatten() {
+                    t[0] = json!(t[0].as_u64().unwrap_or(0) + base);
+                }
+            }
+            faces.push(f);
+        }
+    }
+    json!({"kind": "brep_data", "data": {"edges": edges, "faces": faces}})
+}
+
+/// The extrusion recipe of one profile: one face, or with `split` one face per piece.
+pub(super) fn recipe_split(profile: &NurbsCurve, path: &NurbsCurve, split: bool) -> Value {
+    let parts = if split { pieces(profile) } else { Vec::new() };
+    if parts.len() < 2 {
+        return recipe(profile, path);
+    }
+    merged(parts.iter().map(|p| recipe(p, path)).collect())
+}
+
+fn nurbs_of(c: &NurbsCurve) -> Option<narwhal_pure_core::nearest::Nurbs<'_>> {
+    narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+}
+
+/// The parameter of the path point closest to `p`.
+pub(super) fn closest_param(path: &NurbsCurve, p: P3) -> Option<f64> {
+    let n = nurbs_of(path)?;
+    let t = narwhal_pure_core::nearest::search(&n, p, false).t;
+    t.is_finite().then_some(t)
+}
+
+/// SubCurve: the exact sub-curve of `path` from its start whose arc length is the arc
+/// length between the parameters `a` and `b`.
+pub(super) fn sub_path(path: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::arclength::ArcLengthTable;
+    let n = nurbs_of(path).ok_or("the path curve has invalid data")?;
+    let (t0, _) = n.domain();
+    let table = ArcLengthTable::new(&n).ok_or("the path curve has no measurable length")?;
+    let upto = |t: f64| -> Result<f64, String> {
+        if t <= t0 {
+            return Ok(0.0);
+        }
+        let c = super::effects_curves::cut(path, t0, t)?;
+        let m = nurbs_of(&c).ok_or("the path curve has invalid data")?;
+        Ok(ArcLengthTable::new(&m)
+            .ok_or("the path curve has no measurable length")?
+            .total())
+    };
+    let len = (upto(b)? - upto(a)?).abs();
+    if len <= 1e-9 * table.total().max(1.0) {
+        return Err("the two points are at the same place on the path".into());
+    }
+    let tol = 1e-12 * table.total().max(1.0);
+    let t = table
+        .param_at(&n, len, tol)
+        .ok_or("the distance could not be found on the path")?;
+    super::effects_curves::cut(path, t0, t)
+}
+
+/// ToBoundary: the straight path's direction (start to end), refused by name otherwise.
+pub(super) fn line_dir(path: &NurbsCurve) -> Result<P3, String> {
+    let (p, _) = poles(path);
+    let (a, b) = (p[0], p[p.len() - 1]);
+    let d = sub(b, a);
+    let l = dist(a, b);
+    let straight = l > 1e-12
+        && p.iter().all(|q| {
+            let w = sub(*q, a);
+            let t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / (l * l);
+            dist(*q, add(a, [d[0] * t, d[1] * t, d[2] * t])) <= 1e-9 * l
+        });
+    if !straight {
+        return Err(
+            "ToBoundary along a curved path is not implemented yet -- use a straight path. \
+             Nothing was changed."
+                .into(),
+        );
+    }
+    Ok(d)
+}
+
+/// The `extrude_to_boundary` recipe of one profile.
+pub(super) fn boundary_recipe(
+    profile: &NurbsCurve,
+    dir: P3,
+    boundary: &Value,
+    s: &Sticky,
+) -> Value {
+    json!({"kind": "extrude_to_boundary", "source": super::extrusion_profile(profile), "dir": dir,
+        "boundary": boundary, "solid": s.solid, "split_at_tangents": s.split_at_tangents})
+}
+
 /// The owned build: one surface (or capped solid) per profile.
 pub(super) fn build(
     profiles: Vec<(String, NurbsCurve)>,
     path: NurbsCurve,
     sticky: Sticky,
     color: [u8; 4],
+    boundary: Option<Value>,
 ) -> Build {
     Box::new(move || {
         let mut made = Vec::new();
         for (name, c) in &profiles {
-            let mut r = recipe(c, &path);
-            if sticky.solid {
-                if !super::closed_planar(c) {
-                    return Err(format!(
-                        "Solid=Yes needs closed planar profiles; {name} is not. Nothing was changed."
-                    ));
-                }
-                r = json!({"kind": "cap", "tolerance": 1e-6, "a": r});
+            if sticky.solid && !super::closed_planar(c) {
+                return Err(format!(
+                    "Solid=Yes needs closed planar profiles; {name} is not. Nothing was changed."
+                ));
             }
+            let r = if let Some(b) = &boundary {
+                boundary_recipe(c, line_dir(&path)?, b, &sticky)
+            } else if sticky.solid {
+                json!({"kind": "cap", "tolerance": 1e-6,
+                    "a": recipe_split(c, &path, sticky.split_at_tangents)})
+            } else {
+                recipe_split(c, &path, sticky.split_at_tangents)
+            };
             let g = super::exact_solid("ExtrudeCrvAlongCrv", r)?;
             if sticky.solid {
                 if let Geometry::Solid(s) = &g {
@@ -362,8 +529,160 @@ mod tests {
             transcript(&a)
         );
         assert_eq!((undos(&a), a.scene.doc.objects.len()), (n, 2));
-        typed(&mut a, "ExtrudeCrvAlongCrv\nSubCurve\nSolid=No\n");
-        assert!(transcript(&a).contains("SubCurve is not implemented yet"));
+        typed(&mut a, "ExtrudeCrvAlongCrv\nOutput=SubD\nSolid=No\n");
+        assert!(transcript(&a).contains("Output=SubD is not implemented yet"));
+    }
+
+    fn add_geom(a: &mut App, g: Geometry) -> String {
+        a.ensure_authority().unwrap();
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        a.scene.doc.objects.last().unwrap().id_string()
+    }
+
+    /// SubCurve: the picks 3 and 7 along a vertical path give a 4 long extrusion that
+    /// starts at the profile (the path's start), not at the first pick: volume pi r^2 4,
+    /// exact {CYLINDER 1, PLANE 2}, ONE Undo record.
+    #[test]
+    fn sub_curve_extrudes_the_distance_between_the_picks_from_the_start() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\nLine\n10,0,0\n10,0,10\n");
+        let path = a.scene.doc.objects[1].id_string();
+        a.scene.selected = vec![0];
+        let n = undos(&a);
+        typed(
+            &mut a,
+            &format!("ExtrudeCrvAlongCrv\nSolid=Yes\nSubCurve\n{path}\n"),
+        );
+        assert!(
+            transcript(&a).ends_with("Start of the extrusion distance along the path curve"),
+            "{}",
+            transcript(&a)
+        );
+        typed(&mut a, "10,0,3\n11,0,7\n");
+        assert_eq!(undos(&a), n + 1, "{}", transcript(&a));
+        let i = inspect(&a.scene.doc.objects[2].geometry);
+        assert_eq!(
+            (i.face_count, i.kinds[0], i.kinds[1], i.airtight),
+            (3, 2, 1, 1)
+        );
+        assert!((i.volume - PI * 4.0).abs() < 1e-6, "{}", i.volume);
+        let (lo, hi) = crate::geom::bounds(&a.scene.doc.objects[2].geometry).unwrap();
+        assert!(
+            lo[2].abs() < 1e-6 && (hi[2] - 4.0).abs() < 1e-6,
+            "{lo:?} {hi:?}"
+        );
+    }
+
+    /// The sub-path of a curved path is exact: on a quarter circle of radius 10 the
+    /// part's end is on the circle at the arc length between the picks.
+    #[test]
+    fn sub_path_of_an_arc_is_exact() {
+        let path = crate::geom::arc3(
+            [10.0, 0.0, 0.0],
+            [
+                10.0 * std::f64::consts::FRAC_1_SQRT_2,
+                10.0 * std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+            ],
+            [0.0, 10.0, 0.0],
+        )
+        .unwrap();
+        let at = |deg: f64| {
+            let r = deg.to_radians();
+            closest_param(&path, [10.0 * r.cos(), 10.0 * r.sin(), 0.0]).unwrap()
+        };
+        let c = sub_path(&path, at(50.0), at(20.0)).unwrap();
+        let (p, _) = poles(&c);
+        let end = p[p.len() - 1];
+        let want = 30f64.to_radians();
+        assert!(
+            dist(end, [10.0 * want.cos(), 10.0 * want.sin(), 0.0]) < 1e-9,
+            "{end:?}"
+        );
+        assert!(dist(p[0], [10.0, 0.0, 0.0]) < 1e-12);
+        assert!(c.rational && c.order == 3, "still the exact rational arc");
+    }
+
+    /// ToBoundary: a circle along a vertical line, cut by a plane at z 3: an exact
+    /// capped cylinder of height 3. A curved path is refused by name.
+    #[test]
+    fn to_boundary_stops_at_the_boundary_surface() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\nLine\n10,0,0\n10,0,10\n");
+        let path = a.scene.doc.objects[1].id_string();
+        let plane = add_geom(&mut a, Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-5,-5,3],[5,-5,3],[5,5,3],[-5,5,3],[-5,-5,3]]}]]}"#.into())));
+        a.scene.selected = vec![0];
+        let n = undos(&a);
+        typed(
+            &mut a,
+            &format!("ExtrudeCrvAlongCrv\nSolid=Yes\nToBoundary\n{path}\n"),
+        );
+        assert!(
+            transcript(&a).ends_with("Select boundary surface or polysurface"),
+            "{}",
+            transcript(&a)
+        );
+        typed(&mut a, &format!("{plane}\n"));
+        assert_eq!(undos(&a), n + 1, "{}", transcript(&a));
+        let i = inspect(&a.scene.doc.objects[3].geometry);
+        assert_eq!(
+            (i.face_count, i.kinds[0], i.kinds[1], i.airtight),
+            (3, 2, 1, 1),
+            "{:?}",
+            i.kinds
+        );
+        assert!((i.volume - PI * 3.0).abs() < 1e-6, "{}", i.volume);
+        // A curved path: refused, nothing changed.
+        let arc = add_geom(
+            &mut a,
+            Geometry::Curve(
+                crate::geom::arc3([20.0, 0.0, 0.0], [21.0, 0.0, 1.0], [20.0, 0.0, 2.0]).unwrap(),
+            ),
+        );
+        let count = a.scene.doc.objects.len();
+        let n = undos(&a);
+        a.scene.selected = vec![0];
+        typed(&mut a, &format!("ExtrudeCrvAlongCrv\nToBoundary\n{arc}\n"));
+        assert!(transcript(&a).contains("ToBoundary along a curved path is not implemented yet"));
+        assert_eq!((undos(&a), a.scene.doc.objects.len()), (n, count));
+    }
+
+    /// SplitAtTangents=Yes: an L profile (one C0 joint) along a line is TWO planar
+    /// faces sewn into one polysurface (7 edges, not 8); No keeps ONE face.
+    #[test]
+    fn split_at_tangents_makes_one_face_per_profile_piece() {
+        let run = |split: &str| {
+            let mut a = app();
+            add_geom(
+                &mut a,
+                Geometry::Curve(crate::geom::polyline(&[
+                    [0.0, 0.0, 0.0],
+                    [2.0, 0.0, 0.0],
+                    [2.0, 2.0, 0.0],
+                ])),
+            );
+            let path = add_geom(
+                &mut a,
+                Geometry::Curve(crate::geom::polyline(&[[5.0, 0.0, 0.0], [5.0, 0.0, 3.0]])),
+            );
+            a.scene.selected = vec![0];
+            typed(
+                &mut a,
+                &format!("ExtrudeCrvAlongCrv\nSplitAtTangents={split}\n{path}\n"),
+            );
+            inspect(&a.scene.doc.objects[2].geometry)
+        };
+        let yes = run("Yes");
+        assert_eq!(
+            (yes.face_count, yes.kinds[0], yes.edge_count),
+            (2, 2, 7),
+            "{:?}",
+            yes.kinds
+        );
+        let no = run("No");
+        assert_eq!(no.face_count, 1);
     }
 
     /// In a live session the build runs on the exact worker (no OCCT on the UI thread):
