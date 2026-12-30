@@ -3,7 +3,7 @@ Linux PDF reference Pictures — bundled Poppler and dependencies
 The Linux AppImage includes AlmaLinux8.10 x86_64 Poppler20.11.0-14.el8_10
 utilities and their separately scoped native libraries, Poppler character maps,
 and DejaVu Sans. PDF page1 is rasterized as a reference image, not CAD geometry.
-Windows PDF Pictures remain unsupported/unqualified.
+Windows and macOS: see the sections at the end of this file.
 
 Poppler is distributed under GPLv2 or GPLv3; Narwhal3D elects GPLv3 for
 this distribution. JBIG-KIT is GPLv2-or-later. Other dependency license choices
@@ -37,3 +37,19 @@ bundle does not certify every Linux distribution, font, PDF or physical GPU.
 The PDF helper clears renderer environment variables, selects its own sibling
 binaries and library/data directories, and inherits the bounded native supervisor
 limits and socket-denial policy. It does not search PATH or launch PDF actions.
+
+Windows PDF reference Pictures -- static Poppler
+
+The Windows release includes pdfinfo.exe and pdftoppm.exe, Poppler 24.08.0 built
+unmodified from upstream source with MinGW-w64 and statically linked with FreeType
+2.13.3, libpng 1.6.44, libjpeg-turbo 3.0.4, OpenJPEG 2.5.2 and zlib 1.3.1 (Splash
+backend only; no libcurl, NSS, Qt or GLib). Poppler is used under GPLv3 (elected);
+the others under their own licences, all copied into app/licenses/pdf/. Portions of
+this software are copyright 2018 The FreeType Project (www.freetype.org). All rights
+reserved.
+
+CORRESPONDING SOURCE IS INCLUDED: app/pdf-source/ holds every upstream tarball named,
+with its SHA-256, in app/licenses/pdf/SOURCES.lock (packaging/windows-pdf.lock in the
+source tree), and build_windows_pdf.sh, the exact build recipe. The Windows release
+verifier refuses a package missing any of them or holding a tarball whose digest
+differs from the lock.

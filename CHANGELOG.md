@@ -10,6 +10,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
 - **Fix:** closing the window while the display was still building no longer crashes on exit.
 - **Packaging:** the Windows ZIP and Setup ship every helper program and the toolbar icons the Linux build ships.
+- **PDF Pictures on Windows.** Placing a PDF page as a Picture now works on Windows as it does on Linux and macOS: the Windows build ships its own PDF renderer (with its licences and source) and runs it inside a resource-limited Windows job. PDF Picture images were also stored under a folder relative to the working directory on Windows; they now go in your local application data folder.
 
 ## 0.5.1
 

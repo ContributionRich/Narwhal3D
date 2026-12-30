@@ -30,6 +30,11 @@ pub const HOST_HELPERS: [&str; 6] = [
     "narwhal-automation",
     "narwhal-picture-pdf",
 ];
+/// The PDF Picture renderer narwhal-picture-pdf runs from beside itself, built from
+/// pinned Poppler source on every platform (Linux `packaging/linux-pdf.lock`, macOS
+/// `packaging/macos-pdf.lock`, Windows `packaging/windows-pdf.lock`). Every verifier
+/// requires both programs: without them PDF Pictures refuse at run time.
+pub const PDF_RENDERER: [&str; 2] = ["pdfinfo", "pdftoppm"];
 /// The packaged toolbar icon folder, below the package data root on every platform.
 pub const ICONS_DIR: &str = "narwhal3d/icons";
 
@@ -399,6 +404,33 @@ mod host_helper_parity {
                 windows.contains(&format!("{}/{name}.exe", crate::windows_exact::BIN)),
                 "Windows release does not require {name}.exe"
             );
+        }
+    }
+
+    /// PDF Pictures work on every platform: each verifier requires the renderer.
+    #[test]
+    fn every_platform_requires_the_pdf_renderer() {
+        let windows = crate::windows_exact::required_files();
+        let linux: Vec<String> = crate::linux_release::release_helper_paths()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        for name in super::PDF_RENDERER {
+            assert!(
+                linux.iter().any(|p| p.ends_with(&format!("/{name}"))),
+                "Linux AppImage does not require {name}"
+            );
+            assert!(
+                crate::macos_release::HELPERS.contains(&name),
+                "macOS bundle does not require {name}"
+            );
+            assert!(
+                windows.contains(&format!("{}/{name}.exe", crate::windows_exact::BIN)),
+                "Windows release does not require {name}.exe"
+            );
+        }
+        for licence in crate::windows_exact::PDF_LICENSES {
+            assert!(windows.contains(&licence.to_string()), "{licence}");
         }
     }
 }

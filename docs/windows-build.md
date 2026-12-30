@@ -97,4 +97,15 @@ shortcut and `.3dm` open command start `app\runtime\windows-x86_64\bin\narwhal-w
 `scripts/qualify_windows_installer.sh` installs it silently in a private prefix, starts that
 target (geometry core resolved, host preflight passes), uninstalls and fails on anything left.
 
+PDF Pictures: step 2c runs `scripts/build_windows_pdf.sh` (static Poppler 24.08.0
+`pdfinfo.exe`/`pdftoppm.exe`, MinGW-w64, every tarball pinned in `packaging/windows-pdf.lock`;
+set `NARWHAL_WINDOWS_PDF_SOURCES` to them, fetched once with `build_windows_pdf.sh --fetch DIR`).
+`assemble-exact --pdf-renderer` ships them beside the host with their licences in
+`app/licenses/pdf/` and the corresponding source (every tarball + the build script) in
+`app/pdf-source/`. `verify-exact` refuses a missing renderer, licence or source tarball, a
+tarball whose SHA-256 differs from the lock, a renderer importing a non-system or any
+socket/HTTP DLL, and a `narwhal-picture-pdf.exe` built without the Windows containment.
+MEASURED under Wine 11.21: the packaged helper renders the public two-page fixture to the
+byte-identical PNG the Linux route produces, and a real 9-page PDF pixel-identically.
+
 Not done: MSVC, code signing, physical-GPU acceptance, byte reproducibility across build directories.
