@@ -1720,7 +1720,8 @@ impl App {
         };
         let (curves, surface) = (r.picked.clone(), r.solid.clone().unwrap_or_default());
         let sticky = self.shapec_sticky.offset_srf;
-        let made = (|| -> Result<(Vec<Geometry>, Vec<String>, Option<hd::Id>), String> {
+        type Made = (Vec<Geometry>, Vec<String>, Option<hd::Id>);
+        let made = (|| -> Result<Made, String> {
             let o = self.shapec_object(&surface).ok_or("the surface is gone")?;
             let sid = hd::Id(o.id);
             let a = self.history.authority.as_ref().ok_or("no document")?;
