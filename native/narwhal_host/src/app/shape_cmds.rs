@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 36] = [
+pub(super) const NAMES: [&str; 37] = [
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
@@ -65,6 +65,7 @@ pub(super) const NAMES: [&str; 36] = [
     "IntersectSelf",
     "MatchProperties",
     "LineThroughPt",
+    "ApplyMeshUVN",
 ];
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
@@ -147,6 +148,7 @@ pub(super) struct Sticky {
     boss: super::boss::Sticky,
     fin: super::fin::Sticky,
     matchp: super::match_props::Sticky,
+    uvn: super::apply_mesh_uvn::Sticky,
     pub(super) step: super::step_cmds::Sticky,
 }
 
@@ -164,6 +166,7 @@ impl Default for Sticky {
             fin: Default::default(),
             // OURS: every MatchProperties toggle on.
             matchp: [true; 8],
+            uvn: Default::default(),
             step: Default::default(),
         }
     }
@@ -582,6 +585,14 @@ impl App {
                 "Select objects to change {}. Press Enter when done",
                 super::match_props::options(&self.shapec_sticky.matchp)
             ),
+            ("ApplyMeshUVN", Stage::Objects) => format!(
+                "Select meshes and points to wrap {}. Press Enter when done",
+                super::apply_mesh_uvn::options(&self.shapec_sticky.uvn)
+            ),
+            ("ApplyMeshUVN", Stage::Solid) => format!(
+                "Select the target surface {}",
+                super::apply_mesh_uvn::options(&self.shapec_sticky.uvn)
+            ),
             ("MatchProperties", Stage::Solid) => format!(
                 "Select the object to match {}",
                 super::match_props::options(&self.shapec_sticky.matchp)
@@ -858,7 +869,7 @@ impl App {
                 if !word.is_empty() && name == "Convert" {
                     return self.shapec_convert_option(word);
                 }
-                if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") {
+                if !word.is_empty() && matches!(name, "Boss" | "MatchProperties" | "ApplyMeshUVN") {
                     return self.shapec_own_option(name, word);
                 }
                 if name == "NetworkSrf" && !word.is_empty() {
@@ -1027,7 +1038,10 @@ impl App {
                 self.shapec_ask();
                 quiet()
             }
-            Stage::Solid if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") => {
+            Stage::Solid
+                if !word.is_empty()
+                    && matches!(name, "Boss" | "MatchProperties" | "ApplyMeshUVN") =>
+            {
                 self.shapec_own_option(name, word)
             }
             Stage::Height => match super::fin::input(word, &mut self.shapec_sticky.fin) {
@@ -1147,7 +1161,7 @@ impl App {
                     if r.name == "ExtrudeCrvAlongCrv" {
                         return self.crv_along_path(id, Some((x, y)));
                     }
-                    if matches!(r.name, "Boss" | "Fin" | "MatchProperties") {
+                    if matches!(r.name, "Boss" | "Fin" | "MatchProperties" | "ApplyMeshUVN") {
                         return self.shapec_solid_picked(id);
                     }
                     r.solid = Some(id);
@@ -1527,6 +1541,8 @@ impl App {
     fn shapec_own_option(&mut self, name: &str, word: &str) -> Changed {
         let result = if name == "Boss" {
             super::boss::option(word, &mut self.shapec_sticky.boss)
+        } else if name == "ApplyMeshUVN" {
+            super::apply_mesh_uvn::option(word, &mut self.shapec_sticky.uvn)
         } else {
             match super::match_props::option(word, &mut self.shapec_sticky.matchp) {
                 Ok(true) => Ok(()),
@@ -1542,13 +1558,20 @@ impl App {
     }
 
     /// The second pick (the boundary, the surface or the object to match).
-    fn shapec_solid_picked(&mut self, id: String) -> Changed {
+    pub(super) fn shapec_solid_picked(&mut self, id: String) -> Changed {
         let Some(r) = self.shapec.as_mut() else {
             return Changed::default();
         };
         r.solid = Some(id.clone());
         match r.name {
             "Boss" => self.boss_run(),
+            "ApplyMeshUVN" => {
+                let (picked, scale) = (r.picked.clone(), self.shapec_sticky.uvn.scale);
+                match self.apply_mesh_uvn(&picked, &id, scale) {
+                    Ok(msg) => self.shapec_end(msg, true),
+                    Err(e) => self.shapec_end(e, false),
+                }
+            }
             "Fin" => {
                 r.stage = Stage::Height;
                 self.shapec_ask();
