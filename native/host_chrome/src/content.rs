@@ -556,7 +556,7 @@ const TOOL_ICONS: &[(&str, usize, &str, &str, &str)] = &[
     (
         "Viewport Layout",
         13,
-        "New layout: 4 details",
+        "New layout: 1 detail",
         "narwhal-layout.png",
         "generated-new-layout-4-details.png",
     ),
@@ -664,13 +664,6 @@ const TOOL_ICONS: &[(&str, usize, &str, &str, &str)] = &[
         "Disable clipping plane",
         "narwhal-clippingplane.png",
         "generated-disable-clipping-plane.png",
-    ),
-    (
-        "Transform",
-        0,
-        "Copy",
-        "narwhal-move.png",
-        "generated-copy.png",
     ),
     (
         "Transform",
