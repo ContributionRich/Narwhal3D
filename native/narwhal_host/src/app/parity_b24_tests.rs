@@ -62,7 +62,8 @@ fn explode_selects_the_parts_of_a_preselected_curve_only() {
 fn rotate_remembers_copy_and_scale_does_not_share_it() {
     let mut a = app();
     two_lines(&mut a);
-    typed(&mut a, "SelAll\nRotate\nCopy=Yes\n0,0,0\n90\n");
+    // Copy=Yes asks for another angle until Enter (c-par-b26).
+    typed(&mut a, "SelAll\nRotate\nCopy=Yes\n0,0,0\n90\n\n");
     assert_eq!(a.scene.doc.objects.len(), 4, "{}", last(&a));
     typed(&mut a, "SelAll\nRotate\n");
     assert!(a.prompt().contains("Copy=Yes"), "{}", a.prompt());

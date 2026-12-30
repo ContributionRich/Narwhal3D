@@ -11363,6 +11363,29 @@ pub(crate) mod tests {
                 Geometry::Brep { faces, .. } => {
                     faces.iter().flat_map(|f| f.surface.cvs.clone()).collect()
                 }
+                // The exact build: the recipe box's eight corners through its xform.
+                Geometry::Solid(crate::exact::Source::Recipe(j)) => {
+                    let r: serde_json::Value = serde_json::from_str(j).unwrap();
+                    let d = ["dx", "dy", "dz"].map(|k| r[k].as_f64().unwrap());
+                    let m: Vec<f64> = r["xform"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_f64().unwrap())
+                        .collect();
+                    (0..8)
+                        .flat_map(|i| {
+                            let l = [0, 1, 2].map(|k| if i >> k & 1 == 1 { d[k] } else { 0.0 });
+                            let w = |r: usize| {
+                                m[4 * r] * l[0]
+                                    + m[4 * r + 1] * l[1]
+                                    + m[4 * r + 2] * l[2]
+                                    + m[4 * r + 3]
+                            };
+                            [w(0), w(1), w(2), 1.0]
+                        })
+                        .collect()
+                }
                 other => panic!("{cmd}: {other:?}"),
             };
             // Curves: every control point on y = 0; the Box: its picked base on y = 0,
