@@ -129,7 +129,7 @@ fn scale_factor_default_is_shown_and_taken_by_enter() {
     let r = d.line("0,0,0");
     assert_eq!(
         r.prompt,
-        "Scale factor or first reference point <1> ( Copy=No  Rigid=No  SubCrv ):"
+        "Scale factor or first reference point <1> ( Copy=No  Rigid=No ):"
     );
     let r = d.input(Input::Enter);
     assert_eq!(diagonal(&r), [1.0; 3]);
@@ -141,7 +141,7 @@ fn scale_factor_default_is_shown_and_taken_by_enter() {
     let r = d.line("0,0,0");
     assert_eq!(
         r.prompt,
-        "Scale factor or first reference point <2.5> ( Copy=No  Rigid=No  SubCrv ):"
+        "Scale factor or first reference point <2.5> ( Copy=No  Rigid=No ):"
     );
     assert_eq!(d.session.scale_remembers(), None, "nothing built yet");
     let r = d.input(Input::Enter);

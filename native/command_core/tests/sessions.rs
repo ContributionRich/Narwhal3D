@@ -1067,12 +1067,15 @@ fn move_translates_the_selection_by_to_minus_from() {
     let (s, first) = create_command(7, 3, &ctx);
     assert_eq!(
         (first.transition, first.prompt.as_str()),
-        (1, "Point to move from. Press Enter to use bounding box center ( Vertical  Normal  SubCrv ):")
+        (
+            1,
+            "Point to move from. Press Enter to use bounding box center ( Normal  Vertical ):"
+        )
     );
     let from = feed(s, &with_context(text(1, 3, "1,2,3"), &ctx)).unwrap();
     assert_eq!(
         (from.transition, from.prompt.as_str()),
-        (1, "Point to move to ( Vertical  Normal  SubCrv ):")
+        (1, "Point to move to:")
     );
     // Relative to the last point, exactly as a typed point at any point step.
     let effect = feed(s, &with_context(text(2, 3, "r10,0,-1"), &ctx)).unwrap();
@@ -2660,13 +2663,13 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         ),
         (
             11,
-            "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):",
-            "Scale factor or first reference point <1> ( Copy=No  Rigid=No  SubCrv ):",
+            "Base point. Press Enter for automatic. ( Copy=No  Rigid=No ):",
+            "Scale factor or first reference point <1> ( Copy=No  Rigid=No ):",
         ),
         (
             12,
-            "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):",
-            "End of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):",
+            "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object ):",
+            "End of mirror plane ( Copy=Yes ):",
         ),
     ] {
         let (s, begin) = create_command(command, 0, &ctx);
@@ -2720,11 +2723,8 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
             &["1,1,0", "1,1,5", "2,2,0"][..],
             "Rotate: a reference point lies on the rotation axis",
         ),
-        (
-            12,
-            &["1,1,0", "1,1,5"][..],
-            "Mirror: those points do not define a mirror plane",
-        ),
+        // MEASURED (live session 3): a mirror line along the CPlane normal ends silently.
+        (12, &["1,1,0", "1,1,5"][..], ""),
     ] {
         let (s, done) = transform(command, lines);
         assert_eq!(
@@ -2736,7 +2736,8 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
     // Options the host performs are Unsupported (unchanged); declared ones refuse natively.
     for (command, name) in [(11, "Scale"), (12, "Mirror")] {
         let (s, _) = create_command(command, 0, &ctx);
-        let r = feed(s, &with_context(text(1, 0, "s"), &ctx)).unwrap();
+        // SubCrv is hidden at the point prompts but still refused by its full name.
+        let r = feed(s, &with_context(text(1, 0, "SubCrv"), &ctx)).unwrap();
         assert_eq!(
             r.message,
             format!("{name}: the SubCrv option is not implemented yet")
@@ -2887,7 +2888,7 @@ fn scale_copy_rigid_and_enter_factor_traces_match_python() {
     let (s, begin) = create_command(11, 3, &ctx);
     assert_eq!(
         begin.prompt,
-        "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):"
+        "Base point. Press Enter for automatic. ( Copy=No  Rigid=No ):"
     );
     let tog_c = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
     assert_eq!(
@@ -2899,7 +2900,7 @@ fn scale_copy_rigid_and_enter_factor_traces_match_python() {
         (
             1,
             "Copy=Yes",
-            "Base point. Press Enter for automatic. ( Copy=Yes  Rigid=No  SubCrv ):"
+            "Base point. Press Enter for automatic. ( Copy=Yes  Rigid=No ):"
         )
     );
     let tog_c_off = feed(s, &with_context(text(2, 3, "Copy=No"), &ctx)).unwrap();
@@ -5078,14 +5079,14 @@ fn mirror_copy_toggles_between_copy_and_in_place_transform() {
     let (s, begin) = create_command(12, 3, &ctx);
     assert_eq!(
         begin.prompt,
-        "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object ):"
     );
     // Toggle off with abbreviation `c`.
     let off = feed(s, &with_context(text(1, 3, "c"), &ctx)).unwrap();
     assert_eq!((off.transition, off.message.as_str()), (1, "Copy=No"));
     assert_eq!(
         off.prompt,
-        "Start of mirror plane ( 3Point  Copy=No  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        "Start of mirror plane ( 3Point  Copy=No  XAxis  YAxis  ZAxis  Object ):"
     );
     // Invalid Copy value re-prompts.
     let bad = feed(s, &with_context(text(2, 3, "Copy=maybe"), &ctx)).unwrap();
@@ -5150,12 +5151,12 @@ fn mirror_three_point_prompts_matrices_refusals_and_third_step_options() {
     let p1_prompt = feed(s, &with_context(input(3, 3, INPUT_ENTER), &empty_ctx)).unwrap();
     assert_eq!(
         p1_prompt.prompt,
-        "First point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        "First point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object ):"
     );
     let p2_prompt = feed(s, &with_context(text(4, 3, "0.3,0.7,0.2"), &empty_ctx)).unwrap();
     assert_eq!(
         p2_prompt.prompt,
-        "Second point of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+        "Second point of mirror plane ( Copy=Yes ):"
     );
     // Refused after the first plane point.
     let late = feed(s, &with_context(text(5, 3, "3Point"), &empty_ctx)).unwrap();
@@ -5412,7 +5413,7 @@ fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
         (
             1,
             "",
-            "Select planar surface for the mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):"
+            "Select planar surface for the mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object ):"
         )
     );
     // Empty Enter with empty selection says "Nothing selected".

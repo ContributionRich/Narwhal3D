@@ -597,7 +597,10 @@ impl CommandId {
                             last_step: StepKind::DistanceOrPoint,
                             message: "Move: Vertical -- the move is along the CPlane normal".into(),
                         }],
-                        step_options: Vec::new(),
+                        // MEASURED (live session 3): the from-point prompt offers
+                        // "( Normal  Vertical )" and "Point to move to:" offers nothing.
+                        // SubCrv stays at the selection prompt and by full name.
+                        step_options: vec![vec![0, 1, 2], vec![1, 0], Vec::new()],
                     })
                 })
                 .clone(),
@@ -661,7 +664,7 @@ impl CommandId {
                 .clone(),
             Self::Scale => SCALE
                 .get_or_init(|| {
-                    transform(
+                    let mut d = (*transform(
                         "Scale",
                         &[
                             ("Select objects to scale:", StepKind::ObjectsMulti),
@@ -676,12 +679,17 @@ impl CommandId {
                             ("Rigid", Some(false)),
                             ("SubCrv", None),
                         ],
-                    )
+                    ))
+                    .clone();
+                    // MEASURED (live session 3): both point prompts offer
+                    // "( Copy=No  Rigid=No )"; SubCrv only at selection / by full name.
+                    d.step_options = vec![vec![0, 1, 2], vec![0, 1], vec![0, 1]];
+                    Arc::new(d)
                 })
                 .clone(),
             Self::Mirror => MIRROR
                 .get_or_init(|| {
-                    transform(
+                    let mut d = (*transform(
                         "Mirror",
                         &[
                             ("Select objects to mirror:", StepKind::ObjectsMulti),
@@ -697,7 +705,12 @@ impl CommandId {
                             ("Object", None),
                             ("SubCrv", None),
                         ],
-                    )
+                    ))
+                    .clone();
+                    // MEASURED (live session 3): "Start of mirror plane ( 3Point  Copy=Yes
+                    // XAxis  YAxis  ZAxis  Object )" then "End of mirror plane ( Copy=Yes )".
+                    d.step_options = vec![(0..7).collect(), (0..6).collect(), vec![1]];
+                    Arc::new(d)
                 })
                 .clone(),
             // MEASURED: commands.py Scale2DCmd (ScaleCmd's steps and options).
@@ -4009,11 +4022,12 @@ impl Session {
                             }
                             Err(reason) => {
                                 self.state = State::Finished;
-                                let message = format!("{}: {reason}", self.name());
+                                let message = (!reason.is_empty())
+                                    .then(|| format!("{}: {reason}", self.name()));
                                 let reply = self.reply(
                                     request,
                                     Transition::Cancelled,
-                                    Some(message),
+                                    message,
                                     clear_selection,
                                 );
                                 return (self, reply);
@@ -4488,6 +4502,12 @@ impl Session {
                     (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
                         .dpowf(0.5);
                 if length < 1e-9 {
+                    // MEASURED (live session 3): a mirror line parallel to the CPlane
+                    // normal ends the command with nothing made, no message, no Undo record.
+                    // Other degenerate planes (3Point, Object) keep their message (OURS).
+                    if self.mirror_plane.is_none() && self.mirror_mode != MirrorMode::ThreePoint {
+                        return Err(String::new());
+                    }
                     return Err("those points do not define a mirror plane".into());
                 }
                 let n = [normal[0] / length, normal[1] / length, normal[2] / length];
