@@ -667,6 +667,21 @@ fn run(op: Op, a: &[Closed], b: &[Closed]) -> Result<Outcome, Refused> {
     Ok(Outcome::Result(m))
 }
 
+/// MeshBooleanSplit (#1679): closed mesh `a` cut by the union of `b` into the part
+/// inside `b` and the part outside it, `(inside, outside)`; both meet on the meshes'
+/// intersection and their volumes sum to `a`'s. None when `b` does not divide `a` (no
+/// overlap, or `a` lies wholly inside `b`).
+pub fn boolean_split(a: &Closed, b: &[&Closed]) -> Result<Option<(Closed, Closed)>, Refused> {
+    let inside = match boolean(Op::Intersection, &[a], b)? {
+        Outcome::Result(m) if !m.faces.is_empty() => m,
+        _ => return Ok(None),
+    };
+    match boolean(Op::Difference, &[a], b)? {
+        Outcome::Result(m) if !m.faces.is_empty() => Ok(Some((inside, m))),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
