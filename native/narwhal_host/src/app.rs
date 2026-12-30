@@ -9885,7 +9885,8 @@ impl App {
             .flag("grid_snap")
             .then_some(self.scene.views[self.scene.active].grid.snap_spacing);
         // An object snap under the cursor (osnap on, Alt not held) carries the widget
-        // centre onto it (host_gumball: Origin drags).
+        // centre onto it (host_gumball: Origin drags; arrow and plane drags take its
+        // projection onto the axis / into the plane).
         // Smooth Dragging (the Gumball menu) ignores object snaps.
         let osnap = self
             .gum_menu
