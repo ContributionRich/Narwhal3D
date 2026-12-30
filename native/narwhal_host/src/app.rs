@@ -9346,10 +9346,25 @@ impl App {
             }
         }
         if let Some(m) = self.gumball_live_transform(id) {
-            for q in p.iter_mut() {
+            let apply = |q: &mut P3| {
                 *q = [0, 1, 2].map(|r| {
                     m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3]
                 });
+            };
+            if self.sel_points.is_empty() {
+                for q in p.iter_mut() {
+                    apply(q);
+                }
+            } else {
+                for (k, q) in p.iter_mut().enumerate() {
+                    if self
+                        .sel_points
+                        .iter()
+                        .any(|(sid, sk)| sid == id && *sk == k)
+                    {
+                        apply(q);
+                    }
+                }
             }
         }
         p
@@ -10063,10 +10078,15 @@ impl App {
             }
         }
         let (moved, extrude, total) = (g.moved, g.extrude, g.total);
+        // With control points selected, the drag moves only those points (committed
+        // by `perform` -> `move_points`). Never hide or transform the whole curve/
+        // object as the shaded preview; the live control-point display follows the
+        // same matrix in `control_points` (#1589).
+        let points_drag = !self.sel_points.is_empty();
         // MEASURED today's `_gumball_defer`: a move drag moves the object's own display
         // (its own shading; the original is not left behind); an extrusion's sides stay
         // a preview beside the kept original.
-        let moving = moved && extrude.is_none() && !g.copy;
+        let moving = !points_drag && moved && extrude.is_none() && !g.copy;
         let hidden = if moving {
             self.scene.selected.clone()
         } else {
@@ -10080,17 +10100,21 @@ impl App {
         self.scene.set_drag_hidden(hidden);
         // The shaded preview: the extrusion's sides, or the selection moved (its
         // triangles taken once, then drawn under the running matrix).
-        match (moved, extrude) {
-            (false, _) => self.scene.set_preview(Default::default()),
-            (true, Some(v)) => self.scene.set_preview(crate::preview::extruded(
-                &self.scene.wires,
-                &self.scene.selected,
-                v,
-            )),
-            (true, None) => {
-                let selected = std::mem::take(&mut self.scene.selected);
-                self.scene.set_moved_preview(&selected, &total);
-                self.scene.selected = selected;
+        if points_drag {
+            self.scene.set_preview(Default::default());
+        } else {
+            match (moved, extrude) {
+                (false, _) => self.scene.set_preview(Default::default()),
+                (true, Some(v)) => self.scene.set_preview(crate::preview::extruded(
+                    &self.scene.wires,
+                    &self.scene.selected,
+                    v,
+                )),
+                (true, None) => {
+                    let selected = std::mem::take(&mut self.scene.selected);
+                    self.scene.set_moved_preview(&selected, &total);
+                    self.scene.selected = selected;
+                }
             }
         }
     }

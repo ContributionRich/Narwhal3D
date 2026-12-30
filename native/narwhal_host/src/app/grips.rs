@@ -458,6 +458,57 @@ mod tests {
         assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
     }
 
+    /// With a control point selected, a Gumball drag previews only that point (its
+    /// other endpoint stays put live) and commits one point-only Undo record (#1589).
+    #[test]
+    fn gumball_drag_with_selected_control_point_moves_only_that_point() {
+        use narwhal_host_gumball as hg;
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n40,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        if !a.hud.flag("gumball") {
+            a.hud.toggle("gumball");
+        }
+        typed(&mut a, "PointsOn\n");
+        let id = a.scene.doc.objects[0].id;
+        let cam = a.scene.views[0].camera;
+        let (px, py) = snap::project(&cam, [0.0, 0.0, 0.0]).unwrap();
+        a.click(px, py);
+        assert_eq!(a.sel_points, vec![(id, 0)], "{:?}", a.hud.cmd.transcript());
+        let w = a.gumball_widget(0).expect("gumball");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=8 {
+            a.cursor(x + 16.0 * k as f64 / 8.0, y);
+        }
+        let live = a.control_points(&id);
+        assert!(live[0][0] > 1e-6, "the selected point moves live: {live:?}");
+        assert_eq!(
+            live[1],
+            [40.0, 0.0, 0.0],
+            "the unselected endpoint stays put during the drag"
+        );
+        assert_eq!(
+            a.document_control_points(&id)[0],
+            [0.0, 0.0, 0.0],
+            "document unchanged mid-drag"
+        );
+        a.release(x + 16.0, y);
+        let doc = a.document_control_points(&id);
+        assert!((doc[0][0] - live[0][0]).abs() < 1e-6, "{doc:?}");
+        assert_eq!(doc[1], [40.0, 0.0, 0.0], "only the selected point commits");
+        assert!(a.hud.marks.preview.is_empty() || a.gum.is_none());
+    }
+
     /// Owner bug 2026-12-24: a Gumball drag of a curve with its points on must carry the
     /// points along EVERY frame of the drag, not only after the release.
     #[test]
