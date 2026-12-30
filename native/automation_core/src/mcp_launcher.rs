@@ -104,6 +104,7 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
 pub fn runtime_key() -> Result<String, &'static str> {
     let system = match std::env::consts::OS {
         "linux" => "linux",
+        "macos" => "macos",
         "windows" => "windows",
         _ => return Err(res::ERR_UNSUPPORTED_PLATFORM),
     };
@@ -115,11 +116,21 @@ pub fn runtime_key() -> Result<String, &'static str> {
     Ok(format!("{system}-{arch}"))
 }
 
-/// The tree root this binary was staged into: `<root>/runtime/<key>/bin/` (packaged)
-/// or `<root>/artifacts/automation/<key>/` (development). Anything else is refused.
+/// The tree root this binary was staged into: `<root>/runtime/<key>/bin/` (packaged),
+/// `<root>/artifacts/automation/<key>/` (development), or a macOS app bundle's
+/// `<App>.app/Contents/` (the binary in `Contents/MacOS/`). Anything else is refused.
 pub fn root_from_exe(exe: &Path, key: &str) -> Result<PathBuf, &'static str> {
     let dir = exe.parent().ok_or(ERR_NOT_IN_RUNTIME)?;
     let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    if key.starts_with("macos-") && name(dir).as_deref() == Some("MacOS") {
+        let contents = dir.parent().ok_or(ERR_NOT_IN_RUNTIME)?;
+        let bundle = contents.parent().ok_or(ERR_NOT_IN_RUNTIME)?;
+        if name(contents).as_deref() == Some("Contents")
+            && name(bundle).is_some_and(|n| n.ends_with(".app"))
+        {
+            return Ok(contents.to_path_buf());
+        }
+    }
     if name(dir).as_deref() == Some("bin") {
         let keyed = dir.parent().ok_or(ERR_NOT_IN_RUNTIME)?;
         let runtime = keyed.parent().ok_or(ERR_NOT_IN_RUNTIME)?;
@@ -663,6 +674,7 @@ mod tests {
             "/r/native/automation_core/target/release/narwhal-automation",
             "/r/runtime/linux-arm64/bin/narwhal-automation",
             "/usr/bin/narwhal-automation",
+            "/Applications/Narwhal 3D.app/Contents/MacOS/narwhal-automation",
         ] {
             assert_eq!(
                 root_from_exe(Path::new(bad), k),
@@ -670,5 +682,54 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn macos_app_bundle_root_is_contents() {
+        let k = "macos-arm64";
+        assert_eq!(
+            root_from_exe(
+                Path::new("/Applications/Narwhal 3D.app/Contents/MacOS/narwhal-automation"),
+                k
+            ),
+            Ok(PathBuf::from("/Applications/Narwhal 3D.app/Contents"))
+        );
+        assert_eq!(
+            root_from_exe(
+                Path::new("/r/runtime/macos-arm64/bin/narwhal-automation"),
+                k
+            ),
+            Ok(PathBuf::from("/r"))
+        );
+        assert_eq!(
+            root_from_exe(
+                Path::new("/r/artifacts/automation/macos-arm64/narwhal-automation"),
+                k
+            ),
+            Ok(PathBuf::from("/r"))
+        );
+        // A flat executable tree is not an app bundle, and the bundle path does
+        // not stand in for a Linux key's fixed runtime locations.
+        assert_eq!(
+            root_from_exe(
+                Path::new("/Applications/Narwhal 3D.app/Contents/MacOS/narwhal-automation"),
+                "linux-x86_64"
+            ),
+            Err(ERR_NOT_IN_RUNTIME)
+        );
+        assert_eq!(
+            root_from_exe(Path::new("/r/Contents/MacOS/narwhal-automation"), k),
+            Err(ERR_NOT_IN_RUNTIME)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn runtime_key_names_macos() {
+        let key = runtime_key().unwrap();
+        assert!(
+            key == "macos-arm64" || key == "macos-x86_64",
+            "unexpected macOS runtime key: {key}"
+        );
     }
 }
