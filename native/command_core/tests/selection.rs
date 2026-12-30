@@ -93,7 +93,7 @@ fn type_filters_classify_like_rhino3dm_and_skip_hidden_and_locked_objects() {
         "the locked point is not selected"
     );
     assert_eq!(select(SELECT_CURVES, &f, &[]).unwrap().1, APPLY_ADD);
-    assert!(select(42, &f, &[]).is_none());
+    assert!(select(1000, &f, &[]).is_none());
 }
 
 /// MEASURED: a type filter reports "N ... added to selection.", and it adds: SelCrv
@@ -916,6 +916,41 @@ fn selmesh_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(fresh, "1 mesh added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_MESHES).2, fresh);
+}
+
+/// #1684, #1685: a mesh is closed, has a naked edge, or is neither; no other kind is taken.
+#[test]
+fn open_and_closed_mesh_filters_take_only_their_visible_unlocked_meshes() {
+    let f = [
+        obj("shut", OBJECT_MESH, OBJECT_CLOSED, 0),
+        obj("open", OBJECT_MESH, 0, 0),
+        obj("fan", OBJECT_MESH, OBJECT_CLOSED_UNKNOWN, 0),
+        obj("shut_locked", OBJECT_MESH, OBJECT_CLOSED | OBJECT_LOCKED, 0),
+        obj("open_locked", OBJECT_MESH, OBJECT_LOCKED, 0),
+        obj("shut_hidden", OBJECT_MESH, OBJECT_CLOSED | OBJECT_HIDDEN, 0),
+        obj("open_hidden", OBJECT_MESH, OBJECT_HIDDEN, 0),
+        obj("solid", OBJECT_BREP, OBJECT_CLOSED, 6),
+        obj("sheet", OBJECT_BREP, 0, 1),
+        obj("line", OBJECT_CURVE, 0, 0),
+        obj("circle", OBJECT_CURVE, OBJECT_CLOSED, 0),
+    ];
+    for (command, want) in [(SELECT_OPEN_MESHES, 1), (SELECT_CLOSED_MESHES, 0)] {
+        let (rows, apply) = select(command, &f, &["line"]).unwrap();
+        assert_eq!(
+            rows,
+            [want, f.len()],
+            "command {command}: line stays selected"
+        );
+        assert_eq!(apply, APPLY_ADD);
+        assert_eq!(
+            report(command, &f, &["line"], &rows, &[]).unwrap(),
+            "1 mesh added to selection."
+        );
+    }
+    let (got, apply, line) = abi_filter(SELECT_OPEN_MESHES);
+    assert_eq!((got, apply), (vec!["mesh".to_owned()], APPLY_ADD));
+    assert_eq!(line, "1 mesh added to selection.");
+    assert!(abi_filter(SELECT_CLOSED_MESHES).0.is_empty());
 }
 
 #[test]

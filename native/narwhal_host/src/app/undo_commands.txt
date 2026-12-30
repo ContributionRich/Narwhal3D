@@ -195,6 +195,8 @@ view SelClosedPolysrf
 view SelOpenPolysrf
 view SelExtrusion
 view SelMesh
+view SelOpenMesh
+view SelClosedMesh
 view SelLine
 view SelPolyline
 view SelPlanarCrv

@@ -1261,6 +1261,8 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_BAD_OBJECTS 35u /* visible, unlocked objects failing the validity check (#999) */
 #define NC_SELECT_NON_MANIFOLD 36u /* visible, unlocked, non-abnormal non-manifold breps/meshes */
 #define NC_SELECT_ALL_DUPLICATES 40u /* SelDupAll: 18 with the first of each group too */
+#define NC_SELECT_OPEN_MESHES 42u /* SelOpenMesh: type filter like 4-9 */
+#define NC_SELECT_CLOSED_MESHES 43u /* SelClosedMesh: type filter like 4-9 */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */

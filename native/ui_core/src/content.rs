@@ -613,6 +613,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("File", "", "igesexport", "Export IGES..."),
     ("Edit", "", "repeat", "Repeat Last Command"),
     ("Edit", "Select", "seldupall", "Select All Duplicates"),
+    ("Edit", "Select", "selopenmesh", "Select Open Meshes"),
+    ("Edit", "Select", "selclosedmesh", "Select Closed Meshes"),
     ("Edit", "Visibility and Access", "unisolatelock", "Unisolate Lock"),
     ("View", "Construction Plane and Grid", "synchronizecplanes", "Synchronize CPlanes"),
     ("View", "Camera and Viewports", "isometric", "Isometric View"),

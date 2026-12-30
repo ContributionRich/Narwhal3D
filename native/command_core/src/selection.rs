@@ -94,6 +94,10 @@ pub const SELECT_ALL_DUPLICATES: u32 = 40;
 /// flagged [`OBJECT_CAGE_CONTROL`] by the host), applied as the type filters are.
 /// Only the native host runs it.
 pub const SELECT_CONTROLS: u32 = 41;
+/// SelOpenMesh (#1684): meshes with a naked edge.
+pub const SELECT_OPEN_MESHES: u32 = 42;
+/// SelClosedMesh (#1685): meshes whose every edge has exactly two faces.
+pub const SELECT_CLOSED_MESHES: u32 = 43;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -109,6 +113,8 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_PLANAR_SURFACES,
     SELECT_TRIMMED_SURFACES,
     SELECT_UNTRIMMED_SURFACES,
+    SELECT_OPEN_MESHES,
+    SELECT_CLOSED_MESHES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -121,9 +127,11 @@ pub const OBJECT_MESH: u32 = 5;
 
 pub const OBJECT_HIDDEN: u32 = 1;
 pub const OBJECT_LOCKED: u32 = 2;
-/// A curve whose `IsClosed` is true, or a brep or extrusion whose `IsSolid` is true.
+/// A curve whose `IsClosed` is true, a brep or extrusion whose `IsSolid` is true, or a mesh
+/// whose every edge has exactly two faces.
 pub const OBJECT_CLOSED: u32 = 4;
-/// `IsClosed` / `IsSolid` could not be read: the object is neither open nor closed.
+/// `IsClosed` / `IsSolid` could not be read: the object is neither open nor closed. So is a
+/// mesh without a naked edge but with an edge of three or more faces.
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
 /// Mode is neither Normal, Hidden nor Locked (property commands take Normal only).
 pub const OBJECT_ABNORMAL: u32 = 16;
@@ -237,6 +245,11 @@ impl ObjectFacts {
         (self.surface_like() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
+    /// Whether a mesh is closed (`true`) or has a naked edge (`false`), when it is one of them.
+    fn known_closed_mesh(&self) -> Option<bool> {
+        (self.kind == OBJECT_MESH && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
+            .then_some(self.flags & OBJECT_CLOSED != 0)
+    }
     fn polysurface(&self) -> bool {
         self.surface_like() && self.faces > 1
     }
@@ -266,6 +279,8 @@ impl ObjectFacts {
             SELECT_OPEN_POLYSURFACES => self.polysurface() && self.known_solid() == Some(false),
             SELECT_EXTRUSIONS => self.kind == OBJECT_EXTRUSION,
             SELECT_MESHES => self.kind == OBJECT_MESH,
+            SELECT_OPEN_MESHES => self.known_closed_mesh() == Some(false),
+            SELECT_CLOSED_MESHES => self.known_closed_mesh() == Some(true),
             SELECT_LINES => self.curve() && self.shape(OBJECT_LINEAR) == Some(true),
             SELECT_POLYLINES => {
                 self.curve()
