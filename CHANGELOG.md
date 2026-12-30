@@ -2,7 +2,22 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
-## Unreleased
+## 0.5.1
+
+Released 2026-12-29. A quick fix release on top of 0.5.0.
+
+### Highlights
+
+- **Exact kernel on Windows and macOS.** The 0.5.0 Windows and macOS builds shipped without the exact geometry kernel linked into the document core, so exact operations failed there. They are rebuilt with it, and the release checks now refuse a build without it.
+- **macOS app (experimental).** Toolbar icons and every helper program the Linux build ships.
+- **AI control fixes.** Every advertised tool answers or is refused by name, and several approval and step issues are fixed.
+- **Axis gizmo** in perspective viewports, which can be turned off in Options.
+- **Display and menu fixes**, including the View > Theme submenu.
+- **New commands**, listed below.
+
+A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
+
+### All changes
 
 - **New commands:** Crv2View, Match, OrientCrvToEdge, FillMeshHole, ShowEdges, ShowEdgesOff, PlanarMesh, ModifyRadius, AlignProfiles, SoftEditCrv, MoveTargetToObjects, Turntable, Shade, OrientCameraToSrf, RebuildMesh, SplitMeshEdge, CollapseMeshVertex, CollapseMeshEdge and ExtractRenderMesh.
 - **Axis gizmo:** perspective viewports show an axis orientation gizmo in place of the view cube; clicking an axis turns the view and keeps it a perspective view. It can be turned off in Options.
