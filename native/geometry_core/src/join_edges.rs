@@ -134,6 +134,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_join_edges_fixture_v1(
 mod tests {
     use super::*;
     use crate::document_master::{narwhal_geometry_core_shape_summary_v1, SUMMARY_VALUES};
+    use narwhal_detmath::DetMath;
 
     const GAP: f64 = 0.05;
     const TOL: f64 = 0.01;
@@ -304,7 +305,7 @@ mod tests {
     #[test]
     fn a_slit_in_one_wall_and_between_two_faces_of_one_surface_closes() {
         let slit = fixture(6, GAP);
-        let chord = 4.0 * (GAP / 4.0).sin();
+        let chord = 4.0 * (GAP / 4.0).dsin();
         let found = joins(&slit, 4, chord);
         assert_eq!(found.len(), 2, "either edge first");
         let s = summary(&found[0].2 .0);

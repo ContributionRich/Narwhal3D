@@ -99,7 +99,7 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
         "automatictrim" => s.trim = flag(s.trim)?,
         "startingsurface" => s.start = flag(s.start)?,
         "stiffness" => match v.as_deref().and_then(|t| t.parse::<f64>().ok()) {
-            Some(x) if x == 1.0 => {}
+            Some(1.0) => {}
             _ => {
                 return Err(format!(
                     "Patch: {word}: not implemented yet (only Stiffness=1)"
@@ -161,7 +161,7 @@ pub(super) fn fit(input: &Value) -> Result<(Vec<u8>, [f64; 8]), String> {
 }
 #[cfg(not(feature = "exact"))]
 pub(super) fn fit(_: &Value) -> Result<(Vec<u8>, [f64; 8]), String> {
-    Err("Patch: needs the exact (OCCT) build of the native host".into())
+    Err("needs the exact (OCCT) build of the native host".into())
 }
 
 /// The command-line result line: the fit is approximate and says by how much.
@@ -265,6 +265,7 @@ impl App {
 mod tests {
     use super::super::tests::{app, typed};
     use super::*;
+    #[cfg(feature = "exact")]
     use crate::document::NurbsCurve;
 
     #[test]
@@ -286,6 +287,7 @@ mod tests {
         assert_eq!((s.u, s.v), (4, 7), "a refusal changes nothing");
     }
 
+    #[cfg(feature = "exact")]
     fn line(a: &mut App, p: [f64; 3], q: [f64; 3]) {
         a.history
             .add(
@@ -306,6 +308,7 @@ mod tests {
 
     /// The saddle z = x*y/10: four boundary lines and a centre point (5, 5, 4) raised
     /// 1.5 above the saddle (the plate through the lines alone meets (5, 5) near 2.5).
+    #[cfg(feature = "exact")]
     fn saddle(a: &mut App) {
         a.ensure_authority().unwrap();
         let z = |x: f64, y: f64| [x, y, x * y / 10.0];
@@ -322,6 +325,7 @@ mod tests {
 
     /// One trimmed NURBS face through the saddle's boundary and centre point, ONE Undo
     /// record, and the deviation measured on the document's face agrees with the report.
+    #[cfg(feature = "exact")]
     #[test]
     fn a_saddle_patch_is_one_exact_face_and_one_undo() {
         let mut a = app();
@@ -357,6 +361,7 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 5);
     }
 
+    #[cfg(feature = "exact")]
     #[test]
     fn spans_option_reaches_the_surface() {
         let mut a = app();

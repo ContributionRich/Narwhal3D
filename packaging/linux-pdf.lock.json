@@ -1357,9 +1357,9 @@
       "sha256": "282eaf2aa211f85ee404262b9aa36a1a9c299c3dce9839a0cdd61b44ac087d1d"
     },
     "pdf-licenses/README.txt": {
-      "bytes": 2615,
+      "bytes": 3543,
       "executable": false,
-      "sha256": "337e299a93cd23a45950d9c665d3dcc54e98bec8765415257ff29337fdccc4c3"
+      "sha256": "3f8be0bc70b3288f903fa5bf33c846e86cead54ccba12781900413133177b60c"
     },
     "pdf-licenses/bzip2-libs/LICENSE": {
       "bytes": 1901,
