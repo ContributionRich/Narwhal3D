@@ -24,7 +24,7 @@ pub(super) const TOGGLES: [&str; 8] = [
 ];
 
 /// Properties the document does not hold yet.
-const MISSING: [&str; 6] = [
+const MISSING: &[&str] = &[
     "SectionStyle",
     "Hyperlink",
     "RenderMesh",

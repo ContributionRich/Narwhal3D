@@ -55,7 +55,7 @@ pub(super) enum Kind {
     Hyperbola,
 }
 
-const NAMES: [(&str, Kind); 7] = [
+const NAMES: &[(&str, Kind)] = &[
     ("InterpCrv", Kind::InterpCrv),
     ("Helix", Kind::Helix),
     ("Spiral", Kind::Spiral),
@@ -1054,9 +1054,7 @@ impl App {
     /// Starts one of this module's commands by name.
     pub(super) fn curve3_command(&mut self, word: &str) -> Option<Changed> {
         let word = word.trim_start_matches(['_', '-']);
-        let (name, kind) = NAMES
-            .into_iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));

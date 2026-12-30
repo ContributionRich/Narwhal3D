@@ -236,10 +236,10 @@ fn every_menu_item_enablement_matches_the_typed_route() {
     );
 }
 
-/// The 37 keys from the RT-03 runtime diagnostics, by name.
+/// The keys from the RT-03 runtime diagnostics, by name.
 #[test]
 fn rt03_keys_are_enabled_in_menus_and_toolbars() {
-    const RT03: [&str; 37] = [
+    const RT03: &[&str] = &[
         "arcblend",
         "changedegree",
         "closecrv",
@@ -284,7 +284,7 @@ fn rt03_keys_are_enabled_in_menus_and_toolbars() {
         menu_items(rows, &mut items);
     }
     for k in RT03 {
-        assert!(HOST_DISPATCH_KEYS.contains(&k), "{k} not dispatchable");
+        assert!(HOST_DISPATCH_KEYS.contains(k), "{k} not dispatchable");
         assert!(
             items.iter().any(|(c, e)| c == k && *e),
             "{k} menu item not enabled"

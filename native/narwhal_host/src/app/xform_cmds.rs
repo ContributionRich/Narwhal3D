@@ -32,7 +32,7 @@ mod uniform_uv;
 mod orient_crv;
 
 /// Flow options not implemented yet (each says so by name).
-const FLOW_LATER: [&str; 6] = [
+const FLOW_LATER: &[&str] = &[
     "Line",
     "Local",
     "PreserveStructure",

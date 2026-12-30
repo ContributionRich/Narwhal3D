@@ -27,7 +27,7 @@ pub(super) fn names() -> [&'static str; 4] {
 }
 
 /// The view commands a locked active viewport refuses (OURS).
-pub(super) const LOCK_REFUSED: [&str; 7] = [
+pub(super) const LOCK_REFUSED: &[&str] = &[
     "Zoom",
     "Plan",
     "UndoView",
@@ -302,7 +302,7 @@ mod tests {
             assert!(crate::help_lines::help_line(n).is_some(), "{n}");
         }
         for n in LOCK_REFUSED {
-            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(n), "{n}");
         }
     }
 

@@ -31,7 +31,7 @@ pub const STATUS_UNIT_OPTIONS: [&str; 6] = [
 pub const STATUS_TOLERANCES: [f64; 5] = [0.0001, 0.001, 0.01, 0.1, 1.0];
 
 /// Panes whose underlying mode is not implemented yet.
-pub const STATUSBAR_UNIMPLEMENTED: [&str; 6] = [
+pub const STATUSBAR_UNIMPLEMENTED: &[&str] = &[
     "planar",
     "smarttrack",
     "auto_cplane",

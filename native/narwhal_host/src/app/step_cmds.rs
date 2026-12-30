@@ -16,7 +16,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 7] = [
+pub(super) const NAMES: &[&str] = &[
     "ArraySrf",
     "Bounce",
     "ContinueCurve",

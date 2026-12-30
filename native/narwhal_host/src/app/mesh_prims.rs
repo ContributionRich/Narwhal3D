@@ -283,7 +283,7 @@ pub(super) fn is_mesh_prim(k: Kind) -> bool {
 }
 
 /// The modes and options the reference behaviour lists that are not implemented yet.
-const NOT_YET: [&str; 9] = [
+const NOT_YET: &[&str] = &[
     "3Point",
     "EdgeMidpoint",
     "Vertical",

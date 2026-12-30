@@ -14,7 +14,7 @@ use narwhal_ui_core::keymap_policy::SHORTCUTS;
 use narwhal_ui_core::routing::Key;
 
 /// Commands the command line already routes (editing and history).
-const LINE_OWNED: [&str; 5] = ["Undo", "Redo", "CopyToClipboard", "Paste", "Cut"];
+const LINE_OWNED: &[&str] = &["Undo", "Redo", "CopyToClipboard", "Paste", "Cut"];
 
 /// The application command bound to `key` (a keymap name: "S", "F1", "DEL") with exactly
 /// `mods` (ui_core keymap MOD_* bits).

@@ -72,7 +72,7 @@ pub(super) struct Pending {
     height_ask: bool,
 }
 
-const NAMES: [(&str, Kind); 13] = [
+const NAMES: &[(&str, Kind)] = &[
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -139,9 +139,7 @@ impl App {
         if word.eq_ignore_ascii_case("Hatch") {
             return Some(self.hatch());
         }
-        let (name, kind) = NAMES
-            .into_iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));
