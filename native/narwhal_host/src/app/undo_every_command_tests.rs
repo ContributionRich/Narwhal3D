@@ -161,6 +161,11 @@ fn files(wanted: bool) -> Files {
         ),
         ("flat.obj", format!("{square}v 2 0 0\nf 1 2 3 4\nf 1 2 5\n")),
         ("pair.obj", format!("{square}f 1 2 3\nf 1 3 4\n")),
+        // Two triangles with a seam: the fifth vertex is the third, 1e-4 away.
+        (
+            "seam.obj",
+            format!("{square}v 1 1.0001 0\nf 1 2 3\nf 1 5 4\n"),
+        ),
         ("alias.txt", "zz Line\n".into()),
     ] {
         std::fs::write(dir.join(name), text).unwrap();
