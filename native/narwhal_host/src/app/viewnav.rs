@@ -414,6 +414,33 @@ mod tests {
         }
     }
 
+    /// #1603: the world point under the cursor stays under it EXACTLY (sub-pixel) across
+    /// many wheel steps, whole and fractional (a trackpad's pixel deltas), in and out, in
+    /// perspective and parallel views -- no accumulated drift.
+    #[test]
+    fn repeated_wheel_steps_keep_the_cursor_point_fixed() {
+        for name in ["Top", "Front", "Perspective"] {
+            let mut a = four_views();
+            let (k, c) = pane(&a, name);
+            let (x, y) = (c.0 + 83.0, c.1 - 41.0);
+            let p = under(&a.scene.views[k].camera, x, y);
+            let steps = [
+                1.0, 1.0, 0.37, 2.0, 0.125, 3.0, -0.5, 1.0, -2.0, 0.9, 1.0, 1.0,
+            ];
+            for round in 0..6 {
+                for s in steps {
+                    a.wheel(x, y, s, 0);
+                    let cam = a.scene.views[k].camera;
+                    let (px, py) = snap::project(&cam, p).unwrap();
+                    assert!(
+                        (px - x).abs() < 1e-3 && (py - y).abs() < 1e-3,
+                        "{name} round {round}: ({px},{py}) vs ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn alt_wheel_dollies() {
         let mut a = four_views();
