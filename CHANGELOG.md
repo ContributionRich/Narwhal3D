@@ -136,6 +136,7 @@ A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand. See
 - **FindText (native host):** a typed text is looked for in text objects, leaders and dimensions as they are shown, and in the values attached to block instances, and the objects that hold it are selected. `CaseSensitive` and `WholeWord` narrow the search. Without a match the selection stays.
 - **Workspace layout core (native):** a versioned workspace document now saves and loads panel, toolbar, viewport and active-keymap placements as shareable JSON, with strict validation, reset-to-default and pure docking geometry (edge snapping and dock-target detection) in logical pixels so Hi-DPI and mixed monitors need no stored scale factor. See [the design](docs/WORKSPACES.md). The docking UI, palette and Settings panel are follow-ups.
 - **File names in any script on Windows (native host, #1341):** a `.3dm` file whose name or folder has characters outside the system code page, such as Chinese or Cyrillic ones, now opens and saves under its own name. Before, Open answered "cannot read".
+- **AI approval card step summary (native host, #1601):** the card that waits for your Allow on a staged AI batch now lists what the batch will do — one line per step (operation and object name, with replace/multi-target intent), capped with an overflow count — instead of only the batch label. The card grows to fit the lines; a missing summary falls back to the label alone.
 
 ## 0.4.15 — 2026-11-28
 
