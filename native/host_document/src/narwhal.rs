@@ -213,7 +213,8 @@ impl Document {
                 }
                 continue;
             };
-            if declared != Some(ANALYTIC_MASTER) {
+            // #1614: an adopted master's tag is written by save_overrides above.
+            if declared != Some(ANALYTIC_MASTER) && !self.adopted_unchanged(object) {
                 return Err(Error::new(format!(
                     "{name} has an exact master but declares {declared:?}"
                 )));

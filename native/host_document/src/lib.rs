@@ -2448,6 +2448,14 @@ impl Document {
     /// recipe stays a ref only in a `.narwhal` where it names the object's own master;
     /// anywhere else its exact bytes are embedded (kernel.embed_recipe), or the save is
     /// refused by name. `.narwhal` also binds each master's digest string.
+    /// Whether `object`'s master is the one adopted at Open from its own faces, unedited.
+    pub(crate) fn adopted_unchanged(&self, object: &Object) -> bool {
+        object
+            .master
+            .as_ref()
+            .is_some_and(|m| self.adopted.get(&object.id) == Some(&m.sha256))
+    }
+
     pub(crate) fn save_overrides(&self, narwhal: bool) -> Result<(Overrides, usize)> {
         let mut out = HashMap::new();
         let mut refs_kept = 0;
@@ -2500,10 +2508,7 @@ impl Document {
             // A master with no recipe at all (a STEP import, a local edit, a Boolean of
             // masters): a plain .3dm carries its exact bytes as a `native_master` recipe,
             // as the app's occt_backend.native_master_recipe, so Open restores the master.
-            let adopted_unchanged = object
-                .master
-                .as_ref()
-                .is_some_and(|m| self.adopted.get(&object.id) == Some(&m.sha256));
+            let adopted_unchanged = self.adopted_unchanged(object);
             if let (false, Some(master), None, false) = (
                 narwhal,
                 &object.master,
@@ -2518,6 +2523,22 @@ impl Document {
                 bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&snapshot))?.into());
             }
             if narwhal {
+                // #1614: a master adopted at Open from the file's own faces leaves the
+                // object as read (a .3dm save rewrites nothing), so it does not yet say
+                // what it is. The .narwhal package carries the master, so its document
+                // member declares it, as Import does.
+                if self.adopted_unchanged(object)
+                    && object.geometry.user_string(REPRESENTATION_KEY) != Some(ANALYTIC_MASTER)
+                {
+                    let base = match &bytes {
+                        Some(b) => b.clone(),
+                        None => self.geometry_archive(object.id)?,
+                    };
+                    bytes = Some(
+                        ffi::set_user_string(&base, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?
+                            .into(),
+                    );
+                }
                 if let Some(digest) = &own {
                     if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
                         let base = match &bytes {
