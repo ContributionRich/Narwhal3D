@@ -693,6 +693,75 @@ fn view_preference_rows_run_and_show_their_choice() {
     );
 }
 
+/// Bug report: View > Theme > Dark "is stuck on light". The natural diagonal path from
+/// the Theme row to Dark crosses the Interface Scale row, which swapped the submenu, so
+/// the click landed on Interface Scale > Automatic. A step heading into the open
+/// submenu keeps it; a step straight down still switches.
+#[test]
+fn a_diagonal_path_to_the_theme_submenu_keeps_it_open() {
+    use narwhal_host_chrome::content::MenuRow;
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    let s = ChromeState::default();
+    lay(&mut c, &s);
+    let view = c.menus().iter().position(|(t, _)| t == "View").unwrap();
+    let sep = {
+        let rows = &c.menus()[view].1;
+        rows.iter().position(|r| *r == MenuRow::Separator).unwrap()
+    };
+    press(&mut c, &Target::MenuTitle(view), PointerButton::Left);
+    lay(&mut c, &s);
+    let theme_row = c
+        .frame()
+        .rect_of(&Target::MenuRow(vec![view, sep + 1]))
+        .unwrap();
+    let scale_row = c
+        .frame()
+        .rect_of(&Target::MenuRow(vec![view, sep + 2]))
+        .unwrap();
+    hover(&mut c, &Target::MenuRow(vec![view, sep + 1]));
+    lay(&mut c, &s);
+    let dark = c
+        .frame()
+        .rect_of(&Target::MenuRow(vec![view, sep + 1, 1]))
+        .expect("Theme submenu open");
+    // Walk from the Theme row's middle toward Dark in small steps, the way a hand does.
+    let (x0, y0) = centre(theme_row);
+    let (x1, y1) = centre(dark);
+    let mut crossed_scale = false;
+    for k in 1..=24 {
+        let f = k as f64 / 24.0;
+        let (x, y) = (x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+        let ly = H as f64 - y;
+        crossed_scale |= x < scale_row[2] && ly >= scale_row[1] && ly < scale_row[3];
+        c.event(Input::PointerMove { x, y });
+        lay(&mut c, &s);
+    }
+    assert!(
+        crossed_scale,
+        "the path must cross Interface Scale to test anything"
+    );
+    let a = press(
+        &mut c,
+        &Target::MenuRow(vec![view, sep + 1, 1]),
+        PointerButton::Left,
+    );
+    assert_eq!(a[0], Action::RunCommand(format!("{VIEW_THEME}dark")));
+
+    // Moving straight down onto Interface Scale (not toward the submenu) still opens it.
+    press(&mut c, &Target::MenuTitle(view), PointerButton::Left);
+    lay(&mut c, &s);
+    hover(&mut c, &Target::MenuRow(vec![view, sep + 1]));
+    lay(&mut c, &s);
+    hover(&mut c, &Target::MenuRow(vec![view, sep + 2]));
+    lay(&mut c, &s);
+    assert!(
+        c.frame()
+            .rect_of(&Target::MenuRow(vec![view, sep + 2, 0]))
+            .is_some(),
+        "Interface Scale opened on a direct hover"
+    );
+}
+
 /// ui.py `set_show_unavailable`: off hides unavailable menu rows, tools and flyout
 /// tools; on shows them again, their icons toned grey and faint (`_draw_icon` with
 /// the unavailable tone shader -> draw-list IMAGE_TONE | IMAGE_UNAVAILABLE).
