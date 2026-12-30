@@ -1602,7 +1602,7 @@ impl App {
     ) -> Changed {
         let r = self.crv_tool.as_mut().expect("running");
         r.first = Some(id);
-        r.extend_srf.edge = edge;
+        r.extend_srf.set_pull_at(edge);
         self.ask_curve_tool();
         quiet()
     }
@@ -1631,6 +1631,9 @@ impl App {
             Some(r) if matches!(r.kind, Kind::SelBox | Kind::SelVolumeSphere) => {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
+            Some(r) if r.kind == Kind::ExtendSrf => r.first.map_or_else(Vec::new, |id| {
+                self.extend_srf_wires(id, r.extend_srf, cursor)
+            }),
             Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
             Some(r) if r.kind == Kind::OffsetMultiple => self.offsets_wires(r, cursor),
             _ => Vec::new(),
@@ -1787,7 +1790,12 @@ impl App {
         }
         if r.kind == Kind::ExtendSrf {
             if r.extend_srf.edge.is_some() {
-                return quiet();
+                // Past the edge, a click pulls the nearest of the three points (#1619).
+                let (id, session) = (r.first.expect("surface chosen"), r.extend_srf);
+                return match self.snapped(x, y) {
+                    Some(s) => self.extend_srf_click_pull(id, session, s.point),
+                    None => quiet(),
+                };
             }
             return self.extend_srf_click(r.first, x, y);
         }

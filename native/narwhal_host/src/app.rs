@@ -5819,6 +5819,20 @@ impl App {
             self.hud.cmd.set_last("ExtendDynamic");
             return changed;
         }
+        // The one smart Extend (#1618, COMMAND_CONSOLIDATION step 6): Extend on a
+        // selected surface takes the surface branch; curves keep the native Extend.
+        // ExtendSrf stays as the alias name for the surface branch.
+        if word
+            .trim_start_matches(['_', '-'])
+            .eq_ignore_ascii_case("Extend")
+        {
+            let ids = self.selected_ids();
+            if ids.len() == 1 && self.extend_srf_extendable(ids[0]) {
+                if let Some(c) = self.curve_tool_command("ExtendSrf") {
+                    return c;
+                }
+            }
+        }
         if let Some((id, n)) = by_name_command(word) {
             self.runner.selection = self.selection_names();
             let step = self

@@ -22,6 +22,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **New command:** Patch fits one exact NURBS surface through picked curves and points, reports how far the surface lies from them, and is one Undo step (#1587).
 - **Options:** CloseCrv's default tolerance is the document tolerance; Helix offers Mode=Turns and ReverseTwist=No.
 - **PDF Pictures on Windows.** Placing a PDF page as a Picture now works on Windows as it does on Linux and macOS: the Windows build ships its own PDF renderer (with its licences and source) and runs it inside a resource-limited Windows job. PDF Picture images were also stored under a folder relative to the working directory on Windows; they now go in your local application data folder.
+- **Extend:** one smart command for curves and surfaces — `Extend` on a selected surface takes the surface branch (`ExtendSrf` stays as its alias), rectangularly trimmed single faces (e.g. from PlanarSrf) can be extended, and a surface edge shows three pull points (middle and both corners): pulling a corner tapers the extension to nothing at the far corner.
 
 ## 0.5.1
 
