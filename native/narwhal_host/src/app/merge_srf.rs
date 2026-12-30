@@ -46,15 +46,28 @@ impl Session {
         out
     }
 
-    /// Sets an option; `Smooth` without a value takes the other one.
-    pub(super) fn set(&mut self, option: &str, value: Option<&str>) -> Result<(), String> {
+    /// Sets an option; `Smooth` without a value takes the other one. `document` is the
+    /// document's tolerance, the least `Tolerance` can be.
+    pub(super) fn set(
+        &mut self,
+        option: &str,
+        value: Option<&str>,
+        document: f64,
+    ) -> Result<(), String> {
         let number = value.and_then(|v| v.trim().parse::<f64>().ok());
         match option {
             "Roundness" => match number {
                 Some(b) if (0.0..=1.0).contains(&b) => self.blend = b,
                 _ => return Err("Roundness must be a number from 0 to 1".into()),
             },
+            // MEASURED (help): a value less than the absolute tolerance is not acceptable.
             "Tolerance" => match number {
+                Some(t) if t > 0.0 && t < document => {
+                    return Err(format!(
+                        "Tolerance must be at least the document's tolerance, {}",
+                        shown(document)
+                    ))
+                }
                 Some(t) if t > 0.0 && t.is_finite() => self.tolerance = Some(t),
                 _ => return Err("Tolerance must be a number above 0".into()),
             },
@@ -347,6 +360,21 @@ mod tests {
         assert_eq!(last(&a), "Roundness must be a number from 0 to 1");
         typed(&mut a, "Tolerance=-1\n");
         assert_eq!(last(&a), "Tolerance must be a number above 0");
+        let document = a.model_tolerance();
+        typed(&mut a, &format!("Tolerance={}\n", document / 2.0));
+        assert_eq!(
+            last(&a),
+            format!(
+                "Tolerance must be at least the document's tolerance, {}",
+                shown(document)
+            )
+        );
+        typed(&mut a, &format!("Tolerance={document}\n"));
+        let prompt = a.curve_tool_prompt().unwrap();
+        assert!(
+            prompt.contains(&format!("Tolerance={}", shown(document))),
+            "{prompt}"
+        );
         assert_eq!(steps(&a), n);
         // A tolerance above the gap takes them, and the gap is told.
         typed(&mut a, "Smooth=No\nTolerance=0.6\n");

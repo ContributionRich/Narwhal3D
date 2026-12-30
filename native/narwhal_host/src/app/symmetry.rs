@@ -143,6 +143,20 @@ impl App {
         self.symmetry_chosen(*id, None)
     }
 
+    /// One object selected before the command. MEASURED (help): a curve selected first is
+    /// joined at its start, so no end is asked for; a surface still needs its edge.
+    pub(super) fn symmetry_preselected(&mut self, ids: &[hd::Id]) -> Changed {
+        let curve = match ids {
+            [id] if matches!(self.symmetry_input(*id), Ok(Geometry::Curve(_))) => Some(*id),
+            _ => None,
+        };
+        let Some(id) = curve else {
+            return self.symmetry_object(ids);
+        };
+        self.scene.selected.clear();
+        self.symmetry_chosen(id, Some(Place { dir: 0, end: 0 }))
+    }
+
     /// The end or edge of `id` that `away` finds the nearest.
     fn symmetry_place(&mut self, id: hd::Id, away: impl Fn(P3) -> f64) -> Changed {
         let g = match self.symmetry_input(id) {
@@ -451,6 +465,28 @@ mod tests {
         a.scene.selected.clear();
         let id = a.scene.doc.objects[0].id_string();
         (a, id)
+    }
+
+    /// A curve selected before the command is joined at its start, with no end asked for;
+    /// one named after the command still asks.
+    #[test]
+    fn symmetry_joins_a_preselected_curve_at_its_start() {
+        needs_opennurbs();
+        let (mut a, id) = line();
+        a.scene.selected = vec![0];
+        typed(&mut a, "Symmetry\n");
+        let prompt = a.curve_tool_prompt().unwrap();
+        assert!(prompt.starts_with("Start of symmetry plane"), "{prompt}");
+        typed(&mut a, "0,0,0\n0,1,0\n");
+        let c = curve(&a);
+        let ends = [&c.cvs[..2], &c.cvs[c.cvs.len() - 4..c.cvs.len() - 2]];
+        assert!(ends.contains(&&[6.0, 3.0][..]), "{}", last(&a));
+        assert!(ends.contains(&&[-6.0, 3.0][..]), "{ends:?}");
+        typed(&mut a, "Undo\n");
+        a.scene.selected.clear();
+        typed(&mut a, &format!("Symmetry\n{id}\n"));
+        let prompt = a.curve_tool_prompt().unwrap();
+        assert!(prompt.starts_with("Point near the end or edge"), "{prompt}");
     }
 
     #[test]
