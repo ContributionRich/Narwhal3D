@@ -198,6 +198,7 @@ pub(super) enum Kind {
     Smash,
     Flow,
     Reparameterize,
+    MakeUniformUV,
     MeshPlane,
     MeshCylinder,
     MeshCone,
@@ -218,7 +219,7 @@ pub(super) enum Kind {
     ExtractRenderMesh,
 }
 
-const NAMES: [(&str, Kind); 83] = [
+const NAMES: [(&str, Kind); 84] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -284,6 +285,7 @@ const NAMES: [(&str, Kind); 83] = [
     ("Smash", Kind::Smash),
     ("Flow", Kind::Flow),
     ("Reparameterize", Kind::Reparameterize),
+    ("MakeUniformUV", Kind::MakeUniformUV),
     ("MeshPlane", Kind::MeshPlane),
     ("MeshCylinder", Kind::MeshCylinder),
     ("MeshCone", Kind::MeshCone),
@@ -1117,6 +1119,7 @@ impl Kind {
             | Kind::ArrayCrv
             | Kind::Flow
             | Kind::Reparameterize
+            | Kind::MakeUniformUV
             | Kind::OrientOnCrv => "",
             Kind::DupMeshEdge
             | Kind::ExtractMeshFaces
@@ -1177,6 +1180,7 @@ impl Kind {
                 | Kind::ArrayCrv
                 | Kind::Flow
                 | Kind::Reparameterize
+                | Kind::MakeUniformUV
                 | Kind::OrientOnCrv
         )
     }
