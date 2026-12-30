@@ -27,6 +27,7 @@ fn settings() -> DragSettings {
             origin: [0.; 3],
             axes: AXES,
         },
+        origin_snap_px: None,
     }
 }
 
@@ -540,4 +541,45 @@ fn snappy_arrow_and_plane_drags_use_object_snaps() {
         close(apply(&u.total, f.origin), [14.5, -3.25, 0.]),
         "plane: in-plane projection"
     );
+}
+
+#[test]
+fn scale_handle_snaps_to_the_origin_with_object_snap_on() {
+    let f = Frame {
+        origin: [0.; 3],
+        axes: AXES,
+    };
+    let ax = [[500., 500.], [420., 500.]];
+    let begin = || {
+        Drag::begin(KIND_SCALE, 0, false, false, f, ax, 80., 92., [408., 500.], None).unwrap()
+    };
+    let on = DragSettings {
+        origin_snap_px: Some(10.),
+        ..settings()
+    };
+    let near = Pointer {
+        mouse: [495., 503.],
+        ..Default::default()
+    };
+    // osnap on, within 10 px of the origin: flat along X exactly (MIN_SCALE)
+    let mut d = begin();
+    let u = d.update(&near, &on).unwrap();
+    assert_eq!(d.total, MIN_SCALE);
+    assert!((apply(&u.total, [2., 2., 2.])[0] - 2. * MIN_SCALE).abs() < 1e-12);
+    assert!(close(apply(&u.total, [2., 2., 2.]), [2. * MIN_SCALE, 2., 2.]));
+    // osnap off: the plain distance ratio (92 - 87) / 92
+    let mut d = begin();
+    d.update(&near, &settings()).unwrap();
+    assert!((d.total - 5. / 92.).abs() < 1e-9);
+    // osnap on but outside the radius: unaffected
+    let mut d = begin();
+    d.update(
+        &Pointer {
+            mouse: [470., 500.],
+            ..Default::default()
+        },
+        &on,
+    )
+    .unwrap();
+    assert!((d.total - (92. - 62.) / 92.).abs() < 1e-9);
 }

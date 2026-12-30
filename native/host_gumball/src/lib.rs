@@ -493,6 +493,11 @@ pub struct DragSettings {
     pub grid: Option<f64>,
     /// CPlane axes for 3-D grid snap of plane/origin drags.
     pub cplane: Frame,
+    /// Object Snap on (and not suspended): the screen radius in pixels within which a
+    /// scale handle dragged near the Gumball origin snaps to it. MEASURED help
+    /// (gumball.htm): "When Object Snap is on, dragging a scale handle near the Gumball
+    /// origin will snap to it. The object will be made flat in the scaling direction."
+    pub origin_snap_px: Option<f64>,
 }
 
 /// A running drag: begin with the grabbed handle, feed pointers, read the TOTAL matrix
@@ -603,7 +608,16 @@ impl Drag {
                 // Shift switches Scale1D <-> Scale3D live on a scale handle
                 self.mode = if p.shift { Mode::Scale3D } else { Mode::Scale };
                 let d = move_distance(self.axis_2d, self.axis_len, self.mouse0, p.mouse);
-                self.total = scale_from_distance(self.scale_at, d);
+                let o2 = self.axis_2d[0];
+                let near_origin = s
+                    .origin_snap_px
+                    .is_some_and(|r| (p.mouse[0] - o2[0]).hypot(p.mouse[1] - o2[1]) <= r);
+                // snapped to the origin: flat in the scaling direction
+                self.total = if near_origin {
+                    MIN_SCALE
+                } else {
+                    scale_from_distance(self.scale_at, d)
+                };
                 Some(Update {
                     total: if self.mode == Mode::Scale3D {
                         scale_3d(self.total, o)
