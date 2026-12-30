@@ -87,6 +87,7 @@ mod insert;
 mod interaction_kernel_tests;
 mod intersect;
 mod intersect_self;
+mod join_edge;
 mod keymap;
 #[cfg(test)]
 mod keymap_tests;
@@ -1124,7 +1125,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 314] = [
+pub const HOST_RUN_COMMANDS: [&str; 315] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1138,6 +1139,7 @@ pub const HOST_RUN_COMMANDS: [&str; 314] = [
     "Contour",
     "Section",
     "MergeEdge",
+    "JoinEdge",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1506,7 +1508,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 307] = [
+pub const HOST_DISPATCH_KEYS: [&str; 308] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1540,6 +1542,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 307] = [
     "contour",
     "section",
     "mergeedge",
+    // JoinEdge (#1545): `join_edge`.
+    "joinedge",
     "dupfaceborder",
     "untrimall",
     "untrimholes",
