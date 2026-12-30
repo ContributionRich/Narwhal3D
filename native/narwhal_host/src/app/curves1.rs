@@ -39,6 +39,9 @@ pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
 mod points_uv;
+// ExtendCrvOnSrf (#1559): a child module, so it shares this module's running-tool state.
+#[path = "extend_crv_on_srf.rs"]
+mod extend_crv_on_srf;
 // CenterMark (#1428): a child module, so it shares this module's running-tool state.
 #[path = "center_mark_cmd.rs"]
 mod center_mark_cmd;
@@ -216,9 +219,10 @@ pub(super) enum Kind {
     CollapseMeshVertex,
     CollapseMeshEdge,
     ExtractRenderMesh,
+    ExtendCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 83] = [
+const NAMES: [(&str, Kind); 84] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -302,6 +306,7 @@ const NAMES: [(&str, Kind); 83] = [
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
     ("ExtractRenderMesh", Kind::ExtractRenderMesh),
+    ("ExtendCrvOnSrf", Kind::ExtendCrvOnSrf),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -392,6 +397,8 @@ pub(super) struct Running {
     moved: insert_moved::Session,
     /// PointsFromUV's surface, options and points.
     points_uv: points_uv::Session,
+    /// ExtendCrvOnSrf's option and curves.
+    ecos: extend_crv_on_srf::Session,
     /// Ribbon's options.
     ribbon: ribbon::Session,
     /// SrfPtGrid's counts and options.
@@ -889,6 +896,7 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
+            Kind::ExtendCrvOnSrf => r.ecos.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             Kind::SelChain => r.chain.shown(),
@@ -1133,6 +1141,7 @@ impl Kind {
             | Kind::OffsetMultiple
             | Kind::MoveUVN
             | Kind::PointsFromUV
+            | Kind::ExtendCrvOnSrf
             | Kind::MeshTorus
             | Kind::Face3D => "",
             // OURS prompts (#1506, #1507).
@@ -1343,6 +1352,7 @@ impl App {
             stretch_copy: false,
             moved: Default::default(),
             points_uv: Default::default(),
+            ecos: Default::default(),
             mesh_torus: Default::default(),
             select_volume: select_volume::Session::new(kind),
             ribbon: Default::default(),
@@ -1419,6 +1429,10 @@ impl App {
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.points_uv_objects(&ids));
+            }
+            Kind::ExtendCrvOnSrf if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.ecos_objects(&ids));
             }
             Kind::ExtendSrf if ids.len() == 1 => {
                 self.crv_tool = Some(r);
@@ -1603,6 +1617,9 @@ impl App {
             let ask = r.points_uv.prompt(r.first.is_some());
             return Some(prompt(&ask, &r.kind.options(r)));
         }
+        if r.kind == Kind::ExtendCrvOnSrf {
+            return Some(prompt(r.ecos.base_prompt(), &r.kind.options(r)));
+        }
         if r.kind.is_grid() {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
         }
@@ -1695,6 +1712,9 @@ impl App {
         }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
+        }
+        if r.kind == Kind::ExtendCrvOnSrf && r.ecos.wants_surface() {
+            return self.ecos_click(x, y).unwrap_or_default();
         }
         if r.kind == Kind::GCon {
             return self.gcon_click(x, y);
@@ -2031,6 +2051,7 @@ impl App {
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
             Kind::PointsFromUV => self.points_uv_objects(&ids),
+            Kind::ExtendCrvOnSrf => self.ecos_objects(&ids),
             Kind::MergeSrf => {
                 let session = r.merge_srf;
                 self.merge_surfaces(&ids, session)
@@ -2284,6 +2305,10 @@ impl App {
         match (r.kind, opt) {
             (Kind::SrfPtGrid | Kind::SrfControlPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (k, _) if mesh_prims::is_mesh_prim(k) => self.mesh_prim_option(opt, value),
+            (Kind::ExtendCrvOnSrf, _) => {
+                let opt = opt.to_string();
+                self.ecos_option(&opt, value)
+            }
             (Kind::PointsFromUV, _) => {
                 if let Err(e) = r.points_uv.set(opt, value) {
                     return self.curve_tool_say(e, false);
