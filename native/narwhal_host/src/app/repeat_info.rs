@@ -86,7 +86,7 @@ impl App {
     /// The SystemInfo lines.
     pub(super) fn system_info_lines(&self) -> Vec<String> {
         let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
-        let gpu = self
+        let gfx = self
             .gpu_adapter
             .clone()
             .unwrap_or_else(|| "not known in this session (no window)".into());
@@ -103,7 +103,7 @@ impl App {
                 std::env::consts::ARCH
             ),
             format!("Processor threads: {threads}"),
-            format!("Graphics adapter: {gpu}"),
+            format!("Graphics adapter: {gfx}"),
             format!("Window: {} x {}", self.width, self.height),
             format!("Exact kernel: {exact}"),
             "SystemInfo: the System Information window is not implemented yet".into(),
