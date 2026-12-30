@@ -27,7 +27,11 @@ use tokio_util::{
 };
 
 const MAX_INPUT: usize = 65_535;
-const MAX_OUTPUT: usize = 196_608;
+// A host reply is bounded by host_service::MAX_REPLY_FRAME (256 KiB). The MCP
+// result repeats a capabilities manifest as both text and structuredContent, so
+// it can be a little over twice the host frame. 1 MiB keeps the whole bounded
+// host range representable instead of silently stopping the stdout writer.
+const MAX_OUTPUT: usize = 1_048_576;
 const MAX_ERRORS: usize = 8;
 
 pub struct BoundedTransport {
@@ -350,11 +354,41 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_automation::capability_manifest::{self, HostHooks, ManifestRequest};
+    use serde_json::json;
+
     #[test]
     fn rejects_ambiguous_json() {
         assert!(strict_json(r#"{"id":1,"id":2}"#).is_err());
         assert!(strict_json(r#"{"arguments":{"object_id":"a","object_id":"b"}}"#).is_err());
         assert!(strict_json(r#"{"a":[1,2,true,null]}"#).is_ok());
         assert!(strict_json("[NaN]").is_err());
+    }
+
+    #[test]
+    fn capabilities_tool_result_fits_mcp_output_limit() {
+        for (name, request) in [
+            ("metadata", ManifestRequest::metadata_only()),
+            (
+                "modeling",
+                ManifestRequest::modeling_review(HostHooks::present()),
+            ),
+        ] {
+            let manifest = capability_manifest::manifest(&request).unwrap();
+            let text = serde_json::to_string(&manifest).unwrap();
+            let response = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{"type": "text", "text": text}],
+                    "structuredContent": manifest
+                }
+            });
+            let line_len = serde_json::to_vec(&response).unwrap().len() + 1;
+            assert!(
+                line_len <= MAX_OUTPUT,
+                "{name} capabilities MCP response is {line_len} bytes, over MAX_OUTPUT {MAX_OUTPUT}"
+            );
+        }
     }
 }
