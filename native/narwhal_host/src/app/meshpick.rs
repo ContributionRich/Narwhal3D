@@ -75,7 +75,8 @@ impl Session {
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
             // DERIVED (help steps), OURS wording.
-            Kind::FillMeshHole => "Select a mesh hole boundary:",
+            // MEASURED (live): the reference prompt.
+            Kind::FillMeshHole => "Select mesh edge on hole boundary:",
             // MEASURED steps (help SplitMeshEdge), OURS words.
             Kind::SplitMeshEdge if self.split.is_some() => "Location of the split on the edge:",
             Kind::SplitMeshEdge => "Select mesh edge to split. Press Enter when done:",
@@ -535,8 +536,8 @@ impl App {
         let new = match narwhal_pure_core::mesh_holes::fill_hole(&v, &triangles, e) {
             Ok(Some(Ok(new))) => new,
             Ok(None) => {
-                let msg = format!("{NAME}: that edge is not on the border of a hole; pick another");
-                return self.curve_tool_say(msg, false);
+                // MEASURED (live): this message, and the command keeps asking.
+                return self.curve_tool_say("Edge must be on boundary of mesh.".into(), false);
             }
             Ok(Some(Err(Open::Overlap))) => {
                 let msg = format!(
@@ -573,11 +574,16 @@ impl App {
                 return self.curve_tool_end(msg, false);
             }
         };
-        let said = format!(
-            "{NAME}: filled a hole of '{name}' with {}{}",
-            count(added.len(), "face"),
-            if join { "" } else { " as a new mesh" }
-        );
+        // MEASURED (live): filling into the mesh ends with no message. OURS: JoinMesh=No
+        // says what it made, and the fill shares the rim's vertices.
+        let said = if join {
+            String::new()
+        } else {
+            format!(
+                "{NAME}: filled a hole of '{name}' with {} as a new mesh",
+                count(added.len(), "face")
+            )
+        };
         let r = if join {
             let shown = Geometry::Mesh {
                 vertices: v,
@@ -1177,21 +1183,24 @@ mod tests {
         let id = add(&mut a, &v, &f);
         a.scene.selected.clear();
         typed(&mut a, "FillMeshHole\n");
-        assert_eq!(a.prompt(), "Select a mesh hole boundary ( JoinMesh=Yes ):");
-        click_at(&mut a, [0.5, 1.0, 0.0]);
         assert_eq!(
-            last(&a),
-            "FillMeshHole: that edge is not on the border of a hole; pick another"
+            a.prompt(),
+            "Select mesh edge on hole boundary ( JoinMesh=Yes ):"
         );
+        click_at(&mut a, [0.5, 1.0, 0.0]);
+        assert_eq!(last(&a), "Edge must be on boundary of mesh.");
+        assert!(a.crv_tool.is_some(), "it keeps asking");
         click_at(&mut a, [1.5, 0.0, 0.0]);
         assert!(last(&a).contains("would overlap others"), "{}", last(&a));
         assert_eq!(stored(&a, id).1, f);
+        let said = a.hud.cmd.transcript().len();
         click_at(&mut a, [1.0, 1.5, 0.0]);
         assert!(
-            last(&a).starts_with("FillMeshHole: filled a hole of '")
-                && last(&a).ends_with("with 2 faces"),
-            "{}",
-            last(&a)
+            a.hud.cmd.transcript()[said..]
+                .iter()
+                .all(|l| !l.starts_with("FillMeshHole")),
+            "no message: {:?}",
+            &a.hud.cmd.transcript()[said..]
         );
         let (sv, sf) = stored(&a, id);
         assert_eq!((sv.len(), sf.len()), (16, 10));
