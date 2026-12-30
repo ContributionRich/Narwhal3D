@@ -772,6 +772,97 @@ impl Regions {
     }
 }
 
+/// The three planar booleans (#1642, #1643, #1644) as which regions they keep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Planar {
+    /// Inside any curve.
+    Union,
+    /// Inside a curve of the first set and inside none of the rest.
+    Difference,
+    /// Inside a curve of the first set and inside a curve of the rest.
+    Intersection,
+}
+
+impl Regions {
+    /// The region at `q` on the plane, as `at` finds it.
+    fn at_flat(&self, q: P2) -> Option<usize> {
+        (0..self.rims.len())
+            .find(|r| inside(&self.rims[*r], q) && !self.holes[*r].iter().any(|h| inside(h, q)))
+    }
+
+    /// A flat point well inside region `r`. OURS: a point beside the middle of an edge of
+    /// its rim, as far off as still lands in the region. Only classifies, never geometry.
+    fn inner_point(&self, r: usize) -> Option<P2> {
+        let rim = &self.rims[r];
+        let scale = (area(rim).abs() / 2.0).sqrt();
+        for f in [0.05, 0.02, 0.01, 0.005, 0.002, 0.001, 1e-4, 1e-5] {
+            for k in 0..rim.len() {
+                let (a, b) = (rim[k], rim[(k + 1) % rim.len()]);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let l = d[0].hypot(d[1]);
+                if l <= 0.0 {
+                    continue;
+                }
+                let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                for s in [1.0, -1.0] {
+                    let off = s * f * scale / l;
+                    let q = [m[0] - d[1] * off, m[1] + d[0] * off];
+                    if self.at_flat(q) == Some(r) {
+                        return Some(q);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// For every region, which input curves it lies inside.
+    pub fn within(&self) -> Vec<Vec<bool>> {
+        let polygons: Vec<Vec<P2>> = (self.curves.iter())
+            .map(|c| {
+                c.sampled()
+                    .into_iter()
+                    .map(|p| self.frame.flat(p))
+                    .collect()
+            })
+            .collect();
+        (0..self.rims.len())
+            .map(|r| match self.inner_point(r) {
+                Some(q) => polygons.iter().map(|p| inside(p, q)).collect(),
+                None => vec![false; polygons.len()],
+            })
+            .collect()
+    }
+
+    /// The regions `op` keeps when the first `first` input curves are the first set.
+    pub fn planar(&self, op: Planar, first: usize) -> BTreeSet<usize> {
+        let within = self.within();
+        (0..within.len())
+            .filter(|r| {
+                let w = &within[*r];
+                let a = w[..first].iter().any(|x| *x);
+                let b = w[first..].iter().any(|x| *x);
+                match op {
+                    Planar::Union => a || b,
+                    Planar::Difference => a && !b,
+                    Planar::Intersection => a && b,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The first curve whose ends are more than `tolerance` apart.
+pub fn first_open(curves: &[Curve], tolerance: f64) -> Option<usize> {
+    curves.iter().position(|c| match c.nurbs() {
+        Some(n) => {
+            let (a, b) = n.domain();
+            dist(n.point(a), n.point(b)) > tolerance
+        }
+        None => false,
+    })
+}
+
 /// The point at the part `f` of the length of a polyline.
 fn along(p: &[P3], f: f64) -> P3 {
     let total: f64 = p.windows(2).map(|w| dist(w[0], w[1])).sum();
@@ -1158,5 +1249,34 @@ mod tests {
         ];
         assert_eq!(refused(&cross), Refused::NoRegion);
         assert_eq!(refused(&cross[..1]), Refused::NoRegion);
+    }
+
+    #[test]
+    fn planar_booleans_keep_the_regions_of_their_sets() {
+        let sq = |x: f64| rectangle([x, 0.], [x + 2., 2.]);
+        let r = find(&[sq(0.), sq(1.)]);
+        let u = r.outlines(&r.planar(Planar::Union, 1));
+        assert_eq!(u.len(), 1);
+        assert!((round(&u[0]).abs() - 6.0).abs() < 1e-12, "{}", round(&u[0]));
+        let i = r.outlines(&r.planar(Planar::Intersection, 1));
+        assert!((round(&i[0]).abs() - 2.0).abs() < 1e-12);
+        let d = r.outlines(&r.planar(Planar::Difference, 1));
+        assert!((round(&d[0]).abs() - 2.0).abs() < 1e-12);
+        let lens = find(&[circle([0., 0.], 1.), circle([1., 0.], 1.)]);
+        let l = lens.outlines(&lens.planar(Planar::Intersection, 1));
+        assert_eq!((l.len(), l[0].len()), (1, 2));
+        let want = 2.0 * PI / 3.0 - 0.75f64.sqrt();
+        assert!((round(&l[0]).abs() - want).abs() < 1e-3);
+        // A contained cutter leaves an outer outline and a hole.
+        let h = find(&[rectangle([0., 0.], [4., 4.]), circle([2., 2.], 1.)]);
+        assert_eq!(h.outlines(&h.planar(Planar::Difference, 1)).len(), 2);
+        assert!(h.planar(Planar::Intersection, 1).len() == 1);
+        assert_eq!(
+            first_open(
+                &[circle([0., 0.], 1.), polyline(&[[0., 0.], [1., 0.]])],
+                TOL
+            ),
+            Some(1)
+        );
     }
 }
