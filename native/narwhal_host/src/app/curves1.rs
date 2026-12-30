@@ -1208,7 +1208,7 @@ impl Kind {
             Kind::AlignProfiles if r.first.is_some() => "Select curve to change:",
             Kind::AlignProfiles => "Select curve to align to:",
             Kind::SoftEditCrv => "Select curve to edit:",
-            Kind::EndBulge => "Select curve to adjust near its end:",
+            Kind::EndBulge => "Select curve or surface to adjust near its end:",
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
@@ -1725,7 +1725,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
-            Some(r) if r.kind == Kind::EndBulge => r.end_bulge.wires(self.end_bulge_base(), cursor),
+            Some(r) if r.kind == Kind::EndBulge => self.end_bulge_wires(cursor),
             Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
@@ -1971,8 +1971,14 @@ impl App {
         if r.kind == Kind::EndBulge && r.first.is_some() && !r.end_bulge.picked() {
             // The press that picks the place may be held and dragged: the release
             // gives the new location (end_bulge_release).
-            let c = match self.snapped(x, y) {
-                Some(s) => self.curve_tool_point(s.point),
+            // On a surface the place is the exact ray hit of the click.
+            let on = if r.end_bulge.srf {
+                self.end_bulge_srf_hit(x, y)
+            } else {
+                None
+            };
+            let c = match on.or_else(|| self.snapped(x, y).map(|s| s.point)) {
+                Some(p) => self.curve_tool_point(p),
                 None => return Changed::default(),
             };
             if let Some(r) = self.crv_tool.as_mut() {
