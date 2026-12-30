@@ -42,17 +42,34 @@ fn main() {
 }
 
 /// Links native/geometry_core (exact OCCT transform and master summaries) through its C ABI
-/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding libnarwhal_geometry_core.so.
+/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding libnarwhal_geometry_core.so,
+/// or else when NARWHAL_GEOMETRY_CORE_LIBRARY (what host_scene requires) names the library
+/// itself. MEASURED (0.5.0 Windows/macOS): the cross builds set only the LIBRARY variable,
+/// so this crate silently built without the kernel and every exact operation failed.
+/// NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 (release builds) turns that into a build error.
 fn geometry_core() {
     println!("cargo:rerun-if-env-changed=NARWHAL_GEOMETRY_CORE_DIR");
+    println!("cargo:rerun-if-env-changed=NARWHAL_GEOMETRY_CORE_LIBRARY");
+    println!("cargo:rerun-if-env-changed=NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE");
     println!("cargo:rustc-check-cfg=cfg(has_geometry_core)");
-    let Ok(dir) = env::var("NARWHAL_GEOMETRY_CORE_DIR") else {
+    let dir = env::var("NARWHAL_GEOMETRY_CORE_DIR").ok().or_else(|| {
+        env::var("NARWHAL_GEOMETRY_CORE_LIBRARY")
+            .ok()
+            .and_then(|lib| PathBuf::from(lib).parent().map(|p| p.display().to_string()))
+    });
+    let Some(dir) = dir else {
+        assert!(
+            env::var("NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE").as_deref() != Ok("1"),
+            "NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 but neither NARWHAL_GEOMETRY_CORE_DIR nor \
+             NARWHAL_GEOMETRY_CORE_LIBRARY is set: host_document would build without exact OCCT"
+        );
         return;
     };
     println!("cargo:rustc-link-search=native={dir}");
     println!("cargo:rustc-link-lib=dylib=narwhal_geometry_core");
     // Windows finds the DLL beside the .exe; there is no rpath.
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    // Mach-O: the executable carries @loader_path rpaths (narwhal_host/build.rs).
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
     }
     println!("cargo:rustc-cfg=has_geometry_core");

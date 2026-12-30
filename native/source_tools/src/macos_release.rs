@@ -488,6 +488,18 @@ pub fn verify_app(tree: &Tree, arch: &str, version: &str, forbid: &[String]) -> 
         _ => return Err("CodeResources has no files2".into()),
     };
     let main = format!("{c}/MacOS/{EXECUTABLE}");
+    match tree.get(&main) {
+        Some(Entry::File { data, .. }) => {
+            if !crate::release_common::contains(
+                data,
+                crate::release_common::HOST_BUILD_FEATURES_MARKER,
+            ) {
+                return Err(format!("{main} is not an exact + dialogs release build"));
+            }
+            crate::release_common::check_host_geometry_core(data, &main)?;
+        }
+        _ => return Err(format!("missing {main}")),
+    }
     let mut machos = 0;
     let mut sealed = 0;
     for (path, entry) in tree {
@@ -1034,6 +1046,13 @@ mod tests {
 
     /// A fake signed bundle in tree form, sealed the way rcodesign seals it, so the
     /// verifier can be driven without a real cross-built dist.
+    /// A synthetic main executable that also carries the release host's literals.
+    fn release_host(mut host: Vec<u8>) -> Vec<u8> {
+        host.extend_from_slice(crate::release_common::HOST_BUILD_FEATURES_MARKER);
+        host.extend_from_slice(crate::release_common::HOSTDOC_GEOMETRY_CORE_MARKER);
+        host
+    }
+
     fn bundle(version: &str) -> Tree {
         let c = format!("{APP}/Contents");
         let mut t = Tree::new();
@@ -1148,6 +1167,7 @@ mod tests {
             Some(BUNDLE_ID),
             &[sha256(&info), vec![0; 32], sha256(&cr)],
         );
+        let host = release_host(host);
         t.insert(
             format!("{c}/MacOS/{EXECUTABLE}"),
             Entry::File {

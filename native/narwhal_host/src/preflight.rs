@@ -97,8 +97,42 @@ fn is_exact_cylinder(i: &occt::Inspection) -> bool {
         && ((i.volume - expected) / expected).abs() <= 1e-10
 }
 
+/// A 2 x 3 x 4 box recipe: the document layer must measure it as 6 PLANE faces, airtight,
+/// volume 24.
+pub const BOX: &str = r#"{"kind":"box","dx":2.0,"dy":3.0,"dz":4.0}"#;
+
+/// The document layer (native/host_document) measures an exact master through its own
+/// geometry_core link. MEASURED (0.5.0 Windows/macOS): that crate was built without it
+/// while this executable's own link worked, so the cylinder checks passed and every Box,
+/// Loft, Boolean and STEP failed with "geometry_core not linked".
+#[cfg(feature = "exact")]
+fn document_checks() -> Result<(), String> {
+    if !narwhal_host_document::geometry_core_available() {
+        return Err(
+            "the document layer was built without the exact OCCT kernel \
+                    (geometry_core not linked into host_document)"
+                .into(),
+        );
+    }
+    let bytes = crate::exact::replay(BOX).map_err(|e| format!("exact Box replay: {e}"))?;
+    let master = narwhal_host_document::Master::measure(bytes.into())
+        .map_err(|e| format!("document exact Box master: {}", e.message()))?;
+    let s = &master.summary;
+    let faces = s["face_types"].as_object();
+    let planes = faces.map(|f| (f.len(), f.get("PLANE").and_then(|v| v.as_u64())));
+    let volume = s["volume"].as_f64().unwrap_or(f64::NAN);
+    if planes != Some((1, Some(6))) || s["airtight"] != true || (volume - 24.0).abs() > 1e-9 {
+        return Err(format!(
+            "document exact Box master is not 6 airtight planes of volume 24: {}",
+            serde_json::Value::Object((**s).clone())
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "exact")]
 fn exact_checks() -> Result<(), String> {
+    document_checks()?;
     let solid = crate::exact::replay(CYLINDER).map_err(|e| format!("exact replay: {e}"))?;
     if !is_exact_cylinder(&occt::inspect(&solid)?) {
         return Err("exact replay did not build a closed analytic cylinder".into());
@@ -144,6 +178,14 @@ mod tests {
     #[test]
     fn the_preflight_passes_on_an_exact_dialogs_build() {
         assert_eq!(run(), Ok(()));
+    }
+
+    /// The document layer measures the exact Box master (fails on a host_document built
+    /// without geometry_core).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn the_document_layer_measures_an_exact_box() {
+        assert_eq!(document_checks(), Ok(()));
     }
 
     /// A faceted or open shape fails the cylinder check.

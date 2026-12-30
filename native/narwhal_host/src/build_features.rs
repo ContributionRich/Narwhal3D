@@ -22,6 +22,11 @@ pub const MARKER: &str = "NARWHAL_HOST_BUILD_FEATURES_V1=;";
 #[used]
 static KEEP: &[u8] = MARKER.as_bytes();
 
+/// Keeps host_document's geometry-core marker in the binary: the release verifiers refuse
+/// a host whose document layer was built without exact OCCT (MEASURED 0.5.0 Windows/macOS).
+#[used]
+static KEEP_GEOMETRY_CORE: &[u8] = narwhal_host_document::GEOMETRY_CORE_MARKER.as_bytes();
+
 /// The command-line flag that prints [`MARKER`] and exits.
 pub const FLAG: &str = "--build-features";
 

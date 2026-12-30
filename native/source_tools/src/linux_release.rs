@@ -818,6 +818,10 @@ pub fn verify_lock_and_host(
     if !binary_contains(&binary, HOST_BUILD_FEATURES_MARKER.as_bytes())? {
         return Err("native host binary lacks the exact + dialogs build-features marker".into());
     }
+    crate::release_common::check_host_geometry_core(
+        &fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?,
+        "native host binary",
+    )?;
     Ok(())
 }
 

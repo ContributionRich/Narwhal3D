@@ -251,6 +251,7 @@ pub fn link_owned(args: &[std::ffi::OsString]) -> Result<()> {
     host.env("NARWHAL_OCCT_INCLUDE_DIR", &includes[0])
         .env("NARWHAL_GEOMETRY_CORE_LIBRARY", &geo_path)
         .env("NARWHAL_GEOMETRY_CORE_DIR", geo_path.parent().unwrap())
+        .env("NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE", "1")
         .env("NARWHAL_HOST_REQUIRE_OPENNURBS", "1")
         .env("NARWHAL_OPENNURBS_TREE", on_source)
         .env("NARWHAL_OPENNURBS_BUILD", on_build)
