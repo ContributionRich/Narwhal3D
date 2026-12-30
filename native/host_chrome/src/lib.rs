@@ -1062,14 +1062,14 @@ impl Chrome {
     pub fn new(registered: &BTreeSet<String>) -> Result<Self, String> {
         let mut menus = content::menus(registered)?;
         // OURS: native-host View options, not a measured reference-application menu extension.
-        if registered.contains("viewcube") {
+        if registered.contains("viewgizmo") {
             if let Some((_, rows)) = menus.iter_mut().find(|(title, _)| title == "View") {
                 rows.push(MenuRow::Submenu {
                     label: "View options".into(),
                     enabled: true,
                     rows: vec![MenuRow::Item {
-                        label: "View cube (toggle)".into(),
-                        command: Some("viewcube".into()),
+                        label: "Axis gizmo (toggle)".into(),
+                        command: Some("viewgizmo".into()),
                         enabled: true,
                     }],
                 });

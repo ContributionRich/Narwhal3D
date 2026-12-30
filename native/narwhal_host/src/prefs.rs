@@ -166,6 +166,15 @@ pub fn show_unavailable(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// OURS: the saved axis gizmo choice (`view_gizmo`, Options > View > Viewports and the
+/// `ViewGizmo` command); on when absent.
+pub fn view_gizmo(path: &Path) -> bool {
+    read(path)
+        .get("view_gizmo")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 /// Writes one shared View preference (`theme`, `interface_scale`, `show_unavailable`,
 /// the keys today's app writes) into `path`, keeping every other key.
 pub fn save_key(path: &Path, key: &str, value: Value) -> Result<(), String> {

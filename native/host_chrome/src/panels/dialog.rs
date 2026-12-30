@@ -74,7 +74,11 @@ pub enum Outcome {
     /// The colour dialog's OK: the colour to apply.
     Color([u8; 3]),
     /// The Options window's OK: AutoSave minutes (0 = off) and recovery copies kept.
-    Options { minutes: i64, keep: i64 },
+    Options {
+        minutes: i64,
+        keep: i64,
+        gizmo: bool,
+    },
     /// The Options window's Keyboard button: the keyboard shortcuts instead.
     Keyboard,
     /// The keyboard shortcuts' OK: the keymap to save and use.

@@ -108,7 +108,7 @@ fn cross(a: P3, b: P3) -> P3 {
 
 /// The camera rotation whose screen right, up and toward-the-eye axes are these.
 fn frame_rotation(right: P3, up: P3, back: P3) -> [f64; 4] {
-    narwhal_ui_core::view_cube::quat_from_columns(right, up, back).unwrap_or([1.0, 0.0, 0.0, 0.0])
+    narwhal_ui_core::view_gizmo::quat_from_columns(right, up, back).unwrap_or([1.0, 0.0, 0.0, 0.0])
 }
 
 /// The isometric rotation looking from the quadrant with these X and Y signs.

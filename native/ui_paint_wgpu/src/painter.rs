@@ -1218,7 +1218,7 @@ impl Painter {
         }
         let buffer = self.vertex_buffer.clone().expect("vertex buffer");
         // Only the bytes that differ from what the buffer holds (none for the same
-        // geometry as the paint before): an orbit changes the view cube's vertices and
+        // geometry as the paint before): an orbit changes the axis gizmo's vertices and
         // leaves the chrome's as they were.
         if let Some(range) = changed_range(&self.vertex_bytes, bytes) {
             queue.write_buffer(&buffer, range.start as u64, &bytes[range.clone()]);

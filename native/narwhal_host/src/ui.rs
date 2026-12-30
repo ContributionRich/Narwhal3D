@@ -857,8 +857,10 @@ pub struct HostUi {
     /// Where an input method's composition starts on the command line (window pixels,
     /// `[x0, y0, x1, y1]`, y down), from the last frame: the IME cursor area (I-F10).
     pub ime_caret: Option<[f64; 4]>,
-    pub view_cube_enabled: bool,
-    pub view_cubes: Vec<(usize, crate::view_cube::Cube)>,
+    /// The axis orientation gizmo is shown (on by default; `ViewGizmo` toggles it).
+    pub view_gizmo_enabled: bool,
+    /// One gizmo per visible pane, keyed by the pane's view index.
+    pub view_gizmos: Vec<(usize, crate::view_gizmo::Gizmo)>,
     pub cmd: CommandLine,
     /// The running command's prompt; `None` shows the idle "Command:".
     pub prompt: Option<String>,
@@ -1177,8 +1179,8 @@ impl HostUi {
             skipped_items: 0,
             skip_logged: false,
             ime_caret: None,
-            view_cube_enabled: false,
-            view_cubes: Vec::new(),
+            view_gizmo_enabled: true,
+            view_gizmos: Vec::new(),
             cmd: CommandLine::new(),
             prompt: None,
             session_from: None,
@@ -3407,12 +3409,12 @@ impl Overlay {
         Self::compose(ui, &bytes)
     }
 
-    /// Cube bytes pass through the same validated painter decoder as the chrome.
+    /// Gizmo bytes pass through the same validated painter decoder as the chrome.
     pub fn compose(ui: &HostUi, bytes: &[u8]) -> Result<PaintList, String> {
         let mut list = decode_v4(bytes).map_err(|e| format!("ui decode: {e:?}"))?;
         let mut ops = Vec::new();
-        for (_, cube) in &ui.view_cubes {
-            ops.extend(cube.list()?.ops);
+        for (_, gizmo) in &ui.view_gizmos {
+            ops.extend(gizmo.list()?.ops);
         }
         ops.append(&mut list.ops);
         list.ops = ops;

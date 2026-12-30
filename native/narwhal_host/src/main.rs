@@ -4,8 +4,9 @@
 //!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
 //!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize] [--bare]`
 //!
-//! `--bare` leaves out the application chrome (menus, toolbars, side panels) and keeps
-//! only the command line and status bar below the viewports.
+//! `--bare` leaves out the application chrome (menus, toolbars, side panels and the
+//! viewports' axis gizmos) and keeps only the command line and status bar below the
+//! viewports.
 //!
 //! `--maximize` starts with the active (Perspective) viewport maximized instead of the
 //! four-view layout.
@@ -345,6 +346,8 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     let mut app = make_app(loaded, args.mode, args.size.1);
     if !args.bare {
         app.enable_chrome()?;
+    } else {
+        app.hud.view_gizmo_enabled = false;
     }
     // RT-06: a startup file that failed fails the run (non-zero exit), not exit 0.
     startup_file(&mut app, &args, opened)?;
@@ -1437,6 +1440,8 @@ mod window {
         app.recent_store = Some(super::recent_store());
         if !args.bare {
             app.enable_chrome()?;
+        } else {
+            app.hud.view_gizmo_enabled = false;
         }
         app.refresh_recent_menu();
         if let (None, Some(f)) = (&opened, &args.file) {

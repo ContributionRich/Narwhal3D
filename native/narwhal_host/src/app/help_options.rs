@@ -59,12 +59,11 @@ impl App {
             } else {
                 ""
             };
+        let mut dialog =
+            narwhal_host_chrome::panels::options_dialog::OptionsDialog::new(minutes, keep, note);
+        dialog.gizmo = self.hud.view_gizmo_enabled;
         self.open_dialog(
-            narwhal_host_chrome::Dialog::Options(
-                narwhal_host_chrome::panels::options_dialog::OptionsDialog::new(
-                    minutes, keep, note,
-                ),
-            ),
+            narwhal_host_chrome::Dialog::Options(dialog),
             super::dialogs::Purpose::Options,
         );
         quiet()

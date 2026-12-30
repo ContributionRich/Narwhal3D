@@ -306,9 +306,17 @@ impl App {
                 redraw()
             }
             (Some(Purpose::LayerColor(row)), Outcome::Color(c)) => self.set_layer_color(row, c),
-            (Some(Purpose::Options), Outcome::Options { minutes, keep }) => {
+            (
+                Some(Purpose::Options),
+                Outcome::Options {
+                    minutes,
+                    keep,
+                    gizmo,
+                },
+            ) => {
                 let m = self.apply_options(minutes, keep);
                 self.hud.cmd.message(m);
+                self.set_view_gizmo(gizmo);
                 redraw()
             }
             (Some(Purpose::Options), Outcome::Keyboard) => self.keyboard_open(),
