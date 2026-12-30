@@ -40,7 +40,7 @@ pub(super) fn direction_name(d: u32) -> &'static str {
 }
 
 /// Where the ray `o + t d` meets the plane of the triangle `t3` (None: parallel).
-fn ray_plane(o: P3, d: P3, t3: [P3; 3]) -> Option<P3> {
+pub(super) fn ray_plane(o: P3, d: P3, t3: [P3; 3]) -> Option<P3> {
     let sub = |a: P3, b: P3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (e1, e2) = (sub(t3[1], t3[0]), sub(t3[2], t3[0]));

@@ -1,0 +1,163 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! OURS: FilletSrf (#1588) between two one-face surfaces of any kind, exactly through
+//! OCCT's rolling-ball fillet (`cpp/surface_fillet.inc`): the General Fuse splits each
+//! surface along their exact intersection, the picked pieces form one shell, and
+//! `BRepFilletAPI_MakeFillet` builds the blend (analytic where ChFi3d can: a CYLINDER
+//! between planes, a TORUS between a plane and a cylinder normal to it). Never facets.
+use crate::*;
+
+extern "C" {
+    fn narwhal_occt_adapter_surface_fillet(
+        a: *const u8,
+        a_length: usize,
+        b: *const u8,
+        b_length: usize,
+        picks: *const f64,
+        radius: f64,
+        flags: u32,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+        reason: *mut i32,
+    ) -> i32;
+}
+
+/// `flags` bit: trim the inputs back to the fillet (output `[first, second, fillet]`).
+pub const FILLET_TRIM: u32 = 1;
+/// `flags` bit: the trimmed inputs and the fillet as ONE polysurface (output `[shell]`).
+pub const FILLET_JOIN: u32 = 2;
+
+/// The fillet of radius `radius` between the one-face surfaces `a` and `b` (BinTools),
+/// keeping each on the side of its pick (`picks`: 6 doubles, the first surface's then the
+/// second's). Output: a BinTools compound at `format` (1..=4), see `FILLET_TRIM` and
+/// `FILLET_JOIN`; without either, `[fillet]`. A refusal is `ERROR_POLICY_REFUSED` with
+/// `*reason` 11/12 (the first/second is not one face), 3 (the surfaces do not meet) or 4
+/// (the fillet failed: the radius is too large for the corner, or tangent surfaces).
+/// Two-pass buffer contract as `surface_split_v1`.
+/// # Safety
+/// `a`/`b` readable for their lengths, `picks` readable for 6 doubles, `reason` writable,
+/// `output` writable for `capacity` bytes; spans must not overlap.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_surface_fillet_v1(
+    a: *const u8,
+    a_length: usize,
+    b: *const u8,
+    b_length: usize,
+    picks: *const f64,
+    radius: f64,
+    flags: u32,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+    reason: *mut i32,
+) -> i64 {
+    if a_length == 0
+        || b_length == 0
+        || a_length > MAX_BUFFER_BYTES
+        || b_length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(a, a_length)
+        || !span_metadata_is_valid(b, b_length)
+        || !span_metadata_is_valid(picks, 6)
+        || !span_metadata_is_valid(reason, 1)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(a, a_length, output, capacity)
+        || spans_overlap(b, b_length, output, capacity)
+        || !(1..=4).contains(&format)
+        || flags > (FILLET_TRIM | FILLET_JOIN)
+        || !(radius.is_finite() && radius > 0.0)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if (0..6).any(|k| !unsafe { *picks.add(k) }.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_surface_fillet(
+                a,
+                a_length,
+                b,
+                b_length,
+                picks,
+                radius,
+                flags,
+                format,
+                output,
+                capacity,
+                &mut required,
+                reason,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recipe::replay_recipe;
+
+    fn call(a: &str, b: &str, picks: [f64; 6], radius: f64, flags: u32) -> (i64, i32) {
+        let a = replay_recipe(a.as_bytes(), 0).unwrap();
+        let b = replay_recipe(b.as_bytes(), 0).unwrap();
+        let mut reason = 0;
+        let n = unsafe {
+            narwhal_geometry_core_surface_fillet_v1(
+                a.as_ptr(),
+                a.len(),
+                b.as_ptr(),
+                b.len(),
+                picks.as_ptr(),
+                radius,
+                flags,
+                4,
+                std::ptr::null_mut(),
+                0,
+                &mut reason,
+            )
+        };
+        (n, reason)
+    }
+    const FLOOR: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]}]]}"#;
+    const WALL: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,10,0],[0,10,10],[0,0,10],[0,0,0]]}]]}"#;
+
+    #[test]
+    fn two_planes_fillet() {
+        let (n, r) = call(FLOOR, WALL, [5., 5., 0., 0., 5., 5.], 2.0, FILLET_TRIM);
+        assert!(n > 0, "{n} reason {r}");
+    }
+
+    #[test]
+    fn plane_and_cylinder_fillet() {
+        let floor = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0],[10,10,0],[-10,10,0],[-10,-10,0]]}]]}"#;
+        let mut got = Vec::new();
+        for index in 1..4 {
+            let wall = format!(
+                r#"{{"kind":"face","index":{index},"a":{{"kind":"cylinder","radius":3,"height":15,"xform":[1,0,0,0,0,1,0,0,0,0,1,-5,0,0,0,1]}}}}"#
+            );
+            got.push(call(floor, &wall, [8., 8., 0., 0., 3., 6.], 1.0, FILLET_TRIM));
+        }
+        assert!(got.iter().any(|(n, _)| *n > 0), "{got:?}");
+        let (n, r) = call(FLOOR, WALL, [5., 5., 0., 0., 5., 5.], 2.0, FILLET_JOIN);
+        assert!(n > 0, "join {n} reason {r}");
+    }
+}

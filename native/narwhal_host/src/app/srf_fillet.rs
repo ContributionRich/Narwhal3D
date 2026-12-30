@@ -21,10 +21,24 @@
 //! the trimmed edges meet the new face's edges with no gap); the inputs are replaced in
 //! the same ONE Undo record.
 //!
-//! OURS (flagged) V1 limits, refused by name and nothing changed: only planar surfaces
-//! bounded by straight edges (one boundary, no holes); a contact line missing its surface
-//! (the radius or distance is too large for the corner); parallel or tangent surfaces.
-//! FilletSrf Join, Extend and BlendType other than Arc say "not implemented yet".
+//! FilletSrf of any other pair (#1588) -- a plane and a cylinder, two cylinders, NURBS,
+//! trimmed or untrimmed surfaces, or Join=Yes -- runs exactly in OCCT (`exact::
+//! surface_fillet`, geometry_core `surface_fillet_v1`): the General Fuse splits both
+//! surfaces along their exact intersection, the piece of each nearest its pick is kept,
+//! and the rolling-ball `BRepFilletAPI_MakeFillet` builds the blend. ChFi3d keeps analytic
+//! pairs analytic (plane/plane a CYLINDER, a plane and a cylinder normal to it a TORUS);
+//! other pairs get an exact-to-tolerance BSpline blend, never facets. Trim=Yes replaces the
+//! inputs with the kept pieces trimmed at the contact curves (OURS: the far side of the
+//! intersection is dropped along its whole length); Join=Yes makes the trimmed inputs and
+//! the fillet ONE polysurface. One Undo record either way.
+//!
+//! OURS (flagged) limits, refused by name and nothing changed: the planar route above only
+//! takes planar surfaces bounded by straight edges (one boundary, no holes) -- others go to
+//! OCCT; a contact line missing its surface (the radius or distance is too large for the
+//! corner); parallel or tangent surfaces; surfaces that do not intersect (OCCT route);
+//! polysurfaces. FilletSrf Extend and BlendType other than Arc (OCCT's rolling ball is G1;
+//! a G2 blend is not implemented yet), and ChamferSrf of non-planar surfaces,
+//! say "not implemented yet".
 //!
 //! ChamferSrf `Extend=Yes` (help: "when one input surface is longer than the other, the
 //! chamfer surface is extended on the longer edge"): the bevel spans the UNION, along
@@ -76,6 +90,8 @@ pub(super) struct Sticky {
     /// ChamferSrf only (OURS default No for both).
     pub extend: bool,
     pub split: bool,
+    /// FilletSrf Join=Yes: the trimmed inputs and the fillet become one polysurface.
+    pub join: bool,
 }
 
 impl Default for Sticky {
@@ -86,6 +102,7 @@ impl Default for Sticky {
             trim: true,
             extend: false,
             split: false,
+            join: false,
         }
     }
 }
@@ -575,6 +592,57 @@ pub(super) fn built(
     })
 }
 
+/// FilletSrf of any surface pair, exactly in OCCT (see the module docs): new objects and
+/// the inputs they replace (Trim=Yes or Join=Yes).
+pub(super) fn built_exact(
+    inputs: [(String, crate::exact::Source, P3); 2],
+    radius: f64,
+    trim: bool,
+    join: bool,
+    color: [u8; 4],
+) -> Result<super::boolean_bg::Built, String> {
+    // shapec_hole_end names the command.
+    let fail = |e: String| format!("{e}. Nothing was changed.");
+    let [(na, sa, pa), (nb, sb, pb)] = inputs;
+    let a = crate::exact::brep_bytes(&sa).map_err(fail)?;
+    let b = crate::exact::brep_bytes(&sb).map_err(fail)?;
+    let parts =
+        crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join).map_err(fail)?;
+    let made: Vec<Geometry> = parts
+        .into_iter()
+        .map(|p| Geometry::Solid(crate::exact::Source::Master(p)))
+        .collect();
+    let suffix = if join {
+        "FilletSrf: 1 fillet surface created and joined with both surfaces into 1 polysurface"
+    } else if trim {
+        "FilletSrf: 1 fillet surface created, both surfaces trimmed"
+    } else {
+        "FilletSrf: 1 fillet surface created"
+    };
+    Ok(super::boolean_bg::Built {
+        made,
+        remove: if trim || join { vec![na, nb] } else { Vec::new() },
+        color,
+        extra: None,
+        suffix: Some(suffix.into()),
+    })
+}
+
+/// The exact source of the surface `name` (any kind) for the OCCT FilletSrf route.
+fn doc_source(doc: &Document, what: &str, name: &str) -> Result<crate::exact::Source, String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{what}: {name}: no longer in the document"))?;
+    match &o.geometry {
+        Geometry::Solid(s) => Ok(s.clone()),
+        _ => Err(format!(
+            "{what}: {name}: not a surface. Nothing was changed."
+        )),
+    }
+}
+
 /// One option word at a surface prompt; `Err` = the message to show (nothing changes).
 pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), String> {
     let (key, val) = match word.split_once('=') {
@@ -605,11 +673,7 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
             Some("arc") | None => {}
             Some(o) => return Err(format!("{what}: BlendType={o} is not implemented yet")),
         },
-        ("FilletSrf", "join") => {
-            if yes_no(val, false)? {
-                return Err(format!("{what}: Join=Yes is not implemented yet"));
-            }
-        }
+        ("FilletSrf", "join") => s.join = yes_no(val, s.join)?,
         ("ChamferSrf", "distances" | "distance") => {
             let v: Option<Vec<f64>> =
                 val.and_then(|v| v.split(',').map(|x| positive(x.trim())).collect());
@@ -641,9 +705,10 @@ pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
     let yn = |b: bool| if b { "Yes" } else { "No" };
     let opts = if what == "FilletSrf" {
         format!(
-            "Radius={}  Trim={}  Join=No  Extend=No  BlendType=Arc",
+            "Radius={}  Trim={}  Join={}  Extend=No  BlendType=Arc",
             g(s.radius),
-            yn(s.trim)
+            yn(s.trim),
+            yn(s.join)
         )
     } else {
         format!(
@@ -701,12 +766,30 @@ impl App {
             let f = doc_face(&self.scene.doc, what, &id).ok()?;
             f.contains(p).then_some(id)
         });
+        // FilletSrf takes any surface: one whose exact face passes through the point.
+        let hit = hit.or_else(|| {
+            (what == "FilletSrf").then_some(())?;
+            self.scene.doc.objects.iter().find_map(|o| {
+                let id = o.id_string();
+                if picked.iter().any(|(n, _)| *n == id) || self.scene.doc.locked.contains(&o.id)
+                {
+                    return None;
+                }
+                let Geometry::Solid(s) = &o.geometry else {
+                    return None;
+                };
+                let bytes = crate::exact::brep_bytes(s).ok()?;
+                let [foot, ..] = crate::exact::nearest_face_frame(&bytes, p).ok()??;
+                (norm(sub(foot, p)) <= crate::commands::DOCUMENT_TOLERANCE).then_some(id)
+            })
+        });
         match hit {
             Some(id) => self.srf_pick(what, id, p),
             None => {
+                let kind = if what == "FilletSrf" { "" } else { "planar " };
                 self.hud
                     .cmd
-                    .message(format!("{what}: no planar surface is at that point"));
+                    .message(format!("{what}: no {kind}surface is at that point"));
                 self.shapec_reask_quiet()
             }
         }
@@ -721,6 +804,24 @@ impl App {
         let face = match doc_face(&self.scene.doc, what, &id) {
             Ok(f) => f,
             Err(e) => {
+                // FilletSrf takes any surface: the side point is where the view ray meets
+                // the picked face's shown triangle (OCCT keeps the piece nearest it).
+                let solid = matches!(
+                    self.scene.doc.objects[k as usize].geometry,
+                    Geometry::Solid(_)
+                );
+                if what == "FilletSrf" && solid {
+                    let hit = self
+                        .face_hit(x, y)
+                        .filter(|(h, _, _)| *h == id)
+                        .and_then(|(_, _, tri)| {
+                            let (o, d) = self.view_camera(x, y)?.ray(x, y);
+                            super::face_split_merge::ray_plane(o, d, tri)
+                        });
+                    if let Some(p) = hit {
+                        return self.srf_pick(what, id, p);
+                    }
+                }
                 self.hud.cmd.message(e);
                 return self.shapec_reask_quiet();
             }
@@ -759,6 +860,30 @@ impl App {
         }
         self.shapec_srf_set(picks.clone());
         let doc = &self.scene.doc;
+        let s = self.shapec_srf_sticky();
+        let planar = picks.iter().all(|(n, _)| doc_face(doc, what, n).is_ok());
+        if what == "FilletSrf" && (s.join || !planar) {
+            let sources = (|| -> Result<[(String, crate::exact::Source, P3); 2], String> {
+                let f = |k: usize| -> Result<(String, crate::exact::Source, P3), String> {
+                    let (n, p) = &picks[k];
+                    Ok((n.clone(), doc_source(doc, what, n)?, *p))
+                };
+                Ok([f(0)?, f(1)?])
+            })();
+            let sources = match sources {
+                Ok(s) => s,
+                Err(e) => return self.shapec_hole_end(e),
+            };
+            let color = doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == picks[0].0)
+                .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+            let (radius, trim, join) = (s.radius, s.trim, s.join);
+            let build: super::boolean_bg::Build =
+                Box::new(move || built_exact(sources, radius, trim, join, color));
+            return self.shapec_spawn_or_publish(what, build);
+        }
         let faces = (|| -> Result<[(String, Face, P3); 2], String> {
             let f = |k: usize| -> Result<(String, Face, P3), String> {
                 let (n, p) = &picks[k];
@@ -770,7 +895,6 @@ impl App {
             Ok(f) => f,
             Err(e) => return self.shapec_hole_end(e),
         };
-        let s = self.shapec_srf_sticky();
         let cut = if what == "FilletSrf" {
             Cut::Fillet(s.radius)
         } else {
@@ -1022,9 +1146,8 @@ mod pure_tests {
         let holed = json!({"kind": "planar_face", "loops": [[], []]});
         assert!(face_of("T", "t", &holed).unwrap_err().contains("holes"));
         let mut s = Sticky::default();
-        assert!(option("FilletSrf", "Join=Yes", &mut s)
-            .unwrap_err()
-            .contains("not implemented yet"));
+        option("FilletSrf", "Join=Yes", &mut s).unwrap();
+        assert!(s.join);
         assert!(option("FilletSrf", "BlendType=G2", &mut s)
             .unwrap_err()
             .contains("not implemented yet"));
@@ -1270,5 +1393,97 @@ mod app_tests {
             .map(|o| bytes(&o.geometry))
             .collect();
         assert_eq!(before, after);
+    }
+
+    /// The lateral face of a radius-3 cylinder on z in -5..10 (axis z), as ONE surface.
+    fn cylinder_wall() -> String {
+        for index in 1..4 {
+            let j = format!(
+                r#"{{"kind":"face","index":{index},"a":{{"kind":"cylinder","radius":3,"height":15,"xform":[1,0,0,0,0,1,0,0,0,0,1,-5,0,0,0,1]}}}}"#
+            );
+            let s = crate::exact::Source::Recipe(j.clone());
+            if crate::exact::brep_bytes(&s)
+                .ok()
+                .and_then(|b| crate::exact::inspect_brep(&b).ok())
+                .is_some_and(|i| i.kinds[1] == 1 && i.kinds.iter().sum::<u64>() == 1)
+            {
+                return j;
+            }
+        }
+        panic!("no cylinder face");
+    }
+    const BIG_FLOOR: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0],[10,10,0],[-10,10,0],[-10,-10,0]]}]]}"#;
+
+    /// #1588: a cylinder standing through a floor, r=1, picked on the floor outside it and
+    /// on the wall above: the fillet is ONE exact TORUS face (tube 1 about a circle of
+    /// radius 4 at z=1) whose area is the Pappus closed form 4 pi^2 - 2 pi; the floor keeps
+    /// 400 - pi 4^2, the wall above 2 pi 3 (10 - 1); never facets; ONE Undo record.
+    #[test]
+    fn fillet_srf_of_a_plane_and_a_cylinder_is_one_exact_torus() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, BIG_FLOOR);
+        solid(&mut a, &cylinder_wall());
+        let n = undos(&a);
+        typed(&mut a, "FilletSrf\nRadius=1\n8,8,0\n0,3,6\n");
+        assert!(
+            said(&a, "FilletSrf: 1 fillet surface created, both surfaces trimmed"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3);
+        let pi = std::f64::consts::PI;
+        let k = kinds(&objs[2].geometry);
+        assert_eq!((k[4], k.iter().sum::<u64>()), (1, 1), "one TORUS face: {k:?}");
+        assert!((area(&objs[2].geometry) - (4.0 * pi * pi - 2.0 * pi)).abs() < 1e-6);
+        assert_eq!(kinds(&objs[0].geometry)[0], 1, "the floor stays a PLANE");
+        assert!((area(&objs[0].geometry) - (400.0 - 16.0 * pi)).abs() < 1e-6);
+        assert_eq!(kinds(&objs[1].geometry)[1], 1, "the wall stays a CYLINDER");
+        assert!((area(&objs[1].geometry) - 2.0 * pi * 3.0 * 9.0).abs() < 1e-6);
+        // Trim=No: the inputs stay as they were, only the torus is added.
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        typed(&mut a, "FilletSrf\nTrim=No\n8,8,0\n0,3,6\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(&objs[0].geometry) - 400.0).abs() < 1e-6);
+        assert_eq!(kinds(&objs[2].geometry)[4], 1);
+    }
+
+    /// Join=Yes: the two trimmed planes and the CYLINDER fillet are ONE polysurface
+    /// {PLANE:2, CYLINDER:1} of area 80 + 80 + 10 pi, in ONE Undo record.
+    #[test]
+    fn fillet_srf_join_makes_one_polysurface() {
+        let mut a = setup();
+        let n = undos(&a);
+        typed(&mut a, "FilletSrf\nRadius=2\nJoin=Yes\n5,5,0\n0,5,5\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(undos(&a), n + 1);
+        let k = kinds(&objs[0].geometry);
+        assert_eq!((k[0], k[1], k.iter().sum::<u64>()), (2, 1, 3), "{k:?}");
+        let i = crate::exact::inspect_brep(&bytes(&objs[0].geometry)).unwrap();
+        assert_eq!(i.face_count, 3);
+        assert!((area(&objs[0].geometry) - (160.0 + 10.0 * std::f64::consts::PI)).abs() < 1e-6);
+    }
+
+    /// A radius larger than the corner is refused by name on the OCCT route: nothing
+    /// changes.
+    #[test]
+    fn fillet_srf_occt_refusals_change_nothing() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, BIG_FLOOR);
+        solid(&mut a, &cylinder_wall());
+        let n = undos(&a);
+        typed(&mut a, "FilletSrf\nRadius=50\n8,8,0\n0,3,6\n");
+        assert!(
+            a.hud.cmd.transcript().iter().any(|l| l.contains("too large")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((undos(&a), a.scene.doc.objects.len()), (n, 2));
     }
 }
