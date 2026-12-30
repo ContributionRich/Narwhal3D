@@ -3,8 +3,10 @@
 //! geometry is `narwhal_pure_core::curve_regions`; the prompts run with the curve tools
 //! (`curves1`).
 //!
-//! OURS: both options start at No, new curves go on the current layer, and `DeleteInput=Yes`
-//! (also typed `All`) deletes every selected curve, whether its regions were picked or not.
+//! MEASURED (help): DeleteInput takes None, All or Used.
+//! OURS: DeleteInput starts at None and CombineRegions at No; new curves go on the current
+//! layer; `DeleteInput=All` (also typed Yes) deletes every selected curve, whether its
+//! regions were picked or not; `None` is also typed No; `Used` is not implemented yet.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -28,7 +30,10 @@ impl Session {
     pub(super) fn shown(&self) -> Vec<String> {
         let yes = |on| if on { "Yes" } else { "No" };
         vec![
-            format!("DeleteInput={}", yes(self.delete_input)),
+            format!(
+                "DeleteInput={}",
+                if self.delete_input { "All" } else { "None" }
+            ),
             format!("CombineRegions={}", yes(self.combine)),
         ]
     }
@@ -37,15 +42,23 @@ impl Session {
     pub(super) fn set(&mut self, option: &str, value: Option<&str>) -> Result<(), String> {
         let v = value.map(|v| v.trim_start_matches('_').to_ascii_lowercase());
         let delete = option == "DeleteInput";
-        let place = if delete {
-            &mut self.delete_input
-        } else {
-            &mut self.combine
-        };
         let is = |name: &str, v: &str| !v.is_empty() && name.starts_with(v);
+        if delete && v.as_deref().is_some_and(|v| is("used", v)) {
+            return Err(format!("{NAME}: DeleteInput=Used is not implemented yet"));
+        }
+        if delete {
+            self.delete_input = match v.as_deref() {
+                None => !self.delete_input,
+                Some(v) if is("all", v) || is("yes", v) => true,
+                Some(v) if is("none", v) || is("no", v) => false,
+                Some(_) => return Err("DeleteInput must be None, All or Used".into()),
+            };
+            return Ok(());
+        }
+        let place = &mut self.combine;
         *place = match v.as_deref() {
             None => !*place,
-            Some(v) if is("yes", v) || (delete && v == "all") => true,
+            Some(v) if is("yes", v) => true,
             Some(v) if is("no", v) => false,
             Some(_) => return Err(format!("{option} must be Yes or No")),
         };
@@ -270,7 +283,7 @@ mod tests {
 
     #[test]
     fn curve_boolean_makes_a_lens_and_one_undo_restores_the_inputs() {
-        for (option, left) in [("", 3), ("DeleteInput=Yes\n", 1)] {
+        for (option, left) in [("", 3), ("DeleteInput=All\n", 1)] {
             let mut a = drawn(CIRCLES);
             // Two curves may have one name.
             for k in [0, 1] {
@@ -282,7 +295,7 @@ mod tests {
             typed(&mut a, "CurveBoolean\n");
             assert_eq!(
                 prompt(&a),
-                "Select two or more planar curves ( DeleteInput=No  CombineRegions=No ):"
+                "Select two or more planar curves ( DeleteInput=None  CombineRegions=No ):"
             );
             typed(&mut a, &format!("{option}{ids}\n"));
             assert_eq!(last(&a), "CurveBoolean: 3 regions");
@@ -393,9 +406,18 @@ mod tests {
         typed(&mut a, &format!("CurveBoolean\n{one} {one}\n"));
         assert!(last(&a).ends_with("select two or more curves"));
         typed(&mut a, "DeleteInput=Maybe\n");
-        assert_eq!(last(&a), "DeleteInput must be Yes or No");
+        assert_eq!(last(&a), "DeleteInput must be None, All or Used");
+        typed(&mut a, "DeleteInput=Used\n");
+        assert_eq!(
+            last(&a),
+            "CurveBoolean: DeleteInput=Used is not implemented yet"
+        );
         typed(&mut a, "DeleteInput=All\n");
-        assert!(prompt(&a).contains("DeleteInput=Yes"));
+        assert!(prompt(&a).contains("DeleteInput=All"));
+        typed(&mut a, "DeleteInput=None\n");
+        assert!(prompt(&a).contains("DeleteInput=None"));
+        typed(&mut a, "DeleteInput=Yes\n");
+        assert!(prompt(&a).contains("DeleteInput=All"));
         typed(&mut a, "CombineRegions=All\n");
         assert_eq!(last(&a), "CombineRegions must be Yes or No");
         typed(&mut a, &format!("{ids}\n9,9,0\n"));

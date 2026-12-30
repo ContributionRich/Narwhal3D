@@ -3,6 +3,7 @@
 //! The geometry is `narwhal_pure_core::rail_revolve`; the prompts run with the curve tools
 //! (`curves1`).
 //!
+//! MEASURED (help): Enter at the axis end uses the CPlane z-axis direction.
 //! OURS: `ScaleHeight` starts at No, and the profile has to end on the rail.
 use super::{App, Changed};
 use crate::document::{Face, Geometry, NurbsSurface};
@@ -45,8 +46,13 @@ impl Session {
             Session { profile: None, .. } => "Select profile curve:",
             Session { rail: None, .. } => "Select rail curve:",
             Session { start: None, .. } => "Start of revolve axis:",
-            _ => "End of revolve axis:",
+            _ => "End of revolve axis. Press Enter to use the CPlane Z axis direction:",
         }
+    }
+
+    /// The axis start, once picked (Enter then takes the CPlane Z direction from it).
+    pub(super) fn axis_start(&self) -> Option<P3> {
+        self.start
     }
 
     /// Both curves are chosen; the axis is next.
@@ -227,7 +233,12 @@ mod tests {
             assert!(prompt(&a).starts_with("Start of revolve axis"));
             typed(&mut a, "0,0,0\n");
             assert!(prompt(&a).starts_with("End of revolve axis"));
-            typed(&mut a, "0,0,9\n");
+            if option.is_empty() {
+                // Enter: the axis runs along the CPlane Z (Top: world Z) from the start.
+                typed(&mut a, "\n");
+            } else {
+                typed(&mut a, "0,0,9\n");
+            }
             assert!(a.crv_tool.is_none());
             assert_eq!(a.scene.doc.objects.len(), 3, "{}", last(&a));
             assert_eq!(steps(&a), n + 1);
