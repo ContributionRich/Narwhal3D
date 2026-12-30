@@ -600,6 +600,9 @@ pub struct Marks {
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
     pub views: Vec<([f64; 4], String)>,
+    /// Each visible viewport's projection is parallel (orthogonal), in the same
+    /// order as [`Marks::views`]: the pane controls' `PERSP`/`ORTHO` chip (#1617).
+    pub parallel: Vec<bool>,
     /// Index into `views` of the active viewport.
     pub active_view: Option<usize>,
     /// One pane fills the viewport area (its corner button shows Restore).
@@ -902,6 +905,9 @@ pub struct HostUi {
     /// The visible view whose title arrow is under the pointer (today draws a white
     /// 16 % rounded box behind it, MEASURED ui.py `_draw_pane_title`, hover_tips 05).
     pub hover_title_arrow: Option<usize>,
+    /// The pane control under the pointer (OURS #1617: magnifier, projection chip
+    /// or its chevron), as (visible-pane index, which control); drawn hovered.
+    pub hover_pane_control: Option<(usize, crate::viewchrome::ControlHit)>,
     /// The prompt option token under the pointer (old app: `hovered_option`, drawn in
     /// ACCENT by ui_core `cmdbar_paint`), and the one a mouse button is held on.
     pub hover_option: Option<String>,
@@ -1208,6 +1214,7 @@ impl HostUi {
             status_tip_dismissed: None,
             hover_menu_pane: None,
             hover_title_arrow: None,
+            hover_pane_control: None,
             hover_option: None,
             hover_status_pane: None,
             prompt_from_history: false,
@@ -1798,6 +1805,25 @@ impl HostUi {
         boxes
             .first()
             .is_some_and(|b| b[1] <= y && y <= b[3] && a[0] <= x && x < a[0] + a[2])
+    }
+
+    /// Visible viewport `i`'s top-right view controls (OURS #1617: magnifier,
+    /// projection chip and its chevron), left of its corner button in the title
+    /// strip. `None` when the pane has no title chrome or is too narrow for them
+    /// beside its title -- the same geometry the controls are drawn and hit with.
+    pub fn pane_controls(&self, i: usize) -> Option<crate::viewchrome::PaneControls> {
+        let pc = self.view_chrome(i)?;
+        crate::viewchrome::pane_controls(pc.corner, pc.arrow[2], self.chrome_state.scale)
+    }
+
+    /// The visible viewport whose pane controls are at window pixel `x, y`, and
+    /// which control.
+    pub fn pane_control_at(
+        &self,
+        x: f64,
+        y: f64,
+    ) -> Option<(usize, crate::viewchrome::ControlHit)> {
+        (0..self.marks.views.len()).find_map(|i| Some((i, self.pane_controls(i)?.hit(x, y)?)))
     }
 
     /// The visible viewport (index into `marks.views`) whose title chip or arrow is at
@@ -2610,6 +2636,64 @@ impl HostUi {
                 )?;
             }
             l.tris(&tri_list(&pc.triangle), text)?;
+            // OURS (#1617): the pane's top-right view controls, left of the corner
+            // button -- magnifier (Zoom Extents), the projection chip (PERSP/ORTHO;
+            // the active pane's chip is filled like its title) and its chevron.
+            if let Some(ctl) = self.pane_controls(i) {
+                let (chip_fill, chip_text) = if active {
+                    (token("ACCENT_TITLE"), token("ACTIVE_TITLE_TEXT"))
+                } else {
+                    (token("TITLE_CHIP_BG"), token("CHIP_TEXT"))
+                };
+                l.tris(
+                    &tri_list(&crate::viewchrome::round_rect_tris(ctl.zoom, rad)),
+                    token("TITLE_CHIP_BG"),
+                )?;
+                l.tris(
+                    &tri_list(&crate::viewchrome::round_rect_tris(ctl.chip, rad)),
+                    chip_fill,
+                )?;
+                let mag: Vec<f32> = ctl
+                    .magnifier()
+                    .iter()
+                    .flat_map(|g| [g[0], h - g[1], g[2], h - g[3]].map(|v| v as f32))
+                    .collect();
+                l.lines(&mag, token("CHIP_TEXT"))?;
+                let label = if self.marks.parallel.get(i).copied().unwrap_or(false) {
+                    "ORTHO"
+                } else {
+                    "PERSP"
+                };
+                let tw_key = format!("control:{label}");
+                let tw =
+                    *self.title_widths.entry(tw_key).or_insert_with(|| {
+                        measure(label, narwhal_host_chrome::metrics::TITLE_FONT)
+                    }) * s;
+                let zone_w = ctl.menu[0] - ctl.chip[0];
+                let cy = (ctl.chip[1] + ctl.chip[3]) / 2.0;
+                l.text(
+                    ctl.chip[0] + (zone_w - tw) / 2.0,
+                    h - (cy + title_text_h(label, s) / 2.0),
+                    narwhal_host_chrome::metrics::TITLE_FONT * s,
+                    0,
+                    chip_text,
+                    label.as_bytes(),
+                )?;
+                l.tris(&tri_list(&ctl.chevron()), chip_text)?;
+                if let Some((_, hit)) = self.hover_pane_control.filter(|(hi, _)| *hi == i) {
+                    let r = match hit {
+                        crate::viewchrome::ControlHit::Zoom => ctl.zoom,
+                        crate::viewchrome::ControlHit::Projection => {
+                            [ctl.chip[0], ctl.chip[1], ctl.menu[0], ctl.chip[3]]
+                        }
+                        crate::viewchrome::ControlHit::Menu => ctl.menu,
+                    };
+                    l.tris(
+                        &tri_list(&crate::viewchrome::round_rect_tris(r, rad)),
+                        [1.0, 1.0, 1.0, 0.16],
+                    )?;
+                }
+            }
         }
 
         // The viewport tab strip (MEASURED ui.py `draw_viewport_tabs`): a band along

@@ -60,6 +60,7 @@ mod hatch_regions;
 mod input;
 mod object_display_mode;
 mod one_view;
+mod pane_controls;
 mod paraboloid;
 mod planar_bool;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
@@ -672,6 +673,10 @@ pub struct App {
     view_menu: Option<usize>,
     /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
     view_menu_sub: bool,
+    /// The pane whose little top-right menu is open (OURS #1617; it uses the
+    /// choose popup), and its rows in order.
+    pane_menu: Option<usize>,
+    pane_menu_rows: Vec<pane_controls::Row>,
     /// The open choose popup is the "+" tab's Add Viewport menu.
     tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
@@ -2924,6 +2929,8 @@ impl App {
             choosing: None,
             view_menu: None,
             view_menu_sub: false,
+            pane_menu: None,
+            pane_menu_rows: Vec::new(),
             tab_add_menu: false,
             last_title: None,
             nav_refused: None,
@@ -3506,23 +3513,9 @@ impl App {
                 if view.is_empty() { "the interactive prompt" } else { view }
             )));
         };
-        let cam = s.camera_mut();
-        let cplane = cam.cplane;
-        cam.set_named(v.name);
-        // #1605. MEASURED help SetView World: "The named view options control if the
-        // view's projection and construction plane will be reset" (Options > View >
-        // Named views set CPlane / set projection), and for Perspective "the construction
-        // plane always stays as it is". DERIVED: with both on, as the projection already
-        // is here, a world Top/Bottom/Front/Back/Right/Left view takes that world CPlane,
-        // so what is picked in it lies on the plane the view shows. MEASURED (reference
-        // probe): only the CPlane ORIENTATION changes; the current CPlane origin is kept,
-        // so with the origin at (10,0,10) a typed 1,2,3 after SetView World Top lands
-        // relative to (10,0,10).
-        cam.cplane = cplane::WORLD
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(v.name))
-            .map_or(cplane, |(_, p)| [cplane[0], p[1], p[2], p[3]]);
-        s.views[s.active].name = v.name.to_string();
+        // #1605 (see `set_pane_world_view`): the world view's CPlane axes, origin kept.
+        let k = s.active;
+        self.set_pane_world_view(k, v.name);
         self.sync_cplane();
         Some(Ok(()))
     }
@@ -5018,6 +5011,7 @@ impl App {
             marks
                 .views
                 .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
+            marks.parallel.push(cam.parallel);
             for o in &self.scene.doc.objects {
                 // A point cloud: each of its points a simple dot in the object's colour,
                 // in every display mode (OURS: the Point style, not a control-point grip).
@@ -8607,6 +8601,7 @@ impl App {
         self.hud.status_tip = None;
         self.hud.hover_menu_pane = None;
         self.hud.hover_title_arrow = None;
+        self.hud.hover_pane_control = None;
         self.hud.hover_option = None;
         self.hud.pressed_option = None;
         self.hud.hover_status_pane = None;
@@ -8667,6 +8662,15 @@ impl App {
         }
         self.hud.hover_menu_pane = menu_pane;
         self.hud.hover_title_arrow = arrow;
+        let control = if self.hud.chrome.is_some() {
+            self.hud.pane_control_at(x, y)
+        } else {
+            None
+        };
+        if control != self.hud.hover_pane_control {
+            c.redraw = true;
+            self.hud.hover_pane_control = control;
+        }
         let tab = self.hud.view_tab_at(x, y);
         if tab != self.hud.hover_view_tab {
             c.redraw = true;
@@ -9583,6 +9587,15 @@ impl App {
                     },
                 };
             }
+            if let Some(pane) = self.pane_menu.take() {
+                return match hit {
+                    Click::Choose(row) => self.pane_menu_pick(pane, row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
             if let (Click::Choose(k), Some((cands, mods))) = (hit, self.choosing.take()) {
                 let scene = self.select_scene(Gesture::Whole);
                 let mut sel = narwhal_host_select::Selector::default();
@@ -9657,6 +9670,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.tab_press(x, y) {
+            return c;
+        }
+        if let Some(c) = self.pane_control_press(x, y) {
             return c;
         }
         if let Some(c) = self.title_press(x, y) {

@@ -2,7 +2,9 @@
 //! The Options window: the application settings that exist (the Python app's
 //! `NARWHAL_OT_options_dialog`). Built: Files > AutoSave -- "Save every (minutes,
 //! 0 = off)" (0..=1440) and "Recovery copies to keep" (1..=1000), View > Viewports --
-//! "Axis gizmo in perspective views" (a check box, the `view_gizmo` preference), Appearance --
+//! "Axis gizmo in perspective views" (a check box, the `view_gizmo` preference) and
+//! "Axis gizmo in parallel views too" (the opt-in `view_gizmo_all_panes` preference,
+//! #1617), Appearance --
 //! "Compact layout" (`compact_layout`) and "Show toolbar labels" (`toolbar_labels`)
 //! check boxes (#1815), and the button of the
 //! keyboard shortcuts (`keyboard_dialog`). No other Options page is built or shown. Tab moves between the fields; Enter / OK applies; Esc /
@@ -39,7 +41,7 @@ pub struct OptionsDialog {
     pub error: String,
     /// A note under the fields (e.g. the environment overrides the interval).
     pub note: String,
-    /// The axis gizmo check box (perspective viewports).
+    /// The axis gizmo check box (every viewport, #1617).
     pub gizmo: bool,
     /// The compact layout check box.
     pub compact: bool,

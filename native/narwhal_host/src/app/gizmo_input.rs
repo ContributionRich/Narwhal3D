@@ -1,24 +1,50 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The axis orientation gizmo in every visible PERSPECTIVE pane (see
-//! `crate::view_gizmo`); parallel panes (Top, Front, Right, ...) have none, and a pane
-//! that changes projection follows at the next sync. On by default; `ViewGizmo`, the
-//! View-options item and Options > View > Viewports turn it on or off, saved as the
-//! `view_gizmo` preference.
+//! The axis orientation gizmo in every visible pane (see `crate::view_gizmo`),
+//! perspective and parallel alike (#1617: orthogonal panes need it too, to move
+//! between Top/Front/Right). On by default; `ViewGizmo`, the View-options item
+//! and Options > View > Viewports turn it on or off, saved as the `view_gizmo`
+//! preference.
 //!
 //! * A press on a gizmo makes its pane active and grabs it; nothing is picked or
 //!   placed underneath.
-//! * Released within the click slop on an axis end-point, the pane turns to look along
-//!   that axis and stays a perspective view (target, distance, CPlane and name kept).
-//!   Clicking the end-point of the view the pane already looks
-//!   along turns it to the opposite side (ui_core `target_quat`).
-//! * Dragged past the slop, the pane's camera orbits (ui_core `orbit_drag`); only its
-//!   rotation changes.
+//! * Released within the click slop on an axis end-point, the pane turns to that
+//!   axis's standard view, as `SetView World` does: parallel projection, that
+//!   view's world construction plane (origin kept), the pane renamed, and its
+//!   construction grid shown -- so a Front reached through the gizmo always shows
+//!   the grid facing the viewer. Target, distance and selection are kept;
+//!   clicking the end-point of the view the pane already looks along turns it to
+//!   the opposite side (ui_core `target_quat`). The pane's PERSP/ORTHO chip
+//!   (`pane_controls`) is the way back to perspective from there.
+//! * Dragged past the slop, the pane's camera orbits (ui_core `orbit_drag`); only
+//!   its rotation changes (projection, CPlane and grid untouched).
 //!
 //! The press runs through `press_with`, which settles the view history first, so each
 //! snap or whole drag is exactly one UndoView entry, like every other view change.
 use super::{App, Changed};
 use crate::view_gizmo::{Gizmo, Grab};
 use narwhal_ui_core::view_gizmo as core;
+
+/// The standard world view looking from direction `dir` (the camera's toward-the-eye
+/// axis after a gizmo snap): the eye sits along +dir, so +X is Right, -Y is Front,
+/// +Z is Top, and so on. `dir` is a signed unit axis (a snap target always is).
+fn axis_view_name(dir: [f64; 3]) -> &'static str {
+    let k = (0..3)
+        .max_by(|&a, &b| {
+            dir[a]
+                .abs()
+                .partial_cmp(&dir[b].abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(0);
+    match (k, dir[k] < 0.0) {
+        (0, false) => "Right",
+        (0, true) => "Left",
+        (1, false) => "Back",
+        (1, true) => "Front",
+        (_, false) => "Top",
+        (_, true) => "Bottom",
+    }
+}
 
 impl App {
     /// Rebuilds one gizmo per visible pane from that pane's camera and rectangle.
@@ -32,8 +58,7 @@ impl App {
             .scene
             .visible_views()
             .into_iter()
-            // Only perspective panes show it; a pane that changes projection follows.
-            .filter(|&k| !self.scene.views[k].camera.parallel)
+            // Every visible pane shows it, perspective and parallel alike (#1617).
             .filter_map(|k| {
                 let mut g = Gizmo::new(
                     &self.scene.views[k].camera,
@@ -128,11 +153,28 @@ impl App {
         let Some(axis) = grab.axis else {
             return Some(Changed::default());
         };
+        if self.view_locked(grab.pane) {
+            return Some(Changed {
+                redraw: true,
+                ..Default::default()
+            });
+        }
         let view = self.scene.views.get_mut(grab.pane)?;
-        // The pane stays a perspective view looking along the axis (the gizmo shows
-        // only in perspective panes); its CPlane and name stay.
+        // The pane turns to the axis's standard view (#1617): parallel projection
+        // looking along the axis, that view's world CPlane (origin kept, as
+        // SetView World), the pane renamed, and its construction grid shown.
+        // Target, distance and selection are kept.
         let q = core::target_quat(axis, view.camera.rotation)?;
+        let name = axis_view_name(crate::camera::rotate(q, [0.0, 0.0, 1.0]));
+        let cplane = view.camera.cplane;
         view.camera.rotation = q;
+        view.camera.parallel = true;
+        view.camera.cplane = super::cplane::WORLD
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(cplane, |(_, p)| [cplane[0], p[1], p[2], p[3]]);
+        view.name = name.to_string();
+        view.grid.show_grid = true;
         self.sync();
         Some(Changed {
             redraw: true,
@@ -233,9 +275,10 @@ mod tests {
         assert!(b.hud.dialog.is_none());
         assert!(b.hud.view_gizmo_enabled);
         assert_eq!(saved(&prefs), Some(true));
-        assert!(
-            !b.hud.view_gizmos.is_empty(),
-            "shown again in the perspective pane"
+        assert_eq!(
+            b.hud.view_gizmos.len(),
+            b.scene.visible_views().len(),
+            "shown again in every visible pane"
         );
         // Cancel changes nothing.
         typed(&mut b, "Options\n");

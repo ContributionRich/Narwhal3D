@@ -89,7 +89,7 @@ fn menu_click(a: &mut App, target: Target) {
 }
 
 #[test]
-fn only_perspective_panes_have_a_gizmo_in_their_top_right_corner() {
+fn every_pane_has_a_gizmo_in_its_top_right_corner() {
     let mut a = app(false);
     let panes = a.scene.visible_views();
     assert_eq!(panes.len(), 4, "the default layout is four views");
@@ -99,7 +99,7 @@ fn only_perspective_panes_have_a_gizmo_in_their_top_right_corner() {
         .filter(|&k| !a.scene.views[k].camera.parallel)
         .collect();
     assert_eq!(persp, [PERSP], "Top, Front and Right are parallel");
-    assert_eq!(shown(&a), persp, "parallel panes have no gizmo");
+    assert_eq!(shown(&a), panes, "#1617: parallel panes have a gizmo too");
     let cam = a.scene.views[PERSP].camera;
     let g = gizmo(&a, PERSP);
     assert_eq!(g.rotation, cam.rotation, "it follows its own camera");
@@ -120,30 +120,24 @@ fn only_perspective_panes_have_a_gizmo_in_their_top_right_corner() {
 }
 
 #[test]
-fn a_pane_that_changes_projection_gains_or_loses_its_gizmo() {
+fn a_pane_keeps_its_gizmo_when_its_projection_changes() {
     let mut a = app(false);
-    // Top becomes a perspective view: it gains one.
+    // Every pane starts with one; toggling projections neither adds nor removes.
+    assert_eq!(shown(&a), a.scene.visible_views().to_vec());
     a.scene.views[0].camera.parallel = false;
-    a.sync();
-    assert_eq!(shown(&a), [0, PERSP]);
-    // The perspective pane becomes parallel: it loses its own.
     a.scene.views[PERSP].camera.parallel = true;
     a.sync();
-    assert_eq!(shown(&a), [0]);
-    // A click where its gizmo was is an ordinary viewport click now.
-    let (x, y) = (
-        a.scene.views[PERSP].camera.x0 + a.scene.views[PERSP].camera.width - 50.0,
-        a.scene.views[PERSP].camera.y0 + 60.0,
-    );
+    assert_eq!(shown(&a), a.scene.visible_views().to_vec());
+    // A click on the (still parallel) Perspective pane's gizmo end-point snaps it
+    // like any other pane's: an ordinary viewport click is what it replaces.
     let before = a.scene.views[PERSP].camera;
-    click(&mut a, (x, y));
-    assert_eq!(a.scene.views[PERSP].camera.rotation, before.rotation);
-    // A typed SetView Perspective brings it back.
-    a.scene.active = PERSP;
-    a.type_text("SetView World Perspective\n");
-    encode(&mut a);
-    assert!(!a.scene.views[PERSP].camera.parallel);
-    assert_eq!(shown(&a), [0, PERSP]);
+    let p = end(&a, PERSP, Ax::NegY);
+    click(&mut a, p);
+    let cam = a.scene.views[PERSP].camera;
+    assert_ne!(cam.rotation, before.rotation, "the click snapped");
+    assert!(cam.parallel, "to the orthogonal Front view");
+    assert_eq!(a.scene.views[PERSP].name, "Front");
+    assert_eq!(shown(&a), a.scene.visible_views().to_vec());
 }
 
 #[test]
@@ -178,7 +172,7 @@ fn view_options_menu_turns_the_gizmo_off_and_on() {
     );
     toggle(&mut a);
     assert!(a.hud.view_gizmo_enabled);
-    assert_eq!(shown(&a), [PERSP]);
+    assert_eq!(shown(&a), a.scene.visible_views().to_vec());
 }
 
 #[test]
@@ -194,7 +188,7 @@ fn hover_lights_the_end_point_and_the_bytes_reach_the_painter_unmodified() {
     assert!(gizmo(&a, 0).inside);
     assert_ne!(before, gizmo(&a, 0).bytes().unwrap());
     // Only the pane under the pointer hovers.
-    assert_eq!(shown(&a), [0, PERSP]);
+    assert_eq!(shown(&a), a.scene.visible_views().to_vec());
     assert_eq!(gizmo(&a, PERSP).hover, None);
     let ops: Vec<_> = a
         .hud
@@ -225,18 +219,33 @@ fn hover_lights_the_end_point_and_the_bytes_reach_the_painter_unmodified() {
 
 #[test]
 fn each_end_point_snaps_its_pane_to_that_axis_view_and_keeps_the_frame() {
-    let cases = [
-        (Ax::PosX, [1., 0., 0.], "+X"),
-        (Ax::NegX, [-1., 0., 0.], "-X"),
-        (Ax::PosY, [0., 1., 0.], "+Y"),
-        (Ax::NegY, [0., -1., 0.], "-Y"),
-        (Ax::PosZ, [0., 0., 1.], "+Z"),
-        (Ax::NegZ, [0., 0., -1.], "-Z"),
+    let back = [[0.0; 3], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
+    let left = [
+        [0.0; 3],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
     ];
-    for (axis, normal, name) in cases {
+    let bottom = [
+        [0.0; 3],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let cases = [
+        (Ax::PosX, [1., 0., 0.], "+X", "Right", camera::CPLANE_RIGHT),
+        (Ax::NegX, [-1., 0., 0.], "-X", "Left", left),
+        (Ax::PosY, [0., 1., 0.], "+Y", "Back", back),
+        (Ax::NegY, [0., -1., 0.], "-Y", "Front", camera::CPLANE_FRONT),
+        (Ax::PosZ, [0., 0., 1.], "+Z", "Top", camera::CPLANE_TOP),
+        (Ax::NegZ, [0., 0., -1.], "-Z", "Bottom", bottom),
+    ];
+    for (axis, normal, name, view, cplane) in cases {
         let mut a = app(false);
         let k = 1;
         oblique(&mut a, k);
+        // The snap shows the pane's grid even when it was hidden (#1617).
+        a.scene.views[k].grid.show_grid = false;
         let old: Vec<_> = (0..4)
             .filter(|&p| p != k)
             .map(|p| a.scene.views[p].camera)
@@ -248,13 +257,16 @@ fn each_end_point_snaps_its_pane_to_that_axis_view_and_keeps_the_frame() {
         assert!(c.redraw && !c.geometry, "{name}");
         let cam = a.scene.views[k].camera;
         assert_eq!(a.scene.active, k, "the clicked pane becomes active");
-        // It stays a perspective view (so its gizmo stays) looking along the axis.
-        assert!(!cam.parallel, "{name}");
-        assert_eq!(shown(&a), [k], "{name}");
+        // It becomes that axis's orthogonal standard view -- parallel, looking
+        // along the axis, its world CPlane facing the viewer, grid shown -- and
+        // keeps its gizmo like every pane.
+        assert!(cam.parallel, "{name}");
+        assert!(shown(&a).contains(&k), "{name}");
         assert_eq!((cam.target, cam.distance), ([3., 4., 5.], 42.));
         close(look(&a, k), normal);
-        assert_eq!(cam.cplane, camera::CPLANE_RIGHT, "{name}: the CPlane stays");
-        assert_eq!(a.scene.views[k].name, "Perspective", "{name}");
+        assert_eq!(cam.cplane, cplane, "{name}: the {view} CPlane");
+        assert_eq!(a.scene.views[k].name, view, "{name}");
+        assert!(a.scene.views[k].grid.show_grid, "{name}: the grid shows");
         let now: Vec<_> = (0..4)
             .filter(|&p| p != k)
             .map(|p| a.scene.views[p].camera)
@@ -481,7 +493,7 @@ fn offscreen_native_painter_changes_pixels_only_in_the_gizmo_boxes() {
         .iter()
         .map(|(k, g)| (*k, g.box_))
         .collect();
-    assert_eq!(boxes.len(), 1, "only the perspective pane");
+    assert_eq!(boxes.len(), 4, "one per visible pane");
     toggle(&mut a);
     assert!(a.hud.view_gizmos.is_empty());
     let off = paint(&mut a, &mut overlay);

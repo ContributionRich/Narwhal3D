@@ -806,9 +806,10 @@ mod tests {
     }
 
     /// V18 (policy recorded in docs/VIEW_GIZMO.md): a gizmo end-point click and SetView
-    /// both keep the camera target and distance and the selection; the gizmo keeps the
-    /// pane a perspective view with its CPlane, and SetView World sets that world view's
-    /// CPlane (#1605).
+    /// both keep the camera target and distance and the selection; since #1617 the
+    /// gizmo snap is the axis's standard view like SetView World -- parallel, that
+    /// world view's CPlane (#1605), grid shown -- and the gizmo stays in the now
+    /// parallel pane.
     #[test]
     fn view_gizmo_and_set_view_keep_target_scale_and_selection() {
         let mut a = four_views();
@@ -835,13 +836,21 @@ mod tests {
         a.release(x, y);
         let c = a.scene.views[k].camera;
         assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
-        assert!(!c.parallel, "the gizmo keeps the pane perspective");
+        assert!(
+            c.parallel,
+            "the gizmo snap is the orthogonal Front view (#1617)"
+        );
         let back = crate::camera::rotate(c.rotation, [0.0, 0.0, 1.0]);
         assert!((back[1] + 1.0).abs() < 1e-9, "{back:?}");
         assert_eq!(
             c.cplane,
-            crate::camera::CPLANE_RIGHT,
-            "the gizmo keeps the CPlane"
+            crate::camera::CPLANE_FRONT,
+            "the gizmo snap sets the Front CPlane, grid facing the viewer"
+        );
+        assert_eq!(a.scene.views[k].name, "Front");
+        assert!(
+            a.scene.views[k].grid.show_grid,
+            "the grid shows in the snapped view"
         );
         assert_eq!(a.scene.selected, [0], "the gizmo keeps the selection");
         typed(&mut a, "SetView World Front\n");
@@ -854,8 +863,9 @@ mod tests {
         );
         assert_eq!(a.scene.views[k].name, "Front");
         assert_eq!(a.scene.selected, [0], "SetView keeps the selection");
-        // Now parallel, the pane has no gizmo.
-        assert!(a.hud.view_gizmos.iter().all(|(p, _)| *p != k));
+        // Still parallel, and the pane keeps its gizmo (#1617: every pane has one).
+        assert!(a.scene.views[k].camera.parallel);
+        assert!(a.hud.view_gizmos.iter().any(|(p, _)| *p == k));
     }
 
     /// The title menu opened from a low pane is moved up to fit the window; its
