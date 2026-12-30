@@ -99,6 +99,34 @@ pub struct Document {
     /// Objects whose render material colours their Rendered faces (its diffuse colour,
     /// with the display alpha), by id; any other object renders in its display colour.
     pub render_colors: std::collections::BTreeMap<[u8; 16], [u8; 4]>,
+    /// Objects with a draw order other than the default 0 (BringToFront ...), by id.
+    pub draw_order: std::collections::BTreeMap<[u8; 16], i32>,
+}
+
+impl Document {
+    pub fn draw_order_of(&self, id: &[u8; 16]) -> i32 {
+        self.draw_order.get(id).copied().unwrap_or(0)
+    }
+
+    /// Per object, how far up the draw order it is (the lowest value in use is 0; the
+    /// default 0 counts as in use). Empty when no object has a draw order: the view then
+    /// draws exactly as it did without one.
+    pub fn draw_ranks(&self) -> Vec<u32> {
+        if self.draw_order.is_empty() {
+            return Vec::new();
+        }
+        let mut values: Vec<i32> = self.draw_order.values().copied().chain([0]).collect();
+        values.sort_unstable();
+        values.dedup();
+        self.objects
+            .iter()
+            .map(|o| {
+                values
+                    .binary_search(&self.draw_order_of(&o.id))
+                    .unwrap_or(0) as u32
+            })
+            .collect()
+    }
 }
 
 /// A Picture's image as drawn: RGBA8 rows (top row first) on the rectangle whose

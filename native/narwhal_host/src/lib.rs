@@ -1216,6 +1216,7 @@ impl Scene {
             shaded: self.shaded.clone(),
             wires: self.wires.clone(),
             selected: self.selected.clone(),
+            ranks: self.doc.draw_ranks(),
             face_colors: self.colors(mode, false),
             render_colors: self.colors(Mode::Rendered, false),
             skip,

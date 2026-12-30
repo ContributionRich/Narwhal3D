@@ -217,6 +217,11 @@ fn selection_commands_prompt_for_objects_then_run() {
             "Group" => "Grouped 1 objects as Group01",
             "Ungroup" => "Removed 0 group(s)",
             "UngroupAll" => "the selection is not in any group",
+            "BringToFront" => "BringToFront: 1 object(s) changed",
+            "SendToBack" => "SendToBack: 1 object(s) changed",
+            "BringForward" => "BringForward: nothing to change",
+            "SendBackward" => "SendBackward: nothing to change",
+            "ClearDrawOrder" => "1 without a draw order skipped",
             _ => "Flipped 1 object",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

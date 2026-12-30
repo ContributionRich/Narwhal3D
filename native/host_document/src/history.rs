@@ -1261,6 +1261,11 @@ impl<'a> Transaction<'a> {
         self.edit_attributes(id, |a| a.linetype_scale = scale)
     }
 
+    /// ON_3dmObjectAttributes::m_display_order (0: the default, creation order).
+    pub fn set_object_draw_order(&mut self, id: Id, order: i32) -> Result<()> {
+        self.edit_attributes(id, |a| a.draw_order = order)
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {

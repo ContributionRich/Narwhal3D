@@ -354,6 +354,9 @@ pub struct Attributes {
     pub print_width: f64,
     /// ON_3dmObjectAttributes::LinetypePatternScale (1.0 by default).
     pub linetype_scale: f64,
+    /// ON_3dmObjectAttributes::m_display_order: among curves, hatches and annotations a
+    /// higher value draws above a lower one; 0 (the default) draws in creation order.
+    pub draw_order: i32,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1406,6 +1409,7 @@ impl Document {
                 print_width_source: SOURCE_LAYER,
                 print_width: 0.0,
                 linetype_scale: 1.0,
+                draw_order: 0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {

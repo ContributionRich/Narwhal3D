@@ -227,6 +227,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             print_width_source: r.u8()?,
             print_width: r.f64()?,
             linetype_scale: r.f64()?,
+            draw_order: r.i32()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -675,6 +676,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             w.u8(a.print_width_source);
             w.f64(a.print_width);
             w.f64(a.linetype_scale);
+            w.i32(a.draw_order);
         }
     }
     if doc.document_text == doc.base.document_text {

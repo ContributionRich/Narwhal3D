@@ -40,6 +40,7 @@ mod curves3;
 mod dialogs;
 mod dir;
 mod docstate;
+mod draw_order;
 mod edit_text;
 mod effects_curves;
 mod effects_move_parts;
@@ -1135,6 +1136,12 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 pub const HOST_RUN_COMMANDS: &[&str] = &[
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "ApplyCrv",
+    // Draw order (#1660-#1664): `draw_order`.
+    "BringToFront",
+    "SendToBack",
+    "BringForward",
+    "SendBackward",
+    "ClearDrawOrder",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -4592,7 +4599,13 @@ impl App {
         }
         // Annotation text, in every view (anchors inside the view only).
         for cam in &cams {
-            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+            let mut drawn: Vec<usize> = (0..self.scene.doc.objects.len()).collect();
+            drawn.sort_by_key(|&k| {
+                let doc = &self.scene.doc;
+                doc.draw_order_of(&doc.objects[k].id)
+            });
+            for k in drawn {
+                let o = &self.scene.doc.objects[k];
                 // Text drawn in its plane (strokes) needs no screen label.
                 let Geometry::Annotation {
                     text: Some((at, text)),
@@ -5886,6 +5899,9 @@ impl App {
             return changed;
         }
         if let Some(c) = self.select_command(line) {
+            return c;
+        }
+        if let Some(c) = self.draw_order_command(line) {
             return c;
         }
         if let Some(c) = self.mode_command(word) {

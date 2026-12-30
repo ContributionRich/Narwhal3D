@@ -2100,6 +2100,7 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
     out.locked = locked_ids(doc, &out);
     out.pictures = pictures(doc, &out, &Default::default(), &Default::default());
     out.render_colors = render_colors(doc, &out);
+    out.draw_order = draw_orders(doc, &out);
     Ok(out)
 }
 
@@ -2298,7 +2299,23 @@ pub fn refresh_changed(
     let before = std::mem::take(&mut shown.pictures);
     shown.pictures = pictures(doc, shown, &before, &changed);
     shown.render_colors = render_colors(doc, shown);
+    shown.draw_order = draw_orders(doc, shown);
     Ok(())
+}
+
+/// The draw order of each shown object that has one (not the default 0).
+pub fn draw_orders(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+) -> std::collections::BTreeMap<[u8; 16], i32> {
+    shown
+        .objects
+        .iter()
+        .filter_map(|o| {
+            let order = doc.object(hd::Id(o.id))?.attributes.draw_order;
+            (order != 0).then_some((o.id, order))
+        })
+        .collect()
 }
 
 /// The Rendered colour of each shown object with a render material (by its material
