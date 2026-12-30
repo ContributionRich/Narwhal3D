@@ -133,8 +133,8 @@ fn threaded_silhouettes_are_the_single_threaded_scan() {
     for (eye, parallel) in [([3.0, -2.0, 5.0], false), ([0.0; 3], true)] {
         let f = [0.3, -0.8, 0.52];
         let mut want = Vec::new();
-        for &(e, p, c, lift) in &groups {
-            silhouettes_into(&mut want, e, p, c, lift, eye, f, parallel);
+        for &(e, p, k, c, lift) in &groups {
+            silhouettes_into(&mut want, e, p, k, c, lift, eye, f, parallel);
         }
         let got = silhouette_vertices(&groups, eye, f, parallel);
         assert!(want.len() > 1000, "fixture: silhouettes found");

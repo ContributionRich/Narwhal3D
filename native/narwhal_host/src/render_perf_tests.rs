@@ -213,7 +213,17 @@ fn the_selected_outline_reuses_the_cached_edges() {
     a.scene.upload(&dev, &mut r);
     assert_eq!(r.selected_outline_work, 0, "all-selected scanned triangles");
     let colors = a.scene.colors(Mode::Shaded, true);
-    let want = selected_outline(&a.scene.shaded, &a.scene.selected, &colors, r.origin);
+    // In each owner's rim order (sorted into facing clusters).
+    let want: Vec<_> =
+        selected_outline_groups(&a.scene.shaded, &a.scene.selected, &colors, r.origin)
+            .0
+            .into_iter()
+            .flat_map(|(g, c)| Rims::new(g).edges.into_iter().map(move |e| (e, c)))
+            .collect();
+    assert_eq!(
+        want.len(),
+        selected_outline(&a.scene.shaded, &a.scene.selected, &colors, r.origin).len()
+    );
     assert!(want.len() > 100, "fixture: {} rim edges", want.len());
     let got: Vec<_> = r.selected_edges().map(|(g, c)| (g.clone(), c)).collect();
     assert_eq!(got, want);
@@ -364,7 +374,7 @@ fn packed_rim_planes_find_the_direct_silhouettes() {
     let groups: Vec<_> = r
         .silhouette_groups(true)
         .into_iter()
-        .filter(|g| !g.3)
+        .filter(|g| !g.4)
         .collect();
     assert!(groups.iter().map(|g| g.0.len()).sum::<usize>() > 1000);
     let key = |p: [f32; 3], q: [f32; 3]| {
@@ -414,4 +424,108 @@ fn packed_rim_planes_find_the_direct_silhouettes() {
             direct.len()
         );
     }
+}
+
+/// Each group with its clusters merged into one that bounds nothing: the one-by-one scan.
+fn unclustered<'a>(
+    groups: &[SilhouetteGroup<'a>],
+    whole: &'a [Vec<RimCluster>],
+) -> Vec<SilhouetteGroup<'a>> {
+    groups
+        .iter()
+        .zip(whole)
+        .map(|(g, w)| (g.0, g.1, &w[..], g.3, g.4))
+        .collect()
+}
+
+/// An orbit of curved solids (#1599: 200 filleted boxes, 0.84 million rim edges tested
+/// one by one every frame): the view tests only the rim edges in clusters it may see
+/// turn, finds exactly the silhouettes the one-by-one scan finds, and a line mode's
+/// orbit frame does the same within a frame budget.
+#[test]
+fn an_orbit_tests_only_rim_clusters_that_can_turn() {
+    let Some(dev) = test_device() else { return };
+    let a = solids(4, 28);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let groups = r.silhouette_groups(true);
+    let whole: Vec<Vec<RimCluster>> = groups
+        .iter()
+        .map(|g| {
+            let mut k = RimCluster::of(g.0);
+            k.cos = -1.0;
+            if g.0.is_empty() {
+                vec![]
+            } else {
+                vec![k]
+            }
+        })
+        .collect();
+    let plain = unclustered(&groups, &whole);
+    let total: usize = groups.iter().map(|g| g.0.len()).sum();
+    assert!(total > 20_000, "fixture: {total} rim edges");
+    let mut cam = *a.scene.camera();
+    for k in 0..24 {
+        cam.orbit(15.0, 7.0 * (k % 5) as f64 - 14.0);
+        let (e, o) = (cam.eye(), r.origin);
+        let eye = [0, 1, 2].map(|i| (e[i] - o[i]) as f32);
+        let f = cam.forward().map(|v| v as f32);
+        for parallel in [false, true] {
+            let (got, tested) = silhouette_scan(&groups, eye, f, parallel);
+            let (want, all) = silhouette_scan(&plain, eye, f, parallel);
+            assert_eq!(all, total);
+            assert!(!want.is_empty(), "fixture: view {k} shows silhouettes");
+            let bytes = |v: &[LineVertex]| bytemuck::cast_slice::<_, u8>(v).to_vec();
+            assert!(
+                bytes(&got) == bytes(&want),
+                "view {k} parallel={parallel}: the clusters lost silhouettes"
+            );
+            assert!(
+                tested * 3 < total,
+                "view {k} parallel={parallel}: tested {tested} of {total} rim edges"
+            );
+        }
+    }
+    // A line mode's orbit: its silhouettes are searched the same way, its creases once.
+    const FRAMES: u64 = 30;
+    let mut cam = *a.scene.camera();
+    cam.x0 = 0.0;
+    cam.y0 = 0.0;
+    let t = Offscreen::new(&dev, cam.width as u32, cam.height as u32);
+    let mut times = Vec::new();
+    let (searched0, tested0) = (r.silhouette_edges.get(), r.silhouette_tested.get());
+    for _ in 0..FRAMES {
+        cam.orbit(4.0, 0.0);
+        let begun = std::time::Instant::now();
+        r.draw_view(
+            &dev,
+            &cam,
+            Mode::Technical,
+            &t.color_view,
+            &t.depth_view,
+            true,
+        );
+        dev.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        times.push(begun.elapsed());
+    }
+    let searched = r.silhouette_edges.get() - searched0;
+    let tested = r.silhouette_tested.get() - tested0;
+    assert!(
+        searched >= FRAMES * total as u64 / 2,
+        "fixture: {searched} searched"
+    );
+    assert!(
+        tested * 3 < searched,
+        "a line mode tested {tested} of {searched} rim edges"
+    );
+    times.sort();
+    let median = times[times.len() / 2];
+    // OURS: generous (MEASURED a few ms a frame here); fails when per-frame work grows by
+    // orders of magnitude, not on a busy machine.
+    assert!(
+        median < std::time::Duration::from_millis(40),
+        "a line-mode orbit frame took {median:?}"
+    );
 }
