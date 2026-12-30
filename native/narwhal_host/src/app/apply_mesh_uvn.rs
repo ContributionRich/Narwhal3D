@@ -6,8 +6,8 @@
 //! MEASURED (help): select meshes and points, then the target surface; the mesh wraps
 //! around the surface; option VerticalScale scales the height of the applied mesh.
 //! OURS (flagged): the mapping reference is the surface's parameter rectangle as
-//! CreateUVCrv draws it -- a vertex (x, y, z) goes to `S(u = x, v = y) + z * VerticalScale
-//! * N(u, v)`, with `N` the exact unit normal `Su x Sv`; VerticalScale starts at 1 and is
+//! CreateUVCrv draws it -- a vertex (x, y, z) goes to `S(u = x, v = y) + z times VerticalScale
+//! times N(u, v)`, with `N` the exact unit normal `Su x Sv`; VerticalScale starts at 1 and is
 //! remembered for the session; the inputs stay and the wrapped copies are added as ONE
 //! Undo step; faces and vertex order are kept. Refused by name (nothing is made): a vertex
 //! outside the parameter domain, a degenerate normal, trimmed surfaces, polysurfaces and
@@ -87,7 +87,7 @@ pub(super) fn wrap(s: &NurbsSurface, dom: [f64; 4], p: P3, scale: f64) -> Result
     let (u, v) = (u.clamp(u0, u1), v.clamp(v0, v1));
     let (at, n) = super::dir::surface_frame(s, u, v).ok_or("the surface does not evaluate")?;
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if p[2] != 0.0 && !(len > 1e-12) {
+    if p[2] != 0.0 && (len.is_nan() || len <= 1e-12) {
         return Err(format!("the surface normal is degenerate at u={u}, v={v}"));
     }
     let k = if p[2] == 0.0 { 0.0 } else { p[2] * scale / len };
@@ -286,6 +286,19 @@ mod tests {
         );
         assert_eq!(undos(&a), u0);
         assert_eq!(a.scene.doc.objects.len(), n0);
+        // Below the domain too, in u and in v: refused, not clamped onto the edge.
+        for corners in ["-0.5,0.5,0\n0.5,1,0", "0.2,-1,0\n0.8,1,0"] {
+            typed(&mut a, &format!("MeshPlane\n{corners}\n"));
+            let n = a.scene.doc.objects.len();
+            let mesh = a.scene.doc.objects[n - 1].id_string();
+            let u = undos(&a);
+            let e = a.apply_mesh_uvn(&[mesh], &srf, 1.0).unwrap_err();
+            assert!(
+                e.contains("is outside the surface's parameter domain"),
+                "{e}"
+            );
+            assert_eq!((undos(&a), a.scene.doc.objects.len()), (u, n));
+        }
     }
 
     #[test]

@@ -914,14 +914,23 @@ impl Kind {
             Kind::ModifyRadius if r.first.is_some() => r.modify_radius.options(),
             Kind::AlignProfiles => vec!["SubCrv".to_string()],
             Kind::SoftEditCrv if r.first.is_some() => r.soft_edit.options(),
-            Kind::Bend if r.first.is_some() => r.bend.options(),
+            // MEASURED (help): Angle sets the bend amount, once the spine is drawn.
+            Kind::Bend if r.first.is_some() => {
+                let mut out = r.bend.options();
+                if r.points.len() == 2 {
+                    out.push("Angle".to_string());
+                }
+                out
+            }
             Kind::Taper if r.first.is_some() => r.taper.options(),
             Kind::OffsetMultiple => r.offsets.options(),
+            // MEASURED (help): Length is the new overall length of the stretch axis.
             Kind::Stretch if r.first.is_some() => {
-                vec![format!(
-                    "Copy={}",
-                    if r.stretch_copy { "Yes" } else { "No" }
-                )]
+                let mut out = vec![format!("Copy={}", yn(r.stretch_copy))];
+                if r.points.len() == 2 {
+                    out.push("Length".to_string());
+                }
+                out
             }
             Kind::InsertControlPoint => r.moved.options(),
             Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
@@ -1414,7 +1423,7 @@ impl App {
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
             Kind::Symmetry if ids.len() == 1 => {
                 self.crv_tool = Some(r);
-                return Some(self.symmetry_object(&ids));
+                return Some(self.symmetry_preselected(&ids));
             }
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2428,7 +2437,8 @@ impl App {
                 quiet()
             }
             (Kind::MergeSrf, _) => {
-                if let Err(e) = r.merge_srf.set(opt, value.as_deref()) {
+                let document = r.document_tolerance;
+                if let Err(e) = r.merge_srf.set(opt, value.as_deref(), document) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
@@ -2583,6 +2593,10 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::Bend, "Angle") => match value.as_deref().map(str::parse::<f64>) {
+                Some(Ok(v)) if v.is_finite() => self.bend_angle(v),
+                _ => self.curve_tool_say("Angle: type Angle=<degrees>".into(), false),
+            },
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
                     return self.curve_tool_say(e, false);
@@ -2597,6 +2611,10 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::Stretch, "Length") => match value.as_deref().map(str::parse::<f64>) {
+                Some(Ok(v)) if v.is_finite() => self.stretch_length(v),
+                _ => self.curve_tool_say("Length: type Length=<number>".into(), false),
+            },
             (Kind::Stretch, _) => {
                 match yes(value, r.stretch_copy) {
                     Some(on) => r.stretch_copy = on,

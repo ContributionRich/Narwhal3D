@@ -60,6 +60,14 @@ impl App {
         self.stretch_run(Stretch::along(axis).and_then(|s| s.by(factor)))
     }
 
+    /// `Length=`: the new overall length of the axis, typed. OURS: the factor is that length
+    /// over the axis length, and it is taken once both ends of the axis are given.
+    pub(super) fn stretch_length(&mut self, length: f64) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let factor = length / dist(r.points[0], r.points[1]);
+        self.stretch_factor(factor)
+    }
+
     /// The object stretched, `None` when it stays as it is.
     fn stretched(&self, id: hd::Id, stretch: &Stretch) -> Result<Option<New>, String> {
         if self.cage_binding_of(id.0).is_some() {
@@ -251,6 +259,39 @@ mod tests {
         select(&mut a, &[c]);
         typed(&mut a, "\n0,0,0\n10,0,0\n1.5\n");
         assert_eq!(curve(&a, c), after);
+    }
+
+    /// Length= is the new length of the axis: 15 over an axis of 10 is a factor of 1.5.
+    #[test]
+    fn stretch_by_the_new_length_of_the_axis() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        let p = put(&mut a, Geometry::Point([12., 1., 2.]));
+        let n = undos(&a);
+        select(&mut a, &[p]);
+        typed(&mut a, "Stretch\n0,0,0\n");
+        assert!(!a.prompt().contains("Length"), "{}", a.prompt());
+        typed(&mut a, "10,0,0\n");
+        assert!(a.prompt().contains("Length"), "{}", a.prompt());
+        for bad in ["Length=x", "Length"] {
+            typed(&mut a, &format!("{bad}\n"));
+            assert!(
+                said(&a).ends_with("Length: type Length=<number>"),
+                "{}",
+                said(&a)
+            );
+        }
+        typed(&mut a, "Length=0\n");
+        assert!(
+            said(&a).contains("the factor must be more than 0"),
+            "{}",
+            said(&a)
+        );
+        assert_eq!(undos(&a), n);
+        typed(&mut a, "Length=15\n");
+        assert!(a.crv_tool.is_none(), "{}", said(&a));
+        assert!(said(&a).contains("stretched by 1.5 along"), "{}", said(&a));
+        assert_eq!((spot(&a, p), undos(&a)), ([17., 1., 2.], n + 1));
     }
 
     /// A surface along its own lines; one at a slant only where all of it is in one part.

@@ -507,6 +507,29 @@ mod tests {
     }
 
     /// Acceptance 3: the angle 0, or a point on the spine's line, changes nothing.
+    /// `Angle=90` as a named option bends like the bare number.
+    #[test]
+    fn bend_angle_as_a_named_option() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        let c = line(&mut a, "0,0,0\n10,0,0");
+        select(&mut a, &[c]);
+        typed(&mut a, "Bend\n0,0,0\n");
+        assert!(!a.prompt().contains("Angle="), "{}", a.prompt());
+        assert!(!a.prompt().contains(" Angle )"), "{}", a.prompt());
+        typed(&mut a, "10,0,0\n");
+        assert!(a.prompt().contains(" Angle )"), "{}", a.prompt());
+        typed(&mut a, "Angle=x\n");
+        assert!(
+            said(&a).ends_with("Angle: type Angle=<degrees>"),
+            "{}",
+            said(&a)
+        );
+        typed(&mut a, "Angle=90\n");
+        assert!(a.crv_tool.is_none(), "{}", said(&a));
+        assert!(said(&a).contains("bent by 90 degrees"), "{}", said(&a));
+    }
+
     #[test]
     fn bend_by_nothing_changes_nothing() {
         assert!(hd::opennurbs_available(), "this test must not skip");
