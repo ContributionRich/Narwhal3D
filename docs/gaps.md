@@ -79,7 +79,7 @@ Remaining work includes:
 | Extrusion | Partial | Remaining output (`Output=SubD`) and tapered smooth-corner (`Corners=Smooth`) options |
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |
 | Surface intersection/trim | Partial | Kernel intersection curves, polysurface trims, periodic seams, tangency/overlap handling |
-| Blend/fillet/match/connect | Partial | BlendSrf, MatchSrf, FilletSrf, ChamferSrf, NetworkSrf and Connect exist with limited topology and options; broader chains and continuity control remain |
+| Blend/fillet/match/connect | Partial | BlendSrf, MatchSrf, FilletSrf, ChamferSrf, NetworkSrf and Connect exist with limited topology and options; FilletSrf covers planar/planar pairs with `BlendType=Arc/G2Blend`, `Extend` and `Trim` (#1621), but broader chains, curved surfaces and `Join=Yes` remain (#1588) |
 | Patch | Missing | Tolerance-fitted construction with achieved-deviation reporting |
 | Pull | Missing | Trim-aware pull |
 | Surface control editing | Partial | Control-point weights and insertion on untrimmed surfaces exist; degree, knot, rebuild and fairing operations remain |

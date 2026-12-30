@@ -13,6 +13,9 @@
 //! * tangent-chain propagation across sampled shared edges (G1 angle + gap);
 //! * the conic fillet cross-section (circular by default, sharpness-parametrised)
 //!   and the exact rational fillet patch it rules out along a straight edge;
+//! * the quintic G2 section selected by `CONTINUITY_G2`: an exact polynomial
+//!   Bezier section whose end tangents and zero end curvatures are G1/G2
+//!   against the neighbouring surfaces (measured, never claimed);
 //! * measured continuity (max angle deviation for G1, max curvature difference
 //!   for G2) -- a continuity level is only reported when it was measured;
 //! * single-span Bezier output policy from the knot structure;
@@ -1051,6 +1054,9 @@ pub const CONTINUITY_STATION_SLOTS: usize = 18;
 pub const SECTION_CIRCULAR: u32 = 0;
 /// The section is a conic with an explicit shape parameter.
 pub const SECTION_CONIC: u32 = 1;
+/// The section is the quintic Bezier G2 blend (see [`g2_section`]), selected
+/// when the fillet continuity is [`CONTINUITY_G2`].
+pub const SECTION_G2_QUINTIC: u32 = 2;
 
 /// A rational quadratic cross-section from contact to contact.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1266,6 +1272,163 @@ pub fn fillet_surface(
         }
     }
     Ok(FilletSurface { control })
+}
+
+// ---------------------------------------------------------------------------
+// G2 quintic section.
+// ---------------------------------------------------------------------------
+
+/// An exact polynomial quintic Bezier cross-section from contact to contact.
+///
+/// One clamped span (degree 5, weights 1), so it is an exact NURBS section --
+/// never sampled or faceted. [`g2_section`] chooses its six control points so
+/// both ends are tangent to their contact directions with zero curvature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuinticSection {
+    /// Bezier control points `P0..P5`, contact to contact.
+    pub control: [[f64; 3]; 6],
+}
+
+impl QuinticSection {
+    /// Section degree.
+    pub const DEGREE: u32 = 5;
+    /// Flat (rhino3dm) knots of the one clamped span: five of each end value,
+    /// which the kernel expands to multiplicity `DEGREE + 1` at both ends.
+    pub const FLAT_KNOTS: [f64; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+
+    /// Evaluate the Bezier section at `t` (0..1 is the section).
+    #[must_use]
+    pub fn point(&self, t: f64) -> [f64; 3] {
+        let u = 1.0 - t;
+        let basis = [
+            u * u * u * u * u,
+            5.0 * u * u * u * u * t,
+            10.0 * u * u * u * t * t,
+            10.0 * u * u * t * t * t,
+            5.0 * u * t * t * t * t,
+            t * t * t * t * t,
+        ];
+        let mut out = [0.0; 3];
+        for (weight, point) in basis.iter().zip(&self.control) {
+            for (out_axis, point_axis) in out.iter_mut().zip(point) {
+                *out_axis += weight * point_axis;
+            }
+        }
+        out
+    }
+
+    /// The first derivative at `t` (not normalized).
+    #[must_use]
+    pub fn derivative(&self, t: f64) -> [f64; 3] {
+        let u = 1.0 - t;
+        let basis = [
+            -5.0 * u * u * u * u,
+            5.0 * (u * u * u * u - 4.0 * u * u * u * t),
+            10.0 * (2.0 * u * u * u * t - 3.0 * u * u * t * t),
+            10.0 * (3.0 * u * u * t * t - 2.0 * u * t * t * t),
+            5.0 * (4.0 * u * t * t * t - t * t * t * t),
+            5.0 * t * t * t * t,
+        ];
+        let mut out = [0.0; 3];
+        for (weight, point) in basis.iter().zip(&self.control) {
+            for (out_axis, point_axis) in out.iter_mut().zip(point) {
+                *out_axis += weight * point_axis;
+            }
+        }
+        out
+    }
+
+    /// The second derivative at `t` (not normalized).
+    #[must_use]
+    pub fn second_derivative(&self, t: f64) -> [f64; 3] {
+        let u = 1.0 - t;
+        // 20 * sum_i (P_{i+2} - 2 P_{i+1} + P_i) * B_i^3(t).
+        let basis = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let mut out = [0.0; 3];
+        for (weight, i) in basis.iter().zip(0..4) {
+            for (axis, out_axis) in out.iter_mut().enumerate() {
+                let second = self.control[i + 2][axis] - 2.0 * self.control[i + 1][axis]
+                    + self.control[i][axis];
+                *out_axis += 20.0 * weight * second;
+            }
+        }
+        out
+    }
+
+    /// The curvature vector at `t`: `c''/|c'|^2` with its tangential part
+    /// removed, so a straight or inflection end has curvature zero.
+    #[must_use]
+    pub fn curvature(&self, t: f64) -> [f64; 3] {
+        let first = self.derivative(t);
+        let second = self.second_derivative(t);
+        let speed2 = dot(first, first);
+        if !(speed2.is_finite() && speed2 > 0.0) {
+            return [0.0; 3];
+        }
+        let tangential = dot(second, first) / speed2;
+        [
+            (second[0] - tangential * first[0]) / speed2,
+            (second[1] - tangential * first[1]) / speed2,
+            (second[2] - tangential * first[2]) / speed2,
+        ]
+    }
+}
+
+/// Build the G2 fillet cross-section through the two contact points `p0`, `p2`
+/// whose tangents meet at `p1` (the same corner data as [`conic_section`]).
+///
+/// Selected when the fillet continuity is [`CONTINUITY_G2`]. The six control
+/// points lie on the two contact segments at thirds:
+///
+/// ```text
+/// P0 = p0, P1 = p0 + (p1-p0)/3, P2 = p0 + 2(p1-p0)/3,
+/// P3 = p2 + 2(p1-p2)/3, P4 = p2 + (p1-p2)/3, P5 = p2
+/// ```
+///
+/// Then `P2 - 2 P1 + P0` and `P5 - 2 P4 + P3` are exactly zero, so the second
+/// derivative -- and with it the curvature -- vanishes at both contacts: the
+/// section is G1 (end tangents along the contact segments) and G2 (zero
+/// curvature difference) against any neighbour whose curvature there is zero
+/// in the section direction, e.g. a plane. Every control point is a convex
+/// combination on the corner triangle, so the exact curve stays inside it.
+pub fn g2_section(p0: [f64; 3], p1: [f64; 3], p2: [f64; 3]) -> Result<QuinticSection, i32> {
+    if !finite3(p0) || !finite3(p1) || !finite3(p2) {
+        return Err(FIL_ERR_INPUT);
+    }
+    let u = sub(p1, p0);
+    let v = sub(p1, p2);
+    let (lu, lv) = (norm(u), norm(v));
+    if !lu.is_finite() || !lv.is_finite() {
+        return Err(FIL_ERR_INPUT);
+    }
+    if lu <= 0.0 || lv <= 0.0 {
+        return Err(FIL_ERR_GEOMETRY);
+    }
+    // Unit tangents before the cross product, as in `conic_section`: raw
+    // coordinates near the float limit would overflow it into NaN.
+    let un = [u[0] / lu, u[1] / lu, u[2] / lu];
+    let vn = [v[0] / lv, v[1] / lv, v[2] / lv];
+    let sine = norm(cross(un, vn));
+    if !sine.is_finite() || sine <= 1.0e-12 {
+        return Err(FIL_ERR_GEOMETRY);
+    }
+    let at = |start: [f64; 3], toward: [f64; 3], third: f64| {
+        [
+            start[0] + third * (toward[0] - start[0]),
+            start[1] + third * (toward[1] - start[1]),
+            start[2] + third * (toward[2] - start[2]),
+        ]
+    };
+    Ok(QuinticSection {
+        control: [
+            p0,
+            at(p0, p1, 1.0 / 3.0),
+            at(p0, p1, 2.0 / 3.0),
+            at(p2, p1, 2.0 / 3.0),
+            at(p2, p1, 1.0 / 3.0),
+            p2,
+        ],
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2950,5 +3113,201 @@ mod tests {
         let surface = fillet_surface(&section, [0.0; 3], [0.0, 0.0, 1.0]).expect("valid edge");
         assert_eq!(surface.point(-0.1, 0.5), None);
         assert_eq!(surface.point(0.5, f64::NAN), None);
+    }
+
+    fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    }
+
+    fn mul(a: [f64; 3], s: f64) -> [f64; 3] {
+        [a[0] * s, a[1] * s, a[2] * s]
+    }
+
+    /// Curvature vector of any parametric section at `t`, for continuity stations.
+    fn curvature_of(first: [f64; 3], second: [f64; 3]) -> [f64; 3] {
+        let speed2 = dot(first, first);
+        let tangential = dot(second, first) / speed2;
+        [
+            (second[0] - tangential * first[0]) / speed2,
+            (second[1] - tangential * first[1]) / speed2,
+            (second[2] - tangential * first[2]) / speed2,
+        ]
+    }
+
+    #[test]
+    fn the_g2_section_meets_both_contacts_with_zero_curvature() {
+        // Right-angle corner, contacts (0,2,0) and (2,0,0) meeting at the origin.
+        let (p0, p1, p2) = ([0.0, 2.0, 0.0], [0.0; 3], [2.0, 0.0, 0.0]);
+        let section = g2_section(p0, p1, p2).expect("a right-angle corner");
+        // Endpoints are the contacts, exactly.
+        assert_eq!(section.point(0.0), p0);
+        assert_eq!(section.point(1.0), p2);
+        // End tangents run along the contact segments toward the corner (G1).
+        for (t, toward) in [(0.0, sub(p1, p0)), (1.0, sub(p1, p2))] {
+            let tangent = section.derivative(t);
+            // The tangent line runs along the contact segment: leaving p0 it
+            // heads for the corner, arriving at p2 it heads away from it.
+            assert_ne!(dot(tangent, toward), 0.0, "tangent at {t} vanishes");
+            assert_eq!(
+                dot(tangent, toward) > 0.0,
+                t == 0.0,
+                "tangent {tangent:?} runs the wrong way along {toward:?} at {t}"
+            );
+            assert!(
+                norm(cross(tangent, toward)) <= 1e-12 * norm(tangent) * norm(toward),
+                "tangent at {t} is not along the contact segment"
+            );
+            // Zero second derivative at each end, so zero curvature (G2 vs a plane).
+            assert!(
+                norm(section.second_derivative(t)) < 1e-12,
+                "second derivative at {t} must vanish: {:?}",
+                section.second_derivative(t)
+            );
+            assert!(norm(section.curvature(t)) < 1e-12);
+        }
+        // The analytic derivatives agree with the section itself (central differences):
+        // a wrong Bernstein coefficient fails here, not silently in the kernel.
+        for station in 1..10 {
+            let t = station as f64 / 10.0;
+            let h = 1e-6;
+            let numeric_first = mul(
+                sub(section.point(t + h), section.point(t - h)),
+                1.0 / (2.0 * h),
+            );
+            let analytic_first = section.derivative(t);
+            for axis in 0..3 {
+                assert!(
+                    (numeric_first[axis] - analytic_first[axis]).abs() < 1e-4,
+                    "derivative at {t}: {analytic_first:?} vs {numeric_first:?}"
+                );
+            }
+            let numeric_second = mul(
+                sub(
+                    add(section.point(t + h), section.point(t - h)),
+                    mul(section.point(t), 2.0),
+                ),
+                1.0 / (h * h),
+            );
+            let analytic_second = section.second_derivative(t);
+            for axis in 0..3 {
+                assert!(
+                    (numeric_second[axis] - analytic_second[axis]).abs() < 1e-2,
+                    "second derivative at {t}: {analytic_second:?} vs {numeric_second:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_g2_section_measures_g2_against_planes_and_the_arc_does_not() {
+        let (p0, p1, p2) = ([0.0, 2.0, 0.0], [0.0; 3], [2.0, 0.0, 0.0]);
+        let section = g2_section(p0, p1, p2).expect("a right-angle corner");
+        // Stations: section end vs the neighbouring plane (tangent along the
+        // in-plane direction away from the corner, curvature zero).
+        let station = |t: f64, plane_tangent: [f64; 3]| ContinuityStation {
+            p1: section.point(t),
+            t1: section.derivative(t),
+            k1: section.curvature(t),
+            p2: section.point(t),
+            t2: plane_tangent,
+            k2: [0.0; 3],
+        };
+        let report = measure_continuity(
+            &[
+                station(0.0, [0.0, -1.0, 0.0]),
+                station(1.0, [-1.0, 0.0, 0.0]),
+            ],
+            1e-9,
+            1e-9,
+        )
+        .expect("valid stations");
+        assert!(report.g1_pass && report.g2_pass, "measured: {report:?}");
+        assert_eq!(report.max_gap, 0.0);
+        assert!(report.max_curvature_difference < 1e-12);
+
+        // Negative control: the circular (Arc) section has curvature 1/r at its
+        // contacts, so the same measurement must NOT pass G2 against a plane.
+        let arc = conic_section(p0, p1, p2, None).expect("valid corner");
+        let h = 1e-5;
+        for t in [0.0, 1.0] {
+            let first = arc.derivative(t);
+            // One-sided second difference at the ends (no point outside [0, 1]).
+            let second = if t == 0.0 {
+                mul(
+                    sub(
+                        add(arc.point(2.0 * h), arc.point(0.0)),
+                        mul(arc.point(h), 2.0),
+                    ),
+                    1.0 / h.powi(2),
+                )
+            } else {
+                mul(
+                    sub(
+                        add(arc.point(1.0), arc.point(1.0 - 2.0 * h)),
+                        mul(arc.point(1.0 - h), 2.0),
+                    ),
+                    1.0 / h.powi(2),
+                )
+            };
+            let curvature = norm(curvature_of(first, second));
+            assert!(
+                (curvature - 0.5).abs() < 0.05,
+                "arc curvature at {t} should be 1/r=0.5, measured {curvature}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_g2_section_stays_inside_the_corner_wedge() {
+        // 60-degree corner: contacts at distance 2 from the origin along two rays.
+        let (c, s) = (0.5f64, 3f64.sqrt() / 2.0);
+        let (p0, p1, p2) = ([2.0, 0.0, 0.0], [0.0; 3], [2.0 * c, 2.0 * s, 0.0]);
+        let section = g2_section(p0, p1, p2).expect("a 60-degree corner");
+        // Every control point is a convex combination on the two contact
+        // segments, so every section point is in their triangle: barycentric
+        // coordinates against (p0, p1, p2) are all in [0, 1].
+        let (a, b) = (
+            [p0[0] - p2[0], p0[1] - p2[1]],
+            [p1[0] - p2[0], p1[1] - p2[1]],
+        );
+        let det = a[0] * b[1] - a[1] * b[0];
+        for station in 0..=100 {
+            let t = station as f64 / 100.0;
+            let point = section.point(t);
+            let d = [point[0] - p2[0], point[1] - p2[1]];
+            let l0 = (d[0] * b[1] - d[1] * b[0]) / det;
+            let l1 = (a[0] * d[1] - a[1] * d[0]) / det;
+            assert!(
+                l0 >= -1e-12 && l1 >= -1e-12 && l0 + l1 <= 1.0 + 1e-12,
+                "station {t} left the corner triangle: ({l0}, {l1})"
+            );
+        }
+    }
+
+    #[test]
+    fn the_g2_section_refuses_degenerate_corners() {
+        assert_eq!(
+            g2_section([0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]),
+            Err(FIL_ERR_GEOMETRY)
+        );
+        assert_eq!(
+            g2_section([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            Err(FIL_ERR_GEOMETRY),
+            "collinear tangents: no corner, so no section"
+        );
+        assert_eq!(
+            g2_section([f64::NAN, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0]),
+            Err(FIL_ERR_INPUT)
+        );
+        // One clamped span: the full knot vector is a valid Bezier vector, and
+        // the flat knots handed to the kernel are five of each end value.
+        let full = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let spans = bezier_spans(&full, QuinticSection::DEGREE).expect("one clamped quintic");
+        assert_eq!(spans.len(), 1);
+        assert!(spans[0].is_bezier);
+        assert_eq!(
+            QuinticSection::FLAT_KNOTS,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+        );
     }
 }
