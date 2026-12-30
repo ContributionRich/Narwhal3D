@@ -160,6 +160,9 @@ view Plan
 view +Curve1;PointsOn
 view PointsOff
 view SelAll
+view SystemInfo
+view About
+edit Repeat;Circle;0,0,0;2;Esc
 view SelNone
 view Invert
 view SelCrv

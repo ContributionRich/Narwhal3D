@@ -116,6 +116,7 @@ mod previews;
 mod print_out;
 mod project;
 mod ref_snap;
+mod repeat_info;
 mod revert;
 mod round_hole;
 mod sel_chain;
@@ -361,6 +362,11 @@ pub struct App {
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
     dragmode_wait: bool,
+    /// Repeat (#1611): the command it restarts, and its "Command to repeat:" prompt.
+    repeat: Option<repeat_info::Repeating>,
+    repeat_ask: bool,
+    /// SystemInfo (#1612): the graphics adapter the window draws with (set by main).
+    pub gpu_adapter: Option<String>,
     zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     cagec: Option<cagecmds::Running>,
@@ -1088,7 +1094,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 297] = [
+pub const HOST_RUN_COMMANDS: [&str; 300] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1389,6 +1395,10 @@ pub const HOST_RUN_COMMANDS: [&str; 297] = [
     "Mesh",
     "ReduceMesh",
     "MeshToNURB",
+    // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
+    "Repeat",
+    "SystemInfo",
+    "About",
     "Revert",
 ];
 
@@ -1447,7 +1457,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 292] = [
+pub const HOST_DISPATCH_KEYS: [&str; 295] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1644,6 +1654,9 @@ pub const HOST_DISPATCH_KEYS: [&str; 292] = [
     "mesh",
     "reducemesh",
     "meshtonurb",
+    "repeat",
+    "systeminfo",
+    "aboutnarwhal3d",
     "meshtorus",
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",
@@ -2274,6 +2287,9 @@ impl App {
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
+            repeat: None,
+            repeat_ask: false,
+            gpu_adapter: None,
             zoomdyn: None,
             layc: None,
             nzc: None,
@@ -4285,6 +4301,7 @@ impl App {
             || self.setc.is_some()
             || self.vpc.is_some()
             || self.dragmode_wait
+            || self.repeat_ask
             || self.layc.is_some()
             || self.zoomdyn.is_some()
             || self.nzc.is_some()
@@ -5512,6 +5529,9 @@ impl App {
             self.history.set_label(&name);
             self.hud.cmd.message(help);
         }
+        if let Some(c) = self.repeat_info_command(line) {
+            return c;
+        }
         if let Some(c) = self.select_first(line) {
             return c;
         }
@@ -6705,6 +6725,7 @@ impl App {
             || self.setc.is_some()
             || self.vpc.is_some()
             || self.dragmode_wait
+            || self.repeat_ask
             || self.zoomdyn.is_some()
             || self.layc.is_some()
             || self.cagec.is_some()
@@ -6800,7 +6821,13 @@ impl App {
         // One key is one QA console event: an echo it resolves (Enter accepting a
         // completion, "> E" -> "> EdgeSrf") is logged once, in its final text.
         self.hud.cmd.qa_hold();
+        // Repeat (#1611): Esc stops repeating and cancels the running command as usual.
+        let stopped = key == Key::Esc && self.repeat_stop_on_esc();
         let c = self.key_event(key, mods, text);
+        if stopped {
+            self.hud.cmd.message("Repeat: stopped");
+            self.sync();
+        }
         self.hud.cmd.qa_release();
         c
     }
@@ -7002,6 +7029,10 @@ impl App {
                 let c = self.vpc_input(&line);
                 self.sync();
                 c
+            }
+            Action::Run(line) if self.repeat_ask => {
+                self.hud.cmd.clear();
+                self.repeat_input(&line)
             }
             Action::Run(line) if self.dragmode_wait => {
                 self.hud.cmd.clear();
@@ -7325,6 +7356,7 @@ impl App {
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
             Action::Cancel if self.vpc.is_some() => self.vpc_cancel(),
             Action::Cancel if self.dragmode_wait => self.dragmode_cancel(),
+            Action::Cancel if self.repeat_ask => self.repeat_cancel(),
             Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.cagec.is_some() => self.cagec_cancel(),

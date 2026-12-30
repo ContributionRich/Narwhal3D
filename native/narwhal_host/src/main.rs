@@ -980,6 +980,9 @@ mod window {
             // A turned Gumball frame's exact box measured on its worker re-shows it.
             let c = self.app.frame_boxes_poll();
             self.apply(c);
+            // Repeat (#1611): a finished repeated command starts again.
+            let c = self.app.repeat_poll();
+            self.apply(c);
             // A Library insert placed on its worker is committed here (one Undo step).
             let c = self.app.library_jobs_poll();
             self.apply(c);
@@ -1170,6 +1173,11 @@ mod window {
                 None
             };
             let depth = depth_view(&dev, config.width, config.height);
+            // SystemInfo (#1612) names the adapter this window draws with.
+            self.app.gpu_adapter = Some(format!(
+                "{} ({:?})",
+                dev.adapter_info.name, dev.adapter_info.backend
+            ));
             self.live = Some(Live {
                 window,
                 surface,
