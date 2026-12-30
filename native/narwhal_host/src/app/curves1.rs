@@ -209,7 +209,6 @@ pub(super) enum Kind {
     MergeSrf,
     RailRevolve,
     CurveBoolean,
-    PlanarUnion,
     PlanarDifference,
     PlanarIntersection,
     Connect,
@@ -239,7 +238,7 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 91] = [
+const NAMES: [(&str, Kind); 90] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -303,7 +302,6 @@ const NAMES: [(&str, Kind); 91] = [
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
-    ("PlanarUnion", Kind::PlanarUnion),
     ("PlanarDifference", Kind::PlanarDifference),
     ("PlanarIntersection", Kind::PlanarIntersection),
     ("Connect", Kind::Connect),
@@ -1139,7 +1137,6 @@ impl Kind {
             // NEW (OURS prompts, #1369).
             Kind::CurveBoolean => r.curve_boolean.prompt(),
             // NEW (OURS prompts, #1642-#1644).
-            Kind::PlanarUnion => r.planar_bool.prompt(Planar::Union),
             Kind::PlanarDifference => r.planar_bool.prompt(Planar::Difference),
             Kind::PlanarIntersection => r.planar_bool.prompt(Planar::Intersection),
             // NEW (OURS prompts, #1435, #1432).
@@ -1268,7 +1265,6 @@ impl Kind {
     /// The planar boolean this command runs (#1642-#1644).
     pub(super) fn planar(self) -> Option<Planar> {
         match self {
-            Kind::PlanarUnion => Some(Planar::Union),
             Kind::PlanarDifference => Some(Planar::Difference),
             Kind::PlanarIntersection => Some(Planar::Intersection),
             _ => None,
@@ -1564,10 +1560,6 @@ impl App {
             }
             Kind::RailRevolve if matches!(ids.len(), 1 | 2) => {
                 r.rail_revolve = self.rail_revolve_objects(r.rail_revolve, &ids);
-            }
-            Kind::PlanarUnion if ids.len() > 1 => {
-                self.crv_tool = Some(r);
-                return Some(self.planar_bool_objects(Planar::Union, &ids));
             }
             Kind::PlanarDifference | Kind::PlanarIntersection if !ids.is_empty() => {
                 let op = kind.planar().expect("planar");

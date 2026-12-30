@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 37] = [
+pub(super) const NAMES: [&str; 38] = [
     "Crv2View",
     "Match",
     "OrientCrvToEdge",

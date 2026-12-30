@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! PlanarUnion (#1642), PlanarDifference (#1643) and PlanarIntersection (#1644): 2-D
+//! PlanarDifference (#1643) and PlanarIntersection (#1644): 2-D
 //! booleans of closed coplanar curves. The regions and their exact outlines are
 //! `narwhal_pure_core::curve_regions` (CurveBoolean's arrangement); the region choice is
 //! `Regions::planar`. Every result is built from exact sub-curves of the inputs.
@@ -279,53 +279,6 @@ mod tests {
     const SQUARES: &str = "Rectangle\n0,0,0\n2,2,0\nRectangle\n1,1,0\n3,3,0\n";
 
     #[test]
-    fn planar_union_of_squares_and_circles_is_exact_and_one_undo() {
-        let mut a = drawn(SQUARES);
-        let (n, before) = (steps(&a), all(&a));
-        typed(&mut a, "PlanarUnion\n");
-        assert_eq!(
-            a.curve_tool_prompt().unwrap(),
-            "Select closed planar curves to union. Press Enter when done ( DeleteInput=Yes ):"
-        );
-        typed(&mut a, &format!("{before}\n"));
-        assert_eq!(last(&a), "PlanarUnion: added 1 curve");
-        assert_eq!((a.scene.doc.objects.len(), steps(&a)), (1, n + 1));
-        let u = curve(&a, 0);
-        assert_eq!(spans(&u), 8, "8 segments");
-        assert!((area(&u) - 7.0).abs() < 1e-9, "{}", area(&u));
-        typed(&mut a, "Undo\n");
-        assert_eq!((all(&a), steps(&a)), (before, n));
-
-        let mut a = drawn("Circle\n0,0,0\n1\nCircle\n1,0,0\n1\n");
-        let t = format!("PlanarUnion\n{}\n", all(&a));
-        typed(&mut a, &t);
-        let u = curve(&a, 0);
-        let want = 2.0 * PI - (2.0 * PI / 3.0 - 0.75f64.sqrt());
-        assert!((area(&u) - want).abs() < 1e-5, "{} {want}", area(&u));
-        for p in along(&u) {
-            let (r, s) = (from(&p, 0.0, 0.0), from(&p, 1.0, 0.0));
-            assert!(
-                (r - 1.0).abs() < 1e-9 || (s - 1.0).abs() < 1e-9,
-                "exact arcs: {p:?}"
-            );
-        }
-
-        // Disjoint: both come back as they were; DeleteInput=No keeps the inputs.
-        let mut a = drawn("Circle\n0,0,0\n1\nCircle\n5,0,0\n1\n");
-        let c0 = curve(&a, 0);
-        let t = format!("PlanarUnion\nDeleteInput=No\n{}\n", all(&a));
-        typed(&mut a, &t);
-        assert_eq!(a.scene.doc.objects.len(), 4, "{}", last(&a));
-        assert!(along(&curve(&a, 2))
-            .iter()
-            .chain(&along(&curve(&a, 3)))
-            .all(|p| {
-                (from(p, 0.0, 0.0) - 1.0).abs() < 1e-9 || (from(p, 5.0, 0.0) - 1.0).abs() < 1e-9
-            }));
-        assert!((area(&curve(&a, 2)) - area(&c0)).abs() < 1e-12);
-    }
-
-    #[test]
     fn planar_difference_cuts_an_arc_or_leaves_a_hole() {
         // Square minus an overlapping circle.
         let mut a = drawn("Rectangle\n0,0,0\n2,2,0\nCircle\n2,1,0\n1\n");
@@ -413,13 +366,14 @@ mod tests {
         ] {
             let mut a = drawn(script);
             let (n, before) = (steps(&a), all(&a));
-            typed(&mut a, &format!("PlanarUnion\n{before}\n"));
+            let t = format!("PlanarIntersection\n{}\n{}\n", ids(&a, 0, 1), ids(&a, 1, 2));
+            typed(&mut a, &t);
             assert!(last(&a).contains(message), "{message}: {}", last(&a));
             assert!(last(&a).ends_with("nothing changed"));
             assert_eq!((steps(&a), all(&a)), (n, before));
         }
         let mut a = drawn(SQUARES);
-        typed(&mut a, "PlanarUnion\nDeleteInput=Maybe\n");
+        typed(&mut a, "PlanarDifference\nDeleteInput=Maybe\n");
         assert_eq!(last(&a), "DeleteInput must be Yes or No");
         typed(&mut a, "Esc\n");
         // Preselected: the first set of PlanarDifference.
