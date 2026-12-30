@@ -63,6 +63,7 @@ pub(super) enum HostCmd {
     CopyHole,
     MirrorHole,
     RotateHole,
+    ArrayHolePolar,
     MergeEdge,
     JoinEdge,
     Dir,
@@ -90,6 +91,7 @@ impl HostCmd {
             HostCmd::CopyHole => "CopyHole",
             HostCmd::MirrorHole => "MirrorHole",
             HostCmd::RotateHole => "RotateHole",
+            HostCmd::ArrayHolePolar => "ArrayHolePolar",
             HostCmd::MergeEdge => "MergeEdge",
             HostCmd::JoinEdge => "JoinEdge",
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
@@ -620,6 +622,7 @@ impl App {
             | HostCmd::CopyHole
             | HostCmd::MirrorHole
             | HostCmd::RotateHole
+            | HostCmd::ArrayHolePolar
             | HostCmd::FilletSrf
             | HostCmd::ChamferSrf
             | HostCmd::NetworkSrf
@@ -653,6 +656,7 @@ impl App {
                 | HostCmd::CopyHole
                 | HostCmd::MirrorHole
                 | HostCmd::RotateHole
+                | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
@@ -667,6 +671,7 @@ impl App {
                 | HostCmd::CopyHole
                 | HostCmd::MirrorHole
                 | HostCmd::RotateHole
+                | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf

@@ -28,6 +28,16 @@
 //! keeps proper (non-reflecting) placements. `Copy=Yes` subtracts the moved copies and
 //! keeps the originals (one copy per run). Holes along different directions are refused
 //! (not implemented yet).
+//!
+//! ArrayHolePolar (#1647, NEW, OURS): the picked holes (Enter ends the picking), the
+//! array centre on their face, the number of items (>= 2, the original included; Enter:
+//! 4) and the angle to fill (Enter: 360). Like ArrayPolar, a full turn spaces the items
+//! by angle / count, a partial fill by angle / (count - 1). Each copy is RotateHole's exact
+//! in-plane translation of the tools, subtracted through the recipe and replayed by OCCT.
+//! Before anything changes every copy is measured alone: it must remove exactly the
+//! volume the original holes remove (else it leaves the face or meets another feature),
+//! and all copies together must remove the sum (else copies overlap); refused by name.
+//! Reference points for the angle are not implemented yet.
 use super::{App, Changed};
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -55,8 +65,10 @@ pub(super) struct State {
     pub done: bool,
     /// MirrorHole / RotateHole: Copy=Yes.
     pub copy: bool,
-    /// RotateHole: the typed angle (degrees).
+    /// RotateHole: the typed angle (degrees); ArrayHolePolar: the angle to fill.
     pub angle: Option<f64>,
+    /// ArrayHolePolar: the number of items (the original included).
+    pub count: Option<usize>,
 }
 
 /// One recorded hole tool in a recipe tree.
@@ -494,8 +506,97 @@ fn turn_prompt(name: &str, s: &State) -> String {
     }
 }
 
+/// The prompt of an ArrayHolePolar step.
+fn array_prompt(s: &State) -> String {
+    if s.holes.is_empty() {
+        return "Select the hole to array (click its edge or centre)".into();
+    }
+    if !s.done && s.from.is_none() {
+        return "Select another hole. Press Enter when done".into();
+    }
+    match (s.from, s.count) {
+        (None, _) => "Center of polar array".into(),
+        (Some(_), None) => format!("Number of items <{ARRAY_COUNT}>"),
+        _ => "Angle to fill <360>".into(),
+    }
+}
+
+/// ArrayHolePolar's default number of items (OURS, as ArrayPolar's first default).
+const ARRAY_COUNT: usize = 4;
+
+/// ArrayHolePolar: the rotation angles (degrees) of the copies, the original excluded.
+pub(super) fn array_angles(count: usize, fill: f64) -> Vec<f64> {
+    let full = (fill.abs() - 360.0).abs() <= 1e-9;
+    let step = if full {
+        fill / count as f64
+    } else {
+        fill / (count - 1) as f64
+    };
+    (1..count).map(|i| step * i as f64).collect()
+}
+
+/// ArrayHolePolar's exact result (OCCT; a worker in a live session): the tree minus a
+/// rotated copy of `holes` per angle, each copy checked alone and all together (see the
+/// module doc). Refused by name; nothing changes on a refusal.
+pub(super) fn array_result(
+    old: &str,
+    tree: &Value,
+    ts: &[Tool],
+    holes: &[usize],
+    centre: P3,
+    angles: &[f64],
+) -> Result<Geometry, String> {
+    let (v0, _, tight0) = measure(old)?;
+    let tol = 1e-7 * v0.abs().max(1.0);
+    // The volume the picked holes remove: the tree with them moved far off the solid.
+    let a = common_axis(ts, holes)?;
+    let far = {
+        let t = &ts[holes[0]];
+        let side = if cross(a, [1.0, 0.0, 0.0]).iter().any(|c| c.abs() > 0.1) {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let d = in_plane(side, a);
+        mulv(d, 1e6 * (1.0 + len(t.origin)) / len(d))
+    };
+    let (gone, _, _) = measure(&moved(tree, ts, holes, far)?.to_string())?;
+    let cut = gone - v0;
+    if cut <= tol {
+        return Err("the picked holes cut nothing from the solid".into());
+    }
+    let (mut all_holes, mut all_vs) = (Vec::new(), Vec::new());
+    for (i, deg) in angles.iter().enumerate() {
+        let each = rotate_vectors(ts, holes, centre, *deg)?;
+        let one = copied_each(tree, ts, holes, &each)?;
+        let (v1, _, _) = measure(&one.to_string())?;
+        if ((v0 - v1) - cut).abs() > tol {
+            return Err(format!(
+                "copy {} (at {deg} degrees) would leave the face or meet another hole -- \
+                 notched and merged holes are not implemented yet; nothing changed",
+                i + 2
+            ));
+        }
+        all_holes.extend_from_slice(holes);
+        all_vs.extend(each);
+    }
+    // Every copy is taken from the ORIGINAL tree (its tool paths).
+    let new = copied_each(tree, ts, &all_holes, &all_vs)?.to_string();
+    let (v1, _, tight1) = measure(&new)?;
+    if tight0 && !tight1 {
+        return Err("the result is not airtight; nothing changed".into());
+    }
+    if ((v0 - v1) - cut * angles.len() as f64).abs() > tol * (1 + angles.len()) as f64 {
+        return Err("the copies overlap each other; nothing changed".into());
+    }
+    Ok(Geometry::Solid(crate::exact::Source::Recipe(new)))
+}
+
 /// The prompt of a MoveHole / CopyHole step.
 pub(super) fn prompt(name: &str, s: &State) -> String {
+    if name == "ArrayHolePolar" {
+        return array_prompt(s);
+    }
     if turn_cmd(name) {
         return turn_prompt(name, s);
     }
@@ -548,6 +649,17 @@ impl App {
     /// A point while a MoveHole / CopyHole runs: a hole, the base point or a target.
     pub(super) fn hole_point(&mut self, name: &'static str, solid: &str, q: P3) -> Changed {
         let mut st = self.shapec_hole_state().unwrap_or_default();
+        if name == "ArrayHolePolar" && (st.done || st.from.is_some()) {
+            if st.from.is_none() {
+                st.from = Some(q);
+                self.shapec_hole_set(st);
+            } else {
+                self.hud.cmd.message(format!(
+                    "{name}: a picked point here (reference points): not implemented yet"
+                ));
+            }
+            return self.shapec_reask_quiet();
+        }
         if turn_cmd(name) && (st.done || st.from.is_some()) {
             if st.from.is_none() {
                 st.from = Some(q);
@@ -609,7 +721,21 @@ impl App {
     /// Enter while a MoveHole / CopyHole runs.
     pub(super) fn hole_enter(&mut self, name: &'static str, solid: &str) -> Changed {
         let mut st = self.shapec_hole_state().unwrap_or_default();
-        if turn_cmd(name) && !st.done && st.from.is_none() && !st.holes.is_empty() {
+        if name == "ArrayHolePolar" && st.from.is_some() {
+            if st.count.is_none() {
+                st.count = Some(ARRAY_COUNT);
+                self.shapec_hole_set(st);
+                return self.shapec_reask_quiet();
+            }
+            st.angle = Some(360.0);
+            self.shapec_hole_set(st);
+            return self.hole_commit(name, solid);
+        }
+        if (turn_cmd(name) || name == "ArrayHolePolar")
+            && !st.done
+            && st.from.is_none()
+            && !st.holes.is_empty()
+        {
             st.done = true;
             self.shapec_hole_set(st);
             return self.shapec_reask_quiet();
@@ -624,6 +750,35 @@ impl App {
     /// Copy option and RotateHole's typed angle; anything else is not implemented yet.
     pub(super) fn hole_word(&mut self, name: &'static str, solid: &str, word: &str) -> Changed {
         let mut st = self.shapec_hole_state().unwrap_or_default();
+        if name == "ArrayHolePolar" && st.from.is_some() {
+            let t = word.trim();
+            if st.count.is_none() {
+                match t.parse::<usize>() {
+                    Ok(n) if n >= 2 => {
+                        st.count = Some(n);
+                        self.shapec_hole_set(st);
+                    }
+                    _ => self.hud.cmd.message(format!(
+                        "{name}: the number of items must be a whole number of at least 2"
+                    )),
+                }
+                return self.shapec_reask_quiet();
+            }
+            match t.parse::<f64>() {
+                Ok(d) if d.is_finite() && d != 0.0 && d.abs() <= 360.0 => {
+                    st.angle = Some(d);
+                    self.shapec_hole_set(st);
+                    return self.hole_commit(name, solid);
+                }
+                Ok(_) => {
+                    self.hud.cmd.message(format!(
+                        "{name}: the angle to fill must be non-zero and at most 360"
+                    ));
+                    return self.shapec_reask_quiet();
+                }
+                Err(_) => {}
+            }
+        }
         if turn_cmd(name) {
             let w = word.to_ascii_lowercase();
             let copy = match w.as_str() {
@@ -657,6 +812,9 @@ impl App {
     /// Undo record.
     fn hole_commit(&mut self, name: &'static str, solid: &str) -> Changed {
         let st = self.shapec_hole_state().unwrap_or_default();
+        if name == "ArrayHolePolar" {
+            return self.array_hole_commit(solid, st);
+        }
         let turn = turn_cmd(name);
         let copy = name == "CopyHole" || (turn && st.copy);
         let built = self.hole_tree(solid).and_then(|(old, tree)| {
@@ -723,6 +881,57 @@ impl App {
         };
         let build: super::boolean_bg::Build = Box::new(move || {
             let out = hole_result(copy, &old, new)?;
+            Ok(super::boolean_bg::Built {
+                made: vec![out],
+                remove: vec![solid],
+                color,
+                extra: None,
+                suffix: Some(msg),
+            })
+        });
+        self.shapec_spawn_or_publish(name, build)
+    }
+}
+
+impl App {
+    /// ArrayHolePolar: the copies built and checked (on a worker in a live session),
+    /// committed as ONE Undo record.
+    fn array_hole_commit(&mut self, solid: &str, st: State) -> Changed {
+        let name = "ArrayHolePolar";
+        let (Some(centre), Some(count), Some(fill)) = (st.from, st.count, st.angle) else {
+            return self.shapec_hole_end(format!("{name}: the array is incomplete"));
+        };
+        let angles = array_angles(count, fill);
+        let input = self.hole_tree(solid).and_then(|(old, tree)| {
+            let ts = tools(&tree)?;
+            common_axis(&ts, &st.holes)?;
+            Ok((old, tree, ts))
+        });
+        let (old, tree, ts) = match input {
+            Ok(i) => i,
+            Err(e) => return self.shapec_hole_end(format!("{name}: {e}")),
+        };
+        let holes = st.holes.clone();
+        let n = holes
+            .iter()
+            .filter(|k| ts.get(**k).is_some_and(|t| !t.cone))
+            .count();
+        let color = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == solid)
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        let solid = solid.to_string();
+        let msg = format!(
+            "{name}: {count} items of {n} hole{}, {} cop{} made",
+            if n == 1 { "" } else { "s" },
+            angles.len(),
+            if angles.len() == 1 { "y" } else { "ies" }
+        );
+        let build: super::boolean_bg::Build = Box::new(move || {
+            let out = array_result(&old, &tree, &ts, &holes, centre, &angles)?;
             Ok(super::boolean_bg::Built {
                 made: vec![out],
                 remove: vec![solid],
@@ -860,6 +1069,27 @@ mod tests {
                 .unwrap_err()
                 .contains("not implemented yet")
         );
+    }
+
+    /// ArrayHolePolar spacing: a full turn by angle / count, a partial fill by
+    /// angle / (count - 1); and its prompts.
+    #[test]
+    fn array_hole_polar_angles_and_prompts() {
+        assert_eq!(array_angles(4, 360.0), [90.0, 180.0, 270.0]);
+        assert_eq!(array_angles(3, 180.0), [90.0, 180.0]);
+        assert_eq!(array_angles(2, -360.0), [-180.0]);
+        let mut s = State::default();
+        assert_eq!(
+            prompt("ArrayHolePolar", &s),
+            "Select the hole to array (click its edge or centre)"
+        );
+        s.holes = vec![0];
+        s.done = true;
+        assert_eq!(prompt("ArrayHolePolar", &s), "Center of polar array");
+        s.from = Some([0.0; 3]);
+        assert_eq!(prompt("ArrayHolePolar", &s), "Number of items <4>");
+        s.count = Some(3);
+        assert_eq!(prompt("ArrayHolePolar", &s), "Angle to fill <360>");
     }
 
     #[test]
@@ -1127,5 +1357,104 @@ mod app_tests {
             "{:?}",
             b.hud.cmd.transcript()
         );
+    }
+
+    /// A 30 x 30 x 2 plate with one through hole of radius 1 at (25, 15).
+    fn plate(a: &mut App) {
+        a.ensure_authority().unwrap();
+        solid(a, r#"{"kind":"box","dx":30,"dy":30,"dz":2}"#);
+        a.scene.selected = vec![0];
+        typed(a, "RoundHole\nThrough=Yes\nRadius=1\n25,15,2\n\n");
+        a.scene.selected = vec![0];
+    }
+    fn wall_at(a: &App, x: f64, y: f64) -> bool {
+        // A point 0.5 inside the wall from the hole centre, towards +x.
+        wall_axis(a, [x + 0.5, y, 1.0])
+            .is_some_and(|c| (c[0] - x).abs() < 1e-9 && (c[1] - y).abs() < 1e-9)
+    }
+
+    /// ArrayHolePolar (#1647): count 4 about the plate centre -> 4 holes 90 degrees
+    /// apart, 4 CYLINDER faces, volume the plate minus 4 exact cylinders, ONE Undo record.
+    #[test]
+    fn array_hole_polar_copies_the_exact_hole_around_the_centre() {
+        let mut a = app();
+        plate(&mut a);
+        let (before, n) = (summary(&a), undos(&a));
+        typed(&mut a, "ArrayHolePolar\n25,15,2\n\n15,15,2\n4\n\n");
+        assert!(
+            said(&a, "ArrayHolePolar: 4 items of 1 hole, 3 copies made"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let s = summary(&a);
+        assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 4}), "{s:?}");
+        assert_eq!(s["airtight"], true);
+        let want = 1800.0 - 4.0 * PI * 2.0;
+        let v = s["volume"].as_f64().unwrap();
+        assert!(((v - want) / want).abs() < 1e-9, "{v} {want}");
+        for (x, y) in [(25.0, 15.0), (15.0, 25.0), (5.0, 15.0), (15.0, 5.0)] {
+            assert!(wall_at(&a, x, y), "no hole at {x},{y}");
+        }
+        assert_eq!(undos(&a), n + 1, "ONE Undo record");
+        typed(&mut a, "Undo\n");
+        assert_eq!(summary(&a), before);
+    }
+
+    /// Angle 180 with count 3 -> holes at 0, 90 and 180 degrees (none at 270).
+    #[test]
+    fn array_hole_polar_partial_fill_ends_on_the_angle() {
+        let mut a = app();
+        plate(&mut a);
+        typed(&mut a, "ArrayHolePolar\n25,15,2\n\n15,15,2\n3\n180\n");
+        assert!(
+            said(&a, "ArrayHolePolar: 3 items of 1 hole, 2 copies made"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let s = summary(&a);
+        assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 3}), "{s:?}");
+        for (x, y) in [(25.0, 15.0), (15.0, 25.0), (5.0, 15.0)] {
+            assert!(wall_at(&a, x, y), "no hole at {x},{y}");
+        }
+        assert!(!wall_at(&a, 15.0, 5.0), "a hole at 270 degrees");
+    }
+
+    /// A copy off the face, overlapping copies and a bad count are refused by name;
+    /// nothing changes.
+    #[test]
+    fn array_hole_polar_refusals_change_nothing() {
+        let mut a = app();
+        plate(&mut a);
+        let (before, n) = (summary(&a), undos(&a));
+        // About (5, 15): the copy at 180 degrees is at (-15, 15), off the plate.
+        typed(&mut a, "ArrayHolePolar\n25,15,2\n\n5,15,2\n2\n\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.starts_with("ArrayHolePolar: copy 2 (at 180 degrees) would leave")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((summary(&a), undos(&a)), (before.clone(), n));
+        // About (24, 15), 8 items: neighbours 0.77 apart overlap (radius 1).
+        a.scene.selected = vec![0];
+        typed(&mut a, "ArrayHolePolar\n25,15,2\n\n24,15,2\n1\n8\n\n");
+        assert!(said(
+            &a,
+            "ArrayHolePolar: the number of items must be a whole number of at least 2"
+        ));
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.starts_with("ArrayHolePolar: copy 2")
+                    || l == "ArrayHolePolar: the copies overlap each other; nothing changed"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((summary(&a), undos(&a)), (before, n));
     }
 }

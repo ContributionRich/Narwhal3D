@@ -113,6 +113,7 @@ mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
+mod offset_on_srf;
 mod orient_cam;
 mod parts;
 mod patch;
@@ -1180,6 +1181,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CopyHole",
     "MirrorHole",
     "RotateHole",
+    "ArrayHolePolar",
+    "OffsetCrvOnSrf",
     "ExtendDynamic",
     "Convert",
     "ShowDir",
@@ -1613,6 +1616,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "copyhole",
     "mirrorhole",
     "rotatehole",
+    "arrayholepolar",
+    "offsetcrvonsrf",
     "extenddynamic",
     "convert",
     "showdir",

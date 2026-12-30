@@ -225,6 +225,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("RotateView", "Turn the active view about its target: Left, Right, Up, Down by Angle (6 degrees)."),
     ("Pan", "Move the active view: Left, Right, Up, Down, In, Out."),
     ("RotateHole", "Rotate round holes of a solid about a centre on their face, exactly."),
+    ("ArrayHolePolar", "Copy round holes of a solid around a centre on their face (count and angle to fill), exactly."),
+    ("OffsetCrvOnSrf", "Offset curves lying on a surface by a distance measured on the surface (BothSides)."),
     ("NamedCPlane", "Manage the Named CPlanes list: save the active viewport's construction plane under a name and restore it later. (SaveAs / Restore / Rename / Delete / List / Sort implemented.)"),
     ("NamedView", "Save, restore, rename and delete named views of the active viewport on the command line (-NamedView Save / Restore / Delete / Rename / List)."),
     ("NetworkSrf", "Build one exact NURBS surface through a network of curves crossing in two directions (Gordon surface, passes through every curve)."),
