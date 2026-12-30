@@ -1216,6 +1216,76 @@ fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
     assert_eq!(lookup(&r, &id, "sku").as_deref(), Some("A-2"));
 }
 
+/// #1598: `transform` takes an earlier step's unpublished intermediate, as the schema
+/// advertises, and moves it exactly -- no whole-batch rollback.
+#[test]
+fn transform_takes_an_earlier_step_intermediate() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let s = |id: &str, publish: bool, action: Value| json!({"id":id,"name":id,"publish":publish,"replace":Value::Null,"action":action});
+    let batch = json!({"label":"Wheel","steps":[
+        s("blank", false, json!({"op":"box","origin":[0,0,0],"size":[2,3,4]})),
+        s("moved", true, json!({"op":"transform","source":"blank","translation":[10,0,0],
+            "scale":[1,1,1],"center":[0,0,0],"rotation_degrees":90,"axis":[1,0,0]})),
+    ]});
+    let before = r.doc.undo_count();
+    let done = r.model("inter1", batch, true);
+    assert_eq!(done["is_error"], false, "{done}");
+    assert_eq!(r.doc.undo_count(), before + 1, "one Undo record");
+    let objects = done["output"]["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 1, "{done}");
+    // Rotated 90 degrees about X, then moved +10 in X: y in [-4,0], z in [0,3].
+    let b = objects[0]["bounds"].as_array().unwrap();
+    let near = |v: &Value, w: [f64; 3]| {
+        let v = v.as_array().unwrap();
+        (0..3).all(|i| (v[i].as_f64().unwrap() - w[i]).abs() < 1e-9)
+    };
+    assert!(
+        near(&b[0], [10.0, -4.0, 0.0]) && near(&b[1], [12.0, 0.0, 3.0]),
+        "{b:?}"
+    );
+    assert_eq!(r.objects().len(), 1, "the unpublished blank stays local");
+    // attributes is an in-place edit of a document object: an earlier step is refused
+    // at staging (before any approval), and the schema says UUID only.
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"inter2","batch":{"label":"T","steps":[
+            s("blank", false, json!({"op":"box","origin":[0,0,0],"size":[2,3,4]})),
+            s("tagged", true, json!({"op":"attributes","source":"blank","name":"Tagged"})),
+        ]}}),
+    );
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert_eq!(
+        refused["code"], "attributes_require_existing_replacement",
+        "{refused}"
+    );
+    fn variant<'a>(v: &'a Value, op: &str) -> Option<&'a Value> {
+        if v["properties"]["op"]["const"] == op {
+            return Some(v);
+        }
+        match v {
+            Value::Object(m) => m.values().find_map(|c| variant(c, op)),
+            Value::Array(a) => a.iter().find_map(|c| variant(c, op)),
+            _ => None,
+        }
+    }
+    let schema = narwhal_automation::modeling::schema();
+    let says = |op: &str| {
+        variant(&schema, op).unwrap()["properties"]["source"]["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(says("transform").contains("Earlier step"));
+    assert!(
+        !says("attributes").contains("Earlier step"),
+        "{}",
+        says("attributes")
+    );
+}
+
 fn kinds(v: &Value) -> Vec<String> {
     let events = v["events"].as_array().unwrap();
     events
@@ -2681,7 +2751,7 @@ fn every_advertised_tool_answers_or_is_refused_by_name() {
         let mut r = Rig::new(modeling);
         let mut advertised = reads.clone();
         if modeling {
-            advertised.extend(narwhal_automation::modeling::MCP_MODELING_TOOLS);
+            advertised.extend(narwhal_automation::modeling::mcp_modeling_tools());
         }
         for tool in advertised {
             assert!(
@@ -2798,4 +2868,63 @@ fn inspect_reaches_the_host_inspector_or_is_refused_by_name() {
         r.err("narwhal.inspect", json!({"object_id":id})),
         "application_unavailable"
     );
+}
+
+/// #1597: the capabilities manifest lists exactly the tools the server advertises (one
+/// table: `modeling::mcp_tool_names`), the poll companions included, and an entry is
+/// executable exactly when dispatch serves it: a tool refused as not implemented is
+/// marked so with that code, and an executable one is never refused as unknown,
+/// not allowed or not implemented.
+#[test]
+fn the_manifest_lists_what_is_advertised_and_says_what_dispatch_does() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_automation::capability_manifest::mcp_entry_name;
+    for modeling in [false, true] {
+        let mut r = Rig::new(modeling);
+        let manifest = r.ok("narwhal.capabilities", json!({}));
+        let entries = manifest["entries"].as_array().unwrap().clone();
+        let listed: Vec<String> = entries
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_string())
+            .collect();
+        let advertised: Vec<String> = narwhal_automation::modeling::mcp_tool_names(modeling)
+            .into_iter()
+            .map(mcp_entry_name)
+            .collect();
+        assert_eq!(listed, advertised, "modeling={modeling}");
+        if modeling {
+            for poll in ["narwhal_model_result", "narwhal_model_cancel"] {
+                let e = entries.iter().find(|e| e["name"] == poll).unwrap();
+                assert_eq!(e["executable"], true, "{e}");
+            }
+        }
+        for (entry, tool) in entries
+            .iter()
+            .zip(narwhal_automation::modeling::mcp_tool_names(modeling))
+        {
+            let (kind, v) = r.call(tool, json!({}));
+            let code = if kind == "error" {
+                v.as_str().unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
+            let blockers = entry["blockers"].as_array().unwrap();
+            if code == "tool_not_implemented" {
+                assert_eq!(entry["executable"], false, "{tool}: {entry}");
+                assert!(
+                    blockers.iter().any(|b| b == "tool_not_implemented"),
+                    "{tool}: {entry}"
+                );
+            }
+            if entry["executable"] == true {
+                assert!(
+                    !matches!(code.as_str(), "tool_not_allowed" | "tool_not_implemented")
+                        && !code.contains("Unknown tool"),
+                    "{tool} is executable in the manifest but dispatch says {code}"
+                );
+            }
+        }
+    }
 }

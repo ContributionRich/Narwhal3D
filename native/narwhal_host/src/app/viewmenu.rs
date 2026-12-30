@@ -807,7 +807,7 @@ mod tests {
 
     /// V18 (policy recorded in docs/VIEW_CUBE.md): a cube face click and SetView both
     /// keep the camera target and distance and the selection; the cube face aligns
-    /// the CPlane with the view, SetView keeps the pane's CPlane.
+    /// the CPlane with the view, and SetView World sets that world view's CPlane (#1605).
     #[test]
     fn view_cube_and_set_view_keep_target_scale_and_selection() {
         let mut a = four_views();
@@ -847,8 +847,8 @@ mod tests {
         assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
         assert_eq!(
             c.cplane,
-            crate::camera::CPLANE_RIGHT,
-            "SetView keeps the CPlane"
+            crate::camera::CPLANE_FRONT,
+            "SetView World Front sets the Front CPlane (#1605)"
         );
         assert_eq!(a.scene.views[k].name, "Front");
         assert_eq!(a.scene.selected, [0], "SetView keeps the selection");

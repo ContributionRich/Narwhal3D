@@ -110,7 +110,7 @@ pub const NAMED_VIEWS: [NamedView; 4] = [
 /// The world Bottom, Back and Left views (help SetView World: parallel views of the
 /// opposite sides): Top turned half a turn about world X, Front and Right half a turn
 /// about world Z. DERIVED rotations; OURS: each keeps the CPlane of its opposite view
-/// (SetView keeps the active view's CPlane anyway). Not in [`NAMED_VIEWS`], which lists
+/// (SetView World sets the matching world CPlane, #1605). Not in [`NAMED_VIEWS`], which lists
 /// only the default viewports' views.
 pub const OPPOSITE_VIEWS: [NamedView; 3] = [
     NamedView {

@@ -2868,8 +2868,18 @@ impl App {
         let cam = s.camera_mut();
         let cplane = cam.cplane;
         cam.set_named(v.name);
-        cam.cplane = cplane;
+        // #1605. MEASURED help SetView World: "The named view options control if the
+        // view's projection and construction plane will be reset" (Options > View >
+        // Named views set CPlane / set projection), and for Perspective "the construction
+        // plane always stays as it is". DERIVED: with both on, as the projection already
+        // is here, a world Top/Bottom/Front/Back/Right/Left view takes that world CPlane,
+        // so what is picked in it lies on the plane the view shows.
+        cam.cplane = cplane::WORLD
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(v.name))
+            .map_or(cplane, |(_, p)| *p);
         s.views[s.active].name = v.name.to_string();
+        self.sync_cplane();
         Some(Ok(()))
     }
 
@@ -10951,6 +10961,84 @@ pub(crate) mod tests {
         assert!(hits_down(&a, 5.1, 5.2));
     }
 
+    /// #1605: a view turned to a standard world view (SetView World Front, as the view
+    /// menu and the AI link's narwhal_view do) draws on that view's plane: a Circle,
+    /// Arc, Ellipse, Polygon, Rectangle or Box picked there lies in the world XZ plane,
+    /// and the CPlane every other primitive (Cylinder, Cone, Sphere, Torus, Text) builds
+    /// its frame from is the Front plane.
+    #[test]
+    fn picks_in_a_view_set_to_front_lie_in_the_front_plane() {
+        for (cmd, picks, tail) in [
+            ("Circle", vec![[1.0, 0.0, 2.0], [3.0, 0.0, 2.0]], ""),
+            (
+                "Arc",
+                vec![[1.0, 0.0, 2.0], [3.0, 0.0, 2.0], [1.0, 0.0, 4.0]],
+                "",
+            ),
+            (
+                "Ellipse",
+                vec![[1.0, 0.0, 2.0], [3.0, 0.0, 2.0], [1.0, 0.0, 3.0]],
+                "",
+            ),
+            ("Polygon", vec![[1.0, 0.0, 2.0], [3.0, 0.0, 2.0]], ""),
+            ("Rectangle", vec![[1.0, 0.0, 2.0], [3.0, 0.0, 4.0]], ""),
+            ("Box", vec![[1.0, 0.0, 2.0], [3.0, 0.0, 4.0]], "5\n"),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0; // the Top pane, turned to Front
+            a.sync();
+            typed(&mut a, "SetView World Front\n");
+            assert_eq!(a.scene.views[0].name, "Front");
+            assert_eq!(
+                a.runner.cplane.z,
+                [0.0, -1.0, 0.0],
+                "{cmd}: the Front CPlane"
+            );
+            typed(&mut a, &format!("{cmd}\n"));
+            for p in picks {
+                let cam = a.scene.views[0].camera;
+                let (x, y) = snap::project(&cam, p).unwrap();
+                a.cursor(x, y);
+                a.click(x, y);
+            }
+            typed(&mut a, tail);
+            let o = a
+                .scene
+                .doc
+                .objects
+                .last()
+                .unwrap_or_else(|| panic!("{cmd}: nothing made {:?}", a.hud.cmd.transcript()));
+            let cvs: Vec<f64> = match &o.geometry {
+                Geometry::Curve(c) => c.cvs.clone(),
+                Geometry::Brep { faces, .. } => {
+                    faces.iter().flat_map(|f| f.surface.cvs.clone()).collect()
+                }
+                other => panic!("{cmd}: {other:?}"),
+            };
+            // Curves: every control point on y = 0; the Box: its picked base on y = 0,
+            // extruded along the Front CPlane's Z (world -Y) by the typed height.
+            let ys: Vec<f64> = cvs.chunks(4).map(|h| h[1] / h[3]).collect();
+            if cmd == "Box" {
+                let (lo, hi) = ys
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(*y), h.max(*y)));
+                assert!(lo.abs() < 1e-9 || hi.abs() < 1e-9, "{cmd}: {ys:?}");
+                assert!(
+                    ((hi - lo) - 5.0).abs() < 1e-9,
+                    "{cmd}: height along Y {ys:?}"
+                );
+            } else {
+                assert!(ys.iter().all(|y| y.abs() < 1e-9), "{cmd}: {ys:?}");
+            }
+        }
+        // Perspective keeps the CPlane (help SetView: "the construction plane always stays").
+        let mut a = four_views();
+        a.scene.active = 2;
+        a.sync();
+        typed(&mut a, "SetView World Perspective\n");
+        assert_eq!(a.scene.views[2].camera.cplane, crate::camera::CPLANE_FRONT);
+    }
+
     pub(super) fn four_views() -> App {
         let mut a = app();
         typed(&mut a, "MaxViewport\n");
@@ -11102,7 +11190,7 @@ pub(crate) mod tests {
             crate::camera::CPLANE_FRONT,
             "the CPlane stays"
         );
-        // Bottom/Back/Left: parallel views from the opposite side; the CPlane stays.
+        // Bottom/Back/Left: parallel views from the opposite side, with their world CPlanes.
         let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
         for (name, right, up, eye) in [
             (
@@ -11118,7 +11206,9 @@ pub(crate) mod tests {
             let v = &a.scene.views[2];
             assert_eq!(v.name, name);
             assert!(v.camera.parallel, "{name} is parallel");
-            assert_eq!(v.camera.cplane, crate::camera::CPLANE_FRONT, "{name}");
+            // #1605: a world standard view takes that world CPlane.
+            let world = cplane::WORLD.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert_eq!(v.camera.cplane, world, "{name}");
             let [r, u, e] = v.camera.view_axes();
             assert!(
                 near(r, right) && near(u, up) && near(e, eye),
@@ -11132,7 +11222,7 @@ pub(crate) mod tests {
             last(&a)
         );
         // World Bottom / Back / Left: parallel, looking along +Z / -Y / +X, with the
-        // screen's right along +X / -X / -Y; the CPlane stays.
+        // screen's right along +X / -X / -Y; each takes its world CPlane (#1605).
         for (name, fwd, right) in [
             ("Bottom", [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
             ("Back", [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]),
@@ -11142,7 +11232,9 @@ pub(crate) mod tests {
             let v = &a.scene.views[2];
             assert_eq!(v.name, name);
             assert!(v.camera.parallel, "{name}");
-            assert_eq!(v.camera.cplane, crate::camera::CPLANE_FRONT, "{name}");
+            // #1605: a world standard view takes that world CPlane.
+            let world = cplane::WORLD.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert_eq!(v.camera.cplane, world, "{name}");
             let (f, r) = (v.camera.forward(), v.camera.view_axes()[0]);
             for k in 0..3 {
                 assert!((f[k] - fwd[k]).abs() < 1e-9, "{name} forward {f:?}");

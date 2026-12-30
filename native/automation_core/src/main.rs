@@ -116,156 +116,7 @@ fn tool_list_for(modeling: bool) -> Vec<Tool> {
         ),
     );
     if modeling {
-        for (name, description) in [
-            (
-                "narwhal.capture_view",
-                "Request one small JPEG snapshot of the active viewport. Every request needs separate one-use LOCAL image-sharing consent, even with chat Build enabled. No desktop, other panes, paths or URLs. Poll capture_view_result with the original request_id; never replay. A display image does not verify geometry validity.",
-            ),
-            (
-                "narwhal.capture_view_result",
-                "Poll the native canonical viewport-image outcome for an existing request_id. Pending or timeout is not image consent; never infer approval or geometry validity from a display image.",
-            ),
-            (
-                "narwhal.export",
-                "Request export of explicit UUIDs to STEP or 3dm. Every request needs a LOCAL new-destination file-picker choice, even with chat Build enabled. No paths or overwrites accepted. Poll export_result after staging; never retry a write after timeout.",
-            ),
-            (
-                "narwhal.export_result",
-                "Poll the native canonical export outcome for an existing request_id. A pending state or timeout is not export success; no destination path is disclosed.",
-            ),
-            (
-                "narwhal.save",
-                "Save the active document to its current file path after per-call local confirmation. Refused by name for an untitled document. No paths, filenames, directories, or URLs are accepted; canceling applies nothing. Poll file_action_result with the original request_id.",
-            ),
-            (
-                "narwhal.save_as",
-                "Save the active document to a destination chosen locally by the user via the file picker on every call. No paths, filenames, directories, or URLs are accepted; canceling applies nothing. Poll file_action_result with the original request_id.",
-            ),
-            (
-                "narwhal.open",
-                "Open a document chosen locally by the user via the file picker on every call. If the current document has unsaved changes, the application's normal unsaved-changes prompt runs first and never discards edits silently. No paths, filenames, directories, or URLs are accepted; canceling applies nothing. Poll file_action_result with the original request_id.",
-            ),
-            (
-                "narwhal.import",
-                "Import geometry from a file chosen locally by the user via the file picker on every call into the active document. No paths, filenames, directories, or URLs are accepted; canceling applies nothing. Poll file_action_result with the original request_id.",
-            ),
-            (
-                "narwhal.file_action_result",
-                "Poll the native canonical save/save_as/open/import outcome for an existing request_id. Bounded and redacted; never discloses filesystem paths.",
-            ),
-            (
-                "narwhal.curve_samples",
-                "Read bounded actual curve points/tangents/curvature and control-point count over a normalized parameter interval. No geometry change; not a Rebuild command.",
-            ),
-            (
-                "narwhal.compare_curves",
-                "Compare two curves using bidirectional sampled point-to-exact-curve distances. Approximate sampled maximum, NOT a certified global tolerance. No geometry change.",
-            ),
-            (
-                "narwhal.surface_net_variation",
-                "OURS: Author a reviewable untrimmed NURBS surface control-net variation draft (<=8x8, degree 1-3) from explicit homogeneous control points [x*w,y*w,z*w,w], full knot vectors, bounded Cartesian deltas, and preserve_boundary. Draft-only: never modifies the document, alters mesh vertices, or claims G2 continuity, airtightness, or automatic aesthetic improvement. Separate normal narwhal.model review/build is required to publish.",
-            ),
-            (
-                "narwhal.reconcile_resume",
-                "Read-only reconciliation report comparing a stale resume capsule's retained object IDs and historical receipts against explicitly authorized current reads. Never bypasses resume refusal or carries authority.",
-            ),
-            (
-                "narwhal.compare_candidates",
-                "Compare two strictly validated modeling batches without executing, staging, or approving either. Returns per-step field changes, references, and published/replaced UUID sets. Syntactic equality never claims geometric equivalence.",
-            ),
-            (
-                "narwhal.curve_detail_page",
-                "Read a bounded page of homogeneous control points or openNURBS knots (omitting two superfluous end knots) for an existing curve, including curves above the 64-point single-shot inspection cap. Subsequent pages require the matching per-object revision_token. Read-only; zero Undo entries.",
-            ),
-            (
-                "narwhal.surface_samples",
-                "Read bounded exact surface points, raw partial derivatives dP/du and dP/dv, separately normalized unit U/V tangents, and oriented unit normals at up to 32 normalized (u,v) pairs on a single untrimmed exact surface. No geometry change.",
-            ),
-            (
-                "narwhal.section_curve_family",
-                "Compile 2..8 section curves specified by explicit homogeneous control rows, shared degree and openNURBS knot vector, plus section translations into a draft narwhal.model Batch. Draft only: never approves, stages or publishes.",
-            ),
-            (
-                "narwhal.loft_input_report",
-                "Read-only loft preparation report for 2..16 explicit curve UUIDs in owner-specified order with endpoints, closure, degree, and bounded sample orientation evidence. Never auto-reverses, reorders, moves seams, or runs a loft.",
-            ),
-            (
-                "narwhal.rail_pipe_design",
-                "Compile a draft rail-and-pipe modeling packet from an explicit cubic NURBS or Hermite endpoint/handle rail with constant radius and explicit cap intent. Draft-only: no geometry change, no approval or ticket granted.",
-            ),
-            (
-                "narwhal.frame",
-                "Select and frame explicit existing UUIDs together in the active viewport. Selection/view side effects only, no document mutation. Hidden or unavailable display targets are refused.",
-            ),
-            (
-                "narwhal.view",
-                "Set the active viewport to a standard view, existing named view, projection (perspective or parallel), or display mode. Changes viewport state only; never mutates document geometry or Undo. Unknown named views or display modes are refused by name.",
-            ),
-            (
-                "narwhal.select",
-                "Set, add to, or remove from the whole-object selection using explicit UUIDs without moving the camera or mutating document geometry. Never uses display names or expands groups. Requires expected_selection_ids as a non-authoritative locally read ordered selection snapshot guard.",
-            ),
-            (
-                "narwhal.show_panel",
-                "Bring an existing panel or tab forward by known panel_id and optional tab_id. View-only: no layout rearranging, no viewport splitting, zero Undo records, and no document revision change. Unknown panel or tab IDs are refused.",
-            ),
-            (
-                "narwhal.measure",
-                "Measure exact shape distance between two analytic solid/surface UUIDs in document units; never proxy meshes. Touching does not establish a unified solid.",
-            ),
-            (
-                "narwhal.clearance_report",
-                "Measure exact minimum distances for up to 16 distinct object UUID pairs against a clearance threshold in document units; never proxy meshes. Zero denotes touching/overlapping, never a unified solid.",
-            ),
-            (
-                "narwhal.model",
-                "Stage a typed exact-CAD batch for local human review. Returns pending; never authorizes itself. Unique request_id is mandatory; retries must poll model_result, never replay mutations.",
-            ),
-            (
-                "narwhal.revolved_profile_design",
-                "Compile explicit dimensioned cubic meridian into an exact reviewed revolution with preserved source derivation. Poll model_result with original request_id; never infer solid validity.",
-            ),
-            (
-                "narwhal.model_result",
-                "Poll the canonical pending/final result by request_id. Errors include rollback/unknown outcomes; never infer completion from timeout.",
-            ),
-            (
-                "narwhal.model_cancel",
-                "Cancel this MCP session's pending local modeling review by request_id before it is consumed. Returns cancelled when stopped before publication, or too_late/poll_result if already consumed or finished; never interrupts kernel execution or rolls back applied changes.",
-            ),
-            (
-                "narwhal.negative_space_design",
-                "Compile 1-8 explicit world-Z cylindrical cutters in an existing analytic solid into a reviewable exact Boolean Difference batch staged for local human approval. Poll narwhal.model_result with the original request_id; never replay mutations.",
-            ),
-            (
-                "narwhal.inspect",
-                "Measure current exact geometry by UUID: bounds, closure, planarity, solid/airtightness and volume.",
-            ),
-            (
-                "narwhal.receipt_timeline",
-                "Read the bounded last-32-event native lifecycle receipt timeline for the current conversation, separating staged/reviewed/unconfirmed intent from publisher-confirmed effects and historical export outcomes. Read-only; no paths, images, or live authority.",
-            ),
-            (
-                "narwhal.pinned_read",
-                "Open, page through, or close a bounded session-local object-context read pin over at most 64 explicit UUIDs with document-equality checks and stale-pin refusal.",
-            ),
-            (
-                "narwhal.recipe_lineage",
-                "Read a bounded, redacted exact recipe lineage summary by UUID: known kind tree, operation nesting, normalized transform annotation and current exactness status. Explanatory provenance only, not proof of replayability.",
-            ),
-            (
-                "narwhal.draft",
-                "Create, fork, compare-and-swap update, inspect, list, or discard session-owned immutable-revision modeling batch drafts (up to 8 drafts, 48 KiB each). Never stages, approves, or mutates document geometry; submit the retrieved Batch explicitly to narwhal.model.",
-            ),
-            (
-                "narwhal.parameter_template",
-                "Author or update a question-bearing draft modeling template with up to 16 typed numeric or explicit enum-choice slots bound to allowlisted Action fields. Explicit document units only; never guesses defaults or carries approval/execution authority.",
-            ),
-            (
-                "narwhal.parameter_answers",
-                "Bind explicit typed user answers to a draft parameter template at its current template_revision and explicit document units. Produces an ordinary Batch only when all required slots are answered; never approves or executes modeling.",
-            ),
-        ] {
+        for (name, description) in narwhal_automation::modeling::MCP_MODELING_TOOL_TABLE {
             tools.push(
                 Tool::new(
                     name,
@@ -1050,15 +901,24 @@ mod tests {
             .map(|t| t.name.to_string())
             .filter(|n| !reads.contains(n))
             .collect();
-        let shared: BTreeSet<String> = narwhal_automation::modeling::MCP_MODELING_TOOLS
-            .iter()
-            .map(|s| s.to_string())
+        let shared: BTreeSet<String> = narwhal_automation::modeling::mcp_modeling_tools()
+            .map(str::to_string)
             .collect();
         assert_eq!(extra, shared);
         assert_eq!(
             shared.len(),
-            narwhal_automation::modeling::MCP_MODELING_TOOLS.len()
+            narwhal_automation::modeling::MCP_MODELING_TOOL_TABLE.len()
         );
+        for modeling in [false, true] {
+            let listed: Vec<String> = tool_list_for(modeling)
+                .iter()
+                .map(|t| t.name.to_string())
+                .collect();
+            assert_eq!(
+                listed,
+                narwhal_automation::modeling::mcp_tool_names(modeling)
+            );
+        }
     }
 
     #[test]

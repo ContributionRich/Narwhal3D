@@ -311,9 +311,60 @@ fn knot_conventions(modeling_schema: &Value) -> Value {
 
 const SCOPE_BLOCKER: &str = "modeling_reader_not_opted_in";
 
-/// Build the manifest for one actual reader session. Unknown
-/// `expected_version` refuses instead of returning a downgraded manifest.
+/// Build the in-app agent's manifest for one actual reader session: one entry per tool of
+/// `catalog::agent_definitions`. Unknown `expected_version` refuses instead of returning a
+/// downgraded manifest.
 pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
+    let tools = crate::catalog::agent_definitions()
+        .into_iter()
+        .map(|t| (t.name, t.parameters))
+        .collect();
+    manifest_of(request, tools)
+}
+
+/// The external MCP server's manifest (#1597): one entry per tool the server advertises
+/// in the scope -- `modeling::mcp_tool_names`, the same table `tools/list` and a host's
+/// admission come from -- named `narwhal_<tool>`, with the schema `tools/list` gives it.
+/// A poll companion (`*_result`, `model_cancel`) is admitted exactly when the tool it
+/// polls is.
+pub fn mcp_manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
+    let modeling = request.scope == ReaderScope::Modeling;
+    let tools = crate::modeling::mcp_tool_names(modeling)
+        .into_iter()
+        .map(|name| {
+            let schema = if name == MCP_TOOL_NAME {
+                schema()
+            } else if crate::catalog::READS.iter().any(|(n, _, _)| *n == name) {
+                crate::catalog::schema(name)
+            } else {
+                crate::modeling::mcp_schema(name)
+            };
+            (mcp_entry_name(name), schema)
+        })
+        .collect();
+    manifest_of(request, tools)
+}
+
+/// `narwhal.model_result` -> `narwhal_model_result`: the name an entry carries.
+pub fn mcp_entry_name(mcp_name: &str) -> String {
+    mcp_name.replacen('.', "_", 1)
+}
+
+/// The tool a poll companion belongs to: it is admitted exactly when that tool is.
+fn polled_tool(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "narwhal_model_result" | "narwhal_model_cancel" => "narwhal_model",
+        "narwhal_capture_view_result" => "narwhal_capture_view",
+        "narwhal_export_result" => "narwhal_export",
+        "narwhal_file_action_result" => "narwhal_save",
+        _ => return None,
+    })
+}
+
+fn manifest_of(
+    request: &ManifestRequest,
+    tools: Vec<(String, Value)>,
+) -> Result<Value, &'static str> {
     if request.expected_version.is_some_and(|v| v != VERSION) {
         return Err(UNSUPPORTED_VERSION);
     }
@@ -325,198 +376,204 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
     let mut blockers: BTreeSet<String> = BTreeSet::new();
     let mut modeling_available = false;
     let mut entries = Vec::new();
-    for tool in crate::catalog::agent_definitions() {
+    for (name, parameters) in tools {
+        let companion = polled_tool(&name);
+        let rule = companion.unwrap_or(name.as_str());
         // (host_admitted, entry blockers, requires_local_review, kernel_refusal_possible)
-        let (admitted, tool_blockers, requires_review, kernel_refusal_possible) =
-            match tool.name.as_str() {
-                "narwhal_model" => {
-                    let tool_blockers = if !modeling_scope {
-                        scope_blocker()
-                    } else if !request.hooks.modeling_review {
-                        vec!["host_modeling_review_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
+        let (admitted, tool_blockers, requires_review, kernel_refusal_possible) = match rule {
+            "narwhal_model" => {
+                let tool_blockers = if !modeling_scope {
+                    scope_blocker()
+                } else if !request.hooks.modeling_review {
+                    vec!["host_modeling_review_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                (
+                    tool_blockers.is_empty(),
+                    tool_blockers,
+                    local_review_required,
+                    true,
+                )
+            }
+            "narwhal_export" => {
+                let tool_blockers = if !modeling_scope {
+                    scope_blocker()
+                } else if !request.hooks.export_destination {
+                    vec!["host_export_destination_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                // A NEW local destination choice is required on every
+                // export call, independent of modeling review mode.
+                (
+                    tool_blockers.is_empty(),
+                    tool_blockers,
+                    modeling_scope,
+                    false,
+                )
+            }
+            "narwhal_save" | "narwhal_save_as" | "narwhal_open" | "narwhal_import" => {
+                let tool_blockers = if !modeling_scope {
+                    scope_blocker()
+                } else if !request.hooks.file_actions {
+                    vec!["host_file_action_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                let kernel = matches!(rule, "narwhal_open" | "narwhal_import");
+                // Per-call local confirmation / file-picker consent is
+                // always required regardless of modeling Build mode.
+                (
+                    tool_blockers.is_empty(),
+                    tool_blockers,
+                    modeling_scope,
+                    kernel,
+                )
+            }
+            "narwhal_capture_view" => {
+                let tool_blockers = if !modeling_scope {
+                    scope_blocker()
+                } else if !request.hooks.viewport_capture {
+                    vec!["host_viewport_capture_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                // Separate one-use local image-sharing consent per call.
+                (
+                    tool_blockers.is_empty(),
+                    tool_blockers,
+                    modeling_scope,
+                    false,
+                )
+            }
+            "narwhal_frame" | "narwhal_view" => {
+                let tool_blockers = if !modeling_scope {
+                    scope_blocker()
+                } else if !request.hooks.frame_view {
+                    vec!["host_frame_view_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                (tool_blockers.is_empty(), tool_blockers, false, false)
+            }
+            "narwhal_ui_state" => {
+                let tool_blockers = if !request.hooks.ui_state {
+                    vec!["host_ui_state_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                (tool_blockers.is_empty(), tool_blockers, false, false)
+            }
+            "narwhal_history" | "narwhal_object_attributes" => {
+                let (served, blocker) = if rule == "narwhal_history" {
+                    (request.hooks.history, "host_history_hook_unavailable")
+                } else {
                     (
-                        tool_blockers.is_empty(),
-                        tool_blockers,
-                        local_review_required,
-                        true,
+                        request.hooks.object_attributes,
+                        "host_object_attributes_hook_unavailable",
                     )
-                }
-                "narwhal_export" => {
-                    let tool_blockers = if !modeling_scope {
-                        scope_blocker()
-                    } else if !request.hooks.export_destination {
-                        vec!["host_export_destination_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
-                    // A NEW local destination choice is required on every
-                    // export call, independent of modeling review mode.
-                    (
-                        tool_blockers.is_empty(),
-                        tool_blockers,
-                        modeling_scope,
-                        false,
-                    )
-                }
-                "narwhal_save" | "narwhal_save_as" | "narwhal_open" | "narwhal_import" => {
-                    let tool_blockers = if !modeling_scope {
-                        scope_blocker()
-                    } else if !request.hooks.file_actions {
-                        vec!["host_file_action_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
-                    let kernel = matches!(tool.name.as_str(), "narwhal_open" | "narwhal_import");
-                    // Per-call local confirmation / file-picker consent is
-                    // always required regardless of modeling Build mode.
-                    (
-                        tool_blockers.is_empty(),
-                        tool_blockers,
-                        modeling_scope,
-                        kernel,
-                    )
-                }
-                "narwhal_capture_view" => {
-                    let tool_blockers = if !modeling_scope {
-                        scope_blocker()
-                    } else if !request.hooks.viewport_capture {
-                        vec!["host_viewport_capture_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
-                    // Separate one-use local image-sharing consent per call.
-                    (
-                        tool_blockers.is_empty(),
-                        tool_blockers,
-                        modeling_scope,
-                        false,
-                    )
-                }
-                "narwhal_frame" | "narwhal_view" => {
-                    let tool_blockers = if !modeling_scope {
-                        scope_blocker()
-                    } else if !request.hooks.frame_view {
-                        vec!["host_frame_view_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
-                    (tool_blockers.is_empty(), tool_blockers, false, false)
-                }
-                "narwhal_ui_state" => {
-                    let tool_blockers = if !request.hooks.ui_state {
-                        vec!["host_ui_state_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
-                    (tool_blockers.is_empty(), tool_blockers, false, false)
-                }
-                "narwhal_history" | "narwhal_object_attributes" => {
-                    let (served, blocker) = if tool.name == "narwhal_history" {
-                        (request.hooks.history, "host_history_hook_unavailable")
-                    } else {
-                        (
-                            request.hooks.object_attributes,
-                            "host_object_attributes_hook_unavailable",
-                        )
-                    };
-                    let tool_blockers = if served {
-                        Vec::new()
-                    } else {
-                        vec![blocker.to_string()]
-                    };
-                    (served, tool_blockers, false, false)
-                }
-                "narwhal_sub_objects" => {
-                    let tool_blockers = if request.hooks.sub_objects {
-                        Vec::new()
-                    } else {
-                        vec!["host_sub_objects_hook_unavailable".to_string()]
-                    };
-                    (request.hooks.sub_objects, tool_blockers, false, false)
-                }
-                "narwhal_blocks" | "narwhal_block_instances" => {
-                    let tool_blockers = if request.hooks.blocks {
-                        Vec::new()
-                    } else {
-                        vec!["host_blocks_hook_unavailable".to_string()]
-                    };
-                    (request.hooks.blocks, tool_blockers, false, false)
-                }
-                "narwhal_events_since" | "narwhal_events_wait" => {
-                    let tool_blockers = if request.hooks.events {
-                        Vec::new()
-                    } else {
-                        vec!["host_events_hook_unavailable".to_string()]
-                    };
-                    (request.hooks.events, tool_blockers, false, false)
-                }
-                "narwhal_show_panel" => {
-                    let tool_blockers = if !modeling_scope {
-                        scope_blocker()
-                    } else if !request.hooks.show_panel {
-                        vec!["host_show_panel_hook_unavailable".to_string()]
-                    } else {
-                        Vec::new()
-                    };
-                    (tool_blockers.is_empty(), tool_blockers, false, false)
-                }
-                "narwhal_inspect"
-                | "narwhal_measure"
-                | "narwhal_curve_samples"
-                | "narwhal_compare_curves" => {
-                    let tool_blockers = if modeling_scope {
-                        Vec::new()
-                    } else {
-                        scope_blocker()
-                    };
-                    let kernel =
-                        matches!(tool.name.as_str(), "narwhal_inspect" | "narwhal_measure");
-                    (tool_blockers.is_empty(), tool_blockers, false, kernel)
-                }
-                "narwhal_workspace" => {
-                    // Executable in both MetadataOnly and Modeling scopes; when
-                    // no viewport or UI snapshot exists, the response keeps the
-                    // missing fields explicitly unavailable instead of fabricating
-                    // a default World Top plane or fake view.
-                    (true, Vec::new(), false, false)
-                }
-                name if crate::catalog::canonical(name).is_some() || name == TOOL_NAME => {
-                    (true, Vec::new(), false, false)
-                }
-                // New modeling-reader tools are never metadata opt-in by default.
-                _ => {
-                    let denied = if modeling_scope {
-                        Vec::new()
-                    } else {
-                        scope_blocker()
-                    };
-                    (denied.is_empty(), denied, false, false)
-                }
-            };
+                };
+                let tool_blockers = if served {
+                    Vec::new()
+                } else {
+                    vec![blocker.to_string()]
+                };
+                (served, tool_blockers, false, false)
+            }
+            "narwhal_sub_objects" => {
+                let tool_blockers = if request.hooks.sub_objects {
+                    Vec::new()
+                } else {
+                    vec!["host_sub_objects_hook_unavailable".to_string()]
+                };
+                (request.hooks.sub_objects, tool_blockers, false, false)
+            }
+            "narwhal_blocks" | "narwhal_block_instances" => {
+                let tool_blockers = if request.hooks.blocks {
+                    Vec::new()
+                } else {
+                    vec!["host_blocks_hook_unavailable".to_string()]
+                };
+                (request.hooks.blocks, tool_blockers, false, false)
+            }
+            "narwhal_events_since" | "narwhal_events_wait" => {
+                let tool_blockers = if request.hooks.events {
+                    Vec::new()
+                } else {
+                    vec!["host_events_hook_unavailable".to_string()]
+                };
+                (request.hooks.events, tool_blockers, false, false)
+            }
+            "narwhal_show_panel" => {
+                let tool_blockers = if !modeling_scope {
+                    scope_blocker()
+                } else if !request.hooks.show_panel {
+                    vec!["host_show_panel_hook_unavailable".to_string()]
+                } else {
+                    Vec::new()
+                };
+                (tool_blockers.is_empty(), tool_blockers, false, false)
+            }
+            "narwhal_inspect"
+            | "narwhal_measure"
+            | "narwhal_curve_samples"
+            | "narwhal_compare_curves" => {
+                let tool_blockers = if modeling_scope {
+                    Vec::new()
+                } else {
+                    scope_blocker()
+                };
+                let kernel = matches!(rule, "narwhal_inspect" | "narwhal_measure");
+                (tool_blockers.is_empty(), tool_blockers, false, kernel)
+            }
+            "narwhal_workspace" => {
+                // Executable in both MetadataOnly and Modeling scopes; when
+                // no viewport or UI snapshot exists, the response keeps the
+                // missing fields explicitly unavailable instead of fabricating
+                // a default World Top plane or fake view.
+                (true, Vec::new(), false, false)
+            }
+            name if crate::catalog::canonical(name).is_some() || name == TOOL_NAME => {
+                (true, Vec::new(), false, false)
+            }
+            // New modeling-reader tools are never metadata opt-in by default.
+            _ => {
+                let denied = if modeling_scope {
+                    Vec::new()
+                } else {
+                    scope_blocker()
+                };
+                (denied.is_empty(), denied, false, false)
+            }
+        };
+        // A poll or cancel never needs a review or the kernel of its own.
+        let (requires_review, kernel_refusal_possible) = if companion.is_some() {
+            (false, false)
+        } else {
+            (requires_review, kernel_refusal_possible)
+        };
         for blocker in &tool_blockers {
             blockers.insert(blocker.clone());
         }
         let executable = admitted && tool_blockers.is_empty();
-        if tool.name == "narwhal_model" {
+        if name == "narwhal_model" {
             modeling_available = executable;
         }
         let mut entry = json!({
-            "name": tool.name,
+            "name": name,
             "catalog_available": true,
             "host_admitted": admitted,
             "executable": executable,
             "requires_local_review": requires_review,
             "kernel_refusal_possible": kernel_refusal_possible,
             "blockers": tool_blockers,
-            "schema": tool.parameters,
+            "schema": parameters,
         });
-        if tool.name == "narwhal_commands" {
+        if name == "narwhal_commands" {
             entry["read_only"] = json!(true);
         }
-        if tool.name == "narwhal_model" {
+        if name == "narwhal_model" {
             entry["action_variants"] = json!(action_variants(
                 &modeling_schema,
                 executable,

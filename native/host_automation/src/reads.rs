@@ -329,7 +329,7 @@ pub(crate) fn read(
             // MEASURED: the metadata reader projects the metadata_only manifest; the
             // modeling reader reports the modeling scope with the hooks it observed.
             use narwhal_automation::capability_manifest::{
-                HostHooks, ManifestRequest, ReaderScope, manifest,
+                HostHooks, ManifestRequest, ReaderScope, mcp_entry_name, mcp_manifest,
             };
             let modeling = auto.modeling_enabled();
             let request = ManifestRequest {
@@ -339,13 +339,14 @@ pub(crate) fn read(
                     ReaderScope::MetadataOnly
                 },
                 hooks: if modeling {
-                    // OBSERVED by this host: the approval card exists; export, capture and
-                    // frame are not served here yet, so they stay unavailable (named blockers).
+                    // OBSERVED by this host: the approval card exists and narwhal.view is
+                    // served; export and capture are not (named blockers). A tool this host
+                    // does not implement is blocked below by the same test dispatch uses.
                     HostHooks {
                         modeling_review: true,
                         export_destination: false,
                         viewport_capture: false,
-                        frame_view: false,
+                        frame_view: true,
                         // OBSERVED: this host serves narwhal.ui_state and narwhal.show_panel.
                         ui_state: true,
                         history: true,
@@ -354,8 +355,9 @@ pub(crate) fn read(
                         blocks: true,
                         events: true,
                         show_panel: true,
-                        // Save/open/import (PR #1160) are not served by this host yet.
-                        file_actions: false,
+                        // narwhal.save is served (#1047); save_as/open/import are blocked
+                        // below as not implemented.
+                        file_actions: true,
                     }
                 } else {
                     // These reads are served in every scope.
@@ -374,13 +376,40 @@ pub(crate) fn read(
                     .and_then(Value::as_u64)
                     .map(|v| v as u32),
             };
-            manifest(&request).map_err(|code| {
+            let mut out = mcp_manifest(&request).map_err(|code| {
                 if code == "capability_manifest_unsupported_version" {
                     code
                 } else {
                     "read_failed"
                 }
-            })
+            })?;
+            // #1597: a tool this host admits only to refuse by name is not executable, and
+            // says why with the code dispatch answers.
+            let unimplemented: Vec<String> = auto
+                .tools()
+                .iter()
+                .filter(|t| auto.refuses_as_unimplemented(t))
+                .map(|t| mcp_entry_name(t))
+                .collect();
+            let mut any = false;
+            for entry in out["entries"].as_array_mut().into_iter().flatten() {
+                if entry["name"]
+                    .as_str()
+                    .is_some_and(|n| unimplemented.iter().any(|u| u == n))
+                {
+                    entry["executable"] = json!(false);
+                    if let Some(b) = entry["blockers"].as_array_mut() {
+                        b.push(json!("tool_not_implemented"));
+                    }
+                    any = true;
+                }
+            }
+            if any && let Some(b) = out["blockers"].as_array_mut() {
+                b.push(json!("tool_not_implemented"));
+                b.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+                b.dedup();
+            }
+            Ok(out)
         }
         "narwhal.application_info" => Ok(json!({
             "application_version": auto.version(),
