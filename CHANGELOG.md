@@ -2,6 +2,14 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.
+- **SetView:** the standard world views keep the construction plane's origin and set only its axes.
+- **Prompts:** Move, Scale and Mirror show the options of each step; Scale offers <1>; a two-point Mirror line of zero length is ignored silently; Circle Tangent offers FromFirstPoint at the second prompt; FillMeshHole prompts and messages are clearer.
+- **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
+- **Fix:** closing the window while the display was still building no longer crashes on exit.
+
 ## 0.5.1
 
 Released 2026-12-29. A quick fix release on top of 0.5.0.
