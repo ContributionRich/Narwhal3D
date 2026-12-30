@@ -497,3 +497,25 @@ fn esc_at_any_phase_cancels_without_an_effect() {
     assert!(r.effect.is_none());
     assert_eq!(d.input(Input::Enter).unwrap_err(), Error::Closed);
 }
+
+/// MEASURED (live): with boundaries x=20 and x=30 the end goes to the NEAREST boundary
+/// beyond it (15 -> 20); extending again from that touching end goes to the NEXT one (-> 30),
+/// and the result is still one curve.
+#[test]
+fn several_boundaries_take_the_nearest_beyond_the_end_then_the_next() {
+    for (from, to) in [(15.0, 20.0), (20.0, 30.0)] {
+        let (mut d, _) = Drive::new();
+        d.pick(line_curve("B20", [20.0, -5.0, 0.0], [20.0, 5.0, 0.0]), None);
+        d.pick(line_curve("B30", [30.0, -5.0, 0.0], [30.0, 5.0, 0.0]), None);
+        d.line("");
+        d.pick(
+            line_curve("L", [10.0, 0.0, 0.0], [from, 0.0, 0.0]),
+            Some([from - 0.5, 0.0, 0.0]),
+        );
+        let r = d.line("");
+        let out = d.curves(&r);
+        assert_eq!(out.len(), 1, "one curve");
+        assert!(near(point_of(&out[0], 0), [10.0, 0.0, 0.0]));
+        assert!(near(point_of(&out[0], 1), [to, 0.0, 0.0]), "{from} -> {to}");
+    }
+}

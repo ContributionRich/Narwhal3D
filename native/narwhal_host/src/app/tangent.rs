@@ -224,17 +224,34 @@ impl App {
 
     pub(super) fn tangent_prompt(&self) -> Option<String> {
         let r = self.tangent.as_ref()?;
+        let yes_no = if r.from_first { "Yes" } else { "No" };
+        if r.what == "Circle" {
+            // MEASURED (live): "First tangent curve ( Point )", then "Second tangent curve
+            // or radius <r> ( Point  FromFirstPoint )". OURS: no `<r>` (Enter there
+            // cancels), FromFirstPoint shows its value, and the third prompt keeps it
+            // instead of the reference's Radius (not implemented yet).
+            return Some(match (r.picks.len(), r.radius) {
+                (0, _) => "First tangent curve ( Point ):".into(),
+                (1, None) => {
+                    format!("Second tangent curve or radius ( Point  FromFirstPoint={yes_no} ):")
+                }
+                (1, Some(_)) => {
+                    format!("Second tangent curve ( Point  FromFirstPoint={yes_no} ):")
+                }
+                _ => format!(
+                    "Third tangent curve. Press Enter to draw circle from first two points ( \
+                     Point  FromFirstPoint={yes_no} ):"
+                ),
+            });
+        }
         Some(match (r.picks.len(), r.radius) {
-            // MEASURED (live): Circle's first tangent prompt offers Point.
-            (0, _) if r.what == "Circle" => "First tangent curve ( Point ):".into(),
             (0, _) => "First tangent curve:".into(),
             (1, None) => "Second tangent curve or radius:".into(),
             (1, Some(_)) => "Second tangent curve:".into(),
             _ => format!(
                 "Third tangent curve. Press Enter to draw {} from first two points ( \
-                 FromFirstPoint={} ):",
+                 FromFirstPoint={yes_no} ):",
                 r.what.to_lowercase(),
-                if r.from_first { "Yes" } else { "No" }
             ),
         })
     }
@@ -281,10 +298,13 @@ impl App {
             Some((n, v)) => (n.trim().to_lowercase(), v.trim().to_lowercase()),
             None => (text.to_lowercase(), String::new()),
         };
-        if step == 0 && r.what == "Circle" && !name.is_empty() && "point".starts_with(&name) {
+        if r.what == "Circle" && !name.is_empty() && "point".starts_with(&name) && value.is_empty()
+        {
             return self.tangent_say("the Point option is not implemented yet".into());
         }
-        if step == 2 && !name.is_empty() && "fromfirstpoint".starts_with(&name) {
+        // MEASURED (live): Circle offers FromFirstPoint from the second prompt on.
+        let from_step = if r.what == "Circle" { 1 } else { 2 };
+        if step >= from_step && !name.is_empty() && "fromfirstpoint".starts_with(&name) {
             r.from_first = match value.as_str() {
                 "" => !r.from_first,
                 "yes" | "y" => true,
@@ -480,12 +500,15 @@ mod tests {
         );
         assert_eq!(a.prompt(), "First tangent curve ( Point ):");
         typed(&mut a, "3,0,0\n");
-        assert_eq!(a.prompt(), "Second tangent curve or radius:");
+        assert_eq!(
+            a.prompt(),
+            "Second tangent curve or radius ( Point  FromFirstPoint=No ):"
+        );
         typed(&mut a, "3,4,0\n");
         assert_eq!(
             a.prompt(),
             "Third tangent curve. Press Enter to draw circle from first two points ( \
-             FromFirstPoint=No ):"
+             Point  FromFirstPoint=No ):"
         );
         assert_eq!(a.scene.doc.objects.len(), 2, "nothing before Enter");
         typed(&mut a, "\n");
@@ -515,6 +538,27 @@ mod tests {
     }
 
     #[test]
+    fn circle_tangent_offers_from_first_point_at_the_second_prompt() {
+        let mut a = lines();
+        typed(&mut a, "Circle\nTangent\n3,0,0\nPoint\n");
+        assert_eq!(
+            last(&a),
+            "Circle Tangent: the Point option is not implemented yet"
+        );
+        typed(&mut a, "FromFirstPoint=Yes\n");
+        assert_eq!(
+            a.prompt(),
+            "Second tangent curve or radius ( Point  FromFirstPoint=Yes ):"
+        );
+        typed(&mut a, "4,4,0\n\n");
+        let (at, _) = round(&curve(&a, 2));
+        assert!(near(at, [3.0, 2.0, 0.0]), "from the first point: {at:?}");
+        // Arc's Tangent prompts are unchanged.
+        typed(&mut a, "Arc\nTangent\n");
+        assert_eq!(a.prompt(), "First tangent curve:");
+    }
+
+    #[test]
     fn circle_tangent_to_a_line_and_a_circle() {
         let mut a = lines();
         typed(&mut a, "Circle\n5,9,0\n2\n");
@@ -541,7 +585,10 @@ mod tests {
         let mut a = lines();
         typed(&mut a, "Circle\nTangent\n3,0,0\n1\n");
         assert_eq!(last(&a), "Circle Tangent: radius 1");
-        assert_eq!(a.prompt(), "Second tangent curve:");
+        assert_eq!(
+            a.prompt(),
+            "Second tangent curve ( Point  FromFirstPoint=No ):"
+        );
         typed(&mut a, "3,4,0\n");
         assert_eq!(
             last(&a),
@@ -601,7 +648,11 @@ mod tests {
         ] {
             typed(&mut a, &format!("{input}\n"));
             assert!(last(&a).contains(reason), "{input}: {}", last(&a));
-            assert_eq!(a.prompt(), "Second tangent curve or radius:", "goes on");
+            assert_eq!(
+                a.prompt(),
+                "Second tangent curve or radius ( Point  FromFirstPoint=No ):",
+                "goes on"
+            );
         }
         typed(&mut a, "2,4,0\nFromFirstPoint=maybe\n");
         assert!(last(&a).contains("is Yes or No"));
