@@ -109,6 +109,9 @@ mod planar_mesh;
 // DivideAlongCreases (#1582): a child module, for the same reason.
 #[path = "divide_creases.rs"]
 mod divide_creases;
+// InsertEditPoint (#1632): a child module, so it shares this module's running-tool state.
+#[path = "insert_edit_point.rs"]
+mod insert_edit_point;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
@@ -154,6 +157,7 @@ pub(super) enum Kind {
     InsertKnot,
     InsertControlPoint,
     InsertKink,
+    InsertEditPoint,
     RemoveKnot,
     RemoveMultiKnot,
     RemoveControlPoint,
@@ -238,7 +242,7 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 90] = [
+const NAMES: [(&str, Kind); 91] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -247,6 +251,7 @@ const NAMES: [(&str, Kind); 90] = [
     ("InsertKnot", Kind::InsertKnot),
     ("InsertControlPoint", Kind::InsertControlPoint),
     ("InsertKink", Kind::InsertKink),
+    ("InsertEditPoint", Kind::InsertEditPoint),
     ("RemoveKnot", Kind::RemoveKnot),
     ("RemoveMultiKnot", Kind::RemoveMultiKnot),
     ("RemoveControlPoint", Kind::RemoveControlPoint),
@@ -452,6 +457,7 @@ pub(super) struct Running {
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
     planar_bool: super::planar_bool::Session,
+    edit_points: insert_edit_point::Session,
     pub(super) connect: super::connect_smash::Connect,
     /// MeshPlane / MeshCylinder / MeshCone answers and options.
     mesh_prim: mesh_prims::Session,
@@ -950,6 +956,7 @@ impl Kind {
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
             k if k.planar().is_some() => r.planar_bool.shown(),
+            Kind::InsertEditPoint => r.edit_points.shown(),
             Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
@@ -1050,6 +1057,11 @@ impl Kind {
                 "Point on curve to add kink. Press Enter when done:"
             }
             Kind::InsertKink => "Select curve for kink insertion:",
+            // NEW (OURS prompts, #1632).
+            Kind::InsertEditPoint if r.first.is_some() => {
+                "Point on curve to add edit point. Press Enter when done:"
+            }
+            Kind::InsertEditPoint => "Select curve for edit point insertion:",
             // NEW (OURS prompts, #1208).
             Kind::RemoveKnot if r.first.is_some() => {
                 "Point on curve near the knot to remove. Press Enter when done:"
@@ -1258,6 +1270,7 @@ impl Kind {
             Kind::InsertKnot
                 | Kind::InsertControlPoint
                 | Kind::InsertKink
+                | Kind::InsertEditPoint
                 | Kind::RemoveKnot
                 | Kind::RemoveControlPoint
         )
@@ -1447,6 +1460,7 @@ impl App {
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
             planar_bool: Default::default(),
+            edit_points: Default::default(),
             connect: Default::default(),
             mesh_prim: Default::default(),
             gcon: Default::default(),
@@ -1657,6 +1671,7 @@ impl App {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
             Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
+            Some(r) if r.kind == Kind::InsertEditPoint => r.edit_points.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind.is_grid() => srf_pt_grid::wires(r),
@@ -2049,6 +2064,10 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_kink_at(id, q)
             }
+            Kind::InsertEditPoint => {
+                let id = r.first.expect("curve chosen");
+                self.edit_point_at(id, q)
+            }
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv => {
                 let id = r.first.expect("curve chosen");
                 match self.whole_curve(id) {
@@ -2228,7 +2247,11 @@ impl App {
                 quiet()
             }
             Kind::RemoveControlPoint => self.remove_point_begin(ids[0]),
-            Kind::InsertKnot | Kind::InsertControlPoint | Kind::InsertKink | Kind::RemoveKnot => {
+            Kind::InsertKnot
+            | Kind::InsertControlPoint
+            | Kind::InsertKink
+            | Kind::InsertEditPoint
+            | Kind::RemoveKnot => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
                 if r.midpoints {
@@ -2390,6 +2413,7 @@ impl App {
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
                     self.curve_tool_end(String::new(), false)
                 }
+                Kind::InsertEditPoint => self.edit_points_commit(),
                 k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
                 Kind::CrvSeam => self.crv_seam_commit(),
                 Kind::CurveBoolean => self.curve_boolean_commit(),
@@ -2630,6 +2654,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::InsertEditPoint, "Undo") => self.edit_point_back(),
             (Kind::InsertKnot, "Midpoints") => {
                 match yes(value, r.midpoints) {
                     Some(b) => r.midpoints = b,

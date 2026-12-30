@@ -9,6 +9,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SetView:** the standard world views keep the construction plane's origin and set only its axes.
 - **Prompts:** Move, Scale and Mirror show the options of each step; Scale offers <1>; a two-point Mirror line of zero length is ignored silently; Circle Tangent offers FromFirstPoint at the second prompt; FillMeshHole prompts and messages are clearer.
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
+- **InsertEditPoint (native host):** adds an edit point to a curve at every picked place, without changing its shape. Undo takes the last pick back, and the whole run is one Undo step.
 - **Fix:** closing the window while the display was still building no longer crashes on exit.
 - **Packaging:** the Windows ZIP and Setup ship every helper program and the toolbar icons the Linux build ships.
 - **Lighter display meshes (native host):** in a build without the exact kernel, the side of a cylinder or a cone and a fillet are drawn as a grid that follows the surface to the same screen tolerance, with the surface's own normals. A cylinder takes 236 triangles instead of 8,332, so large scenes draw faster and need far less graphics memory (#1264).
