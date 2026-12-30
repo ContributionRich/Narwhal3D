@@ -1968,6 +1968,7 @@ impl App {
     }
 
     /// The profiles of the run (refused by name), and their colour.
+    #[allow(clippy::type_complexity)]
     fn crv_along_profiles(&self) -> Result<(Vec<(String, NurbsCurve)>, [u8; 4]), String> {
         let picked = self
             .shapec

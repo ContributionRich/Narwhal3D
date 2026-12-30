@@ -74,9 +74,9 @@ impl App {
         // closes it and goes on to the typed answer.
         if self.popup_passes_typing() {
             let on_row = self.popup_key_row().is_some();
-            if !matches!(key, Key::Up | Key::Down)
-                && !(matches!(key, Key::Ret | Key::NumpadEnter) && on_row)
-            {
+            let works = matches!(key, Key::Up | Key::Down)
+                || (matches!(key, Key::Ret | Key::NumpadEnter) && on_row);
+            if !works {
                 self.close_popups();
                 self.sync();
                 return None;
