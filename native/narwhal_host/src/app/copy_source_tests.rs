@@ -199,3 +199,31 @@ fn mirror_copy_of_a_mixed_selection_copies_each_source_with_its_attributes() {
     m[15] = 1.0;
     check(&mut a, &ids, &m, 1);
 }
+
+/// Bug report #154: Alt during a Gumball move drag leaves copies behind; each copy keeps
+/// its source's layer, colour and user text, and the copies form one new group.
+#[test]
+fn gumball_alt_copy_keeps_each_sources_attributes() {
+    let (mut a, ids) = setup();
+    a.scene.selected = vec![0, 1];
+    a.sync();
+    let w = a.gumball_widget(a.scene.active).expect("gumball");
+    let h = w
+        .handles
+        .iter()
+        .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 1)
+        .expect("move arrow");
+    let line = &h.hot[0];
+    let (x, y) = snap::project(a.scene.camera(), line[line.len() / 2]).unwrap();
+    a.press_with(x, y, false, false);
+    a.cursor(x + 3.0, y - 3.0);
+    let now = std::time::Instant::now();
+    a.gumball_alt(true, now);
+    a.gumball_alt(false, now);
+    a.cursor(x + 30.0, y - 30.0);
+    a.release(x + 30.0, y - 30.0);
+    let d = &a.history.authority.as_ref().unwrap().doc;
+    assert_eq!(d.objects().count(), 4, "{:?}", a.hud.cmd.transcript());
+    let m = geom::translation([0.0, a.gum_last, 0.0]);
+    check(&mut a, &ids, &m, 7);
+}
