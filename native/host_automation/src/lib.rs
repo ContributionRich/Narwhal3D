@@ -83,6 +83,17 @@ pub const HISTORY_READ_TOOLS: [&str; 1] = ["narwhal.history"];
 pub const BLOCK_READ_TOOLS: [&str; 2] = ["narwhal.blocks", "narwhal.block_instances"];
 /// EXTENSION (#1262): the change feed, now or after a wait.
 pub const EVENT_READ_TOOLS: [&str; 2] = ["narwhal.events_since", "narwhal.events_wait"];
+/// The exact measurement of one object by UUID (`narwhal.inspect`), modeling scope.
+pub const INSPECT_TOOLS: [&str; 1] = ["narwhal.inspect"];
+/// Reads the MCP server advertises in every scope that this host does not serve yet:
+/// admitted so a call is refused by name (`tool_not_implemented`) at once. A tool
+/// outside the allowlist would close the session instead.
+pub const UNIMPLEMENTED_READ_TOOLS: [&str; 3] = [
+    "narwhal.commands",
+    "narwhal.context_pack",
+    "narwhal.operations",
+];
+
 /// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
 /// `narwhal.frame`. Queued as [`HostAction`]s the host drains.
 pub const VIEW_TOOLS: [&str; 2] = ["narwhal.view", "narwhal.show_panel"];
@@ -110,7 +121,7 @@ pub struct Panel {
 }
 
 /// MEASURED: `automation_tools.SAFE_ERRORS`; anything else crosses as `read_failed`.
-pub const SAFE_ERRORS: [&str; 9] = [
+pub const SAFE_ERRORS: [&str; 10] = [
     "tool_not_allowed",
     "invalid_arguments",
     "scan_limit",
@@ -120,7 +131,37 @@ pub const SAFE_ERRORS: [&str; 9] = [
     "read_failed",
     "result_too_large",
     "capability_manifest_unsupported_version",
+    "tool_not_implemented",
 ];
+
+/// The host's exact inspection of one object (`narwhal.inspect`): the same facts as the
+/// in-app agent's `narwhal_inspect` (bounds, closure, planarity, airtightness, volume,
+/// face types, NURBS data, edges). `revision` is the object's revision witness.
+pub trait Inspector {
+    fn inspect(
+        &self,
+        doc: &Document,
+        object_id: &str,
+        revision: Option<String>,
+    ) -> Result<Value, &'static str>;
+}
+
+/// No exact kernel: `narwhal.inspect` is refused by name, never approximated.
+pub struct NoInspector;
+impl Inspector for NoInspector {
+    fn inspect(&self, _: &Document, _: &str, _: Option<String>) -> Result<Value, &'static str> {
+        Err("tool_not_implemented")
+    }
+}
+
+/// True for an advertised modeling-scope tool this host admits only to refuse by name.
+fn unimplemented_modeling_tool(tool: &str) -> bool {
+    modeling::MCP_MODELING_TOOLS.contains(&tool)
+        && !MODELING_TOOLS.contains(&tool)
+        && !SAVE_TOOLS.contains(&tool)
+        && !VIEW_TOOLS.contains(&tool)
+        && !INSPECT_TOOLS.contains(&tool)
+}
 
 /// What the host knows that the document does not: supplied by the host every call.
 #[derive(Clone, Debug, Default)]
@@ -201,6 +242,7 @@ pub struct HostAutomation {
     conversation: Conversation,
     binding: Binding,
     pub(crate) producer: Box<dyn Producer>,
+    inspector: Box<dyn Inspector>,
     pub(crate) pending: Option<Staged>,
     pub(crate) used_ids: std::collections::BTreeSet<String>,
     pub(crate) ext: extension::Records,
@@ -245,6 +287,7 @@ impl HostAutomation {
             conversation,
             binding,
             producer: Box::new(NoSolids),
+            inspector: Box::new(NoInspector),
             pending: None,
             used_ids: Default::default(),
             ext: Default::default(),
@@ -259,6 +302,11 @@ impl HostAutomation {
         self.producer = producer;
     }
 
+    /// The host's exact inspector. Without one `narwhal.inspect` is refused by name.
+    pub fn set_inspector(&mut self, inspector: Box<dyn Inspector>) {
+        self.inspector = inspector;
+    }
+
     /// The allowlist to hand `Service::new` (sorted, as the Blender host does).
     pub fn tools(&self) -> Vec<String> {
         let mut tools: Vec<String> = READ_TOOLS
@@ -269,6 +317,7 @@ impl HostAutomation {
             .chain(HISTORY_READ_TOOLS.iter())
             .chain(BLOCK_READ_TOOLS.iter())
             .chain(EVENT_READ_TOOLS.iter())
+            .chain(UNIMPLEMENTED_READ_TOOLS.iter())
             .map(|s| s.to_string())
             .collect();
         if self.modeling {
@@ -277,6 +326,12 @@ impl HostAutomation {
                     .iter()
                     .chain(SAVE_TOOLS.iter())
                     .chain(VIEW_TOOLS.iter())
+                    .map(|s| s.to_string()),
+            );
+            tools.extend(
+                modeling::MCP_MODELING_TOOLS
+                    .iter()
+                    .filter(|t| INSPECT_TOOLS.contains(t) || unimplemented_modeling_tool(t))
                     .map(|s| s.to_string()),
             );
         }
@@ -379,6 +434,24 @@ impl HostAutomation {
         tool: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, &'static str> {
+        if UNIMPLEMENTED_READ_TOOLS.contains(&tool) {
+            return Err("tool_not_implemented");
+        }
+        if unimplemented_modeling_tool(tool) || INSPECT_TOOLS.contains(&tool) {
+            if !self.modeling {
+                return Err("tool_not_allowed");
+            }
+            if !INSPECT_TOOLS.contains(&tool) {
+                return Err("tool_not_implemented");
+            }
+            modeling::validate_mcp(tool, args).map_err(|_| "invalid_arguments")?;
+            if !facts.ui_ready {
+                return Err("application_unavailable");
+            }
+            let id = args["object_id"].as_str().unwrap_or_default();
+            let revision = self.revision_witness(doc, id);
+            return self.inspector.inspect(doc, id, revision);
+        }
         if UI_READ_TOOLS.contains(&tool) {
             if !facts.ui_ready {
                 return Err("application_unavailable");

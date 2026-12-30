@@ -2662,3 +2662,140 @@ fn an_expired_review_clears_its_card_and_the_busy_host() {
     );
     assert_eq!(third["status"], "awaiting_local_review", "{third}");
 }
+
+
+/// Every tool the MCP server advertises, in both scopes, answers at once: a result, or
+/// an error naming why. None closes the session or leaves the call unanswered (a call
+/// outside the host's allowlist used to close the channel, wedging the client).
+#[test]
+fn every_advertised_tool_answers_or_is_refused_by_name() {
+    if !require_opennurbs() {
+        return;
+    }
+    let reads: Vec<&str> = narwhal_automation::catalog::READS
+        .iter()
+        .map(|(name, _, _)| *name)
+        .chain(["narwhal.capabilities"])
+        .collect();
+    for modeling in [false, true] {
+        let mut r = Rig::new(modeling);
+        let mut advertised = reads.clone();
+        if modeling {
+            advertised.extend(narwhal_automation::modeling::MCP_MODELING_TOOLS);
+        }
+        for tool in advertised {
+            assert!(
+                r.auto.tools().iter().any(|t| t == tool),
+                "{tool} is advertised but not admitted (modeling={modeling})"
+            );
+            // events_wait with a valid revision could wait; an empty object never does.
+            let (kind, v) = r.call(tool, json!({}));
+            assert!(!r.service.closed(), "{tool} closed the session");
+            if kind == "error" {
+                let code = v.as_str().unwrap();
+                assert_ne!(code, "read_failed", "{tool}: an unnamed failure");
+            }
+            // The session still serves the next call.
+            r.ok("narwhal.application_info", json!({}));
+        }
+    }
+}
+
+/// The tools this host does not serve yet are refused by name, whatever the arguments.
+#[test]
+fn unserved_tools_are_refused_as_not_implemented() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    for tool in [
+        "narwhal.capture_view",
+        "narwhal.capture_view_result",
+        "narwhal.export",
+        "narwhal.export_result",
+        "narwhal.save_as",
+        "narwhal.open",
+        "narwhal.import",
+        "narwhal.file_action_result",
+        "narwhal.curve_samples",
+        "narwhal.compare_curves",
+        "narwhal.surface_net_variation",
+        "narwhal.reconcile_resume",
+        "narwhal.compare_candidates",
+        "narwhal.curve_detail_page",
+        "narwhal.surface_samples",
+        "narwhal.section_curve_family",
+        "narwhal.loft_input_report",
+        "narwhal.rail_pipe_design",
+        "narwhal.frame",
+        "narwhal.select",
+        "narwhal.measure",
+        "narwhal.clearance_report",
+        "narwhal.revolved_profile_design",
+        "narwhal.negative_space_design",
+        "narwhal.receipt_timeline",
+        "narwhal.pinned_read",
+        "narwhal.recipe_lineage",
+        "narwhal.draft",
+        "narwhal.parameter_template",
+        "narwhal.parameter_answers",
+        "narwhal.commands",
+        "narwhal.context_pack",
+        "narwhal.operations",
+    ] {
+        assert_eq!(r.err(tool, json!({})), "tool_not_implemented", "{tool}");
+        assert_eq!(
+            r.err(tool, json!({"request_id":"cap-1","object_id":S})),
+            "tool_not_implemented",
+            "{tool}"
+        );
+    }
+    // A metadata-only session refuses the unserved reads by name too.
+    let mut m = Rig::new(false);
+    assert_eq!(m.err("narwhal.commands", json!({})), "tool_not_implemented");
+    assert!(!m.auto.tools().iter().any(|t| t == "narwhal.capture_view"));
+}
+
+struct EchoInspector;
+impl narwhal_host_automation::Inspector for EchoInspector {
+    fn inspect(
+        &self,
+        doc: &Document,
+        object_id: &str,
+        revision: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let known = Id::parse_uuid(object_id).is_some_and(|id| doc.object(id).is_some());
+        Ok(json!({"object_id":object_id,"known":known,"revision_token":revision}))
+    }
+}
+
+/// `narwhal.inspect` validates its arguments, hands the object and its revision witness to
+/// the host's exact inspector, and without one is refused by name, never approximated.
+#[test]
+fn inspect_reaches_the_host_inspector_or_is_refused_by_name() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let id = new_box(&mut r, "ib", [0.0, 0.0, 0.0]);
+    assert_eq!(
+        r.err("narwhal.inspect", json!({"object_id":id})),
+        "tool_not_implemented"
+    );
+    r.auto.set_inspector(Box::new(EchoInspector));
+    let out = r.ok("narwhal.inspect", json!({"object_id":id}));
+    assert_eq!(out["object_id"], id.as_str());
+    assert_eq!(out["known"], true);
+    let witness = r.auto.revision_witness(&r.doc, &id).unwrap();
+    assert_eq!(out["revision_token"], witness.as_str());
+    assert_eq!(r.err("narwhal.inspect", json!({})), "invalid_arguments");
+    assert_eq!(
+        r.err("narwhal.inspect", json!({"object_id":"not-a-uuid"})),
+        "invalid_arguments"
+    );
+    r.facts.ui_ready = false;
+    assert_eq!(
+        r.err("narwhal.inspect", json!({"object_id":id})),
+        "application_unavailable"
+    );
+}

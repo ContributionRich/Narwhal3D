@@ -228,6 +228,7 @@ impl Automation {
         let mut auto =
             HostAutomation::new(version, session, modeling).map_err(|e| e.to_string())?;
         auto.set_producer(Box::new(HostSolids));
+        auto.set_inspector(Box::new(crate::ai::HostInspector));
         let service = Service::new(DynChannel(channel), session, auto.tools(), Instant::now())
             .ok_or("automation: invalid session")?;
         Ok(Self { auto, service })
@@ -307,6 +308,7 @@ mod sub_object_tests {
             let n = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut auto = HostAutomation::new("0.37-test", &format!("{n:032x}"), true).unwrap();
             auto.set_producer(Box::new(HostSolids));
+            auto.set_inspector(Box::new(crate::ai::HostInspector));
             let facts = HostFacts {
                 ui_ready: true,
                 current_layer: Some(doc.current_layer()),
@@ -422,6 +424,37 @@ mod sub_object_tests {
             .map(|e| json!({"edge_index":e,"source_revision":revision}))
             .collect();
         json!({"op":"bevel","source":source,"size":size,"chamfer":false,"edges":refs})
+    }
+
+    /// `narwhal.inspect` over the MCP session measures the exact master: a drilled box is
+    /// 6 planes and 1 cylinder, airtight, with the exact volume (never a facet estimate).
+    #[test]
+    fn mcp_inspect_reports_the_exact_master() {
+        let mut r = Rig::new();
+        let id = r.add(&drilled());
+        let out = r.call("narwhal.inspect", json!({"object_id":id})).unwrap();
+        assert_eq!(out["object_id"], id.as_str(), "{out}");
+        assert_eq!(out["valid"], true, "{out}");
+        assert_eq!(out["airtight"], true, "{out}");
+        assert_eq!(out["solid"], true, "{out}");
+        assert_eq!(out["face_types"], json!({"PLANE":6,"CYLINDER":1}), "{out}");
+        let volume = out["volume"].as_f64().unwrap();
+        assert!(
+            (volume - (1000.0 - PI * 4.0 * 10.0)).abs() < 1e-6,
+            "{volume}"
+        );
+        let witness = r.auto.revision_witness(&r.doc, &id).unwrap();
+        assert_eq!(out["revision_token"], witness.as_str(), "{out}");
+        assert!(out["edge_count"].as_u64().unwrap() > 0, "{out}");
+        let missing = "00000000-0000-4000-8000-000000000001";
+        let none = r
+            .call("narwhal.inspect", json!({"object_id":missing}))
+            .unwrap();
+        assert_eq!(none["code"], "object_not_found", "{none}");
+        assert_eq!(
+            r.call("narwhal.inspect", json!({})).unwrap_err(),
+            "invalid_arguments"
+        );
     }
 
     /// Acceptance 1.

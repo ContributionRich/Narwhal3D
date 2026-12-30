@@ -403,19 +403,25 @@ impl Bridge {
         if let Some(result) = reply.result {
             return Ok(result);
         }
-        // Never forward arbitrary bridge/native exception strings into logs or MCP.
-        Err(match reply.error.as_deref() {
-            Some("object_not_found") => "object_not_found",
-            Some("scan_limit") => "scan_limit",
-            Some("selection_unavailable") => "selection_unavailable",
-            Some("application_unavailable") => "application_unavailable",
-            Some("unknown_panel_id") => "unknown_panel_id",
-            Some("unknown_tab_id") => "unknown_tab_id",
-            Some("panel_not_open") => "panel_not_open",
-            Some("ui_state_unavailable") => "ui_state_unavailable",
-            Some("invalid_show_panel_arguments") => "invalid_show_panel_arguments",
-            _ => "application_read_failed",
-        })
+        Err(bridge_error(reply.error.as_deref()))
+    }
+}
+
+/// The host error codes the server discloses; anything else is `application_read_failed`.
+/// Never forward arbitrary bridge/native exception strings into logs or MCP.
+fn bridge_error(code: Option<&str>) -> &'static str {
+    match code {
+        Some("object_not_found") => "object_not_found",
+        Some("scan_limit") => "scan_limit",
+        Some("selection_unavailable") => "selection_unavailable",
+        Some("application_unavailable") => "application_unavailable",
+        Some("unknown_panel_id") => "unknown_panel_id",
+        Some("unknown_tab_id") => "unknown_tab_id",
+        Some("panel_not_open") => "panel_not_open",
+        Some("ui_state_unavailable") => "ui_state_unavailable",
+        Some("invalid_show_panel_arguments") => "invalid_show_panel_arguments",
+        Some("tool_not_implemented") => "tool_not_implemented",
+        _ => "application_read_failed",
     }
 }
 
@@ -1015,6 +1021,43 @@ mod tests {
                 unlisted.as_object().unwrap()
             ),
             Err("command_not_allowlisted")
+        );
+    }
+
+    #[test]
+    fn a_host_refusal_by_name_reaches_the_client_by_name() {
+        assert_eq!(
+            bridge_error(Some("tool_not_implemented")),
+            "tool_not_implemented"
+        );
+        assert_eq!(
+            bridge_error(Some("anything else")),
+            "application_read_failed"
+        );
+        assert_eq!(bridge_error(None), "application_read_failed");
+    }
+
+    #[test]
+    fn the_advertised_modeling_tools_are_the_shared_list_a_host_admits() {
+        // A host admits exactly this list (native/host_automation); a tool advertised
+        // here but missing there would close the session when called.
+        let reads: BTreeSet<String> = tool_list_for(false)
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let extra: BTreeSet<String> = tool_list_for(true)
+            .iter()
+            .map(|t| t.name.to_string())
+            .filter(|n| !reads.contains(n))
+            .collect();
+        let shared: BTreeSet<String> = narwhal_automation::modeling::MCP_MODELING_TOOLS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(extra, shared);
+        assert_eq!(
+            shared.len(),
+            narwhal_automation::modeling::MCP_MODELING_TOOLS.len()
         );
     }
 

@@ -2992,6 +2992,51 @@ pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+/// Every tool the MCP server advertises in the reviewed modeling scope, beyond the reads
+/// (`catalog::READS` and `narwhal.capabilities`). A host serving that scope must admit
+/// each one, answering it or refusing it by name; a tool it does not admit closes the
+/// session. The server's own test holds this list equal to what it advertises.
+pub const MCP_MODELING_TOOLS: [&str; 37] = [
+    "narwhal.capture_view",
+    "narwhal.capture_view_result",
+    "narwhal.export",
+    "narwhal.export_result",
+    "narwhal.save",
+    "narwhal.save_as",
+    "narwhal.open",
+    "narwhal.import",
+    "narwhal.file_action_result",
+    "narwhal.curve_samples",
+    "narwhal.compare_curves",
+    "narwhal.surface_net_variation",
+    "narwhal.reconcile_resume",
+    "narwhal.compare_candidates",
+    "narwhal.curve_detail_page",
+    "narwhal.surface_samples",
+    "narwhal.section_curve_family",
+    "narwhal.loft_input_report",
+    "narwhal.rail_pipe_design",
+    "narwhal.frame",
+    "narwhal.view",
+    "narwhal.select",
+    "narwhal.show_panel",
+    "narwhal.measure",
+    "narwhal.clearance_report",
+    "narwhal.model",
+    "narwhal.revolved_profile_design",
+    "narwhal.model_result",
+    "narwhal.model_cancel",
+    "narwhal.negative_space_design",
+    "narwhal.inspect",
+    "narwhal.receipt_timeline",
+    "narwhal.pinned_read",
+    "narwhal.recipe_lineage",
+    "narwhal.draft",
+    "narwhal.parameter_template",
+    "narwhal.parameter_answers",
+];
+
 pub fn mcp_schema(name: &str) -> Value {
     if name == "narwhal.revolved_profile_design" {
         return crate::revolved_profile_design::mcp_schema();
