@@ -729,6 +729,172 @@ mod tests {
         assert!(a.grip_ghost_wires().is_empty());
     }
 
+    /// Extend by typed length, picking the curve with the mouse (#1593: plain-curve
+    /// picks must work; typed-name paths alone do not prove the GUI path).
+    #[test]
+    fn extend_by_typed_length_by_clicking_the_curve() {
+        let mut a = top_line();
+        typed(&mut a, "Extend\n2\n");
+        let (x, y) = at(&a, [3.9, 0.0, 0.0]);
+        a.click(x, y);
+        typed(&mut a, "\n");
+        assert!(
+            (end_x(&a) - 6.0).abs() < 1e-6,
+            "end_x={} transcript={:?}",
+            end_x(&a),
+            a.hud.cmd.transcript()
+        );
+    }
+
+    /// Extend to a boundary curve, both picks by mouse.
+    #[test]
+    fn extend_to_boundary_by_clicking() {
+        let mut a = top_line();
+        typed(&mut a, "Line\n5,-2,0\n5,2,0\n");
+        typed(&mut a, "Extend\n");
+        let (bx, by) = at(&a, [5.0, 0.5, 0.0]);
+        a.click(bx, by);
+        typed(&mut a, "\n");
+        let (x, y) = at(&a, [3.9, 0.0, 0.0]);
+        a.click(x, y);
+        typed(&mut a, "\n");
+        assert!(
+            (end_x(&a) - 5.0).abs() < 1e-6,
+            "end_x={} transcript={:?}",
+            end_x(&a),
+            a.hud.cmd.transcript()
+        );
+    }
+
+    fn front_at(a: &App, p: P3) -> (f64, f64) {
+        snap::project(&a.scene.views[2].camera, p).unwrap()
+    }
+
+    fn cylinder(a: &mut App, z: f64) {
+        typed(a, &format!("Cylinder\n0,0,{z}\n2\n5\n"));
+        a.scene.rebuild();
+        a.sync();
+    }
+
+    fn last_recipe(a: &App) -> serde_json::Value {
+        let Geometry::Solid(crate::exact::Source::Recipe(s)) =
+            &a.scene.doc.objects.last().unwrap().geometry
+        else {
+            panic!("last object is not an exact solid")
+        };
+        serde_json::from_str(s).unwrap()
+    }
+
+    /// Extend to a surface EDGE picked by clicking it (cylinder top rim): the edge
+    /// is the boundary curve, highlighted while the command runs (#1593).
+    #[test]
+    fn extend_to_a_surface_edge_by_clicking() {
+        let mut a = four_views();
+        cylinder(&mut a, 0.0);
+        typed(&mut a, "Line\n0,2,10\n0,2,7\n");
+        a.scene.active = 2;
+        a.sync_cplane();
+        typed(&mut a, "Extend\n");
+        let (bx, by) = front_at(&a, [0.0, 2.0, 5.0]);
+        a.click(bx, by);
+        assert_eq!(
+            a.picked_edge_curves.len(),
+            1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        a.sync();
+        assert!(
+            !a.hud.marks.parts.is_empty(),
+            "the picked edge stays highlighted during the command"
+        );
+        typed(&mut a, "\n");
+        let (x, y) = front_at(&a, [0.0, 2.0, 8.0]);
+        a.click(x, y);
+        typed(&mut a, "\n");
+        let Geometry::Curve(c) = &a.scene.doc.objects[1].geometry else {
+            panic!("target line replaced by its extension")
+        };
+        let last = c.cvs[c.cvs.len() - 4..].to_vec();
+        let end = [last[0] / last[3], last[1] / last[3], last[2] / last[3]];
+        assert!(
+            (end[2] - 5.0).abs() < 1e-6 && end[0].abs() < 1e-6 && (end[1] - 2.0).abs() < 1e-6,
+            "extended to the rim edge: {end:?} transcript={:?}",
+            a.hud.cmd.transcript()
+        );
+    }
+
+    /// ExtrudeCrv whose profile is clicked as a surface edge (cylinder top rim).
+    #[test]
+    fn extrudecrv_profile_is_a_surface_edge_by_clicking() {
+        let mut a = four_views();
+        cylinder(&mut a, 0.0);
+        a.scene.active = 2;
+        a.sync_cplane();
+        typed(&mut a, "ExtrudeCrv\n");
+        let (x, y) = front_at(&a, [0.0, 2.0, 5.0]);
+        a.click(x, y);
+        assert_eq!(
+            a.picked_edge_curves.len(),
+            1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n3\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last_recipe(&a)["kind"], "extrusion");
+    }
+
+    /// Loft between two surface edges clicked on two cylinders (#1593 live report:
+    /// `Error: {surface}: not a curve`).
+    #[test]
+    fn loft_between_two_surface_edges_by_clicking() {
+        let mut a = four_views();
+        cylinder(&mut a, 0.0);
+        cylinder(&mut a, 10.0);
+        a.scene.active = 2;
+        a.sync_cplane();
+        typed(&mut a, "Loft\n");
+        let (x1, y1) = front_at(&a, [0.0, 2.0, 5.0]);
+        a.click(x1, y1);
+        let (x2, y2) = front_at(&a, [0.0, 2.0, 10.0]);
+        a.click(x2, y2);
+        assert_eq!(
+            a.picked_edge_curves.len(),
+            2,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last_recipe(&a)["kind"], "loft");
+    }
+
+    /// EdgeSrf between two surface edges clicked on two cylinders (#1593: EdgeSrf
+    /// only wanted standalone curves, never surface edges).
+    #[test]
+    fn edgesrf_between_two_surface_edges_by_clicking() {
+        let mut a = four_views();
+        cylinder(&mut a, 0.0);
+        cylinder(&mut a, 10.0);
+        a.scene.active = 2;
+        a.sync_cplane();
+        typed(&mut a, "EdgeSrf\n");
+        let (x1, y1) = front_at(&a, [0.0, 2.0, 5.0]);
+        a.click(x1, y1);
+        let (x2, y2) = front_at(&a, [0.0, 2.0, 10.0]);
+        a.click(x2, y2);
+        assert_eq!(
+            a.picked_edge_curves.len(),
+            2,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last_recipe(&a)["kind"], "edge_surface");
+    }
+
     /// A degree-3 curve with 6 control points, PointsOn, nothing selected.
     fn six_point_curve() -> (App, [u8; 16]) {
         let mut a = four_views();

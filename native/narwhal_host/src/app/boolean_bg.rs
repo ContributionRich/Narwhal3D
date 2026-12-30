@@ -379,11 +379,13 @@ impl App {
             }
             Effect::ExtrudeCrv(r) => {
                 let doc = snapshot(doc, &r.names);
-                Box::new(move || super::extrude_crv_built(&doc, &r))
+                let picked = self.picked_edge_curves.clone();
+                Box::new(move || super::extrude_crv_built(&doc, &r, &picked))
             }
             Effect::Extrude(r) => {
                 let doc = snapshot(doc, &r.names);
-                Box::new(move || super::effects_surfaces::extrude_built(&doc, &r))
+                let picked = self.picked_edge_curves.clone();
+                Box::new(move || super::effects_surfaces::extrude_built(&doc, &r, &picked))
             }
             Effect::Surface(r)
                 if matches!(

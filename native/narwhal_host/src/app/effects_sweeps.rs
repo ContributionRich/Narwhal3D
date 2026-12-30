@@ -14,7 +14,14 @@ use serde_json::{json, Value};
 
 type P3 = [f64; 3];
 
-fn curve<'a>(doc: &'a Document, name: &str) -> Result<&'a NurbsCurve, String> {
+fn curve<'a>(
+    doc: &'a Document,
+    name: &str,
+    picked: &'a std::collections::HashMap<String, NurbsCurve>,
+) -> Result<&'a NurbsCurve, String> {
+    if let Some(c) = picked.get(name) {
+        return Ok(c);
+    }
     match doc.objects.iter().find(|o| o.id_string() == name) {
         Some(o) => match &o.geometry {
             Geometry::Curve(c) => Ok(c),
@@ -183,11 +190,15 @@ fn station_parameters(_: &[u8], _: &[P3], _: f64) -> Result<Vec<f64>, String> {
 }
 
 /// Sweep1 with two to four sections (the session already refused other counts/styles).
-pub(super) fn sweep1_freeform(doc: &Document, r: &SurfaceRequest) -> Result<Geometry, String> {
+pub(super) fn sweep1_freeform(
+    doc: &Document,
+    r: &SurfaceRequest,
+    picked: &std::collections::HashMap<String, NurbsCurve>,
+) -> Result<Geometry, String> {
     let names: Vec<&String> = std::iter::once(&r.names[0]).chain(&r.sections).collect();
     let curves = names
         .iter()
-        .map(|n| curve(doc, n))
+        .map(|n| curve(doc, n, picked))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("Sweep1: {e}. Nothing was created."))?;
     if curves.iter().any(|c| is_closed(c)) {
@@ -361,20 +372,21 @@ pub(super) fn sweep2(
     doc: &Document,
     r: &SurfaceRequest,
     tolerance: f64,
+    picked: &std::collections::HashMap<String, NurbsCurve>,
 ) -> Result<Geometry, String> {
     use narwhal_pure_core::nearest::Nurbs;
     use narwhal_pure_core::sweep_frames::compute_sweep2;
     let which = ["First rail curve", "Second rail curve"];
     let mut rails = Vec::new();
     for (k, n) in r.names.iter().take(2).enumerate() {
-        rails.push(curve(doc, n).map_err(|e| {
+        rails.push(curve(doc, n, picked).map_err(|e| {
             format!(
                 "Sweep2: {} is not valid ({e}). Nothing was created.",
                 which[k]
             )
         })?);
     }
-    let section = curve(doc, &r.sections[0])
+    let section = curve(doc, &r.sections[0], picked)
         .map_err(|e| format!("Sweep2: Shape curve 1 is invalid ({e}). Nothing was created."))?;
     let fail = |e: String| format!("Sweep2 failed: {e}");
     // OURS: RefitRails=Yes refits both rails to a cubic NURBS within the document's

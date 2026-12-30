@@ -422,6 +422,18 @@ impl Runner {
         self.active.as_ref().map(|a| a.name.as_str())
     }
 
+    /// FilletEdge/ChamferEdge: the picked edge ids in pick order (empty when idle
+    /// or not a bevel session), for persistent on-screen highlighting.
+    pub fn bevel_picked_edges(&self) -> Vec<u64> {
+        let Some(a) = self.active.as_ref() else {
+            return Vec::new();
+        };
+        match a.session.bevel_state() {
+            Ok(s) => s.edges.iter().map(|e| e[0] as u64).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// The running command's prompt, or `None` when idle.
     pub fn prompt(&self) -> Option<&str> {
         self.active.as_ref().map(|a| a.prompt.as_str())
