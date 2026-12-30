@@ -209,6 +209,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshBooleanIntersection", "Keep only the common volume of closed meshes. Select the first set, press Enter, then the second set, press Enter. DeleteInput=Yes|No."),
     ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). With mesh vertices Ctrl+Shift picked (click or window), only those weld."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
+    ("MeshOutline", "Draw the outline of meshes, surfaces and polysurfaces in the active parallel view as closed polylines on its construction plane."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
     ("ModifyRadius", "Give arcs and circles a new radius, diameter, circumference or area; each keeps its centre."),

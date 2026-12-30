@@ -109,6 +109,9 @@ mod planar_mesh;
 // DivideAlongCreases (#1582): a child module, for the same reason.
 #[path = "divide_creases.rs"]
 mod divide_creases;
+// MeshOutline (#1556): a child module, for the same reason.
+#[path = "mesh_outline.rs"]
+mod mesh_outline;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
@@ -204,6 +207,7 @@ pub(super) enum Kind {
     PlanarMesh,
     DivideAlongCreases,
     PlanarUnion,
+    MeshOutline,
     MeshTorus,
     SelBox,
     SelVolumeSphere,
@@ -298,6 +302,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("PlanarMesh", Kind::PlanarMesh),
     ("DivideAlongCreases", Kind::DivideAlongCreases),
     ("PlanarUnion", Kind::PlanarUnion),
+    ("MeshOutline", Kind::MeshOutline),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
@@ -1134,6 +1139,7 @@ impl Kind {
                 "Press Enter to divide the surfaces along their creases:"
             }
             Kind::DivideAlongCreases => "Select surfaces to divide along their creases:",
+            Kind::MeshOutline => "Select meshes, surfaces or polysurfaces to outline:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -1545,6 +1551,7 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.divide_creases_begin(ids));
             }
+            Kind::MeshOutline if !ids.is_empty() => return Some(self.mesh_outline(&ids)),
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
             }
@@ -2159,6 +2166,7 @@ impl App {
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::PlanarMesh => self.planar_mesh(&ids),
             Kind::DivideAlongCreases => self.divide_creases(&ids),
+            Kind::MeshOutline => self.mesh_outline(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
                 self.mesh_from_lines(&ids, s)

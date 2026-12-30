@@ -1297,6 +1297,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshPolyline",
     "PlanarMesh",
     "DivideAlongCreases",
+    "MeshOutline",
     "MeshTorus",
     "SelBox",
     "SelVolumeSphere",
@@ -1745,6 +1746,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "meshtorus",
     // DivideAlongCreases (#1582): `curves1::divide_creases`.
     "dividealongcreases",
+    // MeshOutline (#1556): `curves1::mesh_outline`.
+    "meshoutline",
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",
     "selvolumesphere",

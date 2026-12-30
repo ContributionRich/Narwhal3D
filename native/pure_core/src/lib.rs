@@ -170,6 +170,7 @@ pub mod picture_frame;
 pub mod picture_metadata;
 pub mod pipe_options;
 pub mod planar_area;
+pub mod planar_union;
 pub mod plane_fit;
 pub mod pointdisplay;
 pub mod polycurve_breaks;

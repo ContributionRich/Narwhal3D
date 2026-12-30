@@ -32,6 +32,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Options:** RailRevolve's Enter takes the CPlane Z axis; CurveBoolean offers DeleteInput None/All; MergeSrf has Roundness and a tolerance floor; Stretch takes Length=, Bend takes Angle=, and a preselected Symmetry curve joins at its start.
 - **PDF Pictures on Windows.** Placing a PDF page as a Picture now works on Windows as it does on Linux and macOS: the Windows build ships its own PDF renderer (with its licences and source) and runs it inside a resource-limited Windows job. PDF Picture images were also stored under a folder relative to the working directory on Windows; they now go in your local application data folder.
 - **Extend:** one smart command for curves and surfaces — `Extend` on a selected surface takes the surface branch (`ExtendSrf` stays as its alias), rectangularly trimmed single faces (e.g. from PlanarSrf) can be extended, and a surface edge shows three pull points (middle and both corners): pulling a corner tapers the extension to nothing at the far corner.
+- **MeshOutline (native host):** the outline of the selected meshes, surfaces and polysurfaces as seen in the active parallel view, drawn as closed polylines on its construction plane, holes included, in one Undo step. Meshes are used as they are, so their outline is exact; surfaces and polysurfaces go through a render mesh, and the message names that route approximate with its largest distance. Perspective views say "not implemented yet" (#1556).
 
 ## 0.5.1
 
