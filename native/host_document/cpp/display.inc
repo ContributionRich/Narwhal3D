@@ -386,6 +386,50 @@ extern "C" uint8_t* nhd_brep_shrink_surfaces_v1(const uint8_t* bytes, size_t n, 
     return r;
 }
 
+// DivideAlongCreases: a grid of surfaces that meet along whole sides as ONE brep, the shared
+// sides as shared edges. `plan`: u32 count in U, in V, closed in U, in V, turned over; then
+// [u32 length, archive] per surface, those along V together. The surfaces are kept as given.
+extern "C" uint8_t* nhd_build_surface_grid_v1(const uint8_t* plan, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{plan, n};
+        const int nu = static_cast<int>(in.u32()), nv = static_cast<int>(in.u32());
+        const bool closed_u = in.u32() != 0 && nu > 1, closed_v = in.u32() != 0 && nv > 1, flip = in.u32() != 0;
+        if (nu < 1 || nv < 1) throw std::runtime_error("a grid needs surfaces");
+        struct Side { int edge = -1; bool rev = false; };
+        // vertex (i, j); side `across` (i, j) runs along U below face (i, j), `up` along V left of it.
+        std::vector<int> vertex((nu + 1) * (nv + 1), -1);
+        std::vector<Side> across(nu * (nv + 1)), up((nu + 1) * nv);
+        auto vat = [&](int i, int j) -> int& { return vertex[(closed_u && i == nu ? 0 : i) * (nv + 1) + (closed_v && j == nv ? 0 : j)]; };
+        auto aat = [&](int i, int j) -> Side& { return across[i * (nv + 1) + (closed_v && j == nv ? 0 : j)]; };
+        auto uat = [&](int i, int j) -> Side& { return up[(closed_u && i == nu ? 0 : i) * nv + j]; };
+        std::unique_ptr<ON_Brep> b(ON_Brep::New());
+        for (int i = 0; i < nu; ++i) for (int j = 0; j < nv; ++j) {
+            auto s = typed_from<ON_Surface>(in.blob(), "a surface");
+            int* corner[4] = {&vat(i, j), &vat(i + 1, j), &vat(i + 1, j + 1), &vat(i, j + 1)};
+            Side* side[4] = {&aat(i, j), &uat(i + 1, j), &aat(i, j + 1), &uat(i, j)};
+            int vid[4], eid[4];
+            bool rev[4], known[4];
+            for (int k = 0; k < 4; ++k) {
+                vid[k] = *corner[k]; eid[k] = side[k]->edge;
+                known[k] = eid[k] >= 0; rev[k] = known[k] && !side[k]->rev;
+            }
+            ON_Surface* raw = s.get();
+            if (!b->NewFace(raw, vid, eid, rev)) throw std::runtime_error("the pieces do not meet along whole sides");
+            s.release();
+            for (int k = 0; k < 4; ++k) {
+                *corner[k] = vid[k];
+                if (!known[k]) { side[k]->edge = eid[k]; side[k]->rev = rev[k]; }
+            }
+        }
+        if (in.at != n) throw std::runtime_error("trailing surface data");
+        if (flip) b->Flip();
+        if (!b->IsValid()) throw std::runtime_error("the pieces do not make a valid polysurface");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
 // Test support: every face's surface made longer on its four sides by `by` times its size
 // (exact; a side that cannot grow stays), with the trims where they were.
 extern "C" uint8_t* nhd_testing_extend_surfaces(const uint8_t* bytes, size_t n, double by, size_t* size, char** error) {

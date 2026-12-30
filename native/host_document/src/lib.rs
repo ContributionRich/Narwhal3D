@@ -2129,23 +2129,7 @@ impl Document {
             self.display(id)?,
             display::DisplayGeometry::Brep { faces, .. } if faces.len() == 1 && faces[0].reversed
         );
-        let cv: Vec<f64> = if surface.rational {
-            surface.cvs.clone()
-        } else {
-            surface
-                .cvs
-                .chunks_exact(4)
-                .flat_map(|h| [h[0], h[1], h[2]])
-                .collect()
-        };
-        let mut bytes = build::nurbs_surface(
-            surface.rational,
-            surface.order.map(|o| o as i32),
-            surface.count.map(|c| c as i32),
-            &cv,
-            &surface.knots[0],
-            &surface.knots[1],
-        )?;
+        let mut bytes = surface_archive(surface)?;
         if source.geometry.class == "ON_Brep" {
             bytes = build::brep_from_surface(&bytes)?;
             if flip {
@@ -2161,6 +2145,67 @@ impl Document {
         out.geometry.user_strings = info.user_strings;
         out.geometry.payload = Payload::Archive(bytes);
         Ok(out)
+    }
+
+    /// DivideAlongCreases: object `id`, a single untrimmed surface, as ONE polysurface of
+    /// `pieces`: a grid of `grid` surfaces in U and V, those along V together, whose
+    /// neighbours meet along whole sides, as do the first and the last where the surface is
+    /// `closed`. Each piece is stored as given. The object keeps its id, attributes and side,
+    /// a master is measured again from the new form, and the recipe is dropped: it would
+    /// rebuild the one surface. Commit with `Transaction::replace_object` for one Undo.
+    pub fn object_with_surface_grid(
+        &self,
+        id: Id,
+        pieces: &[display::NurbsSurface],
+        grid: [usize; 2],
+        closed: [bool; 2],
+    ) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        self.surface_snapshot(id)?;
+        if pieces.is_empty() || grid[0].checked_mul(grid[1]) != Some(pieces.len()) {
+            return Err(Error::new("the pieces do not fill the grid"));
+        }
+        let flip = matches!(
+            self.display(id)?,
+            display::DisplayGeometry::Brep { faces, .. } if faces.len() == 1 && faces[0].reversed
+        );
+        let mut plan = Vec::new();
+        for n in [
+            grid[0],
+            grid[1],
+            closed[0].into(),
+            closed[1].into(),
+            flip.into(),
+        ] {
+            plan.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+        for piece in pieces {
+            let archive = surface_archive(piece)?;
+            plan.extend_from_slice(&(archive.len() as u32).to_le_bytes());
+            plan.extend_from_slice(&archive);
+        }
+        let mut bytes: Arc<[u8]> = ffi::build_surface_grid(&plan)?.into();
+        for (key, value) in &source.geometry.user_strings {
+            if ![RECIPE_KEY, MASTER_KEY].contains(&key.as_str()) {
+                bytes = build::with_user_string(&bytes, key, Some(value))?;
+            }
+        }
+        let mut object = source.clone();
+        if source.master.is_some() {
+            let nhf = ffi::nhf_topology(&bytes)?;
+            let shape = occt::exact_shape_from_nhf2(&nhf, self.units().1)?;
+            object.master = Some(Master::measure(shape.into())?);
+            let key = Id::new_random().to_uuid_string();
+            bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+            // An object of a file may have a master that it does not name (`adopted`).
+            let tag = Some(ANALYTIC_MASTER);
+            bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, tag)?.into();
+        }
+        object.geometry = geometry_from(bytes)?;
+        Ok(object)
     }
 
     /// The exact bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]` of object `id`,
@@ -2865,6 +2910,27 @@ impl Document {
     pub fn set_undo_limit(&mut self, records: usize) {
         self.history.set_limit(records);
     }
+}
+
+/// The exact archive of a surface as it is shown.
+fn surface_archive(surface: &display::NurbsSurface) -> Result<Arc<[u8]>> {
+    let cv: Vec<f64> = if surface.rational {
+        surface.cvs.clone()
+    } else {
+        surface
+            .cvs
+            .chunks_exact(4)
+            .flat_map(|h| [h[0], h[1], h[2]])
+            .collect()
+    };
+    build::nurbs_surface(
+        surface.rational,
+        surface.order.map(|o| o as i32),
+        surface.count.map(|c| c as i32),
+        &cv,
+        &surface.knots[0],
+        &surface.knots[1],
+    )
 }
 
 pub(crate) fn geometry_from(bytes: Arc<[u8]>) -> Result<Geometry> {
