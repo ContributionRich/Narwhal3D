@@ -2934,11 +2934,14 @@ impl App {
         // Named views set CPlane / set projection), and for Perspective "the construction
         // plane always stays as it is". DERIVED: with both on, as the projection already
         // is here, a world Top/Bottom/Front/Back/Right/Left view takes that world CPlane,
-        // so what is picked in it lies on the plane the view shows.
+        // so what is picked in it lies on the plane the view shows. MEASURED (reference
+        // probe): only the CPlane ORIENTATION changes; the current CPlane origin is kept,
+        // so with the origin at (10,0,10) a typed 1,2,3 after SetView World Top lands
+        // relative to (10,0,10).
         cam.cplane = cplane::WORLD
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(v.name))
-            .map_or(cplane, |(_, p)| *p);
+            .map_or(cplane, |(_, p)| [cplane[0], p[1], p[2], p[3]]);
         s.views[s.active].name = v.name.to_string();
         self.sync_cplane();
         Some(Ok(()))
@@ -11410,6 +11413,53 @@ pub(crate) mod tests {
         a.sync();
         typed(&mut a, "SetView World Perspective\n");
         assert_eq!(a.scene.views[2].camera.cplane, crate::camera::CPLANE_FRONT);
+    }
+
+    /// SetView World <view> sets only the CPlane axes and keeps its origin: with the
+    /// origin moved to (10,0,10), Top then a typed 1,2,3 lands at (11,2,13), and a
+    /// Circle picked in a pane set to Front lies parallel to world XZ through y = 0 of
+    /// the kept origin.
+    #[test]
+    fn set_view_world_keeps_the_cplane_origin() {
+        let mut a = four_views();
+        a.scene.active = 2;
+        a.sync();
+        a.scene.views[2].camera.cplane[0] = [10.0, 0.0, 10.0];
+        a.sync_cplane();
+        typed(&mut a, "SetView World Top\n");
+        let c = a.scene.views[2].camera.cplane;
+        assert_eq!(c[0], [10.0, 0.0, 10.0], "the origin is kept");
+        assert_eq!(&c[1..], &crate::camera::CPLANE_TOP[1..], "Top axes");
+        assert_eq!(a.runner.cplane.origin, [10.0, 0.0, 10.0]);
+        typed(&mut a, "Point\n1,2,3\n");
+        match &a.scene.doc.objects.last().unwrap().geometry {
+            Geometry::Point(p) => assert_eq!(*p, [11.0, 2.0, 13.0]),
+            other => panic!("{other:?}"),
+        }
+        // Front through the kept origin (10,5,10): a picked Circle lies on y = 5.
+        let mut a = four_views();
+        a.scene.active = 0;
+        a.sync();
+        a.scene.views[0].camera.cplane[0] = [10.0, 5.0, 10.0];
+        a.sync_cplane();
+        typed(&mut a, "SetView World Front\n");
+        assert_eq!(a.runner.cplane.origin, [10.0, 5.0, 10.0]);
+        assert_eq!(a.runner.cplane.z, [0.0, -1.0, 0.0]);
+        typed(&mut a, "Circle\n");
+        for p in [[11.0, 5.0, 12.0], [13.0, 5.0, 12.0]] {
+            let cam = a.scene.views[0].camera;
+            let (x, y) = snap::project(&cam, p).unwrap();
+            a.cursor(x, y);
+            a.click(x, y);
+        }
+        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("no circle {:?}", a.hud.cmd.transcript())
+        };
+        assert!(
+            c.cvs.chunks(4).all(|h| (h[1] / h[3] - 5.0).abs() < 1e-9),
+            "{:?}",
+            c.cvs
+        );
     }
 
     pub(super) fn four_views() -> App {
