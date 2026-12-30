@@ -63,8 +63,13 @@ impl Mesh {
             narwhal_host_document::build::mesh_with_vertex_normals(&self.vertices, &self.faces)
                 .map_err(|e| e.message().trim().to_string())?;
         let triangles = self.triangles();
+        // The archive keeps single-precision vertices (ON_Mesh::m_V): show exactly those,
+        // as the display rebuilt from the document (Undo, Open) does.
+        let vertices = (self.vertices.iter())
+            .map(|p| p.map(|c| f64::from(c as f32)))
+            .collect();
         let shown = Geometry::Mesh {
-            vertices: self.vertices,
+            vertices,
             triangles,
         };
         Ok((archive, shown))
@@ -801,6 +806,21 @@ mod flow_tests {
                 assert!((l - 1.0).abs() < 1e-6, "{name}: {n:?}");
             }
         }
+    }
+
+    /// What a mesh primitive shows is what it stores: the document keeps single-precision
+    /// vertices, and the display rebuilt from it (Undo, Open) must not differ. 29.4 is not
+    /// a float, so a display of the typed doubles fails.
+    #[test]
+    fn a_mesh_primitive_shows_the_vertices_it_stores() {
+        let mut a = app();
+        typed(&mut a, "MeshPlane\n29,1,0\n33,3,0\n");
+        let made = mesh(&a).0;
+        assert!(made
+            .iter()
+            .any(|p| p[0] != 29.4 && (p[0] - 29.4).abs() < 1e-6));
+        a.refresh_display().unwrap();
+        assert_eq!(mesh(&a).0, made);
     }
 
     #[test]

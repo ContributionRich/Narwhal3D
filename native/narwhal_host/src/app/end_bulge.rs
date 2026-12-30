@@ -209,9 +209,9 @@ pub(super) fn srf_point(s: &NurbsSurface, u: f64, v: f64) -> Option<P3> {
 /// parameter `dir` is at its start (`end` 0) or end (1).
 pub(super) fn srf_edge(s: &NurbsSurface, uv: [f64; 2]) -> (usize, usize) {
     let mut best = (0, 0, f64::INFINITY);
-    for dir in 0..2 {
+    for (dir, &at) in uv.iter().enumerate() {
         let (a, b) = srf_domain(s, dir);
-        let f = (uv[dir] - a) / (b - a);
+        let f = (at - a) / (b - a);
         for (end, d) in [(0, f), (1, 1.0 - f)] {
             if d < best.2 {
                 best = (dir, end, d);

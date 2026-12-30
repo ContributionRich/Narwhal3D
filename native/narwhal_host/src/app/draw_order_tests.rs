@@ -81,8 +81,8 @@ fn seen(a: &App, mode: Mode, p: [f64; 3]) -> Option<usize> {
     scene.views[0]
         .camera
         .zoom_extents([-1.0, -1.0, 0.0], [7.0, 7.0, 0.0]);
-    let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
-    let (w, _, px, _) = scene.render_readback(&gpu, 0).unwrap();
+    let device = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+    let (w, _, px, _) = scene.render_readback(&device, 0).unwrap();
     let (x, y) = snap::project(&scene.views[0].camera, p).unwrap();
     // A line is about a pixel wide: the strongest colour within a pixel.
     let mut best: Option<(i32, usize)> = None;
