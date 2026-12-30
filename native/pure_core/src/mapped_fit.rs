@@ -360,19 +360,19 @@ pub fn plane_breaks(net: &Net, normal: P3, at: &[f64], small: f64) -> Option<[Ve
     Some(out)
 }
 
-fn apart(a: P3, b: P3) -> f64 {
+pub(crate) fn apart(a: P3, b: P3) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
 /// A net that can be evaluated.
-struct Shape<'a> {
+pub(crate) struct Shape<'a> {
     axes: [Axis; 2],
     cvs: &'a [f64],
 }
 
 impl<'a> Shape<'a> {
-    fn new(net: &'a Net) -> Option<Self> {
+    pub(crate) fn new(net: &'a Net) -> Option<Self> {
         let ok = net.count[0].checked_mul(net.count[1])?.checked_mul(4)? == net.cvs.len()
             && net
                 .cvs
@@ -385,12 +385,12 @@ impl<'a> Shape<'a> {
         })
     }
 
-    fn point(&self, at: [f64; 2]) -> P3 {
+    pub(crate) fn point(&self, at: [f64; 2]) -> P3 {
         let h = self.homogeneous(at);
         [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
     }
 
-    fn homogeneous(&self, at: [f64; 2]) -> [f64; 4] {
+    pub(crate) fn homogeneous(&self, at: [f64; 2]) -> [f64; 4] {
         let [u, v] = &self.axes;
         let (i, j) = (u.span(at[0]), v.span(at[1]));
         let (bu, bv) = (u.basis(i, at[0]), v.basis(j, at[1]));

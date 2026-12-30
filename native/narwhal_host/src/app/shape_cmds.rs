@@ -28,7 +28,8 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 36] = [
+pub(super) const NAMES: [&str; 37] = [
+    "ApplyCrv",
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
@@ -691,10 +692,10 @@ impl App {
         }
     }
 
-    /// ArraySrf / Bounce (objects first, a preselection taken) or ContinueCurve /
+    /// ArraySrf / Bounce / ApplyCrv (objects first, a preselection taken) or ContinueCurve /
     /// MoveCrv (their curve step first) (`step_cmds`).
     fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
-        let takes_objects = matches!(name, "ArraySrf" | "Bounce");
+        let takes_objects = super::step_cmds::takes_objects(name);
         let stage = if takes_objects && picked.is_empty() {
             Stage::Objects
         } else {
@@ -716,7 +717,9 @@ impl App {
             cut: None,
             step,
         });
-        if !takes_objects {
+        // The surface is picked next: what was selected is taken.
+        let surface = super::step_cmds::first_ask(name) == super::step_cmds::Ask::Surface;
+        if !takes_objects || surface {
             self.scene.selected.clear();
         }
         self.shapec_ask();
@@ -881,6 +884,9 @@ impl App {
                 if super::step_cmds::is_step(name) {
                     r.stage = Stage::Step;
                     r.step.ask = super::step_cmds::first_ask(name);
+                    if r.step.ask == super::step_cmds::Ask::Surface {
+                        self.scene.selected.clear();
+                    }
                     self.shapec_ask();
                     return quiet();
                 }

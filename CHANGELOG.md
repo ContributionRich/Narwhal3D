@@ -10,6 +10,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
 - **Fix:** closing the window while the display was still building no longer crashes on exit.
 - **Packaging:** the Windows ZIP and Setup ship every helper program and the toolbar icons the Linux build ships.
+- **ApplyCrv (native host):** curves and points of the world XY plane are put onto an untrimmed surface: the rectangle that CreateUVCrv drew, or else the rectangle around the selection, stands for the whole surface. The curves on the surface are exact where their degree stays at 9 or below, else fitted within the tolerance and called approximate; the largest deviation is measured either way. What lies outside the surface is cut off. The inputs stay, and one run is one Undo step.
 
 ## 0.5.1
 
