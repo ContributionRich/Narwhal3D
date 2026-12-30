@@ -31,6 +31,7 @@ pub mod local_move_oracle;
 pub mod make_volume;
 pub mod moments;
 pub mod part_transform;
+pub mod patch;
 pub mod preparation;
 pub mod recipe;
 pub mod recipe_batch;

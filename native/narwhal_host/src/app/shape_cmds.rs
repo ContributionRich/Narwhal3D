@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 36] = [
+pub(super) const NAMES: [&str; 37] = [
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
@@ -38,6 +38,7 @@ pub(super) const NAMES: [&str; 36] = [
     "MoveCrv",
     "CutPlane",
     "NetworkSrf",
+    "Patch",
     "CurvatureGraph",
     "ExtractCurvatureGraph",
     "CreateUVCrv",
@@ -147,6 +148,7 @@ pub(super) struct Sticky {
     boss: super::boss::Sticky,
     fin: super::fin::Sticky,
     matchp: super::match_props::Sticky,
+    pub(super) patch: super::patch::Sticky,
     pub(super) step: super::step_cmds::Sticky,
 }
 
@@ -164,6 +166,7 @@ impl Default for Sticky {
             fin: Default::default(),
             // OURS: every MatchProperties toggle on.
             matchp: [true; 8],
+            patch: Default::default(),
             step: Default::default(),
         }
     }
@@ -465,7 +468,7 @@ impl App {
             } else {
                 Stage::Solid
             }
-        } else if picked.is_empty() || name == "NetworkSrf" {
+        } else if picked.is_empty() || name == "NetworkSrf" || name == "Patch" {
             Stage::Objects
         } else {
             match name {
@@ -529,6 +532,9 @@ impl App {
                 super::netsrf::PROMPT_PICK.to_string()
             }
             ("NetworkSrf", Stage::Objects) => super::netsrf::PROMPT_GO.to_string(),
+            ("Patch", Stage::Objects) => {
+                super::patch::prompt(&self.shapec_sticky.patch, r.picked.is_empty())
+            }
             ("CurvatureGraph", Stage::Objects) => format!(
                 "Select curves for the curvature graph {}. Press Enter when done",
                 self.curv_graph_options()
@@ -861,6 +867,13 @@ impl App {
                 if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") {
                     return self.shapec_own_option(name, word);
                 }
+                if name == "Patch" && !word.is_empty() {
+                    if let Err(e) = super::patch::option(word, &mut self.shapec_sticky.patch) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if name == "NetworkSrf" && !word.is_empty() {
                     if let Err(e) = super::netsrf::option(word) {
                         self.hud.cmd.message(e);
@@ -891,6 +904,10 @@ impl App {
                 if name == "LineThroughPt" {
                     let picked = r.picked.clone();
                     return self.shapec_line_through(picked);
+                }
+                if name == "Patch" {
+                    let picked = r.picked.clone();
+                    return self.patch_run(picked);
                 }
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
@@ -1932,6 +1949,7 @@ impl App {
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,
+            "Patch" => HostCmd::Patch,
             "ExtrudeCrvAlongCrv" => HostCmd::ExtrudeCrvAlongCrv,
             _ => HostCmd::MoveHole,
         };
