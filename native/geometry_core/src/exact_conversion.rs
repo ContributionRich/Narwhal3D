@@ -132,6 +132,15 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_face_point_normals(
+        data: *const u8,
+        length: usize,
+        counts: *const u64,
+        nf: usize,
+        points: *const f64,
+        n: usize,
+        out: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_compound(
         blobs: *const *const u8,
         lengths: *const usize,
@@ -1446,6 +1455,52 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_normal_samples_v1(
         }
         unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
         needed as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most points one [`narwhal_geometry_core_face_point_normals_v1`] call takes.
+pub const MAX_NORMAL_POINTS: usize = 1 << 22;
+
+/// Exact outward unit normals at points on the faces of caller-owned BinTools bytes
+/// (DraftAngleAnalysis): face `i` (`TopExp::MapShapes` order) takes the next `counts[i]`
+/// of the `n` points; `out` gets 3 * n values, (0, 0, 0) where the normal is undefined.
+/// Returns 0, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `counts` for `nf` u64s, `points` for 3 * `n` f64s,
+/// `out` writable for 3 * `n` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_point_normals_v1(
+    data: *const u8,
+    length: usize,
+    counts: *const u64,
+    nf: usize,
+    points: *const f64,
+    n: usize,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || n > MAX_NORMAL_POINTS || nf > MAX_NORMAL_POINTS {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(counts, nf)
+        || !span_metadata_is_valid(points, 3 * n)
+        || !span_metadata_is_valid(out.cast_const(), 3 * n)
+        || !unsafe { std::slice::from_raw_parts(points, 3 * n) }
+            .iter()
+            .all(|c| c.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let status = unsafe {
+            narwhal_occt_adapter_face_point_normals(data, length, counts, nf, points, n, out)
+        };
+        if status == ADAPTER_OK {
+            0
+        } else {
+            adapter_error(status)
+        }
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }

@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **More commands:** ZoomNaked and ZoomNonManifold zoom to the naked or non-manifold edges of the selection; CopyCPlaneToAll copies the active construction plane to every viewport; DraftAngleAnalysis false-colours surfaces by draft angle (display only) and DraftAngleAnalysisOff removes the colours.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.
 - **SetView:** the standard world views keep the construction plane's origin and set only its axes.

@@ -579,6 +579,46 @@ pub fn face_normal_samples(_: &Source, _: &[f64], _: &[f64]) -> Result<Vec<(P3, 
     Err("exact solids need the exact build".into())
 }
 
+/// Exact outward unit normals at `points` on the faces of exact BinTools `bytes`: face `i`
+/// takes the next `counts[i]` points (geometry_core `face_point_normals_v1`); (0, 0, 0)
+/// where the surface has no normal.
+#[cfg(feature = "exact")]
+pub fn face_point_normals(bytes: &[u8], counts: &[u64], points: &[P3]) -> Result<Vec<P3>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_face_point_normals_v1(
+            data: *const u8,
+            length: usize,
+            counts: *const u64,
+            nf: usize,
+            points: *const f64,
+            n: usize,
+            out: *mut f64,
+        ) -> i64;
+    }
+    count_measure();
+    let mut out = vec![[0.0; 3]; points.len()];
+    let status = unsafe {
+        narwhal_geometry_core_face_point_normals_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            counts.as_ptr(),
+            counts.len(),
+            points.as_ptr().cast(),
+            points.len(),
+            out.as_mut_ptr().cast(),
+        )
+    };
+    if status != 0 {
+        return Err(format!("native face normals refused ({status})"));
+    }
+    Ok(out)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn face_point_normals(_: &[u8], _: &[u64], _: &[P3]) -> Result<Vec<P3>, String> {
+    Err("exact solids need the exact build".into())
+}
+
 /// The face of a solid nearest `point`, read as Python `occt_backend.nearest_face_radius`
 /// (geometry_core `nearest_face_v1` mode 0): the face's surface type code (the
 /// `shape_facts` order: plane, cylinder, cone, sphere, torus, ...), the distance, the foot

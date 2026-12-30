@@ -207,6 +207,7 @@ mod tests {
 
     fn quad(owner: u32) -> Shaded {
         Shaded {
+            face_spans: Vec::new(),
             positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
             normals: vec![[0.0, 0.0, 1.0]; 3],
             triangles: vec![[0, 1, 2]],

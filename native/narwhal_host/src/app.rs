@@ -70,6 +70,7 @@ mod crv_along;
 mod crv_match;
 mod curv_graph;
 mod cut_plane;
+mod draft_angle;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
@@ -154,6 +155,7 @@ mod view_tools;
 mod viewcmds;
 mod viewhist;
 mod viewport_cmds;
+mod zoom_edges;
 pub use ai_panel::service_ai_capture;
 /// `native_master` of an exact shape (its bytes as a recipe).
 #[cfg(feature = "exact")]
@@ -358,6 +360,8 @@ pub struct App {
     showdir: showdir::ShowDir,
     /// ShowEdges' persistent edge display.
     show_edges: show_edges::ShowEdges,
+    /// DraftAngleAnalysis' objects and options.
+    draft_angle: draft_angle::DraftAngle,
     /// CurvatureGraph's persistent combs (#1443).
     curv_graph: curv_graph::CurvGraph,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
@@ -1129,7 +1133,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 326] = [
+pub const HOST_RUN_COMMANDS: [&str; 331] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1187,6 +1191,11 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     "ShowDirOff",
     "ShowEdges",
     "ShowEdgesOff",
+    "ZoomNaked",
+    "ZoomNonManifold",
+    "CopyCPlaneToAll",
+    "DraftAngleAnalysis",
+    "DraftAngleAnalysisOff",
     "FitCrv",
     "LineThroughPt",
     "CurvatureGraph",
@@ -1524,7 +1533,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 314] = [
+pub const HOST_DISPATCH_KEYS: [&str; 319] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1610,6 +1619,11 @@ pub const HOST_DISPATCH_KEYS: [&str; 314] = [
     "showdiroff",
     "showedges",
     "showedgesoff",
+    "zoomnaked",
+    "zoomnonmanifold",
+    "copycplanetoall",
+    "draftangleanalysis",
+    "draftangleanalysisoff",
     "curvaturegraph",
     "curvaturegraphoff",
     "fitcrv",
@@ -2372,6 +2386,7 @@ impl App {
             roundh_sticky: Default::default(),
             showdir: Default::default(),
             show_edges: Default::default(),
+            draft_angle: Default::default(),
             curv_graph: Default::default(),
             selc: None,
             setc: None,
@@ -4358,6 +4373,7 @@ impl App {
     pub fn sync(&mut self) {
         self.showdir_refresh();
         self.show_edges_refresh();
+        self.draft_angle_refresh();
         self.curv_graph_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),

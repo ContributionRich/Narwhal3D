@@ -1889,6 +1889,7 @@ impl Renderer {
             colors,
             skip,
             &self.selected_owner,
+            &[],
         );
         self.commit_scene(dev, part);
     }
@@ -3789,6 +3790,9 @@ pub struct UploadInput {
     pub render_colors: Vec<[f32; 4]>,
     /// Per object: faces left out (Pictures, a drag's hidden objects).
     pub skip: Vec<bool>,
+    /// DraftAngleAnalysis: per vertex of `shaded`, the false colour that replaces the
+    /// object's face colour (empty: no analysis).
+    pub analysis: std::sync::Arc<Vec<Option<[f32; 4]>>>,
     /// Per object: the selected outline's colour.
     pub outline_colors: Vec<[f32; 4]>,
     /// Per object: wire colours for the shaded and the wireframe views.
@@ -3852,6 +3856,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         &i.render_colors,
         &i.skip,
         &selected_owner,
+        &i.analysis,
     );
     let (selected_outline, selected_outline_work) = selected_outline_part(
         &outline,
@@ -4232,6 +4237,7 @@ fn scene_part(
     render: &[[f32; 4]],
     skip: &[bool],
     selected_owner: &[bool],
+    analysis: &[Option<[f32; 4]>],
 ) -> ScenePart {
     let shadow_changed = {
         let _h = crate::perf::span("sc:shadow");
@@ -4253,11 +4259,20 @@ fn scene_part(
         };
         let tri = t.map(|i| {
             let n = shaded.normals[i as usize];
+            // An analysed vertex shows its false colour in every face mode; the
+            // object's alpha stays.
+            let (color, render) = match analysis.get(i as usize).copied().flatten() {
+                Some(a) => {
+                    let a = [a[0], a[1], a[2], c[3]];
+                    (a, rgba8(a))
+                }
+                None => (c, rc),
+            };
             Vertex {
                 pos: f32v(shaded.positions[i as usize], origin),
                 normal: [n[0] as f32, n[1] as f32, n[2] as f32],
-                color: c,
-                render: rc,
+                color,
+                render,
             }
         });
         if c[3] < 1.0 {
@@ -5074,3 +5089,38 @@ mod worker_tests;
 #[cfg(test)]
 #[path = "render_frame_tests.rs"]
 mod frame_tests;
+
+#[cfg(test)]
+mod analysis_colour_tests {
+    use super::*;
+
+    /// DraftAngleAnalysis' colour replaces the vertex's face colour in shaded and
+    /// Rendered panes, keeping the object's alpha; other vertices keep theirs.
+    #[test]
+    fn analysis_colour_replaces_the_face_colour_per_vertex() {
+        let shaded = Shaded {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            triangles: vec![[0, 1, 2]],
+            owner: vec![0],
+            ..Default::default()
+        };
+        let grey = [0.5, 0.5, 0.5, 1.0];
+        let part = scene_part(
+            &mut OutlineCache::default(),
+            &mut Default::default(),
+            [0.0; 3],
+            &shaded,
+            &[grey],
+            &[grey],
+            &[],
+            &[],
+            &[Some([1.0, 0.0, 0.0, 1.0]), None, Some([0.0, 0.0, 1.0, 0.5])],
+        );
+        let v = part.vertices;
+        assert_eq!(v[0].color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(v[0].render, rgba8([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(v[1].color, grey);
+        assert_eq!(v[2].color, [0.0, 0.0, 1.0, 1.0]);
+    }
+}
