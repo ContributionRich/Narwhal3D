@@ -130,7 +130,6 @@ pub const HELP: &[(&str, &str)] = &[
     ("CutVolume", "Report the exact volume shared by a closed object and a box."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet."),
     ("FilletSrf", "Round the corner between two surfaces of any kind with an exact constant-radius rolling-ball fillet (planes give a cylinder, a plane and an upright cylinder a torus); the surfaces are trimmed (Trim) and can be joined into one polysurface (Join)."),
-    ("FilletSrf", "Round the corner between two planar surfaces with an exact constant-radius fillet surface; the surfaces are trimmed (Trim)."),
     ("ApplyMeshUVN", "Wrap meshes and points drawn on world XY onto a surface: x = u, y = v, z along the normal."),
     ("Fin", "Sweep curves lying on a surface along its normal or tangent to a height, exactly."),
     ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
