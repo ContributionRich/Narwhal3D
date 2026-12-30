@@ -1346,6 +1346,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ModifyRadius",
     "AlignProfiles",
     "SoftEditCrv",
+    "EndBulge",
     "Bend",
     "Ribbon",
     "Taper",
@@ -1855,6 +1856,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "blendcrv",
     "fair",
     "softeditcrv",
+    "endbulge",
     "ribbon",
     "getdocumentusertext",
     "getusertext",
@@ -8475,6 +8477,9 @@ impl App {
         }
         if self.grip_drag.is_some() {
             return self.grip_release(x, y);
+        }
+        if let Some(c) = self.end_bulge_release(x, y) {
+            return c;
         }
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
