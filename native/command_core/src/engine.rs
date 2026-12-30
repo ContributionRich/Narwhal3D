@@ -1224,11 +1224,20 @@ impl CommandId {
                             StepKind::ObjectsMulti,
                         )],
                         variable_points: false,
-                        options: vec![OptionSpec {
-                            name: "DeleteInput".into(),
-                            kind: OptionKind::Toggle,
-                            default: Some(Value::Bool(true)),
-                        }],
+                        options: vec![
+                            OptionSpec {
+                                name: "DeleteInput".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(true)),
+                            },
+                            // MEASURED (live): offered, default Yes. Yes is what the exact
+                            // union does (coplanar faces are merged); No is refused.
+                            OptionSpec {
+                                name: "MergeCoplanarFaces".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(true)),
+                            },
+                        ],
                         preselect_names: 1,
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
@@ -7522,6 +7531,26 @@ impl Session {
                                 return Ok(next.after(request, step));
                             }
                         }
+                    }
+                    if self.command == Some(CommandId::BooleanUnion)
+                        && peeked == Some("MergeCoplanarFaces")
+                        && matches!(
+                            next.protocol.option_value("MergeCoplanarFaces"),
+                            Some(Value::Bool(false))
+                        )
+                    {
+                        next.protocol = self.protocol.clone();
+                        return Ok(next.after(
+                            request,
+                            Step {
+                                message: Some(
+                                    "BooleanUnion: MergeCoplanarFaces=No is not implemented yet"
+                                        .into(),
+                                ),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            },
+                        ));
                     }
                     // MEASURED `BooleanDifferenceCmd.on_option_set`: DeleteCutters=Yes
                     // requires DeleteInput=Yes; refuse without changing DeleteCutters.

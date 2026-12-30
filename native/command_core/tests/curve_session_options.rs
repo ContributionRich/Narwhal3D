@@ -31,13 +31,18 @@ fn prompts_offer_the_documented_options_and_close_sharp_from_three_points() {
     let (s, r0) = start();
     assert_eq!(
         r0.prompt,
-        "Start of curve ( Degree=3  PersistentClose=No  AutoClose=Yes  Undo ):"
+        "Start of curve ( Degree=3  SubDFriendly=No  PersistentClose=No  AutoClose=Yes ):"
     );
-    let s = picks(s, &SQUARE[..2]);
+    let s = picks(s, &SQUARE[..1]);
+    let (s, r) = feed(s, 49, Input::Point(SQUARE[1]));
+    assert_eq!(
+        r.prompt,
+        "Next point. Press Enter when done ( Degree=3  SubDFriendly=No  PersistentClose=No  AutoClose=Yes  Undo ):"
+    );
     let (_, r) = feed(s, 50, Input::Point(SQUARE[2]));
     assert_eq!(
         r.prompt,
-        "Next point. Press Enter when done ( Degree=3  PersistentClose=No  AutoClose=Yes  Close  Sharp  Undo ):"
+        "Next point. Press Enter when done ( Degree=3  SubDFriendly=No  PersistentClose=No  AutoClose=Yes  Close  Sharp  Undo ):"
     );
 }
 
@@ -119,4 +124,13 @@ fn autoclose_on_closes_when_the_start_is_picked_again() {
     let (_, r) = feed(s, 99, Input::Point([0.0; 3]));
     assert_eq!(r.transition, Transition::Effect);
     assert!(request(&r).2);
+}
+
+/// SubDFriendly is offered (default No) but Yes is refused by name, not silently ignored.
+#[test]
+fn subd_friendly_yes_is_refused_as_not_implemented() {
+    let (s, _) = start();
+    let (_, r) = feed(s, 1, Input::Text("SubDFriendly=Yes"));
+    assert_eq!(r.message, "Curve: SubDFriendly=Yes is not implemented yet");
+    assert!(r.prompt.contains("SubDFriendly=No"), "{}", r.prompt);
 }

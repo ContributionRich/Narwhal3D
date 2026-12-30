@@ -225,6 +225,8 @@ impl App {
     pub(super) fn tangent_prompt(&self) -> Option<String> {
         let r = self.tangent.as_ref()?;
         Some(match (r.picks.len(), r.radius) {
+            // MEASURED (live): Circle's first tangent prompt offers Point.
+            (0, _) if r.what == "Circle" => "First tangent curve ( Point ):".into(),
             (0, _) => "First tangent curve:".into(),
             (1, None) => "Second tangent curve or radius:".into(),
             (1, Some(_)) => "Second tangent curve:".into(),
@@ -279,6 +281,9 @@ impl App {
             Some((n, v)) => (n.trim().to_lowercase(), v.trim().to_lowercase()),
             None => (text.to_lowercase(), String::new()),
         };
+        if step == 0 && r.what == "Circle" && !name.is_empty() && "point".starts_with(&name) {
+            return self.tangent_say("the Point option is not implemented yet".into());
+        }
         if step == 2 && !name.is_empty() && "fromfirstpoint".starts_with(&name) {
             r.from_first = match value.as_str() {
                 "" => !r.from_first,
@@ -466,7 +471,14 @@ mod tests {
         let mut a = lines();
         typed(&mut a, "Circle\nTangent\n");
         assert_eq!(last(&a), "Circle: Tangent mode");
-        assert_eq!(a.prompt(), "First tangent curve:");
+        assert_eq!(a.prompt(), "First tangent curve ( Point ):");
+        typed(&mut a, "Point\n");
+        assert!(
+            last(&a).contains("Point option is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.prompt(), "First tangent curve ( Point ):");
         typed(&mut a, "3,0,0\n");
         assert_eq!(a.prompt(), "Second tangent curve or radius:");
         typed(&mut a, "3,4,0\n");
@@ -629,7 +641,11 @@ mod tests {
         };
         typed(&mut a, "Circle\nTangent\n");
         click(&mut a, [4.0, 2.0, 0.0]);
-        assert_eq!(a.prompt(), "First tangent curve:", "no curve there");
+        assert_eq!(
+            a.prompt(),
+            "First tangent curve ( Point ):",
+            "no curve there"
+        );
         click(&mut a, [3.2, 0.0, 0.0]);
         click(&mut a, [3.8, 4.0, 0.0]);
         typed(&mut a, "\n");
