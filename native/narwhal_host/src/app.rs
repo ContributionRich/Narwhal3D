@@ -21089,6 +21089,9 @@ mod prompt_leak_tests;
 #[path = "app/silent_enter_tests.rs"]
 mod silent_enter_tests;
 #[cfg(test)]
+#[path = "app/name_prompt_tests.rs"]
+mod name_prompt_tests;
+#[cfg(test)]
 #[path = "app/undo_every_command_tests.rs"]
 mod undo_every_command_tests;
 
