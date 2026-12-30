@@ -244,6 +244,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Point", "Draw a single point object at a location."),
     ("Points", "Draw multiple point objects; an empty Enter finishes."),
     ("InterpCrvOnSrf", "Draw a degree-3 curve through points picked on a surface, lying on it (fitted within tolerance). Options Close, Undo."),
+    ("ExtendCrvOnSrf", "Extend curves lying on a surface along it to the surface's trim or edge (fitted within tolerance). Option EndToExtend."),
     ("PointsFromUV", "Create points of a surface at typed parameters u and v."),
     ("PointsOff", "Turn off the display of control points."),
     ("PointsOn", "Display the control points of the selected objects."),

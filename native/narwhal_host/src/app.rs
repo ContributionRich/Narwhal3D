@@ -1116,7 +1116,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 310] = [
+pub const HOST_RUN_COMMANDS: [&str; 311] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1272,6 +1272,8 @@ pub const HOST_RUN_COMMANDS: [&str; 310] = [
     "PointsFromUV",
     // InterpCrvOnSrf (#1558): `curves1`, `interp_on_srf`.
     "InterpCrvOnSrf",
+    // ExtendCrvOnSrf (#1559): `curves1`, `extend_crv_on_srf`.
+    "ExtendCrvOnSrf",
     "PolygonCount",
     "TiltView",
     "ShowEnds",
@@ -1492,7 +1494,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 303] = [
+pub const HOST_DISPATCH_KEYS: [&str; 304] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1680,6 +1682,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 303] = [
     "points",
     "pointsfromuv",
     "interpcrvonsrf",
+    "extendcrvonsrf",
     "polygoncount",
     "tiltview",
     "showends",
