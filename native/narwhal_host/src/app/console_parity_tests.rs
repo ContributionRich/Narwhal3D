@@ -222,6 +222,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "BringForward" => "BringForward: nothing to change",
             "SendBackward" => "SendBackward: nothing to change",
             "ClearDrawOrder" => "1 without a draw order skipped",
+            "Isolate" | "IsolateLock" => "object(s) changed",
             _ => "Flipped 1 object",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");
@@ -560,5 +561,69 @@ fn group_hide_and_lock_shortcuts_run_their_commands() {
     assert_eq!(
         input::shortcut_command("G", MOD_CTRL | MOD_ALT),
         Some("SetDisplayMode Ghosted")
+    );
+}
+
+/// The authority's object modes (0 normal, 1 hidden, 2 locked) in creation order.
+fn modes(a: &App) -> Vec<u8> {
+    let doc = &a.history.authority.as_ref().unwrap().doc;
+    doc.object_ids()
+        .iter()
+        .map(|id| doc.object(*id).unwrap().attributes.mode)
+        .collect()
+}
+
+/// Parity B33.1: a second Isolate adds to what Unisolate shows again (help Unisolate:
+/// "shows all objects hidden by the Isolate command"), so nothing is stranded hidden.
+#[test]
+fn nested_isolate_then_unisolate_shows_every_hidden_object() {
+    let mut a = app();
+    for y in 0..3 {
+        typed(&mut a, &format!("Line\n0,{y},0\n5,{y},0\n"));
+    }
+    a.scene.selected = vec![0, 1];
+    typed(&mut a, "Isolate\n");
+    assert_eq!(modes(&a), vec![0, 0, 1]);
+    a.scene.selected = vec![0];
+    typed(&mut a, "Isolate\n");
+    assert_eq!(modes(&a), vec![0, 1, 1]);
+    typed(&mut a, "Unisolate\n");
+    assert_eq!(modes(&a), vec![0, 0, 0]);
+}
+
+/// Parity B33.2: Isolate / IsolateLock with nothing selected ask for the objects (help:
+/// they act on the selected objects) instead of refusing; Enter runs, Esc cancels.
+#[test]
+fn isolate_with_nothing_selected_asks_for_objects() {
+    let mut a = app();
+    for y in 0..2 {
+        typed(&mut a, &format!("Line\n0,{y},0\n5,{y},0\n"));
+    }
+    a.scene.selected.clear();
+    a.sync();
+    typed(&mut a, "IsolateLock\n");
+    assert_eq!(a.prompt(), "Select objects to keep unlocked:");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(last(&a), "IsolateLock cancelled");
+    assert_eq!(modes(&a), vec![0, 0]);
+    typed(&mut a, "Isolate\n");
+    assert_eq!(a.prompt(), "Select objects to isolate:");
+    a.scene.selected = vec![0];
+    typed(&mut a, "\n");
+    assert_eq!(modes(&a), vec![0, 1]);
+}
+
+/// Parity B33.3: CutPlane with nothing selected asks for the objects the planes pass
+/// through (help step 1), not for "closed planar curves for the holes".
+#[test]
+fn cutplane_without_preselection_asks_for_objects() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n10,0,4\n");
+    a.scene.selected.clear();
+    a.sync();
+    typed(&mut a, "CutPlane\n");
+    assert_eq!(
+        a.prompt(),
+        "Select objects for the cutting planes. Press Enter when done"
     );
 }

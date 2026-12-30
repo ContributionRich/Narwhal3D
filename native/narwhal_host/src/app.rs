@@ -6647,7 +6647,10 @@ impl App {
         }
         let n = a.set_mode_map(&map, name)?;
         match name {
-            "Isolate" => self.isolated = isolated,
+            // DERIVED (help Unisolate: "shows all objects hidden by the Isolate
+            // command"; today's isolate_state unions nested sets): a second Isolate adds
+            // to the record, so Unisolate never strands the first batch hidden.
+            "Isolate" => self.isolated.extend(isolated),
             "Unisolate" => self.isolated.clear(),
             // OURS: a second IsolateLock adds to the recorded set, so an object it
             // locked earlier is never stranded locked.
@@ -19654,17 +19657,12 @@ mod typed_selection {
         typed(&mut a, "Hide\n");
         let shown = |a: &App, id: [u8; 16]| a.scene.doc.objects.iter().any(|o| o.id == id);
         assert!(!shown(&a, pd));
+        // Nothing selected: it asks for the objects to keep unlocked (B33); Esc cancels.
+        a.scene.selected.clear();
         typed(&mut a, "IsolateLock\n");
-        assert!(
-            a.hud
-                .cmd
-                .transcript()
-                .last()
-                .unwrap()
-                .contains("select objects"),
-            "{:?}",
-            a.hud.cmd.transcript()
-        );
+        assert_eq!(a.prompt(), "Select objects to keep unlocked:");
+        typed(&mut a, "\u{1b}");
+        assert!(!a.scene.doc.locked.contains(&pa));
         a.scene.selected = vec![row(&a, pa)];
         typed(&mut a, "IsolateLock\n");
         let locked = |a: &App, id: [u8; 16]| a.scene.doc.locked.contains(&id);
