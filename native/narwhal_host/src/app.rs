@@ -319,6 +319,7 @@ pub struct App {
     evaluate_options: curves1::EvaluateOptions,
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
+    mesh_extract: curves1::MeshExtractOptions,
     /// OffsetMultiple: the distance used last.
     offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
@@ -1122,7 +1123,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 312] = [
+pub const HOST_RUN_COMMANDS: [&str; 319] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1335,6 +1336,13 @@ pub const HOST_RUN_COMMANDS: [&str; 312] = [
     "FillMeshHoles",
     "DupMeshEdge",
     "ExtractMeshFaces",
+    "ExtractConnectedMeshFaces",
+    "DeleteMeshFaces",
+    "ExtractDuplicateMeshFaces",
+    "ExtractMeshFacesByArea",
+    "ExtractMeshFacesByAspectRatio",
+    "ExtractMeshFacesByDraftAngle",
+    "ExtractMeshFacesByEdgeLength",
     "SwapMeshEdge",
     "FillMeshHole",
     "SplitMeshEdge",
@@ -2314,6 +2322,7 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
+            mesh_extract: Default::default(),
             offsets_last: None,
             crv_tool: None,
             tangent: None,

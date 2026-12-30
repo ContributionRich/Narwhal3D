@@ -161,6 +161,10 @@ fn files(wanted: bool) -> Files {
         ),
         ("flat.obj", format!("{square}v 2 0 0\nf 1 2 3 4\nf 1 2 5\n")),
         ("pair.obj", format!("{square}f 1 2 3\nf 1 3 4\n")),
+        (
+            "twice.obj",
+            format!("{square}{away}f 1 2 3 4\nf 5 6 7\nf 7 6 5\n"),
+        ),
         ("alias.txt", "zz Line\n".into()),
     ] {
         std::fs::write(dir.join(name), text).unwrap();

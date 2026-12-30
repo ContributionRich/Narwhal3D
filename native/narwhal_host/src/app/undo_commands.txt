@@ -294,6 +294,13 @@ edit Import $DIR/pair.obj >> SwapMeshEdge;@0.5,0.5,0
 edit Import $DIR/pair.obj >> SplitMeshEdge;@0.5,0.5,0;@0.5,0.5,0;
 edit Import $DIR/plate.obj >> CollapseMeshVertex;@0,0,0
 edit Import $DIR/pair.obj >> CollapseMeshEdge;@0.5,0,0
+edit Import $DIR/two.obj >> ExtractConnectedMeshFaces;@0.5,0.5,0
+edit Import $DIR/two.obj >> DeleteMeshFaces;@0.5,0.5,0;
+edit Import $DIR/twice.obj >> +*;ExtractDuplicateMeshFaces
+edit Import $DIR/two.obj >> +*;ExtractMeshFacesByArea;MaximumArea=0.6;
+edit Import $DIR/two.obj >> +*;ExtractMeshFacesByAspectRatio;AspectRatio=1.5;
+edit +MeshBox1;ExtractMeshFacesByDraftAngle;;
+edit Import $DIR/two.obj >> +*;ExtractMeshFacesByEdgeLength;EdgeLength=1.2;Mode=Longer;
 edit Import $DIR/two.obj >> +*;SplitDisjointMesh
 edit Import $DIR/turned.obj >> +*;UnifyMeshNormals
 edit Import $DIR/flat.obj >> +*;CullDegenerateMeshFaces

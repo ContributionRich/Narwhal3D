@@ -127,6 +127,7 @@ pub mod merge_srf;
 pub mod mesh_boundary;
 pub mod mesh_box;
 pub mod mesh_edit;
+pub mod mesh_extract;
 pub mod mesh_holes;
 pub mod mesh_orient;
 pub mod mesh_pieces;
