@@ -458,7 +458,7 @@ const TOOL_ICONS: &[(&str, usize, &str, &str, &str)] = &[
     (
         "Set View",
         13,
-        "Right view",
+        "Left view",
         "narwhal-setview_top.png",
         "generated-left-view.png",
     ),
@@ -815,20 +815,13 @@ const TOOL_ICONS: &[(&str, usize, &str, &str, &str)] = &[
 ];
 
 /// `ui_icon_data.presentation`: approved `(text, icon)` only for an unchanged authored
-/// slot (both the label and the PNG must still match), plus the Left-view correction.
+/// slot (both the label and the PNG must still match).
 pub fn presentation(category: &str, index: usize, b: &Button) -> Option<(String, String)> {
     let &(_, _, text, icon, approved) = TOOL_ICONS
         .iter()
         .find(|(c, i, ..)| *c == category && *i == index)?;
     if b.text != text || b.icon.as_deref() != Some(icon) {
         return None;
-    }
-    if (category, index) == ("Set View", 13) {
-        // The two authored Right labels are identical; the Left tooltip is decisive.
-        if b.tooltip != "Left view" || b.command.as_deref() != Some("setview") {
-            return None;
-        }
-        return Some(("Left view".into(), approved.into()));
     }
     Some((text.into(), approved.into()))
 }

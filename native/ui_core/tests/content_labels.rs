@@ -19,6 +19,20 @@ const MENU_CONTEXT: &[(&str, &str)] = &[
     ("Lines", "selline"),
 ];
 
+/// Toolbar rows that deliberately borrow a related command's artwork until they get
+/// their own (icon stem, command). They are not shifted rows: label, tooltip and command
+/// agree with each other.
+const SHARED_ART: &[(&str, &str)] = &[
+    ("insertcontrolpoint", "removecontrolpoint"),
+    ("insertcontrolpoint", "removeknot"),
+    ("mergecoplanarface", "mergeallcoplanarfaces"),
+    ("setview_top", "plan"),
+    ("render_settings", "documentpropertiespage"),
+    ("grid_on", "noecho"),
+    ("hide", "show"),
+    ("hide", "showselected"),
+];
+
 struct Row {
     label: String,
     command: String,
@@ -154,4 +168,77 @@ fn a_label_naming_a_command_runs_that_command() {
         .map(|r| json!({"label": r.label, "runs": r.command, "menu": r.menu}))
         .collect();
     assert!(lies.is_empty(), "{lies:#?}");
+}
+
+/// Toolbar icons named after one command (`narwhal-<command>[_variant].png`) must sit on
+/// a row that runs that command or a variant of it, left or right. A shifted label column was found in
+/// 2026-12; this catches the same shift in the icon column.
+#[test]
+fn an_icon_named_after_a_command_sits_on_that_command() {
+    fn walk(v: &Value, out: &mut Vec<(String, String, String)>) {
+        match v {
+            Value::Array(items) => items.iter().for_each(|i| walk(i, out)),
+            Value::Object(o) => {
+                let get = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                if let Some(stem) = get("icon")
+                    .strip_prefix("narwhal-")
+                    .and_then(|s| s.strip_suffix(".png"))
+                {
+                    out.push((stem.to_owned(), get("command"), get("right_command")));
+                }
+                o.values().for_each(|i| walk(i, out));
+            }
+            _ => {}
+        }
+    }
+    let data: Value = serde_json::from_str(DATA).unwrap();
+    let mut buttons = Vec::new();
+    walk(&plain(&data["resources"]["toolbar_data"]), &mut buttons);
+    assert!(buttons.len() > 1000);
+    let commands: BTreeSet<String> = rows().into_iter().map(|r| r.command).collect();
+    let mut checked = 0;
+    let wrong: Vec<_> = buttons
+        .iter()
+        .filter(|(stem, command, right)| {
+            let named = stem.split('_').next().unwrap();
+            if !commands.contains(named)
+                || command.starts_with("todo_")
+                || SHARED_ART.contains(&(stem.as_str(), command.as_str()))
+            {
+                return false;
+            }
+            checked += 1;
+            // A family icon (`hide` on `hidept`) is shared by its variants.
+            !command.contains(named) && !right.contains(named)
+        })
+        .map(|(icon, runs, right)| json!({"icon": icon, "runs": runs, "right": right}))
+        .collect();
+    assert!(checked > 500, "only {checked} icons checked");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `Left view` must look from the left. The authored macros once had Left and Right
+/// swapped, so the Set View buttons ran the opposite view of their labels.
+#[test]
+fn a_view_row_sets_the_view_it_names() {
+    let data: Value = serde_json::from_str(DATA).unwrap();
+    let macros = &data["resources"]["toolbar_macro_data"]["v"][0][1]["v"];
+    let mut checked = 0;
+    for pair in macros.as_array().unwrap() {
+        let key = &pair[0]["v"];
+        if key[1] != "setview" {
+            continue;
+        }
+        let label = key[0].as_str().unwrap();
+        let script = pair[1]["v"][0].as_str().unwrap();
+        let side = label.split(' ').next().unwrap();
+        let scope = if label.ends_with("of CPlane") { "_CPlane" } else { "_World" };
+        assert_eq!(
+            script,
+            format!("'_SetView {scope} _{side}"),
+            "{label} runs {script}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 12, "{checked}");
 }
