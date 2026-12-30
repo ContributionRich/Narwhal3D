@@ -2,7 +2,8 @@
 //! MergeSrf (#1214): two untrimmed surfaces that share an edge as one surface. The geometry is
 //! `narwhal_pure_core::merge_srf`; the prompts run with the curve tools (`curves1`).
 //!
-//! OURS: `Smooth` starts at No, so that the surfaces stay as they are, `Blend` at 1 and
+//! MEASURED (help): the seam option is called Roundness.
+//! OURS: `Smooth` starts at No, so that the surfaces stay as they are, `Roundness` at 1 and
 //! `Tolerance` at the document's.
 use super::effects_curves::surface_made;
 use super::{App, Changed};
@@ -36,7 +37,7 @@ impl Session {
     pub(super) fn shown(&self, document: f64) -> Vec<String> {
         let mut out = vec![format!("Smooth={}", if self.smooth { "Yes" } else { "No" })];
         if self.smooth {
-            out.push(format!("Blend={}", shown(self.blend)));
+            out.push(format!("Roundness={}", shown(self.blend)));
         }
         out.push(format!(
             "Tolerance={}",
@@ -49,9 +50,9 @@ impl Session {
     pub(super) fn set(&mut self, option: &str, value: Option<&str>) -> Result<(), String> {
         let number = value.and_then(|v| v.trim().parse::<f64>().ok());
         match option {
-            "Blend" => match number {
+            "Roundness" => match number {
                 Some(b) if (0.0..=1.0).contains(&b) => self.blend = b,
-                _ => return Err("Blend must be a number from 0 to 1".into()),
+                _ => return Err("Roundness must be a number from 0 to 1".into()),
             },
             "Tolerance" => match number {
                 Some(t) if t > 0.0 && t.is_finite() => self.tolerance = Some(t),
@@ -275,7 +276,7 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
-    /// Smooth and Blend move the points beside the seam, and the message says how far.
+    /// Smooth and Roundness move the points beside the seam, and the message says how far.
     #[test]
     fn merge_srf_smooth_and_blend_change_the_seam() {
         needs_opennurbs();
@@ -284,7 +285,7 @@ mod tests {
             ("", 2, [0.0, 0.0], ""),
             ("Smooth=Yes\n", 3, [2.25, -0.75], "moved by up to 1.06066"),
             (
-                "Smooth\nBlend=0.5\n",
+                "Smooth\nRoundness=0.5\n",
                 3,
                 [1.875, -0.375],
                 "moved by up to 0.53033",
@@ -342,8 +343,8 @@ mod tests {
         a.scene.doc.locked.clear();
         typed(&mut a, "MergeSrf\nSmooth=Maybe\n");
         assert_eq!(last(&a), "Smooth must be Yes or No");
-        typed(&mut a, "Smooth=Yes\nBlend=2\n");
-        assert_eq!(last(&a), "Blend must be a number from 0 to 1");
+        typed(&mut a, "Smooth=Yes\nRoundness=2\n");
+        assert_eq!(last(&a), "Roundness must be a number from 0 to 1");
         typed(&mut a, "Tolerance=-1\n");
         assert_eq!(last(&a), "Tolerance must be a number above 0");
         assert_eq!(steps(&a), n);

@@ -2243,6 +2243,11 @@ impl App {
                 Kind::CrvSeam => self.crv_seam_commit(),
                 Kind::CurveBoolean => self.curve_boolean_commit(),
                 Kind::Align => self.align_run(None),
+                Kind::RailRevolve if r.rail_revolve.axis_start().is_some() => {
+                    let o = r.rail_revolve.axis_start().expect("checked");
+                    let z = self.scene.camera().cplane[3];
+                    self.curve_tool_point([o[0] + z[0], o[1] + z[1], o[2] + z[2]])
+                }
                 Kind::SrfPtGrid | Kind::SrfControlPtGrid => {
                     let missing =
                         format!("{}: the grid is not complete (Esc cancels)", kind.name());
