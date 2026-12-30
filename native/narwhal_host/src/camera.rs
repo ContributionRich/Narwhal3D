@@ -609,6 +609,58 @@ impl Camera {
         self.target = [eye[0] - back[0], eye[1] - back[1], eye[2] - back[2]];
     }
 
+    /// Turns the eye about world Z through the target by `degrees`, right-handed (an
+    /// anticlockwise turn seen from above); target and distance stay (Turntable, #1578).
+    pub fn spin_about_target(&mut self, degrees: f64) {
+        if !degrees.is_finite() {
+            return;
+        }
+        let q = qmul(
+            axis_angle([0.0, 0.0, 1.0], degrees.to_radians()),
+            self.rotation,
+        );
+        let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        self.rotation = q.map(|x| x / n);
+    }
+
+    /// The target moves to `p` (MoveTargetToObjects, #1577). OURS: a perspective eye
+    /// stays and turns the shortest way to look at `p` (the distance becomes eye to
+    /// `p`); a parallel view keeps its direction and slides so `p` is the target.
+    pub fn move_target_to(&mut self, p: P3) {
+        if !p.iter().all(|c| c.is_finite()) {
+            return;
+        }
+        let eye = self.eye();
+        let to = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+        let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        if self.parallel || len < 1e-9 {
+            self.target = p;
+            return;
+        }
+        let f0 = self.forward();
+        let f1 = to.map(|c| c / len);
+        let d = f0[0] * f1[0] + f0[1] * f1[1] + f0[2] * f1[2];
+        let axis = [
+            f0[1] * f1[2] - f0[2] * f1[1],
+            f0[2] * f1[0] - f0[0] * f1[2],
+            f0[0] * f1[1] - f0[1] * f1[0],
+        ];
+        let s = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if s > 1e-12 || d < 0.0 {
+            // Opposite directions: half a turn about the view's up axis.
+            let (axis, angle) = if s > 1e-12 {
+                (axis.map(|c| c / s), s.atan2(d))
+            } else {
+                (self.view_axes()[1], std::f64::consts::PI)
+            };
+            let q = qmul(axis_angle(axis, angle), self.rotation);
+            let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+            self.rotation = q.map(|x| x / n);
+        }
+        self.distance = len;
+        self.target = p;
+    }
+
     pub fn pan(&mut self, dx: f64, dy: f64) {
         let s = 1.0 / self.pixels_per_unit();
         let x = rotate(self.rotation, [1.0, 0.0, 0.0]);

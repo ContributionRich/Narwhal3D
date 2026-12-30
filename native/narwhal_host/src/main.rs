@@ -977,6 +977,9 @@ mod window {
             // A menu row's tooltip after Blender's delay.
             let c = self.app.menu_tip_tick(Instant::now());
             self.apply(c);
+            // A running Turntable (#1578) turns its view.
+            let c = self.app.view_session_tick(Instant::now());
+            self.apply(c);
             // An exact effect computed on its worker is committed here (one Undo step).
             let c = self.app.exact_jobs_poll();
             self.apply(c);
@@ -1005,6 +1008,7 @@ mod window {
                 || self.app.library_inserting()
                 || self.app.exact_job_running()
                 || self.app.frame_boxes_busy()
+                || self.app.view_session_animating()
             {
                 // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(

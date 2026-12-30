@@ -411,6 +411,9 @@ view LockViewport
 view DragMode World
 view +Line1;RefreshShade
 view ClearAllMeshes
+view +Line1;MoveTargetToObjects
+view Shade
+view Turntable Revolutions=1
 view SelBox;-100,-100,0;100,100,0;50
 view SelVolumeSphere;0,0,0;50
 view Properties

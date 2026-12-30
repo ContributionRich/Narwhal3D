@@ -142,6 +142,7 @@ mod step_geom;
 mod symmetry;
 mod tangent;
 mod tracecmd;
+mod view_session;
 mod view_tools;
 mod viewcmds;
 mod viewhist;
@@ -362,6 +363,9 @@ pub struct App {
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
     dragmode_wait: bool,
+    /// Turntable / Shade (#1578, #1579) running, and Turntable's sticky Speed.
+    view_session: Option<view_session::ViewSession>,
+    turntable_speed: f64,
     zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     cagec: Option<cagecmds::Running>,
@@ -1111,7 +1115,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 297] = [
+pub const HOST_RUN_COMMANDS: [&str; 300] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1286,6 +1290,10 @@ pub const HOST_RUN_COMMANDS: [&str; 297] = [
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
+    // #1577-#1579 (`view_session`).
+    "MoveTargetToObjects",
+    "Turntable",
+    "Shade",
     "Lines",
     "EvaluatePt",
     "CloseCrv",
@@ -1470,7 +1478,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 292] = [
+pub const HOST_DISPATCH_KEYS: [&str; 295] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1689,6 +1697,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 292] = [
     "dragmode",
     "refreshshade",
     "clearallmeshes",
+    // #1577-#1579 (`view_session`).
+    "movetargettoobjects",
+    "turntable",
+    "shade",
     "pointsoff",
     "pointson",
     "project",
@@ -2297,6 +2309,8 @@ impl App {
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
+            view_session: None,
+            turntable_speed: view_session::TURNTABLE_SPEED,
             zoomdyn: None,
             layc: None,
             nzc: None,
@@ -5510,6 +5524,8 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A command ends a running Turntable or Shade (#1578, #1579).
+        let _ = self.view_session_end();
         // A command starts: the view change before it is one UndoView entry.
         self.settle_views();
         // A new command starts with no typed object set.
@@ -5566,6 +5582,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.view_tools_command(line) {
+            return c;
+        }
+        if let Some(c) = self.view_session_command(line) {
             return c;
         }
         if let Some(result) = self.subobject_filter_command(line) {
@@ -7577,6 +7596,9 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.view_session.is_some() => {
+                self.view_session_end().unwrap_or_default()
+            }
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.shapec.is_some() => self.shapec_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
@@ -8468,6 +8490,10 @@ impl App {
 
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.settle_views();
+        // A press in a viewport ends a running Turntable or Shade (and does nothing else).
+        if let Some(c) = self.view_session_press(x, y) {
+            return c;
+        }
         // An exact effect computing on its worker: no pick or panel press meanwhile.
         if let Some(job) = self.exact_job.as_mut() {
             job.swallowed_press = true;
