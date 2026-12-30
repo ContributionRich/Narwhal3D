@@ -18,6 +18,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **New commands:** InterpCrvOnSrf draws a smooth curve through points on a surface, and ExtendCrvOnSrf extends a curve on a surface to the surface edge.
 - **Menus:** every command the native host runs can now be reached from a menu.
 - **SetView:** typing SetView alone asks for the view and its options, `SetView CPlane <view>` sets the construction plane, and TwoPointPerspective says "not implemented yet".
+- **New command:** Patch fits one exact NURBS surface through picked curves and points, reports how far the surface lies from them, and is one Undo step (#1587).
+- **Options:** CloseCrv's default tolerance is the document tolerance; Helix offers Mode=Turns and ReverseTwist=No.
 - **PDF Pictures on Windows.** Placing a PDF page as a Picture now works on Windows as it does on Linux and macOS: the Windows build ships its own PDF renderer (with its licences and source) and runs it inside a resource-limited Windows job. PDF Picture images were also stored under a folder relative to the working directory on Windows; they now go in your local application data folder.
 
 ## 0.5.1
