@@ -326,6 +326,7 @@ pub struct App {
     evaluate_options: curves1::EvaluateOptions,
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
+    mesh_extract: curves1::MeshExtractOptions,
     /// OffsetMultiple: the distance used last.
     offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
@@ -1129,7 +1130,16 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 326] = [
+pub const HOST_RUN_COMMANDS: [&str; 341] = [
+    // Selection commands (#1686-#1693).
+    "SelLeader",
+    "SelDimLinear",
+    "SelDimAngular",
+    "SelDimRadial",
+    "SelSelfIntersectingCrv",
+    "SelLinetype",
+    "SelNakedMeshEdgePt",
+    "SelConnectedMeshFaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1351,6 +1361,13 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     "FillMeshHoles",
     "DupMeshEdge",
     "ExtractMeshFaces",
+    "ExtractConnectedMeshFaces",
+    "DeleteMeshFaces",
+    "ExtractDuplicateMeshFaces",
+    "ExtractMeshFacesByArea",
+    "ExtractMeshFacesByAspectRatio",
+    "ExtractMeshFacesByDraftAngle",
+    "ExtractMeshFacesByEdgeLength",
     "SwapMeshEdge",
     "FillMeshHole",
     "SplitMeshEdge",
@@ -1524,7 +1541,16 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 314] = [
+pub const HOST_DISPATCH_KEYS: [&str; 322] = [
+    // Selection commands (#1686-#1693).
+    "selleader",
+    "seldimlinear",
+    "seldimangular",
+    "seldimradial",
+    "selselfintersectingcrv",
+    "sellinetype",
+    "selnakedmeshedgept",
+    "selconnectedmeshfaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -2352,6 +2378,7 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
+            mesh_extract: Default::default(),
             offsets_last: None,
             crv_tool: None,
             tangent: None,
@@ -6765,7 +6792,7 @@ impl App {
         if self.sel_parts.is_empty() && picked_names.is_empty() && bevel_edges.is_empty() {
             return;
         }
-        let parts = crate::mouse::scene(&self.scene, false, &[]);
+        let parts = self.part_scene();
         for &(obj, kind, index) in &self.sel_parts {
             let Some(p) = parts
                 .objects

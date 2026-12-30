@@ -44,6 +44,8 @@ pub(super) struct Session {
     /// FillMeshHole `JoinMesh`: the new faces go into the mesh (OURS default Yes), else
     /// they are a new mesh.
     join: bool,
+    /// ExtractConnectedMeshFaces (#1665): its options, kept for the session on the app.
+    pub(super) connected: super::mesh_extract_cmds::Connected,
     /// SplitMeshEdge (#1592): the picked edge waiting for its split location.
     split: Option<(hd::Id, [u32; 2])>,
 }
@@ -61,6 +63,7 @@ impl Session {
             asking_angle: false,
             join: true,
             split: None,
+            connected: Default::default(),
         }
     }
 
@@ -72,6 +75,10 @@ impl Session {
         let base = match self.kind {
             Kind::DupMeshEdge => "Select mesh edges to duplicate. Press Enter when done:",
             Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
+            // OURS prompts (#1665, #1677).
+            // OURS prompt (#1686).
+            Kind::ExtractConnectedMeshFaces | Kind::SelConnectedMeshFaces => "Select a mesh face:",
+            Kind::DeleteMeshFaces => "Select mesh faces to delete. Press Enter when done:",
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
             // DERIVED (help steps), OURS wording.
@@ -98,6 +105,9 @@ impl Session {
             ],
             Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
+            Kind::ExtractConnectedMeshFaces => self.connected.options(),
+            // The angle only: selecting deletes nothing.
+            Kind::SelConnectedMeshFaces => self.connected.options().into_iter().take(1).collect(),
             _ => Vec::new(),
         }
     }
@@ -188,6 +198,33 @@ impl App {
         if kind == Kind::DeleteFaces {
             return self.delete_faces_click(x, y);
         }
+        if kind == Kind::DeleteMeshFaces {
+            return match self.mesh_face_at(x, y) {
+                Some((id, k)) => self.delete_faces_pick_mesh(id, k),
+                None => self.curve_tool_say(
+                    "DeleteMeshFaces: there is no mesh face under the cursor".into(),
+                    false,
+                ),
+            };
+        }
+        if kind == Kind::SelConnectedMeshFaces {
+            return match self.mesh_face_at(x, y) {
+                Some((id, k)) => self.sel_connected_mesh_faces(id, k),
+                None => self.curve_tool_say(
+                    "SelConnectedMeshFaces: there is no mesh face under the cursor".into(),
+                    false,
+                ),
+            };
+        }
+        if kind == Kind::ExtractConnectedMeshFaces {
+            return match self.mesh_face_at(x, y) {
+                Some((id, k)) => self.extract_connected_faces(id, k),
+                None => self.curve_tool_say(
+                    "ExtractConnectedMeshFaces: there is no mesh face under the cursor".into(),
+                    false,
+                ),
+            };
+        }
         if kind == Kind::CollapseMeshVertex {
             return match self.mesh_vertex_at(x, y) {
                 Some((id, k)) => self.collapse_mesh_vertex(id, k),
@@ -241,6 +278,9 @@ impl App {
             Kind::DupMeshEdge => "DupMeshEdge",
             Kind::ExtractMeshFaces => "ExtractMeshFaces",
             Kind::DeleteFaces => "DeleteFaces",
+            Kind::DeleteMeshFaces => "DeleteMeshFaces",
+            Kind::ExtractConnectedMeshFaces => "ExtractConnectedMeshFaces",
+            Kind::SelConnectedMeshFaces => "SelConnectedMeshFaces",
             Kind::FillMeshHole => "FillMeshHole",
             Kind::SplitMeshEdge => "SplitMeshEdge",
             Kind::CollapseMeshVertex => "CollapseMeshVertex",
@@ -281,6 +321,7 @@ impl App {
             Kind::DeleteFaces if !s.faces.is_empty() || !s.solid_faces.is_empty() => {
                 self.delete_picked_faces()
             }
+            Kind::DeleteMeshFaces if !s.faces.is_empty() => self.delete_picked_mesh_faces(),
             Kind::SplitMeshEdge => self.curve_tool_end(String::new(), false),
             _ => self.curve_tool_cancel(),
         }
@@ -327,6 +368,13 @@ impl App {
                     self.mesh_ask()
                 }
                 None => self.curve_tool_say(format!("{name}: MakeCopy must be Yes or No"), false),
+            },
+            "AngleTolerance" | "DeleteInput" => match s.connected.set(opt, value) {
+                Ok(()) => {
+                    self.mesh_extract.connected = s.connected;
+                    self.mesh_ask()
+                }
+                Err(e) => self.curve_tool_say(e, false),
             },
             _ => self.all_naked_edges(),
         }
@@ -408,11 +456,25 @@ impl App {
         self.curve_tool_end(format!("Created {}", count(n, what)), true)
     }
 
-    /// The picked faces as a new mesh on its source's layer; the source loses them unless
-    /// `MakeCopy`. Quads stay quads. ONE Undo record.
+    /// ExtractMeshFaces: the picked faces.
     fn extract_mesh_faces(&mut self) -> Changed {
         let s = self.mesh_session();
-        let (picked, copy) = (s.faces.clone(), s.make_copy);
+        let copy = s.make_copy;
+        let picked: Vec<(hd::Id, Vec<usize>)> =
+            s.faces.iter().map(|&(id, i)| (id, vec![i])).collect();
+        self.take_mesh_faces("ExtractMeshFaces", &picked, copy, Vec::new())
+    }
+
+    /// The faces `picked` of each mesh as a new mesh on its source's layer; the source loses
+    /// them unless `copy`. Quads stay quads. ONE Undo record; the tool ends, saying what
+    /// happened and then `notes`.
+    pub(super) fn take_mesh_faces(
+        &mut self,
+        command: &str,
+        picked: &[(hd::Id, Vec<usize>)],
+        copy: bool,
+        notes: Vec<String>,
+    ) -> Changed {
         let mut lines = Vec::new();
         let mut parents: Vec<(hd::Id, std::sync::Arc<[u8]>, Geometry)> = Vec::new();
         let mut new: Vec<(hd::Id, std::sync::Arc<[u8]>, Geometry)> = Vec::new();
@@ -420,7 +482,7 @@ impl App {
             let mut take: Vec<usize> = picked
                 .iter()
                 .filter(|(k, _)| *k == id)
-                .map(|(_, i)| *i)
+                .flat_map(|(_, i)| i.iter().copied())
                 .filter(|&i| i < f.len())
                 .collect();
             take.sort_unstable();
@@ -474,7 +536,8 @@ impl App {
         }
         let lines: Vec<String> = lines
             .iter()
-            .map(|l| format!("ExtractMeshFaces: {l}"))
+            .map(|l| format!("{command}: {l}"))
+            .chain(notes)
             .collect();
         if new.is_empty() {
             return self.curve_tool_end(lines.join("\n"), false);
@@ -517,7 +580,7 @@ impl App {
         self.scene.rebuild();
         match r {
             Ok(_) => self.curve_tool_end(lines.join("\n"), true),
-            Err(e) => self.curve_tool_end(format!("ExtractMeshFaces: {e}; nothing changed"), false),
+            Err(e) => self.curve_tool_end(format!("{command}: {e}; nothing changed"), false),
         }
     }
 

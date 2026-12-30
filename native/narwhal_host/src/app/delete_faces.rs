@@ -17,6 +17,7 @@ use super::{count, Session};
 use crate::app::{App, Changed};
 use narwhal_host_document as hd;
 use narwhal_pure_core::mesh_edit::{self, Face};
+use narwhal_pure_core::mesh_extract;
 
 impl Session {
     /// The picked solid face (0-based); a second pick drops it.
@@ -56,9 +57,14 @@ impl App {
         if faces.is_empty() {
             return None;
         }
+        let meshes: Vec<hd::Id> = self.pickable_meshes().into_iter().map(|m| m.0).collect();
         let s = self.mesh_session();
         for (id, f) in faces {
-            s.toggle_solid_face(id, f);
+            if meshes.contains(&id) {
+                s.toggle_mesh_face(id, f as usize);
+            } else {
+                s.toggle_solid_face(id, f);
+            }
         }
         Some(self.delete_picked_faces())
     }
@@ -137,6 +143,25 @@ impl App {
                 self.curve_tool_end(format!("DeleteFaces: deleted {}", count(n, "face")), true)
             }
             Err(e) => self.curve_tool_end(format!("DeleteFaces: {e}; nothing changed"), false),
+        }
+    }
+
+    /// DeleteMeshFaces (#1677): the picked mesh faces go (the vertices no face uses with
+    /// them), ONE Undo record; a mesh left with a naked edge is reported as open.
+    pub(super) fn delete_picked_mesh_faces(&mut self) -> Changed {
+        const NAME: &str = "DeleteMeshFaces";
+        let meshes = self.mesh_session().faces.clone();
+        match self.delete_faces_run(&meshes, &[]) {
+            Ok(n) => {
+                let mut lines = vec![format!("{NAME}: deleted {}", count(n, "face"))];
+                for (id, v, f) in self.pickable_meshes() {
+                    if meshes.iter().any(|m| m.0 == id) && mesh_extract::is_open(&v, &f) {
+                        lines.push(format!("{NAME}: '{}' is open", self.label_of(id)));
+                    }
+                }
+                self.curve_tool_end(lines.join("\n"), true)
+            }
+            Err(e) => self.curve_tool_end(format!("{NAME}: {e}; nothing changed"), false),
         }
     }
 

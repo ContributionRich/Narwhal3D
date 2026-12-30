@@ -95,6 +95,16 @@ pub const SELECT_ALL_DUPLICATES: u32 = 40;
 /// Only the native host runs it.
 pub const SELECT_CONTROLS: u32 = 41;
 
+/// SelLeader, SelDimLinear, SelDimAngular, SelDimRadial, SelSelfIntersectingCrv and
+/// SelLinetype (#1688-#1693): the objects the host flags [`OBJECT_MATCHED`], added to the
+/// selection as the type filters are. Only the native host runs them.
+pub const SELECT_LEADERS: u32 = 42;
+pub const SELECT_LINEAR_DIMENSIONS: u32 = 43;
+pub const SELECT_ANGULAR_DIMENSIONS: u32 = 44;
+pub const SELECT_RADIAL_DIMENSIONS: u32 = 45;
+pub const SELECT_SELF_INTERSECTING: u32 = 46;
+pub const SELECT_LINETYPE: u32 = 47;
+
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
     SELECT_CLOSED_SURFACES,
@@ -109,6 +119,12 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_PLANAR_SURFACES,
     SELECT_TRIMMED_SURFACES,
     SELECT_UNTRIMMED_SURFACES,
+    SELECT_LEADERS,
+    SELECT_LINEAR_DIMENSIONS,
+    SELECT_ANGULAR_DIMENSIONS,
+    SELECT_RADIAL_DIMENSIONS,
+    SELECT_SELF_INTERSECTING,
+    SELECT_LINETYPE,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -148,6 +164,9 @@ pub const OBJECT_IN_CROSSING_WINDOW: u32 = 8192;
 /// SelControls: the object is a CageEdit control cage (carries a cage binding). Host
 /// fact only, like [`OBJECT_IN_CROSSING_WINDOW`].
 pub const OBJECT_CAGE_CONTROL: u32 = 16384;
+/// SelLeader and the other host-matched filters: the host found the object to be one the
+/// command selects. Host fact only.
+pub const OBJECT_MATCHED: u32 = 32768;
 /// SelColor: a block instance or a member of a block, which it does not select. Native
 /// host only.
 pub const OBJECT_IN_INSTANCE: u32 = 4096;
@@ -287,6 +306,7 @@ impl ObjectFacts {
             }
             SELECT_COLOR => self.normal() && !self.in_instance(),
             SELECT_CONTROLS => self.flags & OBJECT_CAGE_CONTROL != 0,
+            SELECT_LEADERS..=SELECT_LINETYPE => self.flags & OBJECT_MATCHED != 0,
             _ => false,
         }
     }

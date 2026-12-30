@@ -166,6 +166,10 @@ fn files(wanted: bool) -> Files {
             "seam.obj",
             format!("{square}v 1 1.0001 0\nf 1 2 3\nf 1 5 4\n"),
         ),
+        (
+            "twice.obj",
+            format!("{square}{away}f 1 2 3 4\nf 5 6 7\nf 7 6 5\n"),
+        ),
         ("alias.txt", "zz Line\n".into()),
     ] {
         std::fs::write(dir.join(name), text).unwrap();

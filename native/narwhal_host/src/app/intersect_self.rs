@@ -80,11 +80,40 @@ pub(super) struct Found {
 }
 
 pub(super) fn self_intersections(c: &NurbsCurve) -> Result<Found, String> {
+    within(c, TOL, 0.0)
+}
+
+/// [`self_intersections`] at the model tolerance (SelSelfIntersectingCrv, #1688). Pieces
+/// that lie close along the curve are within tolerance of each other without crossing, so a
+/// contact counts only when the curve goes farther than twice the tolerance from it in
+/// between (both ways round a closed curve).
+pub(super) fn self_intersections_within(c: &NurbsCurve, tol: f64) -> Result<Found, String> {
+    within(c, tol.max(TOL), 2.0 * tol.max(TOL))
+}
+
+fn within(c: &NurbsCurve, tol: f64, leave: f64) -> Result<Found, String> {
     let n = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
         .ok_or("the curve cannot be evaluated")?;
     let (t0, t1) = n.domain();
     let span = t1 - t0;
-    let closed = dist(n.point(t0), n.point(t1)) <= TOL;
+    let closed = dist(n.point(t0), n.point(t1)) <= tol;
+    // Whether the curve goes farther than `leave` from its point at `a` between the
+    // parameters `a` and `b`.
+    let leaves = |a: f64, b: f64| {
+        if leave <= 0.0 {
+            return true;
+        }
+        let (a, b) = (a.min(b), a.max(b));
+        let from = n.point(a);
+        let goes = |lo: f64, length: f64| {
+            (0..=SAMPLES * 4).any(|k| {
+                let t = lo + length * k as f64 / (SAMPLES * 4) as f64;
+                let t = if t > t1 { t - span } else { t };
+                dist(from, n.point(t)) > leave
+            })
+        };
+        goes(a, b - a) && (!closed || goes(b, span - (b - a)))
+    };
     let ks = breaks(c, t0, t1);
     let pieces: Vec<(f64, f64, NurbsCurve)> = ks
         .windows(2)
@@ -99,8 +128,19 @@ pub(super) fn self_intersections(c: &NurbsCurve) -> Result<Found, String> {
             let pb = &pieces[j].2;
             let nb = nearest::Nurbs::new(pb.order, &pb.knots, &pb.cvs, pb.rational)
                 .ok_or("a piece cannot be evaluated")?;
-            let on = |t: f64| nearest::search(&nb, n.point(t), false).distance <= TOL;
+            let on = |t: f64| nearest::search(&nb, n.point(t), false).distance <= tol;
             let at = |k: usize| a0 + (a1 - a0) * k as f64 / SAMPLES as f64;
+            // Adjacent pieces meet at their joint (the seam for the last and first of a
+            // closed curve): a hit there is the joint, not a crossing.
+            let chord = |p: &(f64, f64, NurbsCurve)| dist(n.point(p.0), n.point(p.1));
+            let near = 1e-4 * chord(&pieces[i]).min(chord(&pieces[j]));
+            let shared = if j == i + 1 {
+                Some(n.point(pieces[i].1))
+            } else if closed && i == 0 && j == pieces.len() - 1 {
+                Some(n.point(t0))
+            } else {
+                None
+            };
             let flags: Vec<bool> = (0..=SAMPLES).map(|k| on(at(k))).collect();
             let mut overlapped = false;
             let mut k = 0;
@@ -139,25 +179,18 @@ pub(super) fn self_intersections(c: &NurbsCurve) -> Result<Found, String> {
                 } else {
                     refine(at(end), at(end + 1))
                 };
+                let mid = 0.5 * (lo + hi);
+                if leave > 0.0 && !leaves(mid, nearest::search(&nb, n.point(mid), false).t) {
+                    continue;
+                }
                 intervals.push((lo, hi));
                 overlapped = true;
             }
             if overlapped {
                 continue;
             }
-            let hits = curvex::curve_curve_hits(view(pa), view(pb), TOL, 40)
+            let hits = curvex::curve_curve_hits(view(pa), view(pb), tol, 40)
                 .ok_or("the curve is not one the intersector reads")?;
-            // Adjacent pieces meet at their joint (the seam for the last and first of a
-            // closed curve): a hit there is the joint, not a crossing.
-            let chord = |p: &(f64, f64, NurbsCurve)| dist(n.point(p.0), n.point(p.1));
-            let near = 1e-4 * chord(&pieces[i]).min(chord(&pieces[j]));
-            let shared = if j == i + 1 {
-                Some(n.point(pieces[i].1))
-            } else if closed && i == 0 && j == pieces.len() - 1 {
-                Some(n.point(t0))
-            } else {
-                None
-            };
             for h in hits {
                 if shared.is_some_and(|q| dist(q, h.point) <= near) {
                     continue;
@@ -166,7 +199,7 @@ pub(super) fn self_intersections(c: &NurbsCurve) -> Result<Found, String> {
                 let seam = closed
                     && ((h.t_a - t0).abs() <= 1e-9 * span.max(1.0)
                         && (h.t_b - t1).abs() <= 1e-9 * span.max(1.0));
-                if !joint && !seam {
+                if !joint && !seam && leaves(h.t_a, h.t_b) {
                     points.push((h.t_a, h.point));
                 }
             }
@@ -191,7 +224,7 @@ pub(super) fn self_intersections(c: &NurbsCurve) -> Result<Found, String> {
     }
     for (t, p) in points {
         let in_overlap = merged.iter().any(|(a, b)| t >= *a && t <= *b);
-        if !in_overlap && !found.points.iter().any(|q| dist(*q, p) <= 10.0 * TOL) {
+        if !in_overlap && !found.points.iter().any(|q| dist(*q, p) <= 10.0 * tol) {
             found.points.push(p);
         }
     }
