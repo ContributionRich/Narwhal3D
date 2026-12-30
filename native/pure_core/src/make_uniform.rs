@@ -80,6 +80,48 @@ pub fn make_uniform(
     Ok(Uniform::Knots(want))
 }
 
+/// The uniform knot vector of a NURBS surface in direction `dir` (0 = U, 1 = V)
+/// (`MakeUniformUV`). `order`, `count` and `knots` are per direction; `cvs` holds four
+/// doubles per control point at index `(i * count[1] + j) * 4` (homogeneous when
+/// `rational`). The other direction is untouched.
+///
+/// Each row of control points along `dir` is read as a curve on `knots[dir]`; every row
+/// must agree (all clamped, or all periodic) or the surface is `Unsupported`, so a surface
+/// that closes in only some rows is never given a knot vector that opens it.
+pub fn make_uniform_surface(
+    order: [usize; 2],
+    count: [usize; 2],
+    knots: &[Vec<f64>; 2],
+    cvs: &[f64],
+    rational: bool,
+    dir: usize,
+) -> Result<Uniform, InvalidCurve> {
+    if dir > 1 || order[dir] < 2 || cvs.len() != count[0] * count[1] * 4 {
+        return Err(InvalidCurve);
+    }
+    let other = 1 - dir;
+    let mut agreed: Option<Uniform> = None;
+    for r in 0..count[other] {
+        let row: Vec<f64> = (0..count[dir])
+            .flat_map(|k| {
+                let (i, j) = if dir == 0 { (k, r) } else { (r, k) };
+                let at = (i * count[1] + j) * 4;
+                cvs[at..at + 4].to_vec()
+            })
+            .collect();
+        let got = make_uniform(order[dir] - 1, &knots[dir], &row, rational)?;
+        if got == Uniform::Unsupported {
+            return Ok(Uniform::Unsupported);
+        }
+        match &agreed {
+            None => agreed = Some(got),
+            Some(a) if *a == got => {}
+            Some(_) => return Ok(Uniform::Unsupported),
+        }
+    }
+    agreed.ok_or(InvalidCurve)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +223,62 @@ mod tests {
             Err(InvalidCurve)
         );
         assert_eq!(make_uniform(0, &knots, &cvs(4), false), Err(InvalidCurve));
+    }
+
+    /// A 6 x 3 clamped surface with uneven U knots: U becomes uniform; V is a separate
+    /// direction and is reported unchanged when already uniform.
+    #[test]
+    fn a_surface_direction_is_made_uniform_and_the_other_left_alone() {
+        let count = [6, 3];
+        let cvs: Vec<f64> = (0..6)
+            .flat_map(|i| {
+                (0..3).flat_map(move |j| [i as f64, j as f64, ((i * i + j) % 5) as f64, 1.0])
+            })
+            .collect();
+        let knots = [
+            vec![2.0, 2.0, 2.0, 3.0, 7.0, 8.0, 8.0, 8.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        ];
+        let u = make_uniform_surface([4, 3], count, &knots, &cvs, false, 0).unwrap();
+        assert_eq!(
+            u,
+            Uniform::Knots(vec![2.0, 2.0, 2.0, 4.0, 6.0, 8.0, 8.0, 8.0])
+        );
+        let v = make_uniform_surface([4, 3], count, &knots, &cvs, false, 1).unwrap();
+        assert_eq!(v, Uniform::Unchanged);
+        assert_eq!(
+            make_uniform_surface([4, 3], count, &knots, &cvs[4..], false, 0),
+            Err(InvalidCurve)
+        );
+    }
+
+    /// Rows along U that all close periodically stay periodic; one row that does not
+    /// close makes the surface unsupported (the rows are read along the asked direction).
+    #[test]
+    fn surface_rows_must_all_be_periodic_to_stay_periodic() {
+        let ring = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let mut cvs: Vec<f64> = Vec::new();
+        for i in 0..6 {
+            for z in 0..2 {
+                let [x, y] = ring[i % 4];
+                cvs.extend([x, y, f64::from(z), 1.0]);
+            }
+        }
+        let knots = [vec![0.0, 1.0, 3.0, 4.0, 5.0, 6.0, 8.0], vec![0.0, 1.0]];
+        let got = make_uniform_surface([3, 2], [6, 2], &knots, &cvs, false, 0).unwrap();
+        let Uniform::Knots(k) = got else {
+            panic!("{got:?}")
+        };
+        let want = [-0.25, 1.0, 2.25, 3.5, 4.75, 6.0, 7.25];
+        assert!(
+            k.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12),
+            "{k:?}"
+        );
+        // Open the second row: its last point no longer repeats its first.
+        cvs[(4 * 2 + 1) * 4] = 9.0;
+        assert_eq!(
+            make_uniform_surface([3, 2], [6, 2], &knots, &cvs, false, 0),
+            Ok(Uniform::Unsupported)
+        );
     }
 }

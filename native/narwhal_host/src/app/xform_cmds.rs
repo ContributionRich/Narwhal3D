@@ -24,6 +24,9 @@ use narwhal_pure_core::xform_affine as xa;
 mod flow;
 #[path = "reparam.rs"]
 mod reparam;
+// MakeUniformUV (#1630): a child module sharing the session.
+#[path = "uniform_uv.rs"]
+mod uniform_uv;
 // OrientOnCrv (#1458): a child module sharing the session.
 #[path = "orient_crv.rs"]
 mod orient_crv;
@@ -70,6 +73,8 @@ enum Step {
     OrientBase,
     OrientCurve,
     OrientTarget,
+    /// MakeUniformUV: the direction (U, V or Both; Enter = Both).
+    UniformDir,
 }
 
 #[derive(Debug)]
@@ -134,6 +139,7 @@ impl Session {
             Kind::ArrayCrv => Step::Path,
             Kind::Flow => Step::FlowBase,
             Kind::Reparameterize => Step::Domain(0),
+            Kind::MakeUniformUV => Step::UniformDir,
             Kind::OrientOnCrv => Step::OrientBase,
             _ => Step::Origin,
         };
@@ -150,6 +156,7 @@ impl Session {
                 | Step::FlowTarget
                 | Step::Domain(_)
                 | Step::OrientCurve
+                | Step::UniformDir
         )
     }
 
@@ -171,6 +178,12 @@ impl Session {
         if kind == Kind::Reparameterize {
             return match (self.step, self.domain_start) {
                 (Step::Domain(0), None) => vec!["Automatic".into()],
+                _ => Vec::new(),
+            };
+        }
+        if kind == Kind::MakeUniformUV {
+            return match self.step {
+                Step::UniformDir => uniform_uv::OPTIONS.iter().map(|o| o.to_string()).collect(),
                 _ => Vec::new(),
             };
         }
@@ -222,6 +235,8 @@ impl Session {
                 "Select curves or surfaces to reparameterize:".into()
             }
             Step::Objects if kind == Kind::OrientOnCrv => "Select objects to orient:".into(),
+            Step::Objects if kind == Kind::MakeUniformUV => uniform_uv::SELECT.into(),
+            Step::UniformDir => uniform_uv::DIRECTION.into(),
             Step::FlowBase => "Select base curve near the end:".into(),
             Step::OrientBase => "Base point:".into(),
             Step::OrientCurve => "Orientation curve:".into(),
@@ -306,6 +321,7 @@ impl App {
             | Step::FlowBase
             | Step::FlowTarget
             | Step::OrientCurve
+            | Step::UniformDir
             | Step::Domain(_) => quiet(),
             Step::OrientBase => {
                 s.base = Some(q);
@@ -431,6 +447,9 @@ impl App {
         if let Step::Domain(d) = step {
             return self.reparam_typed(d, text);
         }
+        if step == Step::UniformDir {
+            return self.uniform_uv_typed(text);
+        }
         if step == Step::OrientCurve {
             if text.is_empty() {
                 return self.curve_tool_cancel();
@@ -534,6 +553,9 @@ impl App {
         }
         if opt == "Automatic" {
             return self.reparam_automatic();
+        }
+        if uniform_uv::OPTIONS.contains(&opt) && self.xf().step == Step::UniformDir {
+            return self.uniform_uv_apply(opt);
         }
         if orient_crv::LATER.contains(&opt) {
             return self.curve_tool_say(format!("{name} {opt} is not implemented yet"), false);

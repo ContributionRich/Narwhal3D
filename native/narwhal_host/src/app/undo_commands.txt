@@ -131,6 +131,7 @@ edit +Curve1;ChangeDegree;5
 edit Units;Meters;Yes
 edit Units;Meters;No
 edit +Curve1;Reparameterize;0;1
+view +Sheet1;MakeUniformUV;
 edit +Curve1;Fair;
 edit +Circle1;ModifyRadius;3
 edit AlignProfiles;#Rectangle1;#Circle1
