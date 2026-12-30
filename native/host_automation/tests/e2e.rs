@@ -2733,7 +2733,6 @@ fn an_expired_review_clears_its_card_and_the_busy_host() {
     assert_eq!(third["status"], "awaiting_local_review", "{third}");
 }
 
-
 /// Every tool the MCP server advertises, in both scopes, answers at once: a result, or
 /// an error naming why. None closes the session or leaves the call unanswered (a call
 /// outside the host's allowlist used to close the channel, wedging the client).

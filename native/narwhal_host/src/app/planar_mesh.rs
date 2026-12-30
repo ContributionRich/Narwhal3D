@@ -36,8 +36,11 @@ impl App {
             .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
             .map(|o| o.id_string())
             .collect();
-        let (faces, said) =
-            crate::app::effects_surfaces::planar_srf_faces(&self.scene.doc, &names, &self.picked_edge_curves)?;
+        let (faces, said) = crate::app::effects_surfaces::planar_srf_faces(
+            &self.scene.doc,
+            &names,
+            &self.picked_edge_curves,
+        )?;
         let weld_tol = self.model_tolerance();
         let (mut shown, mut archives, mut lines) = (Vec::new(), Vec::new(), Vec::new());
         let mut total = 0;
