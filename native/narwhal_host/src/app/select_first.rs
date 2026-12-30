@@ -57,6 +57,9 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     // Group: MEASURED prompt (help Group); Ungroup: OURS prompt in the same words.
     ("Group", "Select objects to group:"),
     ("Ungroup", "Select objects to ungroup:"),
+    // OURS prompts (help Isolate: it keeps the selected objects shown).
+    ("Isolate", "Select objects to isolate:"),
+    ("IsolateLock", "Select objects to keep unlocked:"),
     // MEASURED (reference UngroupAll with nothing selected).
     ("UngroupAll", "Select objects to ungroup:"),
 ];

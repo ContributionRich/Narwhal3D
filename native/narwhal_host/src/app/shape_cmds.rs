@@ -513,6 +513,11 @@ impl App {
                 "Select curves to extrude {}. Press Enter when done",
                 super::crv_along::options(&self.shapec_sticky.along)
             ),
+            // OURS wording of help CutPlane step 1 ("Select the objects that the cutting
+            // planes will pass through and press Enter").
+            ("CutPlane", Stage::Objects) => {
+                "Select objects for the cutting planes. Press Enter when done".to_string()
+            }
             ("FilletCorners", Stage::Objects) => {
                 "Select polylines to fillet. Press Enter when done".to_string()
             }
