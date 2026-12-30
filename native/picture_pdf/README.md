@@ -1,4 +1,4 @@
-# PDF reference Pictures (Linux)
+# PDF reference Pictures (Linux, macOS, Windows)
 
 > **Note.** References below to a Python or Blender host, tooling or test are historical: that code has been removed, and the application is now the native Rust host only.
 
@@ -11,8 +11,24 @@ The host must launch it with the existing native converter supervisor:20 seconds
 512MiB, bounded captured output, no shell. The helper additionally applies Linux
 12-second CPU,512MiB address-space,64MiB output-file,64-descriptor limits and
 no-new-privileges/seccomp socket denial inherited by Poppler. This is constrained
-rasterization, not a general-purpose hostile-code sandbox. Other platforms refuse
-by name until their renderer/containment is qualified.
+rasterization, not a general-purpose hostile-code sandbox.
+
+macOS applies the CPU, file-size and descriptor limits and the system `no-network`
+sandbox profile (its `RLIMIT_AS` is refused by the kernel; memory is bounded by the
+supervisor).
+
+Windows (static `pdfinfo.exe`/`pdftoppm.exe`, `scripts/build_windows_pdf.sh`): the helper
+joins its own Job Object, inherited by the renderer, with a 12-second per-process CPU
+limit, 512MiB per-process memory, a two-process cap (helper + one renderer), no
+breakaway, kill-on-close, die-on-unhandled-exception and UI restrictions (no desktop
+switching, clipboard, global atoms or foreign handles). Gaps, stated honestly: Windows
+has no per-process socket deny short of an AppContainer, so network containment is
+static -- the renderer is built without libcurl/NSS and `verify-exact` refuses one that
+imports any socket or HTTP DLL; file access is not restricted beyond the user's own
+rights (Linux and macOS do not restrict reads either). MEASURED under Wine 11.21: job
+membership of the renderer is proven, but Wine neither reports nor enforces the CPU,
+memory and process caps, so those are asserted only on real Windows
+(`windows_job_limits_apply_and_cap_renderer_processes`). Other platforms refuse by name.
 
 The visible PDF CropBox is rasterized, matching the dimensions reported by pdfinfo.
 

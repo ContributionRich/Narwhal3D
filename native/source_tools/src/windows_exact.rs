@@ -13,6 +13,9 @@
 //! | `app/runtime/windows-x86_64/bin/narwhal-welcome.exe` | launcher: preflight, then host |
 //! | `app/narwhal3d/kernel/bin/brep_writer-windows-x86_64.exe` | exact-save helper (`ONBREP 1`) |
 //! | `app/runtime/windows-x86_64/bin/<helper>.exe` | every `release_common::HOST_HELPERS` program |
+//! | `app/runtime/windows-x86_64/bin/pdfinfo.exe`, `pdftoppm.exe` | static Poppler PDF Picture renderer (`scripts/build_windows_pdf.sh`) |
+//! | `app/licenses/pdf/*` | its licences, pinned source list and source offer |
+//! | `app/pdf-source/*` | its corresponding source: every `SOURCES.lock` tarball + build script |
 //! | `app/narwhal3d/icons/*.png` | toolbar icons (`narwhal_host::packaged::icons_dir`) |
 //! | `app/windows-exact-manifest.json` | size + SHA-256 of every other file |
 //!
@@ -61,6 +64,71 @@ pub const REQUIRED: [&str; 11] = [
     WELCOME,
     HELPER,
 ];
+/// Licence and source evidence of the static PDF renderer (`build_windows_pdf.sh` output
+/// folder `pdf-licenses/`, shipped as `app/licenses/pdf/`).
+pub const PDF_LICENSES: [&str; 9] = [
+    "app/licenses/pdf/poppler-COPYING",
+    "app/licenses/pdf/freetype-LICENSE.TXT",
+    "app/licenses/pdf/freetype-FTL.TXT",
+    "app/licenses/pdf/libpng-LICENSE",
+    "app/licenses/pdf/libjpeg-turbo-LICENSE.md",
+    "app/licenses/pdf/openjpeg-LICENSE",
+    "app/licenses/pdf/zlib-LICENSE",
+    "app/licenses/pdf/SOURCES.lock",
+    "app/licenses/pdf/SOURCE-OFFER.txt",
+];
+/// The renderer's included corresponding source (`build_windows_pdf.sh` `pdf-source/`).
+pub const PDF_SOURCE: &str = "app/pdf-source";
+
+/// Every tarball `SOURCES.lock` names is shipped in [`PDF_SOURCE`] with that SHA-256,
+/// Poppler among them, plus the build recipe: the GPL source travels with the binary.
+fn verify_pdf_source(root: &Path) -> R<()> {
+    let lock = String::from_utf8(read(root, "app/licenses/pdf/SOURCES.lock")?)
+        .map_err(|_| "SOURCES.lock is not UTF-8")?;
+    let mut poppler = false;
+    for line in lock
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
+        let mut words = line.split_whitespace();
+        let (Some(sum), Some(file)) = (words.next(), words.next()) else {
+            return Err(format!("SOURCES.lock line is malformed: {line}"));
+        };
+        if file.contains('/') || file.contains('\\') {
+            return Err(format!("SOURCES.lock names a path: {file}"));
+        }
+        let relative = format!("{PDF_SOURCE}/{file}");
+        read(root, &relative)?;
+        if sha256_file(&root.join(&relative))? != sum {
+            return Err(format!(
+                "{relative} does not match its SOURCES.lock SHA-256"
+            ));
+        }
+        poppler |= file.starts_with("poppler-");
+    }
+    if !poppler {
+        return Err("SOURCES.lock does not include the Poppler source".into());
+    }
+    read(root, &format!("{PDF_SOURCE}/build_windows_pdf.sh"))?;
+    Ok(())
+}
+/// DLLs that would give the PDF renderer network access. The Windows containment has no
+/// per-process socket deny (README), so the renderer must not link any of them.
+pub const NETWORK_DLLS: [&str; 9] = [
+    "ws2_32.dll",
+    "wsock32.dll",
+    "winhttp.dll",
+    "wininet.dll",
+    "urlmon.dll",
+    "dnsapi.dll",
+    "iphlpapi.dll",
+    "mswsock.dll",
+    "webio.dll",
+];
+/// narwhal-picture-pdf.exe built with the Windows Job Object containment
+/// (`native/picture_pdf/src/main.rs`); the pre-0.5.2 build only refused PDFs.
+pub const PDF_CONTAINMENT_MARKER: &[u8] = b"could not contain the PDF renderer in a Job Object";
+pub const PDF_REFUSAL: &[u8] = b"PDF Pictures currently require Linux Poppler";
 /// The launcher script, byte for byte (CRLF): the welcome runs the host's own preflight
 /// and then supervises the host; nothing else is started.
 pub const LAUNCHER_TEXT: &str = "@echo off\r\n\
@@ -166,6 +234,10 @@ pub fn required_files() -> Vec<String> {
             files.push(path);
         }
     }
+    for name in crate::release_common::PDF_RENDERER {
+        files.push(format!("{BIN}/{name}.exe"));
+    }
+    files.extend(PDF_LICENSES.iter().map(|s| s.to_string()));
     files
 }
 
@@ -206,6 +278,23 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<Value> {
     if !contains(&read(root, &library)?, b"narwhal-library-core 1") {
         return Err("narwhal-library-core.exe lacks its narwhal-library-core 1 protocol".into());
     }
+    let pdf = read(root, &format!("{BIN}/narwhal-picture-pdf.exe"))?;
+    if !contains(&pdf, PDF_CONTAINMENT_MARKER) || contains(&pdf, PDF_REFUSAL) {
+        return Err(
+            "narwhal-picture-pdf.exe lacks the Windows Job Object containment (PDF Pictures would refuse)"
+                .into(),
+        );
+    }
+    for name in crate::release_common::PDF_RENDERER {
+        let relative = format!("{BIN}/{name}.exe");
+        if !contains(
+            &read(root, &relative)?,
+            format!("{name} version").as_bytes(),
+        ) {
+            return Err(format!("{name}.exe is not the Poppler {name} renderer"));
+        }
+    }
+    verify_pdf_source(root)?;
     let host = read(root, HOST)?;
     if !contains(&host, HOST_BUILD_FEATURES_MARKER) {
         return Err("narwhal-host.exe is not an exact + dialogs release build".into());
@@ -235,7 +324,20 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<Value> {
             &[],
             relative.ends_with(".dll"),
         )?;
+        let renderer = crate::release_common::PDF_RENDERER
+            .iter()
+            .any(|n| *relative == format!("{BIN}/{n}.exe"));
         for dll in &identity.dependencies {
+            if renderer && NETWORK_DLLS.contains(&dll.to_ascii_lowercase().as_str()) {
+                return Err(format!(
+                    "{relative} imports {dll}: the PDF renderer must have no network access"
+                ));
+            }
+            if renderer && !system_dll(dll) {
+                return Err(format!(
+                    "{relative} imports {dll}: the PDF renderer must be static (system DLLs only)"
+                ));
+            }
             if !system_dll(dll) && !shipped.contains(&dll.to_ascii_lowercase()) {
                 return Err(format!(
                     "{relative} imports {dll}, which is neither shipped nor a Windows system DLL"
@@ -306,6 +408,8 @@ pub struct AssembleArgs {
     pub exact_save_helper: PathBuf,
     /// Folder holding `<name>.exe` for every `HOST_HELPERS` program except the welcome.
     pub helpers: PathBuf,
+    /// `scripts/build_windows_pdf.sh` output: pdfinfo.exe, pdftoppm.exe, pdf-licenses/.
+    pub pdf_renderer: PathBuf,
     pub source_root: PathBuf,
     pub version: String,
     pub source_revision: String,
@@ -375,6 +479,20 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
                 )?;
             }
         }
+        for name in crate::release_common::PDF_RENDERER {
+            let file = format!("{name}.exe");
+            copy(
+                &args.pdf_renderer.join(&file),
+                &package,
+                &format!("{BIN}/{file}"),
+            )?;
+        }
+        copy_tree(
+            &args.pdf_renderer.join("pdf-licenses"),
+            &package,
+            "app/licenses/pdf",
+        )?;
+        copy_tree(&args.pdf_renderer.join("pdf-source"), &package, PDF_SOURCE)?;
         copy_tree(
             &src.join(crate::release_common::ICONS_DIR),
             &package,
@@ -432,7 +550,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
     Ok((package, archive))
 }
 
-pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --exact-save-helper H --helpers D --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
+pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --exact-save-helper H --helpers D --pdf-renderer P --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
        windows-release verify-exact <dir|zip> --expected-version V --expected-source-revision R";
 
 /// `windows-release assemble-exact|verify-exact ...` (dispatched by `windows_assemble::cli`).
@@ -483,6 +601,7 @@ pub fn cli(command: &str, rest: &[String]) -> R<()> {
                 welcome: get("--welcome")?.into(),
                 exact_save_helper: get("--exact-save-helper")?.into(),
                 helpers: get("--helpers")?.into(),
+                pdf_renderer: get("--pdf-renderer")?.into(),
                 source_root: get("--source-root")?.into(),
                 version: get("--version")?,
                 source_revision: get("--source-revision")?,

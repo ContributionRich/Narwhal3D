@@ -2,6 +2,10 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **PDF Pictures on Windows.** Placing a PDF page as a Picture now works on Windows as it does on Linux and macOS: the Windows build ships its own PDF renderer (with its licences and source) and runs it inside a resource-limited Windows job. PDF Picture images were also stored under a folder relative to the working directory on Windows; they now go in your local application data folder.
+
 ## 0.5.1
 
 Released 2026-12-29. A quick fix release on top of 0.5.0.

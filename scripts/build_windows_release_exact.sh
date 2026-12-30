@@ -5,6 +5,10 @@
 #
 #   scripts/build_windows_release_exact.sh RHINO3DM_8_35_SDIST WORK_DIR VERSION [JOBS]
 #
+# NARWHAL_WINDOWS_PDF_SOURCES must name a folder holding the packaging/windows-pdf.lock
+# tarballs (scripts/build_windows_pdf.sh --fetch DIR, network once): PDF Pictures need the
+# static Poppler renderer, which verify-exact requires.
+#
 # 1. scripts/cross_build_windows_exact.sh: narwhal-host.exe (exact,dialogs), the patched-OCCT
 #    narwhal_geometry_core.dll, narwhal-converter-supervisor.exe, openNURBS (MinGW-w64);
 # 2. narwhal-welcome.exe (the launcher that runs the host's preflight, then supervises it);
@@ -65,6 +69,10 @@ for pair in library_core:narwhal-library-core picture_trace:narwhal-picture-trac
   cp "$WORK/target-${pair%%:*}/$TARGET/release/${pair#*:}.exe" "$HELPERS/"
 done
 
+# ---- 2c. PDF Picture renderer: static pdfinfo.exe + pdftoppm.exe from pinned source ----
+PDF_SOURCES=${NARWHAL_WINDOWS_PDF_SOURCES:?set NARWHAL_WINDOWS_PDF_SOURCES to the windows-pdf.lock tarballs}
+PDF_RENDERER=$("$ROOT/scripts/build_windows_pdf.sh" "$PDF_SOURCES" "$WORK" "$JOBS" | tail -1)
+
 # ---- 3. exact-save helper ------------------------------------------------------------
 log "building brep_writer-windows-x86_64.exe"
 ON_TREE=$(ls -d "$WORK"/opennurbs/src-$TARGET/*/src/lib/opennurbs | head -1)
@@ -86,7 +94,7 @@ TOOLS=$WORK/target-source-tools/release/narwhal-source-tools
 OUT=$WORK/release
 rm -rf "$OUT"
 "$TOOLS" windows-release assemble-exact --dist "$DIST" --welcome "$WELCOME" \
-  --exact-save-helper "$HELPER" --helpers "$HELPERS" --source-root "$ROOT" --version "$VERSION" \
+  --exact-save-helper "$HELPER" --helpers "$HELPERS" --pdf-renderer "$PDF_RENDERER" --source-root "$ROOT" --version "$VERSION" \
   --source-revision "$REVISION" --source-date-epoch "$EPOCH" --output-dir "$OUT" >&2
 NAME=Narwhal_3D-$VERSION-Windows-x86_64
 "$TOOLS" windows-release verify-exact "$OUT/$NAME.zip" \
@@ -123,6 +131,12 @@ if command -v wine >/dev/null; then
       echo "error: the launcher does not resolve the packaged geometry core" >&2; exit 1; }
   log "narwhal-host --preflight"
   timeout 600 wine "$P/app/runtime/windows-x86_64/bin/narwhal-host.exe" --preflight 2>&1 | tr -d '\r'
+  log "narwhal-picture-pdf: packaged renderer, Job Object containment, public fixture"
+  cp "$ROOT/native/picture_pdf/tests/fixtures/two-pages.pdf" "$RUN/two-pages.pdf"
+  timeout 300 wine "$P/app/runtime/windows-x86_64/bin/narwhal-picture-pdf.exe" \
+    "Z:${RUN//\//\\}\\two-pages.pdf" "Z:${RUN//\//\\}\\pdf-cache" 2>/dev/null | tr -d '\r' \
+    | grep -q '"height":144,.*-ce180d256c4d2ec1b456035f8a13061f31783ec001cbc4591fff261d85198469.png' || {
+      echo "error: the packaged PDF Picture renderer does not match the Linux raster" >&2; exit 1; }
   log "brep_writer --version"
   timeout 60 wine "$P/app/narwhal3d/kernel/bin/brep_writer-windows-x86_64.exe" --version | tr -d '\r' \
     | grep -q '^brep_writer ONBREP 1 ' || { echo "error: helper protocol" >&2; exit 1; }

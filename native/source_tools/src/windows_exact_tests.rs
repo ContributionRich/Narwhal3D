@@ -46,11 +46,35 @@ impl Inputs {
         put(&s.join("welcome.exe"), &welcome);
         put(&s.join("brep_writer.exe"), &exe(SYSTEM, HELPER_PROTOCOL));
         for name in crate::release_common::HOST_HELPERS {
+            let mut marker = b"narwhal-library-core 1".to_vec();
+            if name == "narwhal-picture-pdf" {
+                marker.extend_from_slice(PDF_CONTAINMENT_MARKER);
+            }
             put(
                 &s.join("helpers").join(format!("{name}.exe")),
-                &exe(SYSTEM, b"narwhal-library-core 1"),
+                &exe(SYSTEM, &marker),
             );
         }
+        for name in crate::release_common::PDF_RENDERER {
+            put(
+                &s.join("pdf").join(format!("{name}.exe")),
+                &exe(SYSTEM, format!("{name} version %s").as_bytes()),
+            );
+        }
+        for licence in PDF_LICENSES {
+            put(
+                &s.join("pdf/pdf-licenses")
+                    .join(licence.rsplit('/').next().unwrap()),
+                licence.as_bytes(),
+            );
+        }
+        put(&s.join("pdf/pdf-source/poppler-24.08.0.tar.xz"), b"poppler");
+        put(&s.join("pdf/pdf-source/build_windows_pdf.sh"), b"#!");
+        let poppler = sha256_file(&s.join("pdf/pdf-source/poppler-24.08.0.tar.xz")).unwrap();
+        put(
+            &s.join("pdf/pdf-licenses/SOURCES.lock"),
+            format!("# sha256 file url\n{poppler}  poppler-24.08.0.tar.xz  https://x\n").as_bytes(),
+        );
         put(&s.join("src/narwhal3d/icons/box.png"), b"\x89PNG");
         for file in [
             "LICENSE",
@@ -69,6 +93,7 @@ impl Inputs {
             welcome: s.join("welcome.exe"),
             exact_save_helper: s.join("brep_writer.exe"),
             helpers: s.join("helpers"),
+            pdf_renderer: s.join("pdf"),
             source_root: s.join("src"),
             version: VERSION.into(),
             source_revision: REVISION.into(),
@@ -101,7 +126,8 @@ fn an_exact_package_assembles_and_verifies_as_directory_and_zip() {
     let inputs = Inputs::new(good_host());
     let (package, archive) = inputs.assemble().unwrap();
     let report = verify(&package, &EXPECTED).unwrap();
-    assert_eq!(report["files"], json!(required_files().len() + 3));
+    // + manifest, icon, GPL text, and the PDF source tarball and build recipe
+    assert_eq!(report["files"], json!(required_files().len() + 5));
     verify(&archive, &EXPECTED).unwrap();
     assert_eq!(
         fs::read_to_string(package.join(LAUNCHER)).unwrap(),
@@ -200,6 +226,97 @@ fn every_tampering_after_assembly_is_refused_by_name() {
         );
         fs::write(&path, original).unwrap();
     }
+    // PDF Pictures: the renderer, its licences and a contained helper are all required
+    for relative in crate::release_common::PDF_RENDERER
+        .iter()
+        .map(|n| format!("{BIN}/{n}.exe"))
+        .chain(PDF_LICENSES.iter().map(|s| s.to_string()))
+    {
+        let path = package.join(&relative);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        refused(
+            verify(&package, &EXPECTED),
+            &format!("missing regular file: {relative}"),
+        );
+        fs::write(&path, original).unwrap();
+    }
+    // the corresponding source must ship, whole and matching the lock
+    for relative in [
+        format!("{PDF_SOURCE}/poppler-24.08.0.tar.xz"),
+        format!("{PDF_SOURCE}/build_windows_pdf.sh"),
+    ] {
+        let path = package.join(&relative);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        refused(
+            verify(&package, &EXPECTED),
+            &format!("missing regular file: {relative}"),
+        );
+        fs::write(&path, original).unwrap();
+    }
+    edit(
+        &format!("{PDF_SOURCE}/poppler-24.08.0.tar.xz"),
+        b"other",
+        &|| {
+            refused(
+                verify(&package, &EXPECTED),
+                "does not match its SOURCES.lock SHA-256",
+            )
+        },
+    );
+    edit("app/licenses/pdf/SOURCES.lock", b"# empty\n", &|| {
+        refused(
+            verify(&package, &EXPECTED),
+            "does not include the Poppler source",
+        )
+    });
+    let pdf_helper = format!("{BIN}/narwhal-picture-pdf.exe");
+    edit(
+        &pdf_helper,
+        &exe(SYSTEM, b"narwhal-library-core 1"),
+        &|| refused(verify(&package, &EXPECTED), "Job Object containment"),
+    );
+    let mut refusing = exe(SYSTEM, PDF_CONTAINMENT_MARKER);
+    refusing.extend_from_slice(PDF_REFUSAL);
+    edit(&pdf_helper, &refusing, &|| {
+        refused(verify(&package, &EXPECTED), "Job Object containment")
+    });
+    let pdftoppm = format!("{BIN}/pdftoppm.exe");
+    edit(&pdftoppm, &exe(SYSTEM, b"narwhal"), &|| {
+        refused(
+            verify(&package, &EXPECTED),
+            "not the Poppler pdftoppm renderer",
+        )
+    });
+    for dll in ["WS2_32.dll", "winhttp.dll"] {
+        edit(
+            &pdftoppm,
+            &exe(
+                &[("KERNEL32.dll", &["Sleep"]), (dll, &["x"])],
+                b"pdftoppm version",
+            ),
+            &|| refused(verify(&package, &EXPECTED), "must have no network access"),
+        );
+    }
+    // a DLL-linked renderer is refused even when the DLL is shipped beside it
+    edit(
+        &format!("{BIN}/libpoppler-140.dll"),
+        &pe(&[("x", 1)], SYSTEM),
+        &|| {
+            let path = package.join(&pdftoppm);
+            let original = fs::read(&path).unwrap();
+            put(
+                &path,
+                &exe(
+                    &[("KERNEL32.dll", &["Sleep"]), ("libpoppler-140.dll", &["x"])],
+                    b"pdftoppm version",
+                ),
+            );
+            refused(verify(&package, &EXPECTED), "must be static");
+            fs::write(&path, original).unwrap();
+        },
+    );
     let icon = package.join("app/narwhal3d/icons/box.png");
     let png = fs::read(&icon).unwrap();
     fs::remove_file(&icon).unwrap();

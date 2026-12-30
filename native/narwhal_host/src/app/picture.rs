@@ -214,19 +214,33 @@ fn pdf_helper() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The persistent PDF Picture asset folder. Windows has no `HOME` (MEASURED: the 0.5.1
+/// host resolved a CWD-relative `.local/share`), so there it is the per-user local data
+/// folder, as `library::library_root_in` uses: `%LOCALAPPDATA%\narwhal3d\picture-assets\pdf`.
+fn pdf_cache_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let var = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let data = if windows {
+        var("LOCALAPPDATA").unwrap_or_else(|| {
+            var("USERPROFILE")
+                .unwrap_or_default()
+                .join("AppData")
+                .join("Local")
+        })
+    } else {
+        var("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| var("HOME").unwrap_or_default().join(".local/share"))
+    };
+    data.join("narwhal3d").join("picture-assets").join("pdf")
+}
+
 /// Page 1 of a PDF as a PNG in persistent user data, and today's notice
 /// (picture.prepare_image: 20 s limit, validated result, never vector import).
 pub(crate) fn rasterize_pdf(path: &std::path::Path) -> Result<(PathBuf, String), String> {
     let helper = pdf_helper()
         .ok_or("Picture: PDF Picture rasterizer is not installed for this platform yet")?;
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        });
     #[allow(unused_mut)]
-    let mut cache = data.join("narwhal3d/picture-assets/pdf");
+    let mut cache = pdf_cache_in(cfg!(windows), |name| std::env::var_os(name));
     #[cfg(test)]
     if let Some((_, c)) = PDF_TEST.with(|t| t.borrow().clone()) {
         cache = c;
@@ -960,6 +974,34 @@ pub(super) fn finish_capture(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pdf_cache_is_per_user_data_on_every_platform() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |n: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == n)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let tail = |p: PathBuf| p.join("narwhal3d").join("picture-assets").join("pdf");
+        assert_eq!(
+            pdf_cache_in(true, env(&[("LOCALAPPDATA", r"C:\L"), ("HOME", "/h")])),
+            tail(PathBuf::from(r"C:\L"))
+        );
+        assert_eq!(
+            pdf_cache_in(true, env(&[("USERPROFILE", r"C:\U")])),
+            tail(PathBuf::from(r"C:\U").join("AppData").join("Local"))
+        );
+        assert_eq!(
+            pdf_cache_in(false, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")])),
+            tail(PathBuf::from("/h/.local/share"))
+        );
+        assert_eq!(
+            pdf_cache_in(false, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")])),
+            tail(PathBuf::from("/d"))
+        );
+    }
     use super::*;
 
     #[test]
