@@ -208,6 +208,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "UnifyMeshNormals"
             | "CullDegenerateMeshFaces"
             | "RebuildMeshNormals"
+            | "RebuildMesh"
             | "TriangulateMesh"
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
             "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",

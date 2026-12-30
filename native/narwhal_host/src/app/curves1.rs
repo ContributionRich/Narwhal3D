@@ -164,6 +164,7 @@ pub(super) enum Kind {
     ExtractMeshFaces,
     SwapMeshEdge,
     FillMeshHole,
+    SplitMeshEdge,
     DupMeshHoleBoundary,
     SrfPtGrid,
     SrfControlPtGrid,
@@ -214,7 +215,7 @@ pub(super) enum Kind {
     SoftEditCrv,
 }
 
-const NAMES: [(&str, Kind); 79] = [
+const NAMES: [(&str, Kind); 80] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -246,6 +247,7 @@ const NAMES: [(&str, Kind); 79] = [
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
     ("FillMeshHole", Kind::FillMeshHole),
+    ("SplitMeshEdge", Kind::SplitMeshEdge),
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
@@ -1114,6 +1116,7 @@ impl Kind {
             | Kind::ExtractMeshFaces
             | Kind::SwapMeshEdge
             | Kind::FillMeshHole
+            | Kind::SplitMeshEdge
             | Kind::DeleteFaces => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid
@@ -1143,6 +1146,7 @@ impl Kind {
                 | Kind::ExtractMeshFaces
                 | Kind::SwapMeshEdge
                 | Kind::FillMeshHole
+                | Kind::SplitMeshEdge
                 | Kind::DeleteFaces
         )
     }

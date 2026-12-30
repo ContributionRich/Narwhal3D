@@ -1344,6 +1344,111 @@ uint8_t* nhd_mesh_rebuild_normals_v1(const uint8_t* bytes, size_t n, size_t* siz
     });
     return r;
 }
+
+// RebuildMesh (#1591): the texture coordinates (m_T, m_TC and the deprecated tag; kept when
+// bit 0 of `keep`), vertex colours (m_C; kept when bit 1), surface parameters (m_S) and
+// principal curvatures (m_K) removed, then face and vertex normals computed again from the
+// faces as they wind. Vertices and faces stay. u8 1 then the archive, or u8 0 alone when
+// nothing was removed and the stored vertex normals already agree to 1e-6.
+uint8_t* nhd_mesh_rebuild_v1(const uint8_t* bytes, size_t n, uint32_t keep, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        const bool keep_texture = (keep & 1) != 0, keep_colours = (keep & 2) != 0;
+        bool removed = m->m_S.Count() > 0 || m->m_K.Count() > 0;
+        if (!keep_texture) {
+            removed = removed || m->m_T.Count() > 0 || m->m_TC.Count() > 0;
+            m->m_T.Destroy();
+            m->m_TC.Destroy();
+            m->m_Ttag = ON_MappingTag();
+            m->InvalidateTextureCoordinateBoundingBox();
+        }
+        if (!keep_colours) {
+            removed = removed || m->m_C.Count() > 0;
+            m->m_C.Destroy();
+            m->m_Ctag = ON_MappingTag();
+        }
+        m->m_S.Destroy();
+        m->m_K.Destroy();
+        m->InvalidateCurvatureStats();
+        const ON_SimpleArray<ON_3fVector> old = m->m_N;
+        m->m_N.Destroy();
+        m->m_FN.Destroy();
+        if (!m->ComputeFaceNormals() || !m->ComputeVertexNormals())
+            throw std::runtime_error("the normals cannot be computed");
+        bool same = !removed && old.Count() == m->m_N.Count();
+        for (int i = 0; same && i < old.Count(); ++i)
+            same = (old[i] - m->m_N[i]).Length() <= 1e-6;
+        Out o;
+        o.u8(same ? 0 : 1);
+        if (!same) {
+            m->DestroyRuntimeCache();
+            const Bytes a = archive_of(*m);
+            o.bytes(a.data(), a.size());
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// SplitMeshEdge (#1592): the mesh with one vertex appended at (1 - t) a + t b of its vertices
+// `a` and `b`, 0 < t < 1, its normal, colour, texture coordinates, surface parameter,
+// curvature and hidden flag interpolated (or taken) from the two ends. Faces stay: the
+// caller cuts them with nhd_mesh_set_faces_v1. A mesh with n-gons is refused.
+uint8_t* nhd_mesh_add_edge_vertex_v1(const uint8_t* bytes, size_t n, uint32_t a, uint32_t b, double t,
+                                     size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (m->NgonCount() > 0) throw std::runtime_error("the mesh has n-gons");
+        const int vc = m->VertexCount();
+        if (a == b || a >= static_cast<uint32_t>(vc) || b >= static_cast<uint32_t>(vc))
+            throw std::runtime_error("the edge names a missing vertex");
+        if (!(t > 0.0 && t < 1.0)) throw std::runtime_error("the split is not inside the edge");
+        const int i = static_cast<int>(a), j = static_cast<int>(b);
+        const double s = 1.0 - t;
+        const ON_3dPoint p = s * m->Vertex(i) + t * m->Vertex(j);
+        if (m->m_dV.Count() == vc) m->m_dV.Append(p);
+        else m->m_dV.Destroy();
+        m->m_V.Append(ON_3fPoint(p));
+        if (m->m_N.Count() == vc) {
+            ON_3fVector v(s * m->m_N[i].x + t * m->m_N[j].x, s * m->m_N[i].y + t * m->m_N[j].y,
+                          s * m->m_N[i].z + t * m->m_N[j].z);
+            if (!v.Unitize()) v = m->m_N[i];
+            m->m_N.Append(v);
+        }
+        if (m->m_C.Count() == vc) {
+            const ON_Color c0 = m->m_C[i], c1 = m->m_C[j];
+            auto mix = [&](int x, int y) { return static_cast<int>(std::lround(s * x + t * y)); };
+            m->m_C.Append(ON_Color(mix(c0.Red(), c1.Red()), mix(c0.Green(), c1.Green()),
+                                   mix(c0.Blue(), c1.Blue()), mix(c0.Alpha(), c1.Alpha())));
+        }
+        auto mix2f = [&](const ON_2fPoint& x, const ON_2fPoint& y) {
+            return ON_2fPoint(static_cast<float>(s * x.x + t * y.x), static_cast<float>(s * x.y + t * y.y));
+        };
+        if (m->m_T.Count() == vc) m->m_T.Append(mix2f(m->m_T[i], m->m_T[j]));
+        for (int k = 0; k < m->m_TC.Count(); ++k) {
+            ON_SimpleArray<ON_3fPoint>& tc = m->m_TC[k].m_T;
+            if (tc.Count() == vc) {
+                const ON_3dPoint q = s * ON_3dPoint(tc[i]) + t * ON_3dPoint(tc[j]);
+                tc.Append(ON_3fPoint(q));
+            }
+        }
+        if (m->m_S.Count() == vc) m->m_S.Append(s * m->m_S[i] + t * m->m_S[j]);
+        if (m->m_K.Count() == vc) {
+            ON_SurfaceCurvature k;
+            k.k1 = s * m->m_K[i].k1 + t * m->m_K[j].k1;
+            k.k2 = s * m->m_K[i].k2 + t * m->m_K[j].k2;
+            m->m_K.Append(k);
+        }
+        if (m->m_H.Count() == vc) m->m_H.Append(false);  // shown: m_hidden_count stays right
+        m->InvalidateVertexBoundingBox();
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
 // A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
 // (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
 // xyz each). A curve with no exact NURBS form is refused by name.

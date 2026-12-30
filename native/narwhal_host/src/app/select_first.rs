@@ -36,6 +36,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "RebuildMeshNormals",
         "Select mesh objects to rebuild normals:",
     ),
+    // OURS prompt (#1591).
+    ("RebuildMesh", "Select mesh objects to rebuild:"),
     // OURS prompt (#1384).
     ("TriangulateMesh", "Select meshes to triangulate:"),
     // OURS prompt (#1386).

@@ -214,6 +214,22 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_rebuild_v1(
+            bytes: *const u8,
+            n: usize,
+            keep: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_mesh_add_edge_vertex_v1(
+            bytes: *const u8,
+            n: usize,
+            a: u32,
+            b: u32,
+            t: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_testing_mesh_set_normals(
             bytes: *const u8,
             n: usize,
@@ -801,6 +817,12 @@ mod imp {
     pub fn mesh_rebuild_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_normals_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_rebuild(bytes: &[u8], keep: u32) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_rebuild_v1(bytes.as_ptr(), bytes.len(), keep))
+    }
+    pub fn mesh_add_edge_vertex(bytes: &[u8], a: u32, b: u32, t: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_add_edge_vertex_v1(bytes.as_ptr(), bytes.len(), a, b, t))
+    }
     pub fn testing_mesh_set_normals(bytes: &[u8], normals: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_mesh_set_normals(
             bytes.as_ptr(),
@@ -1180,6 +1202,12 @@ mod imp {
         no()
     }
     pub fn mesh_rebuild_normals(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_rebuild(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_add_edge_vertex(_: &[u8], _: u32, _: u32, _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_mesh_set_normals(_: &[u8], _: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
