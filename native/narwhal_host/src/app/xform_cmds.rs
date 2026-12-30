@@ -30,6 +30,9 @@ mod uniform_uv;
 // OrientOnCrv (#1458): a child module sharing the session.
 #[path = "orient_crv.rs"]
 mod orient_crv;
+// ArrayCrvOnSrf (#1646): a child module sharing the session.
+#[path = "array_srf.rs"]
+mod array_srf;
 
 /// Flow options not implemented yet (each says so by name).
 const FLOW_LATER: &[&str] = &[
@@ -75,6 +78,12 @@ enum Step {
     OrientTarget,
     /// MakeUniformUV: the direction (U, V or Both; Enter = Both).
     UniformDir,
+    /// ArrayCrvOnSrf: the base point, the reference point, the curve on the surface, then
+    /// the surface (the count or distance follow as ArrayCrv's).
+    SrfBase,
+    SrfReference,
+    SrfCurve,
+    SrfSurface,
 }
 
 #[derive(Debug)]
@@ -104,6 +113,9 @@ pub(super) struct Session {
     surfaces: bool,
     /// OrientOnCrv: Flip (the curve's direction reversed).
     flip: bool,
+    /// ArrayCrvOnSrf: the reference point and the surface.
+    reference: Option<P3>,
+    surface: Option<hd::Id>,
 }
 
 impl Session {
@@ -130,6 +142,8 @@ impl Session {
             surfaces: false,
             // OURS: Flip=No.
             flip: false,
+            reference: None,
+            surface: None,
         }
     }
 
@@ -141,6 +155,7 @@ impl Session {
             Kind::Reparameterize => Step::Domain(0),
             Kind::MakeUniformUV => Step::UniformDir,
             Kind::OrientOnCrv => Step::OrientBase,
+            Kind::ArrayCrvOnSrf => Step::SrfBase,
             _ => Step::Origin,
         };
     }
@@ -157,6 +172,8 @@ impl Session {
                 | Step::Domain(_)
                 | Step::OrientCurve
                 | Step::UniformDir
+                | Step::SrfCurve
+                | Step::SrfSurface
         )
     }
 
@@ -164,7 +181,12 @@ impl Session {
     pub(super) fn picks_path(&self) -> bool {
         matches!(
             self.step,
-            Step::Path | Step::FlowBase | Step::FlowTarget | Step::OrientCurve
+            Step::Path
+                | Step::FlowBase
+                | Step::FlowTarget
+                | Step::OrientCurve
+                | Step::SrfCurve
+                | Step::SrfSurface
         )
     }
 
@@ -202,6 +224,9 @@ impl Session {
             v.extend(FLOW_LATER.iter().map(|o| o.to_string()));
             return v;
         }
+        if kind == Kind::ArrayCrvOnSrf {
+            return array_srf::options(self);
+        }
         if kind == Kind::ArrayCrv {
             let o = format!("Orientation={}", self.orientation.name());
             return match self.step {
@@ -238,6 +263,11 @@ impl Session {
             Step::Objects if kind == Kind::MakeUniformUV => uniform_uv::SELECT.into(),
             Step::UniformDir => uniform_uv::DIRECTION.into(),
             Step::FlowBase => "Select base curve near the end:".into(),
+            Step::Objects if kind == Kind::ArrayCrvOnSrf => "Select objects to array:".into(),
+            Step::SrfBase => "Base point for orientation:".into(),
+            Step::SrfReference => "Reference point for orientation:".into(),
+            Step::SrfCurve => "Select curve on surface:".into(),
+            Step::SrfSurface => "Select surface:".into(),
             Step::OrientBase => "Base point:".into(),
             Step::OrientCurve => "Orientation curve:".into(),
             Step::OrientTarget => "New base point on curve:".into(),
@@ -256,6 +286,9 @@ impl Session {
             }
             Step::Path => "Select path curve near the start end:".into(),
             Step::Base => "Base point:".into(),
+            Step::Count if kind == Kind::ArrayCrvOnSrf => {
+                format!("Number of items <{}>:", array_srf::DEFAULT_COUNT)
+            }
             Step::Count => "Number of items:".into(),
             Step::Distance => "Distance between items:".into(),
             Step::Objects => "Select objects to scale:".into(),
@@ -322,7 +355,10 @@ impl App {
             | Step::FlowTarget
             | Step::OrientCurve
             | Step::UniformDir
+            | Step::SrfCurve
+            | Step::SrfSurface
             | Step::Domain(_) => quiet(),
+            Step::SrfBase | Step::SrfReference => self.array_srf_point(q),
             Step::OrientBase => {
                 s.base = Some(q);
                 s.step = Step::OrientCurve;
@@ -424,6 +460,9 @@ impl App {
                 }
             }
         }
+        if step == Step::Count && text.is_empty() && kind == Kind::ArrayCrvOnSrf {
+            return self.xf_array(Some(array_srf::DEFAULT_COUNT), None);
+        }
         if step == Step::Count {
             return match text.parse::<usize>() {
                 Ok(n) if n >= 1 => self.xf_array(Some(n), None),
@@ -449,6 +488,15 @@ impl App {
         }
         if step == Step::UniformDir {
             return self.uniform_uv_typed(text);
+        }
+        if matches!(step, Step::SrfCurve | Step::SrfSurface) {
+            if text.is_empty() {
+                return self.curve_tool_cancel();
+            }
+            return match self.object_named(text) {
+                Some((_, id)) => self.array_srf_pick(id),
+                None => self.curve_tool_say(format!("No object named '{text}'"), false),
+            };
         }
         if step == Step::OrientCurve {
             if text.is_empty() {
@@ -627,6 +675,9 @@ impl App {
         if s.step == Step::OrientCurve {
             return self.orient_curve(id);
         }
+        if matches!(s.step, Step::SrfCurve | Step::SrfSurface) {
+            return self.array_srf_pick(id);
+        }
         let (flow, name) = (s.kind == Kind::Flow, s.kind.name());
         let not_curve = format!("{name}: pick a curve");
         let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
@@ -675,6 +726,9 @@ impl App {
     /// copies in ONE Undo record. Without a base point the station at the start is the
     /// original itself, so it gets no copy.
     fn xf_array(&mut self, count: Option<usize>, distance: Option<f64>) -> Changed {
+        if self.xf().kind == Kind::ArrayCrvOnSrf {
+            return self.array_srf_apply(count, distance);
+        }
         let s = self.xf();
         let (ids, (path, reversed), base, orientation) = (
             s.set.clone(),

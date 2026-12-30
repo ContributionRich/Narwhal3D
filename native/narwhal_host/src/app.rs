@@ -1463,6 +1463,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ReduceMesh",
     "MeshToNURB",
     // #1594-#1596 (`meshpick`, `mesh_convert`).
+    // ArrayCrvOnSrf (#1646, `xform_cmds`), MeshFromPoints (#1653).
+    "ArrayCrvOnSrf",
+    "MeshFromPoints",
     "CollapseMeshVertex",
     "CollapseMeshEdge",
     "ExtractRenderMesh",
@@ -1747,6 +1750,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "mesh",
     "reducemesh",
     "meshtonurb",
+    // ArrayCrvOnSrf (#1646, `xform_cmds`), MeshFromPoints (#1653).
+    "arraycrvonsrf",
+    "meshfrompoints",
     "collapsemeshvertex",
     "collapsemeshedge",
     "extractrendermesh",
