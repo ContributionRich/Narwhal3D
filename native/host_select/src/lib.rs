@@ -491,6 +491,46 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// Sub-objects a rectangle picks (Ctrl+Shift drag): Window keeps parts whose every
+    /// drawn point lies inside, Crossing those touching it. Hidden and locked never.
+    pub fn rectangle_parts(
+        &self,
+        v: &View,
+        a: [f64; 2],
+        b: [f64; 2],
+        mode: DragMode,
+    ) -> Vec<(u128, PartKind, u32)> {
+        let r = g::normalise_rect(a[0], a[1], b[0], b[1]);
+        let inside =
+            |p: [f64; 3]| p[0] >= r.min_x && p[0] <= r.max_x && p[1] >= r.min_y && p[1] <= r.max_y;
+        let mut hits = Vec::new();
+        for o in self.objects.iter().filter(|o| !o.hidden && !o.locked) {
+            for p in &o.parts {
+                let d = &p.display;
+                let mut all = d
+                    .polylines
+                    .iter()
+                    .flatten()
+                    .chain(d.points.iter())
+                    .chain(d.triangles.iter().flatten())
+                    .peekable();
+                if all.peek().is_none() {
+                    continue;
+                }
+                let hit = match mode {
+                    DragMode::Window => all.all(|q| v.project(*q).is_some_and(inside)),
+                    DragMode::Crossing => crosses(d, v, &r),
+                };
+                if hit {
+                    hits.push((o.id, p.kind, p.index));
+                }
+            }
+        }
+        hits
+    }
+}
+
 fn crosses(d: &Display, v: &View, r: &g::NormRect) -> bool {
     let inside =
         |p: [f64; 3]| p[0] >= r.min_x && p[0] <= r.max_x && p[1] >= r.min_y && p[1] <= r.max_y;
@@ -654,6 +694,16 @@ impl Selector {
         m: Mods,
     ) -> Selection {
         let mode = g::drag_mode(start[0], end[0]);
+        if m.shift && m.ctrl {
+            // Ctrl+Shift: the sub-objects the rectangle holds (Window: all of a part
+            // inside; Crossing: touching) are added to the part selection; objects stay.
+            for k in scene.rectangle_parts(v, start, end, mode) {
+                if !self.selection.parts.contains(&k) {
+                    self.selection.parts.push(k);
+                }
+            }
+            return self.selection.clone();
+        }
         let hits = scene.rectangle(v, start, end, mode);
         let action = g::modifier_action(m.shift, m.ctrl);
         if action == SelectionAction::Replace {

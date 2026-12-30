@@ -8406,6 +8406,9 @@ impl App {
         let end = [x, y];
         let scene = self.select_scene(if pick {
             Gesture::Click(cam, at, mods.shift && mods.ctrl)
+        } else if mods.shift && mods.ctrl {
+            // A Ctrl+Shift rectangle picks sub-objects (#1652), so they must be in it.
+            Gesture::Whole
         } else {
             let mode = narwhal_ui_core::selection_gesture::drag_mode(at[0], x);
             Gesture::Rectangle(cam, at, end, mode)

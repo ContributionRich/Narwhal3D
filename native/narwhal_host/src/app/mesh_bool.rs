@@ -120,7 +120,8 @@ impl App {
         let (p1, p2) = prompts(name);
         let two_sets = name == DIFFERENCE || name == INTERSECTION;
         let rest = options.join(" ");
-        if first.is_none() && selected.is_empty() {
+        let vertex_picks = name == WELD && !self.sel_parts.is_empty();
+        if first.is_none() && selected.is_empty() && !vertex_picks {
             self.pick_for = Some((format!("{name} {rest}"), p1));
             self.sync();
             return Some(done(false));
@@ -313,11 +314,47 @@ impl App {
         tolerance: Option<f64>,
     ) -> Result<String, String> {
         self.ensure_authority()?;
-        if !self.sel_parts.is_empty() || !self.sel_points.is_empty() {
+        if !self.sel_points.is_empty() {
             return Err(
-                "welding picked mesh vertices is not implemented yet; select meshes".into(),
+                "welding control points is not implemented yet; select meshes or \
+                        Ctrl+Shift pick mesh vertices"
+                    .into(),
             );
         }
+        // Ctrl+Shift picked mesh vertices (#1652): only they weld, each within its mesh;
+        // the whole-object selection is not used then.
+        let mut only: Vec<(hd::Id, Vec<u32>)> = Vec::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            let o = self
+                .part_object(obj)
+                .and_then(|k| self.scene.doc.objects.get(k))
+                .ok_or("a picked sub-object's object is gone")?;
+            if kind != narwhal_host_select::PartKind::Vertex
+                || !matches!(o.geometry, Geometry::Mesh { .. })
+            {
+                return Err(format!(
+                    "only mesh vertices are welded; a {} of '{}' is picked",
+                    match kind {
+                        narwhal_host_select::PartKind::Face => "face",
+                        narwhal_host_select::PartKind::Edge => "edge",
+                        narwhal_host_select::PartKind::Vertex => "vertex",
+                    },
+                    self.label_of(hd::Id(o.id))
+                ));
+            }
+            let id = hd::Id(o.id);
+            match only.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, v)) => v.push(index),
+                None => only.push((id, vec![index])),
+            }
+        }
+        let by_vertex = !only.is_empty();
+        let picked: Vec<hd::Id> = if by_vertex {
+            only.iter().map(|(i, _)| *i).collect()
+        } else {
+            picked.to_vec()
+        };
+        let picked = &picked[..];
         let tol = tolerance.unwrap_or_else(|| {
             super::effects_sweeps::refit_tolerance(self.history.authority.as_ref())
         });
@@ -340,7 +377,16 @@ impl App {
             }
             let err = |e: hd::Error| format!("'{name}': {}", e.message().trim());
             let (v, f) = doc.mesh_faces(*id).map_err(err)?;
-            let Some(w) = weld(&v, &f, tol, None) else {
+            let mask: Option<Vec<bool>> = only.iter().find(|(i, _)| i == id).map(|(_, ks)| {
+                let mut m = vec![false; v.len()];
+                for &k in ks {
+                    if let Some(b) = m.get_mut(k as usize) {
+                        *b = true;
+                    }
+                }
+                m
+            });
+            let Some(w) = weld(&v, &f, tol, mask.as_deref()) else {
                 continue;
             };
             if w.faces.is_empty() {
@@ -370,6 +416,8 @@ impl App {
             })?;
         self.history.refresh(&mut self.scene.doc)?;
         self.scene.keep_after_rebuild = picked.iter().map(|i| i.0).collect();
+        // Vertex numbers changed: the picks are spent.
+        self.sel_parts.clear();
         let faces = if removed > 0 {
             format!("; removed {removed} collapsed faces")
         } else {
