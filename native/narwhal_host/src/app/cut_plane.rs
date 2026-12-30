@@ -10,7 +10,14 @@
 //! dropped); the rectangle covers the objects' bounding box (exact for solids) projected
 //! onto the plane, padded on every side by 5% of its larger extent. Each cut is ONE
 //! exact planar surface (a degree-1 untrimmed NURBS patch on four corners) and ONE Undo
-//! record. `3Point` is not implemented yet; a line along the CPlane normal is refused.
+//! record. A line along the CPlane normal is refused.
+//!
+//! MEASURED (help CutPlane): `3Point` draws the rectangle from two adjacent corners (the
+//! start and end of an edge) and a location on the opposite side, or a typed width.
+//! OURS: that rectangle is exactly those corners (not padded to the objects); the width
+//! is the picked point's distance from the edge line, on its side; a typed width runs
+//! along the CPlane normal made perpendicular to the edge (negative: the other way); the
+//! option stays on for the rest of the run.
 use super::App;
 use crate::document::{Face, Geometry, NurbsSurface};
 use crate::tess::P3;
@@ -76,6 +83,50 @@ pub(super) fn cut_rectangle(
         at(a, u, s1, n, t0),
         at(a, u, s1, n, t1),
     ])
+}
+
+/// CutPlane 3Point: the width vector from the edge `a`-`b` to the picked point `p`.
+pub(super) fn three_point_width(a: P3, b: P3, p: P3) -> Result<P3, String> {
+    let u = sub(b, a);
+    let uu = dot(u, u);
+    if uu.is_nan() || uu <= 0.0 {
+        return Err("the edge has no length".into());
+    }
+    let q = sub(p, b);
+    let k = dot(q, u) / uu;
+    Ok([0, 1, 2].map(|i| q[i] - k * u[i]))
+}
+
+/// CutPlane 3Point: a typed width `w` along the CPlane normal made perpendicular to the edge.
+pub(super) fn typed_width(a: P3, b: P3, normal: P3, w: f64) -> Result<P3, String> {
+    let u = sub(b, a);
+    let uu = dot(u, u);
+    if uu.is_nan() || uu <= 0.0 {
+        return Err("the edge has no length".into());
+    }
+    let k = dot(normal, u) / uu;
+    let v = [0, 1, 2].map(|i| normal[i] - k * u[i]);
+    let vl = dot(v, v).sqrt();
+    if vl.is_nan() || vl <= 1e-9 * dot(normal, normal).sqrt() {
+        return Err("the edge runs along the CPlane normal; pick the width instead".into());
+    }
+    Ok(v.map(|x| x * w / vl))
+}
+
+/// CutPlane 3Point: the corners (in [`cut_rectangle`]'s order) of edge `a`-`b` swept by
+/// the width vector `w`.
+pub(super) fn three_point_rectangle(a: P3, b: P3, w: P3) -> Result<[P3; 4], String> {
+    let u = sub(b, a);
+    let (ul, wl) = (dot(u, u).sqrt(), dot(w, w).sqrt());
+    if ul.is_nan() || ul <= 0.0 {
+        return Err("the edge has no length".into());
+    }
+    if wl.is_nan() || wl <= 1e-9 * ul || dot(u, w).abs() > 1e-9 * ul * wl {
+        return Err("the width must be non-zero, off the edge line".into());
+    }
+    let aw = [0, 1, 2].map(|i| a[i] + w[i]);
+    let bw = [0, 1, 2].map(|i| b[i] + w[i]);
+    Ok([a, aw, b, bw])
 }
 
 /// The exact planar surface on `corners` (see [`cut_rectangle`]).
@@ -169,6 +220,11 @@ impl App {
         let normal = self.scene.camera().cplane[3];
         let boxes = self.cut_plane_boxes(names);
         let c = cut_rectangle(a, b, normal, &boxes)?;
+        self.cut_plane_add(c)
+    }
+
+    /// The cutting plane on `c` added as ONE Undo record; the message.
+    pub(super) fn cut_plane_add(&mut self, c: [P3; 4]) -> Result<String, String> {
         let attrs = self.history.named("CutPlane", vec![None]);
         self.history.set_new_attrs(attrs, Vec::new());
         let r = self.history.add_all(
@@ -229,20 +285,13 @@ mod tests {
     }
 
     /// Two cuts through a line, each ONE Undo record; the planes are exact planar
-    /// patches through the picked lines; 3Point says not implemented yet.
+    /// patches through the picked lines.
     #[test]
     fn cutplane_makes_one_plane_per_line_until_enter() {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n10,0,4\n");
         a.scene.selected = vec![0];
         typed(&mut a, "CutPlane\n");
-        typed(&mut a, "3Point\n");
-        assert!(a
-            .hud
-            .cmd
-            .transcript()
-            .iter()
-            .any(|l| l == "CutPlane: 3Point is not implemented yet"));
         let before = undos(&a);
         typed(&mut a, "5,-1,0\n5,1,0\n");
         assert_eq!(undos(&a), before + 1);
@@ -262,5 +311,57 @@ mod tests {
         assert!(a.shapec.is_none(), "Enter ends");
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// 3Point (help): edge 0,0,0 -> 4,0,0 then a point 2 off on y: the exact 4 x 2
+    /// rectangle on those corners (not the padded cut); a typed width 3 runs along the
+    /// CPlane normal; each is ONE Undo record; a width on the edge line is refused.
+    #[test]
+    fn three_point_draws_the_rectangle_from_an_edge_and_a_width() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,4\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "CutPlane\n3Point\n0,0,0\n4,0,0\n7,2,0\n");
+        let before = undos(&a);
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter()
+                .any(|l| l == "CutPlane: created a cutting plane 4 x 2"),
+            "{t:?}"
+        );
+        let s = surface(&a, 1);
+        let cv: Vec<P3> = s.cvs.chunks(4).map(|q| [q[0], q[1], q[2]]).collect();
+        let want = [
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 2.0, 0.0],
+        ];
+        for (c, w) in cv.iter().zip(want) {
+            assert!(near(*c, w), "{cv:?}");
+        }
+        typed(&mut a, "0,0,0\n4,0,0\n3\n");
+        assert_eq!(undos(&a), before + 1);
+        let s = surface(&a, 2);
+        assert!(
+            near([s.cvs[4], s.cvs[5], s.cvs[6]], [0.0, 0.0, 3.0]),
+            "{:?}",
+            s.cvs
+        );
+        typed(&mut a, "0,0,0\n4,0,0\n9,0,0\n");
+        assert_eq!(
+            undos(&a),
+            before + 1,
+            "a width on the edge line makes nothing"
+        );
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("off the edge line")));
+        typed(&mut a, "\n");
+        assert!(a.shapec.is_none());
+        assert!(three_point_rectangle([0.0; 3], [0.0; 3], [0.0, 1.0, 0.0]).is_err());
     }
 }

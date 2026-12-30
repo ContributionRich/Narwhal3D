@@ -6,8 +6,16 @@
 //!   elevated to degree 2 and each arc is the rational quadratic Bezier whose middle
 //!   weight is `cos(turn / 2)` -- a true circular arc, never a polygon. A corner whose
 //!   two tangent points would overrun a neighbouring segment (counting the fillet at the
-//!   other end of that segment) is skipped and reported. Curves of degree > 1 are refused
-//!   by name: kinks between curved pieces are not implemented yet.
+//!   other end of that segment) is skipped and reported.
+//!   MEASURED (help FilletCorners): polycurves too. A degree-2 curve made of Bezier
+//!   pieces that are each a line or an exact circular arc (the form this command and the
+//!   arc producers write) gets the exact tangent arc at every line-line, line-arc and
+//!   arc-line kink: the fillet centre is the intersection of the two pieces offset by the
+//!   radius (a line offset is a line, an arc offset the concentric circle), the tangent
+//!   points are exact, and each trimmed arc is again one rational quadratic piece.
+//!   Refused by name (not implemented yet, the curve unchanged): arc-arc kinks, kinks
+//!   whose pieces do not lie in one plane, pieces that are neither lines nor arcs, and
+//!   other degrees.
 //! * RemapCPlane: the selected objects move by the rigid frame-to-frame transform from
 //!   the CPlane active when the command started to the target CPlane (a clicked
 //!   viewport's, a world plane or a named CPlane), through `geom::transform` (recipe
@@ -142,6 +150,10 @@ pub(super) struct Running {
     tolerance: Option<f64>,
     /// CutPlane: the start of the line being picked.
     cut: Option<P3>,
+    /// CutPlane 3Point: the edge points picked so far (`None`: line mode).
+    cut3: Option<Vec<P3>>,
+    /// Fin: where its height prompts are.
+    fin: super::fin::Flow,
 }
 
 /// Sticky values between runs.
@@ -244,9 +256,12 @@ pub(super) fn fillet_corners(c: &NurbsCurve, radius: f64) -> Result<Filleted, St
     if !(radius.is_finite() && radius > 0.0) {
         return Err("the radius must be a positive number".into());
     }
+    if c.order == 3 {
+        return fillet_polycurve(c, radius);
+    }
     if c.order != 2 {
         return Err(
-            "only polylines are filleted yet -- corners between curved pieces are not \
+            "only polylines and line-and-arc curves are filleted yet -- other curves are not \
              implemented yet"
                 .into(),
         );
@@ -346,6 +361,15 @@ pub(super) fn fillet_corners(c: &NurbsCurve, radius: f64) -> Result<Filleted, St
         // Start the closed curve at the end of the seam corner's arc.
         pieces.rotate_left(1);
     }
+    Ok(Filleted {
+        curve: assemble(&pieces),
+        filleted,
+        skipped,
+    })
+}
+
+/// One degree-2 NURBS curve from quadratic pieces, knots at the cumulative lengths.
+fn assemble(pieces: &[Piece]) -> NurbsCurve {
     let mut cvs = Vec::new();
     let mut knots = vec![0.0, 0.0];
     let hcv = |q: P3, w: f64, cvs: &mut Vec<f64>| {
@@ -353,20 +377,285 @@ pub(super) fn fillet_corners(c: &NurbsCurve, radius: f64) -> Result<Filleted, St
     };
     hcv(pieces[0].0, 1.0, &mut cvs);
     let mut at = 0.0;
-    for (_, mid, end, w, l) in &pieces {
+    for (_, mid, end, w, l) in pieces {
         hcv(*mid, *w, &mut cvs);
         hcv(*end, 1.0, &mut cvs);
         at += l;
         knots.push(at);
         knots.push(at);
     }
+    NurbsCurve {
+        order: 3,
+        knots,
+        cvs,
+        rational: pieces.iter().any(|q| (q.3 - 1.0).abs() > 0.0),
+    }
+}
+
+/// One piece of a polycurve: a line, or an exact circular arc
+/// `c + r (cos t e1 + sin t e2)`, `t` in `[0, sweep]` (sweep < pi).
+#[derive(Clone, Copy, Debug)]
+enum Seg {
+    Line {
+        a: P3,
+        d: P3,
+        len: f64,
+    },
+    Arc {
+        c: P3,
+        r: f64,
+        e1: P3,
+        e2: P3,
+        sweep: f64,
+    },
+}
+
+impl Seg {
+    fn range(&self) -> f64 {
+        match *self {
+            Seg::Line { len, .. } => len,
+            Seg::Arc { sweep, .. } => sweep,
+        }
+    }
+    fn at(&self, t: f64) -> P3 {
+        match *self {
+            Seg::Line { a, d, .. } => add(a, mul(d, t)),
+            Seg::Arc { c, r, e1, e2, .. } => {
+                add(c, add(mul(e1, r * t.cos()), mul(e2, r * t.sin())))
+            }
+        }
+    }
+    fn tangent(&self, t: f64) -> P3 {
+        match *self {
+            Seg::Line { d, .. } => d,
+            Seg::Arc { e1, e2, .. } => add(mul(e1, -t.sin()), mul(e2, t.cos())),
+        }
+    }
+    /// The parameter of a point on the piece's line or circle.
+    fn param(&self, q: P3) -> f64 {
+        match *self {
+            Seg::Line { a, d, .. } => dot(sub(q, a), d),
+            Seg::Arc { c, e1, e2, .. } => {
+                let v = sub(q, c);
+                dot(v, e2).atan2(dot(v, e1))
+            }
+        }
+    }
+    /// The quadratic piece of `[t0, t1]`.
+    fn piece(&self, t0: f64, t1: f64) -> Piece {
+        match *self {
+            Seg::Line { .. } => {
+                let (p, q) = (self.at(t0), self.at(t1));
+                (p, mul(add(p, q), 0.5), q, 1.0, t1 - t0)
+            }
+            Seg::Arc { c, r, e1, e2, .. } => {
+                let h = (t1 - t0) / 2.0;
+                let m = t0 + h;
+                let mid = add(c, mul(add(mul(e1, m.cos()), mul(e2, m.sin())), r / h.cos()));
+                (self.at(t0), mid, self.at(t1), h.cos(), r * (t1 - t0))
+            }
+        }
+    }
+}
+
+/// The Bezier pieces of a degree-2 curve, each a line or an exact arc, or why not.
+fn polycurve_segments(c: &NurbsCurve) -> Result<Vec<Seg>, String> {
+    let not_chain = || -> String {
+        "only curves made of lines and arcs are filleted yet -- this curve has a \
+         free-form piece (not implemented yet)"
+            .into()
+    };
+    let n = c.cvs.len() / 4;
+    let k = &c.knots;
+    if n < 3 || n.is_multiple_of(2) || k.len() != n + 1 {
+        return Err(not_chain());
+    }
+    for j in 0..n.div_ceil(2) {
+        if k[2 * j] != k[2 * j + 1] {
+            return Err(not_chain());
+        }
+    }
+    let cv = |i: usize| {
+        let h = &c.cvs[4 * i..4 * i + 4];
+        ([h[0] / h[3], h[1] / h[3], h[2] / h[3]], h[3])
+    };
+    let mut out = Vec::new();
+    for j in 0..(n - 1) / 2 {
+        let ((p0, w0), (p1, w1), (p2, w2)) = (cv(2 * j), cv(2 * j + 1), cv(2 * j + 2));
+        let (l0, l1) = (sub(p1, p0), sub(p2, p1));
+        let chord = sub(p2, p0);
+        let size = len(chord);
+        if size <= EPS {
+            return Err(not_chain());
+        }
+        let tol = 1e-9 * size.max(1.0);
+        if len(cross(l0, l1)) <= tol * size {
+            if dot(l0, l1) < -tol * size {
+                return Err(not_chain());
+            }
+            out.push(Seg::Line {
+                a: p0,
+                d: unit(chord),
+                len: size,
+            });
+            continue;
+        }
+        // An arc: isosceles control triangle, standard-form middle weight cos(half sweep).
+        let w = w1 / (w0 * w2).sqrt();
+        let half = (dot(l0, chord) / (len(l0) * size)).clamp(-1.0, 1.0).acos();
+        if (len(l0) - len(l1)).abs() > tol
+            || (w - half.cos()).abs() > 1e-9
+            || w0 <= 0.0
+            || w2 <= 0.0
+        {
+            return Err(not_chain());
+        }
+        let r = (size / 2.0) / half.sin();
+        let m = mul(add(p0, p2), 0.5);
+        let centre = sub(m, mul(unit(sub(p1, m)), r * half.cos()));
+        let e1 = unit(sub(p0, centre));
+        let nrm = unit(cross(e1, l0));
+        out.push(Seg::Arc {
+            c: centre,
+            r,
+            e1,
+            e2: cross(nrm, e1),
+            sweep: 2.0 * half,
+        });
+    }
+    Ok(out)
+}
+
+/// The fillet at the kink from `a` (at its parameter `ta`, the end so far) into `b` (at
+/// `tb`): the fillet piece and the new end of `a` / start of `b`, or `Ok(None)` when the
+/// radius does not fit, `Err` when the kink is not implemented.
+fn kink_fillet(
+    a: &Seg,
+    ta: f64,
+    b: &Seg,
+    tb: f64,
+    radius: f64,
+) -> Result<Option<(Piece, f64, f64)>, String> {
+    let v = a.at(ta);
+    let (u, w) = (a.tangent(ta), b.tangent(tb));
+    let s = cross(u, w);
+    if len(s) <= 1e-9 {
+        return Ok(None);
+    }
+    let nrm = unit(s);
+    for g in [a, b] {
+        if let Seg::Arc { e1, e2, .. } = g {
+            if len(cross(cross(*e1, *e2), nrm)) > 1e-9 {
+                return Err(
+                    "a corner whose pieces are not in one plane is not filleted \
+                            (not implemented yet)"
+                        .into(),
+                );
+            }
+        }
+    }
+    // The inside of the turn, on each piece at the kink.
+    let (sa, sb) = (cross(nrm, u), cross(nrm, w));
+    let centre = match (a, b) {
+        (Seg::Line { .. }, Seg::Line { .. }) => {
+            let (oa, ob) = (add(v, mul(sa, radius)), add(v, mul(sb, radius)));
+            let k = dot(cross(sub(ob, oa), w), nrm) / dot(cross(u, w), nrm);
+            add(oa, mul(u, k))
+        }
+        (Seg::Line { .. }, Seg::Arc { c, .. }) | (Seg::Arc { c, .. }, Seg::Line { .. }) => {
+            let (o, d, so) = if matches!(a, Seg::Line { .. }) {
+                (add(v, mul(sa, radius)), u, sb)
+            } else {
+                (add(v, mul(sb, radius)), w, sa)
+            };
+            let rr = len(sub(add(v, mul(so, radius)), *c));
+            // |o + t d - c| = rr, the root nearest the kink.
+            let q = sub(o, *c);
+            let (bh, cc) = (dot(q, d), dot(q, q) - rr * rr);
+            let disc = bh * bh - cc;
+            if disc < 0.0 || rr <= EPS {
+                return Ok(None);
+            }
+            let r1 = -bh - disc.sqrt();
+            let r2 = -bh + disc.sqrt();
+            let t = if r1.abs() < r2.abs() { r1 } else { r2 };
+            add(o, mul(d, t))
+        }
+        (Seg::Arc { .. }, Seg::Arc { .. }) => {
+            return Err("a corner between two arcs is not filleted (not implemented yet)".into())
+        }
+    };
+    let foot = |g: &Seg, sdir: P3| -> P3 {
+        match *g {
+            Seg::Line { .. } => sub(centre, mul(sdir, radius)),
+            Seg::Arc { c, r, .. } => add(c, mul(unit(sub(centre, c)), r)),
+        }
+    };
+    let (pa, pb) = (foot(a, sa), foot(b, sb));
+    let (na, nb) = (a.param(pa), b.param(pb));
+    let e = 1e-9 * a.range().max(b.range()).max(1.0);
+    if !(na >= -e && na <= ta + e && nb >= tb - e && nb <= b.range() + e) {
+        return Ok(None);
+    }
+    let (na, nb) = (na.clamp(0.0, ta), nb.clamp(tb, b.range()));
+    // The fillet turns with the corner, tangent to both pieces.
+    let (ra, rb) = (sub(pa, centre), sub(pb, centre));
+    let ok_a = len(sub(cross(nrm, mul(ra, 1.0 / radius)), a.tangent(na))) <= 1e-6;
+    let ok_b = len(sub(cross(nrm, mul(rb, 1.0 / radius)), b.tangent(nb))) <= 1e-6;
+    if !(ok_a && ok_b) {
+        return Ok(None);
+    }
+    let half = len(cross(ra, rb)).atan2(dot(ra, rb)) / 2.0;
+    let mid = add(
+        centre,
+        mul(unit(add(unit(ra), unit(rb))), radius / half.cos()),
+    );
+    Ok(Some((
+        (pa, mid, pb, half.cos(), radius * 2.0 * half),
+        na,
+        nb,
+    )))
+}
+
+/// FilletCorners on a degree-2 chain of lines and arcs (see the module doc).
+#[allow(clippy::needless_range_loop)]
+fn fillet_polycurve(c: &NurbsCurve, radius: f64) -> Result<Filleted, String> {
+    let segs = polycurve_segments(c)?;
+    let m = segs.len();
+    let closed = len(sub(segs[0].at(0.0), segs[m - 1].at(segs[m - 1].range()))) <= EPS;
+    let mut lo = vec![0.0f64; m];
+    let mut hi: Vec<f64> = segs.iter().map(|s| s.range()).collect();
+    let mut fillet: Vec<Option<Piece>> = vec![None; m];
+    let (mut filleted, mut skipped) = (0, 0);
+    let kinks = if closed { m } else { m - 1 };
+    for j in 0..kinks {
+        let (ia, ib) = (j, (j + 1) % m);
+        let (a, b) = (&segs[ia], &segs[ib]);
+        let corner = len(cross(a.tangent(a.range()), b.tangent(0.0))) > 1e-9;
+        if !corner {
+            continue;
+        }
+        match kink_fillet(a, a.range(), b, 0.0, radius)? {
+            Some((piece, na, nb)) if na >= lo[ia] - EPS && nb <= hi[ib] + EPS => {
+                hi[ia] = na.max(lo[ia]);
+                lo[ib] = nb.min(hi[ib]);
+                fillet[j] = Some(piece);
+                filleted += 1;
+            }
+            _ => skipped += 1,
+        }
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    for i in 0..m {
+        if hi[i] - lo[i] > EPS {
+            pieces.push(segs[i].piece(lo[i], hi[i]));
+        }
+        if let Some(f) = fillet[i] {
+            pieces.push(f);
+        }
+    }
     Ok(Filleted {
-        curve: NurbsCurve {
-            order: 3,
-            knots,
-            cvs,
-            rational: pieces.iter().any(|q| (q.3 - 1.0).abs() > 0.0),
-        },
+        curve: assemble(&pieces),
         filleted,
         skipped,
     })
@@ -502,6 +791,8 @@ impl App {
             srf: Vec::new(),
             tolerance: None,
             cut: None,
+            cut3: None,
+            fin: Default::default(),
             step: Default::default(),
         });
         if self
@@ -571,6 +862,11 @@ impl App {
                 "Select curves to fit {}. Press Enter when done",
                 self.fit_options(r)
             ),
+            (_, Stage::Cut) if r.cut3.is_some() => match r.cut3.as_ref().map_or(0, |v| v.len()) {
+                0 => "Start of edge. Press Enter when done".to_string(),
+                1 => "End of edge".to_string(),
+                _ => "Width. Pick a point or type the width".to_string(),
+            },
             (_, Stage::Cut) if r.cut.is_none() => {
                 "Start of cut plane ( 3Point ). Press Enter when done".to_string()
             }
@@ -603,7 +899,7 @@ impl App {
             ("OffsetCrvOnSrf", Stage::Height) => {
                 super::offset_on_srf::prompt(&self.shapec_sticky.offset_srf)
             }
-            (_, Stage::Height) => super::fin::prompt(&self.shapec_sticky.fin),
+            (_, Stage::Height) => super::fin::flow_prompt(&r.fin, &self.shapec_sticky.fin),
             ("IntersectSelf", Stage::Objects) => {
                 "Select curves to intersect with themselves. Press Enter when done".to_string()
             }
@@ -751,6 +1047,8 @@ impl App {
             srf: Vec::new(),
             tolerance: None,
             cut: None,
+            cut3: None,
+            fin: Default::default(),
             step,
         });
         // The surface is picked next: what was selected is taken.
@@ -794,6 +1092,17 @@ impl App {
         let Some(r) = self.shapec.as_mut() else {
             return Changed::default();
         };
+        if let Some(pts) = r.cut3.as_mut() {
+            if pts.len() < 2 {
+                pts.push(p);
+                self.shapec_ask();
+                return quiet();
+            }
+            let (a, b) = (pts[0], pts[1]);
+            pts.clear();
+            let w = super::cut_plane::three_point_width(a, b, p);
+            return self.shapec_cut3_make(a, b, w);
+        }
         let Some(start) = r.cut.take() else {
             r.cut = Some(p);
             self.shapec_ask();
@@ -801,6 +1110,23 @@ impl App {
         };
         let picked = r.picked.clone();
         let made = self.cut_plane_make(&picked, start, p);
+        let ok = made.is_ok();
+        self.hud
+            .cmd
+            .message(made.unwrap_or_else(|e| format!("CutPlane: {e}")));
+        self.shapec_ask();
+        if ok {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
+    /// CutPlane 3Point: the rectangle on edge `a`-`b` with width vector `w` (or why not).
+    fn shapec_cut3_make(&mut self, a: P3, b: P3, w: Result<P3, String>) -> Changed {
+        let made = w
+            .and_then(|w| super::cut_plane::three_point_rectangle(a, b, w))
+            .and_then(|c| self.cut_plane_add(c));
         let ok = made.is_ok();
         self.hud
             .cmd
@@ -825,6 +1151,9 @@ impl App {
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
             Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf | Stage::Cut => StepKind::Point,
+            Stage::Height if !matches!(self.shapec.as_ref()?.fin, super::fin::Flow::Height) => {
+                StepKind::Point
+            }
             Stage::Radius | Stage::Height => StepKind::Distance,
             Stage::Target | Stage::Fit => StepKind::Name,
         })
@@ -1049,11 +1378,26 @@ impl App {
                     return self.shapec_end(String::new(), false);
                 }
                 if word.eq_ignore_ascii_case("3Point") {
-                    self.hud
-                        .cmd
-                        .message("CutPlane: 3Point is not implemented yet");
+                    if let Some(r) = self.shapec.as_mut() {
+                        r.cut = None;
+                        r.cut3 = Some(Vec::new());
+                    }
                     self.shapec_ask();
                     return quiet();
+                }
+                let width_of = self
+                    .shapec
+                    .as_ref()
+                    .and_then(|r| r.cut3.as_ref())
+                    .filter(|v| v.len() == 2)
+                    .map(|v| (v[0], v[1]));
+                if let (Some((a, b)), Ok(w)) = (width_of, word.parse::<f64>()) {
+                    if let Some(v) = self.shapec.as_mut().and_then(|r| r.cut3.as_mut()) {
+                        v.clear();
+                    }
+                    let normal = self.scene.camera().cplane[3];
+                    let wv = super::cut_plane::typed_width(a, b, normal, w);
+                    return self.shapec_cut3_make(a, b, wv);
                 }
                 match super::round_hole::typed_point(word) {
                     Some(p) => self.shapec_cut_point(p),
@@ -1102,18 +1446,13 @@ impl App {
                     }
                 }
             }
-            Stage::Height => match super::fin::input(word, &mut self.shapec_sticky.fin) {
-                Ok(Some(h)) => self.fin_run(h),
-                Ok(None) => {
-                    self.shapec_ask();
-                    quiet()
-                }
-                Err(e) => {
-                    self.hud.cmd.message(e);
-                    self.shapec_ask();
-                    quiet()
-                }
-            },
+            Stage::Height => {
+                let point = super::round_hole::typed_point(word);
+                let mut flow = self.shapec.as_ref().map(|r| r.fin).unwrap_or_default();
+                let act =
+                    super::fin::flow_input(&mut flow, word, point, &mut self.shapec_sticky.fin);
+                self.fin_act(flow, act)
+            }
             Stage::Solid => {
                 self.hud.cmd.message(format!("{name}: pick the solid"));
                 self.shapec_ask();
@@ -1285,7 +1624,16 @@ impl App {
                     None => Changed::default(),
                 }
             }
-            Stage::Radius | Stage::Fit | Stage::Height => Changed::default(),
+            Stage::Height => match self.snapped(x, y) {
+                Some(p) => {
+                    let mut flow = self.shapec.as_ref().map(|r| r.fin).unwrap_or_default();
+                    let act =
+                        super::fin::flow_point(&mut flow, p.point, &mut self.shapec_sticky.fin);
+                    self.fin_act(flow, act)
+                }
+                None => Changed::default(),
+            },
+            Stage::Radius | Stage::Fit => Changed::default(),
         }
     }
 
@@ -1698,8 +2046,27 @@ impl App {
         self.shapec_hole_publish(build(), Vec::new(), None)
     }
 
-    /// Builds the fins at `height` and ends the command (ONE Undo step).
-    fn fin_run(&mut self, height: f64) -> Changed {
+    /// A Fin height-flow step's outcome: stay (prompt again) or build.
+    fn fin_act(&mut self, flow: super::fin::Flow, act: Result<super::fin::Act, String>) -> Changed {
+        if let Some(r) = self.shapec.as_mut() {
+            r.fin = flow;
+        }
+        match act {
+            Ok(super::fin::Act::Build(h, end)) => self.fin_run(h, end),
+            Ok(super::fin::Act::Stay) => {
+                self.shapec_ask();
+                quiet()
+            }
+            Err(e) => {
+                self.hud.cmd.message(e);
+                self.shapec_ask();
+                quiet()
+            }
+        }
+    }
+
+    /// Builds the fins at `height` (tapered by `end`) and ends the command (ONE Undo step).
+    fn fin_run(&mut self, height: f64, end: super::fin::End) -> Changed {
         let Some(r) = self.shapec.as_ref() else {
             return Changed::default();
         };
@@ -1718,6 +2085,46 @@ impl App {
             let size = len(sub(hi, lo));
             let mut out = Vec::new();
             let mut layer = None;
+            let dir_at = |c: &NurbsCurve, t: f64| -> Result<(P3, P3), String> {
+                let n =
+                    narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                        .ok_or("the curve cannot be evaluated")?;
+                let [p, d] = n.point_and_tangent(t);
+                match crate::exact::nearest_face_frame(&bytes, p)? {
+                    Some([_, _, _, nrm]) => {
+                        let v = if tangent { cross(nrm, d) } else { nrm };
+                        Ok((p, unit(v)))
+                    }
+                    None => Err("the picked object is not a surface".into()),
+                }
+            };
+            // The end height: typed, or from the location picked near the nearest curve.
+            let h_end = match end {
+                super::fin::End::Uniform => height,
+                super::fin::End::Height(e) => e,
+                super::fin::End::Pick(q) => {
+                    let mut best: Option<(f64, NurbsCurve, f64, f64, f64)> = None;
+                    for n in &curves {
+                        if let Some(Geometry::Curve(c)) = self.shapec_object(n).map(|o| &o.geometry)
+                        {
+                            let Some(nb) = narwhal_pure_core::nearest::Nurbs::new(
+                                c.order, &c.knots, &c.cvs, c.rational,
+                            ) else {
+                                continue;
+                            };
+                            let (t0, t1) = nb.domain();
+                            let cl = narwhal_pure_core::nearest::search(&nb, q, false);
+                            if best.as_ref().is_none_or(|b| cl.distance < b.0) {
+                                best = Some((cl.distance, c.clone(), cl.t, t0, t1));
+                            }
+                        }
+                    }
+                    let (_, c, t, t0, t1) = best.ok_or("no curve to measure the height on")?;
+                    let (p, d) = dir_at(&c, t)?;
+                    let h1 = dot(sub(q, p), d);
+                    super::fin::end_height(height, h1, (t - t0) / (t1 - t0))?
+                }
+            };
             for n in &curves {
                 let c = match self.shapec_object(n).map(|o| (&o.geometry, o.id)) {
                     Some((Geometry::Curve(c), id)) => {
@@ -1735,8 +2142,13 @@ impl App {
                         None => return Err("the picked object is not a surface".into()),
                     }
                 }
-                out.push(super::fin::fin_surface(
-                    &c, &at, &frames, size, height, tangent,
+                out.push(super::fin::fin_tapered(
+                    &c,
+                    &at,
+                    &frames,
+                    size,
+                    (height, h_end),
+                    tangent,
                 )?);
             }
             Ok((out, layer))
@@ -2248,6 +2660,105 @@ mod tests {
             .contains("not implemented yet"));
     }
 
+    /// A line into a quarter arc (centre 5,0 r 5) with a 90 degree kink, r = 1: the
+    /// fillet circle is centre (5 - sqrt 35, 1), tangent to the line (y = 0) and outside
+    /// the arc's circle (|q - c| = 6). Every evaluated point of each output piece lies
+    /// EXACTLY on its line or circle; the outer ends are kept.
+    #[test]
+    fn fillet_corners_line_into_arc_is_exact() {
+        let line = Seg::Line {
+            a: [-5.0, 0.0, 0.0],
+            d: [1.0, 0.0, 0.0],
+            len: 5.0,
+        };
+        let arc = Seg::Arc {
+            c: [5.0, 0.0, 0.0],
+            r: 5.0,
+            e1: [-1.0, 0.0, 0.0],
+            e2: [0.0, 1.0, 0.0],
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        let input = assemble(&[
+            line.piece(0.0, 5.0),
+            arc.piece(0.0, std::f64::consts::FRAC_PI_2),
+        ]);
+        let f = fillet_corners(&input, 1.0).unwrap();
+        assert_eq!((f.filleted, f.skipped), (1, 0));
+        let c = &f.curve;
+        assert_eq!(c.cvs.len() / 4, 7, "line, fillet, arc");
+        let n =
+            narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        let q = [5.0 - 35f64.sqrt(), 1.0, 0.0];
+        let d = |a: P3, b: P3| len(sub(a, b));
+        for k in 0..3 {
+            let (t0, t1) = (c.knots[2 * k], c.knots[2 * k + 2]);
+            for i in 0..=10 {
+                let p = n.point(t0 + (t1 - t0) * i as f64 / 10.0);
+                let off = match k {
+                    0 => p[1].abs(),
+                    1 => (d(p, q) - 1.0).abs(),
+                    _ => (d(p, [5.0, 0.0, 0.0]) - 5.0).abs(),
+                };
+                assert!(off < 1e-12 && p[2] == 0.0, "piece {k}: {p:?} off by {off}");
+            }
+        }
+        let (a, b) = n.domain();
+        assert!(d(n.point(a), [-5.0, 0.0, 0.0]) < 1e-12);
+        assert!(d(n.point(b), [5.0, 5.0, 0.0]) < 1e-12);
+        // G1 at both tangent points: the pieces' tangents agree across each knot.
+        for k in [1, 2] {
+            let t = c.knots[2 * k];
+            let [_, u] = n.point_and_tangent(t - 1e-9);
+            let [_, w] = n.point_and_tangent(t + 1e-9);
+            assert!(
+                len(cross(unit(u), unit(w))) < 1e-6,
+                "kink left at piece {k}"
+            );
+        }
+        // Too large a radius is skipped and the curve kept.
+        let f = fillet_corners(&input, 50.0).unwrap();
+        assert_eq!((f.filleted, f.skipped), (0, 1));
+    }
+
+    /// Refused by name: an arc-arc kink, a free-form degree-2 piece, a non-planar kink.
+    #[test]
+    fn fillet_corners_refuses_what_it_cannot_make_exactly() {
+        let arc = |c: P3, e1: P3, e2: P3| Seg::Arc {
+            c,
+            r: 1.0,
+            e1,
+            e2,
+            sweep: 1.0,
+        };
+        let a1 = arc([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let end = a1.at(1.0);
+        let a2 = arc(add(end, [0.0, -1.0, 0.0]), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        let c = assemble(&[a1.piece(0.0, 1.0), a2.piece(0.0, 1.0)]);
+        let e = fillet_corners(&c, 0.1).unwrap_err();
+        assert!(
+            e.contains("two arcs") && e.contains("not implemented yet"),
+            "{e}"
+        );
+        let free = super::super::curve_cmds::control_point_curve(
+            &[[0.0; 3], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [3.0, 1.0, 0.0]],
+            2,
+        );
+        let e = fillet_corners(&free, 0.1).unwrap_err();
+        assert!(
+            e.contains("free-form") && e.contains("not implemented yet"),
+            "{e}"
+        );
+        let line = Seg::Line {
+            a: [-5.0, 0.0, 0.0],
+            d: [1.0, 0.0, 0.0],
+            len: 5.0,
+        };
+        let tilted = arc([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let c = assemble(&[line.piece(0.0, 5.0), tilted.piece(0.0, 1.0)]);
+        let e = fillet_corners(&c, 0.1).unwrap_err();
+        assert!(e.contains("one plane"), "{e}");
+    }
+
     #[test]
     fn fillet_corners_replaces_the_curve_as_one_undo() {
         let mut a = app();
@@ -2547,13 +3058,24 @@ mod tests {
 
     #[cfg(feature = "exact")]
     fn fin_on(a: &mut App, surface: Geometry, curve: NurbsCurve, height: &str) -> String {
+        fin_on_then(a, surface, curve, height, "")
+    }
+
+    #[cfg(feature = "exact")]
+    fn fin_on_then(
+        a: &mut App,
+        surface: Geometry,
+        curve: NurbsCurve,
+        height: &str,
+        end: &str,
+    ) -> String {
         let s = put(a, surface);
         let c = put(a, Geometry::Curve(curve));
         select(a, &[&c]);
         typed(a, "Fin\n");
         let k = a.pick_object_named_for_test(&s);
         a.shapec_pick_solid_for_test(k);
-        typed(a, &format!("{height}\n"));
+        typed(a, &format!("{height}\n{end}\n"));
         last(a)
     }
 
@@ -2733,6 +3255,53 @@ mod tests {
             }
             assert!(t[2].abs() < 1e-12 && b[2].abs() < 1e-12);
         }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn fin_tapers_to_a_typed_end_height_or_a_picked_location() {
+        let plane = || {
+            Geometry::Solid(crate::exact::Source::Recipe(
+                r#"{"kind":"extrusion","profile":{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0]]},"dir":[0,20,0],"both":false,"solid":false}"#.into(),
+            ))
+        };
+        let line = || crate::geom::polyline(&[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+        let tops = |a: &App| -> Vec<f64> {
+            last_face(a)
+                .surface
+                .cvs
+                .chunks_exact(8)
+                .map(|r| r[6])
+                .collect()
+        };
+        let mut a = app();
+        assert_eq!(
+            fin_on_then(&mut a, plane(), line(), "1", "3"),
+            "Fin: 1 fin built"
+        );
+        let t = tops(&a);
+        let sign = t[0].signum();
+        assert_eq!(
+            t,
+            vec![sign, 3.0 * sign],
+            "height 1 at the start, 3 at the end"
+        );
+        // A location at the middle, height 2 there: the end is at 3 too.
+        let mut a = app();
+        let pick = format!("2,0,{}", 2.0 * sign);
+        assert_eq!(
+            fin_on_then(&mut a, plane(), line(), "1", &pick),
+            "Fin: 1 fin built"
+        );
+        assert_eq!(tops(&a), vec![sign, 3.0 * sign]);
+        // SetBasePoint: two points 5 apart give height 5, Enter keeps it uniform.
+        let mut a = app();
+        let msg = fin_on_then(&mut a, plane(), line(), "SetBasePoint\n0,0,0\n3,4,0", "");
+        assert_eq!(msg, "Fin: 1 fin built");
+        assert_eq!(
+            tops(&a).iter().map(|z| z.abs()).collect::<Vec<_>>(),
+            vec![5.0, 5.0]
+        );
     }
 
     #[cfg(feature = "exact")]

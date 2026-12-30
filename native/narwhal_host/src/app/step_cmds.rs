@@ -95,6 +95,14 @@ impl Default for State {
     }
 }
 
+/// How ContinueCurve ends (help: Enter, Sharp, Close).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Close {
+    Open,
+    Sharp,
+    Smooth,
+}
+
 /// Sticky options between runs.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sticky {
@@ -107,6 +115,9 @@ pub(super) struct Sticky {
     continuity: super::crv_match::Continuity,
     orient_copy: bool,
     flip: bool,
+    /// ContinueCurve: AutoClose and PersistentClose.
+    auto_close: bool,
+    persistent_close: bool,
 }
 
 impl Default for Sticky {
@@ -124,6 +135,9 @@ impl Default for Sticky {
             // OURS: OrientCrvToEdge copies by default, on the normal's side.
             orient_copy: true,
             flip: false,
+            // OURS: ContinueCurve's AutoClose and PersistentClose start off (as Curve's).
+            auto_close: false,
+            persistent_close: false,
         }
     }
 }
@@ -204,10 +218,12 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
             s.continuity.word()
         ),
         Ask::Curve => "Select an open curve near an end ( SubCrv )".into(),
-        Ask::Next => {
-            "Next point ( Sharp  Close  AutoClose  PersistentClose  Undo ). Press Enter when done"
-                .into()
-        }
+        Ask::Next => format!(
+            "Next point ( Sharp  Close  AutoClose={}  PersistentClose={}  Undo ). Press Enter \
+             when done",
+            yes(s.auto_close),
+            yes(s.persistent_close)
+        ),
         Ask::From => format!("Point to move from {}", move_opts()),
         Ask::To => format!("Point to move to {}", move_opts()),
     }
@@ -273,10 +289,17 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
             }
         }
         "ContinueCurve" => {
-            for k in ["Close", "AutoClose", "PersistentClose", "SubCrv"] {
-                if is(k) {
-                    return not_yet(k);
-                }
+            let flag = |cur: bool| value.map_or(!cur, |v| v.eq_ignore_ascii_case("Yes"));
+            if is("AutoClose") {
+                s.auto_close = flag(s.auto_close);
+                return Ok(true);
+            }
+            if is("PersistentClose") {
+                s.persistent_close = flag(s.persistent_close);
+                return Ok(true);
+            }
+            if is("SubCrv") {
+                return not_yet("SubCrv");
             }
         }
         "Crv2View" => {
@@ -432,8 +455,21 @@ impl App {
                 }
                 self.step_object(id.to_string(), near)
             }
-            Ask::Next if word.is_empty() => self.continue_finish(false),
-            Ask::Next if word.eq_ignore_ascii_case("Sharp") => self.continue_finish(true),
+            Ask::Next if word.is_empty() => {
+                let st = self
+                    .shapec
+                    .as_ref()
+                    .map(|r| r.step.points.len())
+                    .unwrap_or(0);
+                if self.shapec_sticky.step.persistent_close && st >= 2 {
+                    // Help: PersistentClose keeps the curve closed once two points are placed.
+                    self.continue_finish(Close::Smooth)
+                } else {
+                    self.continue_finish(Close::Open)
+                }
+            }
+            Ask::Next if word.eq_ignore_ascii_case("Sharp") => self.continue_finish(Close::Sharp),
+            Ask::Next if word.eq_ignore_ascii_case("Close") => self.continue_finish(Close::Smooth),
             Ask::Next if word.eq_ignore_ascii_case("Undo") => {
                 let st = self.step_state().expect("running").1;
                 let msg = if st.points.pop().is_some() {
@@ -560,7 +596,27 @@ impl App {
                 st.ask = Ask::Direction;
             }
             Ask::Direction => return self.bounce_run(p),
-            Ask::Next => st.points.push(p),
+            Ask::Next => {
+                // Help AutoClose: a pick near the curve's other end closes it (the closing
+                // pick is not kept). OURS: "near" is the document tolerance.
+                let far = st.curve.as_ref().and_then(|(_, c)| {
+                    let n = narwhal_pure_core::nearest::Nurbs::new(
+                        c.order, &c.knots, &c.cvs, c.rational,
+                    )?;
+                    let (a, b) = n.domain();
+                    Some(n.point(if st.at_start { b } else { a }))
+                });
+                let auto = self.shapec_sticky.step.auto_close;
+                let tol = self.model_tolerance();
+                if let Some(f) = far.filter(|_| auto) {
+                    let d = (0..3).map(|i| (p[i] - f[i]).powi(2)).sum::<f64>().sqrt();
+                    if d <= tol {
+                        return self.continue_finish(Close::Smooth);
+                    }
+                }
+                let st = self.step_state().expect("running").1;
+                st.points.push(p);
+            }
             Ask::From => {
                 st.from = p;
                 st.ask = Ask::To;
@@ -691,12 +747,13 @@ impl App {
         ))
     }
 
-    fn continue_finish(&mut self, sharp: bool) -> Changed {
-        let made = self.continue_make(sharp);
+    fn continue_finish(&mut self, close: Close) -> Changed {
+        let made = self.continue_make(close);
         self.step_finish(made)
     }
 
-    fn continue_make(&mut self, sharp: bool) -> Result<String, String> {
+    fn continue_make(&mut self, close: Close) -> Result<String, String> {
+        let sharp = close == Close::Sharp;
         const CMD: &str = "ContinueCurve";
         let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
         let (id, c) = st.curve.clone().ok_or("no curve")?;
@@ -711,7 +768,10 @@ impl App {
         if points.is_empty() {
             return Err(format!("{CMD}: no point was added"));
         }
-        let out = sg::continue_curve(&c, st.at_start, &points);
+        let mut out = sg::continue_curve(&c, st.at_start, &points);
+        if close == Close::Smooth {
+            out = sg::close_smoothly(&out).map_err(|e| format!("{CMD}: {e}"))?;
+        }
         self.history
             .modify(&mut self.scene.doc, std::slice::from_ref(&id), |g| {
                 *g = Geometry::Curve(out.clone());
@@ -722,7 +782,11 @@ impl App {
             "{CMD}: {} control point{} added{}",
             points.len(),
             if points.len() == 1 { "" } else { "s" },
-            if sharp { "; the curve is closed" } else { "" }
+            match close {
+                Close::Sharp => "; the curve is closed",
+                Close::Smooth => "; the curve is closed smoothly (periodic)",
+                Close::Open => "",
+            }
         ))
     }
 
@@ -1124,9 +1188,8 @@ mod tests {
         );
         typed(
             &mut a,
-            &format!("ContinueCurve\n{l} 0.1,0,0\nClose\n0,1,0\n5,5,5\nUndo\n-1,1,0\n\n"),
+            &format!("ContinueCurve\n{l} 0.1,0,0\n0,1,0\n5,5,5\nUndo\n-1,1,0\n\n"),
         );
-        assert!(said(&a, "ContinueCurve: Close is not implemented yet"));
         assert!(
             said(&a, "ContinueCurve: 2 control points added"),
             "{:?}",
@@ -1153,6 +1216,89 @@ mod tests {
             vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0; 3]]
         );
         assert!(super::super::step_geom::is_closed(&curve(&a, &l)));
+    }
+
+    /// Help ContinueCurve Close / PersistentClose / AutoClose: Close makes the continued
+    /// control polygon one periodic curve (closed, smooth: no kink at the seam);
+    /// PersistentClose closes on Enter once two points are placed; AutoClose closes on a
+    /// pick at the far end without keeping that pick; each is ONE Undo record.
+    #[test]
+    fn continue_curve_close_options_make_a_periodic_curve() {
+        let periodic = |c: &NurbsCurve| {
+            let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                .unwrap();
+            let (a, b) = n.domain();
+            let [p, u] = n.point_and_tangent(a);
+            let [q, w] = n.point_and_tangent(b);
+            let d = (0..3).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max);
+            let t = (0..3).map(|i| (u[i] - w[i]).abs()).fold(0.0, f64::max);
+            d < 1e-12 && t < 1e-9
+        };
+        let start = || {
+            Geometry::Curve(crate::app::curve_cmds::control_point_curve(
+                &[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+                2,
+            ))
+        };
+        let mut a = app();
+        let l = add(&mut a, start());
+        typed(&mut a, &format!("ContinueCurve\n{l} 2,1,0\n1,2,0\nClose\n"));
+        assert!(
+            said(
+                &a,
+                "ContinueCurve: 1 control point added; the curve is closed smoothly (periodic)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve(&a, &l);
+        assert_eq!(c.order, 3);
+        assert_eq!(cvs(&c).len(), 6, "4 control points + 2 wrapped");
+        assert!(periodic(&c));
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert!(!super::super::step_geom::is_closed(&curve(&a, &l)));
+        // PersistentClose: Enter after two points closes.
+        typed(
+            &mut a,
+            &format!("ContinueCurve\n{l} 2,1,0\nPersistentClose=Yes\n1,2,0\n\n"),
+        );
+        assert!(!periodic(&curve(&a, &l)), "one point is not enough");
+        assert!(a.history.undo(&mut a.scene.doc));
+        typed(
+            &mut a,
+            &format!("ContinueCurve\n{l} 2,1,0\n1,2,0\n0,2,0\n\n"),
+        );
+        assert!(periodic(&curve(&a, &l)));
+        assert_eq!(cvs(&curve(&a, &l)).len(), 7);
+        assert!(a.history.undo(&mut a.scene.doc));
+        // AutoClose: a pick on the start point closes; that pick is not added.
+        typed(
+            &mut a,
+            &format!("ContinueCurve\n{l} 2,1,0\nPersistentClose=No\nAutoClose=Yes\n1,2,0\n0,0,0\n"),
+        );
+        assert!(a.shapec.is_none(), "the AutoClose pick ends the command");
+        let c = curve(&a, &l);
+        assert!(periodic(&c));
+        assert_eq!(cvs(&c).len(), 6);
+        // A rational curve is refused by name.
+        let mut a = app();
+        let mut arc = crate::app::curve_cmds::control_point_curve(
+            &[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+            2,
+        );
+        arc.rational = true;
+        arc.cvs[7] = 0.5;
+        arc.cvs[4] *= 0.5;
+        let r = add(&mut a, Geometry::Curve(arc));
+        typed(&mut a, &format!("ContinueCurve\n{r} 2,1,0\n1,2,0\nClose\n"));
+        assert!(
+            said(
+                &a,
+                "ContinueCurve: closing a rational curve smoothly is not implemented yet"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     /// Match on the picked END (the typed point is nearer it), Curvature continuity: the end
