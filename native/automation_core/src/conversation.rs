@@ -362,6 +362,11 @@ impl Conversation {
             self.receipt_timeline.record_file_action(event);
         }
     }
+    /// Test hook: see [`crate::modeling::Gate::shorten_review_lifetime_for_tests`].
+    #[doc(hidden)]
+    pub fn shorten_modeling_review_lifetime_for_tests(&mut self, lifetime: std::time::Duration) {
+        self.modeling.shorten_review_lifetime_for_tests(lifetime);
+    }
     pub fn receipt_timeline(&self) -> Value {
         let live_authority = self.modeling.has_in_flight()
             || self.exports.has_in_flight()

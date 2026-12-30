@@ -63,10 +63,11 @@ pub const READ_TOOLS: [&str; 10] = [
 ];
 /// The modeling tools this host serves (a subset of `ModelingReader.modeling_tools`; the
 /// rest stay out of the allowlist until implemented, so the service never admits them).
-pub const MODELING_TOOLS: [&str; 3] = [
+pub const MODELING_TOOLS: [&str; 4] = [
     "narwhal.model",
     "narwhal.model_result",
     "narwhal.model_cancel",
+    "narwhal.receipt_timeline",
 ];
 /// EXTENSION (#1047): save with local consent, polled like `narwhal.export_result`.
 pub const SAVE_TOOLS: [&str; 2] = ["narwhal.save", "narwhal.save_result"];
@@ -301,6 +302,7 @@ impl HostAutomation {
     /// Notes what changed since the last frame for the change feed. `pump` does it; a host
     /// that calls `execute` itself calls this once a frame.
     pub fn observe(&mut self, doc: &Document, facts: &HostFacts) {
+        self.expire_pending();
         self.feed.observe(doc, facts);
     }
 
@@ -447,6 +449,13 @@ impl HostAutomation {
                 }
                 self.stage_model(doc, facts, args)
             }
+            // #1584: the bounded lifecycle timeline the MCP server advertises in modeling
+            // scope; a tool missing here closes the bridge instead of answering.
+            "narwhal.receipt_timeline" => {
+                narwhal_automation::receipt_timeline::validate_arguments(args)
+                    .map_err(|_| "invalid_arguments")?;
+                Ok(self.conversation.receipt_timeline())
+            }
             "narwhal.model_result" => {
                 modeling::validate_mcp(tool, args).map_err(|_| "invalid_arguments")?;
                 let id = args["request_id"].as_str().unwrap_or_default();
@@ -489,6 +498,33 @@ impl HostAutomation {
             "narwhal.save" | "narwhal.save_result" => extension::save_tool(self, doc, tool, args),
             _ => Err("tool_not_allowed"),
         }
+    }
+
+    /// #1585: a staged batch whose review deadline passed is finished (`modeling_expired`)
+    /// in the Gate; drop its card so the host is not left busy for every later batch.
+    fn expire_pending(&mut self) {
+        let Some(p) = self
+            .pending
+            .as_ref()
+            .filter(|p| p.review.kind == ReviewKind::Model)
+        else {
+            return;
+        };
+        let id = p.review.request_id.clone();
+        let finished = self
+            .conversation
+            .external_modeling_result(self.binding.clone(), id)
+            .is_ok_and(|v| v["status"] == "finished");
+        if finished {
+            self.pending = None;
+        }
+    }
+
+    /// Test hook: see `Conversation::shorten_modeling_review_lifetime_for_tests`.
+    #[doc(hidden)]
+    pub fn shorten_review_lifetime_for_tests(&mut self, lifetime: std::time::Duration) {
+        self.conversation
+            .shorten_modeling_review_lifetime_for_tests(lifetime);
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -581,6 +617,7 @@ impl HostAutomation {
         facts: &HostFacts,
         args: &Map<String, Value>,
     ) -> Result<Value, &'static str> {
+        self.expire_pending();
         let request_id = args["request_id"].as_str().unwrap_or_default().to_string();
         if self.busy() {
             let advice = self.advice(Some(&request_id), "busy", None, false);

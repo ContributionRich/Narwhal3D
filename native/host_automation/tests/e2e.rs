@@ -2581,3 +2581,84 @@ fn attribute_write_refusals_change_nothing() {
         "target_layer_locked"
     );
 }
+
+/// #1584: the receipt timeline the MCP server advertises in modeling scope answers (an
+/// empty one on a fresh session, then the staged batch) instead of closing the bridge.
+#[test]
+fn receipt_timeline_answers_and_keeps_the_bridge_open() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let empty = r.ok("narwhal.receipt_timeline", json!({}));
+    assert!(empty.is_object(), "{empty}");
+    assert_eq!(
+        r.err("narwhal.receipt_timeline", json!({"x":1})),
+        "invalid_arguments"
+    );
+    // The bridge still serves the next call.
+    assert_eq!(
+        r.ok("narwhal.document_summary", json!({}))["object_count"],
+        0
+    );
+    let staged = r.ok(
+        "narwhal.model",
+        json!({"request_id":"tl-1","batch":step("c","Circle",true,Value::Null,
+            json!({"op":"circle","center":[0,0,0],"radius":1}))}),
+    );
+    assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+    let timeline = r.ok("narwhal.receipt_timeline", json!({}));
+    assert_ne!(timeline, empty, "{timeline}");
+}
+
+/// #1585: a batch left undecided past its review deadline drops its card and frees the
+/// host, so a fresh request stages; the expired one stays finished (`modeling_expired`).
+#[test]
+fn an_expired_review_clears_its_card_and_the_busy_host() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    r.auto
+        .shorten_review_lifetime_for_tests(std::time::Duration::from_millis(30));
+    let circle = |c: f64| {
+        step(
+            "c",
+            "Circle",
+            true,
+            Value::Null,
+            json!({"op":"circle","center":[0,0,c],"radius":15}),
+        )
+    };
+    let staged = r.ok(
+        "narwhal.model",
+        json!({"request_id":"exp-1","batch":circle(0.0)}),
+    );
+    assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+    assert!(r.auto.pending_review().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let done = r.ok("narwhal.model_result", json!({"request_id":"exp-1"}));
+    assert_eq!(
+        done["result"]["output"]["code"], "modeling_expired",
+        "{done}"
+    );
+    r.frame();
+    assert!(r.auto.pending_review().is_none(), "the expired card stays");
+    let next = r.ok(
+        "narwhal.model",
+        json!({"request_id":"exp-2","batch":circle(85.0)}),
+    );
+    assert_eq!(next["status"], "awaiting_local_review", "{next}");
+    // Expiry noticed by the frame alone (no poll) frees the host too.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    r.frame();
+    assert!(
+        r.auto.pending_review().is_none(),
+        "unpolled expiry keeps the card"
+    );
+    let third = r.ok(
+        "narwhal.model",
+        json!({"request_id":"exp-3","batch":circle(5.0)}),
+    );
+    assert_eq!(third["status"], "awaiting_local_review", "{third}");
+}

@@ -111,7 +111,7 @@ if ! test -d "$NARWHAL_OPENNURBS_TREE" || ! test -d "$NARWHAL_OPENNURBS_BUILD"; 
     exit 1
 fi
 VERIFY_TARGET=${NARWHAL_BREP_VERIFY_TARGET:-${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/brep-writer-verify-target}
-env -u NARWHAL_GEOMETRY_CORE_DIR NARWHAL_OPENNURBS_TREE="$NARWHAL_OPENNURBS_TREE" \
+env -u NARWHAL_GEOMETRY_CORE_DIR -u NARWHAL_GEOMETRY_CORE_LIBRARY NARWHAL_OPENNURBS_TREE="$NARWHAL_OPENNURBS_TREE" \
     NARWHAL_OPENNURBS_BUILD="$NARWHAL_OPENNURBS_BUILD" \
     cargo +1.95.0 run --release --locked --offline --quiet --jobs 2 \
     --manifest-path "$ROOT/native/host_document/Cargo.toml" --target-dir "$VERIFY_TARGET" \
