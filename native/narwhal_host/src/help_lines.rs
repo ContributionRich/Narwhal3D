@@ -192,6 +192,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshPlane", "Draw a rectangular quad mesh plane from two corners with XCount by YCount faces."),
     ("MeshFromLines", "Make one mesh from line segments: each closed region of 3 or 4 lines becomes a face."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
+    ("PlanarUnion", "Unite closed curves in one plane into the exact boundary curves of all they enclose."),
     ("PlanarMesh", "Make a flat mesh of the area closed planar curves enclose (inner curves are holes)."),
     ("CollapseMeshVertex", "Merge a picked mesh vertex into the neighbour at its shortest edge."),
     ("CollapseMeshEdge", "Merge a picked mesh edge into its end nearer the pick (midpoint not implemented yet)."),

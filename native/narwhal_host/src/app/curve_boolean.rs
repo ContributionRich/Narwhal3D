@@ -5,6 +5,7 @@
 //!
 //! OURS: both options start at No, new curves go on the current layer, and `DeleteInput=Yes`
 //! (also typed `All`) deletes every selected curve, whether its regions were picked or not.
+use super::effects_curves::{joined, Made};
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -82,6 +83,44 @@ impl Session {
     }
 }
 
+pub(super) fn exact_curve(c: NurbsCurve) -> Curve {
+    Curve {
+        order: c.order,
+        knots: c.knots,
+        cvs: c.cvs,
+        rational: c.rational,
+    }
+}
+
+/// The sub-curves round an outline as one curve.
+pub(super) fn joined_outline(outline: Vec<Curve>) -> Result<Made, String> {
+    let parts: Vec<NurbsCurve> = (outline.into_iter())
+        .map(|c| NurbsCurve {
+            order: c.order,
+            knots: c.knots,
+            cvs: c.cvs,
+            rational: c.rational,
+        })
+        .collect();
+    joined(&parts)
+}
+
+/// Why curves of these names have no regions.
+pub(super) fn refused(e: Refused, names: &[String]) -> String {
+    match e {
+        Refused::Invalid(k) => format!("'{}' has invalid data", names[k]),
+        Refused::NotPlanar(k, d) => {
+            let d = shown(d);
+            format!("'{}' is not planar; it is {d} out of its plane", names[k])
+        }
+        Refused::OtherPlane(k, d) => {
+            let d = shown(d);
+            format!("'{}' is {d} out of the others' plane", names[k])
+        }
+        Refused::NoRegion => "the curves enclose no region".into(),
+    }
+}
+
 impl App {
     /// The curves are chosen: finds their regions.
     pub(super) fn curve_boolean_objects(&mut self, ids: &[hd::Id]) -> Changed {
@@ -99,12 +138,7 @@ impl App {
             };
             inputs.push(*id);
             names.push(name);
-            curves.push(Curve {
-                order: c.order,
-                knots: c.knots,
-                cvs: c.cvs,
-                rational: c.rational,
-            });
+            curves.push(exact_curve(c));
         }
         if names.len() < 2 {
             return self.curve_tool_say(format!("{NAME}: select two or more curves"), false);
@@ -112,18 +146,7 @@ impl App {
         let regions = match Regions::find(&curves, self.model_tolerance()) {
             Ok(r) => r,
             Err(e) => {
-                let said = match e {
-                    Refused::Invalid(k) => format!("'{}' has invalid data", names[k]),
-                    Refused::NotPlanar(k, d) => {
-                        let d = shown(d);
-                        format!("'{}' is not planar; it is {d} out of its plane", names[k])
-                    }
-                    Refused::OtherPlane(k, d) => {
-                        let d = shown(d);
-                        format!("'{}' is {d} out of the others' plane", names[k])
-                    }
-                    Refused::NoRegion => "the curves enclose no region".into(),
-                };
+                let said = refused(e, &names);
                 return self.curve_tool_end(format!("{NAME}: {said}; nothing changed"), false);
             }
         };
@@ -188,15 +211,7 @@ impl App {
         }
         let mut made = Vec::new();
         for outline in s.sets().iter().flat_map(|k| regions.outlines(k)) {
-            let parts: Vec<NurbsCurve> = (outline.into_iter())
-                .map(|c| NurbsCurve {
-                    order: c.order,
-                    knots: c.knots,
-                    cvs: c.cvs,
-                    rational: c.rational,
-                })
-                .collect();
-            made.push((super::effects_curves::joined(&parts)?, None));
+            made.push((joined_outline(outline)?, None));
         }
         let mut remove = Vec::new();
         for id in inputs.iter().filter(|_| s.delete_input) {

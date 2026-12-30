@@ -8,6 +8,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SetView:** the standard world views keep the construction plane's origin and set only its axes.
 - **Prompts:** Move, Scale and Mirror show the options of each step; Scale offers <1>; a two-point Mirror line of zero length is ignored silently; Circle Tangent offers FromFirstPoint at the second prompt; FillMeshHole prompts and messages are clearer.
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
+- **PlanarUnion (native host):** unites closed curves in one plane into the outer and inner boundary curves of all they enclose, made of exact pieces of them. A curve that is a boundary already stays as it is. Option DeleteInput; one Undo step.
 - **Fix:** closing the window while the display was still building no longer crashes on exit.
 - **Packaging:** the Windows ZIP and Setup ship every helper program and the toolbar icons the Linux build ships.
 
