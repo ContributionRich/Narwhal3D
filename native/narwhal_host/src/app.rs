@@ -8691,9 +8691,9 @@ impl App {
                 return c;
             }
         }
-        if self.hud.choose_popup.is_none()
-            && self.hud.prop_popup.is_none()
-            && self.hud.osnap_popup.is_none()
+        // An open menu (View > Theme at 130 % drops over the command box) is on top
+        // of the command line: its rows take the press (bug report: Dark did nothing).
+        if !popup_open
             && self.hud.review.is_none()
             && self.hud.command_pointer(x, y, self.height, false)
         {
@@ -20695,6 +20695,91 @@ mod view_preferences {
         );
         crate::ui::TEST_THEME.with(|c| c.set(None));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Mean luminance of the RECT records of an encoded draw list, weighted by area
+    /// (draw-list ABI: 32-byte header, 48-byte records `op | font | offset | count |
+    /// f32[8]`, op 3 RECT = x0 y0 x1 y1 RGBA): the painted chrome's overall tone.
+    fn painted_luminance(bytes: &[u8]) -> f64 {
+        let u = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let f = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as f64;
+        let (mut sum, mut area) = (0.0, 0.0);
+        for k in 0..u(8) as usize {
+            let r = 32 + 48 * k;
+            if u(r) != 3 {
+                continue;
+            }
+            let a = ((f(r + 24) - f(r + 16)) * (f(r + 28) - f(r + 20))).abs() * f(r + 44);
+            sum += a * (0.2126 * f(r + 32) + 0.7152 * f(r + 36) + 0.0722 * f(r + 40));
+            area += a;
+        }
+        sum / area
+    }
+
+    /// Bug report (gate 74, still open after the menu-aim fix): View > Theme > Dark
+    /// "does nothing". At Automatic 130 % (a 2560 x 1384 window) the Theme submenu
+    /// drops over the command box, and the command line took the press before the
+    /// open menu. Driven through the window's pointer route (motion, button down,
+    /// button up) in the owner's order; asserts the painted chrome turns dark.
+    #[test]
+    fn theme_dark_over_the_command_box_switches_the_painted_chrome() {
+        crate::ui::TEST_THEME.with(|c| c.set(Some(ThemeId::Light)));
+        let (w, h) = (2560u32, 1384u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.hud.follow_interface_scale = true;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        assert!(
+            a.hud.chrome_state.scale > 1.2,
+            "Automatic scales a 2560 window"
+        );
+        let at = |a: &mut App, t: &Target| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(t);
+            let q = q.unwrap_or_else(|| panic!("{t:?} not drawn"));
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        let click = |a: &mut App, (x, y): (f64, f64)| {
+            a.cursor(x, y);
+            a.pointer_pressed();
+            a.press_with(x, y, false, false);
+            a.release(x, y);
+        };
+        let menus = a.hud.chrome.as_ref().unwrap().menus().to_vec();
+        let view = menus.iter().position(|(t, _)| t == "View").unwrap();
+        let sep = menus[view]
+            .1
+            .iter()
+            .position(|r| *r == MenuRow::Separator)
+            .unwrap();
+        let light = painted_luminance(&a.hud.encode(w, h, &mut mono).unwrap());
+
+        let title = at(&mut a, &Target::MenuTitle(view));
+        click(&mut a, title);
+        let theme = at(&mut a, &Target::MenuRow(vec![view, sep + 1]));
+        a.cursor(theme.0, theme.1);
+        let dark = at(&mut a, &Target::MenuRow(vec![view, sep + 1, 1]));
+        assert!(
+            a.hud.command_pointer(dark.0, dark.1, h, false),
+            "the Dark row must lie over the command box to test anything"
+        );
+        a.hud.cmd.pointer_release();
+        for k in 1..=12 {
+            let t = k as f64 / 12.0;
+            a.cursor(
+                theme.0 + (dark.0 - theme.0) * t,
+                theme.1 + (dark.1 - theme.1) * t,
+            );
+        }
+        click(&mut a, dark);
+        assert_eq!(crate::ui::theme(), ThemeId::Dark, "Dark applied");
+        let now = painted_luminance(&a.hud.encode(w, h, &mut mono).unwrap());
+        assert!(
+            light > 0.5 && now < 0.35,
+            "painted chrome tone light {light:.3} -> after Dark {now:.3}"
+        );
+        crate::ui::TEST_THEME.with(|c| c.set(None));
     }
 }
 
