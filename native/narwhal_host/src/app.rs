@@ -9894,6 +9894,10 @@ impl App {
             .flatten()
             .filter(|s| matches!(s.kind, Some(snap::SnapKind::Osnap(_))))
             .map(|s| s.point);
+        // MEASURED help: with Object Snap on, a scale handle dragged near the origin
+        // snaps to it (flat); Alt suspends object snaps.
+        let m = self.modes();
+        let origin_snap = (m.osnap && !m.suspend).then_some(crate::snap::OSNAP_RADIUS_PX);
         let Some(g) = self.gum.as_mut() else {
             return;
         };
@@ -9904,6 +9908,7 @@ impl App {
         let settings = narwhal_host_gumball::DragSettings {
             strength_percent: self.gum_menu.strength,
             grid,
+            origin_snap_px: origin_snap,
             cplane: narwhal_host_gumball::Frame {
                 origin: c,
                 axes: [cx, cy, cn],
