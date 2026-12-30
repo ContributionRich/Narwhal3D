@@ -830,6 +830,79 @@ impl Gpu {
 struct Buffer {
     buffer: wgpu::Buffer,
     count: u32,
+    /// Draw order: runs of vertices with the far end of their depth range. None: no object
+    /// has a draw order.
+    bands: Option<Bands>,
+}
+
+type Bands = std::sync::Arc<Vec<(std::ops::Range<u32>, f32)>>;
+
+/// The depth range step between two ranks of the draw order: far above the rounding of a
+/// 32-bit depth (and the faces' depth bias), far below any real gap between surfaces.
+/// OURS: draw order settles what lies at the same depth; it does not beat real depth.
+const DRAW_ORDER_DEPTH_STEP: f32 = 2e-6;
+
+/// The bands of a vertex buffer made of `runs` (owner, vertex count) in buffer order.
+/// `ranks` is [`crate::document::Document::draw_ranks`] (empty: None).
+fn depth_bands(ranks: &[u32], runs: impl Iterator<Item = (u32, u32)>) -> Option<Bands> {
+    let top = ranks.iter().copied().max()?;
+    let step = DRAW_ORDER_DEPTH_STEP.min(1e-3 / top.max(1) as f32);
+    let mut out: Vec<(std::ops::Range<u32>, f32)> = Vec::new();
+    let mut at = 0u32;
+    for (owner, n) in runs {
+        if n == 0 {
+            continue;
+        }
+        let far = 1.0 - ranks.get(owner as usize).copied().unwrap_or(0) as f32 * step;
+        match out.last_mut() {
+            Some((r, f)) if *f == far => r.end = at + n,
+            _ => out.push((at..at + n, far)),
+        }
+        at += n;
+    }
+    Some(std::sync::Arc::new(out))
+}
+
+/// The bands of the wires whose owner `keep` accepts, `per_segment` vertices a segment.
+fn wire_bands(
+    ranks: &[u32],
+    wires: &Wires,
+    per_segment: usize,
+    keep: impl Fn(u32) -> bool,
+) -> Option<Bands> {
+    depth_bands(
+        ranks,
+        (0..wires.owner.len())
+            .filter(|&k| keep(wires.owner[k]))
+            .map(|k| {
+                let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+                let n = per_segment * b.saturating_sub(a + 1);
+                (wires.owner[k], n as u32)
+            }),
+    )
+}
+
+/// Draws `range` of the bound buffer `b`, each draw-order band in its own depth range of
+/// the viewport `view` (x, y, width, height).
+fn draw_ordered(
+    pass: &mut wgpu::RenderPass<'_>,
+    view: [f32; 4],
+    b: &Buffer,
+    range: std::ops::Range<u32>,
+) {
+    let Some(bands) = &b.bands else {
+        pass.draw(range, 0..1);
+        return;
+    };
+    let [x, y, w, h] = view;
+    for (band, far) in bands.iter() {
+        let part = band.start.max(range.start)..band.end.min(range.end);
+        if part.start < part.end {
+            pass.set_viewport(x, y, w, h, 0.0, *far);
+            pass.draw(part, 0..1);
+        }
+    }
+    pass.set_viewport(x, y, w, h, 0.0, 1.0);
 }
 
 /// A pane's silhouette buffer slot: its rect and display mode.
@@ -1889,6 +1962,7 @@ impl Renderer {
             colors,
             skip,
             &self.selected_owner,
+            &[],
         );
         self.commit_scene(dev, part);
     }
@@ -2033,7 +2107,14 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&quad),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
-        Some((Buffer { buffer, count: 6 }, bind))
+        Some((
+            Buffer {
+                buffer,
+                count: 6,
+                bands: None,
+            },
+            bind,
+        ))
     }
 
     /// Uploads a drag's shaded preview: in each owning object's own colour from `colors` (a
@@ -2075,7 +2156,14 @@ impl Renderer {
         wireframe: &[[f32; 4]],
     ) {
         let _t = crate::perf::span("up:wires");
-        let p = wires_part(wires, shaded, wireframe, self.origin, &self.selected_owner);
+        let p = wires_part(
+            wires,
+            shaded,
+            wireframe,
+            self.origin,
+            &self.selected_owner,
+            &[],
+        );
         self.commit_wires(gpu, p);
     }
 
@@ -2498,6 +2586,12 @@ impl Renderer {
                 built
             }
         };
+        let view = [
+            cam.x0 as f32,
+            cam.y0 as f32,
+            cam.width as f32,
+            cam.height as f32,
+        ];
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
@@ -2585,7 +2679,7 @@ impl Renderer {
                 (Mode::Technical | Mode::Pen | Mode::Artistic, Some(s)) => {
                     pass.set_pipeline(&self.paint_faces);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..s.count, 0..1);
+                    draw_ordered(&mut pass, view, s, 0..s.count);
                 }
                 (Mode::Shaded, Some(s)) => {
                     // MEASURED (parity transform/mirror_mouse/02): today shows a selected
@@ -2595,7 +2689,7 @@ impl Renderer {
                     let split = self.shaded_split.min(s.count);
                     pass.set_pipeline(&self.lit);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..split, 0..1);
+                    draw_ordered(&mut pass, view, s, 0..split);
                     if self.moving.is_none() {
                         if let Some(h) = &self.hidden_selected {
                             pass.set_pipeline(&self.lines_hidden);
@@ -2606,13 +2700,13 @@ impl Renderer {
                             pass.set_pipeline(&self.lit);
                             pass.set_vertex_buffer(0, s.buffer.slice(..));
                         }
-                        pass.draw(split..s.count, 0..1);
+                        draw_ordered(&mut pass, view, s, split..s.count);
                     }
                 }
                 (Mode::Rendered, Some(s)) => {
                     pass.set_pipeline(&self.white);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..s.count.min(still), 0..1);
+                    draw_ordered(&mut pass, view, s, 0..s.count.min(still));
                 }
                 _ => {}
             }
@@ -2669,7 +2763,7 @@ impl Renderer {
                 if let Some(b) = &self.wires {
                     pass.set_pipeline(&self.lines_through);
                     pass.set_vertex_buffer(0, b.buffer.slice(..));
-                    self.draw_wires(&mut pass, b, &self.wire_runs.wires);
+                    self.draw_wires(&mut pass, view, b, &self.wire_runs.wires);
                 }
             }
             if let Some((b, n)) = glass {
@@ -2706,8 +2800,9 @@ impl Renderer {
                         1.0,
                     );
                     if let Some(b) = &self.wires_ink {
+                        let [x, y, w, h] = view;
                         pass.set_vertex_buffer(0, b.buffer.slice(..));
-                        pass.draw(0..b.count, 0..1);
+                        draw_ordered(&mut pass, [x + dx, y + dy, w, h], b, 0..b.count);
                     }
                     if let Some((b, n)) = outline {
                         pass.set_vertex_buffer(0, b.slice(..));
@@ -2772,7 +2867,7 @@ impl Renderer {
                 Mode::Rendered => (&self.wires_rendered, &self.wire_runs.rendered),
             };
             if let Some(b) = wires {
-                self.draw_wires(&mut pass, b, runs);
+                self.draw_wires(&mut pass, view, b, runs);
             }
             if let Some(b) = &silhouette {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
@@ -2822,16 +2917,17 @@ impl Renderer {
     fn draw_wires(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        view: [f32; 4],
         b: &Buffer,
         runs: &[std::ops::Range<u32>],
     ) {
         pass.set_vertex_buffer(0, b.buffer.slice(..));
         if self.moving.is_some() {
             for r in runs {
-                pass.draw(r.start.min(b.count)..r.end.min(b.count), 0..1);
+                draw_ordered(pass, view, b, r.start.min(b.count)..r.end.min(b.count));
             }
         } else {
-            pass.draw(0..b.count, 0..1);
+            draw_ordered(pass, view, b, 0..b.count);
         }
     }
 }
@@ -3783,6 +3879,8 @@ pub struct UploadInput {
     pub shaded: std::sync::Arc<Shaded>,
     pub wires: std::sync::Arc<Wires>,
     pub selected: Vec<u32>,
+    /// Per object: its place in the draw order (empty: none has one).
+    pub ranks: Vec<u32>,
     /// Per object: face colour in the renderer's display mode.
     pub face_colors: Vec<[f32; 4]>,
     /// Per object: face colour in a Rendered pane (render material, else display).
@@ -3826,6 +3924,7 @@ pub struct SceneBuild {
     wires: WiresPart,
     rendered: (Vec<LineVertex>, Vec<std::ops::Range<u32>>),
     rendered_buffer: Option<Option<Buffer>>,
+    rendered_bands: Option<Bands>,
     silhouettes: Vec<PaneSilhouette>,
     seq: u64,
 }
@@ -3852,6 +3951,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         &i.render_colors,
         &i.skip,
         &selected_owner,
+        &i.ranks,
     );
     let (selected_outline, selected_outline_work) = selected_outline_part(
         &outline,
@@ -3875,6 +3975,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         &i.wire_wireframe,
         i.origin,
         &selected_owner,
+        &i.ranks,
     );
     let rendered = rendered_part(
         &i.wires,
@@ -3886,6 +3987,9 @@ pub fn build(job: BuildJob) -> SceneBuild {
     let mut scene = scene;
     let mut wires = wires;
     let mut rendered = rendered;
+    let rendered_bands = wire_bands(&i.ranks, &i.wires, 6, |o| {
+        i.curves.get(o as usize) == Some(&true)
+    });
     let mut rendered_buffer = None;
     if let Some(device) = &device {
         let _b = crate::perf::span("w:buffers");
@@ -3894,7 +3998,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         wires.buffers = Some(wire_buffers(device, &wires));
         (wires.wires, wires.ink, wires.wireframe) = (Vec::new(), Vec::new(), Vec::new());
         (wires.hidden_selected, wires.moved) = (Vec::new(), Vec::new());
-        rendered_buffer = Some(upload_on(device, &rendered.0));
+        rendered_buffer = Some(banded(upload_on(device, &rendered.0), &rendered_bands));
         rendered.0 = Vec::new();
         for p in &mut silhouettes {
             p.buffer = Some(p.vertices.take().and_then(|v| upload_on(device, &v)));
@@ -3911,6 +4015,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         wires,
         rendered,
         rendered_buffer,
+        rendered_bands,
         silhouettes,
         seq,
     }
@@ -3959,7 +4064,7 @@ impl Renderer {
         self.commit_wires(dev, b.wires);
         self.wires_rendered = b
             .rendered_buffer
-            .unwrap_or_else(|| Self::upload(dev, &b.rendered.0));
+            .unwrap_or_else(|| banded(Self::upload(dev, &b.rendered.0), &b.rendered_bands));
         self.wire_runs.rendered = b.rendered.1;
         self.builds_committed += 1;
         if self.end_moving_at.is_some_and(|s| b.seq >= s) {
@@ -4107,10 +4212,18 @@ fn upload_on<T: Pod>(device: &wgpu::Device, vertices: &[T]) -> Option<Buffer> {
             usage: wgpu::BufferUsages::VERTEX,
         }),
         count: vertices.len() as u32,
+        bands: None,
     })
 }
 
 /// A scene upload's face buffers ([`ScenePart`]).
+fn banded(b: Option<Buffer>, bands: &Option<Bands>) -> Option<Buffer> {
+    b.map(|b| Buffer {
+        bands: bands.clone(),
+        ..b
+    })
+}
+
 struct SceneBuffers {
     shaded: Option<Buffer>,
     outline: Option<wgpu::Buffer>,
@@ -4130,7 +4243,7 @@ fn scene_buffers(device: &wgpu::Device, p: &ScenePart, outline_len: usize) -> Sc
         })
     };
     SceneBuffers {
-        shaded: upload_on(device, &p.vertices),
+        shaded: banded(upload_on(device, &p.vertices), &p.bands),
         outline: scratch("outline", outline_len * 2),
         ghost: scratch("ghosted", (p.opaque_tris.len() + p.glass_tris.len()) * 3),
         glass: scratch("glass", p.glass_tris.len() * 3),
@@ -4148,9 +4261,9 @@ struct WireBuffers {
 
 fn wire_buffers(device: &wgpu::Device, p: &WiresPart) -> WireBuffers {
     WireBuffers {
-        wires: upload_on(device, &p.wires),
-        ink: upload_on(device, &p.ink),
-        wireframe: upload_on(device, &p.wireframe),
+        wires: banded(upload_on(device, &p.wires), &p.bands),
+        ink: banded(upload_on(device, &p.ink), &p.ink_bands),
+        wireframe: banded(upload_on(device, &p.wireframe), &p.bands),
         hidden_selected: upload_on(device, &p.hidden_selected),
         moved: upload_on(device, &p.moved),
     }
@@ -4216,6 +4329,8 @@ pub struct ScenePart {
     opaque_tris: Vec<[Vertex; 3]>,
     glass_tris: Vec<[Vertex; 3]>,
     mixed_owner: std::collections::HashSet<u32>,
+    /// The draw-order bands of `vertices`.
+    bands: Option<Bands>,
     /// Made on the display worker (None: [`Renderer::commit`] makes them).
     buffers: Option<SceneBuffers>,
 }
@@ -4232,6 +4347,7 @@ fn scene_part(
     render: &[[f32; 4]],
     skip: &[bool],
     selected_owner: &[bool],
+    ranks: &[u32],
 ) -> ScenePart {
     let shadow_changed = {
         let _h = crate::perf::span("sc:shadow");
@@ -4282,6 +4398,7 @@ fn scene_part(
         .copied()
         .collect();
     v_owner.extend(sel_owner);
+    let bands = depth_bands(ranks, v_owner.iter().map(|&o| (o, 3)));
     v_owner.extend(glass_owner);
     {
         let _o = crate::perf::span("sc:outline");
@@ -4298,6 +4415,7 @@ fn scene_part(
         opaque_tris,
         glass_tris,
         mixed_owner,
+        bands,
         buffers: None,
     }
 }
@@ -4349,6 +4467,9 @@ pub struct WiresPart {
     hidden_selected: Vec<LineVertex>,
     moved: Vec<LineVertex>,
     runs: Vec<std::ops::Range<u32>>,
+    /// The draw-order bands of `wires` and `wireframe`, and of `ink`.
+    bands: Option<Bands>,
+    ink_bands: Option<Bands>,
     buffers: Option<WireBuffers>,
 }
 
@@ -4358,6 +4479,7 @@ fn wires_part(
     wireframe: &[[f32; 4]],
     origin: P3,
     selected_owner: &[bool],
+    ranks: &[u32],
 ) -> WiresPart {
     let is_selected = |o: u32| selected_owner.get(o as usize) == Some(&true);
     // The shaded-colour quads are built once: dimmed below for the hidden selected
@@ -4386,6 +4508,8 @@ fn wires_part(
         hidden_selected,
         moved: moved_wire_vertices(wires, origin, is_selected),
         runs: unselected_runs(wires, selected_owner, |_| true),
+        bands: wire_bands(ranks, wires, 6, |_| true),
+        ink_bands: wire_bands(ranks, wires, 2, |_| true),
         buffers: None,
     }
 }

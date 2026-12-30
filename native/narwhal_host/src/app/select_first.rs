@@ -25,6 +25,15 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     // OURS prompt (#969).
     ("IGESExport", "Select objects to export to IGES:"),
     ("Flip", "Select objects:"),
+    // OURS prompts (#1660-#1664).
+    ("BringToFront", "Select objects to bring to the front:"),
+    ("SendToBack", "Select objects to send to the back:"),
+    ("BringForward", "Select objects to bring forward:"),
+    ("SendBackward", "Select objects to send backward:"),
+    (
+        "ClearDrawOrder",
+        "Select objects to clear the draw order of:",
+    ),
     // OURS prompt (#1224).
     ("UnifyMeshNormals", "Select meshes to unify normals:"),
     // MEASURED prompts (#1390, #1391).

@@ -630,13 +630,15 @@ pub enum Part<'a> {
 type Drawn<'a> = (u32, &'a [u8; 16], Part<'a>, Option<[u8; 4]>);
 
 fn parts<'a>(doc: &'a Document, exact: &'a crate::exact::Cache) -> impl Iterator<Item = Drawn<'a>> {
-    flatten(doc).into_iter().map(move |(owner, id, g, tint)| {
-        let part = match g {
-            Geometry::Solid(s) => Part::Exact(exact.get(id).or_else(|| exact.member(s))),
-            _ => Part::Geometry(g),
-        };
-        (owner, id, part, tint)
-    })
+    in_draw_order(doc)
+        .into_iter()
+        .map(move |(owner, id, g, tint)| {
+            let part = match g {
+                Geometry::Solid(s) => Part::Exact(exact.get(id).or_else(|| exact.member(s))),
+                _ => Part::Geometry(g),
+            };
+            (owner, id, part, tint)
+        })
 }
 
 /// One object of a [`Snapshot`].
@@ -656,7 +658,7 @@ enum SnapPart {
 
 impl Snapshot {
     pub fn new(doc: &Document, exact: &crate::exact::Cache) -> Self {
-        let items = flatten(doc)
+        let items = in_draw_order(doc)
             .into_iter()
             .map(|(owner, id, g, tint)| {
                 let part = match g {
@@ -830,6 +832,16 @@ fn wires_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, pixels_per_unit: f64)
         out.tint.resize(out.owner.len(), tint);
         out.solid_edge
             .resize(out.owner.len(), matches!(part, Part::Exact(_)));
+    }
+    out
+}
+
+/// [`flatten`] lowest draw order first (creation order among equals), so what is higher
+/// is drawn later.
+fn in_draw_order(doc: &Document) -> Vec<Flat<'_>> {
+    let mut out = flatten(doc);
+    if !doc.draw_order.is_empty() {
+        out.sort_by_key(|(_, id, ..)| doc.draw_order_of(id));
     }
     out
 }

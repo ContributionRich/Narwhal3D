@@ -443,3 +443,8 @@ edit +MeshBox1;MeshToNURB
 edit +Sheet1;ExtractRenderMesh
 view EditText;Esc
 exact +Box1;Section;-2,-1.5,0;5,-1.5,0;
+edit +Circle1;BringToFront
+edit +Circle1;SendToBack
+edit +Line1;BringForward
+edit +Circle1;SendBackward
+edit +Circle1;BringToFront >> +Circle1;ClearDrawOrder
