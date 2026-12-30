@@ -172,6 +172,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),
     ("LineThroughPt", "Fit one line through selected point objects (orthogonal least squares)."),
+    ("ApplyCrv", "Put curves and points of the world XY plane onto a surface, from the rectangle of CreateUVCrv."),
     ("ArraySrf", "Copy objects in rows and columns over a surface, each oriented by the exact surface normal."),
     ("Bounce", "Shoot a ray at surfaces; its exact reflections make one polyline path."),
     ("ContinueCurve", "Add control points to an open curve from the picked end."),

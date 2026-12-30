@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 
 mod ai_panel;
 mod annot;
+mod apply_crv;
 mod boolean2;
 mod cagecmds;
 mod clipboard;
@@ -1131,6 +1132,8 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
 pub const HOST_RUN_COMMANDS: &[&str] = &[
+    // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
+    "ApplyCrv",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1527,6 +1530,8 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
 pub const HOST_DISPATCH_KEYS: &[&str] = &[
+    // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
+    "applycrv",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",

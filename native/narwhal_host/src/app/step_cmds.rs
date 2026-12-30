@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
-//! (#1561), Match (#1562) and OrientCrvToEdge (#1563): stepped
+//! (#1561), Match (#1562), OrientCrvToEdge (#1563) and ApplyCrv (#1555, `apply_crv`): stepped
 //! commands run by the host inside `shape_cmds` (its `Stage::Step`); the exact geometry is
 //! `step_geom`. Every run that changes the document is ONE Undo record.
 //!
@@ -17,6 +17,7 @@ use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
 pub(super) const NAMES: &[&str] = &[
+    "ApplyCrv",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -26,14 +27,19 @@ pub(super) const NAMES: &[&str] = &[
     "OrientCrvToEdge",
 ];
 
-/// Does `name` run here (`ArraySrf` / `Bounce` first take objects through `Objects`)?
+/// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
 pub(super) fn is_step(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// Objects come first, a preselection too.
+pub(super) fn takes_objects(name: &str) -> bool {
+    matches!(name, "ArraySrf" | "Bounce" | "ApplyCrv")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Ask {
-    /// ArraySrf: base point, up point, target surface, U count, V count.
+    /// ArraySrf: base point, up point, target surface (ApplyCrv too), U count, V count.
     Base,
     Up,
     Surface,
@@ -134,11 +140,12 @@ fn py_g(v: f64) -> String {
     narwhal_pure_core::coords_message::py_format_g(if v == 0.0 { 0.0 } else { v })
 }
 
-/// The first step after the objects (`ArraySrf`, `Bounce`) or at the start (the others).
+/// The first step after the objects (`takes_objects`) or at the start (the others).
 pub(super) fn first_ask(name: &str) -> Ask {
     match name {
         "ArraySrf" => Ask::Base,
         "Bounce" => Ask::Start,
+        "ApplyCrv" => Ask::Surface,
         _ => Ask::Curve,
     }
 }
@@ -146,6 +153,9 @@ pub(super) fn first_ask(name: &str) -> Ask {
 pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
     match name {
         "ArraySrf" => "Select objects to array on the surface. Press Enter when done".into(),
+        "ApplyCrv" => {
+            "Select curves and points on the world XY plane to apply. Press Enter when done".into()
+        }
         _ => format!(
             "Select surfaces to reflect from ( InfinitePlane  Reflections={}  ArrowLength={} ). \
              Press Enter when done",
@@ -160,6 +170,7 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
     match st.ask {
         Ask::Base => "Base point for the objects ( Mode=UV  Preview )".into(),
         Ask::Up => "Up direction for the objects. Press Enter for the CPlane Z axis".into(),
+        Ask::Surface if name == "ApplyCrv" => "Select the surface to apply them to".into(),
         Ask::Surface => "Select the target surface".into(),
         Ask::CountU => format!("Number in the u direction <{}>:", s.count_u),
         Ask::CountV => format!("Number in the v direction <{}>:", s.count_v),
@@ -334,7 +345,7 @@ impl App {
         Some((r.name, &mut r.step))
     }
 
-    fn step_say(&mut self, msg: String) -> Changed {
+    pub(super) fn step_say(&mut self, msg: String) -> Changed {
         if !msg.is_empty() {
             self.hud.cmd.message(msg);
         }
@@ -467,6 +478,10 @@ impl App {
         let ask = st.ask.clone();
         if ask == Ask::EdgeSrf {
             return self.orient_edge_surface(id, near);
+        }
+        if name == "ApplyCrv" {
+            let picked = self.shapec.as_ref().expect("running").picked.clone();
+            return self.apply_crv_surface(&picked, &id);
         }
         if ask == Ask::Surface {
             let faces = match self.step_faces(name, &id) {

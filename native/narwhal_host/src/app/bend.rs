@@ -147,7 +147,7 @@ impl App {
     }
 
     /// The numbers of a curve or an untrimmed surface.
-    pub(super) fn net_of(&self, id: hd::Id, g: &Geometry) -> Option<Net> {
+    pub(in crate::app) fn net_of(&self, id: hd::Id, g: &Geometry) -> Option<Net> {
         match g {
             Geometry::Curve(c) => Some(Net {
                 order: [c.order, 1],
