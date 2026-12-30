@@ -266,6 +266,7 @@ edit CrvSeam;#Circle1;-7,-1.5,0;
 edit Circle;-6,-3,0;1.5 >> CurveBoolean;Circle1 Circle2;-8,-3,0;
 edit Circle;-6,-3,0;1.5 >> PlanarDifference;Circle1;Circle2
 edit Circle;-6,-3,0;1.5 >> PlanarIntersection;Circle1;Circle2
+edit Circle;-6,-3,0;1.5 >> PlanarUnion;Circle1 Circle2
 edit InsertKnot;Curve1;-6.5,0,0;
 edit +Line1;ChangeDegree;3;InsertKnot;Line1;-7,-9,0; >> RemoveKnot;Line1;-7,-9,0;
 edit InsertControlPoint;Line1;-7,-9,0;

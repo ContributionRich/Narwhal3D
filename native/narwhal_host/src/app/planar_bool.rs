@@ -9,7 +9,7 @@ use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_host_document as hd;
 use narwhal_pure_core::coords_message::py_format_g as shown;
-use narwhal_pure_core::curve_regions::{first_open, Curve, Planar, Refused, Regions};
+use narwhal_pure_core::curve_regions::{Curve, Planar, Refused, Regions};
 
 pub(super) struct Session {
     delete_input: bool,
@@ -142,7 +142,7 @@ impl App {
             _ => {}
         }
         let tolerance = self.model_tolerance();
-        if let Some(k) = first_open(&curves, tolerance) {
+        if let Some(k) = curves.iter().position(|c| !c.is_closed(tolerance)) {
             return Err(format!("'{}' is not closed", names[k]));
         }
         let regions = Regions::find(&curves, tolerance).map_err(|e| match e {

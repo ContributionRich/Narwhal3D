@@ -118,6 +118,7 @@ mod patch;
 mod pick_constraint;
 mod picture;
 mod place_cmds;
+mod planar_boolean;
 mod popup_keys;
 mod previews;
 mod print_out;
@@ -1361,6 +1362,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CurveBoolean",
     "PlanarDifference",
     "PlanarIntersection",
+    "PlanarUnion",
     "MergeCrv",
     "Radius",
     "Diameter",
@@ -1555,6 +1557,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "mergesrf",
     "railrevolve",
     "curveboolean",
+    // PlanarUnion (#1642): `planar_boolean`.
+    "planarunion",
     "extractsrf",
     "contour",
     "section",

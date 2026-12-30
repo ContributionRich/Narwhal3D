@@ -11,6 +11,9 @@
 //! 4. An outline is made of the pieces that have a picked region on one side only. Pieces of
 //!    one curve that follow each other become one exact sub-curve of it.
 //!
+//! For closed curves it is also known which of them each region lies in (`PlanarUnion`, #1642):
+//! one steps into or out of a curve exactly where one crosses a piece of it.
+//!
 //! OURS: the whole method. Sampled points decide only which region is where, never the
 //! geometry. Pieces that meet only within the tolerance are closed by moving the end control
 //! point. Knots are openNURBS's (`order + count - 2` values), control points homogeneous.
@@ -71,6 +74,14 @@ impl Curve {
         let n = Nurbs::new(self.order, &self.knots, &self.cvs, self.rational)?;
         let (a, b) = n.domain();
         (finite && a < b).then_some(n)
+    }
+
+    /// Do its ends meet within `tolerance`?
+    pub fn is_closed(&self, tolerance: f64) -> bool {
+        self.nurbs().is_some_and(|n| {
+            let (a, b) = n.domain();
+            dist(n.point(a), n.point(b)) <= tolerance
+        })
     }
 
     fn view(&self) -> NurbsView<'_> {
@@ -212,6 +223,17 @@ struct Piece {
     place: usize,
     nodes: [usize; 2],
     points: Vec<P3>,
+    /// The curves that run here, this one first; one that runs here twice is here twice.
+    on: Vec<usize>,
+}
+
+/// A closed outline round some regions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outline {
+    /// One of the input curves, all of it and nothing else.
+    Input(usize),
+    /// The exact sub-curves that follow each other round it.
+    Made(Vec<Curve>),
 }
 
 /// The arrangement of the input curves.
@@ -222,6 +244,8 @@ pub struct Regions {
     /// The parameters each curve is split at, both ends included.
     breaks: Vec<Vec<f64>>,
     closed: Vec<bool>,
+    /// Does the curve come back to one of its own points before its end?
+    crossed: Vec<bool>,
     pieces: Vec<Piece>,
     /// Half edges that leave each node, counterclockwise.
     leaving: Vec<Vec<usize>>,
@@ -390,6 +414,7 @@ impl Regions {
             curves: curves.to_vec(),
             breaks: Vec::new(),
             closed: Vec::new(),
+            crossed: Vec::new(),
             pieces: Vec::new(),
             leaving: Vec::new(),
             left: Vec::new(),
@@ -497,10 +522,15 @@ impl Regions {
                         place,
                         nodes: [w[0].1, w[1].1],
                         points: part.sampled(),
+                        on: vec![i],
                     });
                 }
             }
-            self.closed.push(at[0].1 == at[at.len() - 1].1);
+            let closed = at[0].1 == at[at.len() - 1].1;
+            self.closed.push(closed);
+            let round = &at[..at.len() - usize::from(closed)];
+            let places: BTreeSet<usize> = round.iter().map(|a| a.1).collect();
+            self.crossed.push(places.len() < round.len());
             self.breaks.push(at.into_iter().map(|a| a.0).collect());
         }
         self.leaving = vec![Vec::new(); nodes.len()];
@@ -525,8 +555,9 @@ impl Regions {
         let mut kept: Vec<Piece> = Vec::new();
         for p in &self.pieces {
             let same = |q: &Piece| sorted(p) == sorted(q) && on(p, q) && on(q, p);
-            if !kept.iter().any(same) {
-                kept.push(p.clone());
+            match kept.iter().position(same) {
+                Some(k) => kept[k].on.extend(&p.on),
+                None => kept.push(p.clone()),
             }
         }
         self.pieces = kept;
@@ -688,11 +719,63 @@ impl Regions {
             .find(|r| inside(&self.rims[*r], q) && !self.holes[*r].iter().any(|h| inside(h, q)))
     }
 
+    /// Does the input curve cross or touch itself?
+    pub fn crosses_itself(&self, curve: usize) -> bool {
+        self.crossed[curve]
+    }
+
+    /// For each region the input curves it lies in; all of them must be closed.
+    pub fn covered(&self) -> Vec<BTreeSet<usize>> {
+        let mut of: Vec<Option<BTreeSet<usize>>> = vec![None; self.rims.len()];
+        let mut more = true;
+        while more {
+            more = false;
+            for h in 0..self.left.len() {
+                // Over the piece from its right to its left.
+                let Some(to) = self.left[h].filter(|r| of[*r].is_none()) else {
+                    continue;
+                };
+                let from = match self.left[h ^ 1] {
+                    None => Some(BTreeSet::new()),
+                    Some(r) => of[r].clone(),
+                };
+                let Some(mut inside) = from else { continue };
+                for c in &self.pieces[h / 2].on {
+                    if !inside.remove(c) {
+                        inside.insert(*c);
+                    }
+                }
+                of[to] = Some(inside);
+                more = true;
+            }
+        }
+        of.into_iter().map(Option::unwrap_or_default).collect()
+    }
+
+    /// As `outlines`, but an outline that is one input curve is only named.
+    pub fn boundaries(&self, picked: &BTreeSet<usize>) -> Vec<Outline> {
+        let boundary = |l: &Vec<usize>| {
+            let next = l.iter().cycle().skip(1);
+            let one = l.iter().zip(next).all(|(a, b)| self.goes_on(*a, *b));
+            let curve = self.pieces[l[0] / 2].curve;
+            if one && l.len() + 1 == self.breaks[curve].len() {
+                Outline::Input(curve)
+            } else {
+                Outline::Made(self.outline(l))
+            }
+        };
+        self.outline_loops(picked).iter().map(boundary).collect()
+    }
+
+    fn outline_loops(&self, picked: &BTreeSet<usize>) -> Vec<Vec<usize>> {
+        let is = |h: usize| self.left[h].is_some_and(|r| picked.contains(&r));
+        self.loops(&|h| is(h) && !is(h ^ 1))
+    }
+
     /// The closed outlines round the picked regions taken together, each as the exact
     /// sub-curves that follow each other round it.
     pub fn outlines(&self, picked: &BTreeSet<usize>) -> Vec<Vec<Curve>> {
-        let is = |h: usize| self.left[h].is_some_and(|r| picked.contains(&r));
-        let loops = self.loops(&|h| is(h) && !is(h ^ 1));
+        let loops = self.outline_loops(picked);
         loops.iter().map(|l| self.outline(l)).collect()
     }
 
@@ -784,64 +867,14 @@ pub enum Planar {
 }
 
 impl Regions {
-    /// The region at `q` on the plane, as `at` finds it.
-    fn at_flat(&self, q: P2) -> Option<usize> {
-        (0..self.rims.len())
-            .find(|r| inside(&self.rims[*r], q) && !self.holes[*r].iter().any(|h| inside(h, q)))
-    }
-
-    /// A flat point well inside region `r`. OURS: a point beside the middle of an edge of
-    /// its rim, as far off as still lands in the region. Only classifies, never geometry.
-    fn inner_point(&self, r: usize) -> Option<P2> {
-        let rim = &self.rims[r];
-        let scale = (area(rim).abs() / 2.0).sqrt();
-        for f in [0.05, 0.02, 0.01, 0.005, 0.002, 0.001, 1e-4, 1e-5] {
-            for k in 0..rim.len() {
-                let (a, b) = (rim[k], rim[(k + 1) % rim.len()]);
-                let d = [b[0] - a[0], b[1] - a[1]];
-                let l = d[0].dhypot(d[1]);
-                if l <= 0.0 {
-                    continue;
-                }
-                let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-                for s in [1.0, -1.0] {
-                    let off = s * f * scale / l;
-                    let q = [m[0] - d[1] * off, m[1] + d[0] * off];
-                    if self.at_flat(q) == Some(r) {
-                        return Some(q);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// For every region, which input curves it lies inside.
-    pub fn within(&self) -> Vec<Vec<bool>> {
-        let polygons: Vec<Vec<P2>> = (self.curves.iter())
-            .map(|c| {
-                c.sampled()
-                    .into_iter()
-                    .map(|p| self.frame.flat(p))
-                    .collect()
-            })
-            .collect();
-        (0..self.rims.len())
-            .map(|r| match self.inner_point(r) {
-                Some(q) => polygons.iter().map(|p| inside(p, q)).collect(),
-                None => vec![false; polygons.len()],
-            })
-            .collect()
-    }
-
-    /// The regions `op` keeps when the first `first` input curves are the first set.
+    /// The regions `op` keeps when the first `first` input curves are the first set; all
+    /// the curves must be closed (`covered`).
     pub fn planar(&self, op: Planar, first: usize) -> BTreeSet<usize> {
-        let within = self.within();
-        (0..within.len())
+        let covered = self.covered();
+        (0..covered.len())
             .filter(|r| {
-                let w = &within[*r];
-                let a = w[..first].iter().any(|x| *x);
-                let b = w[first..].iter().any(|x| *x);
+                let a = covered[*r].iter().any(|c| *c < first);
+                let b = covered[*r].iter().any(|c| *c >= first);
                 match op {
                     Planar::Union => a || b,
                     Planar::Difference => a && !b,
@@ -850,17 +883,6 @@ impl Regions {
             })
             .collect()
     }
-}
-
-/// The first curve whose ends are more than `tolerance` apart.
-pub fn first_open(curves: &[Curve], tolerance: f64) -> Option<usize> {
-    curves.iter().position(|c| match c.nurbs() {
-        Some(n) => {
-            let (a, b) = n.domain();
-            dist(n.point(a), n.point(b)) > tolerance
-        }
-        None => false,
-    })
 }
 
 /// The point at the part `f` of the length of a polyline.
@@ -1271,12 +1293,120 @@ mod tests {
         let h = find(&[rectangle([0., 0.], [4., 4.]), circle([2., 2.], 1.)]);
         assert_eq!(h.outlines(&h.planar(Planar::Difference, 1)).len(), 2);
         assert!(h.planar(Planar::Intersection, 1).len() == 1);
+        let curves = [circle([0., 0.], 1.), polyline(&[[0., 0.], [1., 0.]])];
+        assert_eq!(curves.iter().position(|c| !c.is_closed(TOL)), Some(1));
+    }
+
+    /// The outlines of all that lies in at least one curve.
+    fn union(curves: &[Curve]) -> Vec<Outline> {
+        let r = find(curves);
+        let of = r.covered();
+        let picked = (0..r.count()).filter(|k| !of[*k].is_empty()).collect();
+        r.boundaries(&picked)
+    }
+
+    #[test]
+    fn each_region_knows_the_curves_it_lies_in() {
+        // The start of the third one lies in none of the others.
+        let r = find(&[
+            circle([0., 0.], 3.),
+            circle([4., 0.], 3.),
+            circle([0., 0.], 1.),
+            rectangle([20., 0.], [21., 1.]),
+        ]);
+        let of = r.covered();
+        for (at, want) in [
+            ([-2., 0.], vec![0]),
+            ([2., 0.], vec![0, 1]),
+            ([5., 0.], vec![1]),
+            ([-0.5, 0.], vec![0, 2]),
+            ([20.5, 0.5], vec![3]),
+        ] {
+            let k = r.at([at[0], at[1], 0.]).unwrap();
+            assert_eq!(of[k], want.into_iter().collect(), "{at:?}");
+        }
+        // Along a shared side one goes into one and out of the other; along two equal
+        // curves into both.
+        let r = find(&[
+            rectangle([0., 0.], [1., 1.]),
+            rectangle([1., 0.], [2., 1.]),
+            rectangle([1., 0.], [2., 1.]),
+        ]);
+        let of = r.covered();
+        for (x, want) in [(0.5, vec![0]), (1.5, vec![1, 2])] {
+            let k = r.at([x, 0.5, 0.]).unwrap();
+            assert_eq!(of[k], want.into_iter().collect(), "{x}");
+        }
+    }
+
+    #[test]
+    fn the_union_of_two_squares_has_eight_exact_segments() {
+        let made = union(&[rectangle([0., 0.], [2., 2.]), rectangle([1., 1.], [3., 3.])]);
+        let [Outline::Made(outline)] = &made[..] else {
+            panic!("one new outline: {made:?}")
+        };
+        joined(outline);
         assert_eq!(
-            first_open(
-                &[circle([0., 0.], 1.), polyline(&[[0., 0.], [1., 0.]])],
-                TOL
-            ),
-            Some(1)
+            outline.iter().map(|c| c.breaks().len() - 1).sum::<usize>(),
+            8
         );
+        assert!((round(outline) - 7.0).abs() < 1e-12, "{}", round(outline));
+    }
+
+    #[test]
+    fn the_union_of_two_circles_is_two_exact_arcs() {
+        let made = union(&[circle([0., 0.], 1.), circle([1., 0.], 1.)]);
+        let [Outline::Made(outline)] = &made[..] else {
+            panic!("one new outline: {made:?}")
+        };
+        joined(outline);
+        assert_eq!(outline.len(), 2);
+        assert!(on_circle(&outline[0], [0., 0.], 1.) != on_circle(&outline[0], [1., 0.], 1.));
+        assert!(on_circle(&outline[1], [0., 0.], 1.) != on_circle(&outline[1], [1., 0.], 1.));
+    }
+
+    #[test]
+    fn a_curve_that_is_a_boundary_already_is_only_named() {
+        let (a, b) = (circle([0., 0.], 1.), rectangle([5., 0.], [6., 1.]));
+        let apart = union(&[a.clone(), b.clone()]);
+        assert_eq!(apart, [Outline::Input(0), Outline::Input(1)]);
+        // One inside the other, twice the same, and two that only touch.
+        let round = circle([0., 0.], 3.);
+        assert_eq!(union(&[a.clone(), round]), [Outline::Input(1)]);
+        assert_eq!(union(&[b.clone(), b]), [Outline::Input(0)]);
+        let touching = union(&[a, circle([2., 0.], 1.)]);
+        assert_eq!(touching, [Outline::Input(0), Outline::Input(1)]);
+    }
+
+    /// Four bars round a gap: what lies in none of them is a hole.
+    #[test]
+    fn a_gap_between_the_curves_is_a_hole() {
+        let made = union(&[
+            rectangle([0., 0.], [5., 1.]),
+            rectangle([0., 4.], [5., 5.]),
+            rectangle([0.5, 0.5], [1., 4.5]),
+            rectangle([4., 0.5], [4.5, 4.5]),
+        ]);
+        let mut areas: Vec<f64> = (made.iter())
+            .map(|o| match o {
+                Outline::Made(c) => round(c),
+                Outline::Input(k) => panic!("{k} is no boundary"),
+            })
+            .collect();
+        areas.sort_by(f64::total_cmp);
+        assert_eq!(areas.len(), 2);
+        assert!((areas[0] + 9.0).abs() < 1e-12, "the hole: {areas:?}");
+        assert!((areas[1] - 22.0).abs() < 1e-12, "round it all: {areas:?}");
+    }
+
+    #[test]
+    fn open_curves_and_curves_that_cross_themselves_are_known() {
+        let eight = polyline(&[[0., 0.], [2., 2.], [2., 0.], [0., 2.], [0., 0.]]);
+        let square = rectangle([1., 0.5], [5., 1.5]);
+        assert!(eight.is_closed(TOL) && square.is_closed(TOL));
+        let r = find(&[eight, square]);
+        assert!(r.crosses_itself(0) && !r.crosses_itself(1));
+        let open = |gap: f64| polyline(&[[0., 0.], [2., 0.], [2., 2.], [gap, 0.]]);
+        assert!(open(0.0005).is_closed(TOL) && !open(0.002).is_closed(TOL));
     }
 }

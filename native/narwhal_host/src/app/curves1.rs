@@ -203,6 +203,7 @@ pub(super) enum Kind {
     MeshPolyline,
     PlanarMesh,
     DivideAlongCreases,
+    PlanarUnion,
     MeshTorus,
     SelBox,
     SelVolumeSphere,
@@ -296,6 +297,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("MeshPolyline", Kind::MeshPolyline),
     ("PlanarMesh", Kind::PlanarMesh),
     ("DivideAlongCreases", Kind::DivideAlongCreases),
+    ("PlanarUnion", Kind::PlanarUnion),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
@@ -452,6 +454,7 @@ pub(super) struct Running {
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
     planar_bool: super::planar_bool::Session,
+    planar_boolean: super::planar_boolean::Session,
     pub(super) connect: super::connect_smash::Connect,
     /// MeshPlane / MeshCylinder / MeshCone answers and options.
     mesh_prim: mesh_prims::Session,
@@ -950,6 +953,7 @@ impl Kind {
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
             k if k.planar().is_some() => r.planar_bool.shown(),
+            Kind::PlanarUnion => r.planar_boolean.shown(),
             Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
@@ -1139,6 +1143,8 @@ impl Kind {
             // NEW (OURS prompts, #1642-#1644).
             Kind::PlanarDifference => r.planar_bool.prompt(Planar::Difference),
             Kind::PlanarIntersection => r.planar_bool.prompt(Planar::Intersection),
+            // NEW (OURS prompt, #1642).
+            Kind::PlanarUnion => "Select two or more closed planar curves to unite:",
             // NEW (OURS prompts, #1435, #1432).
             Kind::Connect => r.connect.prompt(),
             Kind::Smash => "Select surfaces to smash. Press Enter when done:",
@@ -1445,6 +1451,7 @@ impl App {
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
             planar_bool: Default::default(),
+            planar_boolean: Default::default(),
             connect: Default::default(),
             mesh_prim: Default::default(),
             gcon: Default::default(),
@@ -1567,6 +1574,9 @@ impl App {
             Kind::CurveBoolean if ids.len() > 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.curve_boolean_objects(&ids));
+            }
+            Kind::PlanarUnion if ids.len() > 1 => {
+                return Some(self.planar_union(&ids, r.planar_boolean))
             }
             Kind::Smash if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2219,6 +2229,10 @@ impl App {
             k if k.planar().is_some() => {
                 self.planar_bool_objects(k.planar().expect("planar"), &ids)
             }
+            Kind::PlanarUnion => {
+                let s = r.planar_boolean;
+                self.planar_union(&ids, s)
+            }
             Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper | Kind::Stretch => {
                 r.first = Some(ids[0]);
                 r.set = ids;
@@ -2615,6 +2629,13 @@ impl App {
             }
             (Kind::CurveBoolean, _) => {
                 if let Err(e) = r.curve_boolean.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::PlanarUnion, _) => {
+                if let Err(e) = r.planar_boolean.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
