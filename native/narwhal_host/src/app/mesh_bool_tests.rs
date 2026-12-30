@@ -279,3 +279,141 @@ fn weld_vertices_welds_an_unwelded_box() {
     typed(&mut a, "Undo\n");
     assert_eq!(doc(&a).mesh_faces(id).unwrap().0.len(), 24);
 }
+
+/// The unit box with 4 vertices of its own per face (24 vertices, 3 at each corner).
+fn unwelded_box(a: &mut App) -> hd::Id {
+    let (cv, cf) = cube([0.0; 3], [1.0; 3]);
+    let mut v = Vec::new();
+    let mut f = Vec::new();
+    for q in &cf {
+        let at = v.len() as u32;
+        v.extend(q.iter().map(|&i| cv[i as usize]));
+        f.push([at, at + 1, at + 2, at + 3]);
+    }
+    add(a, &(v, f))
+}
+
+fn framed(a: &mut App) -> impl Fn(P3) -> (f64, f64) {
+    a.scene
+        .camera_mut()
+        .zoom_extents([-1.0, -1.0, -1.0], [2.0, 2.0, 2.0]);
+    a.sync();
+    let cam = *a.scene.camera();
+    move |p| crate::snap::project(&cam, p).unwrap()
+}
+
+/// #1652: Ctrl+Shift click picks a mesh vertex as a sub-object (drawn highlighted, the
+/// mesh not selected). Two quads 0.3 apart side by side have two near pairs; with one
+/// vertex of each of the first pair picked, only that pair welds at 0.5: 7 vertices,
+/// ONE Undo step, and Undo restores all 8.
+#[test]
+fn weld_vertices_welds_only_the_picked_vertices() {
+    needs_opennurbs();
+    let mut a = app();
+    let v = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.3, 0.0, 0.0],
+        [2.3, 0.0, 0.0],
+        [2.3, 1.0, 0.0],
+        [1.3, 1.0, 0.0],
+    ];
+    let id = add(&mut a, &(v, vec![[0, 1, 2, 3], [4, 5, 6, 7]]));
+    a.scene
+        .camera_mut()
+        .zoom_extents([0.5, -0.5, -0.5], [1.8, 1.5, 0.5]);
+    a.sync();
+    let cam = *a.scene.camera();
+    let at = |p: P3| crate::snap::project(&cam, p).unwrap();
+    // The far one first: the Gumball drawn at a picked vertex points +x, over the other.
+    for p in [[1.3, 0.0, 0.0], [1.0, 0.0, 0.0]] {
+        let (x, y) = at(p);
+        a.click_with(x, y, true, true);
+    }
+    assert!(a.scene.selected.is_empty(), "the mesh is not selected");
+    let mut picked: Vec<u32> = a.sel_parts.iter().map(|p| p.2).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, [1, 4], "{:?}", a.sel_parts);
+    assert!(a
+        .sel_parts
+        .iter()
+        .all(|p| p.1 == narwhal_host_select::PartKind::Vertex));
+    assert!(
+        !a.hud.marks.part_points.is_empty(),
+        "the vertices are drawn picked"
+    );
+    let before = steps(&a);
+    typed(&mut a, "WeldVertices 0.5\n");
+    assert!(
+        said(&a).ends_with("WeldVertices: merged 1 vertices"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before + 1, "one Undo step");
+    let (v, _) = doc(&a).mesh_faces(id).unwrap();
+    assert_eq!(v.len(), 7, "only the picked pair welds: {v:?}");
+    let has = |q: P3| v.iter().any(|p| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6));
+    assert!(
+        has([1.0, 1.0, 0.0]) && has([1.3, 1.0, 0.0]),
+        "the other pair stays"
+    );
+    assert!(
+        has([1.15, 0.0, 0.0]),
+        "the picked pair meets at its average: {v:?}"
+    );
+    assert!(a.sel_parts.is_empty(), "the spent picks are cleared");
+    typed(&mut a, "Undo\n");
+    assert_eq!(doc(&a).mesh_faces(id).unwrap().0.len(), 8);
+    assert_eq!(steps(&a), before);
+}
+
+/// #1652: a Ctrl+Shift window around one corner picks its 3 vertices (and nothing of the
+/// rest); they weld into one: 22 vertices. A tolerance below the picks' gap makes no
+/// step, and a picked vertex of a non-mesh is refused by name.
+#[test]
+fn weld_vertices_welds_a_ctrl_shift_window_of_vertices() {
+    needs_opennurbs();
+    let mut a = app();
+    let id = unwelded_box(&mut a);
+    let at = framed(&mut a);
+    let (x, y) = at([0.0, 0.0, 0.0]);
+    a.press_with(x - 12.0, y - 12.0, true, true);
+    a.release(x + 12.0, y + 12.0);
+    assert_eq!(a.sel_parts.len(), 3, "{:?}", a.sel_parts);
+    assert!(a.scene.selected.is_empty());
+    assert!(!a.hud.marks.part_points.is_empty());
+    let (v, _) = doc(&a).mesh_faces(id).unwrap();
+    for p in &a.sel_parts {
+        assert_eq!(v[p.2 as usize], [0.0; 3], "the stored vertex numbering");
+    }
+    let before = steps(&a);
+    typed(&mut a, "WeldVertices\n");
+    assert!(
+        said(&a).ends_with("WeldVertices: merged 2 vertices"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before + 1);
+    assert_eq!(doc(&a).mesh_faces(id).unwrap().0.len(), 22);
+    typed(&mut a, "Undo\n");
+    assert_eq!(doc(&a).mesh_faces(id).unwrap().0.len(), 24);
+    // Picks of different corners are farther apart than the tolerance: nothing welds.
+    a.sel_parts = vec![
+        (
+            u128::from_le_bytes(id.0),
+            narwhal_host_select::PartKind::Vertex,
+            0,
+        ),
+        (
+            u128::from_le_bytes(id.0),
+            narwhal_host_select::PartKind::Vertex,
+            1,
+        ),
+    ];
+    let before = steps(&a);
+    typed(&mut a, "WeldVertices 0.5\n");
+    assert!(said(&a).ends_with("nothing changed"), "{}", said(&a));
+    assert_eq!(steps(&a), before, "no Undo record");
+}

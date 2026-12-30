@@ -284,5 +284,38 @@ pub fn scene_for(
             });
         }
     }
+    // Meshes (#1652): each vertex some triangle uses is a Vertex sub-object, numbered
+    // as the stored mesh numbers its vertices (the drawn mesh keeps that order), which
+    // is what the mesh commands (WeldVertices) address. Meshes have no face or edge
+    // sub-objects here yet.
+    for (k, o) in s.doc.objects.iter().enumerate() {
+        let Geometry::Mesh {
+            vertices,
+            triangles,
+        } = &o.geometry
+        else {
+            continue;
+        };
+        if shown[k] != Shown::All {
+            continue;
+        }
+        let mut used: Vec<u32> = triangles.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        let parts = &mut objects[k].parts;
+        for i in used {
+            let Some(&v) = vertices.get(i as usize) else {
+                continue;
+            };
+            parts.push(hs::Part {
+                kind: hs::PartKind::Vertex,
+                index: i,
+                display: hs::Display {
+                    points: vec![v],
+                    ..Default::default()
+                },
+            });
+        }
+    }
     hs::Scene { objects, wireframe }
 }

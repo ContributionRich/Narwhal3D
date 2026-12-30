@@ -205,7 +205,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshBooleanUnion", "Join closed meshes into one closed mesh. Select two or more meshes, press Enter. DeleteInput=Yes|No."),
     ("MeshBooleanDifference", "Subtract closed meshes from others. Select what to subtract FROM, press Enter, then what to subtract WITH, press Enter. DeleteInput=Yes|No."),
     ("MeshBooleanIntersection", "Keep only the common volume of closed meshes. Select the first set, press Enter, then the second set, press Enter. DeleteInput=Yes|No."),
-    ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). Picked vertices not implemented yet."),
+    ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). With mesh vertices Ctrl+Shift picked (click or window), only those weld."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
