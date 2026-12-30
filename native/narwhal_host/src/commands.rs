@@ -313,6 +313,10 @@ struct Active {
     id: CommandId,
 }
 
+/// Commands whose later selection steps may take an object an earlier step took.
+/// MEASURED-by-behaviour: Trim's cutting objects can also be the objects trimmed.
+pub const PICK_REUSE_ALLOWED: &[&str] = &["Trim"];
+
 pub struct Runner {
     catalog: Catalog,
     active: Option<Active>,
@@ -456,6 +460,37 @@ impl Runner {
     /// Takes the last name typed into the running command's object set.
     pub fn pop_pending_multi(&mut self) -> Option<String> {
         self.active.as_mut()?.session.pop_pending_multi()
+    }
+
+    /// Object names an EARLIER selection step of the running command already took
+    /// (Sweep1's rail at its cross-section prompt, Boolean's first set at the second).
+    /// Empty unless the current step is itself a selection step, and for commands whose
+    /// later sets may legitimately reuse an earlier pick (`PICK_REUSE_ALLOWED`). OURS:
+    /// a later set never silently re-takes an earlier operand as preselection.
+    pub fn consumed_picks(&self) -> Vec<String> {
+        use narwhal_command_core::protocol::Arg;
+        let Some(a) = self.active.as_ref() else {
+            return Vec::new();
+        };
+        if PICK_REUSE_ALLOWED.contains(&a.name.as_str()) {
+            return Vec::new();
+        }
+        let protocol = a.session.protocol();
+        if !matches!(
+            protocol.current_kind(),
+            Some(StepKind::Objects | StepKind::ObjectsMulti)
+        ) {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for arg in &protocol.args {
+            match arg {
+                Arg::Text(n) => names.push(n.clone()),
+                Arg::Names(ns) => names.extend(ns.iter().cloned()),
+                _ => {}
+            }
+        }
+        names
     }
 
     /// The kind of input the running command is prompting for.
