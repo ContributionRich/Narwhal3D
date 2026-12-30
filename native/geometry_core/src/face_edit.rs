@@ -42,6 +42,11 @@ pub const OP_UNROLL: u32 = 7;
 /// MergeCoplanarFace: the two picked faces (planar, one plane, sharing an edge) merged into
 /// one; with `limit > 0` the one picked face's whole connected same-plane region.
 pub const OP_MERGE_PICKED: u32 = 8;
+/// UntrimBorder: the one picked face on its own, its outer loop replaced by the natural
+/// bounds of its surface, its holes kept, whichever faces shared its edges.
+pub const OP_UNTRIM_OUTER: u32 = 9;
+/// The one picked face's outer loop as a compound of the source's own edges.
+pub const OP_OUTER_EDGES: u32 = 10;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -76,7 +81,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_MERGE_PICKED).contains(&op)
+        || !(OP_BORDER..=OP_OUTER_EDGES).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -104,6 +109,58 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
             } else {
                 required as i64
             }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+extern "C" {
+    fn narwhal_occt_adapter_edge_borders(
+        input: *const u8,
+        length: usize,
+        edge: u32,
+        output: *mut u32,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
+}
+
+/// OURS: what edge `edge` (0-based `TopExp::MapShapes(TopAbs_EDGE)` order) of the master
+/// `input` (BinTools) is to each face it bounds, one value a face in face order: 4 times
+/// the face's 0-based index, + 1 when the edge is on its outer loop (else on a hole's),
+/// + 2 when it is a seam or a degenerate edge of it. Returns their number, writing nothing
+/// when `capacity` is 0; `ERROR_POLICY_REFUSED`: no such edge.
+/// # Safety
+/// `input` readable for `length` bytes; `output` writable for `capacity` u32; the spans
+/// must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_borders_v1(
+    input: *const u8,
+    length: usize,
+    edge: u32,
+    output: *mut u32,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES / 4 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || (capacity != 0 && spans_overlap(input, length, output.cast::<u8>(), capacity * 4))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_borders(input, length, edge, output, capacity, &mut count)
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            count as i64
         } else if status == ADAPTER_BUFFER_TOO_SMALL {
             ERROR_BUFFER_TOO_SMALL
         } else {
@@ -354,7 +411,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 16 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 18 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
@@ -1087,6 +1144,116 @@ mod tests {
         let disk_area = std::f64::consts::PI * (1.0 - 0.0625);
         assert!((area(&disk) - disk_area).abs() < 1e-9);
     }
+    /// (face, outer, seam) of every face edge `e` bounds.
+    fn borders(b: &[u8], e: u32) -> Result<Vec<(u32, bool, bool)>, i64> {
+        let call = |out: *mut u32, cap: usize| unsafe {
+            narwhal_geometry_core_edge_borders_v1(b.as_ptr(), b.len(), e, out, cap)
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u32; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out
+            .iter()
+            .map(|v| (v / 4, v & 1 != 0, v & 2 != 0))
+            .collect())
+    }
+
+    #[test]
+    fn an_edge_names_every_face_it_bounds_and_the_side() {
+        // The disk with a square hole: the rim on the outer loop, the four others not.
+        let disk = fixture(17);
+        let all: Vec<_> = (0..5).map(|e| borders(&disk, e).unwrap()).collect();
+        assert!(all.iter().all(|f| f.len() == 1 && f[0].0 == 0 && !f[0].2));
+        assert_eq!(all.iter().filter(|f| f[0].1).count(), 1, "{all:?}");
+        assert_eq!(borders(&disk, 5), Err(ERROR_POLICY_REFUSED));
+        // A cylinder: two rims, each on the outer loop of a cap and of the side, and the
+        // side's seam.
+        let cylinder = fixture(10);
+        let all: Vec<_> = (0..3).map(|e| borders(&cylinder, e).unwrap()).collect();
+        let rims = all.iter().filter(|f| f.len() == 2);
+        assert!(rims.clone().flatten().all(|f| f.1 && !f.2));
+        assert_eq!(rims.count(), 2);
+        assert_eq!(
+            all.iter()
+                .filter(|f| f.len() == 1 && f[0].1 && f[0].2)
+                .count(),
+            1,
+            "the seam: {all:?}"
+        );
+        // One value too few to write into is refused.
+        let rim = all.iter().position(|f| f.len() == 2).unwrap() as u32;
+        let mut one = [0u32];
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_edge_borders_v1(
+                    cylinder.as_ptr(),
+                    cylinder.len(),
+                    rim,
+                    one.as_mut_ptr(),
+                    1,
+                )
+            },
+            ERROR_BUFFER_TOO_SMALL
+        );
+    }
+
+    #[test]
+    fn untrim_outer_gives_the_natural_bounds_and_keeps_the_square_hole() {
+        let disk = fixture(17);
+        let grown = edit(&disk, OP_UNTRIM_OUTER, &[0], 0.0).unwrap();
+        let s = summary(&grown);
+        assert_eq!((s[FACES], s[PLANE]), (1.0, 1.0));
+        assert_eq!(&s[15..21], &[-1.0, -1.0, 0.0, 1.0, 1.0, 0.0]);
+        assert!((area(&grown) - 3.75).abs() < 1e-9, "{}", area(&grown));
+        let mut hole = 0;
+        for (degree, a, b) in ends(&grown) {
+            assert_eq!(degree, 1, "only straight edges are left");
+            hole += usize::from(
+                [a, b]
+                    .iter()
+                    .all(|p| p[0].abs() == 0.25 && p[1].abs() == 0.25),
+            );
+        }
+        assert_eq!(hole, 4, "the square hole is the source's own");
+        let rim = curves(&edit(&disk, OP_OUTER_EDGES, &[0], 0.0).unwrap());
+        assert!(
+            rim.len() == 1 && rim[0].0 == 2,
+            "one rational circle: {rim:?}"
+        );
+        // Nothing to grow: the square is natural already. More or fewer faces: refused.
+        for (b, faces) in [
+            (&fixture(1), &[0][..]),
+            (&disk, &[]),
+            (&fixture(0), &[0, 1]),
+        ] {
+            assert_eq!(
+                edit(b, OP_UNTRIM_OUTER, faces, 0.0),
+                Err(ERROR_POLICY_REFUSED)
+            );
+        }
+        for (b, faces) in [(&disk, &[][..]), (&fixture(0), &[0, 1])] {
+            assert_eq!(
+                edit(b, OP_OUTER_EDGES, faces, 0.0),
+                Err(ERROR_POLICY_REFUSED)
+            );
+        }
+    }
+
+    /// A shared rim is no obstacle: the cap of a cylinder is taken on its own.
+    #[test]
+    fn untrim_outer_takes_the_cap_of_a_cylinder_alone() {
+        let cylinder = fixture(10);
+        let grown: Vec<f64> = (0..3)
+            .filter_map(|f| edit(&cylinder, OP_UNTRIM_OUTER, &[f], 0.0).ok())
+            .map(|b| area(&b))
+            .collect();
+        assert_eq!(grown.len(), 2, "both caps, not the side");
+        assert!(grown.iter().all(|a| (a - 4.0).abs() < 1e-9), "{grown:?}");
+    }
+
     #[test]
     fn bad_arguments_are_refused() {
         let b = fixture(0);

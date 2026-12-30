@@ -262,9 +262,13 @@ int64_t narwhal_geometry_core_merge_edges_v1(const uint8_t*, size_t, uint32_t, u
  * report[5] = {separation, joined tolerance, naked edges left, closed, refusal reason}; BinTools at format 1..4. */
 int64_t narwhal_geometry_core_join_edges_v1(const uint8_t*, size_t, uint32_t, uint32_t, double, uint32_t, double*, uint8_t*, size_t);
 /* Face edits (OURS): op 1 border edges, 2 untrim, 3 merge coplanar, 4 remove holes of faces[0..count),
- * 5 untrim the loop of edge faces[0], 6 that loop's edges
+ * 5 untrim the loop of edge faces[0], 6 that loop's edges, 9 face faces[0] alone with natural outer bounds
+ * and its holes, 10 its outer loop's edges
  * (0-based MapShapes order; limit = largest hole loop length, <= 0 all); BinTools at format 1..4; refusals -7. */
 int64_t narwhal_geometry_core_face_edit_v1(const uint8_t*, size_t, uint32_t, const uint32_t*, size_t, double, uint32_t, uint8_t*, size_t);
+/* What an edge (0-based) of a master is to each face it bounds (OURS): 4 * face index, + 1 on its outer loop,
+ * + 2 a seam or degenerate edge of it, one uint32 a face; returns their number, -7 no such edge. */
+int64_t narwhal_geometry_core_edge_borders_v1(const uint8_t*, size_t, uint32_t, uint32_t*, size_t);
 /* Silhouette (OURS): exact outline edges of a master for a parallel view along direction[3]; BinTools at
  * format 1..4; -7 nothing to outline, -8 a face whose outline is no analytic curve. */
 int64_t narwhal_geometry_core_silhouette_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);

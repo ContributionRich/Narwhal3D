@@ -34,6 +34,10 @@ use crate::document::{Geometry, NurbsCurve};
 use narwhal_host_document as hd;
 use std::sync::Arc;
 
+// UntrimBorder (#1635): a child module, so it shares this module's face edits.
+#[path = "untrim_border.rs"]
+mod untrim_border;
+
 /// One object's input to a face edit: its exact master and the picked faces
 /// (empty: every face).
 pub(super) struct FaceIn {
@@ -1460,6 +1464,7 @@ pub(super) mod tests {
             "UntrimHoles",
             "MergeAllCoplanarFaces",
             "Untrim",
+            "UntrimBorder",
             "Silhouette",
             "Connect",
             "Smash",

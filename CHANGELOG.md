@@ -6,6 +6,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.
+- **UntrimBorder:** gives a trimmed surface its natural outer boundary back and keeps its holes; a face of a polysurface comes out of it first; KeepTrimObjects adds the old boundary as curves.
 - **SetView:** the standard world views keep the construction plane's origin and set only its axes.
 - **Prompts:** Move, Scale and Mirror show the options of each step; Scale offers <1>; a two-point Mirror line of zero length is ignored silently; Circle Tangent offers FromFirstPoint at the second prompt; FillMeshHole prompts and messages are clearer.
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.

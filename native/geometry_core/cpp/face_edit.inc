@@ -31,6 +31,9 @@
 //   Each developed face must keep its area (1e-9 relative) and be valid.
 // * op 8 MERGE_PICKED (MergeCoplanarFace): two picked adjacent faces on one plane merged,
 //   or (limit > 0) the connected same-plane region of one picked face; see below.
+// * op 9 UNTRIM_OUTER (UntrimBorder): the picked FACE alone with the natural bounds of its
+//   surface (as op 2) as its outer loop and all its holes kept, whoever shares its edges;
+//   op 10 OUTER_EDGES: that face's outer loop as a compound of the source's own edges.
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
@@ -424,6 +427,91 @@ std::pair<TopoDS_Face, TopoDS_Wire> face_edit_loop_of(const TopoDS_Shape& source
   throw FaceEditRefusal{};
 }
 
+// `face`, still without a wire as `out`, gets the natural bounds of its surface as its outer
+// loop (an infinite direction, as a plane's, keeps the face's current UV range).
+void face_edit_add_natural(const TopoDS_Face& face, TopoDS_Face& out) {
+  TopLoc_Location loc;
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, loc);
+  if (surface.IsNull() || !loc.IsIdentity()) throw FaceEditRefusal{};
+  double u0, u1, v0, v1, fu0, fu1, fv0, fv1;
+  surface->Bounds(u0, u1, v0, v1);
+  BRepTools::UVBounds(face, fu0, fu1, fv0, fv1);
+  if (Precision::IsInfinite(u0) || Precision::IsInfinite(u1)) { u0 = fu0; u1 = fu1; }
+  if (Precision::IsInfinite(v0) || Precision::IsInfinite(v1)) { v0 = fv0; v1 = fv1; }
+  BRepBuilderAPI_MakeFace natural(surface, u0, u1, v0, v1, Precision::Confusion());
+  if (!natural.IsDone()) throw FaceEditRefusal{};
+  TopoDS_Wire bound = BRepTools::OuterWire(natural.Face());
+  if (face.Orientation() == TopAbs_REVERSED) bound.Reverse();
+  BRep_Builder().Add(out, bound);
+}
+
+// The wires of `face` other than `wire` go on `out`, which must then be larger and valid.
+void face_edit_keep_others(const TopoDS_Face& face, const TopoDS_Wire& wire, TopoDS_Face& out) {
+  BRep_Builder builder;
+  for (TopoDS_Iterator it(face); it.More(); it.Next())
+    if (it.Value().ShapeType() == TopAbs_WIRE && !it.Value().IsSame(wire))
+      builder.Add(out, it.Value());
+  const double before = face_edit_area(face), after = face_edit_area(out);
+  if (after <= before + 1e-9 * std::max(1.0, std::abs(before))) throw FaceEditRefusal{};
+  if (!BRepCheck_Analyzer(out, true).IsValid()) throw FaceEditRefusal{};
+}
+
+// op 9 UNTRIM_OUTER: one picked face, on its own.
+TopoDS_Shape face_edit_untrim_outer(const TopTools_IndexedMapOfShape& faces,
+                                    const std::vector<std::uint32_t>& picks) {
+  if (picks.size() != 1) throw FaceEditRefusal{};
+  const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(picks[0]) + 1));
+  TopoDS_Face out = TopoDS::Face(face.EmptyCopied());
+  face_edit_add_natural(face, out);
+  face_edit_keep_others(face, BRepTools::OuterWire(face), out);
+  return out;
+}
+
+// The edges of `wire` of `face` as a compound, without seams and degenerate edges.
+TopoDS_Shape face_edit_wire_edges(const TopoDS_Face& face, const TopoDS_Wire& wire) {
+  BRep_Builder builder;
+  TopoDS_Compound out;
+  builder.MakeCompound(out);
+  int n = 0;
+  for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+    if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) continue;
+    builder.Add(out, e);
+    ++n;
+  }
+  if (n == 0) throw FaceEditRefusal{};
+  return out;
+}
+
+// op 10 OUTER_EDGES: the outer loop of one picked face.
+TopoDS_Shape face_edit_outer_edges(const TopTools_IndexedMapOfShape& faces,
+                                   const std::vector<std::uint32_t>& picks) {
+  if (picks.size() != 1) throw FaceEditRefusal{};
+  const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(picks[0]) + 1));
+  return face_edit_wire_edges(face, BRepTools::OuterWire(face));
+}
+
+// What edge `index` (0-based TopExp::MapShapes(EDGE) order) is to every face it bounds:
+// 4 * the face's 0-based index, + 1 on its outer loop, + 2 as a seam or a degenerate edge.
+std::vector<std::uint32_t> face_edit_edge_borders(const TopoDS_Shape& source,
+                                                  std::uint32_t index) {
+  exact_shape_budget(source);
+  TopTools_IndexedMapOfShape edges, faces;
+  TopExp::MapShapes(source, TopAbs_EDGE, edges);
+  TopExp::MapShapes(source, TopAbs_FACE, faces);
+  if (index >= static_cast<std::uint32_t>(edges.Extent())) throw FaceEditRefusal{};
+  const TopoDS_Edge edge = TopoDS::Edge(edges(static_cast<int>(index) + 1));
+  std::vector<std::uint32_t> out;
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const TopoDS_Face face = TopoDS::Face(faces(i));
+    if (!face_edit_has_edge(face, edge)) continue;
+    const bool outer = face_edit_has_edge(BRepTools::OuterWire(face), edge);
+    const bool seam = BRep_Tool::Degenerated(edge) || BRep_Tool::IsClosed(edge, face);
+    out.push_back(4u * static_cast<std::uint32_t>(i - 1) + (outer ? 1u : 0u) + (seam ? 2u : 0u));
+  }
+  return out;
+}
+
 // op 5 UNTRIM_LOOP: the face of the picked edge without that edge's loop. A hole loop is
 // dropped (the face keeps its surface, outer boundary and other holes); the outer loop is
 // replaced by the surface's natural bounds (as op 2) and the holes stay. A face that would
@@ -432,29 +520,9 @@ TopoDS_Shape face_edit_untrim_loop(const TopoDS_Shape& source, const std::uint32
                                    std::size_t count) {
   const auto [face, wire] = face_edit_loop_of(source, picked, count);
   const TopoDS_Wire outer = BRepTools::OuterWire(face);
-  BRep_Builder builder;
   TopoDS_Face out = TopoDS::Face(face.EmptyCopied());
-  if (wire.IsSame(outer)) {
-    TopLoc_Location loc;
-    const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, loc);
-    if (surface.IsNull() || !loc.IsIdentity()) throw FaceEditRefusal{};
-    double u0, u1, v0, v1, fu0, fu1, fv0, fv1;
-    surface->Bounds(u0, u1, v0, v1);
-    BRepTools::UVBounds(face, fu0, fu1, fv0, fv1);
-    if (Precision::IsInfinite(u0) || Precision::IsInfinite(u1)) { u0 = fu0; u1 = fu1; }
-    if (Precision::IsInfinite(v0) || Precision::IsInfinite(v1)) { v0 = fv0; v1 = fv1; }
-    BRepBuilderAPI_MakeFace natural(surface, u0, u1, v0, v1, Precision::Confusion());
-    if (!natural.IsDone()) throw FaceEditRefusal{};
-    TopoDS_Wire bound = BRepTools::OuterWire(natural.Face());
-    if (face.Orientation() == TopAbs_REVERSED) bound.Reverse();
-    builder.Add(out, bound);
-  }
-  for (TopoDS_Iterator it(face); it.More(); it.Next())
-    if (it.Value().ShapeType() == TopAbs_WIRE && !it.Value().IsSame(wire))
-      builder.Add(out, it.Value());
-  const double before = face_edit_area(face), after = face_edit_area(out);
-  if (after <= before + 1e-9 * std::max(1.0, std::abs(before))) throw FaceEditRefusal{};
-  if (!BRepCheck_Analyzer(out, true).IsValid()) throw FaceEditRefusal{};
+  if (wire.IsSame(outer)) face_edit_add_natural(face, out);
+  face_edit_keep_others(face, wire, out);
   TopTools_IndexedMapOfShape all_faces;
   TopExp::MapShapes(source, TopAbs_FACE, all_faces);
   if (all_faces.Extent() == 1) return out;
@@ -492,18 +560,7 @@ TopoDS_Shape face_edit_untrim_loop(const TopoDS_Shape& source, const std::uint32
 TopoDS_Shape face_edit_loop_edges(const TopoDS_Shape& source, const std::uint32_t* picked,
                                   std::size_t count) {
   const auto [face, wire] = face_edit_loop_of(source, picked, count);
-  BRep_Builder builder;
-  TopoDS_Compound out;
-  builder.MakeCompound(out);
-  int n = 0;
-  for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next()) {
-    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
-    if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) continue;
-    builder.Add(out, e);
-    ++n;
-  }
-  if (n == 0) throw FaceEditRefusal{};
-  return out;
+  return face_edit_wire_edges(face, wire);
 }
 
 // The plane of a planar face, or false.
@@ -595,6 +652,8 @@ TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
     case 4: return face_edit_remove_holes(source, faces, picks, limit);
     case 7: return face_edit_unroll(faces, picks, limit);
     case 8: return face_edit_merge_picked(source, faces, picks, limit > 0.0);
+    case 9: return face_edit_untrim_outer(faces, picks);
+    case 10: return face_edit_outer_edges(faces, picks);
     default: throw std::invalid_argument("face edit op");
   }
 }
@@ -741,7 +800,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 8)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 10)
     return kInvalidArgument;
   *required = 0;
   try {
@@ -751,6 +810,27 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
     return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// The faces the edge bounds, see `face_edit_edge_borders`; their number goes to `count`.
+extern "C" std::int32_t narwhal_occt_adapter_edge_borders(
+    const std::uint8_t* input, std::size_t length, std::uint32_t edge, std::uint32_t* output,
+    std::size_t capacity, std::size_t* count) noexcept {
+  if (input == nullptr || length == 0 || count == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *count = 0;
+  try {
+    const std::vector<std::uint32_t> found =
+        face_edit_edge_borders(deserialize_shape(input, length), edge);
+    *count = found.size();
+    if (found.size() > capacity) return kBufferTooSmall;
+    std::copy(found.begin(), found.end(), output);
+    return kOk;
   } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
   } catch (const FaceEditRefusal&) { return kPolicyRefused;
   } catch (const std::invalid_argument&) { return kMalformedBrep;
@@ -940,6 +1020,9 @@ extern "C" std::int32_t narwhal_occt_adapter_silhouette(
 // kind 13: a 3x1x1 box with a slot x 1..2, z 0.5..1 across its top (two top faces apart).
 // kind 14: a 2x2x1 L-shaped prism fused (not unified) with the 1x1x1 box in its notch
 //          (x, y 1..2): the top is an L face and a square on one plane.
+// kind 17: a radius-1 disk face on XY with a 0.5x0.5 square hole at its centre.
+// kind 18: two triangles sewn along the x axis edge (0,0,0)-(2,0,0): one on XY with its
+//          third corner at (1,1,0), one on XZ with its third corner at (1,0,1).
 // kind 7: each box of kind 0 drilled by a radius-0.25 hole at (1,0.5) BEFORE the fuse: the
 //         wall is several faces on one cylinder (the merge must keep both).
 extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kind,
@@ -1056,6 +1139,29 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
         b.Add(c, first(cut(disk, drill(0.0, 0.0, 0.25, -1.0, 2.0)), TopAbs_FACE));
         b.Add(c, BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), 5.0, 6.0, 0.0, 1.0).Face());
         shape = c;
+        break;
+      }
+      case 17: {
+        const TopoDS_Face disk = BRepBuilderAPI_MakeFace(
+            gp_Pln(gp::XOY()),
+            BRepBuilderAPI_MakeWire(
+                BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 1.0)).Edge())
+                .Wire())
+                                     .Face();
+        shape = first(cut(disk, BRepPrimAPI_MakeBox(gp_Pnt(-0.25, -0.25, -1.0), 0.5, 0.5, 2.0).Shape()),
+                      TopAbs_FACE);
+        break;
+      }
+      case 18: {
+        auto triangle = [](const gp_Pln& plane, const gp_Pnt& top) {
+          BRepBuilderAPI_MakePolygon wire(gp_Pnt(0, 0, 0), gp_Pnt(2, 0, 0), top, true);
+          return BRepBuilderAPI_MakeFace(plane, wire.Wire()).Face();
+        };
+        BRepBuilderAPI_Sewing sew(1e-7);
+        sew.Add(triangle(gp_Pln(gp::XOY()), gp_Pnt(1, 1, 0)));
+        sew.Add(triangle(gp_Pln(gp::ZOX()), gp_Pnt(1, 0, 1)));
+        sew.Perform();
+        shape = sew.SewedShape();
         break;
       }
       default: return kInvalidArgument;
