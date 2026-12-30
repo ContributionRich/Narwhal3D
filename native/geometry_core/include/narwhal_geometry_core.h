@@ -268,6 +268,10 @@ int64_t narwhal_geometry_core_join_edges_v1(const uint8_t*, size_t, uint32_t, ui
  * 0: none was. report[8] = {edges rebuilt, largest distance before, after, approximated, edges still off, largest
  * distance of those, refusal reason, largest tolerance of the rebuilt edges and their ends}; BinTools at format 1..4. */
 int64_t narwhal_geometry_core_rebuild_edges_v1(const uint8_t*, size_t, double, uint32_t, double*, uint8_t*, size_t);
+/* EdgeContinuity (OURS): input = a compound of the one or two picked shapes; the two faces at edge a of its first
+ * part (shared != 0), or those at the naked edges a of its first and b of its last part, compared at samples
+ * parameters of edge a. 11 doubles each: point, point, distance, angle (radians), curvature, curvature, defined. */
+int32_t narwhal_geometry_core_edge_continuity_v1(const uint8_t*, size_t, uint32_t, uint32_t, int32_t, uint32_t, double*, uint32_t*);
 /* Face edits (OURS): op 1 border edges, 2 untrim, 3 merge coplanar, 4 remove holes of faces[0..count),
  * 5 untrim the loop of edge faces[0], 6 that loop's edges, 9 face faces[0] alone with natural outer bounds
  * and its holes, 10 its outer loop's edges

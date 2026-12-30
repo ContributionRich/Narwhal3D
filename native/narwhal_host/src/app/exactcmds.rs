@@ -62,6 +62,7 @@ pub(super) enum Kind {
     Untrim,
     UntrimBorder,
     Silhouette,
+    EdgeContinuity,
     UnrollSrf,
     MergeCoplanarFace,
     SplitFace,
@@ -86,6 +87,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Untrim", Kind::Untrim),
     ("UntrimBorder", Kind::UntrimBorder),
     ("Silhouette", Kind::Silhouette),
+    ("EdgeContinuity", Kind::EdgeContinuity),
     ("UnrollSrf", Kind::UnrollSrf),
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
     ("SplitFace", Kind::SplitFace),
@@ -142,9 +144,14 @@ pub(super) fn names() -> Vec<&'static str> {
 pub(super) enum Step {
     Faces,
     /// MergeEdge: the first, then the adjacent edge. JoinEdge: the first, then the second.
+    /// EdgeContinuity: the first edges.
     Edges,
     /// JoinEdge: joined, but the edges are farther apart than the document tolerance.
     JoinAsk,
+    /// EdgeContinuity: the edge that naked first edges are compared with.
+    OtherEdge,
+    /// EdgeContinuity: measured, the markers show.
+    EdgeShown,
     Objects,
     Base,
     Direction(P3),
@@ -256,6 +263,8 @@ pub(super) struct Running {
     pub(super) edges: Vec<(hd::Id, u32)>,
     /// JoinEdge: what the picks refer to and the join waiting for an answer.
     pub(super) join: super::join_edge::Session,
+    /// EdgeContinuity: the picks and what was measured.
+    pub(super) continuity: super::edge_continuity::Session,
     /// Contour: the objects.
     pub(super) set: Vec<hd::Id>,
     /// Section: the picked lines (start, end, unit plane normal).
@@ -415,6 +424,7 @@ impl App {
             faces: Vec::new(),
             edges: Vec::new(),
             join: Default::default(),
+            continuity: Default::default(),
             set: Vec::new(),
             lines: Vec::new(),
             // OURS: ExtendSection=Yes.
@@ -472,6 +482,8 @@ impl App {
             Kind::ConnectSrf => r.step = Step::Edges,
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
+            // NEW (#1560): preselected edges are the first ones.
+            Kind::EdgeContinuity => return Some(self.edge_continuity_start(r)),
             Kind::Contour | Kind::Section => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
@@ -527,6 +539,8 @@ impl App {
             }
             Step::Edges if r.kind == Kind::JoinEdge => super::join_edge::prompt(r),
             Step::JoinAsk => self.join_edge_question()?,
+            _ if r.kind == Kind::EdgeContinuity => super::edge_continuity::prompt(r).into(),
+            Step::OtherEdge | Step::EdgeShown => return None,
             Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
             Step::Edges => "Select adjacent edge to merge:".into(),
             Step::Objects if r.kind == Kind::Section => {
@@ -565,7 +579,9 @@ impl App {
             | Step::JoinAsk
             | Step::CutObject
             | Step::CutBox(_)
-            | Step::Tolerance => None,
+            | Step::Tolerance
+            | Step::OtherEdge
+            | Step::EdgeShown => None,
         }
     }
 
@@ -621,6 +637,13 @@ impl App {
         let Some(step) = self.exc.as_ref().map(|r| r.step) else {
             return Changed::default();
         };
+        if self
+            .exc
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::EdgeContinuity)
+        {
+            return self.edge_continuity_click(x, y);
+        }
         match step {
             Step::Edges if self.exc.as_ref().is_some_and(|r| r.kind == Kind::JoinEdge) => {
                 self.join_edge_click(x, y)
@@ -779,6 +802,8 @@ impl App {
         };
         match r.step {
             Step::JoinAsk => self.join_edge_input(text),
+            _ if r.kind == Kind::EdgeContinuity => self.edge_continuity_input(text),
+            Step::OtherEdge | Step::EdgeShown => self.exc_cancel(),
             Step::Edges => {
                 if r.kind == Kind::JoinEdge {
                     return self.join_edge_input(text);
