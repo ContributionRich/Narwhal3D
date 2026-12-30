@@ -91,6 +91,9 @@ mod remove_multi_knot;
 // PlanarMesh (#1566): a child module, so it shares this module's running-tool state.
 #[path = "planar_mesh.rs"]
 mod planar_mesh;
+// DivideAlongCreases (#1582): a child module, for the same reason.
+#[path = "divide_creases.rs"]
+mod divide_creases;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
@@ -179,6 +182,7 @@ pub(super) enum Kind {
     ShowEnds,
     MeshPolyline,
     PlanarMesh,
+    DivideAlongCreases,
     MeshTorus,
     SelBox,
     SelVolumeSphere,
@@ -203,7 +207,7 @@ pub(super) enum Kind {
     MeshToNURB,
 }
 
-const NAMES: [(&str, Kind); 76] = [
+const NAMES: [(&str, Kind); 77] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -258,6 +262,7 @@ const NAMES: [(&str, Kind); 76] = [
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("PlanarMesh", Kind::PlanarMesh),
+    ("DivideAlongCreases", Kind::DivideAlongCreases),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
@@ -372,6 +377,8 @@ pub(super) struct Running {
     grid: srf_pt_grid::Grid,
     /// MeshTorus' answers and options.
     mesh_torus: mesh_torus::Session,
+    /// DivideAlongCreases' options.
+    divide_creases: divide_creases::Session,
     /// The answers and options of SelBox and SelVolumeSphere.
     select_volume: select_volume::Session,
     chain: super::sel_chain::Options,
@@ -864,6 +871,7 @@ impl Kind {
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
+            Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
@@ -1037,6 +1045,11 @@ impl Kind {
             Kind::MeshPolyline => "Select closed polylines to mesh:",
             // DERIVED (help steps), OURS wording.
             Kind::PlanarMesh => "Select closed planar curves to mesh:",
+            // OURS prompts (#1582).
+            Kind::DivideAlongCreases if r.first.is_some() => {
+                "Press Enter to divide the surfaces along their creases:"
+            }
+            Kind::DivideAlongCreases => "Select surfaces to divide along their creases:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -1297,6 +1310,7 @@ impl App {
             moved: Default::default(),
             points_uv: Default::default(),
             mesh_torus: Default::default(),
+            divide_creases: Default::default(),
             select_volume: select_volume::Session::new(kind),
             ribbon: Default::default(),
             chain: Default::default(),
@@ -1379,6 +1393,10 @@ impl App {
             }
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
             Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
+            Kind::DivideAlongCreases if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.divide_creases_begin(ids));
+            }
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
             }
@@ -1650,7 +1668,11 @@ impl App {
         if r.kind == Kind::Fair && r.first.is_some() {
             return quiet();
         }
-        if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
+        if matches!(
+            r.kind,
+            Kind::Mesh | Kind::ReduceMesh | Kind::DivideAlongCreases
+        ) && r.first.is_some()
+        {
             return quiet();
         }
         if r.kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
@@ -1942,6 +1964,7 @@ impl App {
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::PlanarMesh => self.planar_mesh(&ids),
+            Kind::DivideAlongCreases => self.divide_creases(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
                 self.mesh_from_lines(&ids, s)
@@ -2103,6 +2126,9 @@ impl App {
         if kind == Kind::MeshTorus {
             return self.mesh_torus_input(&text);
         }
+        if kind == Kind::DivideAlongCreases && r.first.is_some() {
+            return self.divide_creases_input(&text);
+        }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
         }
@@ -2250,6 +2276,7 @@ impl App {
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
+            (Kind::DivideAlongCreases, _) => self.divide_creases_option(opt, value),
             (Kind::Points, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

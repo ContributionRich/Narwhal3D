@@ -396,6 +396,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_surface_grid_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_surface_snapshot(
             bytes: *const u8,
             n: usize,
@@ -895,6 +901,9 @@ mod imp {
     pub fn build_surface_brep(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_surface_brep(bytes.as_ptr(), bytes.len()))
     }
+    pub fn build_surface_grid(plan: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_surface_grid_v1(plan.as_ptr(), plan.len()))
+    }
     pub fn brep_shrink_surfaces(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_shrink_surfaces_v1(bytes.as_ptr(), bytes.len()))
     }
@@ -1236,6 +1245,9 @@ mod imp {
         no()
     }
     pub fn build_surface_brep(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_surface_grid(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn brep_shrink_surfaces(_: &[u8]) -> Result<Vec<u8>, Error> {

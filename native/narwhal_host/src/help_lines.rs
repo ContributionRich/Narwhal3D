@@ -82,6 +82,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Divide", "Place point objects along selected curves, by segment count, arc length or chord length."),
     ("Domain", "Report the parameter domain of a curve, or the U and V domains of a surface."),
     ("DragMode", "Choose the plane control-point dragging moves in: CPlane, World or View."),
+    ("DivideAlongCreases", "Divide untrimmed surfaces exactly where they turn sharply, into one polysurface of smooth faces."),
     ("DupBorder", "Create curves from the closed boundary of the selected surfaces."),
     ("DupEdge", "Create curves from the edges of the selected surfaces."),
     ("DupFaceBorder", "Create closed curves from the outer border and holes of the picked faces."),
