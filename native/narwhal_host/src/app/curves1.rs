@@ -39,6 +39,9 @@ pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
 mod points_uv;
+// InterpCrvOnSrf (#1558): a child module, so it shares this module's running-tool state.
+#[path = "interp_on_srf.rs"]
+mod interp_on_srf;
 // CenterMark (#1428): a child module, so it shares this module's running-tool state.
 #[path = "center_mark_cmd.rs"]
 mod center_mark_cmd;
@@ -216,9 +219,10 @@ pub(super) enum Kind {
     CollapseMeshVertex,
     CollapseMeshEdge,
     ExtractRenderMesh,
+    InterpCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 83] = [
+const NAMES: [(&str, Kind); 84] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -302,6 +306,7 @@ const NAMES: [(&str, Kind); 83] = [
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
     ("ExtractRenderMesh", Kind::ExtractRenderMesh),
+    ("InterpCrvOnSrf", Kind::InterpCrvOnSrf),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -392,6 +397,8 @@ pub(super) struct Running {
     moved: insert_moved::Session,
     /// PointsFromUV's surface, options and points.
     points_uv: points_uv::Session,
+    /// InterpCrvOnSrf's surface and points.
+    interp_srf: interp_on_srf::Session,
     /// Ribbon's options.
     ribbon: ribbon::Session,
     /// SrfPtGrid's counts and options.
@@ -889,6 +896,7 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
+            Kind::InterpCrvOnSrf => r.interp_srf.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             Kind::SelChain => r.chain.shown(),
@@ -1133,6 +1141,7 @@ impl Kind {
             | Kind::OffsetMultiple
             | Kind::MoveUVN
             | Kind::PointsFromUV
+            | Kind::InterpCrvOnSrf
             | Kind::MeshTorus
             | Kind::Face3D => "",
             // OURS prompts (#1506, #1507).
@@ -1226,6 +1235,7 @@ impl Kind {
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
+            || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -1343,6 +1353,7 @@ impl App {
             stretch_copy: false,
             moved: Default::default(),
             points_uv: Default::default(),
+            interp_srf: Default::default(),
             mesh_torus: Default::default(),
             select_volume: select_volume::Session::new(kind),
             ribbon: Default::default(),
@@ -1419,6 +1430,10 @@ impl App {
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.points_uv_objects(&ids));
+            }
+            Kind::InterpCrvOnSrf if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.interp_srf_objects(&ids));
             }
             Kind::ExtendSrf if ids.len() == 1 => {
                 self.crv_tool = Some(r);
@@ -1550,6 +1565,7 @@ impl App {
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind.is_grid() => srf_pt_grid::wires(r),
             Some(r) if r.kind == Kind::PointsFromUV => r.points_uv.wires(0.1),
+            Some(r) if r.kind == Kind::InterpCrvOnSrf => self.interp_srf_wires(cursor),
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
@@ -1602,6 +1618,9 @@ impl App {
         if r.kind == Kind::PointsFromUV {
             let ask = r.points_uv.prompt(r.first.is_some());
             return Some(prompt(&ask, &r.kind.options(r)));
+        }
+        if r.kind == Kind::InterpCrvOnSrf {
+            return Some(prompt(r.interp_srf.base_prompt(), &r.kind.options(r)));
         }
         if r.kind.is_grid() {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
@@ -1695,6 +1714,9 @@ impl App {
         }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
+        }
+        if r.kind == Kind::InterpCrvOnSrf {
+            return self.interp_srf_click(x, y);
         }
         if r.kind == Kind::GCon {
             return self.gcon_click(x, y);
@@ -1811,6 +1833,7 @@ impl App {
                 let id = r.first.expect("polysurface chosen");
                 self.points_uv_place(id, q)
             }
+            Kind::InterpCrvOnSrf => self.interp_srf_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::Face3D => self.face3d_point(q),
@@ -2031,6 +2054,7 @@ impl App {
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
             Kind::PointsFromUV => self.points_uv_objects(&ids),
+            Kind::InterpCrvOnSrf => self.interp_srf_objects(&ids),
             Kind::MergeSrf => {
                 let session = r.merge_srf;
                 self.merge_surfaces(&ids, session)
@@ -2234,6 +2258,7 @@ impl App {
                     self.add_lines(pts)
                 }
                 Kind::RevCloud => self.rev_cloud_finish(false),
+                Kind::InterpCrvOnSrf => self.interp_srf_finish(false),
                 Kind::Face3D => self.face3d_finish(),
                 // "Press Enter when done": after a report Enter finishes.
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
@@ -2284,6 +2309,10 @@ impl App {
         match (r.kind, opt) {
             (Kind::SrfPtGrid | Kind::SrfControlPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (k, _) if mesh_prims::is_mesh_prim(k) => self.mesh_prim_option(opt, value),
+            (Kind::InterpCrvOnSrf, _) => {
+                let opt = opt.to_string();
+                self.interp_srf_option(&opt)
+            }
             (Kind::PointsFromUV, _) => {
                 if let Err(e) = r.points_uv.set(opt, value) {
                     return self.curve_tool_say(e, false);

@@ -365,6 +365,7 @@ edit Polyline;0,0,0;2,2,0;2,0,0;0,2,0; >> +*;IntersectSelf
 edit +Line1;MatchProperties;@-5,-7,0
 edit OrientOnCrv;#Point1;3,3,0;#Line1;-7,-9,0
 edit +Sheet1;PointsFromUV;1;1;
+edit +Sheet1;InterpCrvOnSrf;0.5,10.5,0;2,12,0;
 view +MeshBox1;PolygonCount
 view TiltView;Angle;10
 exact Circle;0.5,-1.5,5;0.5 >> +Circle2;Boss;@0,-2,3

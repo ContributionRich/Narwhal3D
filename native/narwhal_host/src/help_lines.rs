@@ -243,6 +243,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("PlaneThroughPt", "Fit a rectangular planar surface through three or more selected point objects."),
     ("Point", "Draw a single point object at a location."),
     ("Points", "Draw multiple point objects; an empty Enter finishes."),
+    ("InterpCrvOnSrf", "Draw a degree-3 curve through points picked on a surface, lying on it (fitted within tolerance). Options Close, Undo."),
     ("PointsFromUV", "Create points of a surface at typed parameters u and v."),
     ("PointsOff", "Turn off the display of control points."),
     ("PointsOn", "Display the control points of the selected objects."),
