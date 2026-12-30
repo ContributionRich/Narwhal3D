@@ -8,8 +8,8 @@
 //!   longer than `WIRE_MAX_SEGMENT_PX` on screen (OURS).
 //! * Faces: a planar face is triangulated inside its outer trim loop (pure_core's ear
 //!   clipper, as the app's `_add_trimmed_planar_face`); any other face is grid-sampled over
-//!   its domain (the app's display grid for untrimmed primitive faces). Trimmed curved faces
-//!   and inner loops (holes) are NOT handled yet (they draw untrimmed / unholed).
+//!   its domain (the app's display grid for untrimmed primitive faces), a face trimmed to a
+//!   rectangle of its parameters over that, and other trims by [`trimmed_face`].
 
 use crate::document::{Document, Geometry, NurbsCurve, NurbsSurface};
 use crate::pick_index::{Lazy, Lines, Triangles};
@@ -295,6 +295,11 @@ impl Shaded {
                 self.normals.push(unit(n));
             }
         }
+        self.push_cells(base, [nu, nv], owner);
+    }
+
+    /// The triangles of a grid of `nu` x `nv` points that starts at point `base`.
+    fn push_cells(&mut self, base: u32, [nu, nv]: [usize; 2], owner: u32) {
         let at = |i: usize, j: usize| base + (i * nv + j) as u32;
         for i in 0..nu - 1 {
             for j in 0..nv - 1 {
@@ -432,6 +437,152 @@ fn bridge_holes(
 /// OURS: the most triangles one trimmed face may refine to.
 pub const TRIM_MAX_TRIANGLES: usize = 1 << 15;
 
+/// A closed loop's points, each curve sampled from its own shape.
+fn sample_loop(curves: &[NurbsCurve]) -> Vec<P3> {
+    let mut out = Vec::new();
+    for c in curves {
+        let p = sample_curve(c, 0.0);
+        out.extend_from_slice(&p[..p.len().saturating_sub(1)]);
+    }
+    out
+}
+
+/// The `[u, v]` ranges of a face trimmed to a rectangle of its parameters (a cylinder's or
+/// a cone's side, a fillet, a face with no trim but its own border); `None`: other trims.
+fn trim_rectangle(outer: &[P3]) -> Option<[[f64; 2]; 2]> {
+    let range = |k: usize| {
+        let (lo, hi) = outer
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[k]), hi.max(p[k]))
+            });
+        (hi - lo > 1e-12).then_some([lo, hi])
+    };
+    let r = [range(0)?, range(1)?];
+    let near = |k: usize, v: f64, to: f64| (v - to).abs() <= 1e-9 * (r[k][1] - r[k][0]);
+    // Every side of the loop lies on one border, and it goes once around the whole rectangle.
+    let mut area = 0.0;
+    for (i, p) in outer.iter().enumerate() {
+        let q = outer[(i + 1) % outer.len()];
+        let on = |k: usize| r[k].iter().any(|&b| near(k, p[k], b) && near(k, q[k], b));
+        if !on(0) && !on(1) {
+            return None;
+        }
+        let (a, b) = (
+            [p[0] - r[0][0], p[1] - r[1][0]],
+            [q[0] - r[0][0], q[1] - r[1][0]],
+        );
+        area += (a[0] * b[1] - b[0] * a[1]) / 2.0;
+    }
+    let whole = (r[0][1] - r[0][0]) * (r[1][1] - r[1][0]);
+    ((area.abs() / whole - 1.0).abs() < 1e-6).then_some(r)
+}
+
+/// `at` inside `range`, with its ends.
+fn params_within(at: &[f64], [lo, hi]: [f64; 2]) -> Vec<f64> {
+    let gap = 1e-9 * (hi - lo);
+    let inner = at.iter().filter(|&&p| p > lo + gap && p < hi - gap);
+    std::iter::once(lo)
+        .chain(inner.copied())
+        .chain([hi])
+        .collect()
+}
+
+/// A grid of points, `[u][v]`, and the parameters they are at.
+type Grid = (Vec<Vec<P3>>, [Vec<f64>; 2]);
+
+/// The grid of `s` at the parameters `at`, each direction split until no edge along it is
+/// farther than `tol` from the surface at its middle; and where it was split.
+fn grid_within(s: &NurbsSurface, mut at: [Vec<f64>; 2], tol: f64) -> Option<Grid> {
+    let mut grid = surface_grid(s, &at[0], &at[1])?;
+    if !(tol > 0.0 && tol.is_finite()) {
+        return Some((grid, at));
+    }
+    for _ in 0..TRIM_MAX_PASSES {
+        let mut any = false;
+        for k in 0..2 {
+            let mids: Vec<f64> = at[k].windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+            let middle = if k == 0 {
+                surface_grid(s, &mids, &at[1])?
+            } else {
+                surface_grid(s, &at[0], &mids)?
+            };
+            let point = |g: &[Vec<P3>], i: usize, j: usize| if k == 0 { g[i][j] } else { g[j][i] };
+            let far = |i: usize| {
+                (0..at[1 - k].len()).any(|j| {
+                    let (a, b) = (point(&grid, i, j), point(&grid, i + 1, j));
+                    let chord = [0, 1, 2].map(|c| (a[c] + b[c]) / 2.0);
+                    norm(sub(point(&middle, i, j), chord)) > tol
+                })
+            };
+            let split: Vec<f64> = (0..mids.len())
+                .filter(|&i| far(i))
+                .map(|i| mids[i])
+                .collect();
+            if split.is_empty() {
+                continue;
+            }
+            let cells = 2 * (at[k].len() + split.len()) * at[1 - k].len();
+            if cells > TRIM_MAX_TRIANGLES {
+                return Some((grid, at));
+            }
+            at[k].extend(split);
+            at[k].sort_by(f64::total_cmp);
+            grid = surface_grid(s, &at[0], &at[1])?;
+            any = true;
+        }
+        if !any {
+            break;
+        }
+    }
+    Some((grid, at))
+}
+
+/// The surface's normals at the grid's points, from its tangents there. A point where the
+/// surface closes up (a pole, a cone's tip) gets the mean of those around it.
+fn grid_normals(s: &NurbsSurface, (grid, at): &Grid) -> Option<Vec<P3>> {
+    // The tangents by a small step to both sides, to one side on a border.
+    let tangents = |k: usize| -> Option<Vec<Vec<P3>>> {
+        let (lo, hi) = (at[k][0], at[k][at[k].len() - 1]);
+        let step = 1e-5 * (hi - lo);
+        let by = |d: f64| -> Option<Vec<Vec<P3>>> {
+            let moved: Vec<f64> = at[k].iter().map(|p| (p + d).clamp(lo, hi)).collect();
+            if k == 0 {
+                surface_grid(s, &moved, &at[1])
+            } else {
+                surface_grid(s, &at[0], &moved)
+            }
+        };
+        let (a, b) = (by(-step)?, by(step)?);
+        let row =
+            |(a, b): (&Vec<P3>, &Vec<P3>)| a.iter().zip(b).map(|(a, b)| sub(*b, *a)).collect();
+        Some(a.iter().zip(&b).map(row).collect())
+    };
+    let (du, dv) = (tangents(0)?, tangents(1)?);
+    let (nu, nv) = (at[0].len(), at[1].len());
+    let longest = |t: &[Vec<P3>]| t.iter().flatten().map(|v| norm(*v)).fold(0.0, f64::max);
+    let small = 1e-6 * longest(&du) * longest(&dv);
+    let normal = |i: usize, j: usize| {
+        let n = cross(du[i][j], dv[i][j]);
+        (norm(n) > small).then(|| unit(n))
+    };
+    let closed = |i: usize, j: usize| {
+        let same = |p: P3| norm(sub(p, grid[i][j])) < 1e-9;
+        let inner = |k: usize, n: usize| if k == 0 { 1 } else { n - 2 };
+        let around: Vec<P3> = if grid.iter().all(|row| same(row[j])) {
+            (0..nu).filter_map(|k| normal(k, inner(j, nv))).collect()
+        } else {
+            (0..nv).filter_map(|k| normal(inner(i, nu), k)).collect()
+        };
+        unit([0, 1, 2].map(|c| around.iter().map(|n| n[c]).sum()))
+    };
+    let all = (0..nu).flat_map(|i| (0..nv).map(move |j| (i, j)));
+    Some(
+        all.map(|(i, j)| normal(i, j).unwrap_or_else(|| closed(i, j)))
+            .collect(),
+    )
+}
+
 /// A trimmed face's display mesh, built in its (u, v) parameter domain: the trim loops
 /// (outer + holes, sampled exactly from their 2-D curves) are bridged and ear-clipped,
 /// then every triangle is split 1-to-4 the same number of times until no edge is longer
@@ -444,19 +595,11 @@ pub fn trimmed_face(
     vs: &[f64],
     tol: f64,
 ) -> Option<(Vec<P3>, Vec<[u32; 3]>)> {
-    let sample = |l: &[NurbsCurve]| -> Vec<P3> {
-        let mut pts = Vec::new();
-        for c in l {
-            let p = sample_curve(c, 0.0);
-            pts.extend_from_slice(&p[..p.len().saturating_sub(1)]);
-        }
-        pts
-    };
     let flat = |l: &[P3]| l.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>();
-    let outer = sample(&face.uv_loops[0]);
+    let outer = sample_loop(&face.uv_loops[0]);
     let holes: Vec<(Vec<P3>, Vec<[f64; 2]>)> = face.uv_loops[1..]
         .iter()
-        .map(|l| sample(l))
+        .map(|l| sample_loop(l))
         .filter(|h| h.len() >= 3)
         .map(|h| {
             let f = flat(&h);
@@ -732,22 +875,30 @@ fn shade_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, tol: f64) -> Shaded {
 /// draws, so a face picked as a sub-object is highlighted exactly where it is drawn.
 pub fn shade_face(face: &crate::document::Face, tol: f64, owner: u32, out: &mut Shaded) {
     if face.planar && !face.outer_loop.is_empty() {
-        let sample = |l: &[crate::document::NurbsCurve]| {
-            let mut loop3: Vec<P3> = Vec::new();
-            for edge in l {
-                let pts = sample_curve(edge, 0.0);
-                loop3.extend_from_slice(&pts[..pts.len().saturating_sub(1)]);
-            }
-            loop3
-        };
-        let holes: Vec<Vec<P3>> = face.inner_loops.iter().map(|l| sample(l)).collect();
-        if out.push_polygon(&sample(&face.outer_loop), &holes, owner) {
+        let holes: Vec<Vec<P3>> = face.inner_loops.iter().map(|l| sample_loop(l)).collect();
+        if out.push_polygon(&sample_loop(&face.outer_loop), &holes, owner) {
             return;
         }
     }
     let us = surface_params(&face.surface, 0);
     let vs = surface_params(&face.surface, 1);
     if !face.uv_loops.is_empty() {
+        // A rectangle is a grid; cut into triangles from its two halves, a cylinder's side
+        // was 8192 of them (#1264).
+        if let [outer] = &face.uv_loops[..] {
+            if let Some([u, v]) = trim_rectangle(&sample_loop(outer)) {
+                let at = [params_within(&us, u), params_within(&vs, v)];
+                let grid = grid_within(&face.surface, at, tol);
+                let normals = grid.as_ref().and_then(|g| grid_normals(&face.surface, g));
+                if let (Some((grid, _)), Some(normals)) = (grid, normals) {
+                    let base = out.positions.len() as u32;
+                    out.positions.extend(grid.iter().flatten());
+                    out.normals.extend(normals);
+                    out.push_cells(base, [grid.len(), grid[0].len()], owner);
+                    return;
+                }
+            }
+        }
         if let Some((v, t)) = trimmed_face(face, &us, &vs, tol) {
             out.push_mesh(&v, &t, owner);
             return;
@@ -1102,6 +1253,90 @@ mod tests {
             counts[0] <= counts[1] && counts[1] < counts[2],
             "{counts:?}"
         );
+    }
+
+    fn line(a: [f64; 2], b: [f64; 2]) -> NurbsCurve {
+        NurbsCurve {
+            order: 2,
+            rational: false,
+            knots: vec![0.0, 1.0],
+            cvs: vec![a[0], a[1], 0.0, 1.0, b[0], b[1], 0.0, 1.0],
+        }
+    }
+
+    /// A loop through `at`, as straight trim curves.
+    fn trims(at: &[[f64; 2]]) -> Vec<NurbsCurve> {
+        (0..at.len())
+            .map(|k| line(at[k], at[(k + 1) % at.len()]))
+            .collect()
+    }
+
+    /// A face trimmed to a rectangle is a grid inside the screen tolerance with the
+    /// surface's own normals, of far fewer triangles than the same face cut up (#1264).
+    #[test]
+    fn a_face_trimmed_to_a_rectangle_is_a_grid() {
+        let mut f = face(parabolic());
+        f.uv_loops = vec![trims(&[[0.1, 0.2], [0.9, 0.2], [0.9, 0.7], [0.1, 0.7]])];
+        let us = surface_params(&f.surface, 0);
+        let vs = surface_params(&f.surface, 1);
+        let corner = |u, v| surface_grid(&f.surface, &[u], &[v]).unwrap()[0][0];
+        let (lo, hi) = (corner(0.1, 0.2), corner(0.9, 0.7));
+        let mut counts = Vec::new();
+        for tol in [2e-3, 1e-4] {
+            let mut out = Shaded::default();
+            shade_face(&f, tol, 7, &mut out);
+            let (_, cut) = trimmed_face(&f, &us, &vs, tol).unwrap();
+            assert!(out.triangles.len() * 4 < cut.len(), "{tol}: {}", cut.len());
+            assert_eq!(out.owner, vec![7; out.triangles.len()]);
+            for t in &out.triangles {
+                let [a, b, c] = t.map(|k| out.positions[k as usize]);
+                let m = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+                assert!(m[2] - m[0] * m[0] <= 2.0 * tol, "{tol}: {m:?}");
+            }
+            let (mut small, mut large) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for (p, n) in out.positions.iter().zip(&out.normals) {
+                assert!((p[2] - p[0] * p[0]).abs() < 1e-9, "on the surface: {p:?}");
+                let want = unit([-2.0 * p[0], 0.0, 1.0]);
+                assert!(dot(*n, want).abs() > 1.0 - 1e-8, "{p:?}: {n:?}");
+                for k in 0..2 {
+                    small[k] = small[k].min(p[k]);
+                    large[k] = large[k].max(p[k]);
+                }
+            }
+            for k in 0..2 {
+                assert!((small[k] - lo[k].min(hi[k])).abs() < 1e-9);
+                assert!((large[k] - lo[k].max(hi[k])).abs() < 1e-9);
+            }
+            counts.push(out.triangles.len());
+        }
+        assert!(counts[0] < counts[1], "finer when nearer: {counts:?}");
+    }
+
+    /// Only a loop along all four borders is a rectangle.
+    #[test]
+    fn other_trims_are_not_taken_for_a_rectangle() {
+        let of = |at: &[[f64; 2]]| trim_rectangle(&sample_loop(&trims(at)));
+        let square = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
+        assert_eq!(of(&square), Some([[0.0, 2.0], [0.0, 1.0]]));
+        let split = [[0.0, 0.0], [0.5, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
+        assert_eq!(of(&split), of(&square), "a side in two parts");
+        for other in [
+            &[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]][..],
+            &[[0.0, 0.0], [2.0, 0.0], [2.0, 0.9], [1.9, 1.0], [0.0, 1.0]],
+            &[
+                [0.0, 0.0],
+                [2.0, 0.0],
+                [2.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 0.5],
+                [0.0, 0.5],
+            ],
+            &[[1.0, 0.0], [2.0, 0.5], [1.0, 1.0], [0.0, 0.5]],
+            // Along two borders and back.
+            &[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 0.0]],
+        ] {
+            assert_eq!(of(other), None, "{other:?}");
+        }
     }
 
     /// The scene passes its view tolerance: zoomed in on a curved trimmed face, the
