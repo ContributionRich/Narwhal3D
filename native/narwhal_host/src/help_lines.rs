@@ -209,6 +209,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshBooleanDifference", "Subtract closed meshes from others. Select what to subtract FROM, press Enter, then what to subtract WITH, press Enter. DeleteInput=Yes|No."),
     ("MeshBooleanIntersection", "Keep only the common volume of closed meshes. Select the first set, press Enter, then the second set, press Enter. DeleteInput=Yes|No."),
     ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). With mesh vertices Ctrl+Shift picked (click or window), only those weld."),
+    ("PolylineOnMesh", "Draw a polyline through points on a mesh; between picks it follows the mesh surface."),
+    ("MeshSplit", "Split meshes along their intersection with cutting meshes; each piece is its own mesh."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
     ("MeshOutline", "Draw the outline of meshes, surfaces and polysurfaces in the active parallel view as closed polylines on its construction plane."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),

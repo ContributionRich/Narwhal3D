@@ -1466,6 +1466,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CollapseMeshVertex",
     "CollapseMeshEdge",
     "ExtractRenderMesh",
+    // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
+    "PolylineOnMesh",
+    "MeshSplit",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
     "Repeat",
     "SystemInfo",
@@ -1750,6 +1753,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
     "meshbooleanunion",
     "weldvertices",
+    "polylineonmesh",
+    "meshsplit",
     "repeat",
     "systeminfo",
     "aboutnarwhal3d",
