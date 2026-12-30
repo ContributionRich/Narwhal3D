@@ -4,8 +4,8 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::{
-    build, geometry_core_available, geometry_facts, Document, Id, Master, DOCUMENT_FORM_KEY,
-    MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY, REPRESENTATION_KEY,
+    brep_signed_volume, build, geometry_core_available, geometry_facts, testing, Document, Id,
+    Master, DOCUMENT_FORM_KEY, MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY, REPRESENTATION_KEY,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -821,4 +821,57 @@ fn trimmed_plane_faces_import_as_exact_planes() {
     let v = m.summary["volume"].as_f64().unwrap();
     let want = (100.0 - std::f64::consts::PI * r * r) * 3.0;
     assert!(((v - want) / want).abs() < 1e-9, "volume {v} vs {want}");
+}
+
+/// ShrinkTrimmedSrfToEdge on a strip of a cylinder whose document surface reaches further than
+/// its trims: the surface is cut, the strip is a CYLINDER as before and its size stays.
+#[test]
+fn a_cylinder_strip_shrunk_to_its_edges_stays_a_cylinder() {
+    if !ready() {
+        return;
+    }
+    let strip = replay(
+        r#"{"kind":"boolean","op":"INTERSECTION","a":{"kind":"cylinder","radius":3,"height":5},"b":{"kind":"box","dx":9,"dy":9,"dz":9}}"#,
+    );
+    let mut doc = Document::new().unwrap();
+    let mut object = doc
+        .object_from_master(Master::measure(strip).unwrap(), doc.current_layer(), None)
+        .unwrap();
+    let key = object.geometry.user_string(MASTER_KEY).unwrap().to_owned();
+    let id = object.id;
+    let put = |doc: &mut Document, o| {
+        let mut t = doc.begin("put");
+        if t.document().object(id).is_some() {
+            t.replace_object(o).unwrap();
+        } else {
+            t.add_object(o).unwrap();
+        }
+        assert!(t.commit());
+    };
+    put(&mut doc, object.clone());
+    let exact = doc.geometry_archive(id).unwrap();
+    let volume = brep_signed_volume(&exact).unwrap();
+    let both = [true, true];
+    assert!(doc
+        .object_with_surfaces_shrunk_to_edges(id, both)
+        .unwrap()
+        .is_none());
+    let long = testing::extended_surfaces(&exact, 0.25).unwrap();
+    let long = doc.new_object(long, doc.current_layer()).unwrap();
+    object.geometry = doc
+        .object_with_geometry_user_string(&long, MASTER_KEY, Some(&key))
+        .unwrap()
+        .geometry;
+    put(&mut doc, object);
+    let made = doc.object_with_surfaces_shrunk_to_edges(id, both).unwrap();
+    let (shrunk, n) = made.unwrap();
+    assert_eq!(n, 5, "every face");
+    let types = &shrunk.master.as_ref().unwrap().summary["face_types"];
+    assert_eq!(*types, serde_json::json!({"CYLINDER": 1, "PLANE": 4}));
+    assert_eq!(shrunk.geometry.user_string(MASTER_KEY), Some(key.as_str()));
+    put(&mut doc, shrunk);
+    let now = brep_signed_volume(&doc.geometry_archive(id).unwrap()).unwrap();
+    assert!((now - volume).abs() < 1e-9 * volume, "{now} {volume}");
+    let left = doc.object_with_surfaces_shrunk_to_edges(id, both).unwrap();
+    assert!(left.is_none(), "nothing is left to shrink");
 }

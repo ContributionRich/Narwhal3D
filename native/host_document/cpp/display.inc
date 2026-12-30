@@ -386,6 +386,90 @@ extern "C" uint8_t* nhd_brep_shrink_surfaces_v1(const uint8_t* bytes, size_t n, 
     return r;
 }
 
+// Widens [lo, hi] to the reach of coordinate `axis` of a Bezier span, never short of it and at
+// most about `eps` past it: a span whose control points stay inside is done, else it is halved.
+static void bezier_reach(const ON_BezierCurve& c, int axis, double eps, int depth, double& lo, double& hi) {
+    double a = ON_DBL_MAX, b = -ON_DBL_MAX;
+    for (int i = 0; i < c.CVCount(); ++i) {
+        const double w = c.IsRational() ? c.CV(i)[c.Dimension()] : 1.0;
+        if (!(w > 0.0)) throw std::runtime_error("not implemented yet: a trim with a weight that is not positive");
+        const double x = c.CV(i)[axis] / w;
+        a = std::min(a, x); b = std::max(b, x);
+    }
+    if (a >= lo && b <= hi) return;
+    ON_BezierCurve l, r;
+    if ((a >= lo - eps && b <= hi + eps) || depth == 0 || !c.Split(0.5, l, r)) {
+        lo = std::min(lo, a); hi = std::max(hi, b);
+        return;
+    }
+    const double m = l.PointAt(1.0)[axis];
+    lo = std::min(lo, m); hi = std::max(hi, m);
+    bezier_reach(l, axis, eps, depth - 1, lo, hi);
+    bezier_reach(r, axis, eps, depth - 1, lo, hi);
+}
+
+// ShrinkTrimmedSrfToEdge: as nhd_brep_shrink_surfaces_v1, but every surface is cut at the
+// parameter bounds of its outer trims themselves, and only in the `directions` asked for
+// (1: U, 2: V). A side within 1e-9 of the domain's length of its bound stays.
+extern "C" uint8_t* nhd_brep_shrink_to_edge_v1(const uint8_t* bytes, size_t n, uint32_t directions, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_Brep* b = ON_Brep::Cast(g.get());
+        Out o;
+        uint32_t shrunk = 0;
+        const bool solid = b && b->IsSolid();
+        for (int fi = 0; b && fi < b->m_F.Count(); ++fi) {
+            ON_BrepFace& face = b->m_F[fi];
+            const ON_Surface* old = face.SurfaceOf();
+            if (!old) throw std::runtime_error("a face without a surface");
+            std::vector<ON_BezierCurve> spans;
+            for (int k = 0; k < face.m_li.Count(); ++k) {
+                const ON_BrepLoop& loop = b->m_L[face.m_li[k]];
+                for (int t = 0; loop.m_type == ON_BrepLoop::outer && t < loop.m_ti.Count(); ++t) {
+                    ON_NurbsCurve c;
+                    if (b->m_T[loop.m_ti[t]].GetNurbForm(c) <= 0) throw std::runtime_error("not implemented yet: a trim without a NURBS form");
+                    ON_BezierCurve span;
+                    for (int s = 0; s <= c.CVCount() - c.Order(); ++s) if (c.ConvertSpanToBezier(s, span)) spans.push_back(span);
+                }
+            }
+            if (spans.empty()) continue;
+            std::unique_ptr<ON_Surface> cut;
+            for (int dir = 0; dir < 2; ++dir) {
+                if (!(directions & (1u << dir))) continue;
+                const ON_Interval d = old->Domain(dir);
+                double lo = ON_DBL_MAX, hi = -ON_DBL_MAX;
+                for (const auto& s : spans) for (double at : {0.0, 1.0}) {
+                    const double x = s.PointAt(at)[dir];
+                    lo = std::min(lo, x); hi = std::max(hi, x);
+                }
+                for (const auto& s : spans) bezier_reach(s, dir, 1e-13 * d.Length(), 40, lo, hi);
+                const double slack = 1e-9 * d.Length();
+                if (lo - d[0] <= slack) lo = d[0];
+                if (d[1] - hi <= slack) hi = d[1];
+                if (lo == d[0] && hi == d[1]) continue;
+                if (!cut) cut.reset(old->DuplicateSurface());
+                if (!cut || !cut->Trim(dir, ON_Interval(lo, hi))) throw std::runtime_error("openNURBS cannot cut one of its surfaces");
+            }
+            if (!cut) continue;
+            face.m_si = b->AddSurface(cut.release());
+            face.SetProxySurface(b->m_S[face.m_si]);
+            face.ClearBoundingBox();
+            b->SetTrimIsoFlags(face);
+            ++shrunk;
+        }
+        if (shrunk > 0) {
+            b->Compact();
+            b->DestroyMesh(ON::any_mesh);
+            if (!b->IsValid() || b->IsSolid() != solid) throw std::runtime_error("its surfaces cannot be shrunk without changing it");
+        }
+        o.u32(shrunk);
+        if (shrunk > 0) { const Bytes a = archive_of(*b); o.bytes(a.data(), a.size()); }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // DivideAlongCreases: a grid of surfaces that meet along whole sides as ONE brep, the shared
 // sides as shared edges. `plan`: u32 count in U, in V, closed in U, in V, turned over; then
 // [u32 length, archive] per surface, those along V together. The surfaces are kept as given.

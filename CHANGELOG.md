@@ -31,6 +31,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Options:** RailRevolve's Enter takes the CPlane Z axis; CurveBoolean offers DeleteInput None/All; MergeSrf has Roundness and a tolerance floor; Stretch takes Length=, Bend takes Angle=, and a preselected Symmetry curve joins at its start.
 - **PDF Pictures on Windows.** Placing a PDF page as a Picture now works on Windows as it does on Linux and macOS: the Windows build ships its own PDF renderer (with its licences and source) and runs it inside a resource-limited Windows job. PDF Picture images were also stored under a folder relative to the working directory on Windows; they now go in your local application data folder.
 - **Extend:** one smart command for curves and surfaces — `Extend` on a selected surface takes the surface branch (`ExtendSrf` stays as its alias), rectangularly trimmed single faces (e.g. from PlanarSrf) can be extended, and a surface edge shows three pull points (middle and both corners): pulling a corner tapers the extension to nothing at the far corner.
+- **ShrinkTrimmedSrfToEdge (native host):** the surfaces under the trimmed faces of the selected surfaces and polysurfaces are cut back exactly to the bounds of their trims, in U, in V or in both (`Direction`). Trims, edges and face types stay as they are, and it is one Undo step. A surface that ends at its trims already is reported as having nothing to shrink.
 
 ## 0.5.1
 

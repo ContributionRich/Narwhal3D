@@ -661,6 +661,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Create Directly or from Curves", "srfcontrolptgrid", "Surface from Control Point Grid"),
     ("Surface", "Modify and Close", "joinedge", "Join Edge"),
     ("Surface", "Surface Edit Tools", "makeuniformuv", "Make Uniform UV"),
+    ("Surface", "Surface Edit Tools", "shrinktrimmedsrftoedge", "Shrink Trimmed Surface to Edge"),
     ("Solid", "Create and Edit", "copyhole", "Copy Hole"),
     ("Solid", "Create and Edit", "mirrorhole", "Mirror Hole"),
     ("Solid", "Create and Edit", "mergeedge", "Merge Edge"),

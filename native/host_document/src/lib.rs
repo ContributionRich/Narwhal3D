@@ -1918,6 +1918,25 @@ impl Document {
     /// dropped: it would rebuild the old surfaces. An object that has display triangles only
     /// is refused. Commit with `Transaction::replace_object` for one Undo.
     pub fn object_with_shrunk_surfaces(&self, id: Id) -> Result<Option<(Object, u32)>> {
+        let source = self.shrinkable(id)?;
+        self.with_shrunk(source, ffi::brep_shrink_surfaces, false)
+    }
+
+    /// ShrinkTrimmedSrfToEdge: as [`Self::object_with_shrunk_surfaces`], but the surfaces are
+    /// cut exactly at the parameter bounds of the faces' outer trims, and only in `u`, in `v`
+    /// or in both. A master whose face types the new form would lose (its analytic surfaces
+    /// have no bounds of their own to cut, but are NURBS in the document) stays as it is.
+    pub fn object_with_surfaces_shrunk_to_edges(
+        &self,
+        id: Id,
+        [u, v]: [bool; 2],
+    ) -> Result<Option<(Object, u32)>> {
+        let directions = u32::from(u) | u32::from(v) << 1;
+        let source = self.shrinkable(id)?;
+        self.with_shrunk(source, |b| ffi::brep_shrink_to_edge(b, directions), true)
+    }
+
+    fn shrinkable(&self, id: Id) -> Result<&Object> {
         let source = self
             .objects
             .get(&id)
@@ -1927,7 +1946,17 @@ impl Document {
                 "not implemented yet: shrinking a solid that has no exact openNURBS form",
             ));
         }
-        let out = ffi::brep_shrink_surfaces(&self.geometry_archive(id)?)?;
+        Ok(source)
+    }
+
+    /// `source` with what `shrink` makes of its archive: `[u32 faces shrunk][archive]`.
+    fn with_shrunk(
+        &self,
+        source: &Object,
+        shrink: impl Fn(&[u8]) -> Result<Vec<u8>>,
+        keep_types: bool,
+    ) -> Result<Option<(Object, u32)>> {
+        let out = shrink(&self.geometry_archive(source.id)?)?;
         let (count, archive) = out
             .split_first_chunk()
             .ok_or_else(|| Error::new("the shrunk object cannot be read"))?;
@@ -1940,12 +1969,16 @@ impl Document {
             bytes = ffi::set_user_string(&bytes, RECIPE_KEY, None)?.into();
         }
         let mut object = source.clone();
-        if source.master.is_some() {
+        if let Some(old) = &source.master {
             let nhf = ffi::nhf_topology(&bytes)?;
             let shape = occt::exact_shape_from_nhf2(&nhf, self.units().1)?;
-            object.master = Some(Master::measure(shape.into())?);
-            let key = Id::new_random().to_uuid_string();
-            bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+            let new = Master::measure(shape.into())?;
+            let types = |m: &Master| m.summary.get("face_types").cloned();
+            if !keep_types || types(&new) == types(old) {
+                object.master = Some(new);
+                let key = Id::new_random().to_uuid_string();
+                bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+            }
         }
         object.geometry = geometry_from(bytes)?;
         Ok(Some((object, count)))

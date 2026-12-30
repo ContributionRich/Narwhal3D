@@ -365,6 +365,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ShowPt", "Show the control points hidden by HidePt."),
     ("ShowSelected", "Show the selected hidden objects."),
     ("ShrinkTrimmedSrf", "Cut the surfaces under trimmed faces back to just outside the trims."),
+    ("ShrinkTrimmedSrfToEdge", "Cut the surfaces under trimmed faces back to their trims in U, V or both."),
     ("Silhouette", "Create exact outline curves of surfaces and polysurfaces for the active parallel view."),
     ("SimplifyCrv", "Replace curve pieces that are truly lines or arcs with exact lines and arcs."),
     ("Slab", "Make a solid slab of a typed width and height beside a line or polyline (mitred corners)."),
