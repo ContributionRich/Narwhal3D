@@ -108,6 +108,7 @@ mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
+mod offset_on_srf;
 mod orient_cam;
 mod parts;
 mod pick_constraint;
@@ -1122,7 +1123,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 312] = [
+pub const HOST_RUN_COMMANDS: [&str; 314] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1167,6 +1168,8 @@ pub const HOST_RUN_COMMANDS: [&str; 312] = [
     "CopyHole",
     "MirrorHole",
     "RotateHole",
+    "ArrayHolePolar",
+    "OffsetCrvOnSrf",
     "ExtendDynamic",
     "Convert",
     "ShowDir",
@@ -1500,7 +1503,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 305] = [
+pub const HOST_DISPATCH_KEYS: [&str; 307] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1576,6 +1579,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 305] = [
     "copyhole",
     "mirrorhole",
     "rotatehole",
+    "arrayholepolar",
+    "offsetcrvonsrf",
     "extenddynamic",
     "convert",
     "showdir",

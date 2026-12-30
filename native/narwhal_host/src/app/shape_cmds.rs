@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 36] = [
+pub(super) const NAMES: [&str; 38] = [
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
@@ -54,6 +54,7 @@ pub(super) const NAMES: [&str; 36] = [
     "CopyHole",
     "MirrorHole",
     "RotateHole",
+    "ArrayHolePolar",
     "ShowDir",
     "ShowDirOff",
     "ShowEdges",
@@ -62,6 +63,7 @@ pub(super) const NAMES: [&str; 36] = [
     "Convert",
     "Boss",
     "Fin",
+    "OffsetCrvOnSrf",
     "IntersectSelf",
     "MatchProperties",
     "LineThroughPt",
@@ -69,7 +71,10 @@ pub(super) const NAMES: [&str; 36] = [
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
 fn hole_cmd(name: &str) -> bool {
-    matches!(name, "MoveHole" | "CopyHole" | "MirrorHole" | "RotateHole")
+    matches!(
+        name,
+        "MoveHole" | "CopyHole" | "MirrorHole" | "RotateHole" | "ArrayHolePolar"
+    )
 }
 
 /// ExtractCurvatureGraph / CreateUVCrv (`graph_uv`): pick objects, then they run.
@@ -146,6 +151,7 @@ pub(super) struct Sticky {
     along: super::crv_along::Sticky,
     boss: super::boss::Sticky,
     fin: super::fin::Sticky,
+    offset_srf: super::offset_on_srf::Sticky,
     matchp: super::match_props::Sticky,
     pub(super) step: super::step_cmds::Sticky,
 }
@@ -162,6 +168,7 @@ impl Default for Sticky {
             along: Default::default(),
             boss: Default::default(),
             fin: Default::default(),
+            offset_srf: Default::default(),
             // OURS: every MatchProperties toggle on.
             matchp: [true; 8],
             step: Default::default(),
@@ -574,6 +581,13 @@ impl App {
                 "Select curves on a surface for the fins. Press Enter when done".to_string()
             }
             ("Fin", Stage::Solid) => "Select the surface the curves lie on".to_string(),
+            ("OffsetCrvOnSrf", Stage::Objects) => {
+                "Select curves on a surface to offset. Press Enter when done".to_string()
+            }
+            ("OffsetCrvOnSrf", Stage::Solid) => "Select the surface the curves lie on".to_string(),
+            ("OffsetCrvOnSrf", Stage::Height) => {
+                super::offset_on_srf::prompt(&self.shapec_sticky.offset_srf)
+            }
             (_, Stage::Height) => super::fin::prompt(&self.shapec_sticky.fin),
             ("IntersectSelf", Stage::Objects) => {
                 "Select curves to intersect with themselves. Press Enter when done".to_string()
@@ -1030,6 +1044,22 @@ impl App {
             Stage::Solid if !word.is_empty() && matches!(name, "Boss" | "MatchProperties") => {
                 self.shapec_own_option(name, word)
             }
+            Stage::Height if name == "OffsetCrvOnSrf" => {
+                use super::offset_on_srf::{input, Input};
+                match input(word, &mut self.shapec_sticky.offset_srf) {
+                    Ok(Input::Distance(d)) => self.offset_srf_run(Some(d), None),
+                    Ok(Input::Side(p)) => self.offset_srf_run(None, Some(p)),
+                    Ok(Input::Again) => {
+                        self.shapec_ask();
+                        quiet()
+                    }
+                    Err(e) => {
+                        self.hud.cmd.message(e);
+                        self.shapec_ask();
+                        quiet()
+                    }
+                }
+            }
             Stage::Height => match super::fin::input(word, &mut self.shapec_sticky.fin) {
                 Ok(Some(h)) => self.fin_run(h),
                 Ok(None) => {
@@ -1147,7 +1177,10 @@ impl App {
                     if r.name == "ExtrudeCrvAlongCrv" {
                         return self.crv_along_path(id, Some((x, y)));
                     }
-                    if matches!(r.name, "Boss" | "Fin" | "MatchProperties") {
+                    if matches!(
+                        r.name,
+                        "Boss" | "Fin" | "OffsetCrvOnSrf" | "MatchProperties"
+                    ) {
                         return self.shapec_solid_picked(id);
                     }
                     r.solid = Some(id);
@@ -1199,6 +1232,17 @@ impl App {
                 None => Changed::default(),
             },
             Stage::Step => self.step_click(x, y),
+            Stage::Height
+                if self
+                    .shapec
+                    .as_ref()
+                    .is_some_and(|r| r.name == "OffsetCrvOnSrf") =>
+            {
+                match self.snapped(x, y) {
+                    Some(p) => self.offset_srf_run(None, Some(p.point)),
+                    None => Changed::default(),
+                }
+            }
             Stage::Radius | Stage::Fit | Stage::Height => Changed::default(),
         }
     }
@@ -1549,7 +1593,7 @@ impl App {
         r.solid = Some(id.clone());
         match r.name {
             "Boss" => self.boss_run(),
-            "Fin" => {
+            "Fin" | "OffsetCrvOnSrf" => {
                 r.stage = Stage::Height;
                 self.shapec_ask();
                 quiet()
@@ -1663,6 +1707,87 @@ impl App {
                 true,
             ),
             Err(e) => self.shapec_end(format!("Fin: {e}"), false),
+        }
+    }
+
+    /// OffsetCrvOnSrf (#1638): the offsets by signed `distance` (or the sticky distance
+    /// toward `side`), BothSides making both; added as ONE Undo step, the route of each
+    /// (exact, or the named approximation with its deviation) reported.
+    fn offset_srf_run(&mut self, distance: Option<f64>, side: Option<P3>) -> Changed {
+        use super::offset_on_srf::{offset_on_surface, side_distance, Route};
+        let Some(r) = self.shapec.as_ref() else {
+            return Changed::default();
+        };
+        let (curves, surface) = (r.picked.clone(), r.solid.clone().unwrap_or_default());
+        let sticky = self.shapec_sticky.offset_srf;
+        let made = (|| -> Result<(Vec<Geometry>, Vec<String>, Option<hd::Id>), String> {
+            let o = self.shapec_object(&surface).ok_or("the surface is gone")?;
+            let sid = hd::Id(o.id);
+            let a = self.history.authority.as_ref().ok_or("no document")?;
+            let bytes = a
+                .doc
+                .exact_shape_of(sid)
+                .map_err(|e| format!("the surface has no exact shape ({})", e.message()))?;
+            let src = crate::exact::Source::Master(bytes.to_vec());
+            let (lo, hi) = crate::exact::tight_bounds(&src)?;
+            let size = len(sub(hi, lo));
+            let mut frame = |q: P3| -> Result<(P3, P3), String> {
+                match crate::exact::nearest_face_frame(&bytes, q)? {
+                    Some([foot, _, _, n]) => Ok((foot, n)),
+                    None => Err("the picked object is not a surface".into()),
+                }
+            };
+            let (mut out, mut lines, mut layer) = (Vec::new(), Vec::new(), None);
+            for n in &curves {
+                let c = match self.shapec_object(n).map(|o| (&o.geometry, o.id)) {
+                    Some((Geometry::Curve(c), id)) => {
+                        layer = layer.or_else(|| self.layer_id_of(hd::Id(id)));
+                        c.clone()
+                    }
+                    Some(_) => return Err(format!("{n}: not a curve")),
+                    None => return Err(format!("{n}: no longer in the document")),
+                };
+                let d = match (distance, side) {
+                    (Some(d), _) => d,
+                    (None, Some(p)) => side_distance(&c, sticky.distance, p, size, &mut frame)?,
+                    _ => sticky.distance,
+                };
+                let ds = if sticky.both { vec![d, -d] } else { vec![d] };
+                for d in ds {
+                    let (g, route) = offset_on_surface(&c, d, size, &mut frame)?;
+                    if let Route::Approx(dev) = route {
+                        lines.push(format!(
+                            "OffsetCrvOnSrf: approx (geodesic fit), deviation {dev:.3e}"
+                        ));
+                    }
+                    out.push(Geometry::Curve(g));
+                }
+            }
+            Ok((out, lines, layer))
+        })();
+        let (geoms, lines, layer) = match made {
+            Ok(m) => m,
+            Err(e) => return self.shapec_end(format!("OffsetCrvOnSrf: {e}"), false),
+        };
+        for l in lines {
+            self.hud.cmd.message(l);
+        }
+        let k = geoms.len();
+        let attrs = self.history.named("OffsetCrvOnSrf", vec![layer; k]);
+        self.history.set_new_attrs(attrs, Vec::new());
+        let done = self
+            .history
+            .add_all(&mut self.scene.doc, geoms, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        match done {
+            Ok(_) => self.shapec_end(
+                format!(
+                    "OffsetCrvOnSrf: {k} offset curve{} made",
+                    if k == 1 { "" } else { "s" }
+                ),
+                true,
+            ),
+            Err(e) => self.shapec_end(format!("OffsetCrvOnSrf: {e}"), false),
         }
     }
 
@@ -1929,6 +2054,7 @@ impl App {
             "CopyHole" => HostCmd::CopyHole,
             "MirrorHole" => HostCmd::MirrorHole,
             "RotateHole" => HostCmd::RotateHole,
+            "ArrayHolePolar" => HostCmd::ArrayHolePolar,
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,
@@ -2384,6 +2510,121 @@ mod tests {
             Geometry::Brep { faces, .. } => faces[0].clone(),
             g => panic!("{g:?}"),
         }
+    }
+
+    #[cfg(feature = "exact")]
+    fn offset_on(a: &mut App, surface: Geometry, curve: NurbsCurve, answer: &str) -> String {
+        let s = put(a, surface);
+        let c = put(a, Geometry::Curve(curve));
+        select(a, &[&c]);
+        typed(a, "OffsetCrvOnSrf\n");
+        let k = a.pick_object_named_for_test(&s);
+        a.shapec_pick_solid_for_test(k);
+        typed(a, answer);
+        last(a)
+    }
+
+    #[cfg(feature = "exact")]
+    fn curve_cvs(g: &Geometry) -> Vec<P3> {
+        match g {
+            Geometry::Curve(c) => c
+                .cvs
+                .chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect(),
+            g => panic!("{g:?}"),
+        }
+    }
+
+    /// OffsetCrvOnSrf (#1638): a line on a plane offset 2 -> the exact parallel line at
+    /// distance 2 in the plane; BothSides adds two; ONE Undo step each.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn offset_crv_on_srf_on_a_plane_is_the_exact_parallel_line() {
+        let plane = || {
+            Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"extrusion","profile":{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0]]},"dir":[0,20,0],"both":false,"solid":false}"#.into(),
+        ))
+        };
+        let line = crate::geom::polyline(&[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+        let mut a = app();
+        let n = a.scene.doc.objects.len();
+        assert_eq!(
+            offset_on(&mut a, plane(), line.clone(), "2\n"),
+            "OffsetCrvOnSrf: 1 offset curve made"
+        );
+        assert_eq!(a.scene.doc.objects.len(), n + 3);
+        let p = curve_cvs(&a.scene.doc.objects.last().unwrap().geometry);
+        assert_eq!(p.len(), 2);
+        assert!(
+            p.iter()
+                .all(|q| q[2].abs() < 1e-12 && (q[1].abs() - 2.0).abs() < 1e-12),
+            "{p:?}"
+        );
+        assert_eq!((p[0][0], p[1][0]), (0.0, 4.0));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), n + 2, "ONE Undo step");
+
+        let mut b = app();
+        let n = b.scene.doc.objects.len();
+        assert_eq!(
+            offset_on(&mut b, plane(), line, "BothSides=Yes\n2\n"),
+            "OffsetCrvOnSrf: 2 offset curves made"
+        );
+        assert_eq!(b.scene.doc.objects.len(), n + 4);
+        let ys: Vec<f64> = b.scene.doc.objects[n + 2..]
+            .iter()
+            .map(|o| curve_cvs(&o.geometry)[0][1])
+            .collect();
+        assert!(ys.contains(&2.0) && ys.contains(&-2.0), "{ys:?}");
+        typed(&mut b, "Undo\n");
+        assert_eq!(b.scene.doc.objects.len(), n + 2, "both in ONE Undo step");
+    }
+
+    /// The circle isocurve at z = 2 of a cylinder offset 3 along the axis -> the exact
+    /// isocurve at z = 5 or -1 (the side by the surface normal); off the edge is refused.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn offset_crv_on_srf_moves_a_cylinder_isocurve_exactly() {
+        let cyl = || {
+            Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"extrusion","profile":{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":5},"dir":[0,0,10],"both":false,"solid":false}"#.into(),
+        ))
+        };
+        let iso = circle([0.0, 0.0, 2.0], 5.0);
+        let mut a = app();
+        // A point above the curve chooses the +z side at distance 3.
+        let msg = offset_on(&mut a, cyl(), iso.clone(), "3\n");
+        // The side of a plain distance follows the surface normal; whichever it is, the
+        // other side (z = -1) is past the edge, so one of 3 / -3 succeeds exactly.
+        let msg = if msg == "OffsetCrvOnSrf: 1 offset curve made" {
+            msg
+        } else {
+            assert!(msg.contains("reaches the surface edge"), "{msg}");
+            let mut b = app();
+            let m = offset_on(&mut b, cyl(), iso.clone(), "-3\n");
+            a = b;
+            m
+        };
+        assert_eq!(msg, "OffsetCrvOnSrf: 1 offset curve made");
+        let got = curve_cvs(&a.scene.doc.objects.last().unwrap().geometry);
+        let want = curve_cvs(&Geometry::Curve(iso.clone()));
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert!(
+                (g[0] - w[0]).abs() < 1e-12 && (g[1] - w[1]).abs() < 1e-12,
+                "{g:?}"
+            );
+            assert!((g[2] - 5.0).abs() < 1e-12, "{g:?}");
+        }
+        // The side point picks +z explicitly.
+        let mut c = app();
+        assert_eq!(
+            offset_on(&mut c, cyl(), iso, "5,0,4\n"),
+            "OffsetCrvOnSrf: 1 offset curve made"
+        );
+        let got = curve_cvs(&c.scene.doc.objects.last().unwrap().geometry);
+        assert!(got.iter().all(|g| (g[2] - 3.0).abs() < 1e-12), "{got:?}");
     }
 
     /// A line on the XY plane, height 3, Normal: the vertical 4 x 3 rectangle.
