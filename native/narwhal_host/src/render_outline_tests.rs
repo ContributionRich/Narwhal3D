@@ -109,7 +109,7 @@ fn changed_owners_rebuild_and_shared_edges_match() {
 /// scan exactly: the same vertices in the same order, over groups split across threads.
 #[test]
 fn threaded_silhouettes_are_the_single_threaded_scan() {
-    use super::{silhouette_vertices, silhouettes_into, SILHOUETTE_CHUNK};
+    use super::{silhouette_vertices, silhouettes_into, Rims, SILHOUETTE_CHUNK};
     let mut seed = 12345u32;
     let mut r = move || {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -121,20 +121,20 @@ fn threaded_silhouettes_are_the_single_threaded_scan() {
         centres: [[r(), r(), r()], [r(), r(), r()]],
         crease,
     };
-    let owned: Vec<Vec<OutlineEdge>> = [7, SILHOUETTE_CHUNK * 3 + 5, 1, SILHOUETTE_CHUNK + 9, 0]
+    let owned: Vec<Rims> = [7, SILHOUETTE_CHUNK * 3 + 5, 1, SILHOUETTE_CHUNK + 9, 0]
         .iter()
-        .map(|&n| (0..n).map(|k| edge(k % 11 == 0)).collect())
+        .map(|&n| Rims::new((0..n).map(|k| edge(k % 11 == 0))))
         .collect();
     let groups: Vec<_> = owned
         .iter()
         .enumerate()
-        .map(|(k, e)| (&e[..], [k as f32, 0.5, 0.25, 1.0], k % 2 == 1))
+        .map(|(k, e)| e.group([k as f32, 0.5, 0.25, 1.0], k % 2 == 1))
         .collect();
     for (eye, parallel) in [([3.0, -2.0, 5.0], false), ([0.0; 3], true)] {
         let f = [0.3, -0.8, 0.52];
         let mut want = Vec::new();
-        for &(e, c, lift) in &groups {
-            silhouettes_into(&mut want, e, c, lift, eye, f, parallel);
+        for &(e, p, c, lift) in &groups {
+            silhouettes_into(&mut want, e, p, c, lift, eye, f, parallel);
         }
         let got = silhouette_vertices(&groups, eye, f, parallel);
         assert!(want.len() > 1000, "fixture: silhouettes found");

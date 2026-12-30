@@ -273,3 +273,145 @@ fn an_unchanged_upload_rehulls_no_shadow() {
     a.scene.upload(&dev, &mut fresh);
     assert_eq!(render(&r), render(&fresh));
 }
+
+/// Grids of selected solids: `boxes` boxes then `spheres` spheres.
+fn solids(boxes: usize, spheres: usize) -> App {
+    let mut a = app();
+    for k in 0..boxes + spheres {
+        let (x, y) = ((k % 8) as f64 * 2.5 - 9.0, (k / 8) as f64 * 2.5 - 6.0);
+        let cmd = if k < boxes {
+            format!("Box\n{x},{y},0\n{},{},0\n1\n", x + 1.0, y + 1.0)
+        } else {
+            format!("Sphere\n{x},{y},1\n0.9\n")
+        };
+        typed(&mut a, &cmd);
+    }
+    assert_eq!(a.scene.doc.objects.len(), boxes + spheres);
+    a.scene.selected = (0..(boxes + spheres) as u32).collect();
+    a.sync();
+    a
+}
+
+/// An orbiting Wireframe pane of selected solids (#1599): each frame rebuilds that pane's
+/// silhouettes only, from the edges that can be silhouettes -- a box's flat faces give
+/// none -- re-outlines and re-hulls nothing, and stays inside a frame budget.
+#[test]
+fn an_orbit_frame_searches_only_curved_rims_within_budget() {
+    let Some(dev) = test_device() else { return };
+    const FRAMES: u64 = 60;
+    let orbit = |a: &App| {
+        let mut r = Renderer::new(&dev, viewport_format(&dev));
+        a.scene.upload(&dev, &mut r);
+        let (outlined, hulled) = (r.outline_cache.edge_work, r.hull_cache.hull_work);
+        let mut cam = *a.scene.camera();
+        cam.x0 = 0.0;
+        cam.y0 = 0.0;
+        let t = Offscreen::new(&dev, cam.width as u32, cam.height as u32);
+        let mut times = Vec::new();
+        for _ in 0..FRAMES {
+            cam.orbit(4.0, 0.0);
+            let begun = std::time::Instant::now();
+            r.draw_view(
+                &dev,
+                &cam,
+                Mode::Wireframe,
+                &t.color_view,
+                &t.depth_view,
+                true,
+            );
+            dev.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            times.push(begun.elapsed());
+        }
+        assert_eq!(
+            r.silhouette_builds.get(),
+            FRAMES,
+            "one build per orbit frame"
+        );
+        assert_eq!(r.outline_cache.edge_work, outlined, "an orbit re-outlined");
+        assert_eq!(r.hull_cache.hull_work, hulled, "an orbit re-hulled");
+        times.sort();
+        (r.silhouette_edges.get() / FRAMES, times[times.len() / 2])
+    };
+    // Boxes only: every face is planar, so no edge can turn into a silhouette.
+    let (edges, _) = orbit(&solids(16, 0));
+    assert_eq!(
+        edges, 0,
+        "an orbit searched a box's flat faces for silhouettes"
+    );
+    // Spheres: their rims are searched (in Wireframe and as the selection).
+    let (curved, _) = orbit(&solids(0, 8));
+    assert!(curved > 1000, "fixture: {curved} sphere rim edges a frame");
+    let (_, median) = orbit(&solids(48, 8));
+    // OURS: a generous budget (MEASURED ~1 ms a frame here on a laptop GPU); it fails
+    // when per-frame work grows by orders of magnitude, not on a busy machine.
+    assert!(
+        median < std::time::Duration::from_millis(50),
+        "an orbit frame took {median:?}"
+    );
+}
+
+/// The facing test on the packed planes (`n . c - n . eye`) finds the silhouettes the
+/// direct `n . (c - eye)` test finds.
+#[test]
+fn packed_rim_planes_find_the_direct_silhouettes() {
+    let Some(dev) = test_device() else { return };
+    let a = solids(2, 6);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    // Wireframe's (unlifted) groups: a silhouette's line runs between the edge's ends.
+    let groups: Vec<_> = r
+        .silhouette_groups(true)
+        .into_iter()
+        .filter(|g| !g.3)
+        .collect();
+    assert!(groups.iter().map(|g| g.0.len()).sum::<usize>() > 1000);
+    let key = |p: [f32; 3], q: [f32; 3]| {
+        let k = |v: [f32; 3]| v.map(f32::to_bits);
+        if k(p) < k(q) {
+            (k(p), k(q))
+        } else {
+            (k(q), k(p))
+        }
+    };
+    for (k, parallel) in [(0, false), (1, false), (2, true), (3, false)] {
+        let mut cam = *a.scene.camera();
+        cam.orbit(37.0 * k as f64, 11.0 * k as f64);
+        let (e, o) = (cam.eye(), r.origin);
+        let eye = [0, 1, 2].map(|i| (e[i] - o[i]) as f32);
+        let f = cam.forward().map(|v| v as f32);
+        let got: std::collections::HashSet<_> = silhouette_vertices(&groups, eye, f, parallel)
+            .chunks(AA_LINE_CORNERS.len())
+            .map(|v| key(v[0].pos, v[0].other))
+            .collect();
+        let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+            let d = if parallel {
+                f
+            } else {
+                [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+            };
+            n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+        };
+        let direct: std::collections::HashSet<_> = groups
+            .iter()
+            .flat_map(|g| g.0.iter())
+            .filter(|g| {
+                facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1]) < 0.0
+            })
+            .map(|g| key(g.ends[0], g.ends[1]))
+            .collect();
+        // Rounding may decide an edge lying exactly edge-on either way.
+        let differ = got.symmetric_difference(&direct).count();
+        assert!(
+            differ <= direct.len() / 200 + 1,
+            "view {k}: {differ} of {} silhouette edges differ from the direct test",
+            direct.len()
+        );
+        assert!(
+            direct.len() > 10,
+            "fixture: view {k} shows {} silhouette edges",
+            direct.len()
+        );
+    }
+}

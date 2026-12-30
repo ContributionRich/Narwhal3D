@@ -2,7 +2,13 @@
 //! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe|rendered|ghosted|x-ray|technical|pen|artistic]
 //!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
 //!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
-//!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize] [--bare]`
+//!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize] [--bare]
+//!               [--orbit-frames N]`
+//!
+//! `--orbit-frames N` profiles a view orbit in the window (#1599): each presented frame
+//! turns the active view as a right-button drag of [`ORBIT_STEP_PX`] would, N times, then
+//! prints the time between presented frames (`orbit frames=N median=... p95=... max=...`)
+//! and closes. Run it with `NW_FRAME_LOG=1` for the per-frame breakdown.
 //!
 //! `--bare` leaves out the application chrome (menus, toolbars, side panels) and keeps
 //! only the command line and status bar below the viewports.
@@ -45,6 +51,65 @@ struct Args {
     solids: Vec<narwhal_host::exact::Source>,
     maximize: bool,
     bare: bool,
+    orbit_frames: Option<u32>,
+}
+
+/// OURS: the pointer travel per frame of `--orbit-frames` (a brisk right-button drag).
+const ORBIT_STEP_PX: f64 = 4.0;
+
+/// Frames of `--orbit-frames` left out of its figures (the first frames build pipelines,
+/// buffers and the scene cache).
+const ORBIT_WARMUP: usize = 10;
+
+/// The pointer shape last given to the window: a shape is set only when it changes.
+/// Setting it on every motion asked the window system for a cursor update per event
+/// (on macOS each one invalidates the window's cursor rectangles), during every orbit
+/// drag (OURS, #1599).
+#[derive(Default)]
+struct ShownShape(Option<narwhal_host::app::PointerShape>);
+
+impl ShownShape {
+    /// `shape` when the window must be given it (it differs from the one shown).
+    fn change(
+        &mut self,
+        shape: narwhal_host::app::PointerShape,
+    ) -> Option<narwhal_host::app::PointerShape> {
+        (self.0 != Some(shape)).then(|| {
+            self.0 = Some(shape);
+            shape
+        })
+    }
+}
+
+/// A running `--orbit-frames` profile: frames still to turn, and the gaps between the
+/// frames presented so far.
+struct OrbitRun {
+    left: u32,
+    last: Option<Instant>,
+    gaps: Vec<std::time::Duration>,
+}
+
+impl OrbitRun {
+    /// `frames=N median=<ms> p95=<ms> max=<ms>` over the gaps after the warm-up.
+    fn summary(&self) -> String {
+        let mut t: Vec<f64> = self
+            .gaps
+            .iter()
+            .skip(ORBIT_WARMUP)
+            .map(|d| d.as_secs_f64() * 1e3)
+            .collect();
+        t.sort_by(f64::total_cmp);
+        let at = |q: usize| t.get((t.len() * q / 100).min(t.len().saturating_sub(1)));
+        match (at(50), at(95), t.last()) {
+            (Some(m), Some(p), Some(x)) => {
+                format!(
+                    "frames={} median={m:.2}ms p95={p:.2}ms max={x:.2}ms",
+                    t.len()
+                )
+            }
+            _ => format!("frames={} (too few to measure)", t.len()),
+        }
+    }
 }
 
 enum Ev {
@@ -118,6 +183,7 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
         fixture: None,
         events: Vec::new(),
         exit_after: None,
+        orbit_frames: None,
         solids: Vec::new(),
         maximize: false,
         bare: false,
@@ -204,6 +270,9 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
                 let f = value()?;
                 let bytes = std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
                 a.solids.push(narwhal_host::exact::Source::Master(bytes));
+            }
+            "--orbit-frames" => {
+                a.orbit_frames = Some(value()?.parse().map_err(|_| "bad --orbit-frames")?)
             }
             "--frames" => a.frames = value()?.parse().map_err(|_| "bad --frames")?,
             "--write-fixture" => a.fixture = Some(value()?.into()),
@@ -543,6 +612,9 @@ mod window {
         started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
+        /// `--orbit-frames`: the orbit being profiled.
+        orbit: Option<OrbitRun>,
+        shape: ShownShape,
         size: (u32, u32),
         size_given: bool,
         presented: u32,
@@ -1304,15 +1376,16 @@ mod window {
                         // RT-04: resize shapes over / while dragging a viewport divider.
                         use narwhal_host::app::PointerShape as P;
                         use winit::window::CursorIcon as C;
-                        live.window.set_cursor(
-                            match self.app.pointer_shape(position.x, position.y) {
+                        let shape = self.app.pointer_shape(position.x, position.y);
+                        if let Some(shape) = self.shape.change(shape) {
+                            live.window.set_cursor(match shape {
                                 P::Crosshair => C::Crosshair,
                                 P::ResizeColumns => C::ColResize,
                                 P::ResizeRows => C::RowResize,
                                 P::ResizeAll => C::Move,
                                 P::Default => C::Default,
-                            },
-                        );
+                            });
+                        }
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
@@ -1393,6 +1466,36 @@ mod window {
                 }
                 WindowEvent::RedrawRequested => {
                     self.redraw();
+                    let settling = self.app.scene.exact_busy();
+                    if let (Some(live), Some(o)) = (&self.live, &self.orbit) {
+                        if settling && o.last.is_none() {
+                            // Exact solids still tessellating: orbit what they show.
+                            live.window.request_redraw();
+                        }
+                    }
+                    if let Some(o) = self
+                        .orbit
+                        .as_mut()
+                        .filter(|o| !settling || o.last.is_some())
+                    {
+                        let now = Instant::now();
+                        if let Some(last) = o.last.replace(now) {
+                            o.gaps.push(now - last);
+                        }
+                        if o.left == 0 {
+                            println!("orbit {}", o.summary());
+                            el.exit();
+                            return;
+                        }
+                        o.left -= 1;
+                        let c = self.app.nav_drag(
+                            narwhal_host::buttons::Button::Right,
+                            ORBIT_STEP_PX,
+                            0.0,
+                            0,
+                        );
+                        self.apply(c);
+                    }
                     if let (Some(n), Some(live)) = (self.exit_after, &self.live) {
                         if self.presented >= n {
                             let c = &live.config;
@@ -1498,6 +1601,12 @@ mod window {
             started: Instant::now(),
             error: None,
             exit_after: args.exit_after,
+            orbit: args.orbit_frames.map(|left| OrbitRun {
+                left,
+                last: None,
+                gaps: Vec::new(),
+            }),
+            shape: ShownShape::default(),
             size: args.size,
             size_given: args.size_given,
             presented: 0,
@@ -1703,6 +1812,51 @@ fn open_url(url: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .spawn()
         .is_ok()
+}
+
+#[cfg(test)]
+mod orbit_tests {
+    use super::*;
+    use narwhal_host::app::PointerShape as P;
+
+    /// The window is given a pointer shape once per change, not once per motion.
+    #[test]
+    fn the_pointer_shape_is_set_only_when_it_changes() {
+        let mut shown = ShownShape::default();
+        assert_eq!(
+            shown.change(P::Default),
+            Some(P::Default),
+            "the first is set"
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                shown.change(P::Default),
+                None,
+                "an unchanged shape is set again"
+            );
+        }
+        assert_eq!(shown.change(P::Crosshair), Some(P::Crosshair));
+        assert_eq!(shown.change(P::Crosshair), None);
+        assert_eq!(shown.change(P::Default), Some(P::Default));
+    }
+
+    #[test]
+    fn orbit_frames_is_parsed_and_summarised() {
+        let a = parse_from(["--orbit-frames", "300"].map(std::ffi::OsString::from)).unwrap();
+        assert_eq!(a.orbit_frames, Some(300));
+        assert!(parse_from(["--orbit-frames", "x"].map(std::ffi::OsString::from)).is_err());
+        let ms = std::time::Duration::from_millis;
+        let run = OrbitRun {
+            left: 0,
+            last: None,
+            gaps: (0..ORBIT_WARMUP as u64 + 100)
+                .map(|k| ms(k % 100 + 1))
+                .collect(),
+        };
+        let s = run.summary();
+        assert!(s.starts_with("frames=100 "), "{s}");
+        assert!(s.contains("max=100.00ms"), "{s}");
+    }
 }
 
 #[cfg(test)]
