@@ -766,16 +766,19 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "exact")]
     fn front_at(a: &App, p: P3) -> (f64, f64) {
         snap::project(&a.scene.views[2].camera, p).unwrap()
     }
 
+    #[cfg(feature = "exact")]
     fn cylinder(a: &mut App, z: f64) {
         typed(a, &format!("Cylinder\n0,0,{z}\n2\n5\n"));
         a.scene.rebuild();
         a.sync();
     }
 
+    #[cfg(feature = "exact")]
     fn last_recipe(a: &App) -> serde_json::Value {
         let Geometry::Solid(crate::exact::Source::Recipe(s)) =
             &a.scene.doc.objects.last().unwrap().geometry
@@ -787,6 +790,7 @@ mod tests {
 
     /// Extend to a surface EDGE picked by clicking it (cylinder top rim): the edge
     /// is the boundary curve, highlighted while the command runs (#1593).
+    #[cfg(feature = "exact")]
     #[test]
     fn extend_to_a_surface_edge_by_clicking() {
         let mut a = four_views();
@@ -825,6 +829,7 @@ mod tests {
     }
 
     /// ExtrudeCrv whose profile is clicked as a surface edge (cylinder top rim).
+    #[cfg(feature = "exact")]
     #[test]
     fn extrudecrv_profile_is_a_surface_edge_by_clicking() {
         let mut a = four_views();
@@ -847,6 +852,7 @@ mod tests {
 
     /// Loft between two surface edges clicked on two cylinders (#1593 live report:
     /// `Error: {surface}: not a curve`).
+    #[cfg(feature = "exact")]
     #[test]
     fn loft_between_two_surface_edges_by_clicking() {
         let mut a = four_views();
@@ -872,6 +878,7 @@ mod tests {
 
     /// EdgeSrf between two surface edges clicked on two cylinders (#1593: EdgeSrf
     /// only wanted standalone curves, never surface edges).
+    #[cfg(feature = "exact")]
     #[test]
     fn edgesrf_between_two_surface_edges_by_clicking() {
         let mut a = four_views();

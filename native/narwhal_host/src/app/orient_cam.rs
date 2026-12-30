@@ -317,6 +317,7 @@ mod tests {
     /// A cylinder's side seen in Perspective: the view turns to look along the exact
     /// radial normal at the picked point; Flip looks from inside (a solid: the outward normal, whatever side the view was on); the CPlane follows only
     /// with SetConstructionPlane; UndoView takes the view back.
+    #[cfg(feature = "exact")]
     #[test]
     fn orient_camera_to_a_cylinder_looks_along_the_exact_normal() {
         let mut a = app();
