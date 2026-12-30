@@ -388,6 +388,7 @@ fn g(v: f64) -> String {
 }
 
 /// The fillet or chamfer between `a` (picked at `pa`) and `b` (picked at `pb`).
+#[cfg(test)]
 pub(super) fn corner(
     what: &str,
     a: &Face,

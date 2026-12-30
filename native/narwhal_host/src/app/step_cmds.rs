@@ -39,6 +39,8 @@ pub(super) enum Ask {
     Surface,
     CountU,
     CountV,
+    /// ArraySrf Preview: Mode / UNumber / VNumber adjustable, Enter accepts.
+    Preview,
     /// Bounce: ray start, then a point on its direction.
     Start,
     Direction,
@@ -63,6 +65,7 @@ pub(super) struct State {
     up: Option<P3>,
     surface: Option<String>,
     count_u: usize,
+    count_v: usize,
     start: P3,
     curve: Option<(String, NurbsCurve)>,
     at_start: bool,
@@ -79,6 +82,7 @@ impl Default for State {
             up: None,
             surface: None,
             count_u: 0,
+            count_v: 0,
             start: [0.0; 3],
             curve: None,
             at_start: false,
@@ -94,6 +98,9 @@ impl Default for State {
 pub(super) struct Sticky {
     count_u: usize,
     count_v: usize,
+    /// ArraySrf Mode=Isocurve (else UV) and the Preview step.
+    isocurve: bool,
+    preview: bool,
     reflections: usize,
     arrow: f64,
     end_only: bool,
@@ -109,6 +116,9 @@ impl Default for Sticky {
         Self {
             count_u: 3,
             count_v: 3,
+            // OURS: Mode=UV and no Preview step at first.
+            isocurve: false,
+            preview: false,
             reflections: 10,
             arrow: 0.0,
             end_only: false,
@@ -127,6 +137,14 @@ fn yes(b: bool) -> &'static str {
         "Yes"
     } else {
         "No"
+    }
+}
+
+fn mode_word(isocurve: bool) -> &'static str {
+    if isocurve {
+        "Isocurve"
+    } else {
+        "UV"
     }
 }
 
@@ -158,7 +176,17 @@ pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
     let move_opts = || format!("( End={}  Copy={} )", yes(s.end_only), yes(s.copy));
     match st.ask {
-        Ask::Base => "Base point for the objects ( Mode=UV  Preview )".into(),
+        Ask::Base => format!(
+            "Base point for the objects ( Mode={}  Preview={} )",
+            mode_word(s.isocurve),
+            yes(s.preview)
+        ),
+        Ask::Preview => format!(
+            "Press Enter to accept ( Mode={}  UNumber={}  VNumber={} )",
+            mode_word(s.isocurve),
+            st.count_u,
+            st.count_v
+        ),
         Ask::Up => "Up direction for the objects. Press Enter for the CPlane Z axis".into(),
         Ask::Surface => "Select the target surface".into(),
         Ask::CountU => format!("Number in the u direction <{}>:", s.count_u),
@@ -206,6 +234,7 @@ pub(super) fn kind(ask: &Ask) -> StepKind {
     match ask {
         Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => StepKind::Objects,
         Ask::CountU | Ask::CountV => StepKind::Number,
+        Ask::Preview => StepKind::Name,
         _ => StepKind::Point,
     }
 }
@@ -226,13 +255,17 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     match name {
         "ArraySrf" => {
             if is("Mode") {
-                return match value {
-                    Some(v) if v.eq_ignore_ascii_case("UV") => Ok(true),
-                    _ => not_yet("Mode=Isocurve"),
+                s.isocurve = match value {
+                    None => !s.isocurve,
+                    Some(v) if v.eq_ignore_ascii_case("UV") => false,
+                    Some(v) if v.eq_ignore_ascii_case("Isocurve") => true,
+                    Some(_) => return Err("ArraySrf: Mode is UV or Isocurve".into()),
                 };
+                return Ok(true);
             }
-            if is("Preview") {
-                return not_yet("Preview");
+            if is("Preview") && !matches!(ask, Ask::Preview) {
+                s.preview = value.map_or(!s.preview, |v| v.eq_ignore_ascii_case("Yes"));
+                return Ok(true);
             }
         }
         "Bounce" if matches!(ask, Ask::Start) || value.is_some() => {
@@ -404,8 +437,43 @@ impl App {
                     self.step_say(String::new())
                 } else {
                     sticky.count_v = n;
+                    let preview = sticky.preview;
+                    let st = self.step_state().expect("running").1;
+                    st.count_v = n;
+                    if preview {
+                        st.ask = Ask::Preview;
+                        return self.step_say(String::new());
+                    }
                     self.array_srf_run(n)
                 }
+            }
+            Ask::Preview => {
+                if word.is_empty() {
+                    let n = self.step_state().expect("running").1.count_v;
+                    return self.array_srf_run(n);
+                }
+                let (key, value) = split_option(word);
+                let count = value
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| *n >= 1);
+                let st = self.step_state().expect("running").1;
+                let msg =
+                    if key.eq_ignore_ascii_case("UNumber") || key.eq_ignore_ascii_case("VNumber") {
+                        match count {
+                            Some(n) if key.eq_ignore_ascii_case("UNumber") => {
+                                st.count_u = n;
+                                String::new()
+                            }
+                            Some(n) => {
+                                st.count_v = n;
+                                String::new()
+                            }
+                            None => format!("{name}: {key} must be a whole number of 1 or more"),
+                        }
+                    } else {
+                        format!("{name}: {word}: type Mode, UNumber or VNumber, or press Enter")
+                    };
+                self.step_say(msg)
             }
             Ask::EdgePt if word.is_empty() => self.orient_edge_finish(),
             Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => {
@@ -454,7 +522,7 @@ impl App {
                 let near = self.snapped(x, y).map(|s| s.point);
                 self.step_object(id, near)
             }
-            Ask::CountU | Ask::CountV => Changed::default(),
+            Ask::CountU | Ask::CountV | Ask::Preview => Changed::default(),
             _ => match self.snapped(x, y) {
                 Some(p) => self.step_point(p.point),
                 None => Changed::default(),
@@ -580,45 +648,7 @@ impl App {
 
     fn array_srf_make(&mut self, count_v: usize) -> Result<String, String> {
         const CMD: &str = "ArraySrf";
-        let r = self.shapec.as_ref().ok_or("not running")?;
-        let (names, st) = (r.picked.clone(), r.step.clone());
-        let id = st.surface.clone().ok_or("no surface")?;
-        let face = self.step_faces(CMD, &id)?.remove(0);
-        let cplane = self.scene.camera().cplane;
-        let z = match st.up {
-            Some(u) => sg::unit([u[0] - st.base[0], u[1] - st.base[1], u[2] - st.base[2]])
-                .ok_or(format!("{CMD}: the up point is the base point"))?,
-            None => sg::unit(cplane[3]).ok_or(format!("{CMD}: the CPlane has no normal"))?,
-        };
-        let x = sg::unit_across(cplane[1], z)
-            .or_else(|| sg::unit_across(cplane[2], z))
-            .ok_or(format!("{CMD}: the up direction gives no frame"))?;
-        let y = [
-            z[1] * x[2] - z[2] * x[1],
-            z[2] * x[0] - z[0] * x[2],
-            z[0] * x[1] - z[1] * x[0],
-        ];
-        let source = [st.base, x, y, z];
-        let frames = sg::array_frames(&face.surface, st.count_u, count_v)
-            .map_err(|e| format!("{CMD}: {e}"))?;
-        let mut geometry = Vec::new();
-        let mut layers = Vec::new();
-        for t in &frames {
-            let m = sg::frame_map(&source, t);
-            for n in &names {
-                let o = self
-                    .scene
-                    .doc
-                    .objects
-                    .iter()
-                    .find(|o| &o.id_string() == n)
-                    .ok_or(format!("{CMD}: {n} is no longer in the document"))?;
-                let mut g = o.geometry.clone();
-                crate::geom::transform(&mut g, &m).map_err(|e| format!("{CMD}: {n}: {e}"))?;
-                layers.push(self.layer_id_of(hd::Id(o.id)));
-                geometry.push(g);
-            }
-        }
+        let (geometry, layers, count_u) = self.array_srf_copies(count_v)?;
         let k = geometry.len();
         let attrs = layers
             .into_iter()
@@ -638,10 +668,100 @@ impl App {
             )
             .map_err(|e| format!("{CMD}: {e}"))?;
         Ok(format!(
-            "{CMD}: {k} cop{} on a {} x {count_v} grid",
+            "{CMD}: {k} cop{} on a {count_u} x {count_v} grid",
             if k == 1 { "y" } else { "ies" },
-            st.count_u
         ))
+    }
+
+    /// The Preview step's wires (display only): each copy's curves, and a short line
+    /// along each copy's up direction (OURS) so points and solids show where they go.
+    pub(super) fn array_srf_preview(&self) -> Option<Vec<Vec<P3>>> {
+        let r = self.shapec.as_ref()?;
+        if r.name != "ArraySrf" || r.step.ask != Ask::Preview {
+            return None;
+        }
+        let (geometry, _, _) = self.array_srf_copies(r.step.count_v).ok()?;
+        let mut out = Vec::new();
+        for g in &geometry {
+            if let Geometry::Curve(c) = g {
+                out.push(crate::tess::sample_curve(c, 0.0));
+            }
+        }
+        out.extend(self.array_srf_ticks(r.step.count_v).unwrap_or_default());
+        Some(out)
+    }
+
+    fn array_srf_ticks(&self, count_v: usize) -> Result<Vec<Vec<P3>>, String> {
+        let r = self.shapec.as_ref().ok_or("not running")?;
+        let id = r.step.surface.clone().ok_or("no surface")?;
+        let face = self.step_faces("ArraySrf", &id)?.remove(0);
+        let iso = self.shapec_sticky.step.isocurve;
+        let frames = sg::array_frames(&face.surface, r.step.count_u, count_v, iso)?;
+        let size = crate::geom::bounds(&Geometry::Brep {
+            faces: vec![face],
+            edges: Vec::new(),
+        })
+        .map_or(1.0, |(lo, hi)| {
+            ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
+        });
+        let l = 0.05 * size.max(1e-9);
+        Ok(frames
+            .iter()
+            .map(|t| {
+                let (o, z) = (t[0], t[3]);
+                vec![o, [o[0] + z[0] * l, o[1] + z[1] * l, o[2] + z[2] * l]]
+            })
+            .collect())
+    }
+
+    /// The copies (geometry, layers) and the U count: shared by the run and its preview.
+    #[allow(clippy::type_complexity)]
+    fn array_srf_copies(
+        &self,
+        count_v: usize,
+    ) -> Result<(Vec<Geometry>, Vec<Option<hd::Id>>, usize), String> {
+        const CMD: &str = "ArraySrf";
+        let r = self.shapec.as_ref().ok_or("not running")?;
+        let (names, st) = (r.picked.clone(), r.step.clone());
+        let id = st.surface.clone().ok_or("no surface")?;
+        let face = self.step_faces(CMD, &id)?.remove(0);
+        let cplane = self.scene.camera().cplane;
+        let z = match st.up {
+            Some(u) => sg::unit([u[0] - st.base[0], u[1] - st.base[1], u[2] - st.base[2]])
+                .ok_or(format!("{CMD}: the up point is the base point"))?,
+            None => sg::unit(cplane[3]).ok_or(format!("{CMD}: the CPlane has no normal"))?,
+        };
+        let x = sg::unit_across(cplane[1], z)
+            .or_else(|| sg::unit_across(cplane[2], z))
+            .ok_or(format!("{CMD}: the up direction gives no frame"))?;
+        let y = [
+            z[1] * x[2] - z[2] * x[1],
+            z[2] * x[0] - z[0] * x[2],
+            z[0] * x[1] - z[1] * x[0],
+        ];
+        let source = [st.base, x, y, z];
+        let iso = self.shapec_sticky.step.isocurve;
+        let frames = sg::array_frames(&face.surface, st.count_u, count_v, iso)
+            .map_err(|e| format!("{CMD}: {e}"))?;
+        let mut geometry = Vec::new();
+        let mut layers = Vec::new();
+        for t in &frames {
+            let m = sg::frame_map(&source, t);
+            for n in &names {
+                let o = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|o| &o.id_string() == n)
+                    .ok_or(format!("{CMD}: {n} is no longer in the document"))?;
+                let mut g = o.geometry.clone();
+                crate::geom::transform(&mut g, &m).map_err(|e| format!("{CMD}: {n}: {e}"))?;
+                layers.push(self.layer_id_of(hd::Id(o.id)));
+                geometry.push(g);
+            }
+        }
+        Ok((geometry, layers, st.count_u))
     }
 
     fn bounce_run(&mut self, toward: P3) -> Changed {
@@ -1027,8 +1147,8 @@ mod tests {
         let srf = add(&mut a, plane(2.0, 4.0, 6.0));
         let p = add(&mut a, Geometry::Point([1.0, 1.0, 1.0]));
         select(&mut a, &[&p]);
-        typed(&mut a, "ArraySrf\nMode=Isocurve\n1,1,0\n\n");
-        assert!(said(&a, "ArraySrf: Mode=Isocurve is not implemented yet"));
+        typed(&mut a, "ArraySrf\nMode=Bogus\n1,1,0\n\n");
+        assert!(said(&a, "ArraySrf: Mode is UV or Isocurve"));
         typed(&mut a, &format!("{srf}\n3\n2\n"));
         assert!(
             said(&a, "ArraySrf: 6 copies on a 3 x 2 grid"),
@@ -1052,6 +1172,53 @@ mod tests {
         let got = points(&a);
         assert_eq!(got.len(), 2);
         assert!(close(got[1], [2.0, 3.0, 1.0]), "{:?}", got[1]);
+    }
+
+    /// Preview=Yes stops after the counts at a step that shows the copies (display only)
+    /// and takes Mode / UNumber / VNumber; Enter makes them, ONE Undo record. A plane
+    /// is evenly parametrized, so Mode=Isocurve lands on the same grid as UV.
+    #[test]
+    fn array_srf_preview_step_adjusts_the_counts() {
+        let mut a = app();
+        let srf = add(&mut a, plane(2.0, 4.0, 6.0));
+        let p = add(&mut a, Geometry::Point([1.0, 1.0, 1.0]));
+        select(&mut a, &[&p]);
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(
+            &mut a,
+            &format!("ArraySrf\nPreview=Yes\n1,1,0\n\n{srf}\n2\n2\n"),
+        );
+        assert_eq!(points(&a).len(), 1, "nothing made at the preview step");
+        assert!(said(
+            &a,
+            "Press Enter to accept ( Mode=UV  UNumber=2  VNumber=2 )"
+        ));
+        let wires = a.array_srf_preview().expect("a preview");
+        assert_eq!(wires.len(), 4, "one up line per copy");
+        typed(&mut a, "UNumber=3\nMode=Isocurve\nVNumber=1\n");
+        assert!(said(
+            &a,
+            "Press Enter to accept ( Mode=Isocurve  UNumber=3  VNumber=1 )"
+        ));
+        assert_eq!(a.array_srf_preview().unwrap().len(), 3);
+        typed(&mut a, "\n");
+        assert!(
+            said(&a, "ArraySrf: 3 copies on a 3 x 1 grid"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        assert!(
+            a.array_srf_preview().is_none(),
+            "the preview ends with the command"
+        );
+        let got = points(&a);
+        for (k, x) in [0.0, 2.0, 4.0].iter().enumerate() {
+            assert!(close(got[k + 1], [*x, 3.0, 3.0]), "{k}: {:?}", got[k + 1]);
+        }
     }
 
     /// Between z = 0 and z = 4: start (1,5,2) heading down at 45 degrees hits (3,5,0), then
