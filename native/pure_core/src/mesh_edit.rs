@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Face and edge edits of a polygon mesh for the native host's mesh commands:
-//! CullDegenerateMeshFaces, DupMeshEdge, ExtractMeshEdges, ExtractMeshFaces and SwapMeshEdge.
+//! AlignVertices, CullDegenerateMeshFaces, DupMeshEdge, ExtractMeshEdges, ExtractMeshFaces and
+//! SwapMeshEdge.
 //!
 //! Faces are four vertex indices, a triangle repeating its last (`[a, b, c, c]`), as
 //! openNURBS stores them. Edges are read by vertex index: an unwelded seam (two vertices at
@@ -53,6 +54,54 @@ fn vector_area(v: &[P3], c: &[u32]) -> P3 {
 /// OURS: an area is zero at or below this fraction of the face's longest edge squared, so
 /// that a sliver of three collinear corners counts as degenerate whatever the model's scale.
 pub const ZERO_AREA: f64 = 1e-12;
+
+/// AlignVertices (#1518): `v` with the vertices closer together than `distance` brought to one
+/// place. In vertex order, each vertex not taken yet starts a cluster and takes every later
+/// one closer to it than `distance`; so no chain of neighbours forms and nothing moves
+/// `distance` or more. A cluster goes to its first vertex, or with `average` to its mean.
+pub fn align_vertices(v: &[P3], distance: f64, average: bool) -> Vec<P3> {
+    let cell = |p: P3| p.map(|c| (c / distance).floor() as i64);
+    let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+    for (i, p) in v.iter().enumerate() {
+        grid.entry(cell(*p)).or_default().push(i);
+    }
+    let mut out = v.to_vec();
+    let mut taken = vec![false; v.len()];
+    for i in 0..v.len() {
+        if taken[i] {
+            continue;
+        }
+        let c = cell(v[i]);
+        let mut members = Vec::new();
+        for k in 0..27 {
+            let at = [k % 3, k / 3 % 3, k / 9].map(|d| d - 1);
+            let near = [0, 1, 2].map(|a| c[a].saturating_add(at[a]));
+            for &j in grid.get(&near).into_iter().flatten() {
+                let d = sub(v[j], v[i]);
+                if !taken[j] && dot(d, d) < distance * distance {
+                    taken[j] = true;
+                    members.push(j);
+                }
+            }
+        }
+        if members.len() < 2 {
+            continue;
+        }
+        let mut to = v[i];
+        if average {
+            // About the first vertex, so that far from the origin no digits are lost.
+            members.sort_unstable();
+            let n = members.len() as f64;
+            for a in 0..3 {
+                to[a] += members.iter().map(|&j| v[j][a] - v[i][a]).sum::<f64>() / n;
+            }
+        }
+        for j in members {
+            out[j] = to;
+        }
+    }
+    out
+}
 
 /// What [`cull_degenerate`] did.
 #[derive(Clone, Debug, PartialEq)]
@@ -650,6 +699,32 @@ mod tests {
             [3, 0, 4, 7],
         ];
         (v, f)
+    }
+
+    #[test]
+    fn align_vertices_takes_what_is_closer_than_the_distance() {
+        let v = vec![[0., 0., 0.], [1., 0., 0.], [1.25, 0., 0.], [1., 5., 0.]];
+        let first = align_vertices(&v, 0.5, false);
+        assert_eq!(first, vec![v[0], v[1], v[1], v[3]]);
+        let mean = align_vertices(&v, 0.5, true);
+        assert_eq!(mean, vec![v[0], [1.125, 0., 0.], [1.125, 0., 0.], v[3]]);
+        // Exactly the distance apart is not closer.
+        assert_eq!(align_vertices(&v, 0.25, false), v);
+        // Far from the origin and on either side of a cell border.
+        let far = vec![[-1e6, 2e6, 3.0], [-1e6 - 0.25, 2e6 - 0.25, 3.25]];
+        assert_eq!(align_vertices(&far, 0.5, false), vec![far[0]; 2]);
+    }
+
+    /// A row of vertices each closer than the distance to the next does not collapse: the
+    /// cluster is what lies close to its first vertex.
+    #[test]
+    fn align_vertices_makes_no_chains() {
+        let v: Vec<P3> = (0..5).map(|i| [0.75 * f64::from(i), 0., 0.]).collect();
+        let to = align_vertices(&v, 1.0, false);
+        assert_eq!(to, vec![v[0], v[0], v[2], v[2], v[4]]);
+        let mean = align_vertices(&v, 1.0, true);
+        assert_eq!(mean[..2], [[0.375, 0., 0.]; 2]);
+        assert_eq!(mean[4], v[4]);
     }
 
     #[test]

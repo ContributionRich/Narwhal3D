@@ -1318,6 +1318,28 @@ uint8_t* nhd_mesh_set_faces_v1(const uint8_t* bytes, size_t n, const uint32_t* f
     return r;
 }
 
+// The mesh with its vertices moved to `points` (3 f64 each, one per vertex), in single and
+// double precision as the mesh stores them. Faces, normals, colours, texture data and n-gons
+// stay as they are.
+uint8_t* nhd_mesh_move_vertices_v1(const uint8_t* bytes, size_t n, const double* points, size_t count,
+                                   size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (count != static_cast<size_t>(m->VertexCount())) throw std::runtime_error("one place per vertex is needed");
+        for (size_t i = 0; i < count; ++i) {
+            const ON_3dPoint p(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+            if (!p.IsValid()) throw std::runtime_error("a vertex cannot go there");
+            m->SetVertex(static_cast<int>(i), p);
+        }
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        m->SetClosed(-1);   // unknown: asked again when needed
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
 // Face and vertex normals recomputed from the faces as they wind (ComputeFaceNormals,
 // ComputeVertexNormals); vertices and faces stay. u8 1 then the archive, or u8 0 alone
 // when the stored vertex normals already agree with the new ones to 1e-6.

@@ -208,6 +208,14 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_move_vertices_v1(
+            bytes: *const u8,
+            n: usize,
+            points: *const f64,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_rebuild_normals_v1(
             bytes: *const u8,
             n: usize,
@@ -814,6 +822,14 @@ mod imp {
             faces.len()
         ))
     }
+    pub fn mesh_move_vertices(bytes: &[u8], points: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_move_vertices_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            points.as_ptr().cast(),
+            points.len()
+        ))
+    }
     pub fn mesh_rebuild_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_normals_v1(bytes.as_ptr(), bytes.len()))
     }
@@ -1199,6 +1215,9 @@ mod imp {
         no()
     }
     pub fn mesh_set_faces(_: &[u8], _: &[[u32; 4]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_move_vertices(_: &[u8], _: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_rebuild_normals(_: &[u8]) -> Result<Vec<u8>, Error> {

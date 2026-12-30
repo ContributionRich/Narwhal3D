@@ -114,6 +114,9 @@ mod mesh_torus;
 // ExtractMeshEdges (#1517): a child module, so it shares this module's running-tool state.
 #[path = "extract_mesh_edges.rs"]
 mod extract_mesh_edges;
+// AlignVertices (#1518): a child module, for the same reason.
+#[path = "align_vertices.rs"]
+mod align_vertices;
 // SelBox and SelVolumeSphere (#95): a child module, for the same reason.
 #[path = "select_volume.rs"]
 mod select_volume;
@@ -190,6 +193,7 @@ pub(super) enum Kind {
     CenterMark,
     PolygonCount,
     ExtractMeshEdges,
+    AlignVertices,
     TiltView,
     ShowEnds,
     MeshPolyline,
@@ -226,7 +230,7 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 85] = [
+const NAMES: [(&str, Kind); 86] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -278,6 +282,7 @@ const NAMES: [(&str, Kind); 85] = [
     ("CenterMark", Kind::CenterMark),
     ("PolygonCount", Kind::PolygonCount),
     ("ExtractMeshEdges", Kind::ExtractMeshEdges),
+    ("AlignVertices", Kind::AlignVertices),
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
@@ -419,6 +424,8 @@ pub(super) struct Running {
     extend_srf: super::extend_srf::Session,
     /// ExtractMeshEdges' options.
     mesh_edges: extract_mesh_edges::Session,
+    /// AlignVertices' options.
+    align_vertices: align_vertices::Session,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
     /// ShowEnds' curves and what is shown of them.
@@ -913,6 +920,7 @@ impl Kind {
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
+            Kind::AlignVertices => r.align_vertices.options(),
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB => mesh_convert::options(r),
@@ -1074,6 +1082,11 @@ impl Kind {
             // OURS prompt (#1456).
             Kind::PolygonCount => "Select objects to count polygons of:",
             Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
+            // OURS prompts (#1518).
+            Kind::AlignVertices if r.first.is_some() => {
+                "Distance to adjust. Press Enter to align the vertices:"
+            }
+            Kind::AlignVertices => "Select meshes to align vertices of:",
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
             // OURS prompts (#1457).
@@ -1373,6 +1386,7 @@ impl App {
             cmark: self.center_mark_options,
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
+            align_vertices: Default::default(),
             show_ends: Default::default(),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
@@ -1456,6 +1470,10 @@ impl App {
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
             Kind::ExtractMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_mesh_edges(&ids))
+            }
+            Kind::AlignVertices if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.align_vertices_begin(ids));
             }
             Kind::ShowEnds if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -1759,7 +1777,9 @@ impl App {
         if r.kind == Kind::ModifyRadius && r.first.is_some() {
             return quiet();
         }
-        if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh) && r.first.is_some() {
+        if matches!(r.kind, Kind::Mesh | Kind::ReduceMesh | Kind::AlignVertices)
+            && r.first.is_some()
+        {
             return quiet();
         }
         if r.kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
@@ -2052,6 +2072,7 @@ impl App {
             }
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
+            Kind::AlignVertices => self.align_vertices(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::PlanarMesh => self.planar_mesh(&ids),
@@ -2212,6 +2233,9 @@ impl App {
         }
         if kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return self.offsets_distance(&text);
+        }
+        if kind == Kind::AlignVertices && r.first.is_some() {
+            return self.align_vertices_input(&text);
         }
         if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
             return self.ribbon_width(width);
@@ -2380,6 +2404,7 @@ impl App {
                 quiet()
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
+            (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::Points, "Undo") => {
                 if r.points.pop().is_none() {

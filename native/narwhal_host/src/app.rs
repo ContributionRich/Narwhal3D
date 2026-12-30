@@ -1125,7 +1125,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 315] = [
+pub const HOST_RUN_COMMANDS: [&str; 316] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1304,6 +1304,7 @@ pub const HOST_RUN_COMMANDS: [&str; 315] = [
     "RotateView",
     "Pan",
     "ExtractMeshEdges",
+    "AlignVertices",
     "LockViewport",
     "DragMode",
     "RefreshShade",
@@ -1508,7 +1509,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 308] = [
+pub const HOST_DISPATCH_KEYS: [&str; 309] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1736,6 +1737,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 308] = [
     "pan",
     // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
     "extractmeshedges",
+    // AlignVertices (#1518): `curves1::align_vertices`.
+    "alignvertices",
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",

@@ -138,12 +138,24 @@ impl App {
         command: &str,
         edit: impl Fn(&hd::Document, hd::Id, &str) -> Result<Edit, String>,
     ) -> Result<(Vec<String>, bool), String> {
+        let ids = self.selected_ids();
+        self.edit_meshes_of(command, &ids, edit)
+    }
+
+    /// [`Self::edit_meshes`] on the objects `ids`.
+    pub(super) fn edit_meshes_of(
+        &mut self,
+        command: &str,
+        ids: &[hd::Id],
+        edit: impl Fn(&hd::Document, hd::Id, &str) -> Result<Edit, String>,
+    ) -> Result<(Vec<String>, bool), String> {
         self.ensure_authority()?;
         let picked: Vec<(hd::Id, bool)> = self
             .scene
-            .selected
+            .doc
+            .objects
             .iter()
-            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter(|o| ids.contains(&hd::Id(o.id)))
             .map(|o| (hd::Id(o.id), matches!(o.geometry, Geometry::Mesh { .. })))
             .collect();
         if picked.is_empty() {
@@ -343,7 +355,7 @@ impl App {
 }
 
 /// What a per-mesh edit did.
-enum Edit {
+pub(super) enum Edit {
     Changed {
         line: String,
         archive: std::sync::Arc<[u8]>,
