@@ -170,9 +170,9 @@ fn line_with_two_cutters() -> Drive {
     assert_eq!(CommandId::Trim as u32, 43);
     assert_eq!(CommandId::from_raw(43), Some(CommandId::Trim));
     assert!(
-        first
-            .prompt
-            .starts_with("Select cutting objects. Press Enter when done"),
+        first.prompt.starts_with(
+            "Select cutting objects ( ExtendCuttingLines=No  ApparentIntersections=Yes  Line )"
+        ),
         "{}",
         first.prompt
     );

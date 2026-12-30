@@ -44,12 +44,15 @@
 //! A flat (2-D) cage is a real NURBS surface (`surface_cage`), a 1-D or 3-D cage the
 //! serpentine polyline; both carry the same binding.
 //!
-//! Regions (influence weight w, the displacement scaled by w): Global w = 1 (points
-//! outside the cage stay -- OURS, no extrapolation); Local w = 1 within `radius` of the
-//! cage, falling to 0 at `radius + falloff` by `1 - 3t^2 + 2t^3`; Other (Sphere,
-//! Cylinder, Box) the same law SQUARED about the region's solid. DERIVED: the reference's
-//! sampled Local values match the smoothstep and its Other values its square; the exact
-//! reference laws are unmeasured. Outside the cage a Local/Other point takes the
+//! Regions: Global is the cage polynomial everywhere, EXTRAPOLATED outside the box
+//! (MEASURED reference). Local on a 3-D (Box/BoundingBox) cage asks only the falloff and
+//! scales the Global displacement by the product over the axes of `1 - smoothstep(s)`, `s`
+//! the distance outside the box along the axis over the falloff (MEASURED reference).
+//! Otherwise (influence weight w, the displacement scaled by w): Local on a Line or
+//! Rectangle cage w = 1 within `radius` of the cage, falling to 0 at `radius + falloff`
+//! by `1 - 3t^2 + 2t^3`; Other (Sphere, Cylinder, Box) the same law SQUARED about the
+//! region's solid. DERIVED from reference samples; those laws are unmeasured.
+//! Outside the cage such a point takes the
 //! displacement of its nearest cage point.
 //!
 //! A cage moved as a whole object leaves its captives where they are (today's app
@@ -154,9 +157,18 @@ enum RStep {
     Falloff,
 }
 
-fn region_steps(k: RegionKind) -> &'static [RStep] {
+/// A Box or BoundingBox controller: a 3-D cage.
+fn solid_controller(c: Ctl) -> bool {
+    matches!(c, Ctl::Box | Ctl::BoundingBox)
+}
+
+/// The region's prompts; `solid`: a Box or BoundingBox controller (a 3-D cage).
+fn region_steps(k: RegionKind, solid: bool) -> &'static [RStep] {
     match k {
         RegionKind::Global => &[],
+        // MEASURED (reference, Box control): Local asks only "Falloff distance". A Line
+        // or Rectangle cage keeps its radius (its falloff metric is unmeasured).
+        RegionKind::Local if solid => &[RStep::Falloff],
         RegionKind::Local => &[RStep::Radius, RStep::Falloff],
         RegionKind::Sphere => &[
             RStep::Point("Center of sphere:"),
@@ -461,13 +473,41 @@ fn clamp_to_cage(cage: &Cage, p: P3) -> P3 {
     q
 }
 
+/// MEASURED (reference Local region, 7 outside points incl. off-axis corners, 3 dp): the
+/// Global displacement is scaled by PRODUCT over the cage axes of `1 - (3s^2 - 2s^3)`,
+/// `s` the distance outside the box along that axis over `falloff`, clamped to [0, 1].
+/// Inside the box 1; at or past `falloff` (or with no falloff) outside, 0.
+fn local_factor(cage: &Cage, falloff: f64, p: P3) -> f64 {
+    let t = cage.local_extended(p);
+    let mut f = 1.0;
+    for (d, a) in cage.axes.iter().enumerate() {
+        let len = dot(*a, *a).sqrt();
+        let out = (-t[d]).max(t[d] - 1.0).max(0.0) * len;
+        if out <= 0.0 {
+            continue;
+        }
+        if falloff <= 0.0 || out >= falloff {
+            return 0.0;
+        }
+        let s = out / falloff;
+        f *= 1.0 - (3.0 * s * s - 2.0 * s * s * s);
+    }
+    f
+}
+
 /// The point map of a cage edit: the cage displacement scaled by the influence weight.
-/// Global inside the cage is exactly `Cage::deform`; Local/Other points outside the cage
-/// take the displacement of their nearest cage point.
+/// Global is the cage polynomial everywhere (extrapolated outside the box); Local scales
+/// it by [`local_factor`]; Other points outside the cage take the displacement of their
+/// nearest cage point (OURS, unmeasured).
 fn point_map<'a>(cage: &'a Cage, lat: &'a [P3], inf: &'a Influence) -> impl Fn(P3) -> P3 + 'a {
     move |p| {
-        if inf.kind == RegionKind::Global {
-            return cage.deform(lat, p);
+        match inf.kind {
+            RegionKind::Global => return cage.deform_extrapolated(lat, p),
+            RegionKind::Local if cage.axes.iter().all(|a| dot(*a, *a) > 0.0) => {
+                let full = sub(cage.deform_extrapolated(lat, p), p);
+                return add(p, scale(full, local_factor(cage, inf.falloff, p)));
+            }
+            _ => {}
         }
         let w = inf.weight(cage, p);
         if w == 0.0 {
@@ -1333,14 +1373,16 @@ impl App {
         };
         let coords = format!("Coordinate system <{coord}>:");
         let step = match r.stage {
-            Stage::RegionStep(k) => match region_steps(r.region).get(k) {
-                Some(RStep::Point(p)) => p.to_string(),
-                Some(RStep::Radius) => format!("Radius <{}>:", format_num(r.radius)),
-                Some(RStep::Falloff) => {
-                    format!("Falloff distance <{}>:", format_num(r.falloff))
+            Stage::RegionStep(k) => {
+                match region_steps(r.region, solid_controller(r.controller)).get(k) {
+                    Some(RStep::Point(p)) => p.to_string(),
+                    Some(RStep::Radius) => format!("Radius <{}>:", format_num(r.radius)),
+                    Some(RStep::Falloff) => {
+                        format!("Falloff distance <{}>:", format_num(r.falloff))
+                    }
+                    None => String::new(),
                 }
-                None => String::new(),
-            },
+            }
             _ => String::new(),
         };
         let base = match r.stage {
@@ -1392,10 +1434,12 @@ impl App {
             Stage::Control => Some(K::Objects),
             Stage::Pick(k) if r.controller == Ctl::Box && k == 2 => Some(K::DistanceOrPoint),
             Stage::Pick(_) | Stage::ThreePoint(_) => Some(K::Point),
-            Stage::RegionStep(k) => match region_steps(r.region).get(k) {
-                Some(RStep::Point(_)) => Some(K::Point),
-                _ => None,
-            },
+            Stage::RegionStep(k) => {
+                match region_steps(r.region, solid_controller(r.controller)).get(k) {
+                    Some(RStep::Point(_)) => Some(K::Point),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -1480,7 +1524,7 @@ impl App {
         } else {
             pick_prompts(r.controller).len()
         };
-        let steps = region_steps(r.region).len();
+        let steps = region_steps(r.region, solid_controller(r.controller)).len();
         r.stage = match r.stage {
             Stage::Captives if r.control_step => Stage::Control,
             Stage::Captives | Stage::Control if r.existing.is_some() => {
@@ -1652,7 +1696,10 @@ impl App {
                 }
                 self.cagec_typed_point(text)
             }
-            Stage::RegionStep(k) => match region_steps(r.region).get(k).copied() {
+            Stage::RegionStep(k) => match region_steps(r.region, solid_controller(r.controller))
+                .get(k)
+                .copied()
+            {
                 Some(RStep::Point(_)) => self.cagec_typed_point(text),
                 Some(step) => {
                     if text.is_empty() {
@@ -3180,6 +3227,50 @@ mod tests {
             s.levels > 0 && s.deviation <= 1e-3 && s.deviation < f.deviation,
             "{s:?}"
         );
+    }
+
+    /// MEASURED (reference, Box 0..10 control 4x4x4 degree 3, the x = 10 face raised 3):
+    /// Global extrapolates the cage polynomial; Local (falloff 5) scales it by the product
+    /// of per-axis smoothsteps of the distance outside the box.
+    #[test]
+    fn box_cage_global_extrapolates_and_local_falls_off_per_axis() {
+        let cage = Cage::new(
+            [0.0; 3],
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            [3; 3],
+            [4; 3],
+        )
+        .unwrap();
+        let mut lat = cage.rest_points();
+        for k in 0..4 {
+            for j in 0..4 {
+                lat[cage.index(3, j, k)][2] += 3.0;
+            }
+        }
+        let dz = |inf: &Influence, p: P3| point_map(&cage, &lat, inf)(p)[2] - p[2];
+        let global = Influence::global();
+        assert!((dz(&global, [20.0, 5.0, 5.0]) - 24.0).abs() < 5e-4);
+        assert!((dz(&global, [-5.0, 5.0, 5.0]) + 0.375).abs() < 5e-4);
+        let local = Influence {
+            kind: RegionKind::Local,
+            points: Vec::new(),
+            radius: 0.0,
+            falloff: 5.0,
+        };
+        for (p, want) in [
+            ([11.0, 5.0, 5.0], 3.578),
+            ([12.0, 5.0, 5.0], 3.359),
+            ([13.0, 5.0, 5.0], 2.320),
+            ([14.0, 5.0, 5.0], 0.856),
+            ([12.0, 12.0, 5.0], 2.177),
+            ([12.0, 12.0, 12.0], 1.411),
+            ([15.0, 5.0, 5.0], 0.0),
+            ([-5.0, 5.0, 5.0], 0.0),
+            ([10.0, 5.0, 5.0], 3.0),
+        ] {
+            let got = dz(&local, p);
+            assert!((got - want).abs() < 5e-4, "{p:?}: {got}");
+        }
     }
 
     /// Region weights: Local is the smoothstep of the distance past `radius` from the

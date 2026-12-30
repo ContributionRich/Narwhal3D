@@ -1,7 +1,7 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
 //! `Trim` of curves by cutting curves. MEASURED from `commands.py` `TrimCmd` (the
-//! compatibility path) and the reference ("Select cutting objects. Press Enter when done" ->
+//! compatibility path) and the reference ("Select cutting objects ( ... )" ->
 //! "Select object to trim, select pressing Shift to extend ( ExtendCuttingLines=No
 //! ApparentIntersections=Yes Line )"; a click trims at once and the command waits for the next
 //! pick; Enter ends; nothing is previewed on hover).
@@ -30,7 +30,8 @@ use narwhal_pure_core::nearest::search;
 use std::sync::{Arc, OnceLock};
 
 const NAME: &str = "Trim";
-pub const SELECT: &str = "Select cutting objects. Press Enter when done:";
+/// MEASURED (reference): the first prompt has no "Press Enter when done".
+pub const SELECT: &str = "Select cutting objects:";
 /// MEASURED (research_preview_14 R5 Trim).
 pub const PICK: &str = "Select object to trim, select pressing Shift to extend:";
 /// MEASURED `TrimCmd.prompt` once something was trimmed.

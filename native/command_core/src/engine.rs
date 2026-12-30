@@ -1282,7 +1282,10 @@ impl CommandId {
                                 StepKind::ObjectsMulti,
                             ),
                             (
-                                "Select second set of surfaces or polysurfaces:".into(),
+                                // MEASURED (reference, with a preselected first set).
+                                "Select second set of surfaces or polysurfaces. Press Enter to \
+                                 find the common intersection of a single set:"
+                                    .into(),
                                 StepKind::ObjectsMulti,
                             ),
                         ],
@@ -4261,9 +4264,12 @@ impl Session {
         }
     }
 
-    /// "Scale factor or first reference point <f>:" while a remembered factor applies.
+    /// "Scale factor or first reference point <f>:", `f` the remembered factor or 1
+    /// before any for Scale (MEASURED reference: a fresh Scale shows `<1>`).
     fn scale_prompt(&self) -> Option<String> {
-        let f = self.scale_sticky?;
+        // Only Scale is measured fresh; the other scale commands show no default yet.
+        let fresh = (self.command == Some(CommandId::Scale)).then_some(1.0);
+        let f = self.scale_sticky.or(fresh)?;
         (self.command.is_some_and(CommandId::is_scale_family)
             && self.protocol.step_index == 2
             && !self.awaiting_second)
@@ -5745,6 +5751,9 @@ impl Session {
             // MEASURED (live): NumSides persists after a committed polygon, not after Esc.
             // Mode memory is unconfirmed, so it is not remembered.
             Some(CommandId::Polygon) => &["NumSides"],
+            // MEASURED (live): Rotate keeps Copy=Yes after a committed rotation; Scale
+            // does not (per command).
+            Some(CommandId::Rotate) => &["Copy"],
             _ => &[],
         }
     }

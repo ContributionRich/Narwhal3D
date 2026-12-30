@@ -2499,6 +2499,14 @@ const ZERO: &str = "0x0.0p+0";
 const ONE: &str = "0x1.0p+0";
 
 /// Drive a transform command over `lines` with "P" preselected; the reply to the last.
+/// Rotate remembers Copy after a committed rotation (process state, MEASURED reference): the
+/// tests that start Rotate run one at a time, and the one committing Copy=Yes restores No.
+static ROTATE_COPY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn rotate_lock() -> std::sync::MutexGuard<'static, ()> {
+    ROTATE_COPY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn transform(command: u32, lines: &[&str]) -> (SessionHandle, Seen) {
     let selected = ["P"];
     let r = refs(&selected);
@@ -2513,6 +2521,7 @@ fn transform(command: u32, lines: &[&str]) -> (SessionHandle, Seen) {
 
 #[test]
 fn transform_matrices_are_pythons_exactly() {
+    let _rotate = rotate_lock();
     type Case<'a> = (u32, &'a [&'a str], [[&'a str; 3]; 4]);
     let cases: [Case; 10] = [
         // 131 degrees: math.radians(131) = 131 * (pi / 180) differs from 131 * pi / 180.
@@ -2638,6 +2647,7 @@ fn transform_matrices_are_pythons_exactly() {
 
 #[test]
 fn transform_prompts_refusals_and_outcomes_match_python() {
+    let _rotate = rotate_lock();
     // Prompts (MEASURED), the added second reference step and its Enter.
     let selected = ["P"];
     let r = refs(&selected);
@@ -2651,7 +2661,7 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         (
             11,
             "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):",
-            "Scale factor or first reference point ( Copy=No  Rigid=No  SubCrv ):",
+            "Scale factor or first reference point <1> ( Copy=No  Rigid=No  SubCrv ):",
         ),
         (
             12,
@@ -4770,6 +4780,7 @@ fn loft_refuses_unknown_typed_names_and_keeps_prompting() {
 
 #[test]
 fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
+    let _rotate = rotate_lock();
     let selected = ["P"];
     let r = refs(&selected);
     let ctx = top(&r);
@@ -4907,10 +4918,31 @@ fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
     let e = feed(s, &text(5, 0, "30")).unwrap();
     assert_eq!((e.transition, e.effect_kind), (2, 11));
     nc_session_destroy(s);
+
+    // The committed Copy=Yes rotation above is remembered by the next Rotate (MEASURED
+    // reference); a committed Copy=No rotation puts it back for the other tests.
+    let (s, fresh) = create_command(10, 3, &ctx);
+    assert_eq!(
+        fresh.prompt,
+        "Center of rotation ( Copy=Yes  UseLastCenter ):"
+    );
+    feed(s, &with_context(text(1, 3, "Copy=No"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 3, "1,1,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(3, 3, "30"), &ctx)).unwrap();
+    let done = resolve(s, &outcome(3, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+    assert_eq!(done.message, "Rotated 1 object(s)");
+    nc_session_destroy(s);
+    let (s, fresh) = create_command(10, 3, &ctx);
+    assert_eq!(
+        fresh.prompt,
+        "Center of rotation ( Copy=No  UseLastCenter ):"
+    );
+    nc_session_destroy(s);
 }
 
 #[test]
 fn rotate_use_last_center_refuses_at_wrong_step_or_without_history_and_takes_host_point() {
+    let _rotate = rotate_lock();
     let selected = ["P"];
     let r = refs(&selected);
     let ctx = top(&r);
@@ -5738,7 +5770,8 @@ fn boolean_intersection_two_sets_dedupe_and_refusals() {
     assert_eq!(first.flags, REPLY_CLEAR_SELECTION);
     assert_eq!(
         first.prompt,
-        "Select second set of surfaces or polysurfaces ( DeleteInput=Yes ):"
+        "Select second set of surfaces or polysurfaces. Press Enter to find the common \
+         intersection of a single set ( DeleteInput=Yes ):"
     );
     // Repeating the same object in set 2 leaves only 1 deduplicated operand -> refused.
     let refused = feed_enter_with(s, 1, 4, &["A"]).unwrap();
@@ -8714,6 +8747,7 @@ fn transform_preview(s: SessionHandle, cursor: [f64; 3]) -> Result<Option<Vec<[f
 /// cursor as the pick produces an effect whose matrix is bitwise the previewed one.
 #[test]
 fn transform_preview_is_the_matrix_the_pick_would_apply() {
+    let _rotate = rotate_lock();
     let selected = ["P"];
     let r = refs(&selected);
     let ctx = top(&r);

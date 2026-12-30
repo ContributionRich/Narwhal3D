@@ -216,6 +216,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "MoveTargetToObjects" => "View target moved to 2.5,0,0",
             "Group" => "Grouped 1 objects as Group01",
             "Ungroup" => "Removed 0 group(s)",
+            "UngroupAll" => "the selection is not in any group",
             _ => "Flipped 1 object",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

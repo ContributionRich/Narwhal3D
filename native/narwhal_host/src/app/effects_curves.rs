@@ -2356,7 +2356,7 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
         typed(&mut a, "SelAll\nExplode\n");
         assert!(
-            last(&a).contains("Exploded 1 object(s) into 3 segments"),
+            last(&a).contains("Exploded a curve into 3 segments."),
             "{}",
             last(&a)
         );

@@ -57,7 +57,12 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     // Group: MEASURED prompt (help Group); Ungroup: OURS prompt in the same words.
     ("Group", "Select objects to group:"),
     ("Ungroup", "Select objects to ungroup:"),
+    // MEASURED (reference UngroupAll with nothing selected).
+    ("UngroupAll", "Select objects to ungroup:"),
 ];
+
+/// The commands whose objects picked at the selection prompt are left unselected.
+const PICKED_NOT_KEPT: &[&str] = &["Explode", "UngroupAll"];
 
 fn redraw() -> Changed {
     Changed {
@@ -118,6 +123,12 @@ impl App {
         self.pick_resumed = true;
         let mut c = self.run_name(&cmd);
         self.pick_resumed = false;
+        // MEASURED: objects picked at these prompts (and Explode's parts of them) are
+        // not left selected.
+        let word = cmd.split_whitespace().next().unwrap_or("");
+        if PICKED_NOT_KEPT.iter().any(|n| n.eq_ignore_ascii_case(word)) {
+            self.scene.selected.clear();
+        }
         if c.geometry {
             self.scene.rebuild();
             c.upload = true;

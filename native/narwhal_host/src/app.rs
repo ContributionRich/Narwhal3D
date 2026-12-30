@@ -5921,6 +5921,8 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| narwhal_host_document::Id(o.id))
             .collect();
+        let before: std::collections::HashSet<[u8; 16]> =
+            self.scene.doc.objects.iter().map(|o| o.id).collect();
         let done = match (self.history.authority.as_mut(), which) {
             (None, _) => Err("no document".to_string()),
             // MEASURED (today's GroupCmd/UngroupCmd.execute, no select step).
@@ -5936,7 +5938,13 @@ impl App {
             (Some(_), _) => self.explode(&ids),
         };
         if which == "Explode" {
+            // MEASURED (reference Explode): the parts of a preselected input are left
+            // SELECTED; the parts of objects picked at the prompt are not (the prompt
+            // route clears them, `pick_for_input`).
             self.scene.selected.clear();
+            let parts = self.scene.doc.objects.iter().enumerate();
+            let parts = parts.filter(|(_, o)| !before.contains(&o.id));
+            self.scene.selected.extend(parts.map(|(k, _)| k as u32));
         }
         Some(self.after_layer_edit(Ok(done.unwrap_or_else(|e| e))))
     }
@@ -6152,11 +6160,17 @@ impl App {
             } else {
                 ""
             };
-            done.push(format!(
-                "Exploded {} object(s) into {}{analytic}",
-                remove.len(),
-                parts.join(", ")
-            ));
+            // MEASURED (reference Explode): one curve says "Exploded a curve into N
+            // segments."; other inputs keep the count line.
+            if remove.len() == 1 && surfaces == 0 {
+                done.push(format!("Exploded a curve into {segments} segments."));
+            } else {
+                done.push(format!(
+                    "Exploded {} object(s) into {}{analytic}",
+                    remove.len(),
+                    parts.join(", ")
+                ));
+            }
         }
         if !rest.is_empty() {
             let a = self.history.authority.as_mut().ok_or("no document")?;
@@ -10498,16 +10512,10 @@ impl App {
     }
 }
 
-/// MEASURED (BooleanUnion) / DERIVED (BooleanIntersection, the same family): the result
-/// is selected after the command. BooleanDifference keeps its current behaviour.
+/// MEASURED (reference): the BooleanUnion result is selected after the command; the
+/// BooleanIntersection result is NOT. BooleanDifference keeps its current behaviour.
 pub(crate) fn boolean_selects_result(effect: &Effect) -> bool {
-    matches!(
-        effect,
-        Effect::Boolean {
-            op: "UNION" | "INTERSECTION",
-            ..
-        }
-    )
+    matches!(effect, Effect::Boolean { op: "UNION", .. })
 }
 
 #[cfg(test)]
@@ -16327,14 +16335,8 @@ mod exact_solids {
         assert!(last(&a).starts_with("Created "), "{}", last(&a));
         assert_eq!(undos(&a), n + 1);
         let made = last(&a)["Created ".len()..].trim().to_string();
-        // The result is selected after the command, and only the result.
-        let selected: Vec<String> = a
-            .scene
-            .selected
-            .iter()
-            .map(|&k| a.scene.doc.objects[k as usize].id_string())
-            .collect();
-        assert_eq!(selected, vec![made.clone()]);
+        // MEASURED (reference): the BooleanIntersection result is NOT selected.
+        assert!(a.scene.selected.is_empty(), "{:?}", a.scene.selected);
         let (_, m) = held(&a, &made);
         // Box x in [8,12], y in [0,4], z in [1,3]: half the disc (y >= 0) times height 2.
         assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
@@ -21134,6 +21136,9 @@ mod intake_cancel_tests;
 #[cfg(test)]
 #[path = "app/name_prompt_tests.rs"]
 mod name_prompt_tests;
+#[cfg(test)]
+#[path = "app/parity_b24_tests.rs"]
+mod parity_b24_tests;
 #[cfg(test)]
 #[path = "app/prompt_leak_tests.rs"]
 mod prompt_leak_tests;
