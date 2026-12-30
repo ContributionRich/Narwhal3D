@@ -61,6 +61,37 @@ fn number(value: Option<String>, what: &str) -> Result<f64, String> {
     }
 }
 
+/// The render mesh of a surface, polysurface or solid, nowhere farther from it than `tol`:
+/// points and triangles.
+pub(super) fn render_mesh(
+    name: &str,
+    g: &Geometry,
+    tol: f64,
+) -> Result<(Vec<P3>, Vec<[u32; 3]>), String> {
+    match g {
+        Geometry::Solid(source) => {
+            let upp = tol / crate::exact::TOLERANCE_PX;
+            let d = crate::exact::tessellate(name, source, upp)?;
+            let mut v = Vec::new();
+            let mut t = Vec::new();
+            for f in &d.faces {
+                let base = v.len() as u32;
+                v.extend_from_slice(&f.vertices);
+                t.extend(f.triangles.iter().map(|x| x.map(|i| i + base)));
+            }
+            Ok((v, t))
+        }
+        Geometry::Brep { faces, .. } => {
+            let mut out = crate::tess::Shaded::default();
+            for f in faces {
+                crate::tess::shade_face(f, tol, 0, &mut out);
+            }
+            Ok((out.positions, out.triangles))
+        }
+        _ => Err(format!("'{name}' is not a surface, polysurface or solid")),
+    }
+}
+
 pub(super) fn options(r: &Running) -> Vec<String> {
     let s = &r.mesh_convert;
     let yn = |b: bool| if b { "Yes" } else { "No" };
@@ -221,28 +252,7 @@ impl App {
             if !(tol > 0.0 && tol.is_finite()) {
                 return Err(format!("'{name}' has no size to mesh"));
             }
-            let (v, t) = match &g {
-                Geometry::Solid(source) => {
-                    let upp = tol / crate::exact::TOLERANCE_PX;
-                    let d = crate::exact::tessellate(&name, source, upp)?;
-                    let mut v = Vec::new();
-                    let mut t = Vec::new();
-                    for f in &d.faces {
-                        let base = v.len() as u32;
-                        v.extend_from_slice(&f.vertices);
-                        t.extend(f.triangles.iter().map(|x| x.map(|i| i + base)));
-                    }
-                    (v, t)
-                }
-                Geometry::Brep { faces, .. } => {
-                    let mut out = crate::tess::Shaded::default();
-                    for f in faces {
-                        crate::tess::shade_face(f, tol, 0, &mut out);
-                    }
-                    (out.positions, out.triangles)
-                }
-                _ => return Err(format!("'{name}' is not a surface, polysurface or solid")),
-            };
+            let (v, t) = render_mesh(&name, &g, tol)?;
             let (points, slot) = weld(&v, weld_tol);
             let quads: Vec<[u32; 4]> = (t.iter())
                 .map(|f| f.map(|i| slot[i as usize]))
@@ -281,7 +291,7 @@ impl App {
     }
 
     /// The exact extent of a solid, else of what is drawn.
-    fn mesh_extent(&self, id: hd::Id, g: &Geometry) -> Result<(P3, P3), String> {
+    pub(super) fn mesh_extent(&self, id: hd::Id, g: &Geometry) -> Result<(P3, P3), String> {
         if let Geometry::Solid(source) = g {
             return crate::exact::tight_bounds(source);
         }

@@ -99,6 +99,9 @@ mod remove_multi_knot;
 // PlanarMesh (#1566): a child module, so it shares this module's running-tool state.
 #[path = "planar_mesh.rs"]
 mod planar_mesh;
+// MeshOutline (#1556): a child module, for the same reason.
+#[path = "mesh_outline.rs"]
+mod mesh_outline;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
@@ -188,6 +191,7 @@ pub(super) enum Kind {
     ShowEnds,
     MeshPolyline,
     PlanarMesh,
+    MeshOutline,
     MeshTorus,
     SelBox,
     SelVolumeSphere,
@@ -218,7 +222,7 @@ pub(super) enum Kind {
     ExtractRenderMesh,
 }
 
-const NAMES: [(&str, Kind); 83] = [
+const NAMES: [(&str, Kind); 84] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -274,6 +278,7 @@ const NAMES: [(&str, Kind); 83] = [
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("PlanarMesh", Kind::PlanarMesh),
+    ("MeshOutline", Kind::MeshOutline),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
@@ -1066,6 +1071,7 @@ impl Kind {
             Kind::MeshPolyline => "Select closed polylines to mesh:",
             // DERIVED (help steps), OURS wording.
             Kind::PlanarMesh => "Select closed planar curves to mesh:",
+            Kind::MeshOutline => "Select meshes, surfaces or polysurfaces to outline:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
@@ -1434,6 +1440,7 @@ impl App {
             }
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
             Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
+            Kind::MeshOutline if !ids.is_empty() => return Some(self.mesh_outline(&ids)),
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
             }
@@ -2012,6 +2019,7 @@ impl App {
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::PlanarMesh => self.planar_mesh(&ids),
+            Kind::MeshOutline => self.mesh_outline(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
                 self.mesh_from_lines(&ids, s)

@@ -197,6 +197,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("CollapseMeshEdge", "Merge a picked mesh edge into its end nearer the pick (midpoint not implemented yet)."),
     ("ExtractRenderMesh", "Make a separate mesh from each selected surface, polysurface or solid; the original stays."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
+    ("MeshOutline", "Draw the outline of meshes, surfaces and polysurfaces in the active parallel view as closed polylines on its construction plane."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
     ("ModifyRadius", "Give arcs and circles a new radius, diameter, circumference or area; each keeps its centre."),

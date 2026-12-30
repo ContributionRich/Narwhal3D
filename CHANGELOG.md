@@ -10,6 +10,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
 - **Fix:** closing the window while the display was still building no longer crashes on exit.
 - **Packaging:** the Windows ZIP and Setup ship every helper program and the toolbar icons the Linux build ships.
+- **MeshOutline (native host):** the outline of the selected meshes, surfaces and polysurfaces as seen in the active parallel view, drawn as closed polylines on its construction plane, holes included, in one Undo step. Meshes are used as they are, so their outline is exact; surfaces and polysurfaces go through a render mesh, and the message names that route approximate with its largest distance. Perspective views say "not implemented yet" (#1556).
 
 ## 0.5.1
 

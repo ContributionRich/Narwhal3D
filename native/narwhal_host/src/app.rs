@@ -1122,7 +1122,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 312] = [
+pub const HOST_RUN_COMMANDS: [&str; 313] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1281,6 +1281,7 @@ pub const HOST_RUN_COMMANDS: [&str; 312] = [
     "ShowEnds",
     "MeshPolyline",
     "PlanarMesh",
+    "MeshOutline",
     "MeshTorus",
     "SelBox",
     "SelVolumeSphere",
@@ -1500,7 +1501,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 305] = [
+pub const HOST_DISPATCH_KEYS: [&str; 306] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1706,6 +1707,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 305] = [
     "systeminfo",
     "aboutnarwhal3d",
     "meshtorus",
+    // MeshOutline (#1556): `curves1::mesh_outline`.
+    "meshoutline",
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",
     "selvolumesphere",

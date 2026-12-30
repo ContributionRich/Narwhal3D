@@ -574,6 +574,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/macro_plan.rs",
             "native/pure_core/src/make_nonperiodic.rs",
             "native/pure_core/src/crv_seam.rs",
+            "native/pure_core/src/planar_union.rs",
             "native/pure_core/src/make_uniform.rs",
             "native/pure_core/src/cv_weights.rs",
             "native/pure_core/src/move_uvn.rs",
