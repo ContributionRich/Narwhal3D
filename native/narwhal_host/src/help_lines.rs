@@ -125,7 +125,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SplitFace", "Split one face of a polysurface along its own isocurves through a picked point, exactly."),
     ("CutVolume", "Report the exact volume shared by a closed object and a box."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet."),
-    ("FilletSrf", "Round the corner between two surfaces of any kind with an exact constant-radius rolling-ball fillet (planes give a cylinder, a plane and an upright cylinder a torus); the surfaces are trimmed (Trim) and can be joined into one polysurface (Join)."),
+    ("FilletSrf", "Round the corner between two surfaces of any kind with an exact constant-radius rolling-ball fillet (planes give a cylinder, a plane and an upright cylinder a torus); the surfaces are trimmed (Trim) and can be joined into one polysurface (Join); Extend runs the fillet along the longer edge."),
     ("Fin", "Sweep curves lying on a surface along its normal or tangent to a height, exactly."),
     ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
     ("Flow", "Carry objects from a base curve to a target curve, exactly (straight curves or Rigid)."),

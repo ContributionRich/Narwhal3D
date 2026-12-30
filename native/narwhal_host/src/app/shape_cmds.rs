@@ -1952,11 +1952,7 @@ impl App {
         if let Some(r) = self.shapec.as_mut() {
             r.solid = picked.first().cloned();
             if r.along.sub_curve || r.along.to_boundary {
-                if r.along.to_boundary {
-                    if let Err(e) = super::crv_along::line_dir(&path_curve) {
-                        return self.shapec_end(format!("{NAME}: {e}"), false);
-                    }
-                } else {
+                if !r.along.to_boundary {
                     r.stage = Stage::Along;
                 }
                 r.along.path = Some(path_curve);

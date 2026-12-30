@@ -690,13 +690,16 @@ constexpr std::uint32_t kBoundaryReasonNotAirtight = 7;
 // ExtrudeCrv / ExtrudeSrf ToBoundary: build prism strictly along +dir over the
 // forward span, split against the boundary shape via BRepAlgoAPI_Splitter, and
 // keep the unique piece touching the source profile/surface.
-// source_kind: 0 = curve (wire on replay.wires), 1 = shape (shape on replay.stack).
+// source_kind: 0 = curve (wire on replay.wires), 1 = shape (shape on replay.stack),
+// 2 = a curved-path sweep (ExtrudeCrvAlongCrv ToBoundary): the profile wire on
+// replay.wires is only the anchor and the already-built exact sweep (surface or capped
+// solid) sits on replay.stack under the boundary; it is split as is, never re-prismed.
 extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
     void* const context, const double* const d, const std::uint32_t source_kind,
     const std::uint32_t solid, const std::uint32_t split_at_tangents,
     std::uint32_t* const reason) noexcept {
   if (reason != nullptr) *reason = kBoundaryReasonNone;
-  if (d == nullptr || source_kind > 1 || solid > 1 || split_at_tangents > 1) {
+  if (d == nullptr || source_kind > 2 || solid > 1 || split_at_tangents > 1) {
     return kInvalidArgument;
   }
   return replay_guard(context, [&](RecipeReplay& replay) {
@@ -708,7 +711,13 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
     TopoDS_Wire source_wire;
     TopoDS_Shape source_shape;
     TopoDS_Shape anchor;
-    if (source_kind == 0) {
+    TopoDS_Shape raw;
+    if (source_kind == 2) {
+      raw = pop_shape(replay);
+      source_wire = pop_wire(replay);
+      anchor = source_wire;
+      if (raw.IsNull() || anchor.IsNull() || boundary.IsNull()) return kInvalidArgument;
+    } else if (source_kind == 0) {
       source_wire = pop_wire(replay);
       anchor = source_wire;
     } else {
@@ -716,6 +725,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
       anchor = source_shape;
     }
 
+    if (source_kind != 2) {
     const double d_len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (!std::isfinite(d_len) || d_len <= 1e-12) {
       return refuse_with(kBoundaryReasonZeroDir);
@@ -748,7 +758,6 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
         unit[2] * over,
     };
 
-    TopoDS_Shape raw;
     if (source_kind == 0) {
       TopoDS_Shape base = source_wire;
       if (source_wire.Closed() && solid == 1) {
@@ -768,6 +777,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
                                   nullptr);
       if (status != kOk) return status;
     }
+    }  // source_kind != 2
 
     TopTools_ListOfShape args;
     TopTools_ListOfShape tools;

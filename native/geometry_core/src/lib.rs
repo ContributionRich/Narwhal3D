@@ -42,8 +42,8 @@ pub mod shape_probes;
 pub mod split_isocurve_witness;
 pub mod step;
 pub mod sub_objects;
-pub mod surface_split;
 pub mod surface_fillet;
+pub mod surface_split;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;
