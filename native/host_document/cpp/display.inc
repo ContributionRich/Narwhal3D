@@ -683,9 +683,10 @@ extern "C" uint8_t* nhd_build_mesh_proxy(const double* verts, uint32_t nv, const
     return r;
 }
 
-// A document MESH object built as bridge.mesh_from_triangles builds it in rhino3dm:
-// Mesh.Vertices.Add (single-precision vertices) and Mesh.Faces.AddFace with 3 or 4
-// indices (`faces` holds 4 per face; d == c marks a triangle). Mesh import only.
+// A document MESH object: double-precision vertices (ON_Mesh::m_dV, as RhinoCommon's
+// MeshVertexList.UseDoublePrecisionVertices keeps them) with the single-precision ones
+// (m_V) in sync for readers that know only those, and faces with 3 or 4 indices (`faces`
+// holds 4 per face; d == c marks a triangle).
 extern "C" uint8_t* nhd_build_mesh(const double* verts, uint32_t nv, const uint32_t* faces, uint32_t nf,
                                    size_t* size, char** error) {
     uint8_t* r = nullptr;
@@ -693,8 +694,7 @@ extern "C" uint8_t* nhd_build_mesh(const double* verts, uint32_t nv, const uint3
         if (nv == 0 || nf == 0) throw std::runtime_error("an empty mesh");
         ON_Mesh mesh;
         for (uint32_t i = 0; i < nv; ++i)
-            mesh.SetVertex(static_cast<int>(i), ON_3fPoint(static_cast<float>(verts[3 * i]),
-                static_cast<float>(verts[3 * i + 1]), static_cast<float>(verts[3 * i + 2])));
+            mesh.SetVertex(static_cast<int>(i), ON_3dPoint(verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]));
         for (uint32_t f = 0; f < nf; ++f) {
             const uint32_t* q = faces + 4 * f;
             for (int k = 0; k < 4; ++k)
