@@ -218,10 +218,18 @@ fn coil_options(spiral: bool) -> Vec<OptionSpec> {
             kind: OptionKind::Enum(vec!["Radius".into(), "Diameter".into()]),
             default: Some(Value::Text("Radius".into())),
         },
-        mode("Mode"),
+        // MEASURED (help Helix): "Mode -- displays the setting currently in effect,
+        // Turns | Pitch", so it shows `Mode=Turns`. ReverseTwist is a Yes/No toggle
+        // shown `ReverseTwist=No` (DERIVED from the help's option wording; OURS until
+        // measured on the reference).
+        OptionSpec {
+            name: "Mode".into(),
+            kind: OptionKind::Enum(vec!["Turns".into(), "Pitch".into()]),
+            default: Some(Value::Text("Turns".into())),
+        },
         number("Turns", DEFAULT_TURNS),
         number("Pitch", 1.0),
-        mode("ReverseTwist"),
+        toggle("ReverseTwist"),
     ]);
     o
 }
@@ -2040,13 +2048,16 @@ impl App {
                     format!("{name}: AroundCurve -- select a spine curve")
                 }
             }
-            (_, OptionEvent::Mode(m)) if m == "Mode" => format!(
-                "{name}: {} takes precedence; ReverseTwist={}",
-                if r.coil.pitch_mode { "Pitch" } else { "Turns" },
-                yn(r.coil.reverse)
-            ),
-            (_, OptionEvent::Mode(m)) if m == "ReverseTwist" => {
-                r.coil.reverse = !r.coil.reverse;
+            (_, OptionEvent::Set(o, Value::Text(v))) if o == "Mode" => {
+                r.coil.pitch_mode = v.to_ascii_lowercase().starts_with('p');
+                format!(
+                    "{name}: {} takes precedence; ReverseTwist={}",
+                    if r.coil.pitch_mode { "Pitch" } else { "Turns" },
+                    yn(r.coil.reverse)
+                )
+            }
+            (_, OptionEvent::Set(o, Value::Bool(b))) if o == "ReverseTwist" => {
+                r.coil.reverse = b;
                 format!("{name}: ReverseTwist={}", yn(r.coil.reverse))
             }
             (_, OptionEvent::Mode(m)) if m == "Vertical" => {
@@ -2120,6 +2131,10 @@ impl App {
                         r.coil.last_pitch = v;
                     }
                     r.coil.pitch_mode = !turns;
+                    r.proto.set_option_value(
+                        "Mode",
+                        Value::Text(if turns { "Turns" } else { "Pitch" }.into()),
+                    );
                     format!("{name}: {o}={} takes precedence", py_format_g(v))
                 }
             }
@@ -2473,13 +2488,25 @@ mod tests {
     }
 
     #[test]
+    fn helix_mode_shows_the_setting_in_effect() {
+        // B28/8: Mode=Turns / Mode=Pitch follows the value typed last; ReverseTwist=No/Yes.
+        let mut a = four_views();
+        typed(&mut a, "Helix\nPitch=2\n");
+        assert!(last(&a).contains("Mode=Pitch"), "{}", last(&a));
+        typed(&mut a, "ReverseTwist\n");
+        assert!(last(&a).contains("ReverseTwist=Yes"), "{}", last(&a));
+        typed(&mut a, "Mode=Turns\n");
+        assert!(last(&a).contains("Mode=Turns"), "{}", last(&a));
+    }
+
+    #[test]
     fn helix_and_spiral_like_python() {
         let mut a = four_views();
         typed(&mut a, "Helix\n");
         assert_eq!(
             last(&a),
-            "Start of axis ( Vertical  AroundCurve  Diameter/Radius=Radius  Mode  Turns=10  \
-             Pitch=1  ReverseTwist ):"
+            "Start of axis ( Vertical  AroundCurve  Diameter/Radius=Radius  Mode=Turns  \
+             Turns=10  Pitch=1  ReverseTwist=No ):"
         );
         typed(&mut a, "Turns=4\n0,0,0\n0,0,8\n");
         assert!(

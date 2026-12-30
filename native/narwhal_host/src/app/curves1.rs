@@ -1335,7 +1335,11 @@ impl App {
             from: None,
             reported: 0,
             close_wide: true,
-            tolerance: 0.0,
+            // B28/7 (DERIVED, help CloseCrv): curves "within joining tolerance" are closed
+            // by moving the end point, wider gaps get a line -- so the default is the
+            // document's absolute tolerance, not 0 (0 = "always move endpoints", which is
+            // only what the user gets by typing it). Exact reference default not measured.
+            tolerance: self.model_tolerance(),
             midpoints: false,
             symmetrical: false,
             select_curve: false,
@@ -4431,15 +4435,44 @@ mod tests {
     #[test]
     fn close_crv_moves_or_adds_like_python() {
         let mut a = app();
+        // B28/7: the default Tolerance is the document tolerance, not 0 -- a gap of 0.1
+        // is wider than it, so it gets a line; only Tolerance=0 always moves endpoints.
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\n0,0.1,0\n\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let tol = a.model_tolerance();
+        assert!(tol > 0.0 && tol < 0.1);
+        typed(&mut a, "CloseCrv\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(said(&a, "Closed 1 by adding segments."), "{t}");
+        typed(&mut a, "Undo\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "CloseCrv\n");
+        assert!(
+            said(
+                &a,
+                &format!(
+                    "Select open curves to close ( CloseWideGapsWithLine=Yes  Tolerance={} ):",
+                    narwhal_pure_core::coords_message::py_format_g(tol)
+                )
+            ),
+            "{}",
+            a.hud.cmd.transcript().join("\n")
+        );
+        let mut a = app();
         // An open 4-point polyline (gap 0.1) and a 3-point one.
         typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\n0,0.1,0\n\n");
         typed(&mut a, "Polyline\n10,0,0\n14,0,0\n14,3,0\n\n");
         typed(&mut a, "Circle\n0,0,5\n2\n");
         let n = a.scene.doc.objects.len();
         assert_eq!(n, 3);
-        a.scene.selected = vec![0, 1, 2];
-        a.sync();
-        typed(&mut a, "CloseCrv\n");
+        // Tolerance=0: every open curve is closed by moving endpoints (MEASURED help).
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(
+            &mut a,
+            &format!("CloseCrv\nTolerance=0\n{}\n", ids.join(" ")),
+        );
         let t = a.hud.cmd.transcript().join("\n");
         assert!(
             said(
@@ -4478,7 +4511,10 @@ mod tests {
         typed(&mut a, "CloseCrv\n");
         assert!(said(
             &a,
-            "Select open curves to close ( CloseWideGapsWithLine=Yes  Tolerance=0 ):"
+            &format!(
+                "Select open curves to close ( CloseWideGapsWithLine=Yes  Tolerance={} ):",
+                narwhal_pure_core::coords_message::py_format_g(a.model_tolerance())
+            )
         ));
         typed(&mut a, "CloseWideGapsWithLine=No\nTolerance=0.01\n");
         let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
