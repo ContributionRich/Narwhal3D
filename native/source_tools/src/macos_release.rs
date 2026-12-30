@@ -48,12 +48,12 @@ pub const DIST_REQUIRED: [&str; 12] = [
 /// and the document core reported "unavailable" on macOS. `pdfinfo`/`pdftoppm` are the
 /// PDF Picture renderer, built statically from `packaging/macos-pdf.lock` sources.
 pub const HELPERS: [&str; 8] = [
-    "narwhal-library-core",
-    "narwhal-picture-trace",
-    "narwhal-document-core",
-    "narwhal-welcome",
-    "narwhal-automation",
-    "narwhal-picture-pdf",
+    crate::release_common::HOST_HELPERS[0],
+    crate::release_common::HOST_HELPERS[1],
+    crate::release_common::HOST_HELPERS[2],
+    crate::release_common::HOST_HELPERS[3],
+    crate::release_common::HOST_HELPERS[4],
+    crate::release_common::HOST_HELPERS[5],
     "pdfinfo",
     "pdftoppm",
 ];

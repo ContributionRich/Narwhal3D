@@ -15,6 +15,24 @@ use std::{
 
 pub type R<T> = Result<T, String>;
 
+/// Helper programs every packaged host finds beside itself (`narwhal_host::packaged::sibling`,
+/// the welcome's `launch_env`, the automation launcher): ONE list for every platform.
+/// Linux (`linux_release::NATIVE_COMPONENTS`), macOS (`macos_release::HELPERS`) and Windows
+/// (`windows_exact::required_files`, `<name>.exe`) verifiers all require each of them.
+/// MEASURED (0.5.1 Windows ZIP, first upload): only the welcome was shipped, so Library,
+/// TracePicture, PDF Pictures, the document core and automation were missing on Windows
+/// while verify-exact passed, because its list was a separate, shorter copy.
+pub const HOST_HELPERS: [&str; 6] = [
+    "narwhal-library-core",
+    "narwhal-picture-trace",
+    "narwhal-document-core",
+    "narwhal-welcome",
+    "narwhal-automation",
+    "narwhal-picture-pdf",
+];
+/// The packaged toolbar icon folder, below the package data root on every platform.
+pub const ICONS_DIR: &str = "narwhal3d/icons";
+
 /// The literal a release narwhal-host carries when built with both `exact` and `dialogs`
 /// (`native/narwhal_host/src/build_features.rs`); found in the bytes, never executed, so a
 /// cross-built host is checked on any machine.
@@ -356,5 +374,31 @@ mod geometry_core_marker_tests {
         assert!(check_host_geometry_core(&absent, "host")
             .unwrap_err()
             .contains("marker"));
+    }
+}
+
+#[cfg(test)]
+mod host_helper_parity {
+    use super::HOST_HELPERS;
+
+    /// Every platform's verifier requires every helper: Linux by its component list,
+    /// macOS by its bundle list, Windows by `required_files`.
+    #[test]
+    fn every_platform_requires_every_host_helper() {
+        let windows = crate::windows_exact::required_files();
+        for name in HOST_HELPERS {
+            assert!(
+                crate::linux_release::NATIVE_COMPONENTS.contains(&name),
+                "Linux AppImage does not require {name}"
+            );
+            assert!(
+                crate::macos_release::HELPERS.contains(&name),
+                "macOS bundle does not require {name}"
+            );
+            assert!(
+                windows.contains(&format!("{}/{name}.exe", crate::windows_exact::BIN)),
+                "Windows release does not require {name}.exe"
+            );
+        }
     }
 }

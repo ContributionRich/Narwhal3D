@@ -45,6 +45,13 @@ impl Inputs {
         }
         put(&s.join("welcome.exe"), &welcome);
         put(&s.join("brep_writer.exe"), &exe(SYSTEM, HELPER_PROTOCOL));
+        for name in crate::release_common::HOST_HELPERS {
+            put(
+                &s.join("helpers").join(format!("{name}.exe")),
+                &exe(SYSTEM, b"narwhal-library-core 1"),
+            );
+        }
+        put(&s.join("src/narwhal3d/icons/box.png"), b"\x89PNG");
         for file in [
             "LICENSE",
             "THIRD_PARTY_NOTICES",
@@ -61,6 +68,7 @@ impl Inputs {
             dist: s.join("dist"),
             welcome: s.join("welcome.exe"),
             exact_save_helper: s.join("brep_writer.exe"),
+            helpers: s.join("helpers"),
             source_root: s.join("src"),
             version: VERSION.into(),
             source_revision: REVISION.into(),
@@ -93,7 +101,7 @@ fn an_exact_package_assembles_and_verifies_as_directory_and_zip() {
     let inputs = Inputs::new(good_host());
     let (package, archive) = inputs.assemble().unwrap();
     let report = verify(&package, &EXPECTED).unwrap();
-    assert_eq!(report["files"], json!(REQUIRED.len() + 2));
+    assert_eq!(report["files"], json!(required_files().len() + 3));
     verify(&archive, &EXPECTED).unwrap();
     assert_eq!(
         fs::read_to_string(package.join(LAUNCHER)).unwrap(),
@@ -181,6 +189,32 @@ fn every_tampering_after_assembly_is_refused_by_name() {
     edit(GEOMETRY, b"MZ not a PE", &|| {
         refused(verify(&package, &EXPECTED), "DOS header")
     });
+    // every cross-platform helper is required by name (none can silently drop out)
+    for name in crate::release_common::HOST_HELPERS {
+        let path = package.join(format!("{BIN}/{name}.exe"));
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        refused(
+            verify(&package, &EXPECTED),
+            &format!("missing regular file: {BIN}/{name}.exe"),
+        );
+        fs::write(&path, original).unwrap();
+    }
+    let icon = package.join("app/narwhal3d/icons/box.png");
+    let png = fs::read(&icon).unwrap();
+    fs::remove_file(&icon).unwrap();
+    refused(verify(&package, &EXPECTED), "holds no PNG");
+    fs::write(&icon, png).unwrap();
+    edit(
+        &format!("{BIN}/narwhal-library-core.exe"),
+        &exe(SYSTEM, b""),
+        &|| {
+            refused(
+                verify(&package, &EXPECTED),
+                "narwhal-library-core 1 protocol",
+            )
+        },
+    );
     let path = package.join(SUPERVISOR);
     let original = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
