@@ -43,9 +43,19 @@ impl App {
     /// Repeat, `*Name`, SystemInfo and About typed (None: not one of these).
     pub(super) fn repeat_info_command(&mut self, line: &str) -> Option<Changed> {
         let t = line.trim();
-        if let Some(name) = t.strip_prefix('*') {
+        // `*Name` (help page: "Type a command name with an asterisk (*) before the
+        // name"), also behind macro prefixes (`_*Circle`, `! *Circle`). OURS: a bare
+        // `*` asks which command, as Repeat does.
+        let lead = t.trim_start_matches(['_', '-', '!', '\'', ' ', '\t']);
+        if let Some(name) = lead.strip_prefix('*') {
             self.hud.cmd.set_last(t);
-            return Some(self.repeat_start(name.trim()));
+            let name = name.trim();
+            if name.is_empty() {
+                self.repeat_ask = true;
+                self.post_ask("Command to repeat:".into());
+                return Some(redraw());
+            }
+            return Some(self.repeat_start(name));
         }
         let (word, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
         let word = word.trim_start_matches(['_', '-', '!', '\'']);
@@ -127,6 +137,12 @@ impl App {
 
     /// Starts repeating `name` (runs it the first time now).
     fn repeat_start(&mut self, name: &str) -> Changed {
+        // The English-name / transparent / macro prefixes (`_Circle`, `*_Circle`) name
+        // the same command; the command line runs it by its bare name.
+        let name = name
+            .trim()
+            .trim_start_matches(['_', '!', '\'', '*'])
+            .trim_start();
         let first = name.split_whitespace().next().unwrap_or("");
         let bare = first.trim_start_matches(['_', '-', '!', '\'', '*']);
         if bare.eq_ignore_ascii_case("Repeat") {
@@ -280,6 +296,38 @@ mod tests {
         typed(&mut a, "Repeat Circle\n");
         assert_eq!(a.repeat.as_ref().map(|r| r.runs), Some(1));
         assert!(a.hud.cmd.active);
+    }
+
+    /// `*Name` behind macro prefixes repeats too; `*` alone asks which command; a
+    /// `*Name` command that asks for nothing runs once and stops (FIX-QUEUE B28/4).
+    #[test]
+    fn star_prefix_behind_macro_prefixes_and_bare_star() {
+        for line in ["_*Circle\n", "! *Circle\n", "!_*_Circle\n", "* Circle\n"] {
+            let mut a = app();
+            typed(&mut a, line);
+            assert!(a.repeat.is_some(), "{line:?}: {}", said(&a));
+            assert!(a.hud.cmd.active, "{line:?}: Circle started");
+            typed(&mut a, "0,0,0\n2\n");
+            assert_eq!(a.scene.doc.objects.len(), 1, "{line:?}");
+            assert!(a.hud.cmd.active, "{line:?}: Circle started again");
+            typed(&mut a, "\u{1b}");
+            assert!(a.repeat.is_none());
+        }
+        let mut a = app();
+        typed(&mut a, "*\n");
+        assert_eq!(a.prompt(), "Command to repeat:");
+        typed(&mut a, "Circle\n");
+        assert!(a.repeat.is_some() && a.hud.cmd.active);
+        typed(&mut a, "\u{1b}");
+        let mut a = app();
+        typed(&mut a, "*SelAll\n");
+        assert!(
+            said(&a)
+                .ends_with("Repeat: SelAll asks for no input, so it ran once; repeating stopped"),
+            "{}",
+            said(&a)
+        );
+        assert!(a.repeat.is_none() && !a.hud.cmd.active);
     }
 
     /// An unknown name is refused by name; a command asking for nothing runs once and
