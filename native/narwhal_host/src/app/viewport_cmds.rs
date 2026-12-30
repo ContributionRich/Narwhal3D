@@ -54,6 +54,9 @@ pub(super) enum Running {
     Pan(usize, Pose, bool),
     /// OrientCameraToSrf (#1590, `orient_cam`): its options and picked surface.
     Orient(super::orient_cam::Orient),
+    /// SetView typed bare (B28.1): the coordinate system (None), then the view of the
+    /// World (`Some(true)`) or of the CPlane (`Some(false)`).
+    SetView(Option<bool>),
 }
 
 /// A camera's target and rotation (RotateCamera's start, for Esc).
@@ -176,6 +179,7 @@ impl Running {
             Running::RotView(..) => "RotateView",
             Running::Pan(..) => "Pan",
             Running::Orient(_) => "OrientCameraToSrf",
+            Running::SetView(_) => "SetView",
         }
     }
 }
@@ -267,7 +271,7 @@ impl App {
         Some(self.vpc_input(rest))
     }
 
-    fn vpc_ask(&mut self) {
+    pub(super) fn vpc_ask(&mut self) {
         let active = self.scene.views[self.scene.active].name.clone();
         let text = match self.vpc {
             Some(Running::Active) => format!("Name of the viewport to make active <{active}>:"),
@@ -299,6 +303,17 @@ impl App {
                 "Rotate the camera ( Down Left Right Up ). Press Enter when done:".to_string()
             }
             Some(Running::Orient(o)) => self.orient_prompt(o),
+            // MEASURED live (LIVE-20261229 Session 3): the two SetView prompts.
+            Some(Running::SetView(None)) => {
+                "Choose coordinate system ( CPlane  World ):".to_string()
+            }
+            // OURS (B28.2): the CPlane view prompt's wording is not measured.
+            Some(Running::SetView(Some(false))) => {
+                "Choose CPlane view ( Top  Bottom  Left  Right  Front  Back ):".to_string()
+            }
+            Some(Running::SetView(Some(true))) => "Choose world view ( Top  Bottom  Left  Right  \
+                 Front  Back  Perspective  TwoPointPerspective ):"
+                .to_string(),
             Some(Running::Angle) => format!(
                 "Perspective angle in degrees <{}>:",
                 format_num(round6(self.scene.camera().half_angle_deg()))
@@ -364,6 +379,9 @@ impl App {
         }
         if let Running::Orient(o) = run {
             return self.orient_input(o, text);
+        }
+        if let Running::SetView(system) = run {
+            return self.vpc_set_view(system, text);
         }
         if let Running::SyncCp(set_view) = run {
             let (option, value) = text.split_once('=').unwrap_or((text, ""));
@@ -447,6 +465,75 @@ impl App {
             Running::Orient(o) => Some(self.orient_press(o, x, y)),
             _ => None,
         }
+    }
+
+    /// SetView's prompts (B28.1): `World` or `CPlane`, then a view, which runs the
+    /// typed one-liner `SetView World|CPlane <view>`; `TwoPointPerspective` is refused by
+    /// name; anything else re-asks.
+    fn vpc_set_view(&mut self, system: Option<bool>, text: &str) -> Changed {
+        let word = text.split_whitespace().next().unwrap_or("");
+        if word.is_empty() {
+            self.vpc_ask();
+            return view_changed();
+        }
+        let Some(world) = system else {
+            let next = if word.eq_ignore_ascii_case("World") {
+                Some(true)
+            } else if word.eq_ignore_ascii_case("CPlane") {
+                Some(false)
+            } else {
+                self.hud.cmd.message(format!(
+                    "SetView: unknown option {}",
+                    narwhal_command_core::text::repr(word)
+                ));
+                None
+            };
+            self.vpc = Some(Running::SetView(next));
+            self.vpc_ask();
+            return view_changed();
+        };
+        let system = if world { "World" } else { "CPlane" };
+        match self.view_command(&format!("SetView {system} {word}")) {
+            Some(Ok(())) => {
+                self.vpc = None;
+                self.sync();
+            }
+            Some(Err(msg)) if world && word.eq_ignore_ascii_case("TwoPointPerspective") => {
+                self.vpc = None;
+                self.hud.cmd.message(msg);
+                self.sync();
+            }
+            _ => {
+                self.hud.cmd.message(format!(
+                    "SetView: unknown option {}",
+                    narwhal_command_core::text::repr(word)
+                ));
+                self.vpc_ask();
+            }
+        }
+        view_changed()
+    }
+
+    /// SetView CPlane `<view>` (B28.2, MEASURED help): the active view looks at that
+    /// side of the current CPlane; "The view's projection and construction plane do not
+    /// change". `None`: not a CPlane view name.
+    pub(super) fn set_view_cplane(&mut self, view: &str) -> Option<()> {
+        let neg = |v: P3| [-v[0], -v[1], -v[2]];
+        let cam = self.scene.camera_mut();
+        let [o, x, y, z] = cam.cplane;
+        // The plane the view looks down on (x right, y up, z toward the eye), the same
+        // frames the world Bottom/Front/Back/Right/Left views have about world Top.
+        let seen = match view.to_ascii_lowercase().as_str() {
+            "top" => [o, x, y, z],
+            "bottom" => [o, x, neg(y), neg(z)],
+            "front" => [o, x, z, neg(y)],
+            "back" => [o, neg(x), z, y],
+            "right" => [o, y, z, x],
+            "left" => [o, neg(y), z, neg(x)],
+            _ => return None,
+        };
+        cam.rotation = plane_rotation(&seen);
+        Some(())
     }
 
     /// Isometric: options and a quadrant, in order; a quadrant (or Enter: SW) ends it.
@@ -1160,6 +1247,89 @@ mod tests {
     fn tilted_plane() -> [P3; 4] {
         let (s, c) = 0.6f64.sin_cos();
         [[1.0, 2.0, 3.0], [c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
+    }
+
+    /// B28.1 MEASURED live (LIVE-20261229 Session 3): bare SetView asks for the
+    /// coordinate system, World then asks for the view; a view ends it as the typed
+    /// one-liner does. CPlane / TwoPointPerspective are refused by name; Esc cancels.
+    #[test]
+    fn bare_set_view_prompts_for_the_system_and_the_view() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        a.sync();
+        typed(&mut a, "SetView\n");
+        assert_eq!(a.prompt(), "Choose coordinate system ( CPlane  World ):");
+        typed(&mut a, "Top\n");
+        assert_eq!(last(&a), "Choose coordinate system ( CPlane  World ):");
+        typed(&mut a, "World\n");
+        let world = "Choose world view ( Top  Bottom  Left  Right  Front  Back  \
+                     Perspective  TwoPointPerspective ):";
+        assert_eq!(a.prompt(), world);
+        typed(&mut a, "TwoPointPerspective\n");
+        assert_eq!(
+            last(&a),
+            "SetView: TwoPointPerspective is not implemented yet"
+        );
+        assert!(a.vpc.is_none());
+        typed(&mut a, "SetView World\n");
+        assert_eq!(a.prompt(), world);
+        typed(&mut a, "Front\n");
+        assert!(a.vpc.is_none());
+        assert_eq!(a.scene.views[0].name, "Front");
+        typed(&mut a, "SetView\nCPlane\n");
+        assert_eq!(
+            a.prompt(),
+            "Choose CPlane view ( Top  Bottom  Left  Right  Front  Back ):"
+        );
+        typed(&mut a, "Perspective\n");
+        assert!(a.vpc.is_some(), "an unknown CPlane view re-asks");
+        typed(&mut a, "Top\n");
+        assert!(a.vpc.is_none());
+    }
+
+    /// B28.2 MEASURED help SetView CPlane: the active view looks at the Top, Bottom,
+    /// Left, Right, Front or Back of the current CPlane; its projection and CPlane do
+    /// not change. On the world CPlane each is the world view's direction; on a tilted
+    /// CPlane the view looks along the matching CPlane axis.
+    #[test]
+    fn set_view_cplane_looks_at_that_side_of_the_cplane() {
+        let neg = |v: P3| [-v[0], -v[1], -v[2]];
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        a.sync();
+        for v in crate::camera::NAMED_VIEWS
+            .iter()
+            .chain(crate::camera::OPPOSITE_VIEWS.iter())
+            .filter(|v| v.name != "Perspective")
+        {
+            typed(&mut a, &format!("SetView CPlane {}\n", v.name));
+            let c = a.scene.views[p].camera;
+            let want = crate::camera::Camera::named(v.name, 1.0, 1.0).unwrap();
+            assert!(close(c.forward(), want.forward()), "{}", v.name);
+            assert!(close(c.view_axes()[0], want.view_axes()[0]), "{}", v.name);
+        }
+        let src = tilted_plane();
+        a.scene.views[p].camera.cplane = src;
+        let parallel = a.scene.views[p].camera.parallel;
+        let [_, x, y, z] = src;
+        for (name, forward, right) in [
+            ("Top", neg(z), x),
+            ("Bottom", z, x),
+            ("Front", y, x),
+            ("Back", neg(y), neg(x)),
+            ("Right", neg(x), y),
+            ("Left", x, neg(y)),
+        ] {
+            typed(&mut a, &format!("SetView CPlane {name}\n"));
+            let c = a.scene.views[p].camera;
+            assert!(close(c.forward(), forward), "{name}: {:?}", c.forward());
+            assert!(close(c.view_axes()[0], right), "{name}");
+            assert_eq!(c.cplane, src, "{name}: the CPlane stays");
+            assert_eq!(c.parallel, parallel, "{name}: the projection stays");
+        }
+        typed(&mut a, "SetView CPlane Perspective\n");
+        assert!(last(&a).contains("not Perspective"), "{}", last(&a));
     }
 
     #[test]

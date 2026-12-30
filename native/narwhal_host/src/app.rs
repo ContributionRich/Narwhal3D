@@ -2912,9 +2912,29 @@ impl App {
         if !name.eq_ignore_ascii_case("SetView") {
             return None;
         }
-        let mut view = words.next().unwrap_or("");
-        if view.eq_ignore_ascii_case("World") {
+        let first = words.next().unwrap_or("");
+        let mut view = first;
+        let cplane = first.eq_ignore_ascii_case("CPlane");
+        if cplane || view.eq_ignore_ascii_case("World") {
             view = words.next().unwrap_or("");
+        }
+        // B28.1 MEASURED live: bare SetView asks "Choose coordinate system", and
+        // SetView World asks "Choose world view".
+        if view.is_empty() {
+            let system = (!first.is_empty()).then_some(!cplane);
+            self.vpc = Some(viewport_cmds::Running::SetView(system));
+            self.vpc_ask();
+            return Some(Ok(()));
+        }
+        if cplane {
+            return Some(self.set_view_cplane(view).ok_or_else(|| {
+                format!("SetView: CPlane views are Top, Bottom, Left, Right, Front and Back, not {view}")
+            }));
+        }
+        if view.eq_ignore_ascii_case("TwoPointPerspective") {
+            return Some(Err(
+                "SetView: TwoPointPerspective is not implemented yet".into()
+            ));
         }
         let Some(v) = crate::camera::NAMED_VIEWS
             .iter()
