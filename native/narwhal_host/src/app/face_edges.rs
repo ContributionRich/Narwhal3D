@@ -270,6 +270,45 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// #1704: FromTwoPoints 2 units apart gives the same exact fillet (recipe, face types,
+    /// volume) as NextRadius=2; Enter at its prompt keeps the radius; ChamferEdge does not
+    /// take it.
+    #[test]
+    fn fillet_from_two_points_equals_the_typed_radius() {
+        let run = |setup: &str, points: &[&str]| {
+            let mut a = with_solid(BOX);
+            typed(&mut a, &format!("FilletEdge\n{setup}\n"));
+            for (k, p) in points.iter().enumerate() {
+                let want = if k == 0 {
+                    "First point of radius:"
+                } else {
+                    "Second point of radius:"
+                };
+                assert_eq!(a.hud.prompt.as_deref(), Some(want), "{}", said(&a));
+                typed(&mut a, &format!("{p}\n"));
+            }
+            typed(&mut a, "FaceEdges\n");
+            click(&mut a, TOP, [3.0, 4.0, 10.0]);
+            typed(&mut a, "\n\n");
+            a
+        };
+        let two = run("FromTwoPoints", &["1,1,0", "1,3,0"]);
+        let typed_radius = run("NextRadius=2", &[]);
+        let (made, want) = (recipe_of(&two), recipe_of(&typed_radius));
+        let v: serde_json::Value = serde_json::from_str(&made).unwrap();
+        assert_eq!(v["size"], 2.0, "{}", said(&two));
+        assert_eq!(made, want);
+        assert_eq!(types(&made), [(0, 6), (1, 4)]);
+        assert!(airtight(&made));
+        let mut b = with_solid(BOX);
+        typed(&mut b, "FilletEdge\nFromTwoPoints\n\n");
+        assert!(said(&b).contains("FilletEdge: FromTwoPoints cancelled"));
+        assert!(b.picking_edges());
+        typed(&mut b, "FromTwoPoints\n4,4,4\n4,4,4\n");
+        assert!(said(&b).contains("the two points are the same; pick another"));
+        assert_eq!(b.hud.prompt.as_deref(), Some("Second point of radius:"));
+    }
+
     #[test]
     fn faceedges_chamfers_the_four_top_edges() {
         let a = bevel_top("ChamferEdge");

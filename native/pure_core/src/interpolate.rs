@@ -290,6 +290,125 @@ pub fn solve_open(points: &[[f64; 3]], degree: usize, style: u8) -> Result<Inter
     solve(points, degree, style)
 }
 
+/// The exact open interpolant through `points` whose derivative at the start and/or end
+/// points along `start` / `end` (InterpCrv StartTangent / EndTangent, #1703): one extra
+/// control point per given direction, the knots placed by averaging the parameters
+/// (Piegl & Tiller eq. 9.68) and one dense system with the derivative rows. The curve
+/// still passes through every point; the domain is [0, 1].
+///
+/// OURS: the end derivative's length is the polygon's chord length (Piegl & Tiller's
+/// suggestion), so only the DIRECTION comes from the input. A degree under 3 or a zero
+/// direction is refused (`ERR_INPUT`); with no direction this is [`solve_open`].
+#[allow(clippy::needless_range_loop)]
+pub fn solve_open_tangents(
+    points: &[[f64; 3]],
+    degree: usize,
+    style: u8,
+    start: Option<[f64; 3]>,
+    end: Option<[f64; 3]>,
+) -> Result<Interpolation, i32> {
+    let e = usize::from(start.is_some()) + usize::from(end.is_some());
+    if e == 0 {
+        return solve(points, degree, style);
+    }
+    let n = points.len();
+    if !(2..=MAX_POINTS).contains(&n) || degree < 3 || degree.is_multiple_of(2) {
+        return Err(ERR_INPUT);
+    }
+    let unit = |d: [f64; 3]| -> Result<[f64; 3], i32> {
+        let l = py_sum(d.iter().map(|x| py_square(*x))).sqrt();
+        if !(l > 0.0 && l.is_finite()) {
+            return Err(ERR_INPUT);
+        }
+        Ok([d[0] / l, d[1] / l, d[2] / l])
+    };
+    let (start, end) = (start.map(unit).transpose()?, end.map(unit).transpose()?);
+    let params = parameters(points, style)?;
+    let chord: f64 = py_sum(
+        points
+            .windows(2)
+            .map(|w| py_sum(w[0].iter().zip(w[1]).map(|(a, b)| py_square(b - a))).sqrt()),
+    );
+    let m = n + e;
+    let p = degree.min(m - 1);
+    // Interior knots: m - p - 1 of them from the n parameters (P&T 9.68, d >= 1).
+    let mut k = vec![0.0; p + 1];
+    let d = n as f64 / (m - p) as f64;
+    for j in 1..m - p {
+        let jd = j as f64 * d;
+        let i = (jd.floor() as usize).clamp(1, n - 1);
+        let alpha = jd - i as f64;
+        k.push((1.0 - alpha) * params[i - 1] + alpha * params[i]);
+    }
+    k.extend(std::iter::repeat_n(1.0, p + 1));
+    let mut a = vec![0.0; m * m];
+    let mut rhs: Vec<[f64; 3]> = Vec::with_capacity(m);
+    let mut row = 0;
+    for (i, &u) in params.iter().enumerate() {
+        let s = span(m, p, u, &k);
+        for (j, v) in basis(s, u, p, &k).into_iter().enumerate() {
+            a[row * m + s - p + j] = v;
+        }
+        rhs.push(points[i]);
+        row += 1;
+    }
+    if let Some(t) = start {
+        let c = p as f64 / (k[p + 1] - k[1]);
+        a[row * m] = -c;
+        a[row * m + 1] = c;
+        rhs.push(t.map(|x| x * chord));
+        row += 1;
+    }
+    if let Some(t) = end {
+        let c = p as f64 / (k[m - 1 + p] - k[m - 1]);
+        a[row * m + m - 2] = -c;
+        a[row * m + m - 1] = c;
+        rhs.push(t.map(|x| x * chord));
+    }
+    // Gaussian elimination with partial pivoting.
+    for col in 0..m {
+        let pivot = col + first_largest((col..m).map(|i| a[i * m + col].abs()));
+        if a[pivot * m + col].abs() < 1e-14 {
+            return Err(ERR_SINGULAR);
+        }
+        if pivot != col {
+            for j in 0..m {
+                a.swap(col * m + j, pivot * m + j);
+            }
+            rhs.swap(col, pivot);
+        }
+        for i in col + 1..m {
+            let f = a[i * m + col] / a[col * m + col];
+            if f == 0.0 {
+                continue;
+            }
+            for j in col..m {
+                a[i * m + j] -= f * a[col * m + j];
+            }
+            let r = rhs[col];
+            for q in 0..3 {
+                rhs[i][q] -= f * r[q];
+            }
+        }
+    }
+    let mut x = vec![[0.0; 3]; m];
+    for i in (0..m).rev() {
+        let mut v = rhs[i];
+        for j in i + 1..m {
+            for q in 0..3 {
+                v[q] -= a[i * m + j] * x[j][q];
+            }
+        }
+        for q in 0..3 {
+            x[i][q] = v[q] / a[i * m + i];
+        }
+    }
+    if x.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(ERR_SINGULAR);
+    }
+    Ok((x, k, p))
+}
+
 /// The exact closed periodic cubic through `points`: controls, full knots, degree.
 pub fn solve_closed(points: &[[f64; 3]], style: u8) -> Result<Interpolation, i32> {
     solve_periodic(points, style)
@@ -1401,4 +1520,72 @@ pub unsafe extern "C" fn narwhal_pure_core_interpolate_helper_v1(
     }
     *used = result.len() as u64;
     0
+}
+
+#[cfg(test)]
+mod tangent_tests {
+    use super::*;
+
+    fn eval(c: &Interpolation, u: f64) -> [f64; 3] {
+        let (x, k, p) = c;
+        let s = span(x.len(), *p, u, k);
+        let mut out = [0.0; 3];
+        for (j, b) in basis(s, u, *p, k).into_iter().enumerate() {
+            for q in 0..3 {
+                out[q] += b * x[s - p + j][q];
+            }
+        }
+        out
+    }
+
+    fn passes(c: &Interpolation, pts: &[[f64; 3]]) {
+        // Every point lies on the curve at its own parameter.
+        let params = parameters(pts, 1).unwrap();
+        for (p, &u) in pts.iter().zip(&params) {
+            let q = eval(c, u);
+            assert!((0..3).all(|i| (q[i] - p[i]).abs() < 1e-9), "{p:?} vs {q:?}");
+        }
+    }
+
+    /// #1703 acceptance: (0,0),(5,0),(10,0) with StartTangent towards (0,5) leave the start
+    /// along +Y: the first leg P1 - P0 of a clamped curve IS the start derivative's line.
+    #[test]
+    fn start_tangent_sets_the_start_direction_exactly() {
+        let pts = [[0., 0., 0.], [5., 0., 0.], [10., 0., 0.]];
+        let c = solve_open_tangents(&pts, 3, 1, Some([0., 5., 0.]), None).unwrap();
+        assert_eq!(c.0.len(), 4);
+        let d = [c.0[1][0] - c.0[0][0], c.0[1][1] - c.0[0][1]];
+        assert!(d[0].abs() < 1e-12 && d[1] > 0.0, "{d:?}");
+        passes(&c, &pts);
+        let free = solve_open(&pts, 3, 1).unwrap();
+        assert!(
+            free.0.iter().all(|p| p[1].abs() < 1e-12),
+            "no tangent: a straight line"
+        );
+    }
+
+    #[test]
+    fn both_tangents_and_the_end_only() {
+        let pts = [[0., 0., 0.], [4., 3., 0.], [8., -1., 0.], [12., 2., 0.]];
+        let c = solve_open_tangents(&pts, 3, 1, Some([1., 1., 0.]), Some([0., -1., 0.])).unwrap();
+        assert_eq!(c.0.len(), 6);
+        passes(&c, &pts);
+        let s = [c.0[1][0] - c.0[0][0], c.0[1][1] - c.0[0][1]];
+        assert!((s[0] - s[1]).abs() < 1e-9 && s[0] > 0.0, "{s:?}");
+        let n = c.0.len();
+        let t = [c.0[n - 1][0] - c.0[n - 2][0], c.0[n - 1][1] - c.0[n - 2][1]];
+        assert!(t[0].abs() < 1e-9 && t[1] < 0.0, "{t:?}");
+        let e = solve_open_tangents(&pts, 3, 1, None, Some([0., 0., 1.])).unwrap();
+        passes(&e, &pts);
+        let n = e.0.len();
+        assert!(e.0[n - 1][2] - e.0[n - 2][2] > 0.0);
+        assert_eq!(
+            solve_open_tangents(&pts, 1, 1, Some([1., 0., 0.]), None),
+            Err(ERR_INPUT)
+        );
+        assert_eq!(
+            solve_open_tangents(&pts, 3, 1, Some([0.; 3]), None),
+            Err(ERR_INPUT)
+        );
+    }
 }

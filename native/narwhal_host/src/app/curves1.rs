@@ -175,6 +175,7 @@ pub(super) enum Kind {
     Align,
     DupMeshEdge,
     ExtractMeshFaces,
+    ExtractMeshPart,
     SwapMeshEdge,
     FillMeshHole,
     SplitMeshEdge,
@@ -197,6 +198,7 @@ pub(super) enum Kind {
     CenterMark,
     PolygonCount,
     ExtractMeshEdges,
+    ExtractNonManifoldMeshEdges,
     AlignVertices,
     TiltView,
     ShowEnds,
@@ -238,7 +240,7 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 90] = [
+const NAMES: [(&str, Kind); 92] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -268,6 +270,7 @@ const NAMES: [(&str, Kind); 90] = [
     ("Align", Kind::Align),
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
+    ("ExtractMeshPart", Kind::ExtractMeshPart),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
     ("FillMeshHole", Kind::FillMeshHole),
     ("SplitMeshEdge", Kind::SplitMeshEdge),
@@ -290,6 +293,10 @@ const NAMES: [(&str, Kind); 90] = [
     ("CenterMark", Kind::CenterMark),
     ("PolygonCount", Kind::PolygonCount),
     ("ExtractMeshEdges", Kind::ExtractMeshEdges),
+    (
+        "ExtractNonManifoldMeshEdges",
+        Kind::ExtractNonManifoldMeshEdges,
+    ),
     ("AlignVertices", Kind::AlignVertices),
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
@@ -1112,6 +1119,10 @@ impl Kind {
             // OURS prompt (#1456).
             Kind::PolygonCount => "Select objects to count polygons of:",
             Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
+            // OURS prompt (#1672).
+            Kind::ExtractNonManifoldMeshEdges => {
+                "Select meshes to extract non-manifold edges from:"
+            }
             // OURS prompts (#1518).
             Kind::AlignVertices if r.first.is_some() => {
                 "Distance to adjust. Press Enter to align the vertices:"
@@ -1188,6 +1199,7 @@ impl Kind {
             | Kind::OrientOnCrv => "",
             Kind::DupMeshEdge
             | Kind::ExtractMeshFaces
+            | Kind::ExtractMeshPart
             | Kind::SwapMeshEdge
             | Kind::FillMeshHole
             | Kind::SplitMeshEdge
@@ -1226,6 +1238,7 @@ impl Kind {
             self,
             Kind::DupMeshEdge
                 | Kind::ExtractMeshFaces
+                | Kind::ExtractMeshPart
                 | Kind::SwapMeshEdge
                 | Kind::FillMeshHole
                 | Kind::SplitMeshEdge
@@ -1525,6 +1538,9 @@ impl App {
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
             Kind::ExtractMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_mesh_edges(&ids))
+            }
+            Kind::ExtractNonManifoldMeshEdges if !ids.is_empty() => {
+                return Some(self.extract_non_manifold_edges(&ids))
             }
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2146,6 +2162,7 @@ impl App {
             }
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
+            Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),

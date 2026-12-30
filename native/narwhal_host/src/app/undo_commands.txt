@@ -299,6 +299,7 @@ edit Import $DIR/pair.obj >> SplitMeshEdge;@0.5,0.5,0;@0.5,0.5,0;
 edit Import $DIR/plate.obj >> CollapseMeshVertex;@0,0,0
 edit Import $DIR/pair.obj >> CollapseMeshEdge;@0.5,0,0
 edit Import $DIR/two.obj >> +*;SplitDisjointMesh
+edit Import $DIR/two.obj >> ExtractMeshPart;@0.5,0.5,0
 edit Import $DIR/turned.obj >> +*;UnifyMeshNormals
 edit Import $DIR/flat.obj >> +*;CullDegenerateMeshFaces
 edit Picture $DIR/block.png;0,0,0;4,2,0
@@ -412,6 +413,7 @@ view SetMaximizedViewport Right
 exact SplitFace;@0,-2,3;0.5,-1.5,3
 view 4View >> SwapView;Top
 edit +MeshBox1;ExtractMeshEdges
+view +MeshBox1;ExtractNonManifoldMeshEdges
 view Isometric SE
 edit Curve;40,0,0;40,6,0;46,6,0;46,0,0;;InsertKnot;#*;43,4.5,0;43,4.5,0; >> +*;RemoveMultiKnot
 view RotateCamera;Left;

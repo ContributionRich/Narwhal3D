@@ -74,8 +74,10 @@ mod cut_plane;
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+// FilletEdge FromTwoPoints (#1704).
 mod face_split_merge;
 mod facecmds;
+mod fillet_two_points;
 mod fillholes;
 mod fin;
 mod fit_crv;
@@ -523,6 +525,8 @@ pub struct App {
     pick_lock: Option<pick_constraint::PickLock>,
     /// A one-shot reference snap typed at the current point prompt (`ref_snap`).
     ref_snap: Option<ref_snap::RefState>,
+    /// FilletEdge FromTwoPoints: the points picked so far (`fillet_two_points`).
+    fillet_two: Option<Vec<P3>>,
     /// The prompt a typed persistent one-shot (`End`, ...) was armed at.
     one_shot_key: Option<(String, usize)>,
     /// A running Gumball drag.
@@ -1129,7 +1133,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 326] = [
+pub const HOST_RUN_COMMANDS: [&str; 328] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1311,6 +1315,7 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     "RotateView",
     "Pan",
     "ExtractMeshEdges",
+    "ExtractNonManifoldMeshEdges",
     "AlignVertices",
     "LockViewport",
     "DragMode",
@@ -1351,6 +1356,7 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     "FillMeshHoles",
     "DupMeshEdge",
     "ExtractMeshFaces",
+    "ExtractMeshPart",
     "SwapMeshEdge",
     "FillMeshHole",
     "SplitMeshEdge",
@@ -1524,7 +1530,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 314] = [
+pub const HOST_DISPATCH_KEYS: [&str; 316] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1760,6 +1766,9 @@ pub const HOST_DISPATCH_KEYS: [&str; 314] = [
     "pan",
     // ExtractMeshEdges (#1517): `curves1::extract_mesh_edges`.
     "extractmeshedges",
+    // ExtractNonManifoldMeshEdges (#1672), ExtractMeshPart (#1671).
+    "extractnonmanifoldmeshedges",
+    "extractmeshpart",
     // AlignVertices (#1518): `curves1::align_vertices`.
     "alignvertices",
     // #1527-#1530 (`view_tools`).
@@ -2457,6 +2466,7 @@ impl App {
             shift: false,
             pick_lock: None,
             ref_snap: None,
+            fillet_two: None,
             one_shot_key: None,
             gum: None,
             gum_typed: None,
@@ -4456,6 +4466,7 @@ impl App {
         };
         self.hud.prompt = self
             .ref_prompt()
+            .or_else(|| self.fillet_two_prompt())
             .or_else(|| self.runner.prompt().map(str::to_string))
             .or_else(|| self.session_prompt());
         // A console-line prompt is re-derived at the next frame (`HostUi::encode`).
@@ -7574,6 +7585,11 @@ impl App {
             }
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
+                    if let Some(c) = self.fillet_two_typed(&line) {
+                        self.hud.cmd.clear();
+                        self.sync();
+                        return c;
+                    }
                     if let Some(c) = self.ref_snap_typed(&line) {
                         self.hud.cmd.clear();
                         self.sync();
@@ -9048,6 +9064,7 @@ impl App {
             },
             Click::Viewport if self.picking_move_part().is_some() => self.move_part_click(x, y),
             Click::Viewport if self.picking_cut_part() => self.cut_part_click(x, y),
+            Click::Viewport if self.fillet_two_live() => self.fillet_two_click(x, y),
             Click::Viewport if self.picking_bevel_face() => self.bevel_face_click(x, y),
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
@@ -9228,6 +9245,10 @@ impl App {
     pub(super) fn prompt_option_clicked(&mut self, tok: &str) -> Changed {
         if self.runner.active_name().is_none() {
             return self.session_option_clicked(tok);
+        }
+        if let Some(c) = self.fillet_two_typed(tok) {
+            self.sync();
+            return c;
         }
         let step = self.runner.feed(Input::Text(tok));
         self.log(step)

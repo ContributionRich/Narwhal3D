@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **New mesh commands:** ExtractMeshPart separates the disjoint piece of a mesh under the picked face (DeleteInput); ExtractNonManifoldMeshEdges copies edges shared by three or more faces out as exact lines.
+- **InterpCrv StartTangent / EndTangent:** set the start and end direction of an interpolated curve from a direction point; the curve still passes exactly through every point.
+- **FilletEdge FromTwoPoints:** the distance between two picked points becomes the fillet radius, the same exact fillet as a typed radius.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.
 - **SetView:** the standard world views keep the construction plane's origin and set only its axes.
