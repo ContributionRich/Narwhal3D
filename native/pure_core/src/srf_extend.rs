@@ -45,6 +45,31 @@ pub enum Style {
     Line,
 }
 
+/// Which point of the edge is pulled (#1619): the middle extends the whole edge by the
+/// same length; a corner extends by that length at the corner and linearly less across
+/// the edge, to nothing at the opposite corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Pull {
+    #[default]
+    Middle,
+    /// The corner where the other direction's parameter starts.
+    CornerStart,
+    /// The corner where the other direction's parameter ends.
+    CornerEnd,
+}
+
+impl Pull {
+    /// The length at a column whose normalised position across the edge is `s` (0 at the
+    /// first column, 1 at the last), when `by` is pulled at the chosen point.
+    fn at(self, s: f64, by: f64) -> f64 {
+        match self {
+            Pull::Middle => by,
+            Pull::CornerStart => by * (1.0 - s),
+            Pull::CornerEnd => by * s,
+        }
+    }
+}
+
 /// Why there is no extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -126,6 +151,36 @@ fn part(b: &Rows, style: Style, most: f64, t: f64) -> Option<Rows> {
     };
     let good = |h: &H| h[3] > 0.0 && h.iter().all(|x| x.is_finite());
     made.iter().flatten().all(good).then_some(made)
+}
+
+/// [`part`] with a parameter length per column: each column of the strip is carried on
+/// by its own `t`, so the added part tapers across the edge (#1619).
+fn part_tapered(b: &Rows, style: Style, most: f64, ts: &[f64]) -> Option<Rows> {
+    let cols: Vec<Rows> = (0..b[0].len())
+        .map(|j| {
+            let column: Rows = b.iter().map(|row| vec![row[j]]).collect();
+            part(&column, style, most, ts[j])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(
+        (0..b.len())
+            .map(|i| cols.iter().map(|c| c[i][0]).collect())
+            .collect(),
+    )
+}
+
+/// Normalised Greville positions of the `count` control columns of one direction:
+/// 0 at the first column, 1 at the last.
+fn greville(order: usize, knots: &[f64], count: usize) -> Vec<f64> {
+    let raw: Vec<f64> = (0..count)
+        .map(|j| knots[j..j + order - 1].iter().sum::<f64>() / (order - 1) as f64)
+        .collect();
+    let (lo, hi) = (raw[0], raw[count - 1]);
+    if hi > lo {
+        raw.iter().map(|g| (g - lo) / (hi - lo)).collect()
+    } else {
+        vec![0.0; count]
+    }
 }
 
 /// The length of a Bezier strip that is one curve.
@@ -256,6 +311,20 @@ pub fn extend(
     by: f64,
     style: Style,
 ) -> Result<Extended, Refused> {
+    extend_pulled(s, dir, end, by, style, Pull::Middle)
+}
+
+/// [`extend`] pulling one of the edge's three points (#1619): `Pull::Middle` is
+/// [`extend`]; a corner pull is full length at that corner, tapering linearly to
+/// nothing at the opposite corner (per column, by Greville position across the edge).
+pub fn extend_pulled(
+    s: &Surface,
+    dir: usize,
+    end: usize,
+    by: f64,
+    style: Style,
+    pull: Pull,
+) -> Result<Extended, Refused> {
     let ok = |d: usize| {
         let (n, order, k) = (s.count[d], s.order[d], &s.knots[d]);
         order >= 2
@@ -314,24 +383,48 @@ pub fn extend(
     } else {
         whole.rows.clone()
     };
-    // The curve that leaves the middle of the edge.
-    let (order, knots) = (s.order[1 - dir], &s.knots[1 - dir]);
-    let middle = knots[order - 2] + (knots[across - 1] - knots[order - 2]) / 2.0;
-    let curve: Option<Rows> = (last.iter())
-        .map(|row| {
-            let of = |f: fn(&H) -> [f64; 4]| {
-                let cvs: Vec<f64> = row.iter().flat_map(f).collect();
-                Some(Nurbs::new(order, knots, &cvs, false)?.point(middle))
-            };
-            let [x, y, z] = of(|h| [h[0], h[1], h[2], 1.0])?;
-            let [w, _, _] = of(|h| [h[3], 0.0, 0.0, 1.0])?;
-            Some(vec![[x, y, z, w]])
-        })
-        .collect();
     let most = heaviest(&last);
-    let t = parameter(&curve.ok_or(Refused::Invalid)?, style, most, by)?;
+    // The parameter length(s): one from the middle of the edge for a middle pull (the
+    // measured behavior of `extend`), one per column for a corner pull (#1619).
+    let ts: Vec<f64> = match pull {
+        Pull::Middle => {
+            // The curve that leaves the middle of the edge.
+            let (order, knots) = (s.order[1 - dir], &s.knots[1 - dir]);
+            let middle = knots[order - 2] + (knots[across - 1] - knots[order - 2]) / 2.0;
+            let curve: Option<Rows> = (last.iter())
+                .map(|row| {
+                    let of = |f: fn(&H) -> [f64; 4]| {
+                        let cvs: Vec<f64> = row.iter().flat_map(f).collect();
+                        Some(Nurbs::new(order, knots, &cvs, false)?.point(middle))
+                    };
+                    let [x, y, z] = of(|h| [h[0], h[1], h[2], 1.0])?;
+                    let [w, _, _] = of(|h| [h[3], 0.0, 0.0, 1.0])?;
+                    Some(vec![[x, y, z, w]])
+                })
+                .collect();
+            let t = parameter(&curve.ok_or(Refused::Invalid)?, style, most, by)?;
+            vec![t; across]
+        }
+        corner => {
+            let spots = greville(s.order[1 - dir], &s.knots[1 - dir], across);
+            (0..across)
+                .map(|j| {
+                    let len = corner.at(spots[j], by);
+                    if len <= 0.0 {
+                        Ok(0.0)
+                    } else {
+                        let column: Rows = last.iter().map(|row| vec![row[j]]).collect();
+                        parameter(&column, style, most, len)
+                    }
+                })
+                .collect::<Result<Vec<f64>, Refused>>()?
+        }
+    };
+    // The added span runs to the furthest column carried on (the middle for a middle
+    // pull, the pulled corner otherwise); arc lengths are parameter-invariant.
+    let t = ts.iter().copied().fold(0.0f64, f64::max);
     // One knot span, as long as the parameter runs on; its first row is the edge itself.
-    let mut rows = part(&last, style, most, t).ok_or(Refused::TooFar)?;
+    let mut rows = part_tapered(&last, style, most, &ts).ok_or(Refused::TooFar)?;
     rows[0] = whole.rows[whole.rows.len() - 1].clone();
     let to = t1 + t * (t1 - t0);
     let added = Strip {
@@ -625,6 +718,63 @@ mod tests {
             assert!(made(near).unwrap().whole.cvs.chunks(4).all(|h| h[3] > 0.0));
             assert_eq!(made(far), Err(Refused::TooFar));
         }
+    }
+
+    /// A corner pull (#1619): full length at the pulled corner, nothing at the other.
+    #[test]
+    fn a_corner_pull_tapers_to_nothing_at_the_far_corner() {
+        let s = plane();
+        // Right edge (u end), pulled at v start: added part is a 5 by 3 triangle
+        // (`area` is the corner parallelogram, twice the triangle = 15).
+        let e = extend_pulled(&s, 0, 1, 5.0, Style::Smooth, Pull::CornerStart).unwrap();
+        assert!((area(&e.added) - 15.0).abs() < 1e-12, "{}", area(&e.added));
+        // The pulled corner reaches x = 9; the far corner stays at x = 4.
+        assert_eq!(control(&e.whole, 2, 0), [9.0, 0.0, 2.0]);
+        assert_eq!(control(&e.whole, 2, 1), [4.0, 3.0, 2.0]);
+        // The other corner mirrors it (the corner parallelogram degenerates, so the
+        // corner control points are the check here).
+        let e = extend_pulled(&s, 0, 1, 5.0, Style::Smooth, Pull::CornerEnd).unwrap();
+        assert_eq!(control(&e.whole, 2, 0), [4.0, 0.0, 2.0]);
+        assert_eq!(control(&e.whole, 2, 1), [9.0, 3.0, 2.0]);
+        // Line agrees on a plane.
+        let e = extend_pulled(&s, 0, 1, 5.0, Style::Line, Pull::CornerStart).unwrap();
+        assert!((area(&e.added) - 15.0).abs() < 1e-12);
+        // A middle pull is `extend` exactly.
+        assert_eq!(
+            extend_pulled(&s, 0, 1, 5.0, Style::Smooth, Pull::Middle).unwrap(),
+            extend(&s, 0, 1, 5.0, Style::Smooth).unwrap()
+        );
+    }
+
+    /// A corner-pulled cylinder: the pulled and far columns stay exactly on the
+    /// cylinder (#1619; between the corners the sheet is pulled through its control
+    /// net, which no tapered extension can keep on the cylinder for a degree-1 edge).
+    #[test]
+    fn a_corner_pulled_cylinder_stays_a_cylinder() {
+        let s = cylinder();
+        let e = extend_pulled(&s, 0, 1, 1.0, Style::Smooth, Pull::CornerStart).unwrap();
+        let [u0, u1] = domain(&e.whole, 0);
+        for i in 0..=100 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 100.0;
+            for v in [0.0, 1.0] {
+                let [p, ..] = at(&e.whole, u, v);
+                assert!((p[0].dhypot(p[1]) - 2.0).abs() < 1e-9, "{u}: {p:?}");
+            }
+        }
+        // The pulled corner (v = 0) grew by one unit of arc: half a radian past 90 degrees.
+        let a = FRAC_PI_2 + 0.5;
+        let want = [2.0 * a.dcos(), 2.0 * a.dsin(), 0.0];
+        assert!(near(at(&e.whole, u1, 0.0)[0], want, 1e-8));
+        // The far corner (v = 1) did not move.
+        assert!(near(at(&e.whole, u1, 1.0)[0], [0.0, 2.0, 5.0], 1e-9));
+        // G1 at the edge, on the pulled column, between original and added part.
+        let edge = domain(&s, 0)[1];
+        let (a, b) = (at(&s, edge, 0.0), at(&e.added, edge, 0.0));
+        assert!(near(unit(a[1]), unit(b[1]), 1e-9));
+        assert!(
+            near(a[1], b[1], 1e-9),
+            "Smooth: tangent agrees, not only its direction"
+        );
     }
 
     #[test]

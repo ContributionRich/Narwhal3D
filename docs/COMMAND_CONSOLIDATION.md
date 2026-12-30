@@ -31,7 +31,7 @@ reinterpret the input.
 | Scale | `Scale`, `Scale1D`, `Scale2D` | **Merge** | They already share `_ScaleBase`; 1D/2D are the same transform with an axis restriction. |
 | Dimension | none registered; #953-#961 plan ten separate commands | **Merge into `Dimension`** | One smart command (Workstream A) with a type option; reference-CAD-style names become aliases. |
 | Fillet / Chamfer | `Fillet` (curves), `FilletEdge` (solid edges), `Chamfer`, `ChamferEdge` | **Merge by selection type** | Same verb, different entity class. Edge picking stays its own interaction inside the command. |
-| Extend | `Extend` (curves); `ExtendSrf` is an unimplemented issue (#1213) | **Merge** | Add the surface branch to `Extend` instead of registering a second verb. |
+| Extend | `Extend` (curves and, with a surface selected, surfaces since #1618); `ExtendSrf` (#1213) is its surface branch and alias | **Merged** | `Extend` dispatches by selection: a surface takes the surface branch (with corner pull points, #1619), curves keep the native Extend. |
 | Offset | `Offset` (curves), `OffsetSrf` (surfaces) | **Merge with type-specific options** | Shared Distance/BothSides/Loose/Corner/Tolerance; Cap/OutputLayer are curve-only, Solid is surface-only. |
 | Join / JoinCopy | `Join`, `JoinCopy` | **Merge** | The source documentation says they are technically identical; only input deletion differs. |
 | Rebuild | `Rebuild` | **No change** | One command already covers curves and surfaces with U/V options. |
@@ -145,7 +145,7 @@ reinterpret the input.
 3. Scale (shared base, mode option).
 4. Fillet/Chamfer dispatch (catalog-level first).
 5. Offset (option-set split).
-6. Extend surface branch (depends on #1213).
+6. Extend surface branch (depends on #1213). Done in #1618/#1619.
 7. Dimension (Workstream A host command).
 
 ## Tests required per merged command

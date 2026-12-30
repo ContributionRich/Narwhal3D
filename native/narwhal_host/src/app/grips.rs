@@ -364,7 +364,7 @@ impl App {
 const GHOST_SAMPLES: usize = 48;
 
 /// Boundary and mid-parameter isocurves of `s` (u-major grid evaluation).
-fn surface_ghost(s: &crate::document::NurbsSurface) -> Vec<Vec<P3>> {
+pub(super) fn surface_ghost(s: &crate::document::NurbsSurface) -> Vec<Vec<P3>> {
     let dom = |d: usize| (s.knots[d][s.order[d] - 2], s.knots[d][s.count[d] - 1]);
     let ((u0, u1), (v0, v1)) = (dom(0), dom(1));
     let ramp = |a: f64, b: f64| -> Vec<f64> {

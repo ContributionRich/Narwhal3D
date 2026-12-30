@@ -10,6 +10,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
 - **Fix:** closing the window while the display was still building no longer crashes on exit.
 - **Packaging:** the Windows ZIP and Setup ship every helper program and the toolbar icons the Linux build ships.
+- **Extend:** one smart command for curves and surfaces — `Extend` on a selected surface takes the surface branch (`ExtendSrf` stays as its alias), rectangularly trimmed single faces (e.g. from PlanarSrf) can be extended, and a surface edge shows three pull points (middle and both corners): pulling a corner tapers the extension to nothing at the far corner.
 
 ## 0.5.1
 
