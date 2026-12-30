@@ -261,6 +261,10 @@ int64_t narwhal_geometry_core_merge_edges_v1(const uint8_t*, size_t, uint32_t, u
  * last part (0-based MapShapes order there) become one shared edge whose tolerance covers their separation.
  * report[5] = {separation, joined tolerance, naked edges left, closed, refusal reason}; BinTools at format 1..4. */
 int64_t narwhal_geometry_core_join_edges_v1(const uint8_t*, size_t, uint32_t, uint32_t, double, uint32_t, double*, uint8_t*, size_t);
+/* RebuildEdges (OURS): edges farther than the tolerance from their faces get a new 3-D curve from the faces' trims;
+ * 0: none was. report[8] = {edges rebuilt, largest distance before, after, approximated, edges still off, largest
+ * distance of those, refusal reason, largest tolerance of the rebuilt edges and their ends}; BinTools at format 1..4. */
+int64_t narwhal_geometry_core_rebuild_edges_v1(const uint8_t*, size_t, double, uint32_t, double*, uint8_t*, size_t);
 /* Face edits (OURS): op 1 border edges, 2 untrim, 3 merge coplanar, 4 remove holes of faces[0..count),
  * 5 untrim the loop of edge faces[0], 6 that loop's edges
  * (0-based MapShapes order; limit = largest hole loop length, <= 0 all); BinTools at format 1..4; refusals -7. */

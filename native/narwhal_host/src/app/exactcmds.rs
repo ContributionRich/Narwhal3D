@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact-solid commands the host runs itself (NEW in the native host): ExtractSrf and
 //! Contour, MergeEdge (and the face commands of `facecmds`: DupFaceBorder, UntrimAll,
-//! UntrimHoles, MergeAllCoplanarFaces, Untrim, Silhouette, UnrollSrf).
+//! UntrimHoles, MergeAllCoplanarFaces, Untrim, Silhouette, UnrollSrf; `rebuild_edges`:
+//! RebuildEdges).
 //!
 //! * ExtractSrf: the picked faces of exact solids and polysurfaces become their own
 //!   single-face surfaces. Every face is the source's own OCCT face (geometry_core
@@ -53,6 +54,7 @@ pub(super) enum Kind {
     Section,
     MergeEdge,
     JoinEdge,
+    RebuildEdges,
     DupFaceBorder,
     UntrimAll,
     UntrimHoles,
@@ -65,12 +67,13 @@ pub(super) enum Kind {
     CutVolume,
 }
 
-const NAMES: [(&str, Kind); 15] = [
+const NAMES: [(&str, Kind); 16] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("Section", Kind::Section),
     ("MergeEdge", Kind::MergeEdge),
     ("JoinEdge", Kind::JoinEdge),
+    ("RebuildEdges", Kind::RebuildEdges),
     ("DupFaceBorder", Kind::DupFaceBorder),
     ("UntrimAll", Kind::UntrimAll),
     ("UntrimHoles", Kind::UntrimHoles),
@@ -131,6 +134,8 @@ pub(super) enum Step {
     /// CutVolume: the closed object, then the cutting box.
     CutObject,
     CutBox(hd::Id),
+    /// RebuildEdges: the value of its option.
+    Tolerance,
 }
 
 /// Section's output options (MEASURED help: AssignProperties ByCurrentLayer /
@@ -435,6 +440,8 @@ impl App {
             Kind::Untrim => r.step = Step::Edges,
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
+            // NEW (#1557): preselected objects run at once.
+            Kind::RebuildEdges => return Some(self.rebuild_edges_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
@@ -471,6 +478,9 @@ impl App {
                 "Select edge to untrim ( KeepTrimObjects={}  All=No ):",
                 yn(r.keep_trims)
             ),
+            Step::Objects | Step::Tolerance if r.kind == Kind::RebuildEdges => {
+                self.rebuild_edges_prompt(r.step)
+            }
             Step::Objects if r.kind == Kind::Silhouette => {
                 "Select surfaces or polysurfaces for silhouette. Press Enter when done \
                  ( InternalEdges=No ):"
@@ -483,7 +493,9 @@ impl App {
             Step::Objects if r.kind == Kind::Section => {
                 "Select objects for section creation. Press Enter when done:".into()
             }
-            Step::Objects => "Select objects for contours. Press Enter when done:".into(),
+            Step::Objects | Step::Tolerance => {
+                "Select objects for contours. Press Enter when done:".into()
+            }
             Step::Base => format!(
                 "Base point for contours ( {}  Range={} ):",
                 section_opts_text(r.sec, CONTOUR_GROUP),
@@ -509,7 +521,12 @@ impl App {
             | Step::SecEnd(_) => Some(StepKind::Point),
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
-            Step::Faces | Step::Edges | Step::JoinAsk | Step::CutObject | Step::CutBox(_) => None,
+            Step::Faces
+            | Step::Edges
+            | Step::JoinAsk
+            | Step::CutObject
+            | Step::CutBox(_)
+            | Step::Tolerance => None,
         }
     }
 
@@ -626,6 +643,8 @@ impl App {
             }
             Step::SplitPoint(..) => self.split_face_click(x, y),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
+            // Typed only.
+            Step::Tolerance => quiet(),
             Step::Objects => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
@@ -756,7 +775,11 @@ impl App {
                 self.sync();
                 quiet()
             }
+            Step::Tolerance => self.rebuild_edges_input(text),
             Step::Objects => {
+                if r.kind == Kind::RebuildEdges {
+                    return self.rebuild_edges_input(text);
+                }
                 if r.kind == Kind::MergeAllCoplanarFaces {
                     return self.face_edit_input(text);
                 }

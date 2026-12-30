@@ -331,6 +331,8 @@ fn run(a: &mut App, keys: &str) {
 enum Kind {
     /// Changes the document, in exactly one Undo step.
     Edit,
+    /// Writes its objects again as they are: exactly one Undo step, and no change.
+    Same,
     /// Changes nothing in the document and adds no Undo step.
     View,
     /// Needs the exact kernel (or the picture tracer), which this build does not have:
@@ -358,6 +360,7 @@ fn rows(text: &str) -> Vec<Row<'_>> {
             let (kind, rest) = l.split_once(' ').unwrap_or_else(|| panic!("no kind: {l}"));
             let kind = match kind {
                 "edit" => Kind::Edit,
+                "same" => Kind::Same,
                 "view" => Kind::View,
                 "exact" if cfg!(feature = "exact") => Kind::Edit,
                 "exact-view" if cfg!(feature = "exact") => Kind::View,
@@ -470,10 +473,12 @@ fn check(row: &Row) -> Found {
     let made = n1 as i64 - n0 as i64;
     let changed = difference(&before, &after);
     match (made, row.kind) {
-        (0, Kind::View | Kind::Exact) | (1, Kind::Edit | Kind::Exact) => {}
+        (0, Kind::View | Kind::Exact) | (1, Kind::Edit | Kind::Same | Kind::Exact) => {}
         _ => wrong.push(format!("{made} Undo steps")),
     }
     match (&changed, made) {
+        (None, 1..) if row.kind == Kind::Same => {}
+        (Some(d), _) if row.kind == Kind::Same => wrong.push(format!("changed {d}")),
         (None, 1..) => wrong.push("an Undo step without a change".into()),
         (Some(d), ..1) => wrong.push(format!("no Undo step, but changed {d}")),
         _ => {}

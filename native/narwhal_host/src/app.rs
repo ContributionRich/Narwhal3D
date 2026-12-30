@@ -182,6 +182,7 @@ mod pick_latency;
 mod popup_fit_tests;
 mod props;
 mod rail_revolve;
+mod rebuild_edges;
 mod report;
 mod save_bg;
 #[cfg(test)]
@@ -393,6 +394,8 @@ pub struct App {
     iges: narwhal_host_document::IgesOptions,
     /// ExtractSrf / Contour / MergeEdge (`exactcmds`).
     exc: Option<exactcmds::Running>,
+    /// RebuildEdges' Tolerance, kept for the session.
+    rebuild_tolerance: f64,
     /// `Select`'s open "Select objects:" prompt (`nzcmds`).
     selecting: bool,
     /// TracePicture (`tracecmd`) and its remembered options.
@@ -1129,7 +1132,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 326] = [
+pub const HOST_RUN_COMMANDS: [&str; 327] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1144,6 +1147,8 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     "Section",
     "MergeEdge",
     "JoinEdge",
+    // RebuildEdges (#1557): `rebuild_edges`.
+    "RebuildEdges",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1524,7 +1529,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 314] = [
+pub const HOST_DISPATCH_KEYS: [&str; 315] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1562,6 +1567,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 314] = [
     "mergeedge",
     // JoinEdge (#1545): `join_edge`.
     "joinedge",
+    // RebuildEdges (#1557): `rebuild_edges`.
+    "rebuildedges",
     "dupfaceborder",
     "untrimall",
     "untrimholes",
@@ -2390,6 +2397,7 @@ impl App {
             nzc: None,
             iges: Default::default(),
             exc: None,
+            rebuild_tolerance: rebuild_edges::TOLERANCE,
             selecting: false,
             tracing: None,
             trace_sticky: Vec::new(),

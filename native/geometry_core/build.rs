@@ -1013,6 +1013,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/delete_faces.inc");
     println!("cargo:rerun-if-changed=cpp/merge_edges.inc");
     println!("cargo:rerun-if-changed=cpp/join_edges.inc");
+    println!("cargo:rerun-if-changed=cpp/rebuild_edges.inc");
     println!("cargo:rerun-if-changed=cpp/face_edit.inc");
     println!("cargo:rerun-if-changed=cpp/part_transform.inc");
     println!("cargo:rerun-if-changed=cpp/face_points.inc");

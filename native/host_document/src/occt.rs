@@ -214,6 +214,15 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_rebuild_edges_v1(
+            input: *const u8,
+            length: usize,
+            tolerance: f64,
+            format: u32,
+            report: *mut f64,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_join_edges_v1(
             input: *const u8,
             length: usize,
@@ -668,6 +677,75 @@ pub fn merge_edges(bytes: &[u8], a: u32, b: u32, format: u32) -> Result<Vec<u8>>
 }
 #[cfg(not(has_geometry_core))]
 pub fn merge_edges(_: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// What [`rebuild_edges`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RebuiltEdges {
+    /// The shape with the new curves as BinTools; None: no edge got one.
+    pub bytes: Option<Vec<u8>>,
+    /// Edges with a new curve, and how many of those curves are approximations.
+    pub rebuilt: u32,
+    pub approximate: u32,
+    /// The largest distance of those edges from the trims of their faces, before and after.
+    pub before: f64,
+    pub after: f64,
+    /// Edges still farther off than the tolerance, and the largest distance of those.
+    pub left: u32,
+    pub worst: f64,
+}
+
+/// RebuildEdges (OURS): a new 3-D curve for every edge of `bytes` farther than `tolerance`
+/// from the trims of its faces. Surfaces, trims and other edges stay as they are.
+/// Counted as a measure on this thread (the UI thread must not run it).
+#[cfg(has_geometry_core)]
+pub fn rebuild_edges(bytes: &[u8], tolerance: f64, format: u32) -> Result<RebuiltEdges> {
+    count_measure();
+    let mut report = [0.0f64; 8];
+    let mut call = |out: *mut u8, capacity: usize| {
+        let n = unsafe {
+            sys::narwhal_geometry_core_rebuild_edges_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                tolerance,
+                format,
+                report.as_mut_ptr(),
+                out,
+                capacity,
+            )
+        };
+        (n, report)
+    };
+    let (n, r) = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match r[6] as u32 {
+            2 => "it has no faces",
+            _ => "OCCT makes no valid shape with its edges rebuilt",
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    if n > 0 {
+        let (k, _) = call(out.as_mut_ptr(), out.len());
+        if k != n {
+            return Err(core_error(if k < 0 { k } else { -6 }));
+        }
+    }
+    Ok(RebuiltEdges {
+        bytes: (n > 0).then_some(out),
+        rebuilt: r[0] as u32,
+        approximate: r[3] as u32,
+        before: r[1],
+        after: r[2],
+        left: r[4] as u32,
+        worst: r[5],
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn rebuild_edges(_: &[u8], _: f64, _: u32) -> Result<RebuiltEdges> {
     Err(Error::new(NOT_BUILT))
 }
 

@@ -1,5 +1,5 @@
 # The recorded inputs of the Undo test (#1269), one command a line; how to read them:
-# undo_every_command_tests.rs. `edit` makes one Undo step, `view` none and no change,
+# undo_every_command_tests.rs. `edit` makes one Undo step, `same` one without a change, `view` none and no change,
 # `exact` and `exact-view` are these two with the exact kernel (feature `exact`); a build
 # without it only checks that they undo whatever they do. Before `>>` stands what sets the command up.
 edit Line;0,0,0;5,0,0
@@ -343,6 +343,7 @@ view Open;Cancel
 view Exit;Cancel
 edit +Curve1;SetPt;SetX=No;SetY=No;1,1,2
 exact +Circle1;ExtrudeCrv;Solid=No;3 >> =Front;+*;Silhouette
+same +Sheet1;RebuildEdges
 edit +Sheet1 Sheet2;MergeSrf
 edit +Sheet1 Sheet3;TweenSurfaces;
 edit ExtendSrf;@0.1,11,0;1

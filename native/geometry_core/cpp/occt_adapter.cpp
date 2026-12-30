@@ -4819,6 +4819,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "delete_faces.inc"
 #include "merge_edges.inc"
 #include "join_edges.inc"
+#include "rebuild_edges.inc"
 #include "face_edit.inc"
 #include "part_transform.inc"
 #include "face_points.inc"

@@ -124,6 +124,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Isometric", "Turn the active view to a parallel isometric view from the NE, NW, SE or SW."),
     ("Section", "Cut the selected objects with planes through picked lines, perpendicular to the CPlane: exact curves and points."),
     ("MergeEdge", "Join two adjacent edges of a face that form one smooth edge."),
+    ("RebuildEdges", "Give edges that drifted from their faces new exact curves from the faces; surfaces stay as they are."),
     ("MergeAllCoplanarFaces", "Merge the adjacent faces of a polysurface that lie on one plane."),
     ("MergeCoplanarFace", "Merge two picked adjacent faces of a polysurface that lie on one plane (MergeAllCoplanar: the whole planar region)."),
     ("SplitFace", "Split one face of a polysurface along its own isocurves through a picked point, exactly."),
