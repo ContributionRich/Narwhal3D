@@ -232,7 +232,11 @@ fn a_view_row_sets_the_view_it_names() {
         let label = key[0].as_str().unwrap();
         let script = pair[1]["v"][0].as_str().unwrap();
         let side = label.split(' ').next().unwrap();
-        let scope = if label.ends_with("of CPlane") { "_CPlane" } else { "_World" };
+        let scope = if label.ends_with("of CPlane") {
+            "_CPlane"
+        } else {
+            "_World"
+        };
         assert_eq!(
             script,
             format!("'_SetView {scope} _{side}"),

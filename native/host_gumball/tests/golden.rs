@@ -551,7 +551,19 @@ fn scale_handle_snaps_to_the_origin_with_object_snap_on() {
     };
     let ax = [[500., 500.], [420., 500.]];
     let begin = || {
-        Drag::begin(KIND_SCALE, 0, false, false, f, ax, 80., 92., [408., 500.], None).unwrap()
+        Drag::begin(
+            KIND_SCALE,
+            0,
+            false,
+            false,
+            f,
+            ax,
+            80.,
+            92.,
+            [408., 500.],
+            None,
+        )
+        .unwrap()
     };
     let on = DragSettings {
         origin_snap_px: Some(10.),
@@ -566,7 +578,10 @@ fn scale_handle_snaps_to_the_origin_with_object_snap_on() {
     let u = d.update(&near, &on).unwrap();
     assert_eq!(d.total, MIN_SCALE);
     assert!((apply(&u.total, [2., 2., 2.])[0] - 2. * MIN_SCALE).abs() < 1e-12);
-    assert!(close(apply(&u.total, [2., 2., 2.]), [2. * MIN_SCALE, 2., 2.]));
+    assert!(close(
+        apply(&u.total, [2., 2., 2.]),
+        [2. * MIN_SCALE, 2., 2.]
+    ));
     // osnap off: the plain distance ratio (92 - 87) / 92
     let mut d = begin();
     d.update(&near, &settings()).unwrap();

@@ -35,6 +35,16 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Extend:** one smart command for curves and surfaces — `Extend` on a selected surface takes the surface branch (`ExtendSrf` stays as its alias), rectangularly trimmed single faces (e.g. from PlanarSrf) can be extended, and a surface edge shows three pull points (middle and both corners): pulling a corner tapers the extension to nothing at the far corner.
 - **MeshOutline (native host):** the outline of the selected meshes, surfaces and polysurfaces as seen in the active parallel view, drawn as closed polylines on its construction plane, holes included, in one Undo step. Meshes are used as they are, so their outline is exact; surfaces and polysurfaces go through a render mesh, and the message names that route approximate with its largest distance. Perspective views say "not implemented yet" (#1556).
 - **ApplyCrv (native host):** curves and points of the world XY plane are put onto an untrimmed surface: the rectangle that CreateUVCrv drew, or else the rectangle around the selection, stands for the whole surface. The curves on the surface are exact where their degree stays at 9 or below, else fitted within the tolerance and called approximate; the largest deviation is measured either way. What lies outside the surface is cut off. The inputs stay, and one run is one Undo step.
+- **New commands:** OffsetCrvOnSrf offsets curves that lie on a surface, exactly where the surface allows and otherwise as a named approximation with its deviation (#1638); ArrayHolePolar copies a hole round a centre on its face, each copy exact (#1647).
+- **New commands:** PolylineOnMesh draws a polyline that follows a mesh (#1648), and MeshSplit splits a mesh with another mesh (#1654).
+- **New commands:** ArrayCrvOnSrf arrays objects along a curve on a surface, following the surface (#1646), and MeshFromPoints makes a mesh through points (#1653).
+- **EndBulge:** adjusts the bulge at the end of a curve exactly, dragging the handle with a live preview, and now also at a picked edge of a surface (#1645).
+- **Gumball:** with Object Snap on, a scale handle dragged onto the gumball origin snaps to it and flattens the object.
+- **Isolate and CutPlane:** nested Isolate/Unisolate leave nothing hidden, Isolate and IsolateLock ask for objects first, and CutPlane asks for its line when nothing is selected.
+- **Options:** CutPlane 3Point; ContinueCurve Close, AutoClose and PersistentClose; FilletCorners on curves made of lines and arcs; Fin taper with SetBasePoint.
+- **Options:** ExtrudeCrvAlongCrv SubCurve, ToBoundary and SplitAtTangents; ChamferSrf Extend and Split; ArraySrf Mode=Isocurve with a preview step; ChangeLayer picks from the layer list.
+- **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
+- **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
 
 ## 0.5.1
 
