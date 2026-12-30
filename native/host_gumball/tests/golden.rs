@@ -461,3 +461,83 @@ fn extrude_modes_give_a_distance_not_a_transform() {
     assert_eq!(u.total, IDENTITY);
     assert!(close(u.extrude.unwrap(), [0., 30., 0.]));
 }
+
+/// Snappy Dragging snaps arrow and plane drags too, constrained to the handle: an arrow
+/// drag lands the centre on the snap point's projection onto the axis, a plane drag on
+/// its projection into the plane. The mouse alone would give a different answer, so a
+/// handler that ignores the snap fails.
+#[test]
+fn snappy_arrow_and_plane_drags_use_object_snaps() {
+    let f = frame();
+    let mut grid = settings();
+    // object snap must beat grid snap
+    grid.grid = Some(1.0);
+    // X arrow: screen axis (0,0)->(1,0) per world unit; mouse moves 3 units
+    let mut m = Drag::begin(
+        KIND_MOVE,
+        0,
+        false,
+        false,
+        f,
+        [[0., 0.], [1., 0.]],
+        1.,
+        1.,
+        [0.; 2],
+        None,
+    )
+    .unwrap();
+    let u = m
+        .update(
+            &Pointer {
+                mouse: [3., 0.],
+                snap: Some([17.25, 4., -2.]),
+                ..Default::default()
+            },
+            &grid,
+        )
+        .unwrap();
+    assert!(
+        close(apply(&u.total, f.origin), [17.25, 0., 0.]),
+        "arrow: axis projection"
+    );
+    // without a snap the same drag follows the mouse (grid 1.0)
+    let mut m2 = m.clone();
+    let u = m2
+        .update(
+            &Pointer {
+                mouse: [3., 0.],
+                ..Default::default()
+            },
+            &grid,
+        )
+        .unwrap();
+    assert!(close(apply(&u.total, f.origin), [13., 0., 0.]));
+    // Z plane handle (moves in XY): snap off the plane keeps only its in-plane part
+    let mut p = Drag::begin(
+        KIND_PLANE,
+        2,
+        false,
+        false,
+        f,
+        [[0.; 2]; 2],
+        1.,
+        1.,
+        [0.; 2],
+        Some([11., 1., 0.]),
+    )
+    .unwrap();
+    let u = p
+        .update(
+            &Pointer {
+                plane_point: Some([12., 1., 0.]),
+                snap: Some([14.5, -3.25, 6.]),
+                ..Default::default()
+            },
+            &grid,
+        )
+        .unwrap();
+    assert!(
+        close(apply(&u.total, f.origin), [14.5, -3.25, 0.]),
+        "plane: in-plane projection"
+    );
+}

@@ -615,12 +615,16 @@ impl Drag {
             }
             Mode::Move => {
                 let raw = move_distance(self.axis_2d, self.axis_len, self.mouse0, p.mouse);
-                self.total = match s.grid.and_then(|g| grid_snap_scalar(raw, g)) {
-                    Some(g) => g,
-                    None => raw * strength(s.strength_percent),
+                let dir = unit(self.axis_dir())?;
+                // Snappy Dragging: an object snap puts the widget centre on the snap
+                // point's projection onto the arrow's axis (DERIVED from the constraint).
+                self.total = match (p.snap, s.grid.and_then(|g| grid_snap_scalar(raw, g))) {
+                    (Some(q), _) => dot(sub(q, o), dir),
+                    (None, Some(g)) => g,
+                    (None, None) => raw * strength(s.strength_percent),
                 };
                 Some(Update {
-                    total: translation(mul(unit(self.axis_dir())?, self.total)),
+                    total: translation(mul(dir, self.total)),
                     extrude: None,
                 })
             }
@@ -661,11 +665,9 @@ impl Drag {
                 let grid = s
                     .grid
                     .and_then(|g| grid_snap_3d(pt, s.cplane.origin, s.cplane.axes, g));
-                let snapped = if self.mode == Mode::Origin {
-                    p.snap.or(grid)
-                } else {
-                    grid
-                };
+                // Snappy Dragging: object snaps win over grid snap for plane drags too;
+                // the plane constraint keeps only the in-plane part (below).
+                let snapped = p.snap.or(grid);
                 let centre = add(o, self.moved);
                 let delta = match (snapped, self.mode) {
                     // a snap puts the widget centre ON the snap point
