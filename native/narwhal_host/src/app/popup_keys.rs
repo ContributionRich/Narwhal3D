@@ -70,6 +70,18 @@ impl App {
     /// every key), `None` otherwise.
     pub(super) fn popup_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         let (at, n) = self.popup_rows()?;
+        // ChangeLayer's list: only Up / Down / Enter on a row work it; any other key
+        // closes it and goes on to the typed answer.
+        if self.popup_passes_typing() {
+            let on_row = self.popup_key_row().is_some();
+            if !matches!(key, Key::Up | Key::Down)
+                && !(matches!(key, Key::Ret | Key::NumpadEnter) && on_row)
+            {
+                self.close_popups();
+                self.sync();
+                return None;
+            }
+        }
         // A Blender-look menu's mnemonic letter chooses its row (MEASURED today: the
         // underlined letters, Blender `ui_menu_block_set_keyaccels`).
         if self.hud.menu_look().is_some() && mods & !narwhal_ui_core::routing::SHIFT == 0 {
