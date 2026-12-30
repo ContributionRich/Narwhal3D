@@ -326,6 +326,10 @@ pub struct App {
     evaluate_options: curves1::EvaluateOptions,
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
+    /// MeshBoolean* DeleteInput, sticky for the session (parity B36).
+    mesh_bool_delete: bool,
+    /// PlanarDifference / PlanarIntersection DeleteInput, sticky for the session (B36).
+    planar_delete_input: bool,
     /// OffsetMultiple: the distance used last.
     offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
@@ -2352,6 +2356,8 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
+            mesh_bool_delete: true,
+            planar_delete_input: true,
             offsets_last: None,
             crv_tool: None,
             tangent: None,

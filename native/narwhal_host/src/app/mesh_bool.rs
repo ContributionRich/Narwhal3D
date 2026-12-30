@@ -62,14 +62,65 @@ fn done(changed: bool) -> Changed {
     }
 }
 
+/// True when `text`, typed at one of this module's selection prompts for the command
+/// line `cmd`, is an option word rather than an object name (DeleteInput=..., or
+/// Tolerance=... for WeldVertices).
+pub(super) fn is_option_word(cmd: &str, text: &str) -> bool {
+    let word = cmd
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches(['_', '-', '!']);
+    let Some(name) = NAMES.into_iter().find(|n| n.eq_ignore_ascii_case(word)) else {
+        return false;
+    };
+    let key = text.split_once('=').map_or("", |(k, _)| k);
+    let want = if name == WELD {
+        "Tolerance"
+    } else {
+        "DeleteInput"
+    };
+    !text.contains(char::is_whitespace) && key.eq_ignore_ascii_case(want)
+}
+
 impl App {
+    /// An option typed at a selection prompt (parity B36): it is checked now, remembered,
+    /// and carried on the resumed command line; the prompt stays.
+    pub(super) fn mesh_bool_prompt_option(&mut self, text: &str) {
+        let Some((cmd, prompt)) = self.pick_for.clone() else {
+            return;
+        };
+        let name = cmd.split_whitespace().next().unwrap_or("").to_string();
+        let (key, value) = text.split_once('=').unwrap_or((text, ""));
+        let ok = if key.eq_ignore_ascii_case("Tolerance") {
+            value.parse::<f64>().is_ok_and(|t| t.is_finite() && t > 0.0)
+        } else {
+            match value.to_ascii_lowercase().as_str() {
+                "yes" | "y" => {
+                    self.mesh_bool_delete = true;
+                    true
+                }
+                "no" | "n" => {
+                    self.mesh_bool_delete = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !ok {
+            self.hud.cmd.message(format!("{name}: bad option '{text}'"));
+            return;
+        }
+        self.pick_for = Some((format!("{cmd} {text}"), prompt));
+    }
+
     /// Runs one of this module's commands by its typed line.
     pub(super) fn mesh_bool_command(&mut self, line: &str) -> Option<Changed> {
         let mut words = line.split_whitespace();
         let word = words.next()?.trim_start_matches(['_', '-', '!']);
         let name = NAMES.into_iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
-        let mut delete = true;
+        let mut delete = self.mesh_bool_delete;
         let mut tolerance = None;
         let mut first: Option<Vec<hd::Id>> = None;
         let mut options = Vec::new();
@@ -115,6 +166,9 @@ impl App {
                 self.sync();
                 return Some(done(false));
             }
+        }
+        if name != WELD {
+            self.mesh_bool_delete = delete;
         }
         let selected = self.scene.selected_ids();
         let (p1, p2) = prompts(name);
