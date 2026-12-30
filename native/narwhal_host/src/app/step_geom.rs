@@ -9,7 +9,10 @@
 //! * Bounce: each hit is an exact solution of `S(u, v) = o + t d` (Newton from per-span
 //!   seeds to 1e-12), inside the face's trims; the ray reflects about the exact normal.
 //! * ContinueCurve: picked points become new CONTROL points after an end (degree kept,
-//!   knots extended by the average span and re-clamped; OURS).
+//!   knots extended by the average span and re-clamped; OURS). Close (help: "closes the
+//!   curve smoothly, creating a periodic curve") makes the continued curve's control
+//!   polygon the uniform periodic curve of the same degree (OURS: the original span's
+//!   knot spacing is not kept; a rational curve is refused by name).
 //! * MoveCrv: one segment (or one segment end) of a polyline moves; its neighbours stretch.
 use super::crv_along::reversed;
 use super::dir::surface_derivs;
@@ -347,6 +350,15 @@ pub(super) fn continue_curve(c: &NurbsCurve, at_start: bool, points: &[P3]) -> N
     } else {
         out
     }
+}
+
+/// ContinueCurve Close: the periodic curve of `c`'s control points, same degree.
+pub(super) fn close_smoothly(c: &NurbsCurve) -> Result<NurbsCurve, String> {
+    if c.rational {
+        return Err("closing a rational curve smoothly is not implemented yet".into());
+    }
+    let pts: Vec<P3> = c.cvs.chunks_exact(4).map(|h| [h[0], h[1], h[2]]).collect();
+    super::curve_cmds::periodic_curve(&pts, c.order as i64 - 1)
 }
 
 /// Distance from `q` to the segment `a b`.
