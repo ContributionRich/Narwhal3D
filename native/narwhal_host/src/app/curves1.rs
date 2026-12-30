@@ -18,6 +18,7 @@
 //! - Typed object names answer by the object's name, else its id string (as measure.rs).
 //! - InsertKnot's closest parameter is pure_core's exact `nearest::search`; Python samples.
 use super::{App, Changed};
+use narwhal_pure_core::curve_regions::Planar;
 // The affine transform commands (ScaleNU, Shear, ArrayCrv): a child module sharing the running-tool state.
 #[path = "xform_cmds.rs"]
 mod xform_cmds;
@@ -208,6 +209,9 @@ pub(super) enum Kind {
     MergeSrf,
     RailRevolve,
     CurveBoolean,
+    PlanarUnion,
+    PlanarDifference,
+    PlanarIntersection,
     Connect,
     Smash,
     Flow,
@@ -235,7 +239,7 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
 }
 
-const NAMES: [(&str, Kind); 88] = [
+const NAMES: [(&str, Kind); 91] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -299,6 +303,9 @@ const NAMES: [(&str, Kind); 88] = [
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
+    ("PlanarUnion", Kind::PlanarUnion),
+    ("PlanarDifference", Kind::PlanarDifference),
+    ("PlanarIntersection", Kind::PlanarIntersection),
     ("Connect", Kind::Connect),
     ("Smash", Kind::Smash),
     ("Flow", Kind::Flow),
@@ -446,6 +453,7 @@ pub(super) struct Running {
     document_tolerance: f64,
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
+    planar_bool: super::planar_bool::Session,
     pub(super) connect: super::connect_smash::Connect,
     /// MeshPlane / MeshCylinder / MeshCone answers and options.
     mesh_prim: mesh_prims::Session,
@@ -463,6 +471,10 @@ pub(super) struct Running {
 impl Running {
     pub(super) fn curve_boolean(&mut self) -> &mut super::curve_boolean::Session {
         &mut self.curve_boolean
+    }
+
+    pub(super) fn planar_bool(&mut self) -> &mut super::planar_bool::Session {
+        &mut self.planar_bool
     }
 }
 
@@ -939,6 +951,7 @@ impl Kind {
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
+            k if k.planar().is_some() => r.planar_bool.shown(),
             Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
@@ -1125,6 +1138,10 @@ impl Kind {
             Kind::RailRevolve => r.rail_revolve.prompt(),
             // NEW (OURS prompts, #1369).
             Kind::CurveBoolean => r.curve_boolean.prompt(),
+            // NEW (OURS prompts, #1642-#1644).
+            Kind::PlanarUnion => r.planar_bool.prompt(Planar::Union),
+            Kind::PlanarDifference => r.planar_bool.prompt(Planar::Difference),
+            Kind::PlanarIntersection => r.planar_bool.prompt(Planar::Intersection),
             // NEW (OURS prompts, #1435, #1432).
             Kind::Connect => r.connect.prompt(),
             Kind::Smash => "Select surfaces to smash. Press Enter when done:",
@@ -1248,6 +1265,16 @@ impl Kind {
                 | Kind::RemoveControlPoint
         )
     }
+    /// The planar boolean this command runs (#1642-#1644).
+    pub(super) fn planar(self) -> Option<Planar> {
+        match self {
+            Kind::PlanarUnion => Some(Planar::Union),
+            Kind::PlanarDifference => Some(Planar::Difference),
+            Kind::PlanarIntersection => Some(Planar::Intersection),
+            _ => None,
+        }
+    }
+
     fn wants_points(self, r: &Running) -> bool {
         matches!(
             self,
@@ -1423,6 +1450,7 @@ impl App {
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
+            planar_bool: Default::default(),
             connect: Default::default(),
             mesh_prim: Default::default(),
             gcon: Default::default(),
@@ -1536,6 +1564,15 @@ impl App {
             }
             Kind::RailRevolve if matches!(ids.len(), 1 | 2) => {
                 r.rail_revolve = self.rail_revolve_objects(r.rail_revolve, &ids);
+            }
+            Kind::PlanarUnion if ids.len() > 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.planar_bool_objects(Planar::Union, &ids));
+            }
+            Kind::PlanarDifference | Kind::PlanarIntersection if !ids.is_empty() => {
+                let op = kind.planar().expect("planar");
+                self.crv_tool = Some(r);
+                return Some(self.planar_bool_objects(op, &ids));
             }
             Kind::CurveBoolean if ids.len() > 1 => {
                 self.crv_tool = Some(r);
@@ -2189,6 +2226,9 @@ impl App {
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
+            k if k.planar().is_some() => {
+                self.planar_bool_objects(k.planar().expect("planar"), &ids)
+            }
             Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper | Kind::Stretch => {
                 r.first = Some(ids[0]);
                 r.set = ids;
@@ -2571,6 +2611,13 @@ impl App {
             }
             (Kind::RailRevolve, _) => {
                 if let Err(e) = r.rail_revolve.set(value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (k, _) if k.planar().is_some() => {
+                if let Err(e) = r.planar_bool.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
