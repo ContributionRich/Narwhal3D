@@ -183,7 +183,6 @@ struct Bridge {
     io: Option<FramedRead<transport::BridgeStream, LinesCodec>>,
     session: String,
     seq: u64,
-    last_call: Option<tokio::time::Instant>,
 }
 
 #[derive(Deserialize)]
@@ -207,19 +206,14 @@ impl Bridge {
             )),
             session,
             seq: 0,
-            last_call: None,
         })
     }
 
     async fn read(&mut self, name: &str, args: JsonObject) -> Result<JsonObject, &'static str> {
-        let now = tokio::time::Instant::now();
-        if self
-            .last_call
-            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(20))
-        {
-            return Err("rate_limited");
-        }
-        self.last_call = Some(now);
+        // Requests are serialized by the caller's mutex and this bridge takes the
+        // channel until the host replies. Do not refuse back-to-back tool calls
+        // on a wall-clock interval: a client calling tools in a loop would see
+        // most of them fail with rate_limited even though the host is idle.
         // Taking the channel makes cancellation fail closed, including future drop.
         // A timeout/cancel cannot leave an old reply queued for a later request.
         let mut io = self.io.take().ok_or("bridge_closed_relaunch_session")?;
@@ -1793,5 +1787,59 @@ mod parity {
         for op in ["offset_curve", "split_curve", "trim_curve"] {
             assert!(schema_text.contains(op), "missing {op} in mcp schema");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn back_to_back_bridge_reads_are_not_rate_limited() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let session = "ab".repeat(16);
+            let (client, server) = tokio::net::UnixStream::pair().unwrap();
+            let (read_half, mut write_half) = tokio::io::split(server);
+            let reply_session = session.clone();
+            let host = tokio::spawn(async move {
+                let mut lines = FramedRead::new(read_half, LinesCodec::new());
+                while let Some(line) = lines.next().await {
+                    let request: Value =
+                        serde_json::from_str(&line.expect("request line")).unwrap();
+                    let seq = request["seq"].as_u64().expect("request seq");
+                    let reply = json!({
+                        "session": reply_session,
+                        "seq": seq,
+                        "result": {"ok": true}
+                    });
+                    write_half
+                        .write_all(format!("{reply}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            });
+            let mut bridge = Bridge {
+                io: Some(FramedRead::new(
+                    client,
+                    LinesCodec::new_with_max_length(
+                        narwhal_automation::host_service::MAX_REPLY_FRAME - 1,
+                    ),
+                )),
+                session,
+                seq: 0,
+            };
+            // No client-side pause: two ordinary sequential MCP tool calls must
+            // both reach the host and return its replies.
+            let first = bridge
+                .read("narwhal.document_summary", JsonObject::new())
+                .await;
+            let second = bridge
+                .read("narwhal.selection_summary", JsonObject::new())
+                .await;
+            assert_eq!(first.unwrap()["ok"], json!(true));
+            assert_eq!(second.unwrap()["ok"], json!(true));
+            drop(bridge);
+            host.await.unwrap();
+        });
     }
 }
