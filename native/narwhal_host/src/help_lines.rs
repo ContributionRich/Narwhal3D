@@ -337,6 +337,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetObjectName", "Assign a name to selected objects."),
     ("SetOrtho", "Turn ortho mode on, off, or toggle it."),
     ("SetPlanar", "Turn planar mode on, off, or toggle it."),
+    ("EndBulge", "Reshape a curve near its end, keeping the end position and its tangent or curvature."),
     ("SoftEditCrv", "Move a place on a curve to a point; the move fades out smoothly along the curve."),
     ("SetPt", "Set chosen X, Y and Z coordinates of objects or control points to those of a picked location."),
     ("SetSnap", "Turn Grid Snap mode on, off, or toggle it."),
