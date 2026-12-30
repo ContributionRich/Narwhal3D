@@ -96,6 +96,9 @@ pub struct Document {
     /// document: checked to be what the recipe builds, and shared with the document. A
     /// display made from it needs no replay (#1266); a recipe not in here is replayed.
     pub masters: std::sync::Arc<std::collections::HashMap<String, std::sync::Arc<[u8]>>>,
+    /// Objects whose render material colours their Rendered faces (its diffuse colour,
+    /// with the display alpha), by id; any other object renders in its display colour.
+    pub render_colors: std::collections::BTreeMap<[u8; 16], [u8; 4]>,
 }
 
 /// A Picture's image as drawn: RGBA8 rows (top row first) on the rectangle whose

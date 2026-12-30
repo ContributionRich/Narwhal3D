@@ -964,7 +964,13 @@ impl Scene {
                 if wires && o.color[..3] == [0, 0, 0] {
                     return crate::ui::token("WIRE").map(|v| v as f32);
                 }
-                let c = o.color.map(|v| v as f32 / 255.0);
+                // A Rendered face shows the object's render material colour when it
+                // has one (OURS, owner report), whatever its display colour source.
+                let own = match (wires, mode == Mode::Rendered) {
+                    (false, true) => self.doc.render_colors.get(&o.id).copied(),
+                    _ => None,
+                };
+                let c = own.unwrap_or(o.color).map(|v| v as f32 / 255.0);
                 // Black (the default layer colour) would shade as a silhouette; faces fall
                 // back to a neutral material grey. MEASURED (parity pair select_kinds
                 // 01-made): today's Shaded (studio.sl) draws a face that looks straight at
@@ -1211,6 +1217,7 @@ impl Scene {
             wires: self.wires.clone(),
             selected: self.selected.clone(),
             face_colors: self.colors(mode, false),
+            render_colors: self.colors(Mode::Rendered, false),
             skip,
             outline_colors: wire_shaded.clone(),
             wire_wireframe: hide(self.colors(Mode::Wireframe, true)),
@@ -1951,7 +1958,8 @@ mod pane_modes {
 
     /// Rendered and Ghosted look like the Blender app's (MEASURED narwhal3d/ui.py
     /// `set_display_mode`, `grid_shown_in`; pure_core display_modes POLICIES): Rendered
-    /// is a white background without grid, white lit faces and no surface edges, curves
+    /// is a white background without grid, faces lit in
+    /// their own colour (owner bug report) and no surface edges, curves
     /// still drawn; Ghosted shows faces at alpha 0.5 with what is behind them (a curve
     /// under a face) visible, and keeps the grid and surface edges.
     #[test]
@@ -2034,11 +2042,12 @@ mod pane_modes {
         // Rendered: white background, no grid line.
         assert_eq!(get(&rendered, open), [255, 255, 255], "white background");
         assert!(darkest(&rendered, grid_line) >= 3 * 253, "no grid");
-        // White lit face (grey, any brightness), not the object's blue.
+        // The face lit in the object's own blue (owner bug report: Rendered drew every
+        // object white whatever its colour).
         let f = get(&rendered, face);
         assert!(
-            f[0] == f[1] && f[1] == f[2] && f[0] > 80,
-            "white face {f:?}"
+            f[2] > f[0] + 40 && f[2] > f[1] + 40,
+            "the object's own colour {f:?}"
         );
         // No surface edges: along the face's x = -1 edge nothing darker than the face.
         assert!(

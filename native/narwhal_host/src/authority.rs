@@ -2099,6 +2099,7 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
     out.masters = std::sync::Arc::new(masters);
     out.locked = locked_ids(doc, &out);
     out.pictures = pictures(doc, &out, &Default::default(), &Default::default());
+    out.render_colors = render_colors(doc, &out);
     Ok(out)
 }
 
@@ -2296,7 +2297,26 @@ pub fn refresh_changed(
     shown.locked = locked_ids(doc, shown);
     let before = std::mem::take(&mut shown.pictures);
     shown.pictures = pictures(doc, shown, &before, &changed);
+    shown.render_colors = render_colors(doc, shown);
     Ok(())
+}
+
+/// The Rendered colour of each shown object with a render material (by its material
+/// source): the material's diffuse colour with the display alpha. OURS (owner report:
+/// Rendered ignored the object's colour).
+pub fn render_colors(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+) -> std::collections::BTreeMap<[u8; 16], [u8; 4]> {
+    shown
+        .objects
+        .iter()
+        .filter_map(|o| {
+            let m = doc.object_material(hd::Id(o.id), None).ok().flatten()?;
+            let [r, g, b, _] = m.diffuse;
+            Some((o.id, [r, g, b, o.color[3]]))
+        })
+        .collect()
 }
 
 /// Stable document indices in tree preorder, with indentation depth. Row IDs remain

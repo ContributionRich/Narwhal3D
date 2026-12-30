@@ -400,3 +400,198 @@ fn a_worker_build_brings_every_pane_s_silhouettes() {
         "a moved pane kept stale silhouettes"
     );
 }
+
+/// Writes `img` as `<NW_SHOT_DIR>/<name>.png` when that variable is set (screenshots
+/// for a visual check; nothing otherwise).
+fn shot(name: &str, cam: &Camera, img: &[u8]) {
+    if let Some(dir) = std::env::var_os("NW_SHOT_DIR") {
+        let png = crate::document::encode_png(cam.width as u32, cam.height as u32, img).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.png")), png).unwrap();
+    }
+}
+
+/// Far away (a translation no pane sees): faces drawn under it leave the view.
+const AWAY: [f64; 16] = [
+    1.0, 0.0, 0.0, 1.0e4, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// Each display mode draws a moving object's faces as it draws the still ones'.
+#[test]
+fn drag_faces_follow_the_pane_mode() {
+    assert_eq!(drag_faces(Mode::Shaded), DragFaces::Lit);
+    assert_eq!(drag_faces(Mode::Rendered), DragFaces::White);
+    assert_eq!(drag_faces(Mode::Ghosted), DragFaces::Ghosted);
+    assert_eq!(drag_faces(Mode::XRay), DragFaces::XRay);
+    for m in [Mode::Wireframe, Mode::Technical, Mode::Pen, Mode::Artistic] {
+        assert_eq!(drag_faces(m), DragFaces::None, "{m:?}");
+    }
+}
+
+/// The renderer-drawn Gumball move (the live window's route, a library-placed object
+/// moved included): in a Wireframe or line-mode pane no moved faces draw (owner bug
+/// report: the object looked shaded while moving), in a face mode they do.
+#[test]
+fn a_wireframe_pane_mid_drag_draws_no_moved_faces() {
+    let Some(dev) = test_device() else { return };
+    let a = scene(8, false);
+    let cam = *a.scene.camera();
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    r.draw_moved_wires = false;
+    for mode in MODES {
+        r.set_moving(Some(DRAG));
+        let near = draw_gridless(&dev, &r, &cam, mode);
+        r.set_moving(Some(AWAY));
+        let away = draw_gridless(&dev, &r, &cam, mode);
+        let faces = differing(&near, &away, 3);
+        if drag_faces(mode) == DragFaces::None {
+            assert_eq!(faces, 0, "{mode:?}: moved faces drew at {faces} px");
+        } else {
+            assert!(faces > 500, "{mode:?}: fixture: moved faces at {faces} px");
+        }
+    }
+    // As the live window draws it (moved wires on), for the screenshot check.
+    r.draw_moved_wires = true;
+    r.set_moving(Some(DRAG));
+    for mode in [Mode::Wireframe, Mode::Shaded] {
+        shot(
+            &format!("mid_drag_{mode:?}"),
+            &cam,
+            &draw(&dev, &r, &cam, mode),
+        );
+    }
+}
+
+/// The CPU route (no renderer-drawn move): the selection's moved preview follows the
+/// pane mode too, while a construction ghost (no object colours) still draws.
+#[test]
+fn a_wireframe_pane_draws_no_shaded_moved_preview() {
+    let Some(dev) = test_device() else { return };
+    let mut a = scene(8, false);
+    let cam = *a.scene.camera();
+    let sel = a.scene.selected.clone();
+    let colors = a.scene.colors(Mode::Shaded, false);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.drag_hidden = sel.clone();
+    a.scene.upload(&dev, &mut r);
+    let bare = draw_gridless(&dev, &r, &cam, Mode::Wireframe);
+    let moved = crate::preview::transformed(&a.scene.shaded, &sel, &IDENTITY);
+    r.set_preview(&dev, &moved, Some(&colors));
+    r.set_preview_matrix(Some(DRAG));
+    let with = draw_gridless(&dev, &r, &cam, Mode::Wireframe);
+    assert_eq!(
+        differing(&bare, &with, 3),
+        0,
+        "a shaded preview drew in Wireframe"
+    );
+    let shaded = draw_gridless(&dev, &r, &cam, Mode::Shaded);
+    r.set_preview(&dev, &Default::default(), None);
+    let shaded_bare = draw_gridless(&dev, &r, &cam, Mode::Shaded);
+    assert!(
+        differing(&shaded, &shaded_bare, 3) > 500,
+        "fixture: Shaded shows it"
+    );
+    r.set_preview(&dev, &moved, None);
+    let ghost = draw_gridless(&dev, &r, &cam, Mode::Wireframe);
+    assert!(
+        differing(&bare, &ghost, 3) > 500,
+        "a construction ghost still draws"
+    );
+}
+
+/// Rendered draws each object in its own colour, not white (owner bug report).
+#[test]
+fn rendered_draws_objects_in_their_own_colour() {
+    let Some(dev) = test_device() else { return };
+    let mut a = scene(8, false);
+    a.scene.selected.clear();
+    for o in &mut a.scene.doc.objects {
+        o.color = [220, 30, 30, 255];
+    }
+    a.sync();
+    let cam = *a.scene.camera();
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let img = draw_gridless(&dev, &r, &cam, Mode::Rendered);
+    shot("rendered_red", &cam, &img);
+    let red = img
+        .chunks_exact(4)
+        .filter(|p| p[0] as i32 - p[1] as i32 > 60 && p[0] as i32 - p[2] as i32 > 60)
+        .count();
+    let px = cam.width as usize * cam.height as usize;
+    assert!(
+        red > 500,
+        "red objects drew red at only {red} of {px} px in Rendered"
+    );
+}
+
+/// Wireframe silhouettes of moving objects do not stay behind at the old place while a
+/// Gumball move draws them moved (owner report): with everything moving (and the
+/// moved wires off) the pane is the empty scene's.
+#[test]
+fn a_wireframe_pane_mid_drag_leaves_no_silhouettes_behind() {
+    let Some(dev) = test_device() else { return };
+    let a = scene(8, false);
+    let cam = *a.scene.camera();
+    let empty = Renderer::new(&dev, viewport_format(&dev));
+    let bare = draw_gridless(&dev, &empty, &cam, Mode::Wireframe);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let still = draw_gridless(&dev, &r, &cam, Mode::Wireframe);
+    assert!(
+        differing(&bare, &still, 3) > 500,
+        "fixture: the scene shows"
+    );
+    r.draw_moved_wires = false;
+    r.set_moving(Some(DRAG));
+    let left = differing(&bare, &draw_gridless(&dev, &r, &cam, Mode::Wireframe), 3);
+    assert_eq!(left, 0, "{left} px of outline stayed behind");
+}
+
+/// Rendered shows an object's render material colour even when its display colour
+/// comes from its layer (owner report); Shaded keeps the display colour.
+#[test]
+fn rendered_uses_the_render_material_colour() {
+    let Some(dev) = test_device() else { return };
+    let mut a = scene(8, false);
+    a.scene.selected.clear();
+    {
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let layer = d.current_layer();
+        let mut t = d.begin("Gold");
+        let gold = t.add_material("Gold", [255, 200, 0, 255]).unwrap();
+        t.set_layer_material(layer, Some(gold)).unwrap();
+        t.commit();
+    }
+    let d = &a.history.authority.as_ref().unwrap().doc;
+    let rc = crate::authority::render_colors(d, &a.scene.doc);
+    assert_eq!(rc.len(), 8, "every object has the layer's material");
+    assert_eq!(
+        crate::authority::display_cache(d).unwrap().render_colors,
+        rc,
+        "the display cache carries them"
+    );
+    a.scene.doc.render_colors = rc;
+    a.sync();
+    let cam = *a.scene.camera();
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    a.scene.upload(&dev, &mut r);
+    let gold = |img: &[u8]| {
+        img.chunks_exact(4)
+            .filter(|p| p[0] > 120 && p[1] > 80 && (p[0] as i32 - p[2] as i32) > 70)
+            .count()
+    };
+    let rendered = draw_gridless(&dev, &r, &cam, Mode::Rendered);
+    shot("rendered_material_gold", &cam, &rendered);
+    assert!(
+        gold(&rendered) > 500,
+        "gold at {} px in Rendered",
+        gold(&rendered)
+    );
+    let shaded = draw_gridless(&dev, &r, &cam, Mode::Shaded);
+    assert!(
+        gold(&shaded) < 50,
+        "Shaded keeps the display colour ({} gold px)",
+        gold(&shaded)
+    );
+}
