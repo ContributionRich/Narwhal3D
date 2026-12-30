@@ -2802,7 +2802,7 @@ fn unserved_tools_are_refused_as_not_implemented() {
         "narwhal.clearance_report",
         "narwhal.revolved_profile_design",
         "narwhal.negative_space_design",
-        "narwhal.receipt_timeline",
+        // narwhal.receipt_timeline is served (#1584, receipt_timeline_answers_and_keeps_the_bridge_open).
         "narwhal.pinned_read",
         "narwhal.recipe_lineage",
         "narwhal.draft",
