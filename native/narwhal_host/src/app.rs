@@ -8376,6 +8376,9 @@ impl App {
         if self.grip_drag.is_some() {
             return self.grip_release(x, y);
         }
+        if let Some(c) = self.end_bulge_release(x, y) {
+            return c;
+        }
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };

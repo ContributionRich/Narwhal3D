@@ -1560,7 +1560,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
-            Some(r) if r.kind == Kind::EndBulge => r.end_bulge.wires(),
+            Some(r) if r.kind == Kind::EndBulge => r.end_bulge.wires(self.end_bulge_base(), cursor),
             Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
@@ -1773,6 +1773,20 @@ impl App {
                 crate::snap::project(&cam, p)
                     .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
             });
+        }
+        if r.kind == Kind::EndBulge && r.first.is_some() && !r.end_bulge.picked() {
+            // The press that picks the place may be held and dragged: the release
+            // gives the new location (end_bulge_release).
+            let c = match self.snapped(x, y) {
+                Some(s) => self.curve_tool_point(s.point),
+                None => return Changed::default(),
+            };
+            if let Some(r) = self.crv_tool.as_mut() {
+                if r.end_bulge.picked() {
+                    r.end_bulge.press = Some([x, y]);
+                }
+            }
+            return c;
         }
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {

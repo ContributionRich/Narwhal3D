@@ -2,6 +2,11 @@
 //! EndBulge (#1645): reshape a curve near one end while its end keeps its position and,
 //! as `Continuity` says, its tangent and curvature. Picks repeat until Enter, and the whole
 //! session is ONE Undo step (Esc leaves the curve as it was).
+//! The new location may be typed, clicked, or the picked place may be DRAGGED: the press
+//! picks it, the curve previews through the cursor, the release is the edit.
+//!
+//! Surface EndBulge (a surface edited at a picked edge) is not implemented yet: a picked
+//! surface says so instead of "is not a curve".
 //!
 //! Exact NURBS edit, never a refit: `Continuity=Position|Tangency|Curvature` keeps the
 //! first 1, 2 or 3 control points at that end where they are (with the knots unchanged
@@ -30,6 +35,9 @@ pub(super) struct Session {
     /// The picked place's parameter on `work`, once picked.
     at: Option<f64>,
     edits: usize,
+    /// Where (in the window) the press that picked the place was, while it is held: its
+    /// release away from there is the new location (dragging the point).
+    pub(super) press: Option<[f64; 2]>,
 }
 
 impl Default for Session {
@@ -39,6 +47,7 @@ impl Default for Session {
             work: None,
             at: None,
             edits: 0,
+            press: None,
         }
     }
 }
@@ -63,9 +72,25 @@ impl Session {
         Ok(())
     }
 
+    /// The curve as it would be with the picked place moved onto `cursor` (the live
+    /// preview while choosing the new location or dragging), else the edits so far.
+    pub(super) fn previewed(
+        &self,
+        base: Option<NurbsCurve>,
+        cursor: Option<P3>,
+    ) -> Option<NurbsCurve> {
+        if let (Some(t), Some(q), Some(c)) = (self.at, cursor, base.as_ref()) {
+            if let Ok(e) = end_bulged(c, t, q, self.continuity + 1) {
+                return Some(e);
+            }
+        }
+        self.work.clone()
+    }
+
     /// Display of the edited curve (sampled for the viewport only).
-    pub(super) fn wires(&self) -> Vec<Vec<P3>> {
-        let Some(n) = self.work.as_ref().and_then(nurbs) else {
+    pub(super) fn wires(&self, base: Option<NurbsCurve>, cursor: Option<P3>) -> Vec<Vec<P3>> {
+        let previewed = self.previewed(base, cursor);
+        let Some(n) = previewed.as_ref().and_then(nurbs) else {
             return Vec::new();
         };
         let (a, b) = n.domain();
@@ -151,6 +176,34 @@ pub(super) fn end_bulged(
 }
 
 impl App {
+    /// The curve being edited (with this session's edits), for the preview.
+    pub(super) fn end_bulge_base(&self) -> Option<NurbsCurve> {
+        self.end_bulge_curve().map(|(_, c)| c)
+    }
+
+    /// The release of the press that picked the place: away from the press (more than
+    /// 3 px, the click tolerance) it gives the new location -- dragging the point. One
+    /// drag is one edit of the session, so Enter still makes ONE Undo step.
+    pub(crate) fn end_bulge_release(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let r = self.crv_tool.as_mut()?;
+        if r.kind != Kind::EndBulge {
+            return None;
+        }
+        let [px, py] = r.end_bulge.press.take()?;
+        if !r.end_bulge.picked() || (x - px).hypot(y - py) <= 3.0 {
+            return Some(quiet());
+        }
+        let Some(s) = self.snapped(x, y) else {
+            return Some(quiet());
+        };
+        self.hud
+            .cmd
+            .message(format!("> {}", crate::app::world_pick_text(s.point)));
+        let c = self.end_bulge_point(s.point);
+        self.sync();
+        Some(c)
+    }
+
     fn end_bulge_curve(&self) -> Option<(hd::Id, NurbsCurve)> {
         let r = self.crv_tool.as_ref()?;
         let id = r.first?;
@@ -186,6 +239,16 @@ impl App {
                 );
                 return self.curve_tool_say(e, false);
             }
+            Some(Geometry::Brep { .. }) => {
+                // Rhino's EndBulge also edits a surface at a picked edge; that exact
+                // control-point edit is not built yet, so say so (rule 4) instead of
+                // refusing the surface as if it were the wrong kind of object.
+                self.scene.selected.clear();
+                return self.curve_tool_say(
+                    "Surface EndBulge: not implemented yet (pick a curve)".into(),
+                    false,
+                );
+            }
             _ => {
                 self.scene.selected.clear();
                 let e = format!("EndBulge: '{}' is not a curve", self.label_of(id));
@@ -215,6 +278,7 @@ impl App {
         let from = n.point(t);
         let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
         s.at = None;
+        s.press = None;
         match end_bulged(&c, t, q, keep) {
             Ok(e) => {
                 s.work = Some(e);
@@ -407,5 +471,79 @@ mod tests {
         a.key(crate::app::Key::Esc, 0, "");
         assert_eq!(curve(&a, 0), before);
         assert_eq!(undos(&a), n);
+    }
+
+    /// Dragging the point: the press picks the place, the preview follows the cursor
+    /// (passing exactly through it), the release is the edit, and Enter is ONE Undo step.
+    #[test]
+    fn dragging_the_point_previews_then_edits_with_one_undo() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = crate::app::tests::four_views();
+        a.scene.active = 0; // Top
+        typed(
+            &mut a,
+            "Curve\n0,0,0\n2,1,0\n4,0,0\n6,1,0\n8,0,0\n10,1,0\n\n",
+        );
+        let name = a.scene.doc.objects[0].id_string();
+        let (before, n) = (curve(&a, 0), undos(&a));
+        typed(&mut a, &format!("EndBulge\n{name}\n"));
+        let on = nurbs(&before)
+            .unwrap()
+            .point(0.2 * nurbs(&before).unwrap().domain().1);
+        let cam = a.scene.views[0].camera;
+        let (x0, y0) = crate::snap::project(&cam, on).unwrap();
+        a.cursor(x0, y0);
+        a.press_with(x0, y0, false, false);
+        let r = a.crv_tool.as_ref().unwrap();
+        assert!(
+            r.end_bulge.picked() && r.end_bulge.press.is_some(),
+            "{}",
+            said(&a)
+        );
+        let target = [2.0, 4.0, 0.0];
+        let (x1, y1) = crate::snap::project(&cam, target).unwrap();
+        a.cursor(x1, y1);
+        // live preview through the cursor, the document untouched
+        let w = a.curve_tool_wires(Some(target));
+        assert_eq!(w.len(), 1);
+        let near = w[0]
+            .iter()
+            .map(|p| dist(*p, target))
+            .fold(f64::INFINITY, f64::min);
+        assert!(near < 0.1, "preview misses the cursor by {near}");
+        assert_eq!(curve(&a, 0), before);
+        a.release(x1, y1);
+        assert!(said(&a).contains("EndBulge: moved by"), "{}", said(&a));
+        assert_eq!(undos(&a), n, "no Undo step before Enter");
+        typed(&mut a, "\n");
+        assert!(
+            said(&a).contains("EndBulge: the curve changed (1 edit)"),
+            "{}",
+            said(&a)
+        );
+        let after = curve(&a, 0);
+        assert_ne!(after, before);
+        assert!(dist(ends(&after, 0.0)[1], ends(&before, 0.0)[1]) < 1e-12);
+        assert_eq!(undos(&a), n + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), before);
+    }
+
+    /// A surface picked for EndBulge says the surface edit is not implemented yet --
+    /// not "is not a curve", which made the toolbar's surface row look broken.
+    #[test]
+    fn a_surface_says_surface_end_bulge_is_not_implemented() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n4,4,0\n");
+        assert!(matches!(
+            a.scene.doc.objects[0].geometry,
+            Geometry::Brep { .. }
+        ));
+        let name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("EndBulge\n{name}\n"));
+        let t = said(&a);
+        assert!(t.contains("Surface EndBulge: not implemented yet"), "{t}");
+        assert!(!t.contains("is not a curve"), "{t}");
     }
 }
