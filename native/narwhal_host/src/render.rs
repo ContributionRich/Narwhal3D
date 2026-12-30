@@ -3508,10 +3508,29 @@ impl Renderer {
 /// a result is committed (double-buffered: the old buffers show until the new are ready).
 pub struct BuildWorker {
     device: wgpu::Device,
-    jobs: std::sync::mpsc::Sender<WorkerJob>,
+    /// None once dropped (the worker's loop then ends).
+    jobs: Option<std::sync::mpsc::Sender<WorkerJob>>,
     done: std::sync::mpsc::Receiver<WorkerDone>,
     /// Jobs sent and not yet taken back.
     pub in_flight: usize,
+    /// Set by [`Drop`]: jobs still queued are dropped unbuilt.
+    closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Dropping the worker waits for its thread (MEASURED: a window closed mid-build exited
+/// 139, the worker's last device reference running vkDestroyDevice while the exiting
+/// process tore the driver down). The job it is on finishes; queued ones are dropped;
+/// every GPU object the thread held is released before this returns.
+impl Drop for BuildWorker {
+    fn drop(&mut self) {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(self.jobs.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 /// A display-worker job: run on the worker, its result taken back on the event loop.
@@ -3527,10 +3546,15 @@ impl BuildWorker {
     pub fn spawn(dev: &Gpu) -> Result<Self, String> {
         let (jobs, rx) = std::sync::mpsc::channel::<WorkerJob>();
         let (tx, done) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = closing.clone();
+        let thread = std::thread::Builder::new()
             .name("display-build".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
                     if tx.send(job()).is_err() {
                         break;
                     }
@@ -3539,9 +3563,11 @@ impl BuildWorker {
             .map_err(|e| format!("display worker: {e}"))?;
         Ok(Self {
             device: dev.device.clone(),
-            jobs,
+            jobs: Some(jobs),
             done,
             in_flight: 0,
+            closing,
+            thread: Some(thread),
         })
     }
 
@@ -3552,7 +3578,7 @@ impl BuildWorker {
     }
 
     pub fn send(&mut self, job: WorkerJob) {
-        if self.jobs.send(job).is_ok() {
+        if self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok()) {
             self.in_flight += 1;
         }
     }

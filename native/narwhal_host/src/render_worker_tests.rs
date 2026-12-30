@@ -400,3 +400,59 @@ fn a_worker_build_brings_every_pane_s_silhouettes() {
         "a moved pane kept stale silhouettes"
     );
 }
+
+/// The env var that makes [`close_while_building_child`] act (it is a no-op otherwise).
+const CLOSE_CHILD: &str = "NARWHAL_TEST_CLOSE_WHILE_BUILDING";
+
+/// The window's close, in a child process: uploads out on the display worker, then the
+/// worker, renderer and device dropped and the process ended -- what `narwhal-host`
+/// does when its window closes while the worker is still building.
+#[test]
+fn close_while_building_child() {
+    if std::env::var_os(CLOSE_CHILD).is_none() {
+        return;
+    }
+    let Some(dev) = test_device() else {
+        std::process::exit(0)
+    };
+    let a = scene(48, false);
+    let mut r = Renderer::new(&dev, viewport_format(&dev));
+    let mut w = BuildWorker::spawn(&dev).unwrap();
+    for _ in 0..3 {
+        let job = r.begin_build(a.scene.upload_input(r.mode));
+        w.send_upload(job);
+        r.caches_away = false;
+    }
+    drop(w);
+    drop(r);
+    drop(dev);
+    std::process::exit(0)
+}
+
+/// Closing while the display worker builds ends cleanly (the run that segfaulted:
+/// exit 139 when the process ended with the worker still making GPU buffers). Loops
+/// the close in fresh processes; every one must exit 0.
+#[test]
+fn closing_while_the_worker_builds_never_crashes() {
+    if std::env::var_os(CLOSE_CHILD).is_some() || test_device().is_none() {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    for run in 0..12 {
+        let out = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "render::worker_tests::close_while_building_child",
+            ])
+            .args(["--test-threads", "1", "--nocapture"])
+            .env(CLOSE_CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "run {run}: {:?}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
