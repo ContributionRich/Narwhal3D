@@ -226,6 +226,35 @@ fn recipe_masters_match_the_direct_reader() {
     assert_same_as_direct(&file);
 }
 
+/// #1614: a plain surface in a .3dm gets an exact master at Open, and the opened
+/// model saves as .narwhal (it refused: "has an exact master but declares None"); the
+/// package reopens and saves again.
+#[cfg(feature = "exact")]
+#[test]
+fn an_opened_plain_surface_saves_as_narwhal() {
+    let mut a = app();
+    typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+    let file = scratch("plain_surface.3dm");
+    typed(&mut a, &format!("Save {}\n", file.display()));
+    assert!(last(&a).starts_with("Exported"), "{}", last(&a));
+    let mut b = app();
+    typed(&mut b, &format!("Open {}\n", file.display()));
+    assert!(last(&b).starts_with("Opened"), "{}", last(&b));
+    assert!(
+        fingerprint(authority(&b))[0].3.is_some(),
+        "Open adopted an exact master for the surface"
+    );
+    let package = scratch("plain_surface.narwhal");
+    typed(&mut b, &format!("Save {}\n", package.display()));
+    assert!(last(&b).starts_with("Saved"), "{}", last(&b));
+    let mut c = app();
+    typed(&mut c, &format!("Open {}\n", package.display()));
+    assert!(last(&c).starts_with("Opened"), "{}", last(&c));
+    let again = scratch("plain_surface_again.narwhal");
+    typed(&mut c, &format!("Save {}\n", again.display()));
+    assert!(last(&c).starts_with("Saved"), "{}", last(&c));
+}
+
 /// Parity pair files/open_fixture 02-opened: today's Open draws the file and keeps
 /// every view's camera (its Top view clips the fixture's sphere); the native Open drew
 /// nothing.
