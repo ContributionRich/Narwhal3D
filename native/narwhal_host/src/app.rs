@@ -326,6 +326,8 @@ pub struct App {
     evaluate_options: curves1::EvaluateOptions,
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
+    /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
+    mesh_collapse: curves1::mesh_collapse::Options,
     /// OffsetMultiple: the distance used last.
     offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
@@ -1129,7 +1131,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 326] = [
+pub const HOST_RUN_COMMANDS: [&str; 333] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1456,6 +1458,13 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     // #1594-#1596 (`meshpick`, `mesh_convert`).
     "CollapseMeshVertex",
     "CollapseMeshEdge",
+    "CollapseMeshFace",
+    "CollapseMeshFacesByArea",
+    "CollapseMeshFacesByEdgeLength",
+    "CollapseMeshFacesByAspectRatio",
+    "Unweld",
+    "UnweldEdge",
+    "WeldEdge",
     "ExtractRenderMesh",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
     "Repeat",
@@ -1524,7 +1533,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 314] = [
+pub const HOST_DISPATCH_KEYS: [&str; 321] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1732,6 +1741,13 @@ pub const HOST_DISPATCH_KEYS: [&str; 314] = [
     "meshtonurb",
     "collapsemeshvertex",
     "collapsemeshedge",
+    "collapsemeshface",
+    "collapsemeshfacesbyarea",
+    "collapsemeshfacesbyedgelength",
+    "collapsemeshfacesbyaspectratio",
+    "unweld",
+    "unweldedge",
+    "weldedge",
     "extractrendermesh",
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
     "meshbooleanunion",
@@ -2352,6 +2368,7 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
+            mesh_collapse: Default::default(),
             offsets_last: None,
             crv_tool: None,
             tangent: None,

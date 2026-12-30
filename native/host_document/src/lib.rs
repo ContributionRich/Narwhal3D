@@ -790,6 +790,15 @@ pub struct Document {
     pub(crate) adopted: HashMap<Id, [u8; 32]>,
 }
 
+/// A mesh archive with its normals computed from its faces.
+fn rebuilt_normals(mesh: Vec<u8>) -> Result<Arc<[u8]>> {
+    let b = ffi::mesh_rebuild_normals(&mesh)?;
+    Ok(match b.split_first() {
+        Some((1, rest)) => rest.into(),
+        _ => mesh.into(),
+    })
+}
+
 impl Document {
     /// A new empty document with the default layer (openNURBS `AddDefaultLayer`).
     pub fn new() -> Result<Self> {
@@ -2793,6 +2802,39 @@ impl Document {
     ) -> Result<Arc<[u8]>> {
         let more = ffi::mesh_add_edge_vertex(&self.geometry_archive(id)?, edge[0], edge[1], t)?;
         Ok(ffi::mesh_set_faces(&more, faces)?.into())
+    }
+
+    /// The exact archive of a mesh object with its vertices moved to `points` (one per
+    /// vertex), then its faces replaced by `faces` (unused vertices removed) and its
+    /// normals recomputed. Additive (narwhal_host CollapseMeshFace, WeldEdge).
+    pub fn mesh_archive_merged(
+        &self,
+        id: Id,
+        points: &[[f64; 3]],
+        faces: &[[u32; 4]],
+    ) -> Result<Arc<[u8]>> {
+        let moved = ffi::mesh_move_vertices(&self.geometry_archive(id)?, points)?;
+        rebuilt_normals(ffi::mesh_set_faces(&moved, faces)?)
+    }
+
+    /// The exact archive of a mesh object with a copy of vertex `copies[i]` appended for
+    /// each `i` (all its data) and its faces replaced by `faces`, which use them; its
+    /// normals recomputed when `normals`, else kept as copied. Additive (narwhal_host
+    /// Unweld).
+    pub fn mesh_archive_unwelded(
+        &self,
+        id: Id,
+        copies: &[u32],
+        faces: &[[u32; 4]],
+        normals: bool,
+    ) -> Result<Arc<[u8]>> {
+        let more = ffi::mesh_copy_vertices(&self.geometry_archive(id)?, copies)?;
+        let out = ffi::mesh_set_faces(&more, faces)?;
+        if normals {
+            rebuilt_normals(out)
+        } else {
+            Ok(out.into())
+        }
     }
 
     /// The exact archives of a mesh object cut into `count` meshes, `piece` naming the one

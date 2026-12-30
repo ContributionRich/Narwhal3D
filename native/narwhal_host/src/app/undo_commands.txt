@@ -457,3 +457,10 @@ edit Import $DIR/seam.obj >> +*;WeldVertices
 edit +Sheet1;ExtractRenderMesh
 view EditText;Esc
 exact +Box1;Section;-2,-1.5,0;5,-1.5,0;
+edit Import $DIR/plate.obj >> CollapseMeshFace;@0.5,0.5,0;
+edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByArea;MaximumArea=2;
+edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByEdgeLength;EdgeLength=0.5;
+edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByAspectRatio;
+edit +MeshBox1;Unweld;
+edit Import $DIR/pair.obj >> UnweldEdge;@0.5,0.5,0;
+edit Import $DIR/seam.obj >> WeldEdge;@0.5,0.5,0;
