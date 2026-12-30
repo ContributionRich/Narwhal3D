@@ -577,6 +577,9 @@ impl Content {
                     .collect();
                 append_to_popup(&mut rows, "Layers", wanted);
             }
+            // Native host commands join their menu once registered, so every command the
+            // host runs is reachable from the menubar and an unbuilt one never shows.
+            add_native_rows(&mut rows, menu, registered);
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),
@@ -600,6 +603,127 @@ impl Content {
             expanded.push(tup(vec![json!(menu), tup(rows)]));
         }
         Ok(tup(expanded))
+    }
+}
+/// (menu, popup or "" for the menu itself, command key, label): the native host
+/// commands' menubar rows, added once the key is registered. A missing popup is created
+/// at the end of its menu.
+#[rustfmt::skip]
+const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
+    ("File", "", "igesexport", "Export IGES..."),
+    ("Edit", "", "repeat", "Repeat Last Command"),
+    ("Edit", "Select", "seldupall", "Select All Duplicates"),
+    ("Edit", "Visibility and Access", "unisolatelock", "Unisolate Lock"),
+    ("View", "Construction Plane and Grid", "synchronizecplanes", "Synchronize CPlanes"),
+    ("View", "Camera and Viewports", "isometric", "Isometric View"),
+    ("View", "Camera and Viewports", "tiltview", "Tilt View"),
+    ("View", "Camera and Viewports", "rotatecamera", "Rotate Camera"),
+    ("View", "Camera and Viewports", "perspectiveangle", "Perspective Angle"),
+    ("View", "Camera and Viewports", "redoview", "Redo View Change"),
+    ("View", "Camera and Viewports", "swapview", "Swap Views"),
+    ("View", "Camera and Viewports", "setactiveviewport", "Set Active Viewport"),
+    ("View", "Camera and Viewports", "setmaximizedviewport", "Set Maximized Viewport"),
+    ("View", "Camera and Viewports", "viewcapturetoclipboard", "Capture View to Clipboard"),
+    ("View", "Camera and Viewports", "refreshshade", "Refresh Shading"),
+    ("View", "Camera and Viewports", "clearallmeshes", "Clear All Display Meshes"),
+    ("Curve", "Points and Basic Curves", "closestpt", "Closest Point"),
+    ("Curve", "Points and Basic Curves", "pointsfromuv", "Points from UV"),
+    ("Curve", "Points and Basic Curves", "revcloud", "Revision Cloud"),
+    ("Curve", "Derive and Extract", "interpcrvonsrf", "Interpolate on Surface"),
+    ("Curve", "Derive and Extract", "contour", "Contour"),
+    ("Curve", "Derive and Extract", "section", "Section"),
+    ("Curve", "Derive and Extract", "silhouette", "Silhouette"),
+    ("Curve", "Derive and Extract", "pull", "Pull"),
+    ("Curve", "Derive and Extract", "dupfaceborder", "Duplicate Face Border"),
+    ("Curve", "Derive and Extract", "dupmeshedge", "Duplicate Mesh Edge"),
+    ("Curve", "Derive and Extract", "createuvcrv", "Create UV Curves"),
+    ("Curve", "Derive and Extract", "bounce", "Bounce Path"),
+    ("Curve", "Modify", "extendcrvonsrf", "Extend on Surface"),
+    ("Curve", "Modify", "insertkink", "Insert Kink"),
+    ("Curve", "Modify", "insertcontrolpoint", "Insert Control Point"),
+    ("Curve", "Modify", "removecontrolpoint", "Remove Control Point"),
+    ("Curve", "Modify", "removeknot", "Remove Knot"),
+    ("Curve", "Modify", "makenonperiodic", "Make Non-Periodic"),
+    ("Curve", "Modify", "reducepolyline", "Reduce Polyline"),
+    ("Curve", "Control-Point Display", "showpt", "Show Hidden Points"),
+    ("Curve", "Control-Point Display", "invertpt", "Invert Point Selection"),
+    ("Curve", "Control-Point Display", "cullcontrolpolygon", "Cull Control Polygon"),
+    ("Curve", "Control-Point Display", "weight", "Control Point Weight"),
+    ("Curve", "Control-Point Display", "moveuvn", "Move UVN"),
+    ("Curve", "Control-Point Display", "dragmode", "Drag Mode"),
+    ("Surface", "Create Directly or from Curves", "railrevolve", "Rail Revolve"),
+    ("Surface", "Create Directly or from Curves", "extrudecrvalongcrv", "Extrude Curve Along Curve"),
+    ("Surface", "Create Directly or from Curves", "ribbon", "Ribbon"),
+    ("Surface", "Create Directly or from Curves", "paraboloid", "Paraboloid"),
+    ("Surface", "Create Directly or from Curves", "cutplane", "Cut Plane"),
+    ("Surface", "Create Directly or from Curves", "srfptgrid", "Surface from Point Grid"),
+    ("Surface", "Create Directly or from Curves", "srfcontrolptgrid", "Surface from Control Point Grid"),
+    ("Surface", "Modify and Close", "joinedge", "Join Edge"),
+    ("Solid", "Create and Edit", "copyhole", "Copy Hole"),
+    ("Solid", "Create and Edit", "mirrorhole", "Mirror Hole"),
+    ("Solid", "Create and Edit", "mergeedge", "Merge Edge"),
+    ("Solid", "Create and Edit", "mergeallcoplanarfaces", "Merge All Coplanar Faces"),
+    ("Solid", "Boolean", "boolean2objects", "Boolean Two Objects"),
+    ("Mesh", "Mesh Primitives", "meshbox", "Mesh Box"),
+    ("Mesh", "Mesh Primitives", "meshsphere", "Mesh Sphere"),
+    ("Mesh", "Mesh Primitives", "meshellipsoid", "Mesh Ellipsoid"),
+    ("Mesh", "Mesh Primitives", "meshtorus", "Mesh Torus"),
+    ("Mesh", "Mesh Primitives", "meshtruncatedcone", "Mesh Truncated Cone"),
+    ("Mesh", "Mesh Edit", "meshpolyline", "Mesh from Closed Polyline"),
+    ("Mesh", "Mesh Edit", "meshtonurb", "Mesh to NURBS"),
+    ("Mesh", "Mesh Edit", "extractrendermesh", "Extract Render Mesh"),
+    ("Mesh", "Mesh Edit", "extractmeshedges", "Extract Mesh Edges"),
+    ("Mesh", "Mesh Edit", "fillmeshholes", "Fill Mesh Holes"),
+    ("Mesh", "Mesh Edit", "collapsemeshvertex", "Collapse Mesh Vertex"),
+    ("Mesh", "Mesh Edit", "collapsemeshedge", "Collapse Mesh Edge"),
+    ("Mesh", "Mesh Edit", "alignvertices", "Align Vertices"),
+    ("Transform", "Mirror and Array", "arraycrv", "Array Along Curve"),
+    ("Transform", "Mirror and Array", "arraysrf", "Array on Surface"),
+    ("Transform", "Scale", "scalenu", "Non-Uniform Scale"),
+    ("Transform", "Deform", "stretch", "Stretch"),
+    ("Analyze", "Measure", "evaluateuvpt", "Evaluate UV Point"),
+    ("Analyze", "Inspect", "gcon", "Geometric Continuity"),
+    ("Analyze", "Inspect", "intersectself", "Self Intersection"),
+    ("Analyze", "Inspect", "curvaturegraphoff", "Curvature Graph Off"),
+    ("Analyze", "Inspect", "showdiroff", "Direction Display Off"),
+    ("Analyze", "Inspect", "showedgesoff", "Edge Display Off"),
+    ("Tools", "Document Settings and Maintenance", "audit", "Audit"),
+    ("Help", "", "systeminfo", "System Information"),
+    ("Help", "", "about", "About"),
+];
+/// Adds `NATIVE_MENU_ROWS` for `menu` whose key is registered and not already on it.
+fn add_native_rows(rows: &mut Vec<Value>, menu: &str, registered: &BTreeSet<String>) {
+    fn has(rows: &[Value], key: &str) -> bool {
+        rows.iter().any(|r| {
+            tuple(r).is_ok_and(|p| {
+                (p.len() == 4 && p[3].as_str() == Some(key))
+                    || (p.len() == 5 && tuple(&p[3]).is_ok_and(|c| has(c, key)))
+            })
+        })
+    }
+    for (m, popup, key, label) in NATIVE_MENU_ROWS {
+        if *m != menu || !registered.contains(*key) || has(rows, key) {
+            continue;
+        }
+        let item = tup(vec![json!("item"), json!(label), json!(""), json!(key)]);
+        if popup.is_empty() {
+            rows.push(item);
+            continue;
+        }
+        let found = rows
+            .iter()
+            .any(|r| tuple(r).is_ok_and(|p| p.len() == 5 && p[0] == "popup" && p[1] == *popup));
+        if found {
+            append_to_popup(rows, popup, vec![item]);
+        } else {
+            rows.push(tup(vec![
+                json!("popup"),
+                json!(popup),
+                json!(""),
+                tup(vec![item]),
+                Value::Null,
+            ]));
+        }
     }
 }
 /// (command key, Tools > Layers label) for the native layer commands, in menu order.

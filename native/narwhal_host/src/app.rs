@@ -163,6 +163,8 @@ mod iges_export;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod menu_reach_tests;
+#[cfg(test)]
 mod load_open_tests;
 #[cfg(test)]
 mod open_display_tests;
