@@ -652,6 +652,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Control-Point Display", "moveuvn", "Move UVN"),
     ("Curve", "Control-Point Display", "dragmode", "Drag Mode"),
     ("Surface", "Create Directly or from Curves", "railrevolve", "Rail Revolve"),
+    ("Surface", "Create Directly or from Curves", "patch", "Patch"),
     ("Surface", "Create Directly or from Curves", "extrudecrvalongcrv", "Extrude Curve Along Curve"),
     ("Surface", "Create Directly or from Curves", "ribbon", "Ribbon"),
     ("Surface", "Create Directly or from Curves", "paraboloid", "Paraboloid"),

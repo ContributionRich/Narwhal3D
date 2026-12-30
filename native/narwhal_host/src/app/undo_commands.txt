@@ -56,6 +56,7 @@ exact +Box1;BooleanDifference;#Box2;
 exact +Box1;BooleanIntersection;#Box2;
 exact +Box1 Box2;Boolean2Objects;
 exact Line;4,0,0;8,0,0;Line;4,4,0;8,4,0;Line;4,0,0;4,4,0;Line;8,0,0;8,4,0 >> +Line3 Line4 Line5 Line6;NetworkSrf;
+exact Line;4,0,0;8,0,0;Line;8,0,0;8,4,1;Line;8,4,1;4,4,0;Line;4,4,0;4,0,0 >> +Line3 Line4 Line5 Line6;Patch;
 exact +Line1 Line2 Curve1;Distribute;X
 exact +Curve1;BoundingBox
 exact +Box1;VolumeCentroid

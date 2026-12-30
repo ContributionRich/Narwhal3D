@@ -111,6 +111,7 @@ mod nzcmds;
 mod objcmds;
 mod orient_cam;
 mod parts;
+mod patch;
 mod pick_constraint;
 mod picture;
 mod place_cmds;
@@ -1125,7 +1126,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 316] = [
+pub const HOST_RUN_COMMANDS: [&str; 317] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1177,6 +1178,7 @@ pub const HOST_RUN_COMMANDS: [&str; 316] = [
     "FilletSrf",
     "ChamferSrf",
     "NetworkSrf",
+    "Patch",
     "ExtrudeCrvAlongCrv",
     "ShowDirOff",
     "ShowEdges",

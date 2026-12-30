@@ -194,6 +194,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshPlane", "Draw a rectangular quad mesh plane from two corners with XCount by YCount faces."),
     ("MeshFromLines", "Make one mesh from line segments: each closed region of 3 or 4 lines becomes a face."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
+    ("Patch", "Fit one exact NURBS surface through curves, points and naked surface edges (an approximate plate fit: the deviation to every input is reported)."),
     ("PlanarMesh", "Make a flat mesh of the area closed planar curves enclose (inner curves are holes)."),
     ("CollapseMeshVertex", "Merge a picked mesh vertex into the neighbour at its shortest edge."),
     ("CollapseMeshEdge", "Merge a picked mesh edge into its end nearer the pick (midpoint not implemented yet)."),

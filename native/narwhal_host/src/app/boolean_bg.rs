@@ -71,6 +71,7 @@ pub(super) enum HostCmd {
     FilletSrf,
     ChamferSrf,
     NetworkSrf,
+    Patch,
     /// DupFaceBorder, UntrimAll, UntrimHoles, MergeAllCoplanarFaces (`facecmds`).
     FaceEdit(super::exactcmds::Kind),
     ExtrudeCrvAlongCrv,
@@ -95,6 +96,7 @@ impl HostCmd {
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::NetworkSrf => "NetworkSrf",
+            HostCmd::Patch => "Patch",
             HostCmd::FaceEdit(k) => k.name(),
             HostCmd::ExtrudeCrvAlongCrv => "ExtrudeCrvAlongCrv",
             HostCmd::Paraboloid => "Paraboloid",
@@ -621,6 +623,7 @@ impl App {
             | HostCmd::FilletSrf
             | HostCmd::ChamferSrf
             | HostCmd::NetworkSrf
+            | HostCmd::Patch
             | HostCmd::ExtrudeCrvAlongCrv => self.shapec_finish(msg),
             HostCmd::Contour | HostCmd::Section => self.exc_finish(msg),
             HostCmd::MergeEdge | HostCmd::JoinEdge => self.exc_finish(msg),
@@ -653,6 +656,7 @@ impl App {
                 | HostCmd::FilletSrf
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
+                | HostCmd::Patch
                 | HostCmd::ExtrudeCrvAlongCrv,
                 Ok(Outcome::Effect((built, prepared, display))),
             ) => self.shapec_hole_publish(Ok(built), prepared, Some(display)),
@@ -666,6 +670,7 @@ impl App {
                 | HostCmd::FilletSrf
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
+                | HostCmd::Patch
                 | HostCmd::ExtrudeCrvAlongCrv,
                 Err(e),
             ) => self.shapec_hole_publish(Err(e), Vec::new(), None),
