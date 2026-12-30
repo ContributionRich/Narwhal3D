@@ -125,6 +125,9 @@ mod mesh_from_lines;
 mod mesh_convert;
 #[path = "rev_cloud.rs"]
 mod rev_cloud;
+// PolylineOnMesh (#1648), MeshSplit (#1654): a child module sharing the running-tool state.
+#[path = "mesh_on_split.rs"]
+mod mesh_on_split;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -216,9 +219,11 @@ pub(super) enum Kind {
     CollapseMeshVertex,
     CollapseMeshEdge,
     ExtractRenderMesh,
+    PolylineOnMesh,
+    MeshSplit,
 }
 
-const NAMES: [(&str, Kind); 83] = [
+const NAMES: [(&str, Kind); 85] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -302,6 +307,8 @@ const NAMES: [(&str, Kind); 83] = [
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
     ("ExtractRenderMesh", Kind::ExtractRenderMesh),
+    ("PolylineOnMesh", Kind::PolylineOnMesh),
+    ("MeshSplit", Kind::MeshSplit),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -424,6 +431,8 @@ pub(super) struct Running {
     mesh_convert: mesh_convert::Session,
     rev_cloud: rev_cloud::Session,
     face3d: face3d::Session,
+    /// PolylineOnMesh's mesh and picks.
+    on_mesh: mesh_on_split::OnMesh,
     /// Points: each placed point is in the document at once, as the run's ONE Undo
     /// record (replaced on every pick); the names stay stable across replacements.
     point_attrs: Vec<crate::authority::NewAttrs>,
@@ -870,6 +879,7 @@ impl Kind {
     fn options(self, r: &Running) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
         match self {
+            Kind::PolylineOnMesh => r.on_mesh.options(),
             Kind::Points => vec!["Undo".into()],
             Kind::Lines if r.points.len() >= 3 => vec!["Close".into(), "Undo".into()],
             Kind::Lines => vec!["Undo".into()],
@@ -968,6 +978,10 @@ impl Kind {
     fn base_prompt(self, r: &Running) -> &'static str {
         let n = r.points.len() + 1;
         match self {
+            // OURS prompts (#1648, #1654).
+            Kind::PolylineOnMesh => r.on_mesh.prompt(),
+            Kind::MeshSplit if r.set.is_empty() => "Select meshes to split. Press Enter when done:",
+            Kind::MeshSplit => "Select cutting objects. Press Enter when done:",
             Kind::Points if n == 1 => "Location of point object:",
             Kind::Points => "Location of point object. Press Enter when done:",
             Kind::Lines if n == 1 => "Start of line:",
@@ -1226,6 +1240,7 @@ impl Kind {
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
+            || (self == Kind::PolylineOnMesh && r.on_mesh.chosen())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -1364,6 +1379,7 @@ impl App {
             mesh_convert: Default::default(),
             rev_cloud: Default::default(),
             face3d: Default::default(),
+            on_mesh: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -1415,6 +1431,13 @@ impl App {
             Kind::Symmetry if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.symmetry_object(&ids));
+            }
+            Kind::PolylineOnMesh | Kind::MeshSplit if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(match kind {
+                    Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
+                    _ => self.mesh_split_objects(&ids),
+                });
             }
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -1550,6 +1573,7 @@ impl App {
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind.is_grid() => srf_pt_grid::wires(r),
             Some(r) if r.kind == Kind::PointsFromUV => r.points_uv.wires(0.1),
+            Some(r) if r.kind == Kind::PolylineOnMesh => r.on_mesh.wires(),
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
@@ -1693,6 +1717,9 @@ impl App {
         if r.kind == Kind::Connect {
             return self.connect_click(x, y);
         }
+        if r.kind == Kind::PolylineOnMesh && r.on_mesh.chosen() {
+            return self.polyline_on_mesh_click(x, y);
+        }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
         }
@@ -1812,6 +1839,7 @@ impl App {
                 self.points_uv_place(id, q)
             }
             Kind::MeshTorus => self.mesh_torus_point(q),
+            Kind::PolylineOnMesh => self.polyline_on_mesh_point(q),
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::Face3D => self.face3d_point(q),
             Kind::Points => {
@@ -2031,6 +2059,8 @@ impl App {
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
             Kind::PointsFromUV => self.points_uv_objects(&ids),
+            Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
+            Kind::MeshSplit => self.mesh_split_objects(&ids),
             Kind::MergeSrf => {
                 let session = r.merge_srf;
                 self.merge_surfaces(&ids, session)
@@ -2235,6 +2265,7 @@ impl App {
                 }
                 Kind::RevCloud => self.rev_cloud_finish(false),
                 Kind::Face3D => self.face3d_finish(),
+                Kind::PolylineOnMesh => self.polyline_on_mesh_finish(),
                 // "Press Enter when done": after a report Enter finishes.
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
                     self.curve_tool_end(String::new(), false)
@@ -2318,6 +2349,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::PolylineOnMesh, _) => self.polyline_on_mesh_option(opt, value),
             (Kind::Face3D, _) => {
                 if let Err(e) = r.face3d.set(opt, value) {
                     return self.curve_tool_say(e, false);

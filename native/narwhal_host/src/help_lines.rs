@@ -196,6 +196,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("CollapseMeshVertex", "Merge a picked mesh vertex into the neighbour at its shortest edge."),
     ("CollapseMeshEdge", "Merge a picked mesh edge into its end nearer the pick (midpoint not implemented yet)."),
     ("ExtractRenderMesh", "Make a separate mesh from each selected surface, polysurface or solid; the original stays."),
+    ("PolylineOnMesh", "Draw a polyline through points on a mesh; between picks it follows the mesh surface."),
+    ("MeshSplit", "Split meshes along their intersection with cutting meshes; each piece is its own mesh."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
     ("MeshTruncatedCone", "Draw a closed polygon mesh truncated cone from its base and top circles."),
