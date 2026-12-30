@@ -15,7 +15,6 @@
 use crate::curvature::NurbsSurface;
 use crate::nearest::Nurbs;
 use crate::xform_affine::{frame_matrix, Frame, M4, P3};
-use narwhal_detmath::DetMath;
 
 /// Why no array is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +137,7 @@ pub fn placements(
 mod tests {
     use super::*;
     use crate::xform_affine::{apply, station_lengths};
+    use narwhal_detmath::DetMath;
 
     const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
