@@ -11124,7 +11124,9 @@ pub(crate) mod tests {
                     let e = ((v[0] - 1.0) / 3.0).powi(2)
                         + ((v[1] - 2.0) / 2.0).powi(2)
                         + (v[2] - 3.0).powi(2);
-                    assert!((e - 1.0).abs() <= 1e-12, "vertex {v:?} at {e}");
+                    // The document stores single-precision vertices, and so does the
+                    // display: on the ellipsoid to float precision.
+                    assert!((e - 1.0).abs() <= 1e-6, "vertex {v:?} at {e}");
                 }
             }
             other => panic!("expected a mesh object, got {other:?}"),
@@ -11158,7 +11160,9 @@ pub(crate) mod tests {
                 assert_eq!(vertices.len(), 20);
                 for (k, (r, z)) in [(3.0, 0.0), (2.0, 2.0), (1.0, 4.0)].into_iter().enumerate() {
                     for v in &vertices[k * 6..k * 6 + 6] {
-                        assert!((v[0].hypot(v[1]) - r).abs() <= 1e-12, "{v:?}");
+                        // Single-precision vertices, as stored: on the ring to float
+                        // precision.
+                        assert!((v[0].hypot(v[1]) - r).abs() <= 1e-6, "{v:?}");
                         assert!((v[2] - z).abs() <= 1e-12, "{v:?}");
                     }
                 }
