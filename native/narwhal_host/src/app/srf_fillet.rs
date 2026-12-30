@@ -44,8 +44,18 @@
 //! corner); parallel or tangent surfaces; surfaces that do not intersect (OCCT route);
 //! polysurfaces. On the OCCT route BlendType=G2Blend and Extend=Yes (OCCT's rolling ball is G1;
 //! a G2 blend is not implemented there yet), BlendType other than Arc/G2Blend, and
-//! ChamferSrf of non-planar surfaces, Extend and
-//! Split, say "not implemented yet".
+//! ChamferSrf of non-planar surfaces say "not implemented yet".
+//!
+//! ChamferSrf `Extend=Yes` (help: "when one input surface is longer than the other, the
+//! chamfer surface is extended on the longer edge"): the bevel spans the UNION, along
+//! `d`, of the two contact lines inside their surfaces instead of their overlap (still
+//! the exact plane through both edges); each input is trimmed where the bevel is.
+//! OURS: the shorter input itself is not extended.
+//! ChamferSrf `Split=Yes` (help: "splits the original surfaces at the resulting surface
+//! edges"): each input is replaced by its two pieces either side of the chamfer edge
+//! (the kept side and the cut-off strip, both exact planar faces), with the bevel, in
+//! ONE Undo record. OURS: Split=Yes takes precedence over Trim; a non-convex input is
+//! refused by name (not implemented yet).
 use super::{App, Changed};
 use crate::document::{Document, Geometry};
 use crate::tess::P3;
@@ -90,6 +100,9 @@ pub(super) struct Sticky {
     pub blend_g2: bool,
     /// Extend (FilletSrf only): extend the fillet to the longer input's edges.
     pub extend: bool,
+    /// ChamferSrf Extend and Split (OURS default No for both).
+    pub chamfer_extend: bool,
+    pub split: bool,
 }
 
 impl Default for Sticky {
@@ -101,6 +114,8 @@ impl Default for Sticky {
             join: false,
             blend_g2: false,
             extend: false,
+            chamfer_extend: false,
+            split: false,
         }
     }
 }
@@ -243,6 +258,56 @@ pub(super) enum Cut {
 pub(super) struct Result2 {
     pub face: Value,
     pub trimmed: [Value; 2],
+    /// Each input's cut-off strip (the part Trim removes), as boundary corners.
+    pub cutoff: [Vec<P3>; 2],
+}
+
+/// `f` clipped to the region the notch removes (Sutherland-Hodgman on its three
+/// half-planes; exact for a convex `f`).
+fn cut_off(f: &Face, q: P3, keep: P3, d: P3, lo: f64, hi: f64) -> Vec<P3> {
+    let planes: [(P3, f64); 3] = [
+        (keep, dot(q, keep)),
+        (mul(d, -1.0), -(dot(q, d) + lo)),
+        (d, dot(q, d) + hi),
+    ];
+    let mut poly = f.pts.clone();
+    for (n, c) in planes {
+        // Keep dot(x, n) <= c.
+        let side = |p: P3| dot(p, n) - c;
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            let (sa, sb) = (side(a), side(b));
+            if sa <= 0.0 {
+                out.push(a);
+            }
+            if (sa < 0.0 && sb > 0.0) || (sa > 0.0 && sb < 0.0) {
+                out.push(add(a, mul(sub(b, a), sa / (sa - sb))));
+            }
+        }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly.dedup_by(|a, b| norm(sub(*a, *b)) <= 1e-12);
+    if poly.len() > 1 && norm(sub(poly[0], poly[poly.len() - 1])) <= 1e-12 {
+        poly.pop();
+    }
+    poly
+}
+
+/// Is the boundary convex (every turn the same way about the normal)?
+fn convex(f: &Face) -> bool {
+    let n = f.pts.len();
+    let tol = 1e-12 * f.size() * f.size();
+    let turns: Vec<f64> = (0..n)
+        .map(|i| {
+            let (a, b, c) = (f.pts[i], f.pts[(i + 1) % n], f.pts[(i + 2) % n]);
+            dot(cross(sub(b, a), sub(c, b)), f.n)
+        })
+        .collect();
+    turns.iter().all(|t| *t >= -tol) || turns.iter().all(|t| *t <= tol)
 }
 
 /// The parameter interval along `d` of the line `q + d t` inside `f` (a single span).
@@ -375,6 +440,7 @@ fn g(v: f64) -> String {
 }
 
 /// The fillet or chamfer between `a` (picked at `pa`) and `b` (picked at `pb`).
+#[cfg(test)]
 pub(super) fn corner(
     what: &str,
     a: &Face,
@@ -382,6 +448,19 @@ pub(super) fn corner(
     b: &Face,
     pb: P3,
     cut: Cut,
+) -> Result<Result2, String> {
+    corner_ext(what, a, pa, b, pb, cut, false)
+}
+
+/// [`corner`]; with `extend` the new face spans the union of the contact spans.
+pub(super) fn corner_ext(
+    what: &str,
+    a: &Face,
+    pa: P3,
+    b: &Face,
+    pb: P3,
+    cut: Cut,
+    extend: bool,
 ) -> Result<Result2, String> {
     let fail = |m: &str| Err(format!("{what}: {m}. Nothing was changed."));
     let dc = cross(a.n, b.n);
@@ -420,7 +499,7 @@ pub(super) fn corner(
             d2,
             format!("the distances {},{}", g(d1), g(d2)),
             false,
-            false,
+            extend,
         ),
     };
     let (t1, t2) = (add(l0, mul(a1, s1)), add(l0, mul(a2, s2)));
@@ -554,6 +633,7 @@ pub(super) fn corner(
     Ok(Result2 {
         face,
         trimmed: [polyline_face(k1), polyline_face(k2)],
+        cutoff: [cut_off(a, t1, a1, d, lo, hi), cut_off(b, t2, a2, d, lo, hi)],
     })
 }
 
@@ -562,14 +642,33 @@ pub(super) fn built(
     what: &'static str,
     faces: [(String, Face, P3); 2],
     cut: Cut,
-    trim: bool,
+    s: Sticky,
     color: [u8; 4],
 ) -> Result<super::boolean_bg::Built, String> {
+    let chamfer = matches!(cut, Cut::Chamfer(..));
+    let (extend, split) = (chamfer && s.chamfer_extend, chamfer && s.split);
+    let trim = s.trim && !split;
     let [(na, fa, pa), (nb, fb, pb)] = faces;
-    let r = corner(what, &fa, pa, &fb, pb, cut)?;
+    if split && !(convex(&fa) && convex(&fb)) {
+        return Err(format!(
+            "{what}: Split=Yes on a non-convex surface is not implemented yet. Nothing was \
+             changed."
+        ));
+    }
+    let r = corner_ext(what, &fa, pa, &fb, pb, cut, extend)?;
     let mut made = Vec::new();
     let mut remove = Vec::new();
-    if trim {
+    if split {
+        let [ta, tb] = r.trimmed;
+        let [ca, cb] = r.cutoff;
+        for (kept, off) in [(ta, ca), (tb, cb)] {
+            made.push(super::exact_solid(what, kept)?);
+            if off.len() >= 3 {
+                made.push(super::exact_solid(what, polyline_face(off))?);
+            }
+        }
+        remove = vec![na, nb];
+    } else if trim {
         let [ta, tb] = r.trimmed;
         made.push(super::exact_solid(what, ta)?);
         made.push(super::exact_solid(what, tb)?);
@@ -588,7 +687,13 @@ pub(super) fn built(
         extra: None,
         suffix: Some(format!(
             "{what}: 1 {noun} surface created{}",
-            if trim { ", both surfaces trimmed" } else { "" }
+            if split {
+                ", both surfaces split"
+            } else if trim {
+                ", both surfaces trimmed"
+            } else {
+                ""
+            }
         )),
     })
 }
@@ -695,11 +800,8 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
                 }
             }
         }
-        ("ChamferSrf", "extend") | ("ChamferSrf", "split") => {
-            if yes_no(val, false)? {
-                return Err(format!("{what}: {key}=Yes is not implemented yet"));
-            }
-        }
+        ("ChamferSrf", "extend") => s.chamfer_extend = yes_no(val, s.chamfer_extend)?,
+        ("ChamferSrf", "split") => s.split = yes_no(val, s.split)?,
         _ => return Err(format!("{what}: {word}: not implemented yet")),
     }
     Ok(())
@@ -720,10 +822,12 @@ pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
         )
     } else {
         format!(
-            "Distances={},{}  Trim={}  Extend=No  Split=No",
+            "Distances={},{}  Trim={}  Extend={}  Split={}",
             g(s.distances[0]),
             g(s.distances[1]),
-            yn(s.trim)
+            yn(s.trim),
+            yn(s.chamfer_extend),
+            yn(s.split)
         )
     };
     format!(
@@ -918,7 +1022,16 @@ impl App {
             Cut::Chamfer(s.distances[0], s.distances[1])
         };
         // Fail fast on the UI thread (pure maths, no OCCT): nothing changes.
-        if let Err(e) = corner(what, &faces[0].1, faces[0].2, &faces[1].1, faces[1].2, cut) {
+        let extend = what == "ChamferSrf" && s.chamfer_extend;
+        if let Err(e) = corner_ext(
+            what,
+            &faces[0].1,
+            faces[0].2,
+            &faces[1].1,
+            faces[1].2,
+            cut,
+            extend,
+        ) {
             return self.shapec_hole_end(e);
         }
         let color = doc
@@ -926,9 +1039,8 @@ impl App {
             .iter()
             .find(|o| o.id_string() == picks[0].0)
             .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
-        let trim = s.trim;
-        let build: super::boolean_bg::Build =
-            Box::new(move || built(what, faces, cut, trim, color));
+        let s = s.clone();
+        let build: super::boolean_bg::Build = Box::new(move || built(what, faces, cut, s, color));
         self.shapec_spawn_or_publish(what, build)
     }
 }
@@ -1168,20 +1280,17 @@ mod pure_tests {
         assert!(option("FilletSrf", "BlendType=Deformable", &mut s)
             .unwrap_err()
             .contains("not implemented yet"));
-        // Extend works for FilletSrf; ChamferSrf Extend and Split still refuse.
+        // Extend works for FilletSrf; ChamferSrf has its own Extend and Split.
         option("FilletSrf", "Extend=Yes", &mut s).unwrap();
-        assert!(s.extend);
-        assert!(option("ChamferSrf", "Extend=Yes", &mut s)
-            .unwrap_err()
-            .contains("not implemented yet"));
-        assert!(option("ChamferSrf", "Split=Yes", &mut s)
-            .unwrap_err()
-            .contains("not implemented yet"));
+        assert!(s.extend && !s.chamfer_extend);
         // The prompt shows the actual sticky values, not hardcoded ones.
         option("FilletSrf", "BlendType=G2Blend", &mut s).unwrap();
         let shown = prompt("FilletSrf", 0, &s);
         assert!(shown.contains("Extend=Yes"), "{shown}");
         assert!(shown.contains("BlendType=G2Blend"), "{shown}");
+        option("ChamferSrf", "Split=Yes", &mut s).unwrap();
+        option("ChamferSrf", "Extend", &mut s).unwrap();
+        assert!(s.split && s.chamfer_extend);
         option("ChamferSrf", "Distances=2,3", &mut s).unwrap();
         assert_eq!(s.distances, [2.0, 3.0]);
         option("FilletSrf", "Radius 2.5", &mut s).unwrap();
@@ -1357,6 +1466,69 @@ mod app_tests {
         assert!((area(&objs[2].geometry) - 10.0 * 13f64.sqrt()).abs() < 1e-7);
         assert!((area(&objs[0].geometry) - 80.0).abs() < 1e-7);
         assert!((area(&objs[1].geometry) - 70.0).abs() < 1e-7);
+    }
+
+    /// Extend=Yes on a long floor (y 0..10) and a short wall (y 0..5): the bevel spans
+    /// the longer edge (area 10 * 2 sqrt 2, not 5 * 2 sqrt 2), still ONE PLANE; the floor
+    /// is trimmed along all of it (80), the wall along its own length (40).
+    #[test]
+    fn chamfer_extend_spans_the_longer_edge() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, FLOOR);
+        solid(
+            &mut a,
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,5,0],[0,5,10],[0,0,10],[0,0,0]]}]]}"#,
+        );
+        let n = undos(&a);
+        typed(
+            &mut a,
+            "ChamferSrf\nDistances=2\nExtend=Yes\n5,5,0\n0,2,5\n",
+        );
+        let objs = &a.scene.doc.objects;
+        assert_eq!(
+            (objs.len(), undos(&a)),
+            (3, n + 1),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let k = kinds(&objs[2].geometry);
+        assert_eq!((k[0], k.iter().sum::<u64>()), (1, 1), "{k:?}");
+        assert!((area(&objs[2].geometry) - 20.0 * 2f64.sqrt()).abs() < 1e-7);
+        assert!((area(&objs[0].geometry) - 80.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 40.0).abs() < 1e-7);
+    }
+
+    /// Split=Yes: each input becomes its kept side and its cut-off strip (floor 80 + 20,
+    /// wall 70 + 30, all exact PLANEs) beside the bevel, in ONE Undo record.
+    #[test]
+    fn chamfer_split_keeps_both_pieces_of_each_input() {
+        let mut a = setup();
+        let n = undos(&a);
+        typed(
+            &mut a,
+            "ChamferSrf\nDistances=2,3\nSplit=Yes\n5,5,0\n0,5,5\n",
+        );
+        assert!(
+            said(
+                &a,
+                "ChamferSrf: 1 chamfer surface created, both surfaces split"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 5);
+        let mut areas: Vec<f64> = objs.iter().map(|o| area(&o.geometry)).collect();
+        for o in objs {
+            assert_eq!(kinds(&o.geometry)[0], 1, "a PLANE");
+        }
+        areas.sort_by(f64::total_cmp);
+        let want = [20.0, 30.0, 10.0 * 13f64.sqrt(), 70.0, 80.0];
+        for (g, w) in areas.iter().zip(want) {
+            assert!((g - w).abs() < 1e-7, "{areas:?}");
+        }
     }
 
     /// Trim=No keeps the inputs (100 each) and adds one object.

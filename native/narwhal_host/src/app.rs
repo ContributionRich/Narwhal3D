@@ -6169,6 +6169,9 @@ impl App {
                 } else {
                     "Layer name or path (A::B):".to_string()
                 });
+                if which == "ChangeLayer" {
+                    return Some(self.open_change_layer_popup());
+                }
                 Some(Changed {
                     redraw: true,
                     ..Default::default()

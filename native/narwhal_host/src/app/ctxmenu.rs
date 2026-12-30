@@ -42,6 +42,8 @@ pub(super) enum Action {
     LayerMatchFrom(u64),
     /// Match layer row `.0`'s properties to layer row `.1`'s.
     LayerMatch(u64, u64),
+    /// ChangeLayer's layer list: answer its prompt with this layer path.
+    ChangeLayerTo(String),
     /// A row today shows but does not implement (ui.py `narwhal.menu_todo`):
     /// logs "<label> is not implemented yet".
     Todo(String),
@@ -382,6 +384,36 @@ impl App {
         self.place_popup(at, labels, actions)
     }
 
+    /// ChangeLayer's layer list (help: the command picks the layer from a list; OURS:
+    /// the standard choose popup, every layer by full path in document order, under the
+    /// title "Layer for the objects"). Typing instead closes it and answers by name.
+    pub(super) fn open_change_layer_popup(&mut self) -> Changed {
+        let paths: Vec<String> = match self.history.authority.as_ref() {
+            Some(a) => a
+                .doc
+                .layers()
+                .iter()
+                .filter_map(|l| a.doc.layer_full_path(l.id))
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut labels = vec![format!("{}Layer for the objects", crate::ui::POPUP_HEADER)];
+        let mut actions = vec![Action::Disabled];
+        for p in paths {
+            labels.push(p.clone());
+            actions.push(Action::ChangeLayerTo(p));
+        }
+        let at = self.cursor.map_or([0.0, 0.0], |(x, y)| [x, y]);
+        self.place_popup(at, labels, actions)
+    }
+
+    /// Is the open popup the ChangeLayer list (typing passes through to the prompt)?
+    pub(super) fn popup_passes_typing(&self) -> bool {
+        self.popup_actions
+            .as_ref()
+            .is_some_and(|a| a.iter().any(|x| matches!(x, Action::ChangeLayerTo(_))))
+    }
+
     /// A right click held for the context-menu delay: the menu for the selection.
     pub fn context_menu(&mut self) -> Changed {
         if let Some(c) = self.status_gumball_menu() {
@@ -479,6 +511,12 @@ impl App {
             Some(Action::LayerMatch(row, from)) => {
                 self.close_popups();
                 self.match_layer_properties(row, from)
+            }
+            Some(Action::ChangeLayerTo(path)) => {
+                self.close_popups();
+                self.hud.cmd.clear();
+                self.hud.cmd.paste(&path);
+                self.key(Key::Ret, 0, "")
             }
             Some(Action::Todo(label)) => {
                 self.close_popups();
@@ -786,5 +824,39 @@ mod tests {
         assert_eq!(labels(&a), ["Line", "Circle"]);
         pick(&mut a, "Circle");
         assert_eq!(a.runner.active_name(), Some("Circle"));
+    }
+
+    /// ChangeLayer opens the layer list beside its typed prompt: choosing a row moves
+    /// the selection there as ONE Undo record; typing a name instead closes the list and
+    /// answers by name.
+    #[test]
+    fn change_layer_lists_the_layers_and_a_row_answers() {
+        let mut a = four_views();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        a.ensure_authority().unwrap();
+        let au = a.history.authority.as_mut().unwrap();
+        let other = au.new_layer(narwhal_host_document::Id::NIL).unwrap();
+        let name = au.doc.layer(other).unwrap().name.clone();
+        fn doc(a: &App) -> &narwhal_host_document::Document {
+            &a.history.authority.as_ref().unwrap().doc
+        }
+        let id = doc(&a).object_ids()[0];
+        let home = doc(&a).object(id).unwrap().attributes.layer;
+        let home_name = doc(&a).layer_full_path(home).unwrap();
+        a.after_layer_edit(Ok(String::new()));
+        typed(&mut a, "SelAll\n");
+        let n = doc(&a).undo_count();
+        typed(&mut a, "ChangeLayer\n");
+        assert_eq!(items(&a), [home_name.clone(), name.clone()]);
+        pick(&mut a, &name);
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(doc(&a).object(id).unwrap().attributes.layer, other);
+        assert_eq!(doc(&a).undo_count(), n + 1);
+        // Typing closes the list and the typed path answers.
+        typed(&mut a, "SelAll\nChangeLayer\n");
+        assert!(a.hud.choose_popup.is_some());
+        typed(&mut a, &format!("{home_name}\n"));
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(doc(&a).object(id).unwrap().attributes.layer, home);
     }
 }

@@ -127,6 +127,8 @@ pub(super) enum Stage {
     Cut,
     /// ArraySrf / Bounce / ContinueCurve / MoveCrv (`step_cmds`): their own steps.
     Step,
+    /// ExtrudeCrvAlongCrv SubCurve: the two points along the path.
+    Along,
 }
 
 pub(super) struct Running {
@@ -154,6 +156,8 @@ pub(super) struct Running {
     cut3: Option<Vec<P3>>,
     /// Fin: where its height prompts are.
     fin: super::fin::Flow,
+    /// ExtrudeCrvAlongCrv: the SubCurve / ToBoundary state of this run.
+    along: super::crv_along::Run,
 }
 
 /// Sticky values between runs.
@@ -793,6 +797,7 @@ impl App {
             cut: None,
             cut3: None,
             fin: Default::default(),
+            along: Default::default(),
             step: Default::default(),
         });
         if self
@@ -928,6 +933,10 @@ impl App {
                  ( Copy={}  Top  Bottom  Front  Back  Left  Right ):",
                 if r.copy { "Yes" } else { "No" }
             ),
+            ("ExtrudeCrvAlongCrv", Stage::Solid | Stage::Along) if r.along.prompt().is_some() => {
+                r.along.prompt().unwrap_or_default().to_string()
+            }
+            (_, Stage::Along) => String::new(),
             ("ExtrudeCrvAlongCrv", Stage::Solid) => format!(
                 "Select path curve near the end to start from {}",
                 super::crv_along::options(&self.shapec_sticky.along)
@@ -1049,6 +1058,7 @@ impl App {
             cut: None,
             cut3: None,
             fin: Default::default(),
+            along: Default::default(),
             step,
         });
         // The surface is picked next: what was selected is taken.
@@ -1150,7 +1160,9 @@ impl App {
             Stage::Step => super::step_cmds::kind(&self.shapec.as_ref()?.step.ask),
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
-            Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf | Stage::Cut => StepKind::Point,
+            Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf | Stage::Cut | Stage::Along => {
+                StepKind::Point
+            }
             Stage::Height if !matches!(self.shapec.as_ref()?.fin, super::fin::Flow::Height) => {
                 StepKind::Point
             }
@@ -1196,7 +1208,10 @@ impl App {
                     return quiet();
                 }
                 if !word.is_empty() && name == "ExtrudeCrvAlongCrv" {
-                    if let Err(e) = super::crv_along::option(word, &mut self.shapec_sticky.along) {
+                    let run = &mut self.shapec.as_mut().expect("running").along;
+                    if let Err(e) =
+                        super::crv_along::option(word, &mut self.shapec_sticky.along, run)
+                    {
                         self.hud.cmd.message(e);
                     }
                     self.shapec_ask();
@@ -1418,11 +1433,34 @@ impl App {
                 if typed_path && self.shapec_object(word).is_some() {
                     return self.crv_along_path(word.to_string(), None);
                 }
-                if let Err(e) = super::crv_along::option(word, &mut self.shapec_sticky.along) {
+                if self.shapec.as_ref().is_some_and(|r| r.along.path.is_some()) {
+                    self.hud
+                        .cmd
+                        .message(format!("{name}: {word}: pick the boundary object"));
+                    self.shapec_ask();
+                    return quiet();
+                }
+                let run = &mut self.shapec.as_mut().expect("running").along;
+                if let Err(e) = super::crv_along::option(word, &mut self.shapec_sticky.along, run) {
                     self.hud.cmd.message(e);
                 }
                 self.shapec_ask();
                 quiet()
+            }
+            Stage::Along => {
+                if word.is_empty() {
+                    return self.shapec_end(format!("{name} cancelled"), false);
+                }
+                match super::round_hole::typed_point(word) {
+                    Some(p) => self.crv_along_point(p),
+                    None => {
+                        self.hud
+                            .cmd
+                            .message(format!("{name}: {word}: type a point, as 1,2,0"));
+                        self.shapec_ask();
+                        quiet()
+                    }
+                }
             }
             Stage::Solid
                 if !word.is_empty()
@@ -1631,6 +1669,10 @@ impl App {
                         super::fin::flow_point(&mut flow, p.point, &mut self.shapec_sticky.fin);
                     self.fin_act(flow, act)
                 }
+                None => Changed::default(),
+            },
+            Stage::Along => match self.snapped(x, y) {
+                Some(p) => self.crv_along_point(p.point),
                 None => Changed::default(),
             },
             Stage::Radius | Stage::Fit => Changed::default(),
@@ -2450,6 +2492,11 @@ impl App {
     /// the pick. Refused by name, nothing changed.
     fn crv_along_path(&mut self, path: String, at: Option<(f64, f64)>) -> Changed {
         const NAME: &str = "ExtrudeCrvAlongCrv";
+        if let Some(r) = self.shapec.as_ref().filter(|r| r.along.path.is_some()) {
+            if r.along.to_boundary {
+                return self.crv_along_boundary(path);
+            }
+        }
         let picked = self
             .shapec
             .as_ref()
@@ -2493,9 +2540,113 @@ impl App {
             .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
         if let Some(r) = self.shapec.as_mut() {
             r.solid = picked.first().cloned();
+            if r.along.sub_curve || r.along.to_boundary {
+                if r.along.to_boundary {
+                    if let Err(e) = super::crv_along::line_dir(&path_curve) {
+                        return self.shapec_end(format!("{NAME}: {e}"), false);
+                    }
+                } else {
+                    r.stage = Stage::Along;
+                }
+                r.along.path = Some(path_curve);
+                self.shapec_ask();
+                return quiet();
+            }
         }
-        let build = super::crv_along::build(profiles, path_curve, self.shapec_sticky.along, color);
-        self.shapec_spawn_or_publish(NAME, build)
+        self.crv_along_go(profiles, path_curve, color, None)
+    }
+
+    /// The profiles of the run (refused by name), and their colour.
+    #[allow(clippy::type_complexity)]
+    fn crv_along_profiles(&self) -> Result<(Vec<(String, NurbsCurve)>, [u8; 4]), String> {
+        let picked = self
+            .shapec
+            .as_ref()
+            .map(|r| r.picked.clone())
+            .unwrap_or_default();
+        let mut profiles = Vec::new();
+        for n in &picked {
+            match self.shapec_object(n).map(|o| &o.geometry) {
+                Some(Geometry::Curve(c)) => profiles.push((n.clone(), c.clone())),
+                _ => {
+                    return Err(format!(
+                        "ExtrudeCrvAlongCrv: {n} is not a curve. Nothing was changed."
+                    ))
+                }
+            }
+        }
+        let color = picked
+            .first()
+            .and_then(|n| self.shapec_object(n))
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        Ok((profiles, color))
+    }
+
+    fn crv_along_go(
+        &mut self,
+        profiles: Vec<(String, NurbsCurve)>,
+        path: NurbsCurve,
+        color: [u8; 4],
+        boundary: Option<serde_json::Value>,
+    ) -> Changed {
+        let build =
+            super::crv_along::build(profiles, path, self.shapec_sticky.along, color, boundary);
+        self.shapec_spawn_or_publish("ExtrudeCrvAlongCrv", build)
+    }
+
+    /// SubCurve: a point along the path (projected onto it); the second one builds.
+    fn crv_along_point(&mut self, p: P3) -> Changed {
+        const NAME: &str = "ExtrudeCrvAlongCrv";
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        let Some(path) = r.along.path.clone() else {
+            return Changed::default();
+        };
+        let Some(t) = super::crv_along::closest_param(&path, p) else {
+            return self.shapec_end(format!("{NAME}: the path curve has invalid data"), false);
+        };
+        r.along.picks.push(t);
+        if r.along.picks.len() < 2 {
+            self.shapec_ask();
+            return quiet();
+        }
+        let (a, b) = (r.along.picks[0], r.along.picks[1]);
+        let sub = match super::crv_along::sub_path(&path, a, b) {
+            Ok(c) => c,
+            Err(e) => return self.shapec_end(format!("{NAME}: {e}. Nothing was changed."), false),
+        };
+        match self.crv_along_profiles() {
+            Ok((profiles, color)) => self.crv_along_go(profiles, sub, color, None),
+            Err(e) => self.shapec_end(e, false),
+        }
+    }
+
+    /// ToBoundary: the boundary object picked; it must be exact.
+    fn crv_along_boundary(&mut self, id: String) -> Changed {
+        const NAME: &str = "ExtrudeCrvAlongCrv";
+        let bytes = match self.shapec_object(&id).map(|o| &o.geometry) {
+            Some(Geometry::Solid(s)) => crate::exact::brep_bytes(s).map(|b| b.to_vec()),
+            _ => Err(format!("{id} is not a surface or polysurface")),
+        };
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(e) => {
+                self.hud
+                    .cmd
+                    .message(format!("{NAME}: {e} -- pick the boundary"));
+                self.shapec_ask();
+                return quiet();
+            }
+        };
+        let Some(path) = self.shapec.as_ref().and_then(|r| r.along.path.clone()) else {
+            return Changed::default();
+        };
+        let boundary = super::intersect::native_master_recipe(&bytes);
+        match self.crv_along_profiles() {
+            Ok((profiles, color)) => self.crv_along_go(profiles, path, color, Some(boundary)),
+            Err(e) => self.shapec_end(e, false),
+        }
     }
 
     /// Runs a MoveHole / CopyHole build on a worker in a live session (else now) and

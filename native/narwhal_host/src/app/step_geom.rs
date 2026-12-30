@@ -90,17 +90,110 @@ pub(super) fn fractions(n: usize, closed: bool) -> Vec<f64> {
     }
 }
 
+/// 5-point Gauss-Legendre nodes and weights on [-1, 1].
+const GAUSS5: [(f64, f64); 5] = [
+    (0.0, 0.568_888_888_888_888_9),
+    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+];
+
+/// Speed of the isocurve along `dir` through the other parameter `fixed`, at `t`.
+fn iso_speed(s: &NurbsSurface, dir: usize, fixed: f64, t: f64) -> Option<f64> {
+    let (u, v) = if dir == 0 { (t, fixed) } else { (fixed, t) };
+    let (_, du, dv) = surface_derivs(s, u, v)?;
+    Some(len(if dir == 0 { du } else { dv }))
+}
+
+/// Arc length of that isocurve over `[a, b]` (Gauss on a part of one piece).
+fn iso_len(s: &NurbsSurface, dir: usize, fixed: f64, a: f64, b: f64) -> Option<f64> {
+    let (m, h) = ((a + b) / 2.0, (b - a) / 2.0);
+    let mut sum = 0.0;
+    for (x, w) in GAUSS5 {
+        sum += w * iso_speed(s, dir, fixed, m + h * x)?;
+    }
+    Some(sum * h)
+}
+
+/// Mode=Isocurve: the parameters dividing the length of the isocurve along `dir`
+/// (through `fixed`) at the length fractions `fr`. OURS: 32 Gauss pieces per knot span,
+/// each fraction solved by bisection to 1e-13 of the domain (placement only: the copies
+/// stay the exact objects, rigidly moved).
+fn iso_params(s: &NurbsSurface, dir: usize, fixed: f64, fr: &[f64]) -> Option<Vec<f64>> {
+    let b = breaks(s, dir);
+    let mut cuts = Vec::new();
+    for w in b.windows(2) {
+        for k in 0..32 {
+            cuts.push(w[0] + (w[1] - w[0]) * k as f64 / 32.0);
+        }
+    }
+    cuts.push(*b.last()?);
+    let mut cum = vec![0.0];
+    for w in cuts.windows(2) {
+        cum.push(cum[cum.len() - 1] + iso_len(s, dir, fixed, w[0], w[1])?);
+    }
+    let total = *cum.last()?;
+    if !(total.is_finite() && total > 0.0) {
+        return None;
+    }
+    fr.iter()
+        .map(|f| {
+            let target = f * total;
+            let k = (0..cuts.len() - 1)
+                .find(|&k| cum[k + 1] >= target)
+                .unwrap_or(cuts.len() - 2);
+            let (mut lo, mut hi) = (cuts[k], cuts[k + 1]);
+            let span = (cuts[cuts.len() - 1] - cuts[0]).abs();
+            while hi - lo > 1e-13 * span.max(1e-300) {
+                let mid = (lo + hi) / 2.0;
+                if cum[k] + iso_len(s, dir, fixed, cuts[k], mid)? < target {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            Some((lo + hi) / 2.0)
+        })
+        .collect()
+}
+
 /// ArraySrf's target frames `[origin, x, y, z]`, U-major; a degenerate one is refused.
-pub(super) fn array_frames(s: &NurbsSurface, nu: usize, nv: usize) -> Result<Vec<[P3; 4]>, String> {
+/// `isocurve` (Mode=Isocurve, help: "dividing the length of the isocurves"): the v
+/// parameters divide the length of the v isocurve through the middle of u, then each
+/// row's u parameters divide the length of its u isocurve (OURS: which isocurves).
+pub(super) fn array_frames(
+    s: &NurbsSurface,
+    nu: usize,
+    nv: usize,
+    isocurve: bool,
+) -> Result<Vec<[P3; 4]>, String> {
     let bad = || "the surface has invalid data".to_string();
     let (u0, u1) = domain(s, 0);
     let (v0, v1) = domain(s, 1);
     let fu = fractions(nu, closed_along(s, 0).ok_or_else(bad)?);
     let fv = fractions(nv, closed_along(s, 1).ok_or_else(bad)?);
+    // params[i][j] = (u, v) of copy (i, j).
+    let mut params = vec![vec![(0.0, 0.0); fv.len()]; fu.len()];
+    if isocurve {
+        let vs = iso_params(s, 1, (u0 + u1) / 2.0, &fv).ok_or_else(bad)?;
+        for (j, v) in vs.iter().enumerate() {
+            let us = iso_params(s, 0, *v, &fu).ok_or_else(bad)?;
+            for (i, u) in us.iter().enumerate() {
+                params[i][j] = (*u, *v);
+            }
+        }
+    } else {
+        for (i, a) in fu.iter().enumerate() {
+            for (j, b) in fv.iter().enumerate() {
+                params[i][j] = (u0 + (u1 - u0) * a, v0 + (v1 - v0) * b);
+            }
+        }
+    }
     let mut out = Vec::with_capacity(fu.len() * fv.len());
-    for a in &fu {
-        for b in &fv {
-            let (u, v) = (u0 + (u1 - u0) * a, v0 + (v1 - v0) * b);
+    for (i, a) in fu.iter().enumerate() {
+        for (j, b) in fv.iter().enumerate() {
+            let (u, v) = params[i][j];
             let (p, du, dv) = surface_derivs(s, u, v).ok_or_else(bad)?;
             let z = unit(cross(du, dv));
             let x = z.and_then(|z| unit_across(du, z).map(|x| (x, z)));
@@ -507,7 +600,7 @@ mod tests {
 
     #[test]
     fn array_frames_cover_an_open_plane_edge_to_edge() {
-        let f = array_frames(&plane(2.0, 4.0, 6.0).surface, 3, 2).unwrap();
+        let f = array_frames(&plane(2.0, 4.0, 6.0).surface, 3, 2, false).unwrap();
         let origins: Vec<P3> = f.iter().map(|fr| fr[0]).collect();
         let want = [
             [0.0, 0.0, 2.0],
@@ -528,7 +621,7 @@ mod tests {
     /// exact radial direction.
     #[test]
     fn array_frames_divide_a_closed_cylinder_evenly() {
-        let f = array_frames(&cylinder(3.0, 2.0).surface, 4, 1).unwrap();
+        let f = array_frames(&cylinder(3.0, 2.0).surface, 4, 1, false).unwrap();
         assert_eq!(f.len(), 4);
         let q = std::f64::consts::FRAC_PI_2;
         for (k, fr) in f.iter().enumerate() {
@@ -539,6 +632,42 @@ mod tests {
                 (dot(n, [a.cos(), a.sin(), 0.0]).abs() - 1.0).abs() <= 1e-12,
                 "{n:?}"
             );
+        }
+    }
+
+    /// Mode=Isocurve divides LENGTH, not parameter: on x = 4u + 6u^2 (a degree-2 plane
+    /// parametrized unevenly) UV puts the middle copy at x 3.5, Isocurve at x 5; on a
+    /// closed cylinder 3 copies are exactly 120 degrees apart.
+    #[test]
+    fn isocurve_mode_divides_the_isocurve_length() {
+        let cvs = [
+            [0.0, 0.0],
+            [0.0, 6.0],
+            [2.0, 0.0],
+            [2.0, 6.0],
+            [10.0, 0.0],
+            [10.0, 6.0],
+        ]
+        .iter()
+        .flat_map(|p| [p[0], p[1], 0.0, 1.0])
+        .collect();
+        let s = NurbsSurface {
+            order: [3, 2],
+            count: [3, 2],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+            rational: false,
+        };
+        let uv = array_frames(&s, 3, 1, false).unwrap();
+        near(uv[1][0], [3.5, 3.0, 0.0], 1e-12);
+        let iso = array_frames(&s, 3, 1, true).unwrap();
+        for (f, x) in iso.iter().zip([0.0, 5.0, 10.0]) {
+            near(f[0], [x, 3.0, 0.0], 1e-9);
+        }
+        let c = array_frames(&cylinder(3.0, 2.0).surface, 3, 1, true).unwrap();
+        for (k, fr) in c.iter().enumerate() {
+            let a = std::f64::consts::TAU / 3.0 * k as f64;
+            near(fr[0], [3.0 * a.cos(), 3.0 * a.sin(), 1.0], 1e-9);
         }
     }
 
