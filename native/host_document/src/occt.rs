@@ -236,6 +236,19 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_connect_srf_v1(
+            a: *const u8,
+            a_length: usize,
+            edge_a: u32,
+            b: *const u8,
+            b_length: usize,
+            edge_b: u32,
+            which: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            reason: *mut i32,
+        ) -> i64;
         pub fn narwhal_geometry_core_silhouette_v1(
             input: *const u8,
             length: usize,
@@ -775,6 +788,8 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             2 => "that face is already untrimmed (or cannot be rebuilt on its surface)",
             3 => "there are no adjacent coplanar faces to merge",
             8 => "those faces are not two adjacent planar faces on one plane (or, with MergeAllCoplanar, the face has no planar neighbour on its plane)",
+            9 => "that edge does not separate two faces on one exact surface (only an edge between faces of the same plane or surface can be removed)",
+            10 => "there are no edges to merge (only edges that continue each other exactly on the same faces merge)",
             5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
         }));
@@ -791,6 +806,61 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
 }
 #[cfg(not(has_geometry_core))]
 pub fn face_edit(_: &[u8], _: u32, _: &[u32], _: f64, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// ConnectSrf (OURS): single face `a` extended past its straight edge `edge_a`, and `b` past
+/// `edge_b`, to the exact line where their planes meet and trimmed there; `which` 0 gives
+/// `a`'s result, 1 `b`'s. Refusals name their reason. Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn connect_srf(
+    a: &[u8],
+    edge_a: u32,
+    b: &[u8],
+    edge_b: u32,
+    which: u32,
+    format: u32,
+) -> Result<Vec<u8>> {
+    count_measure();
+    let mut reason = 0i32;
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_connect_srf_v1(
+            a.as_ptr(),
+            a.len(),
+            edge_a,
+            b.as_ptr(),
+            b.len(),
+            edge_b,
+            which,
+            format,
+            out,
+            capacity,
+            &mut reason,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match reason {
+            1 => "not implemented yet: only planar surfaces can be extended and connected so far",
+            2 => "the surfaces cannot meet (they are parallel, or their intersection runs along the extension)",
+            3 => "not implemented yet: the picked edge must be a straight line",
+            4 => "their intersection crosses the picked edge (one end would extend and the other shrink)",
+            5 => "each object must be a single surface",
+            _ => "that edge is not an edge of the surface",
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn connect_srf(_: &[u8], _: u32, _: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

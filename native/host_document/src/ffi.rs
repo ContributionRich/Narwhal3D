@@ -843,7 +843,13 @@ mod imp {
         call!(nhd_mesh_rebuild_v1(bytes.as_ptr(), bytes.len(), keep))
     }
     pub fn mesh_add_edge_vertex(bytes: &[u8], a: u32, b: u32, t: f64) -> Result<Vec<u8>, Error> {
-        call!(nhd_mesh_add_edge_vertex_v1(bytes.as_ptr(), bytes.len(), a, b, t))
+        call!(nhd_mesh_add_edge_vertex_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            a,
+            b,
+            t
+        ))
     }
     pub fn testing_mesh_set_normals(bytes: &[u8], normals: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_mesh_set_normals(

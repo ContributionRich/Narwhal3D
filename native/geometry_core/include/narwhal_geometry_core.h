@@ -265,6 +265,10 @@ int64_t narwhal_geometry_core_join_edges_v1(const uint8_t*, size_t, uint32_t, ui
  * 5 untrim the loop of edge faces[0], 6 that loop's edges
  * (0-based MapShapes order; limit = largest hole loop length, <= 0 all); BinTools at format 1..4; refusals -7. */
 int64_t narwhal_geometry_core_face_edit_v1(const uint8_t*, size_t, uint32_t, const uint32_t*, size_t, double, uint32_t, uint8_t*, size_t);
+/* ConnectSrf (OURS): single planar face a (straight edge edge_a) and b (edge_b) extended and trimmed to
+ * the line where they meet; which 0 writes a's result, 1 b's, BinTools at format 1..4; refusals -7 with
+ * *reason 1 not planar, 2 cannot meet, 3 edge not straight, 4 line crosses the edge, 5 not one face, 6 bad edge. */
+int64_t narwhal_geometry_core_connect_srf_v1(const uint8_t*, size_t, uint32_t, const uint8_t*, size_t, uint32_t, uint32_t, uint32_t, uint8_t*, size_t, int32_t*);
 /* Silhouette (OURS): exact outline edges of a master for a parallel view along direction[3]; BinTools at
  * format 1..4; -7 nothing to outline, -8 a face whose outline is no analytic curve. */
 int64_t narwhal_geometry_core_silhouette_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);

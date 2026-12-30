@@ -141,6 +141,7 @@ mod simplify_crv;
 mod snap_cache_tests;
 mod solid_cmds;
 mod srf_blend;
+mod srf_edges;
 mod srf_extrusions;
 mod srf_fillet;
 mod status_menus;
@@ -1129,7 +1130,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 326] = [
+pub const HOST_RUN_COMMANDS: [&str; 330] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1144,6 +1145,12 @@ pub const HOST_RUN_COMMANDS: [&str; 326] = [
     "Section",
     "MergeEdge",
     "JoinEdge",
+    // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696, #1694):
+    // `srf_edges`.
+    "RemoveEdge",
+    "MergeAllEdges",
+    "ExtractPipedCurve",
+    "ConnectSrf",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1524,7 +1531,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 314] = [
+pub const HOST_DISPATCH_KEYS: [&str; 318] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1562,6 +1569,11 @@ pub const HOST_DISPATCH_KEYS: [&str; 314] = [
     "mergeedge",
     // JoinEdge (#1545): `join_edge`.
     "joinedge",
+    // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf: `srf_edges`.
+    "removeedge",
+    "mergealledges",
+    "extractpipedcurve",
+    "connectsrf",
     "dupfaceborder",
     "untrimall",
     "untrimholes",

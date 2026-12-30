@@ -31,6 +31,10 @@
 //   Each developed face must keep its area (1e-9 relative) and be valid.
 // * op 8 MERGE_PICKED (MergeCoplanarFace): two picked adjacent faces on one plane merged,
 //   or (limit > 0) the connected same-plane region of one picked face; see below.
+// * op 9 REMOVE_EDGE (RemoveEdge): the picked EDGE (0-based edge order) between two faces on
+//   one exact surface removed, the two faces merged into one on that surface; the edges it
+//   split at its ends rejoin. op 10 MERGE_ALL_EDGES (MergeAllEdges): every pair of edges
+//   that continue each other exactly on the same faces merged; faces untouched. See below.
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
@@ -579,11 +583,81 @@ TopoDS_Shape face_edit_merge_picked(const TopoDS_Shape& source,
 }
 
 
+// op 9 REMOVE_EDGE: UnifySameDomain with every edge but the picked one kept and every vertex
+// but its two ends kept, so only the two faces it separates can merge (and only when they
+// lie on one exact surface: UnifySameDomain merges same-domain faces only). A second pass
+// with faces off and every other vertex kept rejoins the edges the removed edge split at its
+// ends. The face count must drop by exactly one; a seam, a naked edge, faces on different
+// surfaces and an invalid or less closed result are refused.
+TopoDS_Shape face_edit_remove_edge(const TopoDS_Shape& source, const std::uint32_t* picked,
+                                   std::size_t count) {
+  if (count != 1 || picked == nullptr) throw FaceEditRefusal{};
+  TopTools_IndexedMapOfShape edges, faces, verts, ends;
+  TopExp::MapShapes(source, TopAbs_EDGE, edges);
+  TopExp::MapShapes(source, TopAbs_FACE, faces);
+  TopExp::MapShapes(source, TopAbs_VERTEX, verts);
+  if (picked[0] >= static_cast<std::uint32_t>(edges.Extent())) throw FaceEditRefusal{};
+  const TopoDS_Shape gone = edges(static_cast<int>(picked[0]) + 1);
+  if (BRep_Tool::Degenerated(TopoDS::Edge(gone))) throw FaceEditRefusal{};
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  if (edge_faces.FindFromKey(gone).Extent() != 2) throw FaceEditRefusal{};
+  TopExp::MapShapes(gone, TopAbs_VERTEX, ends);
+  ShapeUpgrade_UnifySameDomain unify(source, false, true, false);
+  for (int i = 1; i <= edges.Extent(); ++i)
+    if (!edges(i).IsSame(gone)) unify.KeepShape(edges(i));
+  for (int i = 1; i <= verts.Extent(); ++i)
+    if (!ends.Contains(verts(i))) unify.KeepShape(verts(i));
+  unify.Build();
+  TopoDS_Shape result = unify.Shape();
+  if (count_sub(result, TopAbs_FACE) != faces.Extent() - 1) throw FaceEditRefusal{};
+  // Rejoin the edges the removed edge's ends split (only at those ends).
+  std::vector<gp_Pnt> at;
+  for (int i = 1; i <= ends.Extent(); ++i) at.push_back(BRep_Tool::Pnt(TopoDS::Vertex(ends(i))));
+  ShapeUpgrade_UnifySameDomain rejoin(result, true, false, false);
+  TopTools_IndexedMapOfShape after_verts;
+  TopExp::MapShapes(result, TopAbs_VERTEX, after_verts);
+  for (int i = 1; i <= after_verts.Extent(); ++i) {
+    const TopoDS_Vertex v = TopoDS::Vertex(after_verts(i));
+    bool end = false;
+    for (const gp_Pnt& p : at)
+      end = end || BRep_Tool::Pnt(v).Distance(p) <= std::max(1e-7, BRep_Tool::Tolerance(v));
+    if (!end) rejoin.KeepShape(v);
+  }
+  rejoin.Build();
+  result = rejoin.Shape();
+  if (count_sub(result, TopAbs_FACE) != faces.Extent() - 1 ||
+      face_edit_curved(result) > face_edit_curved(source) ||
+      !BRepCheck_Analyzer(result, true).IsValid() ||
+      face_edit_free_edges(result) > face_edit_free_edges(source))
+    throw FaceEditRefusal{};
+  return result;
+}
+
+// op 10 MERGE_ALL_EDGES: UnifySameDomain with face unification off: every pair of edges
+// that meet at a vertex no third edge uses, bound the same faces and lie on one curve (or
+// continue it G1) becomes one edge. Refused when nothing merged, a face changed, or the
+// result is invalid or less closed.
+TopoDS_Shape face_edit_merge_all_edges(const TopoDS_Shape& source) {
+  ShapeUpgrade_UnifySameDomain unify(source, true, false, false);
+  unify.Build();
+  const TopoDS_Shape result = unify.Shape();
+  if (count_sub(result, TopAbs_EDGE) >= count_sub(source, TopAbs_EDGE) ||
+      count_sub(result, TopAbs_FACE) != count_sub(source, TopAbs_FACE) ||
+      face_edit_curved(result) != face_edit_curved(source) ||
+      !BRepCheck_Analyzer(result, true).IsValid() ||
+      face_edit_free_edges(result) > face_edit_free_edges(source))
+    throw FaceEditRefusal{};
+  return result;
+}
+
 TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
                                  const std::uint32_t* picked, std::size_t count, double limit) {
   exact_shape_budget(source);
   if (op == 5) return face_edit_untrim_loop(source, picked, count);
   if (op == 6) return face_edit_loop_edges(source, picked, count);
+  if (op == 9) return face_edit_remove_edge(source, picked, count);
+  if (op == 10) return face_edit_merge_all_edges(source);
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(source, TopAbs_FACE, faces);
   if (faces.Extent() == 0) throw FaceEditRefusal{};
@@ -741,7 +815,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 8)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 10)
     return kInvalidArgument;
   *required = 0;
   try {
@@ -940,6 +1014,7 @@ extern "C" std::int32_t narwhal_occt_adapter_silhouette(
 // kind 13: a 3x1x1 box with a slot x 1..2, z 0.5..1 across its top (two top faces apart).
 // kind 14: a 2x2x1 L-shaped prism fused (not unified) with the 1x1x1 box in its notch
 //          (x, y 1..2): the top is an L face and a square on one plane.
+// kind 17: a 2x3x4 box whose top face is split by the line x = 1 (7 faces; RemoveEdge).
 // kind 7: each box of kind 0 drilled by a radius-0.25 hole at (1,0.5) BEFORE the fuse: the
 //         wall is several faces on one cylinder (the merge must keep both).
 extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kind,
@@ -1056,6 +1131,18 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
         b.Add(c, first(cut(disk, drill(0.0, 0.0, 0.25, -1.0, 2.0)), TopAbs_FACE));
         b.Add(c, BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), 5.0, 6.0, 0.0, 1.0).Face());
         shape = c;
+        break;
+      }
+      case 17: {  // a 2x3x4 box whose top face is split by the line x=1 (7 faces)
+        BOPAlgo_Splitter splitter;
+        TopTools_ListOfShape objects, tools;
+        objects.Append(BRepPrimAPI_MakeBox(2.0, 3.0, 4.0).Shape());
+        tools.Append(BRepBuilderAPI_MakeEdge(gp_Pnt(1, -1, 4), gp_Pnt(1, 4, 4)).Edge());
+        splitter.SetArguments(objects);
+        splitter.SetTools(tools);
+        splitter.Perform();
+        if (splitter.HasErrors()) return kKernelFailure;
+        shape = first(splitter.Shape(), TopAbs_SOLID);
         break;
       }
       default: return kInvalidArgument;

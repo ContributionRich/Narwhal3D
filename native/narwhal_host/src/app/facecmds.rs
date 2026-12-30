@@ -67,6 +67,22 @@ impl FaceEditMade {
         }
     }
 
+    /// Objects replaced in place, plus curves added beside them (ConnectSrf,
+    /// ExtractPipedCurve).
+    pub(super) fn made(
+        replace: Vec<(hd::Id, hd::PreparedObject)>,
+        curves: Vec<(hd::Id, Arc<[u8]>)>,
+        report: String,
+    ) -> Self {
+        Self {
+            replace,
+            delete: Vec::new(),
+            add: Vec::new(),
+            curves,
+            report,
+        }
+    }
+
     /// Nothing changes; only the report (CutVolume).
     pub(super) fn report_only(report: String) -> Self {
         Self {
@@ -84,6 +100,8 @@ const OP_UNTRIM: u32 = 2;
 const OP_MERGE_COPLANAR: u32 = 3;
 const OP_REMOVE_HOLES: u32 = 4;
 const OP_MERGE_PICKED: u32 = 8;
+const OP_REMOVE_EDGE: u32 = 9;
+const OP_MERGE_ALL_EDGES: u32 = 10;
 
 fn yn(b: bool) -> &'static str {
     if b {
@@ -96,7 +114,7 @@ fn yn(b: bool) -> &'static str {
 impl App {
     /// Starts a face command: preselected faces, else preselected objects, run at once.
     pub(super) fn face_edit_start(&mut self, mut r: Running) -> Changed {
-        if r.kind != Kind::MergeAllCoplanarFaces {
+        if !r.kind.objects_only() {
             for &(obj, part, index) in &self.sel_parts {
                 if part == narwhal_host_select::PartKind::Face {
                     r.faces.push((hd::Id(obj.to_le_bytes()), index));
@@ -107,7 +125,7 @@ impl App {
             r.set = self.selected_ids();
         }
         let ready = !r.faces.is_empty() || !r.set.is_empty();
-        r.step = if r.kind == Kind::MergeAllCoplanarFaces {
+        r.step = if r.kind.objects_only() {
             Step::Objects
         } else {
             Step::Faces
@@ -169,7 +187,7 @@ impl App {
                 .unwrap_or_else(|| self.exc_end(format!("{name} cancelled"), false));
         }
         if text.is_empty() {
-            if r.kind == Kind::MergeAllCoplanarFaces {
+            if r.kind.objects_only() {
                 let ids = self.selected_ids();
                 self.exc.as_mut().expect("running").set = ids;
             }
@@ -275,6 +293,10 @@ impl App {
                 false,
             );
         };
+        if kind == Kind::ExtractPipedCurve {
+            let ids: Vec<hd::Id> = wanted.iter().map(|(i, _)| *i).collect();
+            return self.extract_piped_curve_run(&ids);
+        }
         let mut inputs = Vec::new();
         let mut skipped = Vec::new();
         for (id, faces) in wanted {
@@ -716,6 +738,7 @@ fn face_edit_made(
     let mut kept_trims = 0usize;
     let mut faces_before = 0u32;
     let mut faces_after = 0u64;
+    let mut merged_edges = 0usize;
     for i in inputs {
         let all: Vec<u32> = if i.faces.is_empty() {
             (0..i.total).collect()
@@ -804,10 +827,15 @@ fn face_edit_made(
                     }
                 }
             }
-            Kind::UntrimHoles | Kind::MergeAllCoplanarFaces | Kind::MergeCoplanarFace => {
+            Kind::UntrimHoles
+            | Kind::MergeAllCoplanarFaces
+            | Kind::MergeCoplanarFace
+            | Kind::RemoveEdge => {
                 let (op, faces, lim) = match kind {
                     Kind::UntrimHoles => (OP_REMOVE_HOLES, i.faces.clone(), limit),
                     Kind::MergeCoplanarFace => (OP_MERGE_PICKED, i.faces.clone(), limit),
+                    // RemoveEdge: `faces` holds the one picked EDGE (0-based edge order).
+                    Kind::RemoveEdge => (OP_REMOVE_EDGE, i.faces.clone(), 0.0),
                     _ => (OP_MERGE_COPLANAR, Vec::new(), 0.0),
                 };
                 let r = hd::Document::face_edited(&i.bytes, op, &faces, lim, i.format);
@@ -817,6 +845,19 @@ fn face_edit_made(
                         faces_before += i.total;
                         faces_after += after;
                         m.replace.push((i.id, p));
+                    }
+                    Err(e) => notes.push(format!("{}: {e}", i.label)),
+                }
+            }
+            Kind::MergeAllEdges => {
+                let before = hd::Document::edge_count(&i.bytes).map_err(err)?;
+                let r = hd::Document::face_edited(&i.bytes, OP_MERGE_ALL_EDGES, &[], 0.0, i.format);
+                match r.map_err(err) {
+                    Ok(bytes) => {
+                        let after = hd::Document::edge_count(&bytes).map_err(err)?;
+                        count += 1;
+                        merged_edges += before.saturating_sub(after);
+                        m.replace.push((i.id, prepared(bytes)?.0));
                     }
                     Err(e) => notes.push(format!("{}: {e}", i.label)),
                 }
@@ -842,6 +883,14 @@ fn face_edit_made(
         Kind::UntrimHoles if count == 0 => format!("{name}: no holes were removed{tail}"),
         Kind::UntrimHoles => format!(
             "{name}: removed holes from {count} object(s), {faces_before} faces to {faces_after}{tail}"
+        ),
+        Kind::RemoveEdge if count == 0 => format!("{name}: no edge was removed{tail}"),
+        Kind::RemoveEdge => {
+            format!("{name}: removed 1 edge, {faces_before} faces to {faces_after}{tail}")
+        }
+        Kind::MergeAllEdges if count == 0 => format!("{name}: no edges to merge{tail}"),
+        Kind::MergeAllEdges => format!(
+            "{name}: merged {merged_edges} edge(s) of {count} object(s){tail}"
         ),
         Kind::MergeCoplanarFace if count == 0 => format!("{name}: nothing was merged{tail}"),
         Kind::MergeCoplanarFace => {
