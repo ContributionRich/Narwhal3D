@@ -213,9 +213,12 @@ pub(super) enum Kind {
     ModifyRadius,
     AlignProfiles,
     SoftEditCrv,
+    CollapseMeshVertex,
+    CollapseMeshEdge,
+    ExtractRenderMesh,
 }
 
-const NAMES: [(&str, Kind); 80] = [
+const NAMES: [(&str, Kind); 83] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -296,6 +299,9 @@ const NAMES: [(&str, Kind); 80] = [
     ("ModifyRadius", Kind::ModifyRadius),
     ("AlignProfiles", Kind::AlignProfiles),
     ("SoftEditCrv", Kind::SoftEditCrv),
+    ("CollapseMeshVertex", Kind::CollapseMeshVertex),
+    ("CollapseMeshEdge", Kind::CollapseMeshEdge),
+    ("ExtractRenderMesh", Kind::ExtractRenderMesh),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -1117,7 +1123,9 @@ impl Kind {
             | Kind::SwapMeshEdge
             | Kind::FillMeshHole
             | Kind::SplitMeshEdge
-            | Kind::DeleteFaces => "",
+            | Kind::DeleteFaces
+            | Kind::CollapseMeshVertex
+            | Kind::CollapseMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid
             | Kind::SrfControlPtGrid
@@ -1133,6 +1141,10 @@ impl Kind {
             Kind::Mesh => "Select surfaces, polysurfaces or solids to mesh:",
             Kind::ReduceMesh => "Select mesh objects to reduce:",
             Kind::MeshToNURB => "Select meshes to convert to NURBS:",
+            // DERIVED (help step), OURS wording (#1596).
+            Kind::ExtractRenderMesh => {
+                "Select surfaces, polysurfaces or solids to extract render meshes from:"
+            }
             Kind::RevCloud if r.points.is_empty() => "Start of revision cloud:",
             Kind::RevCloud => "Next point of revision cloud. Press Enter when done:",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
@@ -1148,6 +1160,8 @@ impl Kind {
                 | Kind::FillMeshHole
                 | Kind::SplitMeshEdge
                 | Kind::DeleteFaces
+                | Kind::CollapseMeshVertex
+                | Kind::CollapseMeshEdge
         )
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
@@ -1428,6 +1442,9 @@ impl App {
                 return Some(self.mesh_convert_begin(ids));
             }
             Kind::MeshToNURB if !ids.is_empty() => return Some(self.mesh_to_nurb(&ids)),
+            Kind::ExtractRenderMesh if !ids.is_empty() => {
+                return Some(self.extract_render_meshes(&ids))
+            }
             Kind::RemoveMultiKnot if !ids.is_empty() => return Some(self.remove_multi_knots(&ids)),
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
@@ -2001,6 +2018,7 @@ impl App {
             }
             Kind::Mesh | Kind::ReduceMesh => self.mesh_convert_begin(ids),
             Kind::MeshToNURB => self.mesh_to_nurb(&ids),
+            Kind::ExtractRenderMesh => self.extract_render_meshes(&ids),
             Kind::RemoveMultiKnot => self.remove_multi_knots(&ids),
             Kind::CenterMark => {
                 let options = r.cmark;

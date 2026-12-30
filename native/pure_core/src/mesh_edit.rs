@@ -332,6 +332,76 @@ pub fn swap_edge(v: &[P3], faces: &[Face], a: u32, b: u32) -> Result<Vec<Face>, 
     Ok(out)
 }
 
+/// Why [`collapse`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollapseRefused {
+    /// The two vertices share no edge.
+    NotAnEdge,
+    /// The collapse would leave three or more faces on one edge.
+    NonManifold,
+    /// Every face would go.
+    NoFaceLeft,
+}
+
+/// The faces with vertex `from` merged into vertex `to` (CollapseMeshVertex,
+/// CollapseMeshEdge): `from` is renumbered `to`, a corner repeating its neighbour goes, a
+/// quad left with three corners becomes that triangle and a face left with fewer goes. No
+/// vertex moves. OURS: refused when an edge would end up with more faces than any edge had
+/// before (a collapse that makes a non-manifold edge), or when no face is left.
+pub fn collapse(faces: &[Face], from: u32, to: u32) -> Result<Vec<Face>, CollapseRefused> {
+    let before = edges(faces);
+    if from == to || !before.contains_key(&[from.min(to), from.max(to)]) {
+        return Err(CollapseRefused::NotAnEdge);
+    }
+    let mut out = Vec::with_capacity(faces.len());
+    for f in faces {
+        let c: Vec<u32> = corners(f)
+            .iter()
+            .map(|&k| if k == from { to } else { k })
+            .collect();
+        let mut kept: Vec<u32> = Vec::with_capacity(4);
+        for (i, &k) in c.iter().enumerate() {
+            if k != c[(i + 1) % c.len()] {
+                kept.push(k);
+            }
+        }
+        // A quad whose diagonal collapsed folds onto itself (a, b, a, d): it goes.
+        let mut distinct = kept.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.len() < 3 || distinct.len() < kept.len() {
+            continue;
+        }
+        out.push(match kept.len() {
+            3 => [kept[0], kept[1], kept[2], kept[2]],
+            _ => [kept[0], kept[1], kept[2], kept[3]],
+        });
+    }
+    if out.is_empty() {
+        return Err(CollapseRefused::NoFaceLeft);
+    }
+    let most = |m: &BTreeMap<[u32; 2], Vec<usize>>| m.values().map(Vec::len).max().unwrap_or(0);
+    if most(&edges(&out)) > most(&before).max(2) {
+        return Err(CollapseRefused::NonManifold);
+    }
+    Ok(out)
+}
+
+/// The vertex at the other end of vertex `k`'s shortest edge (CollapseMeshVertex), the
+/// lowest index on a tie.
+pub fn nearest_neighbour(v: &[P3], faces: &[Face], k: u32) -> Option<u32> {
+    edges(faces)
+        .keys()
+        .filter_map(|e| match *e {
+            [a, b] if a == k => Some(b),
+            [a, b] if b == k => Some(a),
+            _ => None,
+        })
+        .map(|o| (len(sub(v[o as usize], v[k as usize])), o))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, o)| o)
+}
+
 /// The face a ray from `origin` along `dir` meets first, and the distance along it
 /// (Moller-Trumbore on the face's triangles; either side counts).
 pub fn ray_face(v: &[P3], faces: &[Face], origin: P3, dir: P3) -> Option<(usize, f64)> {
@@ -669,5 +739,36 @@ mod tests {
         }
         // An edge no face uses: nothing to split.
         assert_eq!(split_edge(&FACES, 0, 6, 8), None);
+    }
+
+    /// CollapseMeshVertex/Edge (#1594, #1595): the centre of a 2 x 2 quad grid merged
+    /// into a side vertex leaves two triangles and two quads on the same vertices.
+    #[test]
+    fn collapse_merges_a_vertex_and_reshapes_its_faces() {
+        let grid: Vec<Face> = vec![[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]];
+        let out = collapse(&grid, 4, 1).unwrap();
+        assert_eq!(
+            out,
+            vec![[0, 1, 3, 3], [1, 2, 5, 5], [3, 1, 7, 6], [1, 5, 8, 7]]
+        );
+        assert!(out.iter().all(|f| !f.contains(&4)));
+        // Not an edge (0 and 8 are opposite corners); a lone triangle would vanish.
+        assert_eq!(collapse(&grid, 0, 8), Err(CollapseRefused::NotAnEdge));
+        assert_eq!(
+            collapse(&[[0, 1, 2, 2]], 0, 1),
+            Err(CollapseRefused::NoFaceLeft)
+        );
+        // 0 and 1 both reach 4 by other faces: edge 1-4 would carry three faces.
+        let fan: Vec<Face> = vec![[0, 1, 2, 2], [0, 3, 4, 4], [1, 4, 5, 5], [0, 4, 6, 6]];
+        assert_eq!(collapse(&fan, 0, 1), Err(CollapseRefused::NonManifold));
+    }
+
+    #[test]
+    fn nearest_neighbour_is_the_shortest_edge() {
+        let v: Vec<P3> = vec![[0., 0., 0.], [3., 0., 0.], [0., 1., 0.], [2., 2., 0.]];
+        let f: Vec<Face> = vec![[0, 1, 3, 2]];
+        assert_eq!(nearest_neighbour(&v, &f, 0), Some(2));
+        assert_eq!(nearest_neighbour(&v, &f, 1), Some(3));
+        assert_eq!(nearest_neighbour(&v, &[], 1), None);
     }
 }
