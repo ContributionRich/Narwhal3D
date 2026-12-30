@@ -457,18 +457,18 @@ fn a_popup_above_the_gizmo_keeps_input_priority() {
 fn offscreen_native_painter_changes_pixels_only_in_the_gizmo_boxes() {
     use narwhal_host::render::{Gpu, Offscreen, Renderer};
     let mut a = app(false);
-    let gpu = Gpu::new(None, Gpu::instance()).expect("headless GPU adapter");
-    let target = Offscreen::new(&gpu, a.width, a.height);
-    let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut renderer);
-    let mut overlay = Overlay::new(&gpu, narwhal_host::render::UI_FORMAT).unwrap();
+    let gfx = Gpu::new(None, Gpu::instance()).expect("headless GPU adapter");
+    let target = Offscreen::new(&gfx, a.width, a.height);
+    let mut renderer = Renderer::new(&gfx, narwhal_host::render::viewport_format(&gfx));
+    a.scene.upload(&gfx, &mut renderer);
+    let mut overlay = Overlay::new(&gfx, narwhal_host::render::UI_FORMAT).unwrap();
     let paint = |a: &mut App, overlay: &mut Overlay| {
         a.scene
-            .draw(&gpu, &renderer, &target.color_view, &target.depth_view);
+            .draw(&gfx, &renderer, &target.color_view, &target.depth_view);
         overlay
-            .paint(&gpu, &mut a.hud, &target.ui_view, a.width, a.height)
+            .paint(&gfx, &mut a.hud, &target.ui_view, a.width, a.height)
             .unwrap();
-        target.read(&gpu)
+        target.read(&gfx)
     };
     let toggle = |a: &mut App| {
         a.type_text("ViewGizmo\n");

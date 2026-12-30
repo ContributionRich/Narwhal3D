@@ -289,8 +289,8 @@ fn right_band_card_starts_where_today_draws_it() {
 /// both darken.
 #[test]
 fn dark_theme_chrome_pixels_differ_from_light() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let gfx = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gfx.painter(FontSet::bundled().unwrap());
     let registry: BTreeSet<String> = ["new"].iter().map(|s| s.to_string()).collect();
     let mut chrome = Chrome::new(&registry).unwrap();
     let mut render = |chrome: &mut Chrome, theme: ThemeId| {
@@ -302,7 +302,7 @@ fn dark_theme_chrome_pixels_differ_from_light() {
             let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
             chrome.paint_list(W, H, &state, &mut m).unwrap()
         };
-        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
+        gfx.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
             .unwrap()
             .0
     };

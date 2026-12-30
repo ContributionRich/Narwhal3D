@@ -1462,11 +1462,11 @@ mod tests {
         a.hud
             .pending_images
             .push((id, 2, 2, [255u8, 0, 255, 255].repeat(4)));
-        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
-        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
-        let t = crate::render::Offscreen::new(&gpu, w, h);
-        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
-        let px = t.read(&gpu);
+        let gfx = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gfx, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gfx, w, h);
+        overlay.paint(&gfx, &mut a.hud, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gfx);
         let magenta = px
             .chunks_exact(4)
             .filter(|p| p[0] > 240 && p[1] < 15 && p[2] > 240)
@@ -1478,10 +1478,10 @@ mod tests {
         let bad = id + 1;
         a.hud.chrome_state.library.assets[0].image = Some(bad);
         a.hud.pending_images.push((bad, 2, 2, vec![0u8; 3]));
-        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        overlay.paint(&gfx, &mut a.hud, &t.ui_view, w, h).unwrap();
         assert_eq!(a.hud.chrome_state.library.assets[0].image, None);
         assert!(a.hud.failed_images.contains(&bad));
-        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        overlay.paint(&gfx, &mut a.hud, &t.ui_view, w, h).unwrap();
     }
 
     /// Curved NURBS assets use tight exact curve bounds for selection/base centre and
@@ -1543,8 +1543,8 @@ mod tests {
             persp.distance,
             hull_cam.distance
         );
-        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
-        let thumb = a.scene.thumbnail(&gpu, Mode::Shaded, 128, 128);
+        let gfx = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let thumb = a.scene.thumbnail(&gfx, Mode::Shaded, 128, 128);
         assert_eq!(thumb.len(), 128 * 128 * 4);
     }
 

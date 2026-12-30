@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 482,
+  "count": 478,
   "sites": [
     {
       "file": "native/automation_core/src/host_service.rs",
@@ -526,26 +526,6 @@
       "file": "native/narwhal_host/src/app/library.rs",
       "symbol": "gpu",
       "occurrence": 5
-    },
-    {
-      "file": "native/narwhal_host/src/app/library.rs",
-      "symbol": "gpu",
-      "occurrence": 6
-    },
-    {
-      "file": "native/narwhal_host/src/app/library.rs",
-      "symbol": "gpu",
-      "occurrence": 7
-    },
-    {
-      "file": "native/narwhal_host/src/app/library.rs",
-      "symbol": "gpu",
-      "occurrence": 8
-    },
-    {
-      "file": "native/narwhal_host/src/app/library.rs",
-      "symbol": "gpu",
-      "occurrence": 9
     },
     {
       "file": "native/narwhal_host/src/app/picture.rs",
