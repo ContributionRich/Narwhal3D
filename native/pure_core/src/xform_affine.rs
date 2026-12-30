@@ -214,9 +214,9 @@ pub fn station_lengths(
 }
 
 /// A frame: origin and orthonormal x, y, z.
-type Frame = [P3; 4];
+pub(crate) type Frame = [P3; 4];
 
-fn frame_matrix(to: Frame, from: Frame) -> M4 {
+pub(crate) fn frame_matrix(to: Frame, from: Frame) -> M4 {
     // M = To * From^-1, From^-1 = [R^T, -R^T o].
     let mut a = [[0.0; 3]; 3];
     for (r, row) in a.iter_mut().enumerate() {

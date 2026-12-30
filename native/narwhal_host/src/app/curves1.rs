@@ -102,6 +102,9 @@ mod planar_mesh;
 // MeshPolyline (#1455): a child module, so it shares this module's running-tool state.
 #[path = "mesh_polyline.rs"]
 mod mesh_polyline;
+// MeshFromPoints (#1653): a child module, so it shares this module's running-tool state.
+#[path = "mesh_from_points.rs"]
+mod mesh_from_points;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
@@ -159,6 +162,7 @@ pub(super) enum Kind {
     ScaleNU,
     Shear,
     ArrayCrv,
+    ArrayCrvOnSrf,
     Align,
     DupMeshEdge,
     ExtractMeshFaces,
@@ -187,6 +191,7 @@ pub(super) enum Kind {
     TiltView,
     ShowEnds,
     MeshPolyline,
+    MeshFromPoints,
     PlanarMesh,
     MeshTorus,
     SelBox,
@@ -218,7 +223,7 @@ pub(super) enum Kind {
     ExtractRenderMesh,
 }
 
-const NAMES: [(&str, Kind); 83] = [
+const NAMES: [(&str, Kind); 85] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -245,6 +250,7 @@ const NAMES: [(&str, Kind); 83] = [
     ("ScaleNU", Kind::ScaleNU),
     ("Shear", Kind::Shear),
     ("ArrayCrv", Kind::ArrayCrv),
+    ("ArrayCrvOnSrf", Kind::ArrayCrvOnSrf),
     ("Align", Kind::Align),
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
@@ -273,6 +279,7 @@ const NAMES: [(&str, Kind); 83] = [
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
+    ("MeshFromPoints", Kind::MeshFromPoints),
     ("PlanarMesh", Kind::PlanarMesh),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
@@ -421,6 +428,7 @@ pub(super) struct Running {
     mesh_prim: mesh_prims::Session,
     gcon: gcon::Session,
     mesh_from_lines: mesh_from_lines::Session,
+    mesh_from_points: mesh_from_points::Session,
     mesh_convert: mesh_convert::Session,
     rev_cloud: rev_cloud::Session,
     face3d: face3d::Session,
@@ -899,6 +907,7 @@ impl Kind {
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
+            Kind::MeshFromPoints => r.mesh_from_points.options(),
             Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB => mesh_convert::options(r),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
             Kind::Face3D => r.face3d.options(),
@@ -1064,6 +1073,7 @@ impl Kind {
             Kind::ShowEnds => r.show_ends.prompt(),
             // OURS prompt (#1455).
             Kind::MeshPolyline => "Select closed polylines to mesh:",
+            Kind::MeshFromPoints => "Select points to mesh:",
             // DERIVED (help steps), OURS wording.
             Kind::PlanarMesh => "Select closed planar curves to mesh:",
             // NEW (OURS prompt, #1214).
@@ -1115,6 +1125,7 @@ impl Kind {
             Kind::ScaleNU
             | Kind::Shear
             | Kind::ArrayCrv
+            | Kind::ArrayCrvOnSrf
             | Kind::Flow
             | Kind::Reparameterize
             | Kind::OrientOnCrv => "",
@@ -1175,6 +1186,7 @@ impl Kind {
             Kind::ScaleNU
                 | Kind::Shear
                 | Kind::ArrayCrv
+                | Kind::ArrayCrvOnSrf
                 | Kind::Flow
                 | Kind::Reparameterize
                 | Kind::OrientOnCrv
@@ -1361,6 +1373,7 @@ impl App {
             mesh_prim: Default::default(),
             gcon: Default::default(),
             mesh_from_lines: Default::default(),
+            mesh_from_points: Default::default(),
             mesh_convert: Default::default(),
             rev_cloud: Default::default(),
             face3d: Default::default(),
@@ -1433,6 +1446,9 @@ impl App {
                 return Some(self.show_ends_objects(&ids));
             }
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
+            Kind::MeshFromPoints if !ids.is_empty() => {
+                return Some(self.mesh_from_points(&ids, r.mesh_from_points))
+            }
             Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
             Kind::MeshFromLines if !ids.is_empty() => {
                 return Some(self.mesh_from_lines(&ids, r.mesh_from_lines))
@@ -2011,6 +2027,10 @@ impl App {
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
+            Kind::MeshFromPoints => {
+                let s = r.mesh_from_points;
+                self.mesh_from_points(&ids, s)
+            }
             Kind::PlanarMesh => self.planar_mesh(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
@@ -2294,6 +2314,13 @@ impl App {
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
             (Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB, _) => {
                 self.mesh_convert_option(opt, value)
+            }
+            (Kind::MeshFromPoints, _) => {
+                if let Err(e) = r.mesh_from_points.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
             }
             (Kind::MeshFromLines, _) => {
                 if let Err(e) = r.mesh_from_lines.set(opt, value) {
