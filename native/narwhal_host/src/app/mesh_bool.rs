@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! MeshBooleanUnion, MeshBooleanDifference, MeshBooleanIntersection (#1649-#1651) and
+//! WeldVertices (#1652): mesh commands on mesh objects, so their output is a mesh by
+//! definition. Surfaces, polysurfaces and solids are refused by name and pointed to the
+//! exact Boolean commands. The geometry is `narwhal_pure_core::mesh_boolean` and
+//! `mesh_weld`; every result is checked closed before it is stored.
+//!
+//! Difference and Intersection take two sets: the first set is selected (or preselected),
+//! Enter, then the second, Enter. Between the two prompts the first set travels in the
+//! resumed command line as an internal token (never typed), so no stale state outlives a
+//! cancelled command.
+use super::{App, Changed};
+use crate::document::Geometry;
+use narwhal_host_document as hd;
+use narwhal_pure_core::mesh_boolean::{boolean, Closed, Op, Outcome, Refused};
+use narwhal_pure_core::mesh_weld::weld;
+
+const UNION: &str = "MeshBooleanUnion";
+const DIFFERENCE: &str = "MeshBooleanDifference";
+const INTERSECTION: &str = "MeshBooleanIntersection";
+const WELD: &str = "WeldVertices";
+pub(super) const NAMES: [&str; 4] = [UNION, DIFFERENCE, INTERSECTION, WELD];
+/// The internal token carrying the first set (a control character: never typed).
+const FIRST: &str = "\u{1}first=";
+
+/// OURS prompts.
+fn prompts(name: &str) -> (&'static str, &'static str) {
+    match name {
+        UNION => ("Select meshes to union:", ""),
+        DIFFERENCE => (
+            "Select meshes to subtract from:",
+            "Select meshes to subtract with:",
+        ),
+        INTERSECTION => (
+            "Select first set of meshes to intersect:",
+            "Select second set of meshes to intersect:",
+        ),
+        _ => ("Select meshes to weld:", ""),
+    }
+}
+
+fn hex(id: hd::Id) -> String {
+    id.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<hd::Id> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (k, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * k..2 * k + 2], 16).ok()?;
+    }
+    Some(hd::Id(out))
+}
+
+fn done(changed: bool) -> Changed {
+    Changed {
+        redraw: true,
+        upload: true,
+        geometry: changed,
+    }
+}
+
+impl App {
+    /// Runs one of this module's commands by its typed line.
+    pub(super) fn mesh_bool_command(&mut self, line: &str) -> Option<Changed> {
+        let mut words = line.split_whitespace();
+        let word = words.next()?.trim_start_matches(['_', '-', '!']);
+        let name = NAMES.into_iter().find(|n| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        let mut delete = true;
+        let mut tolerance = None;
+        let mut first: Option<Vec<hd::Id>> = None;
+        let mut options = Vec::new();
+        for w in words {
+            if let Some(ids) = w.strip_prefix(FIRST) {
+                first = Some(ids.split(',').filter_map(unhex).collect());
+                continue;
+            }
+            options.push(w.to_string());
+            let (key, value) = w.split_once('=').unwrap_or(("", w));
+            let bad = || format!("{name}: unknown option '{w}'; nothing changed");
+            let r = if name == WELD {
+                let v = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|t| t.is_finite() && *t > 0.0);
+                match (key.is_empty() || key.eq_ignore_ascii_case("Tolerance"), v) {
+                    (true, Some(t)) => {
+                        tolerance = Some(t);
+                        Ok(())
+                    }
+                    _ => Err(bad()),
+                }
+            } else if key.eq_ignore_ascii_case("DeleteInput") {
+                match value.to_ascii_lowercase().as_str() {
+                    "yes" | "y" => {
+                        delete = true;
+                        Ok(())
+                    }
+                    "no" | "n" => {
+                        delete = false;
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "{name}: DeleteInput must be Yes or No; nothing changed"
+                    )),
+                }
+            } else {
+                Err(bad())
+            };
+            if let Err(e) = r {
+                self.hud.cmd.message(e);
+                self.sync();
+                return Some(done(false));
+            }
+        }
+        let selected = self.scene.selected_ids();
+        let (p1, p2) = prompts(name);
+        let two_sets = name == DIFFERENCE || name == INTERSECTION;
+        let rest = options.join(" ");
+        if first.is_none() && selected.is_empty() {
+            self.pick_for = Some((format!("{name} {rest}"), p1));
+            self.sync();
+            return Some(done(false));
+        }
+        if two_sets && first.is_none() {
+            let ids: Vec<String> = selected.iter().map(|k| hex(hd::Id(*k))).collect();
+            self.scene.selected.clear();
+            self.pick_for = Some((format!("{name} {rest} {FIRST}{}", ids.join(",")), p2));
+            self.sync();
+            return Some(done(false));
+        }
+        if two_sets && selected.is_empty() {
+            self.hud.cmd.message(format!("{name} cancelled"));
+            self.sync();
+            return Some(done(false));
+        }
+        let picked: Vec<hd::Id> = selected.into_iter().map(hd::Id).collect();
+        let result = match name {
+            WELD => self.weld_selected(&picked, tolerance),
+            UNION => self.mesh_boolean(name, Op::Union, &picked, &[], delete),
+            DIFFERENCE => self.mesh_boolean(
+                name,
+                Op::Difference,
+                &first.unwrap_or_default(),
+                &picked,
+                delete,
+            ),
+            _ => self.mesh_boolean(
+                name,
+                Op::Intersection,
+                &first.unwrap_or_default(),
+                &picked,
+                delete,
+            ),
+        };
+        let (message, changed) = match result {
+            Ok(m) => (format!("{name}: {m}"), true),
+            Err(e) => (format!("{name}: {e}; nothing changed"), false),
+        };
+        self.hud.cmd.message(message);
+        self.sync();
+        Some(done(changed))
+    }
+
+    /// The stored mesh of `id`, or why it cannot take part.
+    fn closed_input(&self, id: hd::Id) -> Result<Closed, String> {
+        let name = self.label_of(id);
+        let is_mesh = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id.0)
+            .map(|o| matches!(o.geometry, Geometry::Mesh { .. }));
+        match is_mesh {
+            Some(true) => {}
+            Some(false) => {
+                return Err(format!(
+                    "'{name}' is not a mesh (mesh it first; BooleanUnion, \
+                     BooleanDifference and BooleanIntersection work on surfaces and solids \
+                     exactly)"
+                ))
+            }
+            None => return Err("an object is no longer in the document".into()),
+        }
+        let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+        let (vertices, faces) = doc
+            .mesh_faces(id)
+            .map_err(|e| format!("'{name}': {}", e.message().trim()))?;
+        Ok(Closed { vertices, faces })
+    }
+
+    /// One mesh boolean as ONE Undo step: Union of `a`; Difference of each of `a` minus
+    /// `b`; Intersection of `a`'s union with `b`'s (OURS). The result takes the
+    /// attributes of the first mesh it comes from.
+    fn mesh_boolean(
+        &mut self,
+        name: &str,
+        op: Op,
+        a: &[hd::Id],
+        b: &[hd::Id],
+        delete: bool,
+    ) -> Result<String, String> {
+        self.ensure_authority()?;
+        if op == Op::Union && a.len() < 2 {
+            return Err("select two or more closed meshes".into());
+        }
+        let ma = a
+            .iter()
+            .map(|id| self.closed_input(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mb = b
+            .iter()
+            .map(|id| self.closed_input(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let all: Vec<hd::Id> = a.iter().chain(b).copied().collect();
+        let refused = |r: Refused| match r {
+            Refused::Open(k, why) => format!("'{}' is not closed: {why}", self.label_of(all[k])),
+            Refused::NotClosed(why) => {
+                format!("the result would not be a closed mesh ({why})")
+            }
+        };
+        // (source, result) pairs.
+        let mut made: Vec<(hd::Id, Closed)> = Vec::new();
+        let mut used: Vec<hd::Id> = Vec::new();
+        let rb: Vec<&Closed> = mb.iter().collect();
+        match op {
+            Op::Difference => {
+                for (id, m) in a.iter().zip(&ma) {
+                    match boolean(op, &[m], &rb).map_err(refused)? {
+                        Outcome::NoOverlap => {}
+                        Outcome::Result(r) => {
+                            used.push(*id);
+                            made.push((*id, r));
+                        }
+                    }
+                }
+                if !made.is_empty() {
+                    used.extend(b);
+                }
+            }
+            _ => {
+                let ra: Vec<&Closed> = ma.iter().collect();
+                if let Outcome::Result(r) = boolean(op, &ra, &rb).map_err(refused)? {
+                    used = all.clone();
+                    made.push((a[0], r));
+                }
+            }
+        }
+        if made.is_empty() {
+            return Err("the meshes do not overlap".into());
+        }
+        let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+        let mut parts = Vec::new();
+        let mut summary = Vec::new();
+        for (source, m) in &made {
+            if m.faces.is_empty() {
+                continue;
+            }
+            let bytes = hd::build::mesh_with_vertex_normals(&m.vertices, &m.faces)
+                .map_err(|e| e.message().trim().to_string())?;
+            let attributes = &doc.object(*source).ok_or("no such object")?.attributes;
+            let mut part = doc
+                .new_object(bytes, attributes.layer)
+                .map_err(|e| e.message().trim().to_string())?;
+            part.attributes = attributes.clone();
+            let shells = m.shells();
+            summary.push(format!(
+                "{} faces{}",
+                m.faces.len(),
+                if shells > 1 {
+                    format!(" in {shells} shells")
+                } else {
+                    String::new()
+                }
+            ));
+            parts.push(part);
+        }
+        if parts.is_empty() {
+            return Err("nothing would be left".into());
+        }
+        let keep: Vec<[u8; 16]> = parts.iter().map(|p| p.id.0).collect();
+        let n = parts.len();
+        self.history
+            .authority
+            .as_mut()
+            .ok_or("no document")?
+            .step(name, |t| {
+                if delete {
+                    for id in &used {
+                        t.delete_object(*id)?;
+                    }
+                }
+                for part in parts {
+                    t.add_object(part)?;
+                }
+                Ok(())
+            })?;
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.keep_after_rebuild = keep;
+        let what = if n == 1 { "mesh" } else { "meshes" };
+        Ok(format!("made {n} closed {what} ({})", summary.join(", ")))
+    }
+
+    /// WeldVertices: every selected mesh welded at `tolerance` (default the document's
+    /// absolute tolerance), as ONE Undo step; no step when nothing welds.
+    fn weld_selected(
+        &mut self,
+        picked: &[hd::Id],
+        tolerance: Option<f64>,
+    ) -> Result<String, String> {
+        self.ensure_authority()?;
+        if !self.sel_parts.is_empty() || !self.sel_points.is_empty() {
+            return Err(
+                "welding picked mesh vertices is not implemented yet; select meshes".into(),
+            );
+        }
+        let tol = tolerance.unwrap_or_else(|| {
+            super::effects_sweeps::refit_tolerance(self.history.authority.as_ref())
+        });
+        let mut objects = Vec::new();
+        let mut merged = 0;
+        let mut removed = 0;
+        let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+        for id in picked {
+            let name = self.label_of(*id);
+            let is_mesh = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| o.id == id.0 && matches!(o.geometry, Geometry::Mesh { .. }));
+            if !is_mesh {
+                return Err(format!(
+                    "'{name}' is not a mesh (mesh it first; surfaces and solids are not welded)"
+                ));
+            }
+            let err = |e: hd::Error| format!("'{name}': {}", e.message().trim());
+            let (v, f) = doc.mesh_faces(*id).map_err(err)?;
+            let Some(w) = weld(&v, &f, tol, None) else {
+                continue;
+            };
+            if w.faces.is_empty() {
+                return Err(format!("no face of '{name}' would be left"));
+            }
+            merged += w.merged;
+            removed += w.removed;
+            let bytes = hd::build::mesh_with_vertex_normals(&w.vertices, &w.faces).map_err(err)?;
+            let mut o = doc.object(*id).ok_or("no such object")?.clone();
+            let fresh = doc.new_object(bytes, o.attributes.layer).map_err(err)?;
+            o.geometry = fresh.geometry;
+            o.master = None;
+            objects.push(o);
+        }
+        if objects.is_empty() {
+            return Err(format!("no vertices within {tol} of one another"));
+        }
+        self.history
+            .authority
+            .as_mut()
+            .ok_or("no document")?
+            .step(WELD, |t| {
+                for o in objects {
+                    t.replace_object(o)?;
+                }
+                Ok(())
+            })?;
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.keep_after_rebuild = picked.iter().map(|i| i.0).collect();
+        let faces = if removed > 0 {
+            format!("; removed {removed} collapsed faces")
+        } else {
+            String::new()
+        };
+        Ok(format!("merged {merged} vertices{faces}"))
+    }
+}
+
+#[cfg(test)]
+#[path = "mesh_bool_tests.rs"]
+mod tests;

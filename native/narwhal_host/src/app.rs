@@ -98,6 +98,7 @@ mod line_through_pt;
 mod match_props;
 mod measure;
 mod merge_srf;
+mod mesh_bool;
 mod mesh_boundary;
 mod mesh_split;
 mod meshcmds;
@@ -1122,7 +1123,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 312] = [
+pub const HOST_RUN_COMMANDS: [&str; 316] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1442,6 +1443,11 @@ pub const HOST_RUN_COMMANDS: [&str; 312] = [
     "Repeat",
     "SystemInfo",
     "About",
+    // #1649-#1652 (`mesh_bool`).
+    "MeshBooleanUnion",
+    "MeshBooleanDifference",
+    "MeshBooleanIntersection",
+    "WeldVertices",
     "Revert",
 ];
 
@@ -1500,7 +1506,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 305] = [
+pub const HOST_DISPATCH_KEYS: [&str; 307] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1702,6 +1708,9 @@ pub const HOST_DISPATCH_KEYS: [&str; 305] = [
     "collapsemeshvertex",
     "collapsemeshedge",
     "extractrendermesh",
+    // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
+    "meshbooleanunion",
+    "weldvertices",
     "repeat",
     "systeminfo",
     "aboutnarwhal3d",
@@ -5800,6 +5809,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mesh_split_command(word) {
+            return c;
+        }
+        if let Some(c) = self.mesh_bool_command(line) {
             return c;
         }
         if let Some(c) = self.shrink_srf_command(word) {
