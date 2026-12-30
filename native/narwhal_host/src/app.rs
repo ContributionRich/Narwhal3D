@@ -424,6 +424,9 @@ pub struct App {
     library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
+    /// The catalog has been read since startup (a Library panel restored as the open
+    /// panel loads its tiles on the first tick, not only on a tab click).
+    library_loaded: bool,
     /// D13: `.narwhal` Save runs on a worker thread (the real app; tests and headless
     /// runs save synchronously, as today's app without `save_queue.install`).
     pub background_saves: bool,
@@ -2326,6 +2329,7 @@ impl App {
             frame_boxes: Default::default(),
             library_ui: Default::default(),
             library_thumbs: Default::default(),
+            library_loaded: false,
             background_saves: false,
             save_job: None,
             autosave: None,

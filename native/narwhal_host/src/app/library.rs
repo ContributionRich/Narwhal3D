@@ -177,6 +177,7 @@ fn grey_thumbnail() -> Vec<u8> {
 impl App {
     /// Re-reads the catalog into the panel (the status says why when it cannot).
     pub(super) fn library_refresh(&mut self) {
+        self.library_loaded = true;
         let p = &mut self.hud.chrome_state.library;
         let query = p.query.clone();
         match request("catalog", json!({ "query": query })) {
@@ -706,10 +707,19 @@ impl App {
     /// The hover tooltip shows once the pointer has rested `HOVER_TOOLTIP_DELAY_S` on a
     /// tile (and no drag, form or dropdown is up). Redraws when it just appeared.
     pub fn library_tick(&mut self, now: std::time::Instant) -> Changed {
+        // A Library panel that is open at startup (restored from preferences or a
+        // workspace) never saw a tab click: read its catalog once, here, and redraw.
+        let st = &self.hud.chrome_state;
+        let first = !self.library_loaded
+            && st.dock_open
+            && st.dock_tab == narwhal_host_chrome::DockTab::Library;
+        if first {
+            self.library_refresh();
+        }
         let fade = self.library_fade(now);
         let tip = self.library_tooltip_tick(now);
         Changed {
-            redraw: fade.redraw || tip.redraw,
+            redraw: first || fade.redraw || tip.redraw,
             ..Default::default()
         }
     }
@@ -1361,6 +1371,72 @@ mod tests {
         assert_eq!(
             a.hud.chrome_state.library.category_id(),
             Some(a.hud.chrome_state.library.categories[0].0.as_str())
+        );
+        std::env::remove_var("NARWHAL_LIBRARY_ROOT");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// User bug: a Library panel that is already open when the app starts (restored
+    /// from preferences) showed no images until Library was clicked again. The first
+    /// tick reads the catalog, queues each thumbnail and asks for one redraw; the
+    /// next paint registers and draws it; later ticks stay idle (no redraw loop).
+    #[test]
+    fn a_library_panel_open_at_startup_loads_its_images_without_a_click() {
+        let _lock = LIB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        built_engine();
+        let dir = std::env::temp_dir().join(format!("nw-host-libfirst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("NARWHAL_LIBRARY_ROOT", dir.join("library"));
+        // A library holding one asset with a magenta thumbnail.
+        let src = dir.join("part.3dm");
+        std::fs::write(&src, b"").unwrap();
+        let thumb = dir.join("thumb.png");
+        let mut png = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut png, 8, 8);
+            e.set_color(png::ColorType::Rgba);
+            e.set_depth(png::BitDepth::Eight);
+            let mut w = e.write_header().unwrap();
+            w.write_image_data(&[255u8, 0, 255, 255].repeat(64))
+                .unwrap();
+        }
+        std::fs::write(&thumb, &png).unwrap();
+        request(
+            "add_asset",
+            json!({"name": "Part", "category_id": "uncategorized",
+                   "source_path": src.to_string_lossy(),
+                   "thumbnail_path": thumb.to_string_lossy(), "tags": []}),
+        )
+        .expect("asset added");
+        // Startup with the Library restored as the open panel (no SetDockTab).
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.hud.chrome_state.dock_tab = DockTab::Library;
+        a.set_dock_open(true);
+        a.resize(w, h);
+        assert!(a.hud.chrome_state.library.assets.is_empty());
+        let now = std::time::Instant::now();
+        assert!(a.library_tick(now).redraw, "the first tick redraws");
+        let p = &a.hud.chrome_state.library;
+        assert_eq!(p.assets.len(), 1, "{}", p.status);
+        assert!(p.assets[0].image.is_some(), "thumbnail queued");
+        assert_eq!(a.hud.pending_images.len(), 1);
+        assert!(!a.library_tick(now).redraw, "read once: no redraw loop");
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        let magenta = t
+            .read(&gpu)
+            .chunks_exact(4)
+            .filter(|p| p[0] > 240 && p[1] < 15 && p[2] > 240)
+            .count();
+        assert!(
+            magenta > 400,
+            "thumbnail pixels on the first paint: {magenta}"
         );
         std::env::remove_var("NARWHAL_LIBRARY_ROOT");
         std::fs::remove_dir_all(&dir).ok();
