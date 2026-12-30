@@ -14365,6 +14365,31 @@ mod command_breadth {
         assert!(a.scene.exact.errors(&a.scene.doc).is_empty());
     }
 
+    /// MEASURED (reference): Rotate with Copy=Yes asks for another angle after each copy
+    /// until Enter; every copy is exact and ONE Undo removes them all.
+    #[test]
+    fn rotate_copy_loops_until_enter_with_one_undo() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("Rotate\n{l}\n\nCopy=Yes\n0,0,0\n90\n"));
+        assert!(
+            a.prompt().starts_with("Angle or first reference point"),
+            "{}",
+            a.prompt()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "nothing is made before Enter");
+        typed(&mut a, "180\n\n");
+        assert_eq!(last(&a), "Rotated 2 copy(ies)");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let ends: Vec<P3> = (1..3).map(|k| curve(&a, k).0[1]).collect();
+        for q in [[0.0, 3.0, 0.0], [-3.0, 0.0, 0.0]] {
+            assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
+        }
+        assert_eq!(undos(&a), u + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
     #[test]
     fn arrays_copy_exactly_with_one_undo() {
         let (mut a, l) = with_line();

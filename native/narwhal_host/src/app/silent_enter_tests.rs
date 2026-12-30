@@ -247,7 +247,7 @@ fn measure_and_analysis_prompts_list_their_options() {
     );
     assert_eq!(
         bar_after("Project\n"),
-        "Object ( Direction=CPlaneZ  DeleteInput=No  Loose=No  OutputLayer=Current ):"
+        "Select curves and points to project ( Loose=No  DeleteInput=No  OutputLayer=Current  Direction=CPlaneZ ):"
     );
 }
 
@@ -318,7 +318,7 @@ fn clicked_measure_options_change_their_value() {
     a.prompt_option_clicked("Input");
     assert_eq!(
         a.prompt(),
-        "Object ( Direction=View  DeleteInput=No  Loose=Yes  OutputLayer=Input ):"
+        "Select curves and points to project ( Loose=Yes  DeleteInput=No  OutputLayer=Input  Direction=View ):"
     );
     typed(&mut a, "Direction=CPlaneZ\n");
     a.key(narwhal_ui_core::routing::Key::Esc, 0, "");

@@ -639,8 +639,7 @@ mod tests {
         typed(&mut a, &format!("Project\nLoose=Yes\n{line}\n{box_}\n"));
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter()
-                .any(|l| l.starts_with("Target surface ( Direction=")),
+            t.iter().any(|l| l.starts_with("Target surface ( Loose=")),
             "{t:?}"
         );
         assert!(

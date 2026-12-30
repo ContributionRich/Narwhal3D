@@ -320,16 +320,21 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     mode("SetBasePoint"),
                 ],
             ),
-            build(
-                "Sweep1",
-                &[
-                    ("Select rail:", Objects),
-                    (
-                        "Select cross-section curves. Press Enter when done:",
-                        ObjectsMulti,
-                    ),
-                ],
-                vec![mode("Freeform"), mode("Roadlike")],
+            // MEASURED (reference): "Select rail ( ChainEdges )"; ChainEdges is not built
+            // yet (refused by name) and the frame styles are offered with the sections.
+            with_step_options(
+                build(
+                    "Sweep1",
+                    &[
+                        ("Select rail:", Objects),
+                        (
+                            "Select cross-section curves. Press Enter when done:",
+                            ObjectsMulti,
+                        ),
+                    ],
+                    vec![mode("Freeform"), mode("Roadlike"), mode("ChainEdges")],
+                ),
+                vec![vec![2], vec![0, 1]],
             ),
             build(
                 "OffsetSrf",
@@ -1162,6 +1167,11 @@ impl SurfaceState {
             Input::Enter => "",
             Input::Text(t) | Input::TextWithCursor(t, _) => t,
         };
+        if protocol.peek_mode(line, ctx) == Some("ChainEdges") {
+            return Ok(Step::stay(Some(
+                "Sweep1: ChainEdges is not implemented yet".into(),
+            )));
+        }
         if let Some(m @ ("Freeform" | "Roadlike")) = protocol.peek_mode(line, ctx) {
             self.style = Some(m.to_string());
             return Ok(Step::stay(Some(format!("Sweep1: frame style {m}"))));

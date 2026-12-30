@@ -172,14 +172,23 @@ pub fn descriptor() -> Arc<Descriptor> {
                 kind: OptionKind::Mode,
                 default: None,
             };
-            Arc::new(descriptor_of(
+            let mut d = descriptor_of(
                 vec![
                     (SELECT.into(), StepKind::ObjectsMulti),
                     (CUTTERS.into(), StepKind::ObjectsMulti),
                 ],
-                vec![mode("Point"), mode("Isocurve"), shrink_option()],
+                vec![
+                    mode("Point"),
+                    mode("Isocurve"),
+                    shrink_option(),
+                    mode("EdgeLoop"),
+                ],
                 false,
-            ))
+            );
+            // MEASURED (reference): "Select objects to split ( Point  Isocurve  EdgeLoop )";
+            // the cutter step keeps our Point/Isocurve/Shrink list.
+            d.step_options = vec![vec![0, 1, 3], vec![0, 1, 2]];
+            Arc::new(d)
         })
         .clone()
 }
@@ -307,6 +316,9 @@ impl SplitState {
 
     /// MEASURED `SplitCmd.on_mode`.
     fn on_mode(&mut self, protocol: &mut Protocol, name: &str) -> Option<String> {
+        if name == "EdgeLoop" {
+            return Some(format!("{NAME}: EdgeLoop is not implemented yet"));
+        }
         let targets = self.targets.clone().unwrap_or_default();
         if name == "Point" {
             if protocol.step_index != 1 {

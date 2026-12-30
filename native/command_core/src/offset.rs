@@ -22,7 +22,8 @@ use crate::text;
 use std::sync::{Arc, OnceLock};
 
 const NAME: &str = "Offset";
-pub const CURVE_PROMPT: &str = "Select curve:";
+/// MEASURED (reference first prompt).
+pub const CURVE_PROMPT: &str = "Select curve to offset:";
 pub const SIDE_PROMPT: &str = "Side to offset:";
 pub const STEP_CURVE: usize = 0;
 pub const STEP_SIDE: usize = 1;
