@@ -57,6 +57,7 @@ mod hatch_regions;
 mod input;
 mod paraboloid;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+mod apply_mesh_uvn;
 mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
 mod boolean_bg_tests;
@@ -1126,7 +1127,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 318] = [
+pub const HOST_RUN_COMMANDS: [&str; 319] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1165,6 +1166,7 @@ pub const HOST_RUN_COMMANDS: [&str; 318] = [
     "RoundHole",
     "Boss",
     "Fin",
+    "ApplyMeshUVN",
     "IntersectSelf",
     "MatchProperties",
     "SimplifyCrv",
@@ -1512,7 +1514,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 310] = [
+pub const HOST_DISPATCH_KEYS: [&str; 311] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1532,6 +1534,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 310] = [
     "swapmeshedge",
     "fillmeshhole",
     "splitmeshedge",
+    // ApplyMeshUVN (#1623): `apply_mesh_uvn`.
+    "applymeshuvn",
     // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).
     "hidept",
     "showpt",

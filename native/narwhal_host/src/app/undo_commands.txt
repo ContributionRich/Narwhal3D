@@ -377,6 +377,7 @@ view +MeshBox1;PolygonCount
 view TiltView;Angle;10
 exact Circle;0.5,-1.5,5;0.5 >> +Circle2;Boss;@0,-2,3
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-7,0;8,-7,0 >> +Line3;Fin;@8,-5,0;1
+edit Point;1,1,0.5 >> +*;ApplyMeshUVN;@1.5,11.5,0
 edit +Pipe1;CutPlane;12,-3,0;12,3,0;
 edit +Sheet1;CreateUVCrv
 edit +Circle1;CurvatureGraph >> +Circle1;ExtractCurvatureGraph
