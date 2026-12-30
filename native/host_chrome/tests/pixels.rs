@@ -283,3 +283,45 @@ fn right_band_card_starts_where_today_draws_it() {
         }
     }
 }
+
+/// Bug report (View > Theme stuck on light): the chrome painted with the Dark choice is
+/// a different, darker picture than Light: the left tool panel and the right dock
+/// both darken.
+#[test]
+fn dark_theme_chrome_pixels_differ_from_light() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let registry: BTreeSet<String> = ["new"].iter().map(|s| s.to_string()).collect();
+    let mut chrome = Chrome::new(&registry).unwrap();
+    let mut render = |chrome: &mut Chrome, theme: ThemeId| {
+        let state = ChromeState {
+            theme,
+            ..Default::default()
+        };
+        let list = {
+            let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+            chrome.paint_list(W, H, &state, &mut m).unwrap()
+        };
+        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
+            .unwrap()
+            .0
+    };
+    let light = render(&mut chrome, ThemeId::Light);
+    let dark = render(&mut chrome, ThemeId::Dark);
+    save(&light, "theme-light.png");
+    save(&dark, "theme-dark.png");
+    let luma = |p: [u8; 3]| p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32;
+    let r = chrome.frame().regions;
+    // Points low in the left tool panel (below its buttons) and the right dock.
+    let (lp, rp) = (r.left, r.right);
+    for (what, x, y) in [
+        ("left panel", (lp[0] + lp[2]) / 2.0, lp[1] + 6.0),
+        ("right dock", rp[2] - 20.0, rp[1] + 6.0),
+    ] {
+        let (l, d) = (at(&light, x, y), at(&dark, x, y));
+        assert!(
+            luma(d) + 150 < luma(l),
+            "{what} at ({x}, {y}): dark {d:?} must be clearly darker than light {l:?}"
+        );
+    }
+}

@@ -815,6 +815,25 @@ impl Frame {
     }
 }
 
+/// OURS (the usual toolkit "menu aim"): whether a pointer step `from` -> `to` heads
+/// into the open submenu `sub` -- `to` lies inside the triangle from `from` to the
+/// submenu's near edge -- so the parent row it crosses must not replace the submenu.
+pub fn aims_at_submenu(from: [f64; 2], to: [f64; 2], sub: Rect) -> bool {
+    let right = sub[0] >= from[0];
+    let ex = if right { sub[0] } else { sub[2] };
+    if (to[0] - from[0]) * (ex - from[0]) <= 0.0 {
+        return false;
+    }
+    let (a, b, c) = (from, [ex, sub[1]], [ex, sub[3]]);
+    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let (d1, d2, d3) = (side(a, b, to), side(b, c, to), side(c, a, to));
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
+}
+
 /// Text width in pixels for `(text, px)`, as the painter shapes it.
 pub type Measure<'a> = dyn FnMut(&str, f64) -> f64 + 'a;
 
@@ -3393,8 +3412,33 @@ impl Chrome {
                 None => Vec::new(),
             },
             Input::PointerMove { x, y } => {
-                self.last_pointer = Some([x, height - y]);
-                let target = self.frame.hit(x, height - y).cloned();
+                let prev = self.last_pointer.replace([x, height - y]);
+                let mut target = self.frame.hit(x, height - y).cloned();
+                // Submenu aim: crossing a sibling row on the way to the open submenu
+                // keeps that submenu (View > Theme > Dark passes over Interface Scale).
+                if let (Some(open), Some(prev), Some(Target::MenuRow(path))) =
+                    (self.open.as_ref(), prev, target.as_ref())
+                {
+                    let depth = path.len() - 1;
+                    let panels: Vec<Rect> = self
+                        .frame
+                        .hits
+                        .iter()
+                        .filter(|(_, t)| *t == Target::MenuPanel)
+                        .map(|(r, _)| *r)
+                        .collect();
+                    if open.len() > depth
+                        && open[..depth] == path[..depth]
+                        && open[depth] != path[depth]
+                    {
+                        if let Some(sub) = panels.get(depth) {
+                            if aims_at_submenu(prev, [x, height - y], *sub) {
+                                target = Some(Target::MenuRow(open[..=depth].to_vec()));
+                            }
+                        }
+                    }
+                }
+                let target = target;
                 let mut out = Vec::new();
                 if let Some(open) = self.open.clone() {
                     match &target {
