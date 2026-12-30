@@ -40,7 +40,7 @@ pub(super) enum Row {
 /// display-mode catalog (views.DISPLAY_MODES). Routing is views.CAPTION_ACTIONS plus
 /// the modes and Close Viewport the native host builds (NEW). Split Horizontal /
 /// Split Vertical live in the "+" tab's menu, as in today's app (views.TAB_ADD_MENU).
-pub(super) const ROWS: [Row; 34] = [
+pub(super) const ROWS: &[Row] = &[
     Row::Header,
     Row::Maximize,
     Row::Todo("Restore Named View"),
@@ -78,7 +78,7 @@ pub(super) const ROWS: [Row; 34] = [
 ];
 
 /// The rows after [`ROWS`] (split so the array stays readable).
-pub(super) const TAIL: [Row; 6] = [
+pub(super) const TAIL: &[Row] = &[
     Row::Close,
     Row::Separator,
     Row::Todo("Clipping plane"),
@@ -88,7 +88,7 @@ pub(super) const TAIL: [Row; 6] = [
 ];
 
 /// MEASURED viewport_menu_data.py: "Pan, Zoom, and Rotate" holds one row.
-pub(super) const SUB_ROWS: [Row; 1] = [Row::Command("Zoom", "Zoom")];
+pub(super) const SUB_ROWS: &[Row] = &[Row::Command("Zoom", "Zoom")];
 
 /// Every top-level row, in order.
 pub(super) fn all_rows() -> Vec<Row> {
@@ -289,7 +289,7 @@ impl App {
                 let all = self.view_menu_rows(k, &all_rows());
                 let r = crate::ui::choose_rows(at, &all, self.hud.chrome_state.scale)[row];
                 self.view_menu_sub = true;
-                let sub = self.view_menu_rows(k, &SUB_ROWS);
+                let sub = self.view_menu_rows(k, SUB_ROWS);
                 let at = crate::ui::choose_fit(
                     [r[0] + r[2], r[1]],
                     &sub,

@@ -39,7 +39,7 @@ pub(super) struct Running {
     find: FindText,
 }
 
-const COMMANDS: [(&str, u32, &[&str]); 15] = [
+const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelName", sel::SELECT_NAME, &["Object name:"]),
     ("SelID", sel::SELECT_ID, &["Object ID:"]),
     ("SelGroup", sel::SELECT_GROUP, &["Group name:"]),
@@ -256,8 +256,8 @@ impl App {
     /// Starts one of this module's commands by name.
     pub(super) fn selc_command(&mut self, word: &str) -> Option<Changed> {
         let word = word.trim_start_matches(['_', '-']);
-        let (name, command, prompts) = COMMANDS
-            .into_iter()
+        let &(name, command, prompts) = COMMANDS
+            .iter()
             .find(|(n, _, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         if let Err(e) = self.ensure_authority() {

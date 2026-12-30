@@ -5,7 +5,7 @@
 use super::{App, Changed};
 use narwhal_host_document as hd;
 
-const WORDS: [&str; 3] = ["CopyToClipboard", "Cut", "Paste"];
+const WORDS: &[&str] = &["CopyToClipboard", "Cut", "Paste"];
 
 impl App {
     /// The shortcut's object clipboard action, when it applies (else the line's keys).

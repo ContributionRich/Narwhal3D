@@ -1122,7 +1122,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 312] = [
+pub const HOST_RUN_COMMANDS: &[&str] = &[
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1448,7 +1448,7 @@ pub const HOST_RUN_COMMANDS: [&str; 312] = [
 /// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
 /// they stay out of the autocomplete list like today's. An exact typed `Options` still
 /// opens the Options window: a logged native extra (NEW-NATIVE-FEATURES).
-pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
+pub const TOOLBAR_ONLY_KEYS: &[&str] = &["options"];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
@@ -1456,7 +1456,7 @@ pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
 /// never-saved session file with the Narwhal branding patch.
 pub const WINDOW_TITLE: &str = "(Unsaved) - Narwhal 3D";
 
-pub const HOST_CHROME_KEYS: [&str; 33] = [
+pub const HOST_CHROME_KEYS: &[&str] = &[
     // MEASURED ui.py TOOLBAR_UI_ACTIONS: the Cancel button is what Esc does.
     "cancel",
     "incrementalsave",
@@ -1486,7 +1486,6 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
     "maxviewport",
     "4view",
     "setview",
-    "cplane",
     "setdisplaymode",
     "splitviewporthorizontal",
     "splitviewportvertical",
@@ -1500,7 +1499,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 305] = [
+pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",

@@ -61,7 +61,7 @@ const EXEMPT: &[&str] = &[];
 fn no_host_command_waits_behind_an_idle_prompt() {
     let mut bad = Vec::new();
     for n in HOST_RUN_COMMANDS {
-        if !EXEMPT.contains(&n) {
+        if !EXEMPT.contains(n) {
             bad.extend(silent_steps(n, 6));
         }
     }

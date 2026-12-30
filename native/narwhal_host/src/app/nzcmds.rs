@@ -51,7 +51,7 @@ pub(super) enum Kind {
     SelLayerNumber,
 }
 
-const KINDS: [(&str, Kind); 18] = [
+const KINDS: &[(&str, Kind)] = &[
     ("SetSnap", Kind::SetSnap),
     ("SetOrtho", Kind::SetOrtho),
     ("SetPlanar", Kind::SetPlanar),
@@ -325,9 +325,7 @@ impl App {
         if word.eq_ignore_ascii_case("Select") {
             return Some(self.select_begin());
         }
-        let (name, kind) = KINDS
-            .into_iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        let &(name, kind) = KINDS.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));

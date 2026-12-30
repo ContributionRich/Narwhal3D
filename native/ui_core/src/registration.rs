@@ -91,7 +91,7 @@ mod tests {
     /// `CLASSES` tuples, and any reorder must be a reviewed change here.
     #[test]
     fn full_registration_order_is_pinned() {
-        const EXPECTED: [&str; 55] = [
+        const EXPECTED: &[&str] = &[
             "NARWHAL_OT_command_input",
             "NARWHAL_OT_navigate",
             "NARWHAL_OT_navigate_mmb",

@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 36] = [
+pub(super) const NAMES: &[&str] = &[
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
@@ -2013,7 +2013,7 @@ mod tests {
     #[test]
     fn every_command_is_host_run_and_not_refused() {
         for n in NAMES {
-            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(n), "{n}");
             assert!(crate::commands::refusal(&n.to_lowercase()).is_none(), "{n}");
         }
     }

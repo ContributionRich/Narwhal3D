@@ -18,7 +18,7 @@ use crate::tess::P3;
 use narwhal_host_document as hd;
 
 /// Options listed but not implemented yet (each says so by name).
-pub(super) const LATER: [&str; 5] = ["OnCurve", "Perpendicular", "XFlip", "YFlip", "Rotate"];
+pub(super) const LATER: &[&str] = &["OnCurve", "Perpendicular", "XFlip", "YFlip", "Rotate"];
 
 pub(super) fn options(s: &Session) -> Vec<String> {
     if s.step == Step::Objects {

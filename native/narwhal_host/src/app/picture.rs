@@ -791,7 +791,7 @@ pub struct Capture {
 }
 
 /// The reference command's options the native host does not have.
-const NOT_YET: [&str; 10] = [
+const NOT_YET: &[&str] = &[
     "Scale",
     "Units",
     "Resolution",
@@ -845,7 +845,7 @@ impl Capture {
         while let Some((word, rest)) = text.split_once(char::is_whitespace) {
             let known = word.split_once('=').is_some_and(|(name, _)| {
                 let is = |n: &&str| n.eq_ignore_ascii_case(name);
-                ["Width", "Height"].iter().chain(&NOT_YET).any(is)
+                ["Width", "Height"].iter().chain(NOT_YET).any(is)
             });
             if !known {
                 break;

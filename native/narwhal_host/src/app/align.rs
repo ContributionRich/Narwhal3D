@@ -18,7 +18,7 @@ use narwhal_host_document as hd;
 use narwhal_pure_core::align::{align_offsets, AlignMode};
 
 /// The point and grip options, refused by name.
-const NOT_YET: [&str; 5] = ["ToCurve", "ToLine", "ToFitPlane", "ToPlane", "3Points"];
+const NOT_YET: &[&str] = &["ToCurve", "ToLine", "ToFitPlane", "ToPlane", "3Points"];
 
 pub(super) fn options(chosen: bool, mode: Option<AlignMode>, world: bool) -> Vec<String> {
     if !chosen || mode.is_some() {

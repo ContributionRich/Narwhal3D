@@ -64,7 +64,7 @@ pub(super) enum Kind {
     CutVolume,
 }
 
-const NAMES: [(&str, Kind); 14] = [
+const NAMES: &[(&str, Kind)] = &[
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("Section", Kind::Section),
@@ -369,9 +369,7 @@ fn plane_recipe(o: P3, n: P3, r: f64) -> Value {
 impl App {
     pub(super) fn exc_command(&mut self, word: &str) -> Option<Changed> {
         let word = word.trim_start_matches(['_', '-']);
-        let (name, kind) = NAMES
-            .into_iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));

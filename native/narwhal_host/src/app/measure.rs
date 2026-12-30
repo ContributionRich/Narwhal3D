@@ -54,7 +54,7 @@ pub(super) enum Tool {
     Hatch,
 }
 
-const NAMES: [(&str, Tool); 27] = [
+const NAMES: &[(&str, Tool)] = &[
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -709,9 +709,7 @@ impl App {
     /// Starts a measuring or group tool by name.
     pub(super) fn tool_command(&mut self, word: &str) -> Option<Changed> {
         let word = word.trim_start_matches(['_', '-']);
-        let (name, tool) = NAMES
-            .into_iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        let &(name, tool) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));

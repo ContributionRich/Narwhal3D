@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 89] = [
+pub const NATIVE_HOST_COMMANDS: &[CommandId] = &[
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -1688,6 +1688,23 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), NATIVE_HOST_REFUSED.len(), "duplicate refusal");
+    }
+
+    /// The host command tables are slices (no hand-kept counts, so two branches that
+    /// each add a row merge cleanly); what must hold is that no row appears twice.
+    #[test]
+    fn host_command_tables_have_no_duplicates() {
+        fn twice<T: PartialEq + std::fmt::Debug>(rows: &[T]) -> Vec<&T> {
+            (1..rows.len())
+                .filter(|&i| rows[..i].contains(&rows[i]))
+                .map(|i| &rows[i])
+                .collect()
+        }
+        use crate::app::{HOST_CHROME_KEYS, HOST_DISPATCH_KEYS, HOST_RUN_COMMANDS};
+        assert_eq!(twice(HOST_RUN_COMMANDS), Vec::<&&str>::new());
+        assert_eq!(twice(HOST_DISPATCH_KEYS), Vec::<&&str>::new());
+        assert_eq!(twice(HOST_CHROME_KEYS), Vec::<&&str>::new());
+        assert_eq!(twice(NATIVE_HOST_COMMANDS), Vec::<&CommandId>::new());
     }
 
     /// Acceptance test 1 at the ID level: every native `CommandId` the catalog can
