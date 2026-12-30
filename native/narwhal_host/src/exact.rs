@@ -1801,7 +1801,12 @@ pub fn surface_fillet(
         ) -> i64;
     }
     let p = [
-        picks[0][0], picks[0][1], picks[0][2], picks[1][0], picks[1][1], picks[1][2],
+        picks[0][0],
+        picks[0][1],
+        picks[0][2],
+        picks[1][0],
+        picks[1][1],
+        picks[1][2],
     ];
     let flags = u32::from(trim) | (u32::from(join) << 1);
     // geometry_core's current BinTools format (host_document `DEFAULT_BINTOOLS_FORMAT`).
@@ -1833,7 +1838,9 @@ pub fn surface_fillet(
             (-7, 3) => "the surfaces do not meet (filleting surfaces that do not \
                         intersect is not implemented yet)"
                 .into(),
-            (-7, 5 | 7 | 8) => "OCCT could not build a valid exact fillet for these surfaces".into(),
+            (-7, 5 | 7 | 8) => {
+                "OCCT could not build a valid exact fillet for these surfaces".into()
+            }
             (-7, _) => format!(
                 "the radius {} is too large for the corner, or the surfaces are tangent",
                 narwhal_pure_core::coords_message::py_format_g(radius)

@@ -3238,7 +3238,7 @@ mod tests {
                         add(arc.point(2.0 * h), arc.point(0.0)),
                         mul(arc.point(h), 2.0),
                     ),
-                    1.0 / h.powi(2),
+                    1.0 / h.dpowi(2),
                 )
             } else {
                 mul(
@@ -3246,7 +3246,7 @@ mod tests {
                         add(arc.point(1.0), arc.point(1.0 - 2.0 * h)),
                         mul(arc.point(1.0 - h), 2.0),
                     ),
-                    1.0 / h.powi(2),
+                    1.0 / h.dpowi(2),
                 )
             };
             let curvature = norm(curvature_of(first, second));

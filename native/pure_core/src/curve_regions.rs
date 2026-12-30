@@ -799,7 +799,7 @@ impl Regions {
             for k in 0..rim.len() {
                 let (a, b) = (rim[k], rim[(k + 1) % rim.len()]);
                 let d = [b[0] - a[0], b[1] - a[1]];
-                let l = d[0].hypot(d[1]);
+                let l = d[0].dhypot(d[1]);
                 if l <= 0.0 {
                     continue;
                 }

@@ -670,6 +670,7 @@ fn run(op: Op, a: &[Closed], b: &[Closed]) -> Result<Outcome, Refused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
 
     /// An axis box from `lo` to `hi` as 6 quads, outward.
     pub(super) fn cube(lo: P3, hi: P3) -> Closed {
@@ -776,7 +777,7 @@ mod tests {
     fn union_with_a_rotated_box_is_closed() {
         let a = cube([0.0; 3], [2.0; 3]);
         let mut b = cube([-1.0, -1.0, 0.5], [1.0, 1.0, 1.5]);
-        let (s, c) = (0.3f64.sin(), 0.3f64.cos());
+        let (s, c) = (0.3f64.dsin(), 0.3f64.dcos());
         for p in &mut b.vertices {
             *p = [c * p[0] - s * p[1] + 2.0, s * p[0] + c * p[1] + 1.0, p[2]];
         }

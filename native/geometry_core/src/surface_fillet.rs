@@ -154,7 +154,13 @@ mod tests {
             let wall = format!(
                 r#"{{"kind":"face","index":{index},"a":{{"kind":"cylinder","radius":3,"height":15,"xform":[1,0,0,0,0,1,0,0,0,0,1,-5,0,0,0,1]}}}}"#
             );
-            got.push(call(floor, &wall, [8., 8., 0., 0., 3., 6.], 1.0, FILLET_TRIM));
+            got.push(call(
+                floor,
+                &wall,
+                [8., 8., 0., 0., 3., 6.],
+                1.0,
+                FILLET_TRIM,
+            ));
         }
         assert!(got.iter().any(|(n, _)| *n > 0), "{got:?}");
         let (n, r) = call(FLOOR, WALL, [5., 5., 0., 0., 5., 5.], 2.0, FILLET_JOIN);

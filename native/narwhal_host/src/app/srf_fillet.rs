@@ -607,8 +607,7 @@ pub(super) fn built_exact(
     let [(na, sa, pa), (nb, sb, pb)] = inputs;
     let a = crate::exact::brep_bytes(&sa).map_err(fail)?;
     let b = crate::exact::brep_bytes(&sb).map_err(fail)?;
-    let parts =
-        crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join).map_err(fail)?;
+    let parts = crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join).map_err(fail)?;
     let made: Vec<Geometry> = parts
         .into_iter()
         .map(|p| Geometry::Solid(crate::exact::Source::Master(p)))
@@ -622,7 +621,11 @@ pub(super) fn built_exact(
     };
     Ok(super::boolean_bg::Built {
         made,
-        remove: if trim || join { vec![na, nb] } else { Vec::new() },
+        remove: if trim || join {
+            vec![na, nb]
+        } else {
+            Vec::new()
+        },
         color,
         extra: None,
         suffix: Some(suffix.into()),
@@ -774,8 +777,7 @@ impl App {
             (what == "FilletSrf").then_some(())?;
             self.scene.doc.objects.iter().find_map(|o| {
                 let id = o.id_string();
-                if picked.iter().any(|(n, _)| *n == id) || self.scene.doc.locked.contains(&o.id)
-                {
+                if picked.iter().any(|(n, _)| *n == id) || self.scene.doc.locked.contains(&o.id) {
                     return None;
                 }
                 let Geometry::Solid(s) = &o.geometry else {
@@ -814,13 +816,13 @@ impl App {
                     Geometry::Solid(_)
                 );
                 if what == "FilletSrf" && solid {
-                    let hit = self
-                        .face_hit(x, y)
-                        .filter(|(h, _, _)| *h == id)
-                        .and_then(|(_, _, tri)| {
-                            let (o, d) = self.view_camera(x, y)?.ray(x, y);
-                            super::face_split_merge::ray_plane(o, d, tri)
-                        });
+                    let hit =
+                        self.face_hit(x, y)
+                            .filter(|(h, _, _)| *h == id)
+                            .and_then(|(_, _, tri)| {
+                                let (o, d) = self.view_camera(x, y)?.ray(x, y);
+                                super::face_split_merge::ray_plane(o, d, tri)
+                            });
                     if let Some(p) = hit {
                         return self.srf_pick(what, id, p);
                     }
@@ -1533,7 +1535,10 @@ mod app_tests {
         let n = undos(&a);
         typed(&mut a, "FilletSrf\nRadius=1\n8,8,0\n0,3,6\n");
         assert!(
-            said(&a, "FilletSrf: 1 fillet surface created, both surfaces trimmed"),
+            said(
+                &a,
+                "FilletSrf: 1 fillet surface created, both surfaces trimmed"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -1542,7 +1547,11 @@ mod app_tests {
         assert_eq!(objs.len(), 3);
         let pi = std::f64::consts::PI;
         let k = kinds(&objs[2].geometry);
-        assert_eq!((k[4], k.iter().sum::<u64>()), (1, 1), "one TORUS face: {k:?}");
+        assert_eq!(
+            (k[4], k.iter().sum::<u64>()),
+            (1, 1),
+            "one TORUS face: {k:?}"
+        );
         assert!((area(&objs[2].geometry) - (4.0 * pi * pi - 2.0 * pi)).abs() < 1e-6);
         assert_eq!(kinds(&objs[0].geometry)[0], 1, "the floor stays a PLANE");
         assert!((area(&objs[0].geometry) - (400.0 - 16.0 * pi)).abs() < 1e-6);
@@ -1569,7 +1578,10 @@ mod app_tests {
             solid(&mut a, BIG_FLOOR);
             solid(&mut a, &cylinder_wall());
             let n = undos(&a);
-            typed(&mut a, &format!("FilletSrf\nRadius=1\n{opt}\n8,8,0\n0,3,6\n"));
+            typed(
+                &mut a,
+                &format!("FilletSrf\nRadius=1\n{opt}\n8,8,0\n0,3,6\n"),
+            );
             assert!(
                 a.hud
                     .cmd
@@ -1612,7 +1624,11 @@ mod app_tests {
         let n = undos(&a);
         typed(&mut a, "FilletSrf\nRadius=50\n8,8,0\n0,3,6\n");
         assert!(
-            a.hud.cmd.transcript().iter().any(|l| l.contains("too large")),
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("too large")),
             "{:?}",
             a.hud.cmd.transcript()
         );
