@@ -2,6 +2,23 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **New commands:** Crv2View, Match, OrientCrvToEdge, FillMeshHole, ShowEdges, ShowEdgesOff, PlanarMesh, ModifyRadius, AlignProfiles, SoftEditCrv, MoveTargetToObjects, Turntable, Shade, OrientCameraToSrf, RebuildMesh, SplitMeshEdge, CollapseMeshVertex, CollapseMeshEdge and ExtractRenderMesh.
+- **Axis gizmo:** perspective viewports show an axis orientation gizmo in place of the view cube; clicking an axis turns the view and keeps it a perspective view. It can be turned off in Options.
+- **SetView:** the standard world views (Top, Front, Right and the others) now also set that view's construction plane.
+- **Name prompts:** a typed letter or word at a name prompt is taken as the name, not as an option shortcut.
+- **Rotate:** with Copy=Yes it keeps asking for another angle until Enter, all copies are one Undo step, and Copy=Yes is remembered for the next Rotate.
+- **Remembered options:** Offset remembers its Distance, ExtrudeCrv remembers Solid, Fillet and Chamfer remember all their curve options.
+- **Command options:** Box Cube; Curve SubDFriendly and Undo; Revolve start-angle options; BooleanUnion MergeCoplanarFaces; Hatch AllRegions and line patterns; Contour Range, AssignProperties, Output and GroupObjectsByContourPlane; Dim horizontal and vertical dimensions; Paraboloid focal distance readout; Split EdgeLoop and Circle Tangent Point are refused by name until built.
+- **Curve picking:** surface edges can be picked as curves in curve commands; ChangeDegree and ExtractPt can take part of a curve.
+- **Prompts and selection:** clearer first prompts for Cylinder, Arc, Offset, Join, Sweep1, InterpCrv and Project; Explode and UngroupAll leave the right objects selected; Scale offers its last factor; BooleanIntersection works on one set; Trim and Split prompts match their options.
+- **CageEdit:** Global and Local regions; solids, polysurfaces and trimmed surfaces are deformed by the exact kernel; flat cages are NURBS surfaces.
+- **Display:** moving objects previews in each pane's display mode, Rendered uses object colours and render materials, and no Wireframe outline is left behind.
+- **Fixes:** Library thumbnails load when the panel is open at startup; View > Theme submenus stay open while the pointer moves into them; a sublayer listed before its parent keeps that parent; Connect and Smash results display as the document holds them; Layers > Match Properties asks for the layer to match; wheel zoom to the cursor stays exact over repeated steps.
+- **AI/MCP:** every advertised tool answers or is refused by name; the receipt timeline answers; an expired review clears its card and frees the host; transforms can use an earlier step's result; staged steps are shown on the approval card; back-to-back tool calls are not rate-limited; the launcher supports macOS app bundles.
+- **Packaging:** Windows and macOS builds now link the exact geometry kernel into the document core, and the build checks it; the macOS app ships its toolbar icons, every helper program the Linux build ships and a PDF renderer built from pinned source, and the welcome window names the installed version.
+
 ## 0.5.0
 
 The first release of Narwhal 3D as a single native application. Earlier 0.4 releases are retired; their entries remain below as history.
