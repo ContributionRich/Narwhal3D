@@ -52,6 +52,18 @@ log "building narwhal-welcome.exe"
 cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
   --manifest-path "$ROOT/native/welcome/Cargo.toml" --target-dir "$WORK/target-welcome" >&2
 WELCOME=$WORK/target-welcome/$TARGET/release/narwhal-welcome.exe
+# ---- 2b. helper programs (release_common::HOST_HELPERS; verify-exact requires each) ----
+HELPERS=$WORK/helpers
+mkdir -p "$HELPERS"
+for pair in library_core:narwhal-library-core picture_trace:narwhal-picture-trace \
+            document_core:narwhal-document-core automation_core:narwhal-automation \
+            picture_pdf:narwhal-picture-pdf; do
+  log "building ${pair#*:}.exe"
+  cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
+    --manifest-path "$ROOT/native/${pair%%:*}/Cargo.toml" --target-dir "$WORK/target-${pair%%:*}" \
+    --bin "${pair#*:}" >&2
+  cp "$WORK/target-${pair%%:*}/$TARGET/release/${pair#*:}.exe" "$HELPERS/"
+done
 
 # ---- 3. exact-save helper ------------------------------------------------------------
 log "building brep_writer-windows-x86_64.exe"
@@ -74,7 +86,7 @@ TOOLS=$WORK/target-source-tools/release/narwhal-source-tools
 OUT=$WORK/release
 rm -rf "$OUT"
 "$TOOLS" windows-release assemble-exact --dist "$DIST" --welcome "$WELCOME" \
-  --exact-save-helper "$HELPER" --source-root "$ROOT" --version "$VERSION" \
+  --exact-save-helper "$HELPER" --helpers "$HELPERS" --source-root "$ROOT" --version "$VERSION" \
   --source-revision "$REVISION" --source-date-epoch "$EPOCH" --output-dir "$OUT" >&2
 NAME=Narwhal_3D-$VERSION-Windows-x86_64
 "$TOOLS" windows-release verify-exact "$OUT/$NAME.zip" \

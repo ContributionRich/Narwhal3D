@@ -12,6 +12,8 @@
 //! | `app/runtime/windows-x86_64/bin/narwhal-converter-supervisor.exe` | supervised Cap |
 //! | `app/runtime/windows-x86_64/bin/narwhal-welcome.exe` | launcher: preflight, then host |
 //! | `app/narwhal3d/kernel/bin/brep_writer-windows-x86_64.exe` | exact-save helper (`ONBREP 1`) |
+//! | `app/runtime/windows-x86_64/bin/<helper>.exe` | every `release_common::HOST_HELPERS` program |
+//! | `app/narwhal3d/icons/*.png` | toolbar icons (`narwhal_host::packaged::icons_dir`) |
 //! | `app/windows-exact-manifest.json` | size + SHA-256 of every other file |
 //!
 //! The welcome looks for the host in `runtime/<platform>-<arch>/bin` below `--root`
@@ -155,6 +157,18 @@ fn inventory(root: &Path) -> R<Map<String, Value>> {
     Ok(files)
 }
 
+/// [`REQUIRED`] plus every cross-platform helper program as `<bin>/<name>.exe`.
+pub fn required_files() -> Vec<String> {
+    let mut files: Vec<String> = REQUIRED.iter().map(|s| s.to_string()).collect();
+    for name in crate::release_common::HOST_HELPERS {
+        let path = format!("{BIN}/{name}.exe");
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
 pub struct Expected<'a> {
     pub version: &'a str,
     pub revision: &'a str,
@@ -167,13 +181,30 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<Value> {
         return Err(format!("interpreter payload in the exact release: {bad}"));
     }
     let present: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-    for required in REQUIRED.iter().chain([&MANIFEST]) {
+    for required in required_files()
+        .iter()
+        .map(String::as_str)
+        .chain([MANIFEST])
+    {
         if !present.contains(required) {
             return Err(format!("missing regular file: {required}"));
         }
     }
     if read(root, LAUNCHER)? != LAUNCHER_TEXT.as_bytes() {
         return Err("Narwhal3D.cmd is not the welcome launcher".into());
+    }
+    let icons = format!("app/{}/", crate::release_common::ICONS_DIR);
+    if !files
+        .iter()
+        .any(|f| f.starts_with(&icons) && f.ends_with(".png"))
+    {
+        return Err(format!(
+            "{icons} is missing or holds no PNG (toolbar icons)"
+        ));
+    }
+    let library = format!("{BIN}/narwhal-library-core.exe");
+    if !contains(&read(root, &library)?, b"narwhal-library-core 1") {
+        return Err("narwhal-library-core.exe lacks its narwhal-library-core 1 protocol".into());
     }
     let host = read(root, HOST)?;
     if !contains(&host, HOST_BUILD_FEATURES_MARKER) {
@@ -273,6 +304,8 @@ pub struct AssembleArgs {
     pub dist: PathBuf,
     pub welcome: PathBuf,
     pub exact_save_helper: PathBuf,
+    /// Folder holding `<name>.exe` for every `HOST_HELPERS` program except the welcome.
+    pub helpers: PathBuf,
     pub source_root: PathBuf,
     pub version: String,
     pub source_revision: String,
@@ -332,6 +365,21 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
         copy(&args.dist.join("BUILD-INFO"), &package, "app/BUILD-INFO")?;
         copy(&args.welcome, &package, WELCOME)?;
         copy(&args.exact_save_helper, &package, HELPER)?;
+        for name in crate::release_common::HOST_HELPERS {
+            if name != "narwhal-welcome" {
+                let file = format!("{name}.exe");
+                copy(
+                    &args.helpers.join(&file),
+                    &package,
+                    &format!("{BIN}/{file}"),
+                )?;
+            }
+        }
+        copy_tree(
+            &src.join(crate::release_common::ICONS_DIR),
+            &package,
+            &format!("app/{}", crate::release_common::ICONS_DIR),
+        )?;
         copy(&src.join("LICENSE"), &package, "app/LICENSE")?;
         copy(
             &src.join("THIRD_PARTY_NOTICES"),
@@ -384,7 +432,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
     Ok((package, archive))
 }
 
-pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --exact-save-helper H --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
+pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --exact-save-helper H --helpers D --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
        windows-release verify-exact <dir|zip> --expected-version V --expected-source-revision R";
 
 /// `windows-release assemble-exact|verify-exact ...` (dispatched by `windows_assemble::cli`).
@@ -434,6 +482,7 @@ pub fn cli(command: &str, rest: &[String]) -> R<()> {
                 dist: get("--dist")?.into(),
                 welcome: get("--welcome")?.into(),
                 exact_save_helper: get("--exact-save-helper")?.into(),
+                helpers: get("--helpers")?.into(),
                 source_root: get("--source-root")?.into(),
                 version: get("--version")?,
                 source_revision: get("--source-revision")?,
