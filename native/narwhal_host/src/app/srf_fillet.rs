@@ -11,15 +11,21 @@
 //!   lines swept along `d`: ONE rational quadratic NURBS face whose middle pole is on `L`
 //!   with weight `sin(theta / 2)` -- a true circular arc of radius `r` (OCCT recognises it
 //!   as a CYLINDER), never facets. DERIVED: arc angle `pi - theta`.
+//!   `BlendType=G2Blend` keeps the same contact lines but replaces the arc with the
+//!   exact quintic Bezier section of `pure_core::surface_fillet::g2_section`: its end
+//!   tangents lie along the planes and its end curvatures vanish, so it meets each
+//!   plane G1 and G2 (measured in pure_core, never claimed from the flags).
 //! * ChamferSrf: the chamfer edges are `L + a_1 * d1` and `L + a_2 * d2` (distances along
 //!   each surface from the intersection, `d1` on the first pick); the bevel is the exact
 //!   PLANE through both.
 //!
-//! The new face spans the overlap, along `d`, of the two contact lines inside their
-//! surfaces. Trim=Yes cuts each input at its contact line, keeping the picked side, only
-//! along that overlap (where the inputs are of unequal length the rest stays whole, so
-//! the trimmed edges meet the new face's edges with no gap); the inputs are replaced in
-//! the same ONE Undo record.
+//! By default (Extend=No) the new face spans the overlap, along `d`, of the two contact
+//! lines inside their surfaces. Extend=Yes extends it to the union of those spans, i.e.
+//! to the longer input's edges. Trim=Yes cuts each input at its contact line, keeping
+//! the picked side, only where the new face lies on it (where the inputs are of unequal
+//! length the rest stays whole, so the trimmed edges meet the new face's edges with no
+//! gap); the inputs are replaced in the same ONE Undo record. Trim=No keeps both
+//! inputs whole and untrimmed.
 //!
 //! FilletSrf of any other pair (#1588) -- a plane and a cylinder, two cylinders, NURBS,
 //! trimmed or untrimmed surfaces, or Join=Yes -- runs exactly in OCCT (`exact::
@@ -36,8 +42,9 @@
 //! takes planar surfaces bounded by straight edges (one boundary, no holes) -- others go to
 //! OCCT; a contact line missing its surface (the radius or distance is too large for the
 //! corner); parallel or tangent surfaces; surfaces that do not intersect (OCCT route);
-//! polysurfaces. FilletSrf Extend and BlendType other than Arc (OCCT's rolling ball is G1;
-//! a G2 blend is not implemented yet), and ChamferSrf of non-planar surfaces, Extend and
+//! polysurfaces. On the OCCT route BlendType=G2Blend and Extend=Yes (OCCT's rolling ball is G1;
+//! a G2 blend is not implemented there yet), BlendType other than Arc/G2Blend, and
+//! ChamferSrf of non-planar surfaces, Extend and
 //! Split, say "not implemented yet".
 use super::{App, Changed};
 use crate::document::{Document, Geometry};
@@ -70,7 +77,8 @@ fn unit(a: P3) -> P3 {
     mul(a, 1.0 / norm(a))
 }
 
-/// Sticky options between runs. OURS: Radius 1, Distances 1,1, Trim=Yes.
+/// Sticky options between runs. OURS: Radius 1, Distances 1,1, Trim=Yes,
+/// BlendType=Arc, Extend=No.
 #[derive(Clone, Debug)]
 pub(super) struct Sticky {
     pub radius: f64,
@@ -78,6 +86,10 @@ pub(super) struct Sticky {
     pub trim: bool,
     /// FilletSrf Join=Yes: the trimmed inputs and the fillet become one polysurface.
     pub join: bool,
+    /// BlendType: false is Arc (the circular G1 section), true is G2Blend.
+    pub blend_g2: bool,
+    /// Extend (FilletSrf only): extend the fillet to the longer input's edges.
+    pub extend: bool,
 }
 
 impl Default for Sticky {
@@ -87,6 +99,8 @@ impl Default for Sticky {
             distances: [1.0, 1.0],
             trim: true,
             join: false,
+            blend_g2: false,
+            extend: false,
         }
     }
 }
@@ -195,10 +209,32 @@ pub(super) fn face_of(what: &str, name: &str, a: &Value) -> Result<Face, String>
     Ok(face)
 }
 
+/// A FilletSrf cut: radius, section kind and end behaviour.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FilletCut {
+    pub radius: f64,
+    /// BlendType=G2Blend (quintic G2 section) instead of BlendType=Arc.
+    pub g2: bool,
+    /// Extend=Yes: span the union of the contact spans, not only their overlap.
+    pub extend: bool,
+}
+
+impl FilletCut {
+    /// The default Arc fillet of this radius (Extend=No).
+    #[cfg(test)]
+    pub(super) fn arc(radius: f64) -> Self {
+        Self {
+            radius,
+            g2: false,
+            extend: false,
+        }
+    }
+}
+
 /// What the corner gets.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Cut {
-    Fillet(f64),
+    Fillet(FilletCut),
     Chamfer(f64, f64),
 }
 
@@ -374,12 +410,18 @@ pub(super) fn corner(
     if theta <= 1e-9 || std::f64::consts::PI - theta <= 1e-9 {
         return fail("the surfaces are tangent, so they make no corner");
     }
-    let (s1, s2, size) = match cut {
-        Cut::Fillet(r) => {
-            let s = r / (theta / 2.0).tan();
-            (s, s, format!("the radius {}", g(r)))
+    let (s1, s2, size, g2, extend) = match cut {
+        Cut::Fillet(f) => {
+            let s = f.radius / (theta / 2.0).tan();
+            (s, s, format!("the radius {}", g(f.radius)), f.g2, f.extend)
         }
-        Cut::Chamfer(d1, d2) => (d1, d2, format!("the distances {},{}", g(d1), g(d2))),
+        Cut::Chamfer(d1, d2) => (
+            d1,
+            d2,
+            format!("the distances {},{}", g(d1), g(d2)),
+            false,
+            false,
+        ),
     };
     let (t1, t2) = (add(l0, mul(a1, s1)), add(l0, mul(a2, s2)));
     let too_big = || {
@@ -395,28 +437,98 @@ pub(super) fn corner(
     let Some((lo2, hi2)) = span(b, t2, d).map_err(w)? else {
         return too_big();
     };
-    let (lo, hi) = (lo1.max(lo2), hi1.min(hi2));
-    if hi - lo <= 1e-9 * a.size().max(b.size()) {
+    // The contact spans must overlap along the corner; Extend=No (the natural
+    // end) stops the fillet there, Extend=Yes runs it to the union of the spans
+    // (the longer input's edges).
+    let (olo, ohi) = (lo1.max(lo2), hi1.min(hi2));
+    if ohi - olo <= 1e-9 * a.size().max(b.size()) {
         return fail("the surfaces do not overlap along the corner");
     }
+    let (lo, hi) = if extend {
+        (lo1.min(lo2), hi1.max(hi2))
+    } else {
+        (olo, ohi)
+    };
     let at = |p: P3, t: f64| add(p, mul(d, t));
     let face = match cut {
         Cut::Chamfer(..) => polyline_face(vec![at(t1, lo), at(t2, lo), at(t2, hi), at(t1, hi)]),
+        Cut::Fillet(_) if g2 => {
+            // BlendType=G2Blend: the exact quintic section of
+            // `pure_core::surface_fillet::g2_section` through the same contacts,
+            // swept along `d` -- ONE polynomial degree-5 face, never facets.
+            let section =
+                narwhal_pure_core::surface_fillet::g2_section(at(t1, lo), at(l0, lo), at(t2, lo))
+                    .map_err(|_| {
+                    format!("{what}: the corner makes no G2 section. Nothing was changed.")
+                })?;
+            let row = |t: f64| -> Vec<P3> {
+                section
+                    .control
+                    .iter()
+                    .map(|p| add(*p, mul(d, t - lo)))
+                    .collect()
+            };
+            let edge = |p: Vec<P3>, wts: Vec<f64>, k: Vec<f64>, degree: u32| {
+                json!({"degree": degree, "poles": p,
+                    "weights": wts, "knots": k, "periodic": false})
+            };
+            let flat5 = narwhal_pure_core::surface_fillet::QuinticSection::FLAT_KNOTS.to_vec();
+            let ones6 = vec![1.0; 6];
+            let edges = vec![
+                edge(row(lo), ones6.clone(), flat5.clone(), 5),
+                edge(
+                    vec![at(t2, lo), at(t2, hi)],
+                    vec![1.0, 1.0],
+                    vec![lo, hi],
+                    1,
+                ),
+                edge(row(hi), ones6.clone(), flat5, 5),
+                edge(
+                    vec![at(t1, lo), at(t1, hi)],
+                    vec![1.0, 1.0],
+                    vec![lo, hi],
+                    1,
+                ),
+            ];
+            let poles: Vec<Vec<P3>> = row(lo)
+                .into_iter()
+                .zip(row(hi))
+                .map(|(p, q)| vec![p, q])
+                .collect();
+            let weights: Vec<Vec<f64>> = ones6.iter().map(|x| vec![*x, *x]).collect();
+            json!({"kind": "brep_data", "data": {"edges": edges, "faces": [{
+                "surface": {"degree_u": 5, "degree_v": 1, "poles": poles, "weights": weights,
+                    "knots_u": narwhal_pure_core::surface_fillet::QuinticSection::FLAT_KNOTS,
+                    "knots_v": [lo, hi]},
+                "reversed": false,
+                "loops": [{"outer": true,
+                    "trims": [[0, false], [1, false], [2, true], [3, true]]}]}]}})
+        }
         Cut::Fillet(_) => {
             // The arc t1 -> t2 about the ball centre: its tangents meet on L, weight
             // cos(half the arc angle) = sin(theta / 2).
             let wm = (theta / 2.0).sin();
             let arc = |t: f64| vec![at(t1, t), at(l0, t), at(t2, t)];
-            let edge = |p: Vec<P3>, wts: Vec<f64>, k: Vec<f64>| {
-                json!({"degree": if p.len() == 3 { 2 } else { 1 }, "poles": p,
+            let edge = |p: Vec<P3>, wts: Vec<f64>, k: Vec<f64>, degree: u32| {
+                json!({"degree": degree, "poles": p,
                     "weights": wts, "knots": k, "periodic": false})
             };
             let arcw = vec![1.0, wm, 1.0];
             let edges = vec![
-                edge(arc(lo), arcw.clone(), vec![0.0, 0.0, 1.0, 1.0]),
-                edge(vec![at(t2, lo), at(t2, hi)], vec![1.0, 1.0], vec![lo, hi]),
-                edge(arc(hi), arcw.clone(), vec![0.0, 0.0, 1.0, 1.0]),
-                edge(vec![at(t1, lo), at(t1, hi)], vec![1.0, 1.0], vec![lo, hi]),
+                edge(arc(lo), arcw.clone(), vec![0.0, 0.0, 1.0, 1.0], 2),
+                edge(
+                    vec![at(t2, lo), at(t2, hi)],
+                    vec![1.0, 1.0],
+                    vec![lo, hi],
+                    1,
+                ),
+                edge(arc(hi), arcw.clone(), vec![0.0, 0.0, 1.0, 1.0], 2),
+                edge(
+                    vec![at(t1, lo), at(t1, hi)],
+                    vec![1.0, 1.0],
+                    vec![lo, hi],
+                    1,
+                ),
             ];
             let poles: Vec<Vec<P3>> = arc(lo)
                 .into_iter()
@@ -432,8 +544,10 @@ pub(super) fn corner(
                     "trims": [[0, false], [1, false], [2, true], [3, true]]}]}]}})
         }
     };
-    let k1 = notch(a, t1, a1, d, lo, hi);
-    let k2 = notch(b, t2, a2, d, lo, hi);
+    // Each input is cut only where the new face lies on it: the fillet span
+    // clipped to that surface's own contact span (they agree when Extend=No).
+    let k1 = notch(a, t1, a1, d, lo.max(lo1), hi.min(hi1));
+    let k2 = notch(b, t2, a2, d, lo.max(lo2), hi.min(hi2));
     if k1.len() < 3 || k2.len() < 3 {
         return too_big();
     }
@@ -557,10 +671,14 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
                 .ok_or(format!("{what}: Radius must be a positive number"))?
         }
         ("FilletSrf", "blendtype") => match val.map(str::to_ascii_lowercase).as_deref() {
-            Some("arc") | None => {}
+            Some("arc") => s.blend_g2 = false,
+            Some("g2" | "g2blend") => s.blend_g2 = true,
+            // A bare BlendType toggles the kind, like the other toggles.
+            None => s.blend_g2 = !s.blend_g2,
             Some(o) => return Err(format!("{what}: BlendType={o} is not implemented yet")),
         },
         ("FilletSrf", "join") => s.join = yes_no(val, s.join)?,
+        ("FilletSrf", "extend") => s.extend = yes_no(val, s.extend)?,
         ("ChamferSrf", "distances" | "distance") => {
             let v: Option<Vec<f64>> =
                 val.and_then(|v| v.split(',').map(|x| positive(x.trim())).collect());
@@ -574,7 +692,7 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
                 }
             }
         }
-        (_, "extend") | ("ChamferSrf", "split") => {
+        ("ChamferSrf", "extend") | ("ChamferSrf", "split") => {
             if yes_no(val, false)? {
                 return Err(format!("{what}: {key}=Yes is not implemented yet"));
             }
@@ -590,10 +708,12 @@ pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
     let yn = |b: bool| if b { "Yes" } else { "No" };
     let opts = if what == "FilletSrf" {
         format!(
-            "Radius={}  Trim={}  Join={}  Extend=No  BlendType=Arc",
+            "Radius={}  Trim={}  Join={}  Extend={}  BlendType={}",
             g(s.radius),
             yn(s.trim),
-            yn(s.join)
+            yn(s.join),
+            yn(s.extend),
+            if s.blend_g2 { "G2Blend" } else { "Arc" }
         )
     } else {
         format!(
@@ -746,6 +866,14 @@ impl App {
         let s = self.shapec_srf_sticky();
         let planar = picks.iter().all(|(n, _)| doc_face(doc, what, n).is_ok());
         if what == "FilletSrf" && (s.join || !planar) {
+            // OURS: OCCT's rolling ball is G1 and has no extension; the planar route alone
+            // builds G2Blend and Extend=Yes.
+            if s.blend_g2 || s.extend {
+                return self.shapec_hole_end(format!(
+                    "{what}: BlendType=G2Blend and Extend=Yes are not implemented yet for curved \
+                     surfaces or with Join=Yes. Nothing was changed."
+                ));
+            }
             let sources = (|| -> Result<[(String, crate::exact::Source, P3); 2], String> {
                 let f = |k: usize| -> Result<(String, crate::exact::Source, P3), String> {
                     let (n, p) = &picks[k];
@@ -779,7 +907,11 @@ impl App {
             Err(e) => return self.shapec_hole_end(e),
         };
         let cut = if what == "FilletSrf" {
-            Cut::Fillet(s.radius)
+            Cut::Fillet(FilletCut {
+                radius: s.radius,
+                g2: s.blend_g2,
+                extend: s.extend,
+            })
         } else {
             Cut::Chamfer(s.distances[0], s.distances[1])
         };
@@ -833,7 +965,7 @@ mod pure_tests {
             [5., 5., 0.],
             &w,
             [0., 5., 5.],
-            Cut::Fillet(2.0),
+            Cut::Fillet(FilletCut::arc(2.0)),
         )
         .unwrap();
         let s = &r.face["data"]["faces"][0]["surface"];
@@ -868,7 +1000,7 @@ mod pure_tests {
             [8., 5., 0.],
             &w,
             [4. * c, 5., 4. * s],
-            Cut::Fillet(2.0),
+            Cut::Fillet(FilletCut::arc(2.0)),
         )
         .unwrap();
         let poles: Vec<Vec<P3>> =
@@ -904,7 +1036,7 @@ mod pure_tests {
                 [px, 5., 0.],
                 &w,
                 [0., 5., pz],
-                Cut::Fillet(1.0),
+                Cut::Fillet(FilletCut::arc(1.0)),
             )
             .unwrap();
             let p: Vec<Vec<P3>> =
@@ -967,7 +1099,7 @@ mod pure_tests {
                     || (norm(sub(a, q)) < 1e-9 && norm(sub(b, p)) < 1e-9)
             })
         };
-        for cut in [Cut::Fillet(2.0), Cut::Chamfer(2.0, 3.0)] {
+        for cut in [Cut::Fillet(FilletCut::arc(2.0)), Cut::Chamfer(2.0, 3.0)] {
             let r = corner("T", &f, [5., 5., 0.], &w, [0., 2., 5.], cut).unwrap();
             let k0: Vec<P3> =
                 serde_json::from_value(r.trimmed[0]["loops"][0][0]["points"].clone()).unwrap();
@@ -1003,7 +1135,7 @@ mod pure_tests {
             [5., 5., 0.],
             &w,
             [0., 5., 5.],
-            Cut::Fillet(20.0),
+            Cut::Fillet(FilletCut::arc(20.0)),
         )
         .unwrap_err();
         assert!(e.contains("too large"), "{e}");
@@ -1014,7 +1146,7 @@ mod pure_tests {
             [5., 5., 0.],
             &g2,
             [5., 5., 5.],
-            Cut::Fillet(1.0),
+            Cut::Fillet(FilletCut::arc(1.0)),
         )
         .unwrap_err();
         assert!(e.contains("parallel"), "{e}");
@@ -1023,17 +1155,102 @@ mod pure_tests {
         let mut s = Sticky::default();
         option("FilletSrf", "Join=Yes", &mut s).unwrap();
         assert!(s.join);
-        assert!(option("FilletSrf", "BlendType=G2", &mut s)
+        // BlendType selects the section kind; G2/G2Blend set the G2 section,
+        // anything else still refuses by name.
+        option("FilletSrf", "BlendType=G2", &mut s).unwrap();
+        assert!(s.blend_g2);
+        option("FilletSrf", "BlendType=G2Blend", &mut s).unwrap();
+        assert!(s.blend_g2);
+        option("FilletSrf", "BlendType=Arc", &mut s).unwrap();
+        assert!(!s.blend_g2);
+        assert!(option("FilletSrf", "BlendType=Deformable", &mut s)
+            .unwrap_err()
+            .contains("not implemented yet"));
+        // Extend works for FilletSrf; ChamferSrf Extend and Split still refuse.
+        option("FilletSrf", "Extend=Yes", &mut s).unwrap();
+        assert!(s.extend);
+        assert!(option("ChamferSrf", "Extend=Yes", &mut s)
             .unwrap_err()
             .contains("not implemented yet"));
         assert!(option("ChamferSrf", "Split=Yes", &mut s)
             .unwrap_err()
             .contains("not implemented yet"));
+        // The prompt shows the actual sticky values, not hardcoded ones.
+        option("FilletSrf", "BlendType=G2Blend", &mut s).unwrap();
+        let shown = prompt("FilletSrf", 0, &s);
+        assert!(shown.contains("Extend=Yes"), "{shown}");
+        assert!(shown.contains("BlendType=G2Blend"), "{shown}");
         option("ChamferSrf", "Distances=2,3", &mut s).unwrap();
         assert_eq!(s.distances, [2.0, 3.0]);
         option("FilletSrf", "Radius 2.5", &mut s).unwrap();
         option("FilletSrf", "Trim=No", &mut s).unwrap();
         assert_eq!((s.radius, s.trim), (2.5, false));
+    }
+
+    /// BlendType=G2Blend: same contacts as the arc (setback 2), but the section
+    /// poles are the quintic thirds along both contact segments.
+    #[test]
+    fn a_g2_blend_keeps_the_contacts_and_runs_in_quintic_thirds() {
+        let (f, w) = corner90();
+        let r = corner(
+            "FilletSrf",
+            &f,
+            [5., 5., 0.],
+            &w,
+            [0., 5., 5.],
+            Cut::Fillet(FilletCut {
+                radius: 2.0,
+                g2: true,
+                extend: false,
+            }),
+        )
+        .unwrap();
+        let s = &r.face["data"]["faces"][0]["surface"];
+        assert_eq!(s["degree_u"], 5);
+        let poles: Vec<Vec<P3>> = serde_json::from_value(s["poles"].clone()).unwrap();
+        assert_eq!(poles.len(), 6);
+        let expect = [
+            [2.0, 0.0, 0.0],
+            [4.0 / 3.0, 0.0, 0.0],
+            [2.0 / 3.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0 / 3.0],
+            [0.0, 0.0, 4.0 / 3.0],
+            [0.0, 0.0, 2.0],
+        ];
+        for (row, want) in poles.iter().zip(expect) {
+            assert!(norm(sub(row[0], want)) < 1e-12, "{row:?} vs {want:?}");
+            assert!(norm(sub(row[1], [want[0], 10.0, want[2]])) < 1e-12);
+        }
+        let weights: Vec<Vec<f64>> = serde_json::from_value(s["weights"].clone()).unwrap();
+        assert!(weights.iter().flatten().all(|x| *x == 1.0));
+        assert!((area(&r.trimmed[0]) - 80.0).abs() < 1e-9);
+        assert!((area(&r.trimmed[1]) - 80.0).abs() < 1e-9);
+    }
+
+    /// Extend=Yes: the fillet runs to the longer surface's far edge (y=10 here),
+    /// and each input is cut only over the span on its own surface.
+    #[test]
+    fn extend_yes_runs_to_the_longer_surface() {
+        let f = plane(&[[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]);
+        let w = plane(&[[0., 0., 0.], [0., 5., 0.], [0., 5., 10.], [0., 0., 10.]]);
+        let cut = Cut::Fillet(FilletCut {
+            radius: 2.0,
+            g2: false,
+            extend: true,
+        });
+        let r = corner("FilletSrf", &f, [5., 5., 0.], &w, [0., 2., 5.], cut).unwrap();
+        // Floor cut over its whole length (100 - 2*10), wall over its (50 - 2*5).
+        assert!((area(&r.trimmed[0]) - 80.0).abs() < 1e-9);
+        assert!((area(&r.trimmed[1]) - 40.0).abs() < 1e-9);
+        // The fillet face ends at the floor's far edge, y=10.
+        let poles: Vec<Vec<P3>> =
+            serde_json::from_value(r.face["data"]["faces"][0]["surface"]["poles"].clone()).unwrap();
+        assert!(norm(sub(poles[0][1], [2.0, 10.0, 0.0])) < 1e-9, "{poles:?}");
+        assert!(norm(sub(poles[2][0], [0.0, 0.0, 2.0])) < 1e-9);
+        // Contact spans that do not overlap at all still refuse, even extended.
+        let far = plane(&[[0., 20., 0.], [0., 30., 0.], [0., 30., 10.], [0., 20., 10.]]);
+        let e = corner("FilletSrf", &f, [5., 5., 0.], &far, [0., 25., 5.], cut).unwrap_err();
+        assert!(e.contains("do not overlap"), "{e}");
     }
 
     #[test]
@@ -1171,6 +1388,86 @@ mod app_tests {
         assert!((area(&objs[2].geometry) - 5.0 * std::f64::consts::PI).abs() < 1e-7);
     }
 
+    /// BlendType=G2Blend: ONE exact quintic face (not a cylinder), the same
+    /// contact setbacks and trimmed areas as the arc; its area is the exact
+    /// quintic section length times the span, integrated here independently.
+    #[test]
+    fn a_g2_blend_is_one_exact_quintic_face() {
+        let mut a = setup();
+        typed(
+            &mut a,
+            "FilletSrf\nRadius=2\nBlendType=G2Blend\n5,5,0\n0,5,5\n",
+        );
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let fillet = &objs[2].geometry;
+        let k = kinds(fillet);
+        assert_eq!(k.iter().sum::<u64>(), 1, "one face: {k:?}");
+        assert_eq!(k[1], 0, "a G2 blend is not a CYLINDER: {k:?}");
+        let section = narwhal_pure_core::surface_fillet::g2_section(
+            [2.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, 0.0, 2.0],
+        )
+        .unwrap();
+        // Simpson integration of |c'(t)| over the section, times the span 10.
+        let steps = 2000usize;
+        let mut length = 0.0f64;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let d = section.derivative(t);
+            let speed = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let weight = if i == 0 || i == steps {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            length += weight * speed;
+        }
+        length /= 3.0 * steps as f64;
+        assert!(
+            (area(fillet) - 10.0 * length).abs() < 1e-4,
+            "kernel area {} vs quintic {}",
+            area(fillet),
+            10.0 * length
+        );
+        assert!((area(&objs[0].geometry) - 80.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 80.0).abs() < 1e-7);
+    }
+
+    /// Extend=Yes on unequal surfaces: the fillet runs the floor's whole length
+    /// (area 10 pi), the floor is cut over that span (80), the wall over its own (40).
+    #[test]
+    fn extend_yes_extends_the_fillet_to_the_longer_surface() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, FLOOR);
+        solid(
+            &mut a,
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,5,0],[0,5,10],[0,0,10],[0,0,0]]}]]}"#,
+        );
+        typed(&mut a, "FilletSrf\nRadius=2\nExtend=Yes\n5,5,0\n0,2,5\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(&objs[0].geometry) - 80.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 40.0).abs() < 1e-7);
+        assert!((area(&objs[2].geometry) - 10.0 * std::f64::consts::PI).abs() < 1e-7);
+    }
+
+    /// Trim=No keeps both FilletSrf inputs whole (100 each) and adds the fillet.
+    #[test]
+    fn fillet_trim_no_keeps_both_inputs_whole() {
+        let mut a = setup();
+        typed(&mut a, "FilletSrf\nTrim=No\nRadius=2\n5,5,0\n0,5,5\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(&objs[0].geometry) - 100.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 100.0).abs() < 1e-7);
+        assert!((area(&objs[2].geometry) - 10.0 * std::f64::consts::PI).abs() < 1e-7);
+    }
+
     /// Radius 20 is refused by name: the document is unchanged, no Undo record.
     #[test]
     fn an_oversize_radius_changes_nothing() {
@@ -1259,6 +1556,32 @@ mod app_tests {
         assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
         assert!((area(&objs[0].geometry) - 400.0).abs() < 1e-6);
         assert_eq!(kinds(&objs[2].geometry)[4], 1);
+    }
+
+    /// The OCCT route (a curved pair) builds only the G1 rolling-ball blend: Extend=Yes and
+    /// BlendType=G2Blend, which only the planar route builds, are refused by name there and
+    /// nothing changes.
+    #[test]
+    fn fillet_srf_of_a_curved_pair_refuses_g2_and_extend() {
+        for opt in ["Extend=Yes", "BlendType=G2Blend"] {
+            let mut a = app();
+            a.ensure_authority().unwrap();
+            solid(&mut a, BIG_FLOOR);
+            solid(&mut a, &cylinder_wall());
+            let n = undos(&a);
+            typed(&mut a, &format!("FilletSrf\nRadius=1\n{opt}\n8,8,0\n0,3,6\n"));
+            assert!(
+                a.hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .any(|l| l.contains("not implemented yet for curved surfaces")),
+                "{opt}: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!(a.scene.doc.objects.len(), 2, "{opt}: nothing changed");
+            assert_eq!(undos(&a), n, "{opt}: no Undo record");
+        }
     }
 
     /// Join=Yes: the two trimmed planes and the CYLINDER fillet are ONE polysurface
