@@ -1115,7 +1115,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 300] = [
+pub const HOST_RUN_COMMANDS: [&str; 303] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1309,6 +1309,9 @@ pub const HOST_RUN_COMMANDS: [&str; 300] = [
     "MoveUVN",
     "SetPt",
     "Fair",
+    "ModifyRadius",
+    "AlignProfiles",
+    "SoftEditCrv",
     "Bend",
     "Ribbon",
     "Taper",
@@ -1478,7 +1481,7 @@ pub const HOST_CHROME_KEYS: [&str; 33] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 295] = [
+pub const HOST_DISPATCH_KEYS: [&str; 296] = [
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1757,6 +1760,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 295] = [
     "stretch",
     "blendcrv",
     "fair",
+    "softeditcrv",
     "ribbon",
     "getdocumentusertext",
     "getusertext",
