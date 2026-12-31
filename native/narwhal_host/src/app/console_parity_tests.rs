@@ -219,6 +219,11 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ShrinkTrimmedSrf" | "ShrinkTrimmedSrfToEdge" => {
                 "'Line1' is not a surface or polysurface; not changed"
             }
+            "ExtrudeMesh" => "'Line1' is not a mesh; nothing changed",
+            "MeshRepair" => "'Line1' is not a mesh; not changed",
+            "MeshIntersect" => "select two or more meshes; nothing added",
+            "ConvertDots" => "select text dots; nothing changed",
+            "SelBoundary" => "the boundary curve is not closed",
             "RefreshShade" => "Refreshed the shading of 1 object",
             "MoveTargetToObjects" => "View target moved to 2.5,0,0",
             "Group" => "Grouped 1 objects as Group01",

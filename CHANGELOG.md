@@ -9,6 +9,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.
 - **FlatShade:** toggle faceted lighting in the active viewport, from the View menu or the viewport menu (display only).
 - **New solid and surface commands:** Inset (an exact inner face on a planar face, with Depth), SolidRepair (sews small gaps between faces and reports what closed), ReplaceEdge (a surface edge becomes a curve lying on the surface) and ModelBasePoint (the document's base point, saved with it).
+- **Mesh tools:** ExtrudeMesh (an open mesh extruded into a closed mesh), MeshIntersect (polylines where meshes cross) and MeshRepair (degenerate faces, normals, holes and unused vertices, each step reported), under Mesh > Mesh Edit.
+- **SelBoundary:** select the objects inside a closed planar curve as seen in the active viewport (points, curves and meshes).
+- **ConvertDots:** turn text dots into points or text objects.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).

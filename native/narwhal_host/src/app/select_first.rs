@@ -53,6 +53,12 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("TriangulateMesh", "Select meshes to triangulate:"),
     // OURS prompt (#1386).
     ("SplitDisjointMesh", "Select meshes to split:"),
+    // OURS prompts (#1743, #1745, #1748, #1754, #1728).
+    ("ExtrudeMesh", "Select a mesh to extrude:"),
+    ("MeshIntersect", "Select meshes to intersect:"),
+    ("MeshRepair", "Select meshes to repair:"),
+    ("ConvertDots", "Select text dots to convert:"),
+    ("SelBoundary", "Select a closed planar boundary curve:"),
     // OURS prompt (#1373).
     (
         "ShrinkTrimmedSrf",
