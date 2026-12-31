@@ -754,6 +754,16 @@ extern "C" uint8_t* nhd_testing_mesh_set_normals(const uint8_t* bytes, size_t n,
     });
     return r;
 }
+// Test support: the mesh with single-precision vertices only, as older files store it.
+extern "C" uint8_t* nhd_testing_mesh_single(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        m->DestroyDoublePrecisionVertices();
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
 // Test support: a mesh's stored vertex normals (u32 count, 3 f64 each) and n-gon outlines (u32
 // count, a counted u32 list each).
 extern "C" uint8_t* nhd_testing_mesh_normals(const uint8_t* bytes, size_t n, size_t* size, char** error) {

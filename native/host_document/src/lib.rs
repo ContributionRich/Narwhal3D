@@ -3008,6 +3008,28 @@ impl Document {
         }
     }
 
+    /// The exact archive of a mesh object offset to `points`, its normals recomputed. With
+    /// `shell`, a copy of every vertex (all its data) is appended first, so `points` names
+    /// twice as many places, and the faces become `shell`. Additive (narwhal_host
+    /// OffsetMesh, #1742).
+    pub fn mesh_archive_offset(
+        &self,
+        id: Id,
+        points: &[[f64; 3]],
+        shell: Option<&[[u32; 4]]>,
+    ) -> Result<Arc<[u8]>> {
+        let bytes = self.geometry_archive(id)?;
+        let Some(faces) = shell else {
+            return rebuilt_normals(ffi::mesh_move_vertices(&bytes, points)?);
+        };
+        let copies: Vec<u32> = (0..points.len() as u32 / 2).collect();
+        let two = ffi::mesh_copy_vertices(&bytes, &copies)?;
+        rebuilt_normals(ffi::mesh_set_faces(
+            &ffi::mesh_move_vertices(&two, points)?,
+            faces,
+        )?)
+    }
+
     /// The exact archives of a mesh object cut into `count` meshes, `piece` naming the one
     /// each face goes to. Faces and vertices keep their order and place, with their normals,
     /// colours, texture data and n-gons; the geometry's user text goes to every piece. A
@@ -3479,6 +3501,10 @@ pub mod testing {
     /// A mesh archive with these vertex normals stored, one per vertex.
     pub fn mesh_set_normals(mesh: &[u8], normals: &[[f64; 3]]) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_mesh_set_normals(mesh, normals)?.into())
+    }
+    /// A mesh archive with single-precision vertices only, as older files store it.
+    pub fn mesh_single(mesh: &[u8]) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_mesh_single(mesh)?.into())
     }
     /// A mesh archive with the colour (i, 0, 0) and the texture coordinate (i, 2 i) at
     /// vertex i.

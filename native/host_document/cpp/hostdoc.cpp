@@ -1327,14 +1327,18 @@ uint8_t* nhd_mesh_set_faces_v1(const uint8_t* bytes, size_t n, const uint32_t* f
 }
 
 // The mesh with its vertices moved to `points` (3 f64 each, one per vertex), in single and
-// double precision as the mesh stores them. Faces, normals, colours, texture data and n-gons
-// stay as they are.
+// double precision as the mesh stores them. A mesh with single-precision vertices only gets
+// double-precision ones too when a place needs them. Faces, normals, colours, texture data and
+// n-gons stay as they are.
 uint8_t* nhd_mesh_move_vertices_v1(const uint8_t* bytes, size_t n, const double* points, size_t count,
                                    size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
         if (count != static_cast<size_t>(m->VertexCount())) throw std::runtime_error("one place per vertex is needed");
+        const auto rounds = [](double x) { return static_cast<double>(static_cast<float>(x)) != x; };
+        if (!m->HasDoublePrecisionVertices() && std::any_of(points, points + 3 * count, rounds))
+            m->UpdateDoublePrecisionVertices();
         for (size_t i = 0; i < count; ++i) {
             const ON_3dPoint p(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
             if (!p.IsValid()) throw std::runtime_error("a vertex cannot go there");

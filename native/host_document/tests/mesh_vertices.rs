@@ -121,3 +121,51 @@ fn far_vertices_keep_double_precision_through_a_move_save_and_reopen() {
         );
     }
 }
+
+/// A mesh read with single-precision vertices only (as older files store it) holds the
+/// places it is moved or offset to in double precision, to the last bit; one moved to places
+/// that floats hold stays as it was stored.
+#[test]
+fn a_single_precision_mesh_takes_double_precision_places() {
+    if !require_opennurbs() {
+        return;
+    }
+    let single = testing::mesh_single(&build::mesh(&POINTS, &FACES).unwrap()).unwrap();
+    let (doc, id) = with(single.clone());
+    let third = POINTS.map(|p| [p[0] / 3.0, p[1] / 3.0, 0.1]);
+    for out in [
+        doc.mesh_archive_with_vertices(id, &third).unwrap(),
+        doc.mesh_archive_offset(id, &third, None).unwrap(),
+    ] {
+        let (moved, id) = with(out);
+        assert_eq!(
+            moved.mesh_faces(id).unwrap(),
+            (third.to_vec(), FACES.to_vec())
+        );
+    }
+    let same = doc.mesh_archive_with_vertices(id, &POINTS).unwrap();
+    assert_eq!(same, single);
+}
+
+/// OffsetMesh (#1742): the copy of vertex k (index 4 + k) has its colour and texture
+/// coordinates, the places and faces are the given ones, and the normals fit them.
+#[test]
+fn an_offset_shell_copies_every_vertex_with_its_data() {
+    if !require_opennurbs() {
+        return;
+    }
+    let bytes = testing::mesh_painted(&build::mesh(&POINTS, &FACES).unwrap()).unwrap();
+    let (doc, id) = with(bytes.clone());
+    let up = POINTS.map(|p| [p[0], p[1], 0.1]);
+    let points = [up, POINTS].concat();
+    let faces = [[0, 1, 2, 3], [4, 7, 6, 5]];
+    let out = doc.mesh_archive_offset(id, &points, Some(&faces)).unwrap();
+    let (colours, texture) = testing::mesh_paint(&bytes).unwrap();
+    let twice = (colours.repeat(2), texture.repeat(2));
+    assert_eq!(testing::mesh_paint(&out).unwrap(), twice);
+    let normals = testing::mesh_normals(&out).unwrap().vertices;
+    assert_eq!(normals[..4], [[0., 0., 1.]; 4]);
+    assert_eq!(normals[4..], [[0., 0., -1.]; 4]);
+    let (made, id) = with(out);
+    assert_eq!(made.mesh_faces(id).unwrap(), (points, faces.to_vec()));
+}

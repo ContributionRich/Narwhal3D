@@ -358,6 +358,8 @@ pub struct App {
     mesh_extract: curves1::MeshExtractOptions,
     /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
     mesh_collapse: curves1::mesh_collapse::Options,
+    /// OffsetMesh: the options used last.
+    offset_mesh: curves1::offset_mesh::Options,
     /// MeshBoolean* DeleteInput, sticky for the session (parity B36).
     mesh_bool_delete: bool,
     /// PlanarDifference / PlanarIntersection DeleteInput, sticky for the session (B36).
@@ -1495,6 +1497,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Ribbon",
     "Taper",
     "OffsetMultiple",
+    "OffsetMesh",
     "Stretch",
     "DeleteSubCrv",
     "InsertLineIntoCrv",
@@ -2109,6 +2112,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "bend",
     "taper",
     "offsetmultiple",
+    "offsetmesh",
     "stretch",
     "blendcrv",
     "fair",
@@ -2655,6 +2659,7 @@ impl App {
             center_mark_options: Default::default(),
             mesh_extract: Default::default(),
             mesh_collapse: Default::default(),
+            offset_mesh: Default::default(),
             mesh_bool_delete: true,
             planar_delete_input: true,
             offsets_last: None,

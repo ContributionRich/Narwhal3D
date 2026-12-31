@@ -567,3 +567,5 @@ edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByAspectRatio;
 edit +MeshBox1;Unweld;
 edit Import $DIR/pair.obj >> UnweldEdge;@0.5,0.5,0;
 edit Import $DIR/seam.obj >> WeldEdge;@0.5,0.5,0;
+edit +MeshBox1;OffsetMesh;0.5;
+edit +MeshBox1;OffsetMesh;Solid=Yes;BothSides=Yes;DeleteInput=Yes;

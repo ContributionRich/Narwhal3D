@@ -269,6 +269,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_testing_mesh_single(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_add_triangles_v1(
             bytes: *const u8,
             n: usize,
@@ -928,6 +934,9 @@ mod imp {
             normals.len()
         ))
     }
+    pub fn testing_mesh_single(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_single(bytes.as_ptr(), bytes.len()))
+    }
     pub fn mesh_add_triangles(
         bytes: &[u8],
         vertices: usize,
@@ -1351,6 +1360,9 @@ mod imp {
         no()
     }
     pub fn testing_mesh_set_normals(_: &[u8], _: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_single(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_add_triangles(_: &[u8], _: usize, _: &[[u32; 3]]) -> Result<Vec<u8>, Error> {
