@@ -119,6 +119,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SelAnnotationStyle, SetCurrentAnnotationStyle, AddNgonsToMesh and DeleteMeshNgons (native host):** select the texts, dimensions and leaders of a named annotation style; choose the style new annotations use; group the connected coplanar faces of meshes into n-gons, or remove the n-gons, with faces and vertices unchanged.
 - **SelDim, SelDot and SelHatch (native host):** select every visible, unlocked dimension, text dot or hatch; what was selected stays selected (#1733, #1734, #1735).
 - **SelVolumeObject (native host):** selects the objects completely inside a closed surface or polysurface. Every object is decided on its exact geometry; what touches the boundary from inside counts as inside, and objects without an exact form are left out by name.
+- **Dashed linetypes and print widths in the viewports:** curves draw their linetype pattern (by layer, by parent or their own, as set in Properties), with dashes measured along the curve on screen so they stay put while you pan and zoom. `LinetypeDisplay` turns dashes off and on, and `PrintDisplay` (State=On/Off/Toggle, Thickness) draws print widths. Both are display only, record no Undo step and are saved with the file. The PrintDisplay Color option is not implemented yet.
 
 ## 0.5.1
 

@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! LinetypeDisplay / PrintDisplay through the real host (#1787, #1788).
+use super::super::tests::{app, last, typed};
+use super::*;
+
+/// A host with one line on a dashed linetype of its own (by object, as SetLinetype in
+/// Properties makes it), and the line's owner.
+fn dashed_line() -> (App, hd::Id, u32) {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+    let auth = a.history.authority.as_mut().unwrap();
+    let id = *auth.doc.object_ids().last().unwrap();
+    let mut tx = auth.doc.begin("linetype fixture");
+    let lt = tx
+        .add_linetype("Dashed", vec![(2.0, true), (1.0, false)])
+        .unwrap();
+    tx.commit();
+    auth.set_object_linetype(&[id], hd::SOURCE_OBJECT, lt)
+        .unwrap();
+    a.sync();
+    let owner = a
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == id.0)
+        .unwrap() as u32;
+    (a, id, owner)
+}
+
+fn style(a: &App, owner: u32) -> OwnerStyle {
+    a.scene.wire_styles.of(owner)
+}
+
+#[test]
+fn a_dashed_curve_draws_dashed_and_solid_with_linetypes_off() {
+    let (mut a, _, owner) = dashed_line();
+    let st = style(&a, owner);
+    assert!(st.pattern > 0, "the dashed line draws its pattern");
+    let p = &a.scene.wire_styles.patterns[st.pattern as usize - 1];
+    assert!((p[0] as f64 - 2.0 * lt::PX_PER_MM).abs() < 1e-3, "{p:?}");
+    typed(&mut a, "LinetypeDisplay\n");
+    assert_eq!(style(&a, owner).pattern, 0, "{}", last(&a));
+    assert!(last(&a).contains("Linetype display off"), "{}", last(&a));
+    typed(&mut a, "LinetypeDisplay\n");
+    assert!(style(&a, owner).pattern > 0, "{}", last(&a));
+    typed(&mut a, "LinetypeDisplay State=Off\n");
+    assert_eq!(style(&a, owner).pattern, 0);
+}
+
+#[test]
+fn by_layer_and_continuous_resolve() {
+    let (mut a, id, owner) = dashed_line();
+    let auth = a.history.authority.as_mut().unwrap();
+    let layer = auth.doc.object(id).unwrap().attributes.layer;
+    let lt = auth.doc.linetypes()[0].id;
+    // By object Continuous: solid.
+    auth.set_object_linetype(&[id], hd::SOURCE_OBJECT, hd::Id::NIL)
+        .unwrap();
+    a.sync();
+    assert_eq!(style(&a, owner).pattern, 0);
+    // By layer, the layer dashed: dashed.
+    let auth = a.history.authority.as_mut().unwrap();
+    let mut tx = auth.doc.begin("layer linetype");
+    tx.set_layer_linetype(layer, Some(lt)).unwrap();
+    tx.commit();
+    auth.set_object_linetype(&[id], hd::SOURCE_LAYER, hd::Id::NIL)
+        .unwrap();
+    a.sync();
+    assert!(style(&a, owner).pattern > 0);
+    // By parent with no parent (a top-level object) follows its layer.
+    let auth = a.history.authority.as_mut().unwrap();
+    auth.set_object_linetype(&[id], hd::SOURCE_PARENT, hd::Id::NIL)
+        .unwrap();
+    a.sync();
+    assert!(style(&a, owner).pattern > 0);
+}
+
+#[test]
+fn print_display_widens_a_1mm_curve_and_off_restores_it() {
+    let (mut a, id, owner) = dashed_line();
+    let auth = a.history.authority.as_mut().unwrap();
+    auth.set_object_print_width(&[id], hd::SOURCE_OBJECT, 1.0)
+        .unwrap();
+    a.sync();
+    assert_eq!(style(&a, owner).half_width_px, 0.0, "off by default");
+    typed(&mut a, "PrintDisplay\n");
+    let w = style(&a, owner).half_width_px as f64;
+    assert!((w - 0.5 * lt::PX_PER_MM).abs() < 1e-3, "{w}: {}", last(&a));
+    typed(&mut a, "PrintDisplay State=On Thickness=2\n");
+    let w2 = style(&a, owner).half_width_px as f64;
+    assert!((w2 - 2.0 * w).abs() < 1e-3, "{w2}");
+    typed(&mut a, "PrintDisplay State=Off\n");
+    assert_eq!(style(&a, owner).half_width_px, 0.0);
+    // A bad option changes nothing.
+    typed(&mut a, "PrintDisplay Thickness=0\n");
+    assert!(last(&a).contains("nothing changed"), "{}", last(&a));
+    assert_eq!(style(&a, owner).half_width_px, 0.0);
+}
+
+#[test]
+fn display_toggles_record_no_undo_and_undo_keeps_them() {
+    let (mut a, _, owner) = dashed_line();
+    let doc = &a.history.authority.as_ref().unwrap().doc;
+    let state = doc.edit_state();
+    typed(&mut a, "LinetypeDisplay\n");
+    typed(&mut a, "PrintDisplay\n");
+    let doc = &a.history.authority.as_ref().unwrap().doc;
+    assert_eq!(doc.edit_state(), state, "no Undo step");
+    assert!(doc.is_modified(), "saved with the document");
+    // Undo undoes the linetype assignment and then the linetype table edit (which
+    // restores the document's tables), never the toggles.
+    typed(&mut a, "Undo\n");
+    typed(&mut a, "Undo\n");
+    assert!(
+        a.history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .linetypes()
+            .is_empty(),
+        "{}",
+        last(&a)
+    );
+    let t = a.history.authority.as_ref().unwrap().doc.display_toggles();
+    assert!(!t.linetypes && t.print_widths, "{t:?}");
+    assert_eq!(style(&a, owner).pattern, 0);
+}
+
+#[test]
+fn the_toggles_survive_save_and_reopen() {
+    let d = std::env::temp_dir().join(format!("nw-ltdisplay-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    for name in ["t.3dm", "t.narwhal"] {
+        let (mut a, ..) = dashed_line();
+        typed(&mut a, "LinetypeDisplay State=Off\n");
+        typed(&mut a, "PrintDisplay State=On Thickness=3\n");
+        let path = d.join(name);
+        typed(&mut a, &format!("SaveAs {}\n", path.display()));
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", path.display()));
+        let t = b.history.authority.as_ref().unwrap().doc.display_toggles();
+        assert!(!t.linetypes && t.print_widths, "{name}: {t:?} {}", last(&b));
+        assert_eq!(t.print_thickness, 3.0, "{name}");
+        let owner = 0;
+        assert_eq!(
+            style(&b, owner).pattern,
+            0,
+            "{name}: drawn solid after reopen"
+        );
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}

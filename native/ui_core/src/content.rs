@@ -660,6 +660,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Construction Plane and Grid", "synchronizecplanes", "Synchronize CPlanes"),
     ("View", "Construction Plane and Grid", "copycplanetoall", "Copy CPlane to All"),
     ("View", "Camera and Viewports", "isometric", "Isometric View"),
+    ("View", "Camera and Viewports", "linetypedisplay", "Linetype Display"),
+    ("View", "Camera and Viewports", "printdisplay", "Print Display"),
     ("View", "Camera and Viewports", "tiltview", "Tilt View"),
     ("View", "Camera and Viewports", "rotatecamera", "Rotate Camera"),
     ("View", "Camera and Viewports", "perspectiveangle", "Perspective Angle"),
