@@ -113,6 +113,16 @@ impl App {
     /// command on the selection (with nothing selected it cancels).
     pub(super) fn pick_for_input(&mut self, line: &str) -> Changed {
         let text = line.trim();
+        let cmd = self
+            .pick_for
+            .as_ref()
+            .map(|(c, _)| c.clone())
+            .unwrap_or_default();
+        if !text.is_empty() && super::mesh_bool::is_option_word(&cmd, text) {
+            self.mesh_bool_prompt_option(text);
+            self.sync();
+            return redraw();
+        }
         if !text.is_empty() {
             match self.object_named(text) {
                 Some((k, _)) => {

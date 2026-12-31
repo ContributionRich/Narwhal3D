@@ -339,6 +339,10 @@ pub struct App {
     mesh_extract: curves1::MeshExtractOptions,
     /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
     mesh_collapse: curves1::mesh_collapse::Options,
+    /// MeshBoolean* DeleteInput, sticky for the session (parity B36).
+    mesh_bool_delete: bool,
+    /// PlanarDifference / PlanarIntersection DeleteInput, sticky for the session (B36).
+    planar_delete_input: bool,
     /// OffsetMultiple: the distance used last.
     offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
@@ -2476,6 +2480,8 @@ impl App {
             center_mark_options: Default::default(),
             mesh_extract: Default::default(),
             mesh_collapse: Default::default(),
+            mesh_bool_delete: true,
+            planar_delete_input: true,
             offsets_last: None,
             crv_tool: None,
             tangent: None,

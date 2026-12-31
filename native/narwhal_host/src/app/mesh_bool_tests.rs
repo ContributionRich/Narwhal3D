@@ -417,3 +417,32 @@ fn weld_vertices_welds_a_ctrl_shift_window_of_vertices() {
     assert!(said(&a).ends_with("nothing changed"), "{}", said(&a));
     assert_eq!(steps(&a), before, "no Undo record");
 }
+
+/// Parity B36: DeleteInput is remembered for the next run, and it can be typed at the
+/// selection prompt (it was read as an object name: "No object named 'DeleteInput=No'").
+#[test]
+fn delete_input_is_sticky_and_typed_at_the_selection_prompt() {
+    needs_opennurbs();
+    let mut a = app();
+    let b1 = add(&mut a, &cube([0.0; 3], [2.0; 3]));
+    let b2 = add(&mut a, &cube([1.0, 0.5, 1.0], [3.0, 2.5, 2.5]));
+    // Nothing selected: the prompt asks; the option is typed there.
+    typed(&mut a, "MeshBooleanUnion\nDeleteInput=No\n");
+    assert!(!said(&a).contains("No object named"), "{}", said(&a));
+    select(&mut a, &[b1, b2]);
+    typed(&mut a, "\n");
+    assert_eq!(
+        ids(&a).len(),
+        3,
+        "DeleteInput=No typed at the prompt keeps the inputs"
+    );
+    typed(&mut a, "Undo\n");
+    // Next run with no option: No is remembered.
+    select(&mut a, &[b1, b2]);
+    typed(&mut a, "MeshBooleanUnion\n");
+    assert_eq!(ids(&a).len(), 3, "DeleteInput=No remembered");
+    typed(&mut a, "Undo\n");
+    select(&mut a, &[b1, b2]);
+    typed(&mut a, "MeshBooleanUnion DeleteInput=Yes\n");
+    assert_eq!(ids(&a).len(), 1);
+}

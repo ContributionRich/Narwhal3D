@@ -1620,7 +1620,7 @@ impl App {
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
-            planar_bool: Default::default(),
+            planar_bool: super::planar_bool::Session::with_delete(self.planar_delete_input),
             planar_boolean: Default::default(),
             connect: Default::default(),
             mesh_prim: Default::default(),
@@ -2888,6 +2888,7 @@ impl App {
                 if let Err(e) = r.planar_bool.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
+                self.planar_delete_input = r.planar_bool.delete_input();
                 self.ask_curve_tool();
                 quiet()
             }

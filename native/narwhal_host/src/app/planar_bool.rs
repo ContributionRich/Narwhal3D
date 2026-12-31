@@ -35,6 +35,18 @@ pub(super) fn name(op: Planar) -> &'static str {
 }
 
 impl Session {
+    /// A new run starting from the remembered DeleteInput.
+    pub(super) fn with_delete(delete_input: bool) -> Self {
+        Self {
+            delete_input,
+            first: None,
+        }
+    }
+
+    pub(super) fn delete_input(&self) -> bool {
+        self.delete_input
+    }
+
     pub(super) fn shown(&self) -> Vec<String> {
         let yes = if self.delete_input { "Yes" } else { "No" };
         vec![format!("DeleteInput={yes}")]
@@ -277,6 +289,18 @@ mod tests {
     }
 
     const SQUARES: &str = "Rectangle\n0,0,0\n2,2,0\nRectangle\n1,1,0\n3,3,0\n";
+
+    /// Parity B36: DeleteInput=No set in one run is the next run's default.
+    #[test]
+    fn delete_input_is_remembered_for_the_next_run() {
+        let mut a = drawn("Rectangle\n0,0,0\n2,2,0\nCircle\n2,1,0\n1\n");
+        typed(&mut a, "PlanarDifference\nDeleteInput=No\n\x1b");
+        typed(&mut a, "PlanarDifference\n");
+        assert_eq!(
+            a.curve_tool_prompt().unwrap(),
+            "Select closed planar curves to subtract from ( DeleteInput=No ):"
+        );
+    }
 
     #[test]
     fn planar_difference_cuts_an_arc_or_leaves_a_hole() {
