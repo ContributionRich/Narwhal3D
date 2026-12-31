@@ -1,0 +1,129 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//! SelRectangular, SelCircular, SelFence and Lasso (#1729-#1732).
+use super::*;
+use crate::app::tests::{app, typed};
+
+fn last(a: &App) -> String {
+    a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+}
+
+fn put(a: &mut App, g: Geometry) {
+    a.history.add(&mut a.scene.doc, g).unwrap();
+    a.scene.rebuild();
+}
+
+fn line(a: P3, b: P3) -> Geometry {
+    Geometry::Curve(NurbsCurve {
+        order: 2,
+        knots: vec![0.0, 1.0],
+        cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+        rational: false,
+    })
+}
+
+/// The Top view active, the document holding `objects`, nothing selected.
+fn top(objects: Vec<Geometry>) -> App {
+    let mut a = app();
+    a.scene.active = a
+        .scene
+        .views
+        .iter()
+        .position(|v| v.name == "Top")
+        .expect("a Top view");
+    for g in objects {
+        put(&mut a, g);
+    }
+    a.scene.selected.clear();
+    a
+}
+
+/// What `text` selects, from nothing; the command has ended.
+fn picks(a: &mut App, text: &str) -> Vec<u32> {
+    a.scene.selected.clear();
+    typed(a, &format!("{text}\n"));
+    assert!(a.crv_tool.is_none(), "{text}: {}", last(a));
+    a.scene.selected.clone()
+}
+
+fn three_lines() -> App {
+    top(vec![
+        line([2.0, 1.0, 0.0], [2.0, 9.0, 0.0]),
+        line([5.0, 1.0, 0.0], [5.0, 9.0, 0.0]),
+        line([8.0, 1.0, 0.0], [8.0, 9.0, 0.0]),
+    ])
+}
+
+#[test]
+fn sel_fence_selects_what_it_crosses() {
+    let mut a = three_lines();
+    assert_eq!(picks(&mut a, "SelFence\n1,5\n6,5\n"), vec![0, 1]);
+    assert_eq!(last(&a), "2 objects added to selection.");
+    // A bent fence reaching the third line.
+    assert_eq!(picks(&mut a, "SelFence\n1,5\n3,5\n9,8\n"), vec![0, 1, 2]);
+    // One point and Enter: nothing selected, nothing changed.
+    assert!(picks(&mut a, "SelFence\n1,5\n").is_empty());
+    assert!(last(&a).contains("needs two points"), "{}", last(&a));
+}
+
+#[test]
+fn sel_circular_window_and_crossing() {
+    let mut a = top(vec![
+        Geometry::Point([5.0, 5.0, 0.0]),
+        Geometry::Point([5.5, 5.0, 0.0]),
+        Geometry::Point([9.0, 9.0, 0.0]),
+        Geometry::Point([1.0, 9.0, 0.0]),
+        line([4.0, 5.0, 0.0], [12.0, 5.0, 0.0]),
+    ]);
+    // A radius point, or a typed radius.
+    assert_eq!(picks(&mut a, "SelCircular\n5,5\n6,5"), vec![0, 1]);
+    assert_eq!(picks(&mut a, "SelCircular\n5,5\n1"), vec![0, 1]);
+    assert_eq!(
+        picks(&mut a, "SelCircular\nSelectionMode=Crossing\n5,5\n1"),
+        vec![0, 1, 4]
+    );
+    a.scene.selected.clear();
+    let ask = |a: &App| a.curve_tool_prompt().unwrap();
+    typed(&mut a, "SelCircular\n");
+    assert_eq!(
+        ask(&a),
+        "Center of selection circle ( SelectionMode=Window ):"
+    );
+    typed(&mut a, "5,5\n0\n");
+    assert!(
+        last(&a).contains("radius must be above zero"),
+        "{}",
+        last(&a)
+    );
+    assert!(a.crv_tool.is_some(), "a zero radius asks again");
+    assert!(a.scene.selected.is_empty());
+}
+
+#[test]
+fn sel_rectangular_window_or_crossing() {
+    let mut a = top(vec![
+        line([1.0, 1.0, 0.0], [3.0, 3.0, 0.0]),
+        line([6.0, 1.0, 0.0], [8.0, 3.0, 0.0]),
+    ]);
+    assert_eq!(picks(&mut a, "SelRectangular\n0,0\n4,4"), vec![0]);
+    assert_eq!(
+        picks(&mut a, "SelRectangular\nSelectionMode=Crossing\n0,0\n7,4"),
+        vec![0, 1]
+    );
+    assert!(picks(&mut a, "SelRectangular\n0,0\n7,2").is_empty());
+    typed(&mut a, "SelRectangular\n0,0\n0,0\n");
+    assert!(last(&a).contains("no area"), "{}", last(&a));
+    assert!(a.crv_tool.is_some() && a.scene.selected.is_empty());
+}
+
+#[test]
+fn lasso_closes_itself_and_needs_three_points() {
+    let mut a = three_lines();
+    // A loop round the middle line only.
+    assert_eq!(picks(&mut a, "Lasso\n4,0\n6,0\n6,10\n4,10\n"), vec![1]);
+    assert_eq!(
+        picks(&mut a, "Lasso\nSelectionMode=Crossing\n1,5\n6,4\n6,6\n"),
+        vec![0, 1]
+    );
+    assert!(picks(&mut a, "Lasso\n4,0\n6,0\n").is_empty());
+    assert!(last(&a).contains("needs three points"), "{}", last(&a));
+}

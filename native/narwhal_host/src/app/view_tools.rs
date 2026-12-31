@@ -15,6 +15,8 @@
 //!   the view target facing the camera; a session setting.
 //! * `RefreshShade` -- the selected objects' display tessellations are dropped and made
 //!   again from their exact geometry (on the background exact worker in a live session).
+//! * `FlatShade` (#1756) -- toggles faceted lighting in the active pane: each triangle of
+//!   the render mesh is lit by its own plane. Display only. OURS: per pane, not saved.
 //! * `ClearAllMeshes` -- every exact display tessellation is dropped and every pane not
 //!   in Wireframe switches to Wireframe (MEASURED); a shaded mode tessellates again.
 use super::{App, Changed};
@@ -22,8 +24,14 @@ use crate::camera::Camera;
 use crate::render::Mode;
 use crate::tess::P3;
 
-pub(super) fn names() -> [&'static str; 4] {
-    ["LockViewport", "DragMode", "RefreshShade", "ClearAllMeshes"]
+pub(super) fn names() -> [&'static str; 5] {
+    [
+        "LockViewport",
+        "DragMode",
+        "RefreshShade",
+        "ClearAllMeshes",
+        "FlatShade",
+    ]
 }
 
 /// The view commands a locked active viewport refuses (OURS).
@@ -148,8 +156,25 @@ impl App {
                 }
             }
             "RefreshShade" => self.refresh_shade(),
+            "FlatShade" => self.flat_shade(),
             _ => self.clear_all_meshes(),
         })
+    }
+
+    /// FlatShade (#1756): the active pane lights each render-mesh triangle by its own
+    /// plane, or smoothly again. Display only: the document and Undo are untouched.
+    fn flat_shade(&mut self) -> Changed {
+        let k = self.scene.active;
+        let v = &mut self.scene.views[k];
+        v.flat = !v.flat;
+        let msg = format!(
+            "Viewport {}: flat shading {}",
+            v.name,
+            if v.flat { "on" } else { "off" }
+        );
+        self.hud.cmd.message(msg);
+        self.sync();
+        redraw()
     }
 
     fn lock_viewport(&mut self) -> Changed {
@@ -509,5 +534,113 @@ mod exact_tests {
             a.hud.cmd.transcript()
         );
         assert!(a.scene.exact.get(&[1; 16]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod flat_shade_tests {
+    use super::super::tests::{app, typed};
+    use crate::document::Geometry;
+    use crate::render::{Gpu, Mode};
+
+    /// A smooth dome of triangles: its vertex normals vary, so smooth lighting shades
+    /// across each triangle and flat lighting gives each one colour.
+    fn dome() -> Geometry {
+        let n = 12usize;
+        let mut vertices = vec![[0.0, 0.0, 4.0]];
+        let mut triangles = Vec::new();
+        for ring in 1..=3 {
+            let r = ring as f64 * 1.5;
+            for k in 0..n {
+                let t = std::f64::consts::TAU * k as f64 / n as f64;
+                vertices.push([r * t.cos(), r * t.sin(), 4.0 - 0.18 * r * r]);
+            }
+        }
+        let at = |ring: usize, k: usize| (1 + (ring - 1) * n + k % n) as u32;
+        for k in 0..n {
+            triangles.push([0, at(1, k), at(1, k + 1)]);
+            for ring in 1..3 {
+                let (a, b, c, d) = (
+                    at(ring, k),
+                    at(ring, k + 1),
+                    at(ring + 1, k),
+                    at(ring + 1, k + 1),
+                );
+                triangles.push([a, c, d]);
+                triangles.push([a, d, b]);
+            }
+        }
+        Geometry::Mesh {
+            vertices,
+            triangles,
+        }
+    }
+
+    #[test]
+    fn flat_shade_toggles_the_active_pane_only_and_twice_restores_it() {
+        let mut a = app();
+        let k = a.scene.active;
+        let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
+        let doc = a.scene.doc.clone();
+        typed(&mut a, "FlatShade\n");
+        assert!(a.scene.views[k].flat);
+        let others = a.scene.views.iter().enumerate().filter(|(i, _)| *i != k);
+        assert!(others.clone().all(|(_, v)| !v.flat), "only the active pane");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .ends_with("flat shading on"));
+        typed(&mut a, "FlatShade\n");
+        assert!(a.scene.views.iter().all(|v| !v.flat), "twice restores it");
+        let now: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
+        assert_eq!(now, modes, "the display mode is untouched");
+        assert_eq!(a.scene.doc, doc, "the document is untouched");
+    }
+
+    /// The pane really lights by triangle: a few colours on the dome's front, not a gradient.
+    #[test]
+    fn flat_shade_lights_each_triangle_in_one_colour() {
+        let Ok(dev) = Gpu::new(None, Gpu::instance()) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let mut a = app();
+        a.history.add(&mut a.scene.doc, dome()).unwrap();
+        a.scene.rebuild();
+        a.scene.selected.clear();
+        let k = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap();
+        a.scene.active = k;
+        typed(&mut a, "Zoom\nExtents\n");
+        // Rendered: no grid and no edges, so the colours are the faces' own.
+        a.scene.views[k].mode = Mode::Rendered;
+        let colours = |a: &super::App| {
+            let (w, h, px) = a.scene.capture(&dev, k).unwrap();
+            // The middle of the dome's front (its ground shadow is a gradient either way).
+            let (w, h) = (w as usize, h as usize);
+            let at = |x: usize, y: usize| &px[4 * (y * w + x)..4 * (y * w + x) + 4];
+            let mut seen = std::collections::HashSet::new();
+            for y in h * 65 / 100..h * 82 / 100 {
+                for x in w * 42 / 100..w * 58 / 100 {
+                    seen.insert(at(x, y).to_vec());
+                }
+            }
+            seen.len()
+        };
+        let smooth = colours(&a);
+        typed(&mut a, "FlatShade\n");
+        assert!(a.scene.views[k].flat);
+        let flat = colours(&a);
+        assert!(
+            flat <= 3 && smooth > 2 * flat,
+            "colours on the dome's front: flat {flat}, smooth {smooth}"
+        );
     }
 }

@@ -155,6 +155,7 @@ edit +Curve1;ExtractControlPolygon
 edit +Circle1;AreaCentroid
 edit +Line1 Line2;Intersect
 edit +Circle1;Hatch;
+edit +Circle1;Hatch; >> +*;HatchScale;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc
 edit Leader;0,0,0;1,1,0;2,1,0;;note
@@ -226,6 +227,10 @@ view Import $DIR/two.obj >> SelConnectedMeshFaces;@0.5,0.5,0
 view SelControls
 view SelWindow;-1,-1,0;1,1,0
 view SelCrossing;-1,-1,0;1,1,0
+view SelRectangular;-1,-1,0;1,1,0
+view SelCircular;0,0,0;1,0,0
+view SelFence;-1,0,0;1,0,0;
+view Lasso;-1,-1,0;1,-1,0;0,1,0;
 view SelVisible;-1,-1,0;1,1,0
 view SelColor;0,0,0
 view SelChain;@-7,-9,0
@@ -476,6 +481,7 @@ edit OrientCrvToEdge;#Curve1;@1.5,10.05,0;1,10,0;2,10,0;
 exact Circle;30,0,0;3;=Front;Circle;30,0,0;3;=Top >> Crv2View;#Circle2;#Circle3
 view Layer
 view LockViewport
+view FlatShade
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;
