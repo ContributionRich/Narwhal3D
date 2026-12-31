@@ -6315,7 +6315,7 @@ impl App {
         if let Some(c) = self.extrude_mesh_command(line) {
             return c;
         }
-        if let Some(c) = self.mesh_intersect_command(word) {
+        if let Some(c) = self.mesh_intersect_command(line) {
             return c;
         }
         if let Some(c) = self.mesh_repair_command(line) {

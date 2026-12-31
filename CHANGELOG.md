@@ -18,6 +18,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Lasso:** `Undo` removes the last lasso point.
 - **SelFence:** `Curve` uses an existing curve as the fence.
 - **ReplaceEdge:** the prompt is now "Select surface edges to delete"; `Mode=ReplaceWithLine` replaces the picked edge with the straight line between its ends (`SelectCurve` still picks a curve; `ExtendSideEdges` is not implemented yet).
+- **Inset:** the distance can be picked as two points as well as typed.
+- **MeshIntersect:** prompts "Select the objects."; `CoplanarFaces=Polylines` adds the outlines of regions where meshes lie on each other and `CoplanarFaces=Meshes` adds those regions as a mesh (`Drop`, the default, leaves them out); `Tolerance=Auto|Literal`.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **FlatShade:** toggle faceted lighting in the active viewport, from the View menu or the viewport menu (display only).

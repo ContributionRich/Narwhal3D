@@ -331,6 +331,8 @@ pub(super) struct Running {
     range: bool,
     /// Inset: Depth (its distance is `limit`).
     pub(super) depth: f64,
+    /// Inset: the first of the two points picked for the distance.
+    pub(super) first_point: Option<P3>,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -483,6 +485,7 @@ impl App {
             direction: 0,
             range: false,
             depth: 0.0,
+            first_point: None,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -700,10 +703,11 @@ impl App {
             return Changed::default();
         };
         match self.exc.as_ref().map(|r| (r.kind, r.step)) {
-            Some((Kind::Inset, Step::InsetDistance(..))) => return quiet(),
-            Some((Kind::ReplaceEdge, Step::ReplaceCurve(..)) | (Kind::ModelBasePoint, _)) => {
-                return self.solid_edits_click(x, y)
-            }
+            Some(
+                (Kind::Inset, Step::InsetDistance(..))
+                | (Kind::ReplaceEdge, Step::ReplaceCurve(..))
+                | (Kind::ModelBasePoint, _),
+            ) => return self.solid_edits_click(x, y),
             _ => {}
         }
         match step {

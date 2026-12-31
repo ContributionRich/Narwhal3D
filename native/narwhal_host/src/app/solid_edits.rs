@@ -102,6 +102,7 @@ impl App {
         let g = py_format_g;
         match (r.kind, r.step) {
             (Kind::Inset, Step::Faces) => "Select planar face to inset:".into(),
+            (Kind::Inset, _) if r.first_point.is_some() => "Second point of the distance:".into(),
             (Kind::Inset, _) => {
                 format!("Inset distance <{}> ( Depth={} ):", g(r.limit), g(r.depth))
             }
@@ -156,6 +157,9 @@ impl App {
                     }
                     self.sync();
                     return quiet();
+                }
+                if let Some(p) = typed_point(text) {
+                    return self.inset_point(p);
                 }
                 let d = if text.is_empty() {
                     Some(r.limit)
@@ -214,6 +218,10 @@ impl App {
     /// A viewport click at these commands' point and curve prompts.
     pub(super) fn solid_edits_click(&mut self, x: f64, y: f64) -> Changed {
         match self.exc.as_ref().map(|r| (r.kind, r.step)) {
+            Some((Kind::Inset, _)) => match self.snapped(x, y).map(|s| s.point) {
+                Some(p) => self.inset_point(p),
+                None => Changed::default(),
+            },
             Some((Kind::ModelBasePoint, _)) => match self.snapped(x, y).map(|s| s.point) {
                 Some(p) => self.model_base_point_set(p),
                 None => Changed::default(),
@@ -227,6 +235,26 @@ impl App {
             }
             _ => Changed::default(),
         }
+    }
+
+    /// Inset's distance as two points (MEASURED inset.htm "Enter a distance or pick two
+    /// points"): the first is kept, the second gives the distance between them.
+    fn inset_point(&mut self, p: P3) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        let Some(a) = r.first_point.take() else {
+            r.first_point = Some(p);
+            self.sync();
+            return quiet();
+        };
+        let d = ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2) + (p[2] - a[2]).powi(2)).sqrt();
+        if !(d > 0.0 && d.is_finite()) {
+            return self
+                .exc_say("Inset: the two points are the same; pick two points apart".into());
+        }
+        r.limit = d;
+        self.inset_run()
     }
 
     fn model_base_point_set(&mut self, p: P3) -> Changed {
@@ -571,6 +599,21 @@ mod tests {
         assert_eq!(doc(&a).undo_count(), undos + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(state(&a), before);
+    }
+
+    /// B38.10 (MEASURED inset.htm "Enter a distance or pick two points"): two points 1
+    /// apart give the same exact 8 x 8 inner face as a typed 1.
+    #[test]
+    fn inset_distance_from_two_points() {
+        let (mut a, id) = with(0);
+        typed(&mut a, "Inset\n");
+        a.exc_pick_face(id, 1);
+        assert!(a.face_pick_advance().is_some());
+        typed(&mut a, "3,4,5\n");
+        assert_eq!(a.prompt(), "Second point of the distance:");
+        typed(&mut a, "3,4.6,5.8\n");
+        assert!(last(&a).contains("inner face area 64,"), "{}", last(&a));
+        assert!(a.exc.is_none());
     }
 
     /// #1724: a box whose top is 1e-5 off is closed into a solid; a closed box reports 0
