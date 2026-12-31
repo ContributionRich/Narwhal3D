@@ -26,6 +26,16 @@ const FACE_MAX_PER_SPAN: usize = 48;
 
 pub type P3 = [f64; 3];
 
+/// The vertices `start .. start + len` of [`Shaded`] show face `face` (the exact shape's
+/// `TopExp::MapShapes` order) of object `owner`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceSpan {
+    pub owner: u32,
+    pub face: u32,
+    pub start: u32,
+    pub len: u32,
+}
+
 /// Display mesh of every object: positions, smooth normals, triangles; owner per triangle.
 #[derive(Clone, Debug, Default)]
 pub struct Shaded {
@@ -35,6 +45,8 @@ pub struct Shaded {
     pub owner: Vec<u32>,
     /// Per triangle: a block-instance member's own resolved colour (None: the owning object's).
     pub tint: Vec<Option<[u8; 4]>>,
+    /// Per drawn exact face: the run of vertices that shows it (DraftAngleAnalysis).
+    pub face_spans: Vec<FaceSpan>,
     pub(crate) index: Lazy<Triangles>,
 }
 
@@ -844,7 +856,13 @@ fn shade_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, tol: f64) -> Shaded {
         match part {
             Part::Exact(d) => {
                 if let Some(d) = d {
-                    for f in &d.faces {
+                    for (face, f) in d.faces.iter().enumerate() {
+                        out.face_spans.push(FaceSpan {
+                            owner,
+                            face: face as u32,
+                            start: out.positions.len() as u32,
+                            len: f.vertices.len() as u32,
+                        });
                         out.push_mesh(&f.vertices, &f.triangles, owner);
                     }
                 }

@@ -55,7 +55,7 @@ fn view_changed() -> Changed {
 }
 
 /// The exact box of one displayed object's geometry, when the document cannot give one.
-fn geometry_bounds(g: &Geometry) -> Option<[f64; 6]> {
+pub(super) fn geometry_bounds(g: &Geometry) -> Option<[f64; 6]> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     let mut grow = |p: P3| {

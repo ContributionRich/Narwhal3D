@@ -1749,6 +1749,76 @@ extern "C" std::int32_t narwhal_occt_adapter_face_normal_samples(
   }
 }
 
+// DraftAngleAnalysis: the exact outward unit normal of face i < nf (TopExp::MapShapes order, as
+// displayed) at each of its counts[i] points (the face's display vertices, on the surface):
+// the point's (u, v) by ShapeAnalysis_Surface, then D1. At a pole or apex, where D1 is
+// degenerate, (u, v) steps 1e-6 of the face's UV range toward its middle; a normal that is
+// still undefined is written as (0, 0, 0). out holds 3 * points values.
+extern "C" std::int32_t narwhal_occt_adapter_face_point_normals(
+    const std::uint8_t* data, std::size_t length, const std::uint64_t* counts, std::size_t nf,
+    const double* points, std::size_t n, double* out) noexcept {
+  if (data == nullptr || length == 0 || counts == nullptr || nf == 0 || points == nullptr ||
+      n == 0 || out == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    if (nf > static_cast<std::size_t>(faces.Extent())) return kInvalidArgument;
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < nf; ++i) {
+      if (counts[i] > n - total) return kInvalidArgument;
+      total += static_cast<std::size_t>(counts[i]);
+    }
+    if (total != n) return kInvalidArgument;
+    std::size_t at = 0;
+    for (std::size_t i = 0; i < nf; ++i) {
+      if (counts[i] == 0) continue;
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(static_cast<int>(i) + 1));
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      const BRepAdaptor_Surface surf(face);
+      ShapeAnalysis_Surface locate(BRep_Tool::Surface(face));
+      const bool reversed = face.Orientation() == TopAbs_REVERSED;
+      for (std::uint64_t k = 0; k < counts[i]; ++k, ++at) {
+        const gp_Pnt2d uv = locate.ValueOfUV(
+            gp_Pnt(points[3 * at], points[3 * at + 1], points[3 * at + 2]),
+            Precision::Confusion());
+        double u = uv.X(), v = uv.Y();
+        gp_Vec normal(0.0, 0.0, 0.0);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+          gp_Pnt p;
+          gp_Vec du, dv;
+          surf.D1(u, v, p, du, dv);
+          const gp_Vec cross = du.Crossed(dv);
+          const double size = std::max(du.Magnitude(), dv.Magnitude());
+          if (cross.Magnitude() > 1e-9 * size * size && cross.Magnitude() > 1e-12) {
+            normal = cross.Normalized();
+            break;
+          }
+          u += ((u0 + u1) / 2.0 - u) * 1e-6;
+          v += ((v0 + v1) / 2.0 - v) * 1e-6;
+        }
+        if (reversed) normal.Reverse();
+        out[3 * at] = normal.X();
+        out[3 * at + 1] = normal.Y();
+        out[3 * at + 2] = normal.Z();
+      }
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
 // occt_backend.edge_chain's per-edge facts, in the unique-edge map order (edge k = row k-1):
 // 15 values per edge = flags (1: seam or degenerate -- then the rest is zero), first and last
 // vertex indices in the unique-vertex map (0 when absent), the curve's first and last points,

@@ -72,6 +72,7 @@ mod crv_along;
 mod crv_match;
 mod curv_graph;
 mod cut_plane;
+mod draft_angle;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
@@ -161,6 +162,7 @@ mod view_tools;
 mod viewcmds;
 mod viewhist;
 mod viewport_cmds;
+mod zoom_edges;
 pub use ai_panel::service_ai_capture;
 /// `native_master` of an exact shape (its bytes as a recipe).
 #[cfg(feature = "exact")]
@@ -368,6 +370,8 @@ pub struct App {
     showdir: showdir::ShowDir,
     /// ShowEdges' persistent edge display.
     show_edges: show_edges::ShowEdges,
+    /// DraftAngleAnalysis' objects and options.
+    draft_angle: draft_angle::DraftAngle,
     /// CurvatureGraph's persistent combs (#1443).
     curv_graph: curv_graph::CurvGraph,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
@@ -1218,6 +1222,11 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowDirOff",
     "ShowEdges",
     "ShowEdgesOff",
+    "ZoomNaked",
+    "ZoomNonManifold",
+    "CopyCPlaneToAll",
+    "DraftAngleAnalysis",
+    "DraftAngleAnalysisOff",
     "FitCrv",
     "LineThroughPt",
     "CurvatureGraph",
@@ -1688,6 +1697,11 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "showdiroff",
     "showedges",
     "showedgesoff",
+    "zoomnaked",
+    "zoomnonmanifold",
+    "copycplanetoall",
+    "draftangleanalysis",
+    "draftangleanalysisoff",
     "curvaturegraph",
     "curvaturegraphoff",
     "fitcrv",
@@ -2470,6 +2484,7 @@ impl App {
             roundh_sticky: Default::default(),
             showdir: Default::default(),
             show_edges: Default::default(),
+            draft_angle: Default::default(),
             curv_graph: Default::default(),
             selc: None,
             setc: None,
@@ -4457,6 +4472,7 @@ impl App {
     pub fn sync(&mut self) {
         self.showdir_refresh();
         self.show_edges_refresh();
+        self.draft_angle_refresh();
         self.curv_graph_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),

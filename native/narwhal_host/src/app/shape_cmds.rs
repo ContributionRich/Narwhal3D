@@ -69,6 +69,10 @@ pub(super) const NAMES: &[&str] = &[
     "ShowDirOff",
     "ShowEdges",
     "ShowEdgesOff",
+    "ZoomNaked",
+    "ZoomNonManifold",
+    "DraftAngleAnalysis",
+    "DraftAngleAnalysisOff",
     "FitCrv",
     "Convert",
     "Boss",
@@ -88,9 +92,17 @@ fn hole_cmd(name: &str) -> bool {
     )
 }
 
-/// ExtractCurvatureGraph / CreateUVCrv (`graph_uv`): pick objects, then they run.
+/// ExtractCurvatureGraph / CreateUVCrv (`graph_uv`), ZoomNaked / ZoomNonManifold
+/// (`zoom_edges`) and DraftAngleAnalysis (`draft_angle`): pick objects, then they run.
 fn picks_then_runs(name: &str) -> bool {
-    matches!(name, "ExtractCurvatureGraph" | "CreateUVCrv")
+    matches!(
+        name,
+        "ExtractCurvatureGraph"
+            | "CreateUVCrv"
+            | "ZoomNaked"
+            | "ZoomNonManifold"
+            | "DraftAngleAnalysis"
+    )
 }
 
 /// FilletSrf / ChamferSrf (`srf_fillet`): pick two surfaces with their side points.
@@ -727,6 +739,9 @@ impl App {
         if name == "ShowEdgesOff" {
             return Some(self.show_edges_off());
         }
+        if name == "DraftAngleAnalysisOff" {
+            return Some(self.draft_angle_off());
+        }
         if name == "CurvatureGraphOff" {
             return Some(self.curv_graph_off());
         }
@@ -840,6 +855,10 @@ impl App {
                  Press Enter when done",
                 self.show_edges_options()
             ),
+            (n @ ("ZoomNaked" | "ZoomNonManifold"), Stage::Objects) => {
+                super::zoom_edges::prompt(n).to_string()
+            }
+            ("DraftAngleAnalysis", Stage::Objects) => self.draft_angle_prompt(),
             ("NetworkSrf", Stage::Objects) if r.picked.is_empty() => {
                 super::netsrf::PROMPT_PICK.to_string()
             }
@@ -1086,6 +1105,17 @@ impl App {
 
     /// ExtractCurvatureGraph / CreateUVCrv on the picked objects, ending the command.
     fn shapec_run_picked(&mut self, name: &str, picked: &[String]) -> Changed {
+        if name == "DraftAngleAnalysis" {
+            let msg = self.draft_angle_add(picked);
+            // Display only: the faces are uploaded again, no geometry changes.
+            let mut changed = self.shapec_end(msg, false);
+            changed.upload = true;
+            return changed;
+        }
+        if name == "ZoomNaked" || name == "ZoomNonManifold" {
+            let msg = self.zoom_edges(name, picked).unwrap_or_else(|e| e);
+            return self.shapec_end(msg, false);
+        }
         let done = if name == "CreateUVCrv" {
             self.create_uv_crv(picked)
         } else {
@@ -1200,6 +1230,13 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if !word.is_empty() && name == "DraftAngleAnalysis" {
+                    if let Err(e) = self.draft_angle_option(word) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() && name == "CurvatureGraph" {
                     if let Err(e) = self.curv_graph_option(word) {
                         self.hud.cmd.message(e);
@@ -1265,7 +1302,9 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
-                if r.picked.is_empty() {
+                // With the analysis already shown, Enter alone applies new options to it.
+                let reapply = name == "DraftAngleAnalysis" && self.draft_angle.on();
+                if r.picked.is_empty() && !reapply {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
                 }
                 if super::step_cmds::is_step(name) {

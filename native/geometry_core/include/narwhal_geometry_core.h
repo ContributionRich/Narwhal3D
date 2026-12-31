@@ -204,6 +204,9 @@ int64_t narwhal_geometry_core_wire_samples_v1(const uint8_t*, size_t, uint32_t, 
  * (codes written when capacity holds them); negative error + NUL detail. */
 int64_t narwhal_geometry_core_split_curve_report_v1(const uint8_t*, size_t, uint8_t*, size_t, char*, size_t);
 int64_t narwhal_geometry_core_face_normal_samples_v1(const uint8_t*, size_t, const double*, size_t, const double*, size_t, double*, size_t);
+/* Exact outward normals at points on each face (MapShapes order; counts[i] points of face i).
+ * out holds 3 * n values; returns 0 or a negative error. */
+int64_t narwhal_geometry_core_face_point_normals_v1(const uint8_t*, size_t, const uint64_t*, size_t, const double*, size_t, double*);
 /* occt_backend.shape_from_brep_data: foreign B-Rep JSON -> exact BinTools bytes. Returns the
  * byte count (two-pass: a short capacity keeps the result for the next identical call);
  * report[0] airtight solid, report[1] collapsed edges; negative error + NUL detail. */

@@ -7,6 +7,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **New mesh commands:** ExtractMeshPart separates the disjoint piece of a mesh under the picked face (DeleteInput); ExtractNonManifoldMeshEdges copies edges shared by three or more faces out as exact lines.
 - **InterpCrv StartTangent / EndTangent:** set the start and end direction of an interpolated curve from a direction point; the curve still passes exactly through every point.
 - **FilletEdge FromTwoPoints:** the distance between two picked points becomes the fillet radius, the same exact fillet as a typed radius.
+- **More commands:** ZoomNaked and ZoomNonManifold zoom to the naked or non-manifold edges of the selection; CopyCPlaneToAll copies the active construction plane to every viewport; DraftAngleAnalysis false-colours surfaces by draft angle (display only) and DraftAngleAnalysisOff removes the colours.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **Draw order:** BringToFront, SendToBack, BringForward, SendBackward and ClearDrawOrder for curves, hatches and annotations; the order is saved with the file.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.

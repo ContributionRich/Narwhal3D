@@ -18,6 +18,7 @@ pub mod clip;
 pub mod cmdline;
 pub mod commands;
 pub mod document;
+pub mod draft;
 pub mod edit;
 pub mod exact;
 #[cfg(all(test, feature = "exact"))]
@@ -100,6 +101,16 @@ pub struct Scene {
     /// A running drag's shaded preview (display only; see [`preview`]).
     pub preview: preview::TransientPreview,
     pub(crate) picture_preview: Option<preview::PicturePreview>,
+    /// DraftAngleAnalysis: the running display-only false-colour analysis.
+    pub(crate) draft: Option<std::sync::Arc<draft::Draft>>,
+    #[allow(clippy::type_complexity)]
+    draft_cache: std::cell::RefCell<
+        Option<(
+            std::sync::Arc<Shaded>,
+            std::sync::Arc<draft::Draft>,
+            std::sync::Arc<Vec<Option<[f32; 4]>>>,
+        )>,
+    >,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
     /// Only the preview's matrix changed since the renderer last took it.
@@ -311,6 +322,8 @@ impl Scene {
             keep_after_rebuild: Vec::new(),
             preview: Default::default(),
             picture_preview: None,
+            draft: None,
+            draft_cache: Default::default(),
             preview_dirty: false,
             preview_matrix_dirty: false,
             shaded_generation: 0,
@@ -1220,6 +1233,7 @@ impl Scene {
             face_colors: self.colors(mode, false),
             render_colors: self.colors(Mode::Rendered, false),
             skip,
+            analysis: self.analysis_colors(),
             outline_colors: wire_shaded.clone(),
             wire_wireframe: hide(self.colors(Mode::Wireframe, true)),
             wire_shaded,
@@ -1235,6 +1249,22 @@ impl Scene {
                 .map(|k| (self.views[k].camera, self.views[k].mode))
                 .collect(),
         }
+    }
+
+    /// DraftAngleAnalysis' colour per vertex of the display mesh (empty: off), kept
+    /// until the mesh or the analysis changes.
+    pub fn analysis_colors(&self) -> std::sync::Arc<Vec<Option<[f32; 4]>>> {
+        let Some(draft) = &self.draft else {
+            return Default::default();
+        };
+        if let Some((mesh, spec, colors)) = self.draft_cache.borrow().as_ref() {
+            if std::sync::Arc::ptr_eq(mesh, &self.shaded) && std::sync::Arc::ptr_eq(spec, draft) {
+                return colors.clone();
+            }
+        }
+        let colors = std::sync::Arc::new(draft.colors(&self.doc.objects, &self.shaded));
+        *self.draft_cache.borrow_mut() = Some((self.shaded.clone(), draft.clone(), colors.clone()));
+        colors
     }
 
     /// The Picture rectangles (after the scene upload, whose origin they share).

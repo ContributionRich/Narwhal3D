@@ -84,6 +84,16 @@ fn count(n: usize, one: &str) -> String {
 /// face's boundary, its curve from `edge_curves`. Collapsed edges have no curve and are
 /// not drawn.
 fn exact_edges(bytes: Vec<u8>) -> Result<Vec<(EdgeClassification, Vec<P3>)>, String> {
+    Ok(exact_edge_curves(bytes)?
+        .into_iter()
+        .map(|(class, curve)| (class, crate::tess::sample_curve(&curve, 0.0)))
+        .collect())
+}
+
+/// Every drawn edge of exact BinTools `bytes` with its class and its exact curve.
+pub(super) fn exact_edge_curves(
+    bytes: Vec<u8>,
+) -> Result<Vec<(EdgeClassification, crate::document::NurbsCurve)>, String> {
     let source = Source::Master(bytes);
     let mut uses: BTreeMap<u32, (Vec<u32>, bool)> = BTreeMap::new();
     let mut face = 1;
@@ -102,7 +112,7 @@ fn exact_edges(bytes: Vec<u8>) -> Result<Vec<(EdgeClassification, Vec<P3>)>, Str
         };
         let (class, _) = classify_edge_faces(faces, *seam, None)
             .map_err(|e| format!("edge {id} cannot be classified ({e:?})"))?;
-        out.push((class, crate::tess::sample_curve(&curve, 0.0)));
+        out.push((class, curve));
     }
     Ok(out)
 }

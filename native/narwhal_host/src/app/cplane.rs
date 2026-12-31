@@ -102,11 +102,11 @@ fn changed() -> Changed {
 impl App {
     pub(super) fn cplane_command(&mut self, line: &str) -> Option<Changed> {
         let mut words = line.split_whitespace();
-        if !words
-            .next()?
-            .trim_start_matches(['_', '-', '!'])
-            .eq_ignore_ascii_case("CPlane")
-        {
+        let name = words.next()?.trim_start_matches(['_', '-', '!']);
+        if name.eq_ignore_ascii_case("CopyCPlaneToAll") {
+            return Some(self.copy_cplane_to_all(words.next()));
+        }
+        if !name.eq_ignore_ascii_case("CPlane") {
             return None;
         }
         self.hud.cmd.set_last(line.trim());
@@ -128,6 +128,36 @@ impl App {
         }
         self.sync();
         Some(changed())
+    }
+
+    /// CopyCPlaneToAll (#1697): every viewport takes the active viewport's origin and
+    /// axes exactly, as ONE Undo step ("CPlane", so `CPlane Undo` walks it too).
+    fn copy_cplane_to_all(&mut self, argument: Option<&str>) -> Changed {
+        self.hud.cmd.set_last("CopyCPlaneToAll");
+        if let Some(word) = argument {
+            self.hud.cmd.message(format!(
+                "CopyCPlaneToAll: unknown option {} (it takes none)",
+                narwhal_command_core::text::repr(word)
+            ));
+            return changed();
+        }
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("CopyCPlaneToAll: {e}"));
+            return changed();
+        }
+        let frame = self.scene.views[self.scene.active].camera.cplane;
+        if self.scene.views.iter().all(|v| v.camera.cplane == frame) {
+            self.hud
+                .cmd
+                .message("CopyCPlaneToAll: every viewport already has this construction plane");
+            self.sync();
+            return changed();
+        }
+        let frames = vec![Ok(frame); self.scene.views.len()];
+        self.cplane_all(
+            frames,
+            "CopyCPlaneToAll: construction plane copied to every viewport",
+        )
     }
 
     fn cplane_prompt(&mut self) {
@@ -1333,5 +1363,45 @@ mod b17_tests {
         );
         let z = narwhal_pure_core::cplane::cross(f[1], f[2]).unwrap();
         assert!(close(z, f[3]), "right-handed after flip: {f:?}");
+    }
+}
+
+#[cfg(test)]
+mod copy_cplane_tests {
+    use super::super::tests::{app, typed};
+    use super::*;
+
+    /// Rotate the active viewport's plane, copy: every viewport has exactly it, as one
+    /// Undo step; a second run changes nothing and records none; a word is refused.
+    #[test]
+    fn copy_cplane_to_all_is_one_step() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let k = a.scene.active;
+        let frame = [
+            [1.0, 2.0, 3.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        a.set_viewport_cplane(k, frame).unwrap();
+        let before: Vec<_> = a.scene.views.iter().map(|v| v.camera.cplane).collect();
+        assert!(before.len() > 1 && before.iter().filter(|p| **p == frame).count() == 1);
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        typed(&mut a, "CopyCPlaneToAll Please\n");
+        assert_eq!(
+            a.hud.cmd.transcript().last().unwrap(),
+            "CopyCPlaneToAll: unknown option 'Please' (it takes none)"
+        );
+        assert_eq!(undos(&a), n);
+        typed(&mut a, "CopyCPlaneToAll\n");
+        assert!(a.scene.views.iter().all(|v| v.camera.cplane == frame));
+        assert_eq!(undos(&a), n + 1);
+        typed(&mut a, "CopyCPlaneToAll\n");
+        assert_eq!(undos(&a), n + 1);
+        typed(&mut a, "Undo\n");
+        let after: Vec<_> = a.scene.views.iter().map(|v| v.camera.cplane).collect();
+        assert_eq!(after, before);
     }
 }
