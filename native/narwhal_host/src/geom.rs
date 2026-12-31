@@ -46,7 +46,7 @@ fn hcv(out: &mut Vec<f64>, p: P3, w: f64) {
 
 /// Rational quadratic arc about `c` in the frame (x, y), radius `r`, from angle 0 to
 /// `sweep` (0 < sweep <= 2 pi). Domain [0, r * sweep].
-fn arc_curve(c: P3, x: P3, y: P3, r: f64, sweep: f64) -> NurbsCurve {
+pub(crate) fn arc_curve(c: P3, x: P3, y: P3, r: f64, sweep: f64) -> NurbsCurve {
     let n = (sweep / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0) as usize;
     let phi = sweep / n as f64;
     let w = (phi / 2.0).cos();

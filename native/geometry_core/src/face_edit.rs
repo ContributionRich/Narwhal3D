@@ -42,6 +42,11 @@ pub const OP_UNROLL: u32 = 7;
 /// MergeCoplanarFace: the two picked faces (planar, one plane, sharing an edge) merged into
 /// one; with `limit > 0` the one picked face's whole connected same-plane region.
 pub const OP_MERGE_PICKED: u32 = 8;
+/// RemoveEdge: the one picked EDGE (0-based edge order) between two faces on one exact
+/// surface removed, the faces merged; the edges it split at its ends rejoin.
+pub const OP_REMOVE_EDGE: u32 = 9;
+/// MergeAllEdges: every pair of edges continuing each other on the same faces merged.
+pub const OP_MERGE_ALL_EDGES: u32 = 10;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -76,7 +81,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_MERGE_PICKED).contains(&op)
+        || !(OP_BORDER..=OP_MERGE_ALL_EDGES).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -354,7 +359,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 16 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 17 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
@@ -1166,6 +1171,96 @@ mod tests {
         assert_eq!(
             edit(&sphere, OP_UNROLL, &[], 0.0),
             Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    extern "C" {
+        fn narwhal_occt_adapter_edge_count(input: *const u8, length: usize) -> i32;
+        fn narwhal_occt_adapter_merge_edges_fixture(
+            kind: u32,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+
+    fn edges(b: &[u8]) -> i32 {
+        unsafe { narwhal_occt_adapter_edge_count(b.as_ptr(), b.len()) }
+    }
+
+    fn split_edge_fixture(kind: u32) -> Vec<u8> {
+        let mut n = 0;
+        unsafe { narwhal_occt_adapter_merge_edges_fixture(kind, ptr::null_mut(), 0, &mut n) };
+        let mut b = vec![0u8; n];
+        assert_eq!(
+            unsafe { narwhal_occt_adapter_merge_edges_fixture(kind, b.as_mut_ptr(), n, &mut n) },
+            0
+        );
+        b
+    }
+
+    /// The edges (0-based) RemoveEdge accepts, with each result.
+    fn removable(b: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        (0..edges(b) as u32)
+            .filter_map(|e| edit(b, OP_REMOVE_EDGE, &[e], 0.0).ok().map(|r| (e, r)))
+            .collect()
+    }
+
+    /// A box whose top is split by one line: only that line's edge is removable, and the
+    /// result is the airtight 6-face, 12-edge box of the same volume.
+    #[test]
+    fn remove_edge_restores_a_six_face_box() {
+        let split = fixture(17);
+        let s0 = summary(&split);
+        assert_eq!((s0[PLANE], s0[FACES], s0[2]), (7.0, 7.0, 1.0), "{s0:?}");
+        let ok = removable(&split);
+        assert_eq!(ok.len(), 1, "only the split line between the two top faces");
+        let s = summary(&ok[0].1);
+        assert_eq!((s[1], s[2], s[PLANE], s[FACES]), (1.0, 1.0, 6.0, 6.0));
+        assert!((s[21] - 24.0).abs() < 1e-9, "volume {}", s[21]);
+        assert_eq!(edges(&ok[0].1), 12, "the split box edges rejoin");
+        // A plain box: every edge is between two different planes.
+        let box6 = replayed(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#);
+        assert!(removable(&box6).is_empty());
+        assert_eq!(
+            edit(&split, OP_REMOVE_EDGE, &[99], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            edit(&split, OP_REMOVE_EDGE, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    /// A box edge split in two merges back (13 -> 12 edges, faces unchanged); a second run
+    /// has nothing to merge; a cylinder's split rim merges and keeps its CYLINDER face.
+    #[test]
+    fn merge_all_edges_merges_split_edges_once() {
+        let split = split_edge_fixture(0);
+        assert_eq!(edges(&split), 13);
+        let merged = edit(&split, OP_MERGE_ALL_EDGES, &[], 0.0).unwrap();
+        assert_eq!(edges(&merged), 12);
+        let s = summary(&merged);
+        assert_eq!((s[1], s[2], s[PLANE], s[FACES]), (1.0, 1.0, 6.0, 6.0));
+        assert_eq!(
+            edit(&merged, OP_MERGE_ALL_EDGES, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        let square = split_edge_fixture(4);
+        assert_eq!(edges(&square), 6);
+        assert_eq!(
+            edges(&edit(&square, OP_MERGE_ALL_EDGES, &[], 0.0).unwrap()),
+            4
+        );
+        let rim = split_edge_fixture(2);
+        let after = edit(&rim, OP_MERGE_ALL_EDGES, &[], 0.0).unwrap();
+        assert_eq!(edges(&after), edges(&rim) - 1);
+        assert_eq!(summary(&after)[CYLINDER], 1.0);
+        let l_shape = split_edge_fixture(3);
+        assert_eq!(
+            edit(&l_shape, OP_MERGE_ALL_EDGES, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED),
+            "kinks never merge"
         );
     }
 }
