@@ -1169,6 +1169,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDimRadial",
     "SelSelfIntersectingCrv",
     "SelLinetype",
+    // SelAnnotationStyle (#1776): `selcmds`.
+    "SelAnnotationStyle",
     "SelNakedMeshEdgePt",
     "SelConnectedMeshFaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
@@ -1349,6 +1351,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // ExtendCrvOnSrf (#1559): `curves1`, `extend_crv_on_srf`.
     "ExtendCrvOnSrf",
     "PolygonCount",
+    // AddNgonsToMesh, DeleteMeshNgons (#1793, #1794): `curves1`, `mesh_ngons`.
+    "AddNgonsToMesh",
+    "DeleteMeshNgons",
     "TiltView",
     "ShowEnds",
     "MeshPolyline",
@@ -1496,6 +1501,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DupLayer",
     "GetUserText",
     "GetDocumentUserText",
+    // SetCurrentAnnotationStyle (#1786): `layercmds`.
+    "SetCurrentAnnotationStyle",
     "SetSnap",
     "SetOrtho",
     "ProjectOsnap",
@@ -1623,6 +1630,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seldimradial",
     "selselfintersectingcrv",
     "sellinetype",
+    "selannotationstyle",
     "selnakedmeshedgept",
     "selconnectedmeshfaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
@@ -1840,6 +1848,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "interpcrvonsrf",
     "extendcrvonsrf",
     "polygoncount",
+    "addngonstomesh",
+    "deletemeshngons",
     "tiltview",
     "showends",
     "meshpolyline",
@@ -1969,6 +1979,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "endbulge",
     "ribbon",
     "getdocumentusertext",
+    "setcurrentannotationstyle",
     "getusertext",
     "grid",
     "gumballalignment",

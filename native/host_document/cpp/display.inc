@@ -840,6 +840,43 @@ extern "C" uint8_t* nhd_mesh_split_quads_v1(const uint8_t* bytes, size_t n, cons
     return r;
 }
 
+// AddNgonsToMesh / DeleteMeshNgons (#1793, #1794): the mesh with n-gon records only changed.
+// mode 0: every n-gon removed. mode 1: each set of two or more connected faces that are coplanar
+// within `tolerance` and not yet in an n-gon becomes one n-gon without holes. Faces, vertices,
+// normals, colours and texture data stay exactly as stored.
+extern "C" uint8_t* nhd_mesh_ngons_v1(const uint8_t* bytes, size_t n, uint32_t mode, double tolerance,
+                                      size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (mode == 0) {
+            m->RemoveAllNgons();
+        } else if (mode == 1) {
+            if (!(tolerance > 0.0) || !std::isfinite(tolerance)) throw std::runtime_error("the tolerance must be positive");
+            std::vector<bool> grouped(m->FaceUnsignedCount(), false);
+            const unsigned int old = m->NgonUnsignedCount();
+            for (unsigned int g = 0; g < old; ++g)
+                if (const ON_MeshNgon* ng = m->Ngon(g))
+                    for (unsigned int k = 0; k < ng->m_Fcount; ++k)
+                        if (ng->m_fi[k] < grouped.size()) grouped[ng->m_fi[k]] = true;
+            m->AddPlanarNgons(nullptr, tolerance, 3, 2, false);
+            // A face already in an n-gon keeps that one: a new n-gon that takes any is dropped.
+            for (unsigned int g = m->NgonUnsignedCount(); g-- > old;) {
+                const ON_MeshNgon* ng = m->Ngon(g);
+                bool taken = false;
+                for (unsigned int k = 0; ng && k < ng->m_Fcount; ++k)
+                    taken = taken || (ng->m_fi[k] < grouped.size() && grouped[ng->m_fi[k]]);
+                if (taken) m->RemoveNgon(g);
+            }
+            m->RemoveEmptyNgons();
+        } else {
+            throw std::runtime_error("unknown n-gon edit");
+        }
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
 // Test support: everything a mesh archive stores of its faces and normals: the faces (u32 count, 4
 // u32 each), the vertex normals (u32 count, 3 f64 each) and the n-gons (u32 count, then a counted
 // u32 list of vertices and one of faces each).

@@ -108,6 +108,9 @@ pub const SELECT_LINETYPE: u32 = 47;
 pub const SELECT_OPEN_MESHES: u32 = 48;
 /// SelClosedMesh (#1685): meshes whose every edge has exactly two faces.
 pub const SELECT_CLOSED_MESHES: u32 = 49;
+/// SelAnnotationStyle (#1776): the texts, dimensions and leaders of a named annotation style,
+/// flagged [`OBJECT_MATCHED`] by the host. Only the native host runs it.
+pub const SELECT_ANNOTATION_STYLE: u32 = 50;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -131,6 +134,7 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_LINETYPE,
     SELECT_OPEN_MESHES,
     SELECT_CLOSED_MESHES,
+    SELECT_ANNOTATION_STYLE,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -321,7 +325,9 @@ impl ObjectFacts {
             }
             SELECT_COLOR => self.normal() && !self.in_instance(),
             SELECT_CONTROLS => self.flags & OBJECT_CAGE_CONTROL != 0,
-            SELECT_LEADERS..=SELECT_LINETYPE => self.flags & OBJECT_MATCHED != 0,
+            SELECT_LEADERS..=SELECT_LINETYPE | SELECT_ANNOTATION_STYLE => {
+                self.flags & OBJECT_MATCHED != 0
+            }
             _ => false,
         }
     }

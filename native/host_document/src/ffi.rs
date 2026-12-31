@@ -492,6 +492,14 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_ngons_v1(
+            bytes: *const u8,
+            n: usize,
+            mode: u32,
+            tolerance: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_testing_mesh_parts(
             bytes: *const u8,
             n: usize,
@@ -1012,6 +1020,15 @@ mod imp {
             cuts.len()
         ))
     }
+    /// AddNgonsToMesh / DeleteMeshNgons: `mode` 0 removes every n-gon, 1 adds planar ones.
+    pub fn mesh_ngons(bytes: &[u8], mode: u32, tolerance: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_ngons_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            mode,
+            tolerance
+        ))
+    }
     pub fn testing_mesh_parts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_mesh_parts(bytes.as_ptr(), bytes.len()))
     }
@@ -1361,6 +1378,9 @@ mod imp {
         no()
     }
     pub fn mesh_split_quads(_: &[u8], _: &[[u32; 7]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_ngons(_: &[u8], _: u32, _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_mesh_parts(_: &[u8]) -> Result<Vec<u8>, Error> {

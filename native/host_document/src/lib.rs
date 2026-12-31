@@ -2729,6 +2729,22 @@ impl Document {
         Ok(u32::from_le_bytes([b[8], b[9], b[10], b[11]]))
     }
 
+    /// The exact archive of a mesh object with its n-gon records changed and nothing else:
+    /// `add` groups each connected set of two or more faces coplanar within `tolerance`
+    /// (and in no n-gon yet) into one n-gon; otherwise every n-gon is removed. Additive
+    /// (narwhal_host AddNgonsToMesh / DeleteMeshNgons, #1793, #1794).
+    /// Returns the archive and how many n-gons it stores.
+    pub fn mesh_ngons_archive(
+        &self,
+        id: Id,
+        add: bool,
+        tolerance: f64,
+    ) -> Result<(Arc<[u8]>, u32)> {
+        let bytes = ffi::mesh_ngons(&self.geometry_archive(id)?, u32::from(add), tolerance)?;
+        let b = ffi::mesh_face_counts(&bytes)?;
+        Ok((bytes.into(), u32::from_le_bytes([b[8], b[9], b[10], b[11]])))
+    }
+
     /// The exact archive of a mesh object with some of its quads cut in two: each `cuts` row
     /// names a quad's face index and its two triangles, as corner numbers 0 to 3. The first
     /// triangle takes the quad's place, the second goes to the end of the face list and into

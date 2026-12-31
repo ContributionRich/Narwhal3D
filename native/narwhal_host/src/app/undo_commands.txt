@@ -163,6 +163,8 @@ edit +Circle1;DimCurveLength;-7,-3,0;-8,-8,0;
 edit +MeshBox1;RebuildMeshNormals
 edit +MeshBox1;RebuildMesh
 edit +MeshBox1;TriangulateMesh
+edit Import $DIR/pair.obj >> +*;AddNgonsToMesh
+edit Import $DIR/pair.obj;+*;AddNgonsToMesh >> +*;DeleteMeshNgons
 view Zoom
 view Plan
 view +Curve1;PointsOn
@@ -209,6 +211,8 @@ view SelShortCrv;1
 view SelSmall;1
 view SelLayerNumber;0
 view SelLeader
+view SelAnnotationStyle;Default
+view SetCurrentAnnotationStyle;Default
 view SelDimLinear
 view SelDimAngular
 view SelDimRadial
