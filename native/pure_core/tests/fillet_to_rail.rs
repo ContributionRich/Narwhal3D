@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `FilletSrfToRail` (#1639): arcs tangent to both surfaces, and the surface of them.
 use narwhal_pure_core::detmath::DetMath;
-use narwhal_pure_core::fillet_to_rail::{arc, surface, Arc, Refusal};
+use narwhal_pure_core::fillet_to_rail::{arc, arc_to_curve, surface, Arc, Refusal};
 
 type V3 = [f64; 3];
 const UP: V3 = [0.0, 0.0, 1.0];
@@ -154,4 +154,45 @@ fn what_cannot_be_fitted_is_refused() {
     assert_eq!(surface(&[0.0, 1.0], 1e-9, &mut jump), Err(Refusal::TooFine));
     assert_eq!(surface(&[0.0], 1e-3, &mut jump), Err(Refusal::Invalid));
     assert_eq!(surface(&[1.0, 0.0], 1e-3, &mut jump), Err(Refusal::Invalid));
+}
+
+/// #1695: a line at height 1 over the floor and a ball of 2: its centre is 2 high and
+/// sqrt(4 - 1) beside the line, on the side asked for.
+#[test]
+fn a_ball_on_a_curve_touches_the_surface_on_the_side_asked_for() {
+    let (c, t) = ([0.0, 4.0, 1.0], [0.0, 1.0, 0.0]);
+    for side in [1.0, -1.0] {
+        let a = arc_to_curve(c, t, 2.0, side, &mut plane([0.0; 3], UP)).unwrap();
+        let x = side * 3f64.sqrt();
+        assert!(far(a.centre, [x, 4.0, 2.0]) < 1e-11, "{a:?}");
+        assert!(far(a.points[0], [x, 4.0, 0.0]) < 1e-11 && far(a.points[2], c) < 1e-11);
+        // From straight down to the line is 60 degrees.
+        assert!((a.weight - 0.75f64.sqrt()).abs() < 1e-11);
+        assert!(dot(sub(a.points[1], a.points[0]), UP).abs() < 1e-11);
+        assert!((far(a.point(0.3), a.centre) - 2.0).abs() < 1e-11);
+    }
+    // Beside a cylinder of 3: the centre is 5 from its axis.
+    let a = arc_to_curve([4.0, 0.0, 1.0], UP, 2.0, 1.0, &mut cylinder(3.0, 50.0)).unwrap();
+    assert!(
+        (far(a.centre, [0.0, 0.0, 1.0]) - 5.0).abs() < 1e-10,
+        "{a:?}"
+    );
+    assert!(
+        (far(a.centre, [4.0, 0.0, 1.0]) - 2.0).abs() < 1e-10,
+        "{a:?}"
+    );
+}
+
+#[test]
+fn a_curve_out_of_reach_or_on_the_surface_is_refused() {
+    let t = [0.0, 1.0, 0.0];
+    let run = |c: V3, r: f64| arc_to_curve(c, t, r, 1.0, &mut plane([0.0; 3], UP)).unwrap_err();
+    assert_eq!(run([0.0, 0.0, 5.0], 2.0), Refusal::Unreachable);
+    assert_eq!(run([0.0, 0.0, 0.0], 2.0), Refusal::Degenerate);
+    // As high as the ball: the arc would be half a circle.
+    assert_eq!(run([0.0, 0.0, 4.0], 2.0), Refusal::Degenerate);
+    assert_eq!(run([0.0, 0.0, 1.0], 0.0), Refusal::Invalid);
+    // The surface ends before the contact.
+    let e = arc_to_curve([4.0, 0.0, 60.0], t, 5.0, 1.0, &mut cylinder(3.0, 50.0));
+    assert_eq!(e.unwrap_err(), Refusal::Unreachable);
 }

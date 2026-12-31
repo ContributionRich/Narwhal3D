@@ -12,6 +12,11 @@
 //! a straight rail: a cylinder or a cone), that is the surface, and it is exact. Else the arcs
 //! are interpolated along the rail by a cubic spline that is halved where it is too far from
 //! them: an approximation with a measured deviation.
+//!
+//! `FilletSrfCrv` (#1695) uses the same surface of arcs: its ball rests on a curve and touches
+//! one surface, so each arc runs from that contact to the point of the curve.
+
+use crate::detmath::DetMath;
 
 type V3 = [f64; 3];
 
@@ -34,7 +39,7 @@ pub struct Arc {
     pub centre: V3,
     pub radius: f64,
     /// The contact with the first surface (on the rail), where the end tangents meet, and the
-    /// contact with the second surface.
+    /// contact with the second surface or the curve.
     pub points: [V3; 3],
     /// The weight of the middle point.
     pub weight: f64,
@@ -55,52 +60,51 @@ pub enum Refusal {
 /// The most steps to a radius, and halvings of an interval that holds it.
 const STEPS: usize = 200;
 
-/// The arc at the point `p` of the rail with the unit normal `n` of the first surface, on the
-/// side the ball lies on. `nearest`: the nearest point of the second surface and its unit
-/// normal there. Balls larger than `most` do not count.
-pub fn arc(
-    p: V3,
-    n: V3,
+/// How the second surface lies to a ball that depends on one number.
+struct Near {
+    /// Its distance from the ball, below 0 where it cuts into it, and how that changes.
+    gap: f64,
+    slope: f64,
+    centre: V3,
+    /// Its point nearest to the centre and its unit normal there.
+    foot: V3,
+    normal: V3,
+}
+
+/// The first ball from 0 to `most` that touches the surface, and its number. `safe` times the
+/// gap is a step that cannot pass it.
+fn touching(
     most: f64,
-    nearest: &mut dyn FnMut(V3) -> Option<(V3, V3)>,
-) -> Result<Arc, Refusal> {
-    let small = 1e-12 * most;
-    // How far the second surface is from the ball of radius `r`.
-    let mut gap = |r: f64| {
-        let c = along(p, n, r);
-        let (q, m) = nearest(c).ok_or(Refusal::Invalid)?;
-        Ok::<_, Refusal>((length(sub(c, q)) - r, c, q, m))
-    };
-    let (mut r, mut at) = (0.0, gap(0.0)?);
-    if at.0 <= 1e3 * small {
+    safe: f64,
+    small: f64,
+    at: &mut dyn FnMut(f64) -> Result<Near, Refusal>,
+) -> Result<(f64, Near), Refusal> {
+    let (mut x, mut here) = (0.0, at(0.0)?);
+    if here.gap <= 1e3 * small {
         return Err(Refusal::Degenerate);
     }
-    let mut found = false;
     for _ in 0..STEPS {
-        let (g, c, q, _) = at;
+        let g = here.gap;
         if g <= small {
-            found = true;
-            break;
+            return Ok((x, here));
         }
-        // The gap closes by at most twice the step, so half of it is always safe.
-        let slope = dot(sub(c, q), n) / length(sub(c, q)) - 1.0;
-        let next = r + (g / -slope.min(-1e-9)).max(g / 2.0);
+        let next = x + (g / -here.slope.min(-1e-9)).max(g * safe);
         if next > most {
             // The safe step alone decides that there is none.
-            if r + g / 2.0 > most {
+            x += g * safe;
+            if x > most {
                 return Err(Refusal::Unreachable);
             }
-            r += g / 2.0;
-            at = gap(r)?;
+            here = at(x)?;
             continue;
         }
-        let there = gap(next)?;
-        if there.0 >= -small {
-            (r, at) = (next, there);
+        let there = at(next)?;
+        if there.gap >= -small {
+            (x, here) = (next, there);
             continue;
         }
         // Past it: between the two, by the chord (halving the end that stays: Illinois).
-        let (mut a, mut ga, mut b, mut gb) = (r, g, next, there.0);
+        let (mut a, mut ga, mut b, mut gb) = (x, g, next, there.gap);
         for _ in 0..STEPS {
             let chord = (a * gb - b * ga) / (gb - ga);
             let m = if chord > a && chord < b {
@@ -111,31 +115,27 @@ pub fn arc(
             if b - a <= small || m <= a || m >= b {
                 break;
             }
-            let here = gap(m)?;
-            if here.0 >= 0.0 {
-                (a, ga, at) = (m, here.0, here);
+            let between = at(m)?;
+            if between.gap >= 0.0 {
+                (a, ga, here) = (m, between.gap, between);
                 gb *= 0.5;
                 if ga <= small {
                     break;
                 }
             } else {
-                (b, gb) = (m, here.0);
+                (b, gb) = (m, between.gap);
                 ga *= 0.5;
             }
         }
-        r = a;
-        found = true;
-        break;
+        return Ok((a, here));
     }
-    if !found || r <= 0.0 {
-        return Err(Refusal::Unreachable);
-    }
-    let (_, centre, q, m) = at;
-    let (e, f) = (sub(p, centre).map(|v| v / r), sub(q, centre).map(|v| v / r));
-    // Off the end of the second surface the ball touches its edge, not its face.
-    if dot(f, m).abs() < 1.0 - 1e-9 {
-        return Err(Refusal::Unreachable);
-    }
+    Err(Refusal::Unreachable)
+}
+
+/// The arc of the ball about `centre` from its point `p` to its point `q`.
+fn between(centre: V3, radius: f64, p: V3, q: V3) -> Result<Arc, Refusal> {
+    let e = sub(p, centre).map(|v| v / radius);
+    let f = sub(q, centre).map(|v| v / radius);
     let cosine = dot(e, f);
     if !(-1.0 + 1e-9..=1.0 - 1e-12).contains(&cosine) {
         return Err(Refusal::Degenerate);
@@ -143,14 +143,98 @@ pub fn arc(
     let middle = along(
         centre,
         [e[0] + f[0], e[1] + f[1], e[2] + f[2]],
-        r / (1.0 + cosine),
+        radius / (1.0 + cosine),
     );
     Ok(Arc {
         centre,
-        radius: r,
+        radius,
         points: [p, middle, q],
         weight: (0.5 * (1.0 + cosine)).sqrt(),
     })
+}
+
+/// Off the end of a surface a ball touches its edge, not its face.
+fn on_the_face(near: &Near) -> bool {
+    let d = sub(near.foot, near.centre);
+    dot(d, near.normal).abs() >= (1.0 - 1e-9) * length(d)
+}
+
+/// The arc at the point `p` of the rail with the unit normal `n` of the first surface, on the
+/// side the ball lies on. `nearest`: the nearest point of the second surface and its unit
+/// normal there. Balls larger than `most` do not count.
+pub fn arc(
+    p: V3,
+    n: V3,
+    most: f64,
+    nearest: &mut dyn FnMut(V3) -> Option<(V3, V3)>,
+) -> Result<Arc, Refusal> {
+    // The gap closes by at most twice the step, so half of it is always safe.
+    let (r, near) = touching(most, 0.5, 1e-12 * most, &mut |r| {
+        let centre = along(p, n, r);
+        let (foot, normal) = nearest(centre).ok_or(Refusal::Invalid)?;
+        let d = sub(centre, foot);
+        Ok(Near {
+            gap: length(d) - r,
+            slope: dot(d, n) / length(d) - 1.0,
+            centre,
+            foot,
+            normal,
+        })
+    })?;
+    if r <= 0.0 || !on_the_face(&near) {
+        return Err(Refusal::Unreachable);
+    }
+    between(near.centre, r, p, near.foot)
+}
+
+/// `FilletSrfCrv` (#1695): the arc of the ball of `radius` that touches a surface and rests
+/// on a curve at its point `c`, where the unit tangent is `t`: from the contact with the
+/// surface to `c`, in the plane across the curve. `side` 1 or -1: which way round the curve
+/// the ball lies. `nearest`: as for [`arc`].
+pub fn arc_to_curve(
+    c: V3,
+    t: V3,
+    radius: f64,
+    side: f64,
+    nearest: &mut dyn FnMut(V3) -> Option<(V3, V3)>,
+) -> Result<Arc, Refusal> {
+    if !(radius > 0.0 && radius.is_finite()) {
+        return Err(Refusal::Invalid);
+    }
+    let (foot, _) = nearest(c).ok_or(Refusal::Invalid)?;
+    let d = sub(foot, c);
+    let d = along(d, t, -dot(d, t));
+    let l = length(d);
+    if l <= 1e-9 * radius {
+        return Err(Refusal::Degenerate);
+    }
+    // Away from the surface, and across.
+    let u = d.map(|v| -v / l);
+    let v = [
+        side * (t[1] * u[2] - t[2] * u[1]),
+        side * (t[2] * u[0] - t[0] * u[2]),
+        side * (t[0] * u[1] - t[1] * u[0]),
+    ];
+    let small = 1e-12 * radius.max(length(c));
+    // The ball turns about the curve from the far side towards the surface.
+    let (_, near) = touching(core::f64::consts::PI, 1.0 / radius, small, &mut |a| {
+        let (s, k) = (a.dsin(), a.dcos());
+        let centre = along(along(c, u, radius * k), v, radius * s);
+        let (foot, normal) = nearest(centre).ok_or(Refusal::Invalid)?;
+        let d = sub(centre, foot);
+        let turn = radius * (k * dot(d, v) - s * dot(d, u));
+        Ok(Near {
+            gap: length(d) - radius,
+            slope: turn / length(d),
+            centre,
+            foot,
+            normal,
+        })
+    })?;
+    if !on_the_face(&near) {
+        return Err(Refusal::Unreachable);
+    }
+    between(near.centre, radius, near.foot, c)
 }
 
 impl Arc {

@@ -72,6 +72,7 @@ pub(super) enum HostCmd {
     DirFlip,
     FilletSrf,
     FilletSrfToRail,
+    FilletSrfCrv,
     ChamferSrf,
     VariableFilletSrf,
     VariableChamferSrf,
@@ -103,6 +104,7 @@ impl HostCmd {
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::FilletSrfToRail => "FilletSrfToRail",
+            HostCmd::FilletSrfCrv => "FilletSrfCrv",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::VariableFilletSrf => "VariableFilletSrf",
             HostCmd::VariableChamferSrf => "VariableChamferSrf",
@@ -636,6 +638,7 @@ impl App {
             | HostCmd::ArrayHolePolar
             | HostCmd::FilletSrf
             | HostCmd::FilletSrfToRail
+            | HostCmd::FilletSrfCrv
             | HostCmd::ChamferSrf
             | HostCmd::VariableFilletSrf
             | HostCmd::VariableChamferSrf
@@ -675,6 +678,7 @@ impl App {
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::FilletSrfToRail
+                | HostCmd::FilletSrfCrv
                 | HostCmd::ChamferSrf
                 | HostCmd::VariableFilletSrf
                 | HostCmd::VariableChamferSrf
@@ -695,6 +699,7 @@ impl App {
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::FilletSrfToRail
+                | HostCmd::FilletSrfCrv
                 | HostCmd::ChamferSrf
                 | HostCmd::VariableFilletSrf
                 | HostCmd::VariableChamferSrf

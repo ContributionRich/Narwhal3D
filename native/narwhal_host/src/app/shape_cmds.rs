@@ -43,6 +43,7 @@ pub(super) const NAMES: &[&str] = &[
     "OrientCrvToEdge",
     "RevolvedHole",
     "FilletSrfToRail",
+    "FilletSrfCrv",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -1109,7 +1110,7 @@ impl App {
     }
 
     /// ArraySrf / Bounce / ApplyCrv (objects first, a preselection taken) or ContinueCurve /
-    /// MoveCrv / RevolvedHole / FilletSrfToRail (their curve step first) (`step_cmds`).
+    /// MoveCrv / RevolvedHole / FilletSrfToRail (their curve step first) or FilletSrfCrv (`step_cmds`).
     fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
         let takes_objects = super::step_cmds::takes_objects(name);
         let stage = if takes_objects && picked.is_empty() {
@@ -2804,6 +2805,7 @@ impl App {
             "ArrayHolePolar" => HostCmd::ArrayHolePolar,
             "FilletSrf" => HostCmd::FilletSrf,
             "FilletSrfToRail" => HostCmd::FilletSrfToRail,
+            "FilletSrfCrv" => HostCmd::FilletSrfCrv,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "VariableFilletSrf" => HostCmd::VariableFilletSrf,
             "VariableChamferSrf" => HostCmd::VariableChamferSrf,

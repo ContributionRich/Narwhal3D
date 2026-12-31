@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
-//! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`) and
-//! RevolvedHole (#1640, `revolved_hole`) and FilletSrfToRail (#1639, `fillet_to_rail`): stepped
-//! commands run by the host inside `shape_cmds` (its `Stage::Step`); the exact geometry is
-//! `step_geom`. Every run that changes the document is ONE Undo record.
+//! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`),
+//! RevolvedHole (#1640, `revolved_hole`), FilletSrfToRail (#1639, `fillet_to_rail`) and
+//! FilletSrfCrv (#1695, `fillet_srf_crv`): stepped commands run by the host inside
+//! `shape_cmds` (its `Stage::Step`); the exact geometry is `step_geom`. Every run that
+//! changes the document is ONE Undo record.
 //!
 //! OURS (flagged): ArraySrf's source X is the CPlane X made perpendicular to the up
 //! direction; Bounce's Reflections start at 10 and ArrowLength at 0; ContinueCurve and
@@ -28,6 +29,7 @@ pub(super) const NAMES: &[&str] = &[
     "OrientCrvToEdge",
     "RevolvedHole",
     "FilletSrfToRail",
+    "FilletSrfCrv",
 ];
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
@@ -90,6 +92,8 @@ pub(super) struct State {
     face: Option<(String, super::revolved_hole::Face)>,
     /// The layers of the objects a worker makes, in order (none: the current one).
     layers: Vec<Option<hd::Id>>,
+    /// FilletSrfCrv: where the surface was picked.
+    near: Option<P3>,
 }
 
 impl Default for State {
@@ -110,6 +114,7 @@ impl Default for State {
             profile: None,
             face: None,
             layers: Vec::new(),
+            near: None,
         }
     }
 }
@@ -144,6 +149,8 @@ pub(super) struct Sticky {
     delete_profile: bool,
     /// FilletSrfToRail: ExtendToEdges and Trim.
     rail: super::fillet_to_rail::Sticky,
+    /// FilletSrfCrv: Radius and Trim.
+    ball: super::fillet_srf_crv::Sticky,
 }
 
 impl Default for Sticky {
@@ -169,6 +176,7 @@ impl Default for Sticky {
             persistent_close: false,
             delete_profile: false,
             rail: Default::default(),
+            ball: Default::default(),
         }
     }
 }
@@ -198,7 +206,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
     match name {
         "ArraySrf" => Ask::Base,
         "Bounce" => Ask::Start,
-        "ApplyCrv" => Ask::Surface,
+        "ApplyCrv" | "FilletSrfCrv" => Ask::Surface,
         _ => Ask::Curve,
     }
 }
@@ -241,6 +249,14 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
             };
             format!("{what} {}", super::fillet_to_rail::options(&s.rail))
         }
+        Ask::Surface if name == "FilletSrfCrv" => format!(
+            "Select the surface on the side to keep {}",
+            super::fillet_srf_crv::options(&s.ball)
+        ),
+        Ask::Second if name == "FilletSrfCrv" => format!(
+            "Select the curve {}",
+            super::fillet_srf_crv::options(&s.ball)
+        ),
         Ask::Surface if name == "ApplyCrv" => "Select the surface to apply them to".into(),
         Ask::Surface => "Select the target surface".into(),
         Ask::CountU => format!("Number in the u direction <{}>:", s.count_u),
@@ -341,6 +357,7 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     let not_yet = |k: &str| Err(format!("{name}: {k} is not implemented yet"));
     match name {
         "FilletSrfToRail" => return super::fillet_to_rail::option(word, &mut s.rail),
+        "FilletSrfCrv" => return super::fillet_srf_crv::option(word, &mut s.ball),
         "ArraySrf" => {
             if is("Mode") {
                 s.isocurve = match value {
@@ -646,7 +663,7 @@ impl App {
                 let id = self.scene.doc.objects[k as usize].id_string();
                 let near = match self.shapec.as_ref().map(|r| r.name) {
                     // Where the pick ray meets the surface, for the side of the fillet.
-                    Some("FilletSrfToRail") => self.surface_point(&id, x, y),
+                    Some("FilletSrfToRail" | "FilletSrfCrv") => self.surface_point(&id, x, y),
                     _ => self.snapped(x, y).map(|s| s.point),
                 };
                 self.step_object(id, near)
@@ -713,6 +730,16 @@ impl App {
         if name == "FilletSrfToRail" && ask != Ask::Curve {
             return self.fillet_rail_surface(id, near);
         }
+        if name == "FilletSrfCrv" && ask == Ask::Surface {
+            if let Err(e) = self.fillet_rail_side(&id) {
+                return self.step_say(format!("{name}: {e}"));
+            }
+            let st = self.step_state().expect("running").1;
+            st.surface = Some(id);
+            st.near = near;
+            st.ask = Ask::Second;
+            return self.step_say(String::new());
+        }
         if ask == Ask::Surface {
             let faces = match self.step_faces(name, &id) {
                 Ok(f) => f,
@@ -739,6 +766,12 @@ impl App {
         if ask == Ask::Second {
             return match name {
                 "Crv2View" => self.crv2view_run(id, c),
+                "FilletSrfCrv" => {
+                    let sticky = self.shapec_sticky.step.ball;
+                    let st = self.step_state().expect("running").1;
+                    let (surface, near) = (st.surface.take().expect("the surface"), st.near);
+                    self.fillet_srf_crv_run(surface, c, near, sticky)
+                }
                 _ => self.match_run(id, c),
             };
         }

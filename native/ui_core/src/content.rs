@@ -715,6 +715,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Modify and Close", "rebuildedges", "Rebuild Edges"),
     ("Surface", "Modify and Close", "untrimborder", "Untrim Border"),
     ("Surface", "Modify and Close", "replaceedge", "Replace Edge"),
+    ("Surface", "Surface Edit Tools", "filletsrfcrv", "Fillet Surface and Curve"),
     ("Surface", "Surface Edit Tools", "filletsrftorail", "Fillet Surface to Rail"),
     ("Surface", "Surface Edit Tools", "makeuniformuv", "Make Uniform UV"),
     ("Surface", "Surface Edit Tools", "shrinktrimmedsrftoedge", "Shrink Trimmed Surface to Edge"),
