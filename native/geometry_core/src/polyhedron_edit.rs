@@ -13,6 +13,13 @@
 //!   turns exactly about the edge and the corners off the edge move to where the turned
 //!   plane meets the planes of their other faces, so the neighbours keep their planes and
 //!   are extended or trimmed. The fold math is here, the rebuild is op 1.
+//! * op 6 folds a planar face about an axis through two points on it (FoldFace, MEASURED
+//!   help "Pick the start of the folding axis ... Pick rotation angles for face A and B"):
+//!   the axis splits the face into A (left of the axis direction seen from outside, OURS)
+//!   and B; each turns exactly about the axis by its angle and the corners off the axis move
+//!   to where the turned plane meets their other faces' planes. The new topology is built
+//!   by the adapter from planar polygons (op 5). An axis along one edge of the face is op 4
+//!   (the face is A); a face with holes is refused (not implemented yet).
 //!
 //! Curved faces and edges, and anything that would not be one valid closed solid, are
 //! refused by reason (`ERROR_POLICY_REFUSED`, `*reason`), never approximated.
@@ -41,6 +48,9 @@ pub const OP_REBUILD_PLANAR: u32 = 1;
 pub const OP_REBUILD: u32 = 2;
 pub const OP_REFIT_TRIM: u32 = 3;
 pub const OP_FOLD_FACE: u32 = 4;
+/// Internal (adapter): a solid from planar polygons (`poly_build`).
+const OP_BUILD: u32 = 5;
+pub const OP_FOLD_AXIS: u32 = 6;
 
 /// Refusal reasons written to `*reason` with `ERROR_POLICY_REFUSED`.
 pub const REASON_CURVED_FACE: i32 = 1;
@@ -55,6 +65,8 @@ pub const REASON_POINT_COUNT: i32 = 9;
 pub const REASON_NOT_AN_EDGE_OF_FACE: i32 = 10;
 pub const REASON_PLANES_DO_NOT_MEET: i32 = 11;
 pub const REASON_INSIDE_OUT: i32 = 12;
+pub const REASON_AXIS_OFF_FACE: i32 = 13;
+pub const REASON_FACE_HAS_HOLES: i32 = 14;
 
 type P3 = [f64; 3];
 
@@ -294,6 +306,175 @@ pub fn fold_points(p: &Polyhedron, face: usize, edge: usize, degrees: f64) -> Re
     Ok(points)
 }
 
+/// What op 6 builds: new vertex points with the face loops (outer first) of every face.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AxisFold {
+    /// The axis is the face's edge `0`: op 4 with angle A.
+    Edge(usize),
+    /// A new topology: points and per-face loops.
+    Split(Vec<P3>, Vec<Vec<Vec<usize>>>),
+}
+
+/// The corner of `others`' planes and `(origin, turned)`, checked against every plane.
+fn corner(origin: P3, turned: P3, others: &[(P3, P3)], scale: f64) -> Result<P3, i32> {
+    let mut best: Option<(P3, f64)> = None;
+    for i in 0..others.len() {
+        for j in i + 1..others.len() {
+            if let Some(m) = meet([(origin, turned), others[i], others[j]]) {
+                if best.is_none_or(|b| m.1 > b.1) {
+                    best = Some(m);
+                }
+            }
+        }
+    }
+    let (x, _) = best.ok_or(REASON_PLANES_DO_NOT_MEET)?;
+    if others
+        .iter()
+        .any(|(o, nn)| dot(sub(x, *o), *nn).abs() > 1e-9 * scale)
+    {
+        return Err(REASON_PLANES_DO_NOT_MEET);
+    }
+    Ok(x)
+}
+
+/// FoldFace about the axis `a0`..`a1` on face `face`: face A (left of the axis, seen from
+/// outside) turns `deg_a`, B turns `deg_b`; positive opens outward. Err: a refusal reason.
+pub fn fold_axis(
+    p: &Polyhedron,
+    face: usize,
+    a0: P3,
+    a1: P3,
+    deg_a: f64,
+    deg_b: f64,
+) -> Result<AxisFold, i32> {
+    let f = p.faces.get(face).ok_or(REASON_NO_SUCH_FACE)?;
+    if p.faces.iter().any(|f| !f.planar) {
+        return Err(REASON_CURVED_FACE);
+    }
+    if p.edges.iter().any(|e| !e.2) {
+        return Err(REASON_CURVED_EDGE);
+    }
+    if f.loops.len() != 1 {
+        return Err(REASON_FACE_HAS_HOLES);
+    }
+    for d in [deg_a, deg_b] {
+        if !d.is_finite() || d.abs() >= 180.0 {
+            return Err(REASON_INVALID);
+        }
+    }
+    let scale = p.scale();
+    let eps = 1e-9 * scale;
+    let n = f.normal;
+    // The axis points, on the face's plane.
+    let onto = |q: P3| sub(q, scaled(n, dot(sub(q, f.point), n)));
+    for q in [a0, a1] {
+        if dot(sub(q, f.point), n).abs() > 1e-7 * scale {
+            return Err(REASON_AXIS_OFF_FACE);
+        }
+    }
+    let (o, e) = (onto(a0), onto(a1));
+    let u = unit(sub(e, o)).ok_or(REASON_INVALID)?;
+    let w = cross(n, u); // into A
+    let side = |q: P3| dot(sub(q, o), w);
+    let outer = &f.loops[0];
+    let m = outer.len();
+    // An axis along one edge of the face: the old edge fold.
+    for k in 0..m {
+        let (x, y) = (outer[k], outer[(k + 1) % m]);
+        if side(p.vertices[x]).abs() <= eps && side(p.vertices[y]).abs() <= eps {
+            let edge = (p.edges.iter())
+                .position(|&(a, b, _)| (a, b) == (x, y) || (a, b) == (y, x))
+                .ok_or(REASON_INVALID)?;
+            return Ok(AxisFold::Edge(edge));
+        }
+    }
+    // The face's loop with the crossings inserted (new vertices after the old ones).
+    let mut points = p.vertices.clone();
+    let mut faces: Vec<Vec<Vec<usize>>> = p.faces.iter().map(|g| g.loops.clone()).collect();
+    let mut lp: Vec<usize> = Vec::new();
+    for k in 0..m {
+        let (x, y) = (outer[k], outer[(k + 1) % m]);
+        lp.push(x);
+        let (sx, sy) = (side(p.vertices[x]), side(p.vertices[y]));
+        if sx.abs() > eps && sy.abs() > eps && (sx > 0.0) != (sy > 0.0) {
+            let t = sx / (sx - sy);
+            let q = add(p.vertices[x], scaled(sub(p.vertices[y], p.vertices[x]), t));
+            let v = points.len();
+            points.push(q);
+            lp.push(v);
+            // Into the neighbour face(s) through this edge.
+            for (g, loops) in faces.iter_mut().enumerate() {
+                if g == face {
+                    continue;
+                }
+                for l in loops.iter_mut() {
+                    let c = l.len();
+                    if let Some(i) = (0..c).find(|&i| {
+                        (l[i], l[(i + 1) % c]) == (y, x) || (l[i], l[(i + 1) % c]) == (x, y)
+                    }) {
+                        l.insert(i + 1, v);
+                    }
+                }
+            }
+        }
+    }
+    let on: Vec<usize> = (0..lp.len())
+        .filter(|&i| side(points[lp[i]]).abs() <= eps)
+        .collect();
+    let c = lp.len();
+    if on.len() != 2 || (on[1] - on[0]) == 1 || (on[0] + c - on[1]) == 1 {
+        return Err(REASON_AXIS_OFF_FACE);
+    }
+    let (i, j) = (on[0], on[1]);
+    let half_a: Vec<usize> = (i..=j).map(|k| lp[k]).collect();
+    let half_b: Vec<usize> = (j..i + c + 1).map(|k| lp[k % c]).collect();
+    let probe = |h: &[usize]| side(points[h[1]]);
+    let (ha, hb) = if probe(&half_a) > 0.0 {
+        (half_a, half_b)
+    } else {
+        (half_b, half_a)
+    };
+    if probe(&ha) <= 0.0 || probe(&hb) >= 0.0 {
+        return Err(REASON_AXIS_OFF_FACE);
+    }
+    let old = points.clone();
+    for (half, deg, into) in [(&ha, deg_a, w), (&hb, deg_b, scaled(w, -1.0))] {
+        let t = deg.to_radians();
+        let turned = sub(scaled(n, t.dcos()), scaled(into, t.dsin()));
+        for &v in half.iter().filter(|v| side(old[**v]).abs() > eps) {
+            let others: Vec<(P3, P3)> = (p.faces.iter().enumerate())
+                .filter(|(g, h)| *g != face && h.loops.iter().any(|l| l.contains(&v)))
+                .map(|(_, h)| (h.point, h.normal))
+                .collect();
+            points[v] = corner(o, turned, &others, scale)?;
+        }
+    }
+    // No face may turn over (A and B against the face's own normal).
+    let mut normals: Vec<P3> = p.faces.iter().map(|g| g.normal).collect();
+    faces[face] = vec![ha];
+    faces.push(vec![hb]);
+    normals.push(n);
+    if !(faces.iter().zip(&normals)).all(|(l, nn)| dot(newell(&points, &l[0]), *nn) > 0.0) {
+        return Err(REASON_INSIDE_OUT);
+    }
+    Ok(AxisFold::Split(points, faces))
+}
+
+/// op 5's parameters for `points` and `faces`.
+fn build_params(points: &[P3], faces: &[Vec<Vec<usize>>]) -> Vec<f64> {
+    let mut v = vec![points.len() as f64];
+    v.extend(points.iter().flatten());
+    v.push(faces.len() as f64);
+    for f in faces {
+        v.push(f.len() as f64);
+        for l in f {
+            v.push(l.len() as f64);
+            v.extend(l.iter().map(|i| *i as f64));
+        }
+    }
+    v
+}
+
 /// One adapter call through the two-pass buffer contract; (status, bytes).
 fn adapter(
     input: &[u8],
@@ -396,6 +577,36 @@ pub fn polyhedron_edit(
             };
             let flat: Vec<f64> = points.iter().flatten().copied().collect();
             adapter(input, OP_REBUILD_PLANAR, 0, &flat, format, report, reason)
+        }
+        OP_FOLD_AXIS => {
+            let [x0, y0, z0, x1, y1, z1, deg_a, deg_b] = params else {
+                return Err(ERROR_INVALID_ARGUMENT);
+            };
+            if params.iter().any(|v| !v.is_finite()) {
+                return Err(ERROR_INVALID_ARGUMENT);
+            }
+            if *deg_a == 0.0 && *deg_b == 0.0 {
+                return Ok(Vec::new());
+            }
+            let d = adapter(input, OP_DESCRIBE, 0, &[], format, report, reason)?;
+            let p = Polyhedron::parse(&d).ok_or(ERROR_UNEXPECTED_FAILURE)?;
+            let (a0, a1) = ([*x0, *y0, *z0], [*x1, *y1, *z1]);
+            match fold_axis(&p, index as usize, a0, a1, *deg_a, *deg_b) {
+                Ok(AxisFold::Edge(edge)) => polyhedron_edit(
+                    input,
+                    OP_FOLD_FACE,
+                    index,
+                    &[edge as f64, *deg_a],
+                    format,
+                    report,
+                    reason,
+                ),
+                Ok(AxisFold::Split(points, faces)) => {
+                    let flat = build_params(&points, &faces);
+                    adapter(input, OP_BUILD, 0, &flat, format, report, reason)
+                }
+                Err(r) => refuse(reason, r),
+            }
         }
         _ => Err(ERROR_INVALID_ARGUMENT),
     }
@@ -622,6 +833,63 @@ mod tests {
 
     /// Curved faces are refused by name; an edge of another face is refused; 0 degrees
     /// changes nothing.
+    /// FoldFace about an axis across the box's top (x = 5, along +y): the top splits into A
+    /// (x < 5, left of the axis seen from outside) and B, each turned exactly; seven planes,
+    /// airtight, the volume in closed form.
+    #[test]
+    fn fold_top_about_an_axis_into_a_and_b() {
+        let b = fixture(0);
+        let p = describe(&b);
+        let top = face_with(&p, [0.0, 0.0, 1.0]);
+        let axis = [5.0, 0.0, 10.0, 5.0, 10.0, 10.0];
+        for (da, db) in [(10.0, 10.0), (10.0, -20.0)] {
+            let mut params = axis.to_vec();
+            params.extend([da, db]);
+            let (out, report) = edit(&b, OP_FOLD_AXIS, top as u32, &params).unwrap();
+            let i = inspect(&out);
+            assert_eq!((i.valid, i.airtight), (1, 1), "{da} {db}");
+            assert_eq!(i.plane_faces, 7, "{da} {db}: seven planes");
+            let ta = |d: f64| d.to_radians().dtan();
+            let volume = 1000.0 + 125.0 * ta(da) + 125.0 * ta(db);
+            assert!((i.volume - volume).abs() < 1e-7, "{} vs {volume}", i.volume);
+            assert_eq!(report[0], 7.0);
+            let q = describe(&out);
+            // A rises toward x = 0 by its angle: its normal tilts toward +x.
+            let want_a = [da.to_radians().dsin(), 0.0, da.to_radians().dcos()];
+            assert!(q.faces.iter().any(|f| angle(f.normal, want_a) < 1e-9), "A");
+            let want_b = [-db.to_radians().dsin(), 0.0, db.to_radians().dcos()];
+            assert!(q.faces.iter().any(|f| angle(f.normal, want_b) < 1e-9), "B");
+        }
+        // An axis along an edge of the face is the edge fold (the face is A).
+        let (out, _) = edit(
+            &b,
+            OP_FOLD_AXIS,
+            top as u32,
+            &[0.0, 0.0, 10.0, 10.0, 0.0, 10.0, 10.0, 99.0],
+        )
+        .unwrap();
+        assert_eq!(inspect(&out).plane_faces, 6);
+        // Off the face's plane, or not across it: refused by reason.
+        assert_eq!(
+            edit(
+                &b,
+                OP_FOLD_AXIS,
+                top as u32,
+                &[5.0, 0.0, 11.0, 5.0, 10.0, 11.0, 10.0, 10.0]
+            ),
+            Err(REASON_AXIS_OFF_FACE)
+        );
+        assert_eq!(
+            edit(
+                &b,
+                OP_FOLD_AXIS,
+                top as u32,
+                &[20.0, 0.0, 10.0, 20.0, 10.0, 10.0, 10.0, 10.0]
+            ),
+            Err(REASON_AXIS_OFF_FACE)
+        );
+    }
+
     #[test]
     fn fold_refuses_curved_faces_and_foreign_edges() {
         let c = fixture(1);

@@ -178,7 +178,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("RebuildCrvNonUniform", "Rebuild curves with knots where they bend most, within a tolerance or up to a point count (an approximation)."),
     ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
     ("Flow", "Carry objects from a base curve to a target curve, exactly (straight curves or Rigid)."),
-    ("FoldFace", "Turn a planar face of a solid about one of its edges by an angle; its neighbours follow, exactly."),
+    ("FoldFace", "Fold a planar face of a solid about an axis through two points: the face splits into A and B, each turned by its angle (Symmetrical: one angle); its neighbours follow, exactly."),
     ("Flip", "Reverse the direction of curves, or the normal direction of open surfaces."),
     ("GCon", "Report the position, tangent and curvature continuity between two curve ends."),
     ("GetDocumentUserText", "Read user text from the current document."),

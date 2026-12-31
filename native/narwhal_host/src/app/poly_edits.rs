@@ -2,12 +2,16 @@
 //! FoldFace (#1726), RefitTrim (#1713) and SolidPtOn (#1723), NEW in the native host. The
 //! exact work is geometry_core `polyhedron_edit_v1` (OCCT); refusals pass through by name.
 //!
-//! * FoldFace (in `exactcmds`): a planar face of a solid, then one of its straight edges,
-//!   then an angle. The face's plane turns exactly about the edge; the corners off the edge
+//! * FoldFace (in `exactcmds`), MEASURED help steps: a planar face of a solid, the start
+//!   and end of the folding axis, then the angles of faces A and B (`Symmetrical`: both at
+//!   one angle). The axis splits the face into A (left of the axis direction seen from
+//!   outside, OURS) and B; each plane turns exactly about the axis and the corners off it
 //!   move to where the turned plane meets their other faces' planes, so the neighbours keep
-//!   their planes and are extended or trimmed and the solid stays closed. A positive angle
-//!   opens the face outward. `Copy=Yes` keeps the original and adds the folded solid.
-//!   Curved faces or edges are refused (not implemented yet).
+//!   their planes and are extended or trimmed and the solid stays closed (geometry_core op
+//!   6). An axis along an edge of the face folds the whole face by angle A. A positive
+//!   angle opens a face outward. Curved faces or edges, faces with holes and non-planar
+//!   neighbours (MEASURED: adjusted faces must be planar or extruded; extruded ones are not
+//!   implemented yet) are refused by name.
 //! * RefitTrim (in `exactcmds`): a trimmed face of a solid or polysurface, or a trimmed
 //!   surface; each trim becomes the projection of its exact 3-D edge onto the face's own
 //!   surface within `Tolerance` (the document tolerance); the surface is not changed. An
@@ -18,8 +22,9 @@
 //!   stay coplanar, else, for a four-sided face, the exact bilinear surface through its
 //!   corners; anything else is refused by name. PointsOff turns them off.
 //!
-//! OURS: prompt wording; FoldFace's angle default 10 degrees; one Undo record per change;
-//! Esc changes nothing.
+//! OURS: prompt wording; FoldFace's angle default 10 degrees and B's default is A's; axis
+//! points snap, else land where the pick ray meets the picked face's plane; one Undo record
+//! per change; Esc changes nothing.
 use super::exactcmds::{quiet, Kind, Running, Step};
 use super::facecmds::{prepared, FaceEditMade};
 use super::{App, Changed};
@@ -31,7 +36,7 @@ use narwhal_pure_core::coords_message::py_format_g;
 const OP_DESCRIBE: u32 = 0;
 const OP_REBUILD: u32 = 2;
 const OP_REFIT_TRIM: u32 = 3;
-const OP_FOLD_FACE: u32 = 4;
+const OP_FOLD_AXIS: u32 = 6;
 
 /// A solid's grips: its vertices and edges (vertex pairs) in OCCT order, and whether every
 /// face is planar and every edge straight.
@@ -320,7 +325,7 @@ impl App {
         }
         let (id, face) = r.faces[0];
         if r.kind == Kind::FoldFace {
-            r.step = Step::FoldEdge(id, face);
+            r.step = Step::FoldAxisStart(id, face);
             self.sync();
             return Some(quiet());
         }
@@ -330,12 +335,20 @@ impl App {
     pub(super) fn poly_edits_prompt(&self, r: &Running) -> String {
         let g = py_format_g;
         match (r.kind, r.step) {
-            (Kind::FoldFace, Step::FoldEdge(..)) => "Select edge to fold the face about:".into(),
-            (Kind::FoldFace, Step::FoldAngle(..)) => format!(
-                "Folding angle <{}> ( Copy={} ):",
-                g(r.limit),
-                if r.copy { "Yes" } else { "No" }
+            // MEASURED (help steps); OURS wording of the angle prompts.
+            (Kind::FoldFace, Step::FoldAxisStart(..)) => format!(
+                "Start of folding axis ( Symmetrical={} ):",
+                if r.symmetrical { "Yes" } else { "No" }
             ),
+            (Kind::FoldFace, Step::FoldAxisEnd(..)) => "End of folding axis:".into(),
+            (Kind::FoldFace, Step::FoldAngleA(..)) => format!(
+                "Rotation angle for face A <{}> ( Symmetrical={} ):",
+                g(r.limit),
+                if r.symmetrical { "Yes" } else { "No" }
+            ),
+            (Kind::FoldFace, Step::FoldAngleB(.., a)) => {
+                format!("Rotation angle for face B <{}>:", g(a))
+            }
             (Kind::FoldFace, _) => "Select planar face to fold:".into(),
             _ => format!(
                 "Select trimmed surface or face to refit its trims ( Tolerance={} ):",
@@ -355,32 +368,38 @@ impl App {
             None => (text.trim().to_ascii_lowercase(), None),
         };
         match (r.kind, r.step) {
-            (Kind::FoldFace, Step::FoldAngle(..)) => {
-                if opt == "copy" {
-                    r.copy = match val.map(str::to_ascii_lowercase).as_deref() {
-                        Some("yes") => true,
-                        Some("no") => false,
-                        None => !r.copy,
-                        _ => return self.exc_say(format!("{name}: Copy is Yes or No")),
-                    };
-                    self.sync();
-                    return quiet();
+            (Kind::FoldFace, _) if opt == "symmetrical" => {
+                r.symmetrical = match val.map(str::to_ascii_lowercase).as_deref() {
+                    Some("yes") => true,
+                    Some("no") => false,
+                    None => !r.symmetrical,
+                    _ => return self.exc_say(format!("{name}: Symmetrical is Yes or No")),
+                };
+                self.sync();
+                quiet()
+            }
+            (Kind::FoldFace, Step::FoldAxisStart(..) | Step::FoldAxisEnd(..))
+                if !text.is_empty() =>
+            {
+                match super::curves1::typed_point(text) {
+                    Some(p) => self.fold_axis_point(p),
+                    None => self.exc_say(format!("{name}: type a point x,y,z or pick one")),
                 }
+            }
+            (Kind::FoldFace, Step::FoldAngleA(..) | Step::FoldAngleB(..)) => {
+                let default = match r.step {
+                    Step::FoldAngleB(.., a) => a,
+                    _ => r.limit,
+                };
                 let a = if text.is_empty() {
-                    Some(r.limit)
-                } else if opt == "angle" {
-                    number(val)
+                    Some(default)
                 } else {
                     number(Some(text))
                 };
                 match a {
-                    Some(a) if a != 0.0 && a.abs() < 180.0 => {
-                        r.limit = a;
-                        self.fold_angle = a;
-                        self.fold_run()
-                    }
+                    Some(a) if a.abs() < 180.0 => self.fold_angle_given(a),
                     _ => self.exc_say(format!(
-                        "{name}: the angle must be a number of degrees, not 0, between -180 and 180"
+                        "{name}: the angle must be a number of degrees between -180 and 180"
                     )),
                 }
             }
@@ -395,9 +414,7 @@ impl App {
                 quiet()
             }
             _ if text.is_empty() => self.exc_end(format!("{name} cancelled"), false),
-            (Kind::FoldFace, Step::FoldEdge(..)) => {
-                self.exc_say(format!("{name}: pick an edge of the face"))
-            }
+            (Kind::FoldFace, _) => self.exc_say(format!("{name}: pick a point on the face")),
             _ => self.exc_say(format!("{name}: unknown option {text}")),
         }
     }
@@ -406,22 +423,13 @@ impl App {
     /// that has no picked face under the cursor.
     pub(super) fn poly_edits_click(&mut self, x: f64, y: f64) -> Changed {
         match self.exc.as_ref().map(|r| (r.kind, r.step)) {
-            Some((Kind::FoldFace, Step::FoldEdge(id, _))) => {
-                let hit = self.edge_at(x, y).and_then(|(name, i)| {
-                    let o = self
-                        .scene
-                        .doc
-                        .objects
-                        .iter()
-                        .find(|o| o.id_string() == name)?;
-                    Some((hd::Id(o.id), i as u32))
-                });
-                match hit {
-                    Some((on, i)) if on == id => self.fold_edge_pick(i.saturating_sub(1)),
-                    Some(_) => self.exc_say("FoldFace: pick an edge of the same object".into()),
-                    None => self.exc_say("FoldFace: there is no edge under the cursor".into()),
-                }
-            }
+            Some((
+                Kind::FoldFace,
+                Step::FoldAxisStart(id, face) | Step::FoldAxisEnd(id, face, _),
+            )) => match self.fold_click_point(id, face, x, y) {
+                Some(p) => self.fold_axis_point(p),
+                None => self.exc_say("FoldFace: pick a point on the face".into()),
+            },
             Some((Kind::RefitTrim, Step::Faces)) => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
@@ -437,25 +445,68 @@ impl App {
         }
     }
 
-    /// FoldFace: the axis edge (0-based OCCT edge order) of the picked face's object.
-    pub(super) fn fold_edge_pick(&mut self, edge: u32) -> Changed {
+    /// FoldFace: a click's axis point -- a snap, else where the pick ray meets the plane of
+    /// the face's shown triangle under the cursor.
+    fn fold_click_point(&self, id: hd::Id, face: u32, x: f64, y: f64) -> Option<P3> {
+        if let Some(s) = self.snapped(x, y) {
+            return Some(s.point);
+        }
+        let (name, f, tri) = self.face_hit(x, y)?;
+        let on = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)?;
+        if on.id != id.0 || f != face + 1 {
+            return None;
+        }
+        let (o, d) = self.view_camera(x, y)?.ray(x, y);
+        super::face_split_merge::ray_plane(o, d, tri)
+    }
+
+    /// FoldFace: the axis start, then its end.
+    pub(super) fn fold_axis_point(&mut self, p: P3) -> Changed {
         let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
-        let Step::FoldEdge(id, face) = r.step else {
-            return Changed::default();
+        r.step = match r.step {
+            Step::FoldAxisStart(id, face) => Step::FoldAxisEnd(id, face, p),
+            Step::FoldAxisEnd(_, _, a) if a == p => {
+                return self.exc_say("FoldFace: the axis end must differ from its start".into())
+            }
+            Step::FoldAxisEnd(id, face, a) => Step::FoldAngleA(id, face, a, p),
+            _ => return Changed::default(),
         };
-        r.step = Step::FoldAngle(id, face, edge);
         self.sync();
         quiet()
     }
 
-    fn fold_run(&mut self) -> Changed {
-        let Some((Step::FoldAngle(id, face, edge), angle, copy)) =
-            self.exc.as_ref().map(|r| (r.step, r.limit, r.copy))
-        else {
+    /// FoldFace: angle A (then B unless Symmetrical), then the fold.
+    fn fold_angle_given(&mut self, angle: f64) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
+        match r.step {
+            Step::FoldAngleA(id, face, a0, a1) => {
+                r.limit = angle;
+                self.fold_angle = angle;
+                if r.symmetrical {
+                    return self.fold_run(id, face, [a0, a1], [angle, angle]);
+                }
+                r.step = Step::FoldAngleB(id, face, a0, a1, angle);
+                self.sync();
+                quiet()
+            }
+            Step::FoldAngleB(id, face, a0, a1, a) => self.fold_run(id, face, [a0, a1], [a, angle]),
+            _ => Changed::default(),
+        }
+    }
+
+    fn fold_run(&mut self, id: hd::Id, face: u32, axis: [P3; 2], angles: [f64; 2]) -> Changed {
+        if angles == [0.0, 0.0] {
+            return self.exc_end("FoldFace: both angles are 0; nothing changed".into(), false);
+        }
         let label = self.label_of(id);
         let Some(a) = self.history.authority.as_ref() else {
             return self.exc_end("FoldFace: no document".into(), false);
@@ -464,31 +515,23 @@ impl App {
             Ok(s) => s,
             Err(e) => return self.exc_end(format!("FoldFace: {label}: {}", e.message()), false),
         };
+        let mut params: Vec<f64> = axis.iter().flatten().copied().collect();
+        params.extend(angles);
         self.face_edit_spawn(Kind::FoldFace, move || {
-            let r = hd::Document::polyhedron_edited(
-                &bytes,
-                OP_FOLD_FACE,
-                face,
-                &[f64::from(edge), angle],
-                format,
-            )
-            .map_err(|e| format!("{label}: {}", e.message()))?;
+            let r = hd::Document::polyhedron_edited(&bytes, OP_FOLD_AXIS, face, &params, format)
+                .map_err(|e| format!("{label}: {}", e.message()))?;
             let out = r.bytes.ok_or("nothing changed")?;
             let (p, _) = prepared(out)?;
             let report = format!(
-                "FoldFace: face {} of {label} folded {} degrees about edge {}: {} faces \
-                 rebuilt, volume {}",
+                "FoldFace: face {} of {label} folded {} (A) and {} (B) degrees about the axis: \
+                 {} faces rebuilt, volume {}",
                 face + 1,
-                py_format_g(angle),
-                edge + 1,
+                py_format_g(angles[0]),
+                py_format_g(angles[1]),
                 r.report[0],
                 py_format_g(r.report[2])
             );
-            Ok(if copy {
-                FaceEditMade::added(id, p, report)
-            } else {
-                FaceEditMade::replaced(id, p, report)
-            })
+            Ok(FaceEditMade::replaced(id, p, report))
         })
     }
 
@@ -577,10 +620,6 @@ mod tests {
         o.master.as_ref().unwrap().summary.as_ref().clone()
     }
 
-    fn grips(a: &App, id: hd::Id) -> SolidGrips {
-        grips_of(a.solid_source(&id.0).unwrap()).unwrap()
-    }
-
     /// The face of the box whose corners all have coordinate `axis` at `at`.
     fn face_where(a: &App, id: hd::Id, axis: usize, at: f64) -> u32 {
         let bytes = crate::exact::brep_bytes(a.solid_source(&id.0).unwrap()).unwrap();
@@ -619,72 +658,84 @@ mod tests {
         out
     }
 
-    fn edge_between(a: &App, id: hd::Id, p: P3, q: P3) -> u32 {
-        let g = grips(a, id);
-        let at = |x: P3| {
-            g.points
-                .iter()
-                .position(|v| (0..3).all(|i| (v[i] - x[i]).abs() < 1e-9))
-                .unwrap()
-        };
-        let (i, j) = (at(p), at(q));
-        g.edges
-            .iter()
-            .position(|e| *e == [i, j] || *e == [j, i])
-            .unwrap() as u32
-    }
-
-    /// #1726: the box's y = 0 side folded 10 degrees about its bottom edge, one Undo step:
-    /// six planes, airtight, the volume of the added wedge; Esc and a curved face record
-    /// nothing; Copy=Yes keeps the box.
+    /// FoldFace about a typed axis (MEASURED steps): the box's top split at x = 5 into A and
+    /// B, each turned by its angle, one Undo step: seven planes, airtight, the closed-form
+    /// volume. Symmetrical asks one angle; an axis along an edge folds the whole face; Esc
+    /// and a curved face record nothing.
     #[test]
-    fn fold_face_box_side_ten_degrees_in_one_undo() {
+    fn fold_face_about_an_axis_with_angles_a_and_b() {
         let (mut a, id) = with(0);
         let undos = doc(&a).undo_count();
         typed(&mut a, "FoldFace\n");
         assert_eq!(a.prompt(), "Select planar face to fold:");
-        let side = face_where(&a, id, 1, 0.0);
-        a.exc_pick_face(id, side + 1);
+        let top = face_where(&a, id, 2, 10.0);
+        a.exc_pick_face(id, top + 1);
         assert!(a.face_pick_advance().is_some());
-        assert_eq!(a.prompt(), "Select edge to fold the face about:");
-        a.fold_edge_pick(edge_between(&a, id, [0.0; 3], [10.0, 0.0, 0.0]));
-        assert_eq!(a.prompt(), "Folding angle <10> ( Copy=No ):");
+        assert_eq!(a.prompt(), "Start of folding axis ( Symmetrical=No ):");
+        typed(&mut a, "5,0,10\n");
+        assert_eq!(a.prompt(), "End of folding axis:");
+        typed(&mut a, "5,10,10\n");
+        assert_eq!(
+            a.prompt(),
+            "Rotation angle for face A <10> ( Symmetrical=No ):"
+        );
         a.exc_cancel();
         assert_eq!(doc(&a).undo_count(), undos, "Esc records nothing");
+        let tan = |d: f64| d.to_radians().tan();
         typed(&mut a, "FoldFace\n");
-        a.exc_pick_face(id, side + 1);
+        a.exc_pick_face(id, top + 1);
         a.face_pick_advance();
-        a.fold_edge_pick(edge_between(&a, id, [0.0; 3], [10.0, 0.0, 0.0]));
-        typed(&mut a, "10\n");
-        assert!(last(&a).contains("folded 10 degrees"), "{}", last(&a));
+        typed(&mut a, "5,0,10\n5,10,10\n10\n");
+        assert_eq!(a.prompt(), "Rotation angle for face B <10>:");
+        typed(&mut a, "-20\n");
+        assert!(
+            last(&a).contains("folded 10 (A) and -20 (B)"),
+            "{}",
+            last(&a)
+        );
         let s = summary(&a, id);
         assert_eq!(s["airtight"], serde_json::json!(true));
-        assert_eq!(s["face_types"], serde_json::json!({"PLANE": 6}));
-        let wedge = 0.5 * 1000.0 * 10f64.to_radians().tan();
+        assert_eq!(s["face_types"], serde_json::json!({"PLANE": 7}));
+        let v = 1000.0 + 125.0 * tan(10.0) - 125.0 * tan(20.0);
+        assert!((s["volume"].as_f64().unwrap() - v).abs() < 1e-7, "{s:?}");
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        // Symmetrical: one angle for both. The bottom split at y = 5.
+        typed(&mut a, "FoldFace\n");
+        let bottom = face_where(&a, id, 2, 0.0);
+        a.exc_pick_face(id, bottom + 1);
+        a.face_pick_advance();
+        typed(&mut a, "Symmetrical=Yes\n0,5,0\n10,5,0\n5\n");
+        assert!(last(&a).contains("folded 5 (A) and 5 (B)"), "{}", last(&a));
+        let s = summary(&a, id);
+        assert_eq!(s["face_types"], serde_json::json!({"PLANE": 8}), "{s:?}");
+        let v = v + 250.0 * tan(5.0);
+        assert!((s["volume"].as_f64().unwrap() - v).abs() < 1e-7, "{s:?}");
+        assert_eq!(doc(&a).undo_count(), undos + 2);
+        // An axis along an edge (the y = 0 side about its bottom edge): the edge fold.
+        let (mut b, box2) = with(0);
+        typed(&mut b, "FoldFace\n");
+        let side = face_where(&b, box2, 1, 0.0);
+        b.exc_pick_face(box2, side + 1);
+        b.face_pick_advance();
+        typed(&mut b, "0,0,0\n10,0,0\n10\n0\n");
+        let s = summary(&b, box2);
+        assert_eq!(
+            s["face_types"],
+            serde_json::json!({"PLANE": 6}),
+            "{}",
+            last(&b)
+        );
+        let wedge = 0.5 * 1000.0 * tan(10.0);
         assert!(
             (s["volume"].as_f64().unwrap() - 1000.0 - wedge).abs() < 1e-7,
             "{s:?}"
         );
-        assert_eq!(doc(&a).undo_count(), undos + 1);
-        // Copy=Yes: the box stays and the folded copy is added.
-        let n = doc(&a).objects().count();
-        typed(&mut a, "FoldFace\n");
-        let side = face_where(&a, id, 0, 10.0);
-        a.exc_pick_face(id, side + 1);
-        a.face_pick_advance();
-        a.fold_edge_pick(edge_between(&a, id, [10.0, 10.0, 0.0], [10.0, 10.0, 10.0]));
-        typed(&mut a, "Copy=Yes\n");
-        assert_eq!(a.prompt(), "Folding angle <10> ( Copy=Yes ):");
-        typed(&mut a, "-5\n");
-        assert_eq!(doc(&a).objects().count(), n + 1, "{}", last(&a));
-        assert_eq!(doc(&a).undo_count(), undos + 2);
         let (mut c, cyl) = with(1);
         let undos = doc(&c).undo_count();
         typed(&mut c, "FoldFace\n");
         c.exc_pick_face(cyl, 1);
         c.face_pick_advance();
-        c.fold_edge_pick(0);
-        typed(&mut c, "10\n");
+        typed(&mut c, "0,0,0\n1,0,0\n10\n10\n");
         assert!(
             last(&c).contains("not implemented yet: curved faces"),
             "{}",

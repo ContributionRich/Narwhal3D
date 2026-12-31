@@ -226,6 +226,89 @@ TopoDS_Shape poly_rebuild(const TopoDS_Shape& shape, const double* points, std::
   return solid;
 }
 
+// A closed solid built from planar polygon faces (FoldFace about an axis: the Rust side
+// splits and folds the face, the topology changes). `params`: nv, nv x (x, y, z), nf, nf x
+// (loops, loops x (n, n x vertex)), all as doubles; the outer loop first. Every face is the
+// plane through its corners (refused when they are not coplanar). report: [faces, 0, volume].
+TopoDS_Shape poly_build(const double* params, std::size_t count, double scale_hint, double* report) {
+  std::size_t at = 0;
+  const auto next = [&]() -> double {
+    if (at >= count) throw PolyRefusal{4};
+    return params[at++];
+  };
+  const auto index = [&](std::size_t limit) -> std::size_t {
+    const double v = next();
+    if (!(v >= 0.0) || v != std::floor(v) || v >= static_cast<double>(limit)) throw PolyRefusal{4};
+    return static_cast<std::size_t>(v);
+  };
+  const std::size_t nv = index(1u << 24);
+  std::vector<gp_Pnt> pts;
+  for (std::size_t i = 0; i < nv; ++i) {
+    const double x = next(), y = next(), z = next();
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) throw PolyRefusal{4};
+    pts.emplace_back(x, y, z);
+  }
+  const std::size_t nf = index(1u << 20);
+  const double flat = 1e-9 * std::max(1.0, scale_hint);
+  BRepBuilderAPI_Sewing sew(1e-7 * std::max(1.0, scale_hint));
+  for (std::size_t f = 0; f < nf; ++f) {
+    const std::size_t nl = index(1u << 16);
+    if (nl == 0) throw PolyRefusal{4};
+    std::vector<std::vector<gp_Pnt>> loops;
+    for (std::size_t l = 0; l < nl; ++l) {
+      const std::size_t n = index(1u << 20);
+      std::vector<gp_Pnt> q;
+      for (std::size_t k = 0; k < n; ++k) q.push_back(pts[index(nv)]);
+      if (q.size() < 3) throw PolyRefusal{4};
+      loops.push_back(q);
+    }
+    gp_XYZ nrm(0, 0, 0), c(0, 0, 0);
+    const auto& outer = loops.front();
+    for (std::size_t k = 0; k < outer.size(); ++k) {
+      const gp_XYZ a = outer[k].XYZ(), b = outer[(k + 1) % outer.size()].XYZ();
+      nrm += gp_XYZ((a.Y() - b.Y()) * (a.Z() + b.Z()), (a.Z() - b.Z()) * (a.X() + b.X()),
+                    (a.X() - b.X()) * (a.Y() + b.Y()));
+      c += a;
+    }
+    if (nrm.Modulus() <= flat * flat) throw PolyRefusal{4};
+    c /= static_cast<double>(outer.size());
+    const gp_Dir dir(nrm);
+    for (const auto& l : loops)
+      for (const gp_Pnt& p : l)
+        if (std::abs((p.XYZ() - c).Dot(dir.XYZ())) > flat) throw PolyRefusal{3};
+    BRepBuilderAPI_MakeFace mf(gp_Pln(gp_Pnt(c), dir), poly_wire(outer), true);
+    for (std::size_t k = 1; k < loops.size(); ++k) mf.Add(TopoDS::Wire(poly_wire(loops[k]).Reversed()));
+    if (!mf.IsDone()) throw PolyRefusal{4};
+    ShapeFix_Face fix(mf.Face());
+    fix.Perform();
+    sew.Add(fix.Face());
+  }
+  sew.Perform();
+  if (sew.NbFreeEdges() != 0 || sew.NbMultipleEdges() != 0) throw PolyRefusal{5};
+  TopoDS_Shell shell;
+  int shells = 0;
+  for (TopExp_Explorer s(sew.SewedShape(), TopAbs_SHELL); s.More(); s.Next()) {
+    shell = TopoDS::Shell(s.Current());
+    ++shells;
+  }
+  if (shells != 1) throw PolyRefusal{5};
+  ShapeFix_Shell fixshell(shell);
+  fixshell.Perform();
+  shell = fixshell.Shell();
+  BRepBuilderAPI_MakeSolid ms(shell);
+  if (!ms.IsDone()) throw PolyRefusal{4};
+  TopoDS_Solid solid = ms.Solid();
+  BRepLib::OrientClosedSolid(solid);
+  if (!BRepCheck_Analyzer(solid).IsValid()) throw PolyRefusal{4};
+  const AdapterInspection got = inspect_shape(solid);
+  if (!got.airtight) throw PolyRefusal{5};
+  if (!(got.volume > 0.0)) throw PolyRefusal{4};
+  report[0] = static_cast<double>(nf);
+  report[1] = 0.0;
+  report[2] = got.volume;
+  return solid;
+}
+
 Handle(Geom2d_Curve) basis2d(Handle(Geom2d_Curve) c) {
   while (!c.IsNull() && c->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
     c = Handle(Geom2d_TrimmedCurve)::DownCast(c)->BasisCurve();
@@ -327,13 +410,14 @@ TopoDS_Shape poly_refit_trims(const TopoDS_Shape& source, std::uint32_t index, d
 
 // op 0 describe (`params` unused; output is the description, not a shape); op 1 rebuild with
 // planes only, op 2 rebuild allowing bilinear four-sided faces (`params`: 3 per vertex);
-// op 3 RefitTrim of face `index` within params[0]. report[4].
+// op 3 RefitTrim of face `index` within params[0]; op 5 a solid from planar polygons
+// (`poly_build`; `input` gives the scale). report[4].
 extern "C" std::int32_t narwhal_occt_adapter_polyhedron_edit(
     const std::uint8_t* input, std::size_t length, std::uint32_t op, std::uint32_t index,
     const double* params, std::size_t param_count, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required, double* report, std::int32_t* reason) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || report == nullptr || reason == nullptr ||
-      op > 3 || (param_count != 0 && params == nullptr) || (capacity != 0 && output == nullptr))
+      op > 5 || op == 4 || (param_count != 0 && params == nullptr) || (capacity != 0 && output == nullptr))
     return kInvalidArgument;
   *required = 0;
   *reason = 0;
@@ -345,6 +429,8 @@ extern "C" std::int32_t narwhal_occt_adapter_polyhedron_edit(
     if (op == 3) {
       if (param_count < 1 || !(params[0] > 0.0)) return kInvalidArgument;
       out = poly_refit_trims(shape, index, params[0], report);
+    } else if (op == 5) {
+      out = poly_build(params, param_count, poly_scale(shape), report);
     } else {
       out = poly_rebuild(shape, params, param_count, op == 2, report);
     }
