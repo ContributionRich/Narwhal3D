@@ -249,7 +249,11 @@ impl App {
                 Context::Global => {
                     !edits
                         || (empty && !busy)
-                        || (empty && pressed.key == KeyCode::Named(NamedKey::Delete))
+                        || (empty
+                            && matches!(
+                                pressed.key,
+                                KeyCode::Named(NamedKey::Delete | NamedKey::Backspace)
+                            ))
                 }
             };
             let bindings = &self.keymap.as_ref()?.bindings;

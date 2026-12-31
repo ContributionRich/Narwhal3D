@@ -101,6 +101,7 @@ pub fn shortcut_name(key: &Key) -> Option<String> {
     match key {
         Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
         Key::Named(NamedKey::Delete) => Some("DEL".into()),
+        Key::Named(NamedKey::Backspace) => Some("BACK_SPACE".into()),
         Key::Named(NamedKey::Home) => Some("HOME".into()),
         Key::Named(NamedKey::End) => Some("END".into()),
         Key::Named(n) => {

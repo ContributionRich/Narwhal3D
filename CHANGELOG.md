@@ -12,6 +12,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Mesh tools:** ExtrudeMesh (an open mesh extruded into a closed mesh), MeshIntersect (polylines where meshes cross) and MeshRepair (degenerate faces, normals, holes and unused vertices, each step reported), under Mesh > Mesh Edit.
 - **SelBoundary:** select the objects inside a closed planar curve as seen in the active viewport (points, curves and meshes).
 - **ConvertDots:** turn text dots into points or text objects.
+- **Backspace deletes:** the Backspace key (the Mac "delete" key) deletes the selected objects like the Delete key when the command line is empty and no text field has focus; with text on the line it still edits the text (fixes #1764).
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).

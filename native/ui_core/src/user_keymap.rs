@@ -860,6 +860,8 @@ impl Preset {
                 ("global", "F10", "PointsOn"),
                 ("global", "F11", "PointsOff"),
                 ("global", "Delete", "Delete"),
+                // MEASURED (help commands/delete.htm): "Delete or Backspace".
+                ("global", "Backspace", "Delete"),
                 ("viewport", "Primary+A", "SelAll"),
                 ("viewport", "Home", "UndoView"),
                 ("viewport", "End", "RedoView"),
@@ -881,6 +883,7 @@ impl Preset {
                 ("global", "F10", "PointsOn"),
                 ("global", "F11", "PointsOff"),
                 ("global", "Delete", "Delete"),
+                ("global", "Backspace", "Delete"),
             ],
             Self::BlenderLike => &[
                 // Verified against the official Blender keymap documentation;
