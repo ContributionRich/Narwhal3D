@@ -211,6 +211,11 @@ fn selection_commands_prompt_for_objects_then_run() {
             | "RebuildMesh"
             | "TriangulateMesh"
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
+            "ExtrudeMesh" => "'Line1' is not a mesh; nothing changed",
+            "MeshRepair" => "'Line1' is not a mesh; not changed",
+            "MeshIntersect" => "select two or more meshes; nothing added",
+            "ConvertDots" => "select text dots; nothing changed",
+            "SelBoundary" => "the boundary curve is not closed",
             "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",
             "RefreshShade" => "Refreshed the shading of 1 object",
             "MoveTargetToObjects" => "View target moved to 2.5,0,0",

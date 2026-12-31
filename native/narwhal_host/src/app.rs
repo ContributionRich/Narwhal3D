@@ -66,6 +66,7 @@ mod boolean_bg;
 mod boolean_bg_tests;
 mod boss;
 mod convert;
+mod convert_dots;
 #[cfg(all(test, feature = "exact"))]
 mod copy_source_tests;
 mod crv_along;
@@ -109,6 +110,9 @@ mod merge_srf;
 mod mesh_bool;
 mod mesh_boundary;
 mod mesh_cut;
+mod mesh_extrude;
+mod mesh_intersect;
+mod mesh_repair;
 mod mesh_split;
 mod meshcmds;
 mod moments;
@@ -134,6 +138,7 @@ mod ref_snap;
 mod repeat_info;
 mod revert;
 mod round_hole;
+mod sel_boundary;
 mod sel_chain;
 mod selcmds;
 mod select_first;
@@ -392,6 +397,8 @@ pub struct App {
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
     dragmode_wait: bool,
+    /// A command waiting for a typed value (ExtrudeMesh's distance): its line so far.
+    line_ask: Option<String>,
     /// Turntable / Shade (#1578, #1579) running, and Turntable's sticky Speed.
     view_session: Option<view_session::ViewSession>,
     turntable_speed: f64,
@@ -1298,6 +1305,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "RebuildMesh",
     "TriangulateMesh",
     "SplitDisjointMesh",
+    "ExtrudeMesh",
+    "MeshIntersect",
+    "MeshRepair",
+    "ConvertDots",
     "DupMeshHoleBoundary",
     "ShrinkTrimmedSrf",
     "Group",
@@ -1475,6 +1486,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelNonManifold",
     "SelOpenMesh",
     "SelClosedMesh",
+    "SelBoundary",
     "SelShortCrv",
     "SelSmall",
     "FindText",
@@ -1652,6 +1664,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selcontrols",
     "selopenmesh",
     "selclosedmesh",
+    // SelBoundary (#1728): `sel_boundary`.
+    "selboundary",
     "symmetry",
     "extendsrf",
     "mergesrf",
@@ -2013,6 +2027,11 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // CullControlPolygon (#1538): `cull_points`.
     "cullcontrolpolygon",
     "splitdisjointmesh",
+    // ExtrudeMesh, MeshIntersect, MeshRepair (#1743, #1745, #1748), ConvertDots (#1754).
+    "extrudemesh",
+    "meshintersect",
+    "meshrepair",
+    "convertdots",
     "shrinktrimmedsrf",
     "tracepicture",
     "triangulatemesh",
@@ -2523,6 +2542,7 @@ impl App {
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
+            line_ask: None,
             view_session: None,
             turntable_speed: view_session::TURNTABLE_SPEED,
             repeat: None,
@@ -4580,6 +4600,7 @@ impl App {
             || self.setc.is_some()
             || self.vpc.is_some()
             || self.dragmode_wait
+            || self.line_ask.is_some()
             || self.repeat_ask
             || self.layc.is_some()
             || self.zoomdyn.is_some()
@@ -6065,6 +6086,21 @@ impl App {
         if let Some(c) = self.mesh_split_command(word) {
             return c;
         }
+        if let Some(c) = self.extrude_mesh_command(line) {
+            return c;
+        }
+        if let Some(c) = self.mesh_intersect_command(word) {
+            return c;
+        }
+        if let Some(c) = self.mesh_repair_command(line) {
+            return c;
+        }
+        if let Some(c) = self.convert_dots_command(line) {
+            return c;
+        }
+        if let Some(c) = self.sel_boundary_command(line) {
+            return c;
+        }
         if let Some(c) = self.mesh_bool_command(line) {
             return c;
         }
@@ -7299,6 +7335,7 @@ impl App {
             || self.setc.is_some()
             || self.vpc.is_some()
             || self.dragmode_wait
+            || self.line_ask.is_some()
             || self.repeat_ask
             || self.zoomdyn.is_some()
             || self.layc.is_some()
@@ -7607,6 +7644,10 @@ impl App {
             Action::Run(line) if self.repeat_ask => {
                 self.hud.cmd.clear();
                 self.repeat_input(&line)
+            }
+            Action::Run(line) if self.line_ask.is_some() => {
+                self.hud.cmd.clear();
+                self.line_ask_input(&line)
             }
             Action::Run(line) if self.dragmode_wait => {
                 self.hud.cmd.clear();
@@ -7964,6 +8005,7 @@ impl App {
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
             Action::Cancel if self.vpc.is_some() => self.vpc_cancel(),
             Action::Cancel if self.dragmode_wait => self.dragmode_cancel(),
+            Action::Cancel if self.line_ask.is_some() => self.line_ask_input(""),
             Action::Cancel if self.repeat_ask => self.repeat_cancel(),
             Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),

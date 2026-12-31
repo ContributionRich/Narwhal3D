@@ -199,6 +199,7 @@ view SelExtrusion
 view SelMesh
 view SelOpenMesh
 view SelClosedMesh
+view +Circle1;SelBoundary
 view SelLine
 view SelPolyline
 view SelPlanarCrv
@@ -325,6 +326,10 @@ edit Import $DIR/two.obj >> +*;ExtractMeshFacesByAspectRatio;AspectRatio=1.5;
 edit +MeshBox1;ExtractMeshFacesByDraftAngle;;
 edit Import $DIR/two.obj >> +*;ExtractMeshFacesByEdgeLength;EdgeLength=1.2;Mode=Longer;
 edit Import $DIR/two.obj >> +*;SplitDisjointMesh
+edit Import $DIR/pair.obj >> +*;ExtrudeMesh;2
+edit Import $DIR/turned.obj >> +*;MeshRepair
+edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1 *;MeshIntersect
+edit EvaluatePt;Label=On;Style=Dot;1,2,3; >> +*;ConvertDots
 edit Import $DIR/two.obj >> ExtractMeshPart;@0.5,0.5,0
 edit Import $DIR/turned.obj >> +*;UnifyMeshNormals
 edit Import $DIR/flat.obj >> +*;CullDegenerateMeshFaces

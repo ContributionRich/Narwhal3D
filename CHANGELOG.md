@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Mesh tools:** ExtrudeMesh (an open mesh extruded into a closed mesh), MeshIntersect (polylines where meshes cross) and MeshRepair (degenerate faces, normals, holes and unused vertices, each step reported), under Mesh > Mesh Edit.
+- **SelBoundary:** select the objects inside a closed planar curve as seen in the active viewport (points, curves and meshes).
+- **ConvertDots:** turn text dots into points or text objects.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Mesh precision:** document meshes keep double-precision vertices through moves, saves and reopening.
 - **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.
