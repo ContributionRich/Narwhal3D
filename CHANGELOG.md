@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Layout and Layouts:** layout pages are part of the document: Layout adds one with a name and a size, and Layouts lists, renames, moves, copies and deletes them. They are saved in the .3dm file, and saving a file that has layout pages no longer changes them (#1779, #1780).
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

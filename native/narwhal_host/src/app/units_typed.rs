@@ -133,7 +133,7 @@ const CODES: [(&str, u32); 24] = [
     ("Parsecs", 25),
 ];
 
-fn unit_code(name: &str) -> Option<u32> {
+pub(super) fn unit_code(name: &str) -> Option<u32> {
     CODES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
 }
 

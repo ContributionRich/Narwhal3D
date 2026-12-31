@@ -58,6 +58,11 @@ fn tables(t: &Tables) -> usize {
             .iter()
             .map(|v| v.name.capacity() + ALLOCATION)
             .sum::<usize>()
+        + t.layouts.capacity() * size_of::<crate::layouts::LayoutPage>()
+        + t.layouts
+            .iter()
+            .map(|v| v.name.capacity() + ALLOCATION)
+            .sum::<usize>()
         + t.views.capacity() * size_of::<crate::NamedView>()
         + t.views
             .iter()

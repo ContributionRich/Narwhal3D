@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
+use crate::layouts::LayoutPage;
 use crate::{
     Attributes, BlockDefinition, DimStyle, Document, EmbeddedFile, Error, Geometry, Group,
     HatchLine, HatchPattern, Id, Instance, Layer, Linetype, Material, NamedCPlane, NamedView,
@@ -147,6 +148,7 @@ pub(crate) struct Export {
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
     pub viewport_views: Vec<NamedView>,
+    pub layouts: Vec<LayoutPage>,
     pub linetypes: Vec<Linetype>,
     pub layer_linetypes: HashMap<Id, Id>,
     pub linetype_scale: f64,
@@ -303,6 +305,17 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
     let viewport_views = (0..r.u32()? as usize)
         .map(|i| r.view(i))
         .collect::<Result<Vec<_>>>()?;
+    let layouts = (0..r.u32()?)
+        .map(|_| {
+            Ok(LayoutPage {
+                source: Some(r.u32()?),
+                id: r.id()?,
+                name: r.str()?,
+                size_mm: [r.f64()?, r.f64()?],
+                objects: r.u32()?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut linetypes = Vec::new();
     for _ in 0..r.u32()? {
         let id = r.id()?;
@@ -383,6 +396,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         cplanes,
         views,
         viewport_views,
+        layouts,
         linetypes,
         layer_linetypes,
         linetype_scale,
@@ -776,6 +790,20 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         }
         w.p3(&v.target);
         w.id(v.display_mode);
+    }
+    // layout pages: 0 keep / 1 replace with the list
+    if doc.layouts == doc.base.layouts {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.layouts.len() as u32);
+        for p in &doc.layouts {
+            w.i32(p.source.map_or(-1, |i| i as i32));
+            w.id(p.id);
+            w.str(&p.name);
+            w.f64(p.size_mm[0]);
+            w.f64(p.size_mm[1]);
+        }
     }
     let (hatch_on, hatch_scale) = doc.hatch_scaling();
     w.u8(hatch_on as u8);

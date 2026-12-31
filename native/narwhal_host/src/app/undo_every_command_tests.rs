@@ -50,6 +50,7 @@ fn state(a: &App) -> State {
                 "layer linetypes",
                 &of_layer(&|l| format!("{:?}", d.layer_linetype(l))),
             ),
+            t("layouts", &d.layouts()),
             t("dimension styles", &d.dim_styles()),
             t("current dimension style", &d.current_dim_style()),
             t("blocks", &d.blocks()),
