@@ -19,6 +19,7 @@ pub mod golden;
 pub mod image;
 pub mod offscreen;
 pub mod ops;
+pub mod outlines;
 pub mod painter;
 
 pub use fonts::FontSet;

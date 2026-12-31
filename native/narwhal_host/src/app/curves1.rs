@@ -136,6 +136,9 @@ pub(in crate::app) mod mesh_collapse;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
+// TextObject (#1751): the same.
+#[path = "text_object.rs"]
+mod text_object;
 // SelNakedMeshEdgePt and SelConnectedMeshFaces (#1686, #1687): the same.
 #[path = "sel_mesh.rs"]
 pub(super) mod sel_mesh;
@@ -228,6 +231,7 @@ pub(super) enum Kind {
     ExtractMeshEdges,
     ExtractNonManifoldMeshEdges,
     AlignVertices,
+    TextObject,
     TiltView,
     ShowEnds,
     MeshPolyline,
@@ -350,6 +354,7 @@ const NAMES: &[(&str, Kind)] = &[
         Kind::ExtractNonManifoldMeshEdges,
     ),
     ("AlignVertices", Kind::AlignVertices),
+    ("TextObject", Kind::TextObject),
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
@@ -540,6 +545,8 @@ pub(super) struct Running {
     mesh_edges: extract_mesh_edges::Session,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
+    /// TextObject's answers and options.
+    text_object: text_object::Session,
     mesh_collapse: mesh_collapse::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
@@ -1048,6 +1055,7 @@ impl Kind {
             Kind::TiltView => tilt_view::options(r),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
+            Kind::TextObject => r.text_object.options(),
             k if k.is_face_filter() => r.mx.options(k),
             k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
@@ -1245,6 +1253,8 @@ impl Kind {
                 "Distance to adjust. Press Enter to align the vertices:"
             }
             Kind::AlignVertices => "Select meshes to align vertices of:",
+            // OURS prompts (#1751).
+            Kind::TextObject => r.text_object.prompt(),
             // OURS prompts (#1666-#1670).
             Kind::ExtractDuplicateMeshFaces
             | Kind::ExtractMeshFacesByArea
@@ -1471,6 +1481,7 @@ impl Kind {
             && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
+            || (self == Kind::TextObject && r.text_object.wants_point())
             || (self == Kind::Symmetry && r.first.is_some())
             || (self == Kind::SoftEditCrv && r.first.is_some())
             || (self == Kind::EndBulge && r.first.is_some())
@@ -1627,6 +1638,7 @@ impl App {
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
+            text_object: Default::default(),
             mesh_collapse: self.mesh_collapse,
             show_ends: Default::default(),
             merge_srf: Default::default(),
@@ -2094,6 +2106,9 @@ impl App {
         if r.kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return quiet();
         }
+        if r.kind == Kind::TextObject && !r.text_object.wants_point() {
+            return quiet();
+        }
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
         }
@@ -2205,6 +2220,7 @@ impl App {
             }
             Kind::InterpCrvOnSrf => self.interp_srf_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
+            Kind::TextObject => self.text_object_point(q),
             Kind::PolylineOnMesh => self.polyline_on_mesh_point(q),
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::EndBulge => self.end_bulge_point(q),
@@ -2549,6 +2565,13 @@ impl App {
         if mesh_prims::is_mesh_prim(kind) {
             return self.mesh_prim_input(&text);
         }
+        if kind == Kind::TextObject {
+            // Before the options: the text may be any words.
+            if let Some(c) = self.text_object_input(&text) {
+                return c;
+            }
+        }
+        let r = self.crv_tool.as_mut().expect("running");
         if matches!(kind, Kind::Radius | Kind::Diameter) && r.units_ask {
             r.units_ask = false;
             if text.is_empty() {
@@ -2789,6 +2812,7 @@ impl App {
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
+            (Kind::TextObject, _) => self.text_object_option(opt, value),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),

@@ -1372,6 +1372,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExtractMeshEdges",
     "ExtractNonManifoldMeshEdges",
     "AlignVertices",
+    "TextObject",
     "LockViewport",
     "DragMode",
     "RefreshShade",
@@ -1900,6 +1901,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "extractmeshpart",
     // AlignVertices (#1518): `curves1::align_vertices`.
     "alignvertices",
+    // TextObject (#1751): `curves1::text_object`.
+    "textobject",
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",

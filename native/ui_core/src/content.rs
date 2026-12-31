@@ -708,6 +708,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Solid", "Create and Edit", "extractpipedcurve", "Extract Piped Curve"),
     ("Solid", "Create and Edit", "mergeallcoplanarfaces", "Merge All Coplanar Faces"),
     ("Solid", "Boolean", "boolean2objects", "Boolean Two Objects"),
+    ("Solid", "", "textobject", "Text Object"),
     ("Mesh", "Mesh Primitives", "meshbox", "Mesh Box"),
     ("Mesh", "Mesh Primitives", "meshsphere", "Mesh Sphere"),
     ("Mesh", "Mesh Primitives", "meshellipsoid", "Mesh Ellipsoid"),
