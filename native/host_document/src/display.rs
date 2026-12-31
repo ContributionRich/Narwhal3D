@@ -88,6 +88,10 @@ pub enum DisplayGeometry {
         plane: [[f64; 3]; 3],
         loops: Vec<(bool, NurbsCurve)>,
     },
+    /// A clipping plane (display only).
+    ClippingPlane(ClippingPlane),
+    /// A light.
+    Light(Light),
     /// Not displayable yet; named by its openNURBS class (never silently dropped).
     Unsupported(String),
 }
@@ -121,6 +125,125 @@ pub struct Annotation {
     /// dots): the object id, dimension kind, displayed text, drawn text height, style
     /// arrow size and every definition point.
     pub info: Option<Box<crate::annotation::AnnotationInfo>>,
+}
+
+/// A clipping plane (openNURBS ON_ClippingPlaneSurface): display-only, it never cuts the
+/// document's geometry. MEASURED openNURBS ON_ClippingPlaneInfo: a point is visible where
+/// the plane equation is <= 0, so the side `plane[3]` (the normal) points to is clipped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClippingPlane {
+    /// Origin, x axis, y axis, z axis (the normal; x cross y).
+    pub plane: [[f64; 3]; 4],
+    /// The plane's extents along x and along y: `[x0, x1, y0, y1]`.
+    pub extents: [f64; 4],
+    pub enabled: bool,
+    /// The viewports it clips (their openNURBS viewport ids).
+    pub viewports: Vec<crate::Id>,
+}
+
+impl ClippingPlane {
+    /// The plane equation `(n, d)` with `n . p + d > 0` on the clipped side.
+    pub fn equation(&self) -> [f64; 4] {
+        let [o, _, _, z] = self.plane;
+        let l = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt().max(f64::MIN_POSITIVE);
+        let n = [z[0] / l, z[1] / l, z[2] / l];
+        [n[0], n[1], n[2], -(n[0] * o[0] + n[1] * o[1] + n[2] * o[2])]
+    }
+    /// Whether `p` is clipped away (on the normal side).
+    pub fn clips(&self, p: [f64; 3]) -> bool {
+        let e = self.equation();
+        e[0] * p[0] + e[1] * p[1] + e[2] * p[2] + e[3] > 0.0
+    }
+    /// The four corners of its rectangle, counter-clockwise about the normal.
+    pub fn corners(&self) -> [[f64; 3]; 4] {
+        let [o, x, y, _] = self.plane;
+        let at = |u: f64, v: f64| std::array::from_fn(|k| o[k] + u * x[k] + v * y[k]);
+        let [x0, x1, y0, y1] = self.extents;
+        [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)]
+    }
+}
+
+/// openNURBS ON::light_style values of the lights the host makes and draws.
+pub const LIGHT_DIRECTIONAL: u32 = 7;
+pub const LIGHT_POINT: u32 = 8;
+pub const LIGHT_SPOT: u32 = 9;
+pub const LIGHT_LINEAR: u32 = 11;
+pub const LIGHT_RECTANGULAR: u32 = 12;
+
+/// A light (openNURBS ON_Light), in world coordinates. Not geometry: it is never exported
+/// as a solid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Light {
+    /// ON::light_style (see `LIGHT_*`).
+    pub style: u32,
+    pub on: bool,
+    pub location: [f64; 3],
+    pub direction: [f64; 3],
+    /// A rectangular light's sides (ON_Light Length and Width).
+    pub length: [f64; 3],
+    pub width: [f64; 3],
+    /// A spot light's cone half angle, radians.
+    pub spot_angle: f64,
+    /// Diffuse colour, RGBA (alpha 255 = opaque).
+    pub color: [u8; 4],
+    pub intensity: f64,
+    pub name: String,
+}
+
+impl Light {
+    /// The light's kind as the app names it.
+    pub fn kind_name(&self) -> &'static str {
+        match self.style {
+            LIGHT_DIRECTIONAL | 4 => "directional light",
+            LIGHT_POINT | 5 => "point light",
+            LIGHT_SPOT | 6 => "spot light",
+            LIGHT_RECTANGULAR => "rectangular light",
+            LIGHT_LINEAR => "linear light",
+            10 => "ambient light",
+            _ => "light",
+        }
+    }
+}
+
+fn put_f64(o: &mut Vec<u8>, v: f64) {
+    o.extend_from_slice(&v.to_le_bytes());
+}
+fn put_p3(o: &mut Vec<u8>, p: [f64; 3]) {
+    p.iter().for_each(|v| put_f64(o, *v));
+}
+fn put_str(o: &mut Vec<u8>, s: &str) {
+    o.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    o.extend_from_slice(s.as_bytes());
+}
+
+/// The openNURBS archive of a clipping plane, applied onto `base` (an existing clipping
+/// plane archive, so fields not carried here are kept) when given.
+pub fn clipping_plane_archive(c: &ClippingPlane, base: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut o = Vec::new();
+    c.plane.iter().for_each(|p| put_p3(&mut o, *p));
+    c.extents.iter().for_each(|v| put_f64(&mut o, *v));
+    o.push(c.enabled as u8);
+    o.extend_from_slice(&(c.viewports.len() as u32).to_le_bytes());
+    for id in &c.viewports {
+        o.extend_from_slice(&id.0);
+    }
+    ffi::special_make(9, base.unwrap_or(&[]), &o)
+}
+
+/// The openNURBS archive of a light (see [`clipping_plane_archive`] for `base`).
+pub fn light_archive(l: &Light, base: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut o = Vec::new();
+    o.extend_from_slice(&l.style.to_le_bytes());
+    o.push(l.on as u8);
+    for p in [l.location, l.direction, l.length, l.width] {
+        put_p3(&mut o, p);
+    }
+    put_f64(&mut o, l.spot_angle);
+    // Out::color: r, g, b, 255 - alpha.
+    o.extend_from_slice(&[l.color[0], l.color[1], l.color[2], 255 - l.color[3]]);
+    put_f64(&mut o, l.intensity);
+    put_str(&mut o, &l.name);
+    ffi::special_make(10, base.unwrap_or(&[]), &o)
 }
 
 struct R<'a> {
@@ -248,6 +371,44 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
             DisplayGeometry::Hatch { plane, loops }
         }
         6 => DisplayGeometry::Surface(r.surface()?),
+        9 => {
+            let plane = [r.p3()?, r.p3()?, r.p3()?, r.p3()?];
+            let extents = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+            let enabled = r.u8()? != 0;
+            let n = r.count(16)?;
+            let viewports = (0..n)
+                .map(|_| Ok(crate::Id(r.take(16)?.try_into().unwrap())))
+                .collect::<Result<Vec<_>>>()?;
+            DisplayGeometry::ClippingPlane(ClippingPlane {
+                plane,
+                extents,
+                enabled,
+                viewports,
+            })
+        }
+        10 => {
+            let style = r.u32()?;
+            let on = r.u8()? != 0;
+            let [location, direction, length, width] = [r.p3()?, r.p3()?, r.p3()?, r.p3()?];
+            let spot_angle = r.f64()?;
+            let c = r.take(4)?;
+            let color = [c[0], c[1], c[2], 255 - c[3]];
+            let intensity = r.f64()?;
+            let n = r.count(1)?;
+            let name = String::from_utf8_lossy(r.take(n)?).into_owned();
+            DisplayGeometry::Light(Light {
+                style,
+                on,
+                location,
+                direction,
+                length,
+                width,
+                spot_angle,
+                color,
+                intensity,
+                name,
+            })
+        }
         2 => {
             let nf = r.count(1)?;
             let mut faces = Vec::with_capacity(nf);

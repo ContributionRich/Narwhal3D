@@ -27,6 +27,7 @@ pub mod audit;
 pub mod autosave;
 mod codec;
 pub mod display;
+mod special;
 pub mod dxf;
 pub mod dxf_import;
 mod ffi;
