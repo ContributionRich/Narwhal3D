@@ -1354,6 +1354,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelFence",
     "Lasso",
     "HatchScale",
+    "ScaleTextHeight",
     "SelLast",
     "SelPrev",
     "SelColor",
@@ -1398,8 +1399,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshOutline",
     "MeshTorus",
     "SelBox",
+    "PointGrid",
     "SelVolumeSphere",
     "SetActiveViewport",
+    "NextViewport",
     "SetMaximizedViewport",
     // OneView (#1755): `view_command`, the MaxViewport toggle.
     "OneView",
@@ -1482,6 +1485,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Distribute",
     "Dir",
     "ScaleNU",
+    "ScaleByPlane",
     "Shear",
     "ArrayCrv",
     "Flow",
@@ -1706,6 +1710,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "lasso",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
+    "scaletextheight",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
     "symmetry",
@@ -1805,6 +1810,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "distribute",
     // Transform > Scale > Non-uniform scale (#94).
     "scalenu",
+    "scalebyplane",
     // Transform > Shear (#94).
     "shear",
     // Transform > Array > Along curve (#94).
@@ -1945,9 +1951,11 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "meshoutline",
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",
+    "pointgrid",
     "selvolumesphere",
     // #1491-#1494 (`viewport_cmds`).
     "setactiveviewport",
+    "nextviewport",
     "setmaximizedviewport",
     "swapview",
     "perspectiveangle",

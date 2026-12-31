@@ -421,6 +421,19 @@ impl Transaction<'_> {
         self.replace_geometry(id, bytes)
     }
 
+    /// Give a text, leader or dimension its own text height (ScaleTextHeight, #1226); its
+    /// plane, points and text stay.
+    pub fn set_text_height(&mut self, id: Id, height: f64) -> Result<()> {
+        let doc = self.document();
+        let info = doc.annotation_info(id)?;
+        if info.kind == AnnotationKind::Hatch {
+            return Err(Error::new("a hatch has no text height"));
+        }
+        let (_, h, a) = doc.style_of(info.dim_style);
+        let bytes = ffi::set_text_height(&doc.geometry_archive(id)?, (h, a), height)?;
+        self.replace_geometry(id, bytes)
+    }
+
     /// Change a hatch's pattern, rotation and scale (its boundaries stay as they are).
     pub fn set_hatch(&mut self, id: Id, settings: &HatchSettings) -> Result<()> {
         let doc = self.document();

@@ -184,8 +184,9 @@ impl Running {
     }
 }
 
-pub(super) fn names() -> [&'static str; 10] {
+pub(super) fn names() -> [&'static str; 11] {
     [
+        "NextViewport",
         "OrientCameraToSrf",
         "RotateView",
         "Pan",
@@ -213,6 +214,9 @@ impl App {
         let word = word.trim_start_matches(['_', '-', '!', '\'']);
         let name = names().into_iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
+        if name == "NextViewport" {
+            return Some(self.next_viewport());
+        }
         let run = match name {
             "SetActiveViewport" => Running::Active,
             "SetMaximizedViewport" => Running::Maximize,
@@ -269,6 +273,26 @@ impl App {
             return Some(view_changed());
         }
         Some(self.vpc_input(rest))
+    }
+
+    /// NextViewport (#1228): the next viewport in order becomes the active one,
+    /// wrapping from the last to the first. Cameras and construction planes stay; in a
+    /// maximized layout the next one is the one shown. With a single viewport nothing
+    /// changes and nothing is said (OURS: the report line).
+    fn next_viewport(&mut self) -> Changed {
+        let n = self.scene.views.len();
+        if n < 2 {
+            self.sync();
+            return Changed::default();
+        }
+        let k = (self.scene.active + 1) % n;
+        self.scene.active = k;
+        let msg = format!("Active viewport: {}", self.scene.views[k].name);
+        self.hud.cmd.message(msg);
+        self.sync();
+        let mut c = view_changed();
+        c.upload = self.scene.maximized;
+        c
     }
 
     pub(super) fn vpc_ask(&mut self) {
@@ -948,6 +972,56 @@ mod tests {
             );
             assert!(crate::help_lines::help_line(n).is_some(), "{n}");
         }
+    }
+
+    /// NextViewport (#1228): four calls in four viewports come back to the start, each
+    /// making the next one active (its title highlighted); cameras, CPlanes and the
+    /// document are untouched; with one viewport nothing changes.
+    #[test]
+    fn next_viewport_cycles_and_wraps_and_touches_nothing_else() {
+        let mut a = four_views();
+        assert_eq!(a.scene.views.len(), 4);
+        let before: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        let doc = doc_state(&a);
+        let start = a.scene.active;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            typed(&mut a, "NextViewport\n");
+            seen.push(a.scene.active);
+            let k = a.scene.active;
+            assert_eq!(
+                last(&a),
+                format!("Active viewport: {}", a.scene.views[k].name)
+            );
+            let lit = a.hud.marks.active_view.expect("a highlighted title");
+            let title = &a.hud.marks.views[lit].1;
+            assert!(
+                title.contains(&a.scene.views[k].name),
+                "the highlight follows: {title}"
+            );
+        }
+        assert_eq!(seen[3], start, "four calls return to the start");
+        let mut sorted = seen.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec![0, 1, 2, 3], "each viewport once: {seen:?}");
+        assert_eq!(seen[0], (start + 1) % 4, "the next in order");
+        let after: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        assert_eq!(before, after, "cameras and CPlanes untouched");
+        assert_eq!(doc_state(&a), doc);
+        // A single viewport: nothing changes and no error.
+        let mut one = crate::app::tests::app();
+        one.scene.views.truncate(1);
+        one.scene.active = 0;
+        let lines = one.hud.cmd.transcript().len();
+        typed(&mut one, "NextViewport\n");
+        assert_eq!(one.scene.active, 0);
+        let t = one.hud.cmd.transcript();
+        let help = crate::help_lines::help_line("NextViewport").unwrap();
+        let quiet = |l: &String| l == "> NextViewport" || l.ends_with(help.as_str());
+        assert!(
+            t[lines..].iter().all(quiet),
+            "no message and no error: {t:?}"
+        );
     }
 
     #[test]

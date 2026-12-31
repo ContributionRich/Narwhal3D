@@ -64,6 +64,15 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_set_text_height_v1(
+            bytes: *const u8,
+            nb: usize,
+            text_height: f64,
+            arrow_size: f64,
+            height: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_hatch(
             model: crate::read_only_model::ReadOnly,
             plan: *const u8,
@@ -751,6 +760,15 @@ mod imp {
             text.len()
         ))
     }
+    pub fn set_text_height(bytes: &[u8], style: (f64, f64), height: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_set_text_height_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            style.0,
+            style.1,
+            height
+        ))
+    }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
     }
@@ -1215,6 +1233,9 @@ mod imp {
         no()
     }
     pub fn edit_text(_: &[u8], _: (f64, f64), _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn set_text_height(_: &[u8], _: (f64, f64), _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> {

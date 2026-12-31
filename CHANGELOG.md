@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **PointGrid:** a rectangular grid or 3-D matrix of points on the construction plane, with X, Y and Z point counts; one Undo removes every point.
+- **ScaleByPlane:** scale selected objects by separate factors along the axes of the active construction plane or a world plane; curves and solids stay exact (a scaled circle is an exact ellipse).
+- **ScaleTextHeight:** scale the text height of selected text, leaders and dimensions by a factor; their anchors stay where they are.
+- **NextViewport:** make the next viewport the active one, wrapping from the last to the first.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.
