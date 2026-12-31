@@ -136,8 +136,8 @@ extern "C" {
 
 /// OURS: what edge `edge` (0-based `TopExp::MapShapes(TopAbs_EDGE)` order) of the master
 /// `input` (BinTools) is to each face it bounds, one value a face in face order: 4 times
-/// the face's 0-based index, + 1 when the edge is on its outer loop (else on a hole's),
-/// + 2 when it is a seam or a degenerate edge of it. Returns their number, writing nothing
+/// the face's 0-based index, plus 1 when the edge is on its outer loop (else on a hole's),
+/// plus 2 when it is a seam or a degenerate edge of it. Returns their number, writing nothing
 /// when `capacity` is 0; `ERROR_POLICY_REFUSED`: no such edge.
 /// # Safety
 /// `input` readable for `length` bytes; `output` writable for `capacity` u32; the spans

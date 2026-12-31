@@ -146,9 +146,10 @@ mod tests {
     }
 
     type Report = [f64; REBUILD_EDGES_REPORT];
+    type Rebuilt = Result<(Option<Vec<u8>>, Report), (i64, f64)>;
 
     /// The rebuilt shape (None: nothing to do) and the report.
-    fn rebuild(input: &[u8], tolerance: f64) -> Result<(Option<Vec<u8>>, Report), (i64, f64)> {
+    fn rebuild(input: &[u8], tolerance: f64) -> Rebuilt {
         let mut report = [f64::NAN; REBUILD_EDGES_REPORT];
         let mut call = |o: *mut u8, c: usize| {
             let n = unsafe {
