@@ -143,6 +143,9 @@ impl App {
                 .objects
                 .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .ok_or("the picked object is gone")?;
+            if matches!(o.geometry, crate::document::Geometry::Mesh { .. }) {
+                return Err("mesh faces are deleted with DeleteMeshFaces".into());
+            }
             let id = narwhal_host_document::Id(o.id);
             match per.iter_mut().find(|(i, _)| *i == id) {
                 Some((_, f)) => f.push(index),
@@ -205,9 +208,58 @@ impl App {
             .collect()
     }
 
+    /// What the picked parts are drawn from. Mesh faces are not sub-objects a click
+    /// picks, so the picked ones (SelConnectedMeshFaces) are added here from the stored
+    /// faces.
+    pub(super) fn part_scene(&self) -> narwhal_host_select::Scene {
+        let mut scene = crate::mouse::scene(&self.scene, false, &[]);
+        let Some(a) = self.history.authority.as_ref() else {
+            return scene;
+        };
+        let mut read = std::collections::HashMap::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            let Some(k) = self.part_object(obj) else {
+                continue;
+            };
+            let object = &self.scene.doc.objects[k];
+            if kind != PartKind::Face
+                || !matches!(object.geometry, crate::document::Geometry::Mesh { .. })
+            {
+                continue;
+            }
+            let mesh = read
+                .entry(k)
+                .or_insert_with(|| a.doc.mesh_faces(narwhal_host_document::Id(object.id)).ok());
+            let Some((v, faces)) = mesh else {
+                continue;
+            };
+            let Some(face) = faces.get(index as usize) else {
+                continue;
+            };
+            let corners = narwhal_pure_core::mesh_edit::corners(face);
+            let mut ring: Vec<_> = corners.iter().map(|&c| v[c as usize]).collect();
+            let triangles = (1..ring.len().saturating_sub(1))
+                .map(|i| [ring[0], ring[i], ring[i + 1]])
+                .collect();
+            ring.push(ring[0]);
+            if let Some(o) = scene.objects.get_mut(k) {
+                o.parts.push(narwhal_host_select::Part {
+                    kind,
+                    index,
+                    display: narwhal_host_select::Display {
+                        polylines: vec![ring],
+                        triangles,
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+        scene
+    }
+
     /// The bounding-box centre of the picked parts' drawn points.
     pub(super) fn parts_centre(&self) -> Option<crate::exact::P3> {
-        let parts = crate::mouse::scene(&self.scene, false, &[]);
+        let parts = self.part_scene();
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for &(obj, kind, index) in &self.sel_parts {
             let Some(p) = parts

@@ -130,6 +130,10 @@ mod extract_mesh_edges;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
+// SelNakedMeshEdgePt and SelConnectedMeshFaces (#1686, #1687): the same.
+#[path = "sel_mesh.rs"]
+pub(super) mod sel_mesh;
+
 // ExtractConnectedMeshFaces and ExtractMeshFacesBy... (#1665-#1670): the same.
 #[path = "mesh_extract_cmds.rs"]
 mod mesh_extract_cmds;
@@ -260,6 +264,8 @@ pub(super) enum Kind {
     PolylineOnMesh,
     MeshSplit,
     ExtractConnectedMeshFaces,
+    SelConnectedMeshFaces,
+    SelNakedMeshEdgePt,
     DeleteMeshFaces,
     ExtractDuplicateMeshFaces,
     ExtractMeshFacesByArea,
@@ -367,6 +373,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("PolylineOnMesh", Kind::PolylineOnMesh),
     ("MeshSplit", Kind::MeshSplit),
     ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
+    ("SelConnectedMeshFaces", Kind::SelConnectedMeshFaces),
+    ("SelNakedMeshEdgePt", Kind::SelNakedMeshEdgePt),
     ("DeleteMeshFaces", Kind::DeleteMeshFaces),
     ("ExtractDuplicateMeshFaces", Kind::ExtractDuplicateMeshFaces),
     ("ExtractMeshFacesByArea", Kind::ExtractMeshFacesByArea),
@@ -1182,6 +1190,8 @@ impl Kind {
             // OURS prompt (#1456).
             Kind::PolygonCount => "Select objects to count polygons of:",
             Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
+            // OURS prompt (#1687).
+            Kind::SelNakedMeshEdgePt => "Select meshes:",
             // OURS prompts (#1518).
             Kind::AlignVertices if r.first.is_some() => {
                 "Distance to adjust. Press Enter to align the vertices:"
@@ -1276,6 +1286,7 @@ impl Kind {
             | Kind::DeleteFaces
             | Kind::DeleteMeshFaces
             | Kind::ExtractConnectedMeshFaces
+            | Kind::SelConnectedMeshFaces
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
@@ -1316,6 +1327,7 @@ impl Kind {
                 | Kind::DeleteFaces
                 | Kind::DeleteMeshFaces
                 | Kind::ExtractConnectedMeshFaces
+                | Kind::SelConnectedMeshFaces
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
         )
@@ -1645,6 +1657,9 @@ impl App {
             Kind::ExtractDuplicateMeshFaces if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.mesh_filter_objects(ids));
+            }
+            Kind::SelNakedMeshEdgePt if !ids.is_empty() => {
+                return Some(self.sel_naked_mesh_points(&ids))
             }
             Kind::ExtractMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_mesh_edges(&ids))
@@ -2308,6 +2323,7 @@ impl App {
             }
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
+            Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),

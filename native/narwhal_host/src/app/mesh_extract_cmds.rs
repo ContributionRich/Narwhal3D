@@ -28,6 +28,11 @@ impl Default for Connected {
 }
 
 impl Connected {
+    /// AngleTolerance, in degrees (0: any).
+    pub(super) fn angle(&self) -> f64 {
+        self.angle
+    }
+
     pub(super) fn options(&self) -> Vec<String> {
         vec![
             format!("AngleTolerance={}", py_format_g(self.angle)),

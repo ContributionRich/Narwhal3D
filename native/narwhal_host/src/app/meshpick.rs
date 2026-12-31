@@ -76,7 +76,8 @@ impl Session {
             Kind::DupMeshEdge => "Select mesh edges to duplicate. Press Enter when done:",
             Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
             // OURS prompts (#1665, #1677).
-            Kind::ExtractConnectedMeshFaces => "Select a mesh face:",
+            // OURS prompt (#1686).
+            Kind::ExtractConnectedMeshFaces | Kind::SelConnectedMeshFaces => "Select a mesh face:",
             Kind::DeleteMeshFaces => "Select mesh faces to delete. Press Enter when done:",
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
@@ -105,6 +106,8 @@ impl Session {
             Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
             Kind::ExtractConnectedMeshFaces => self.connected.options(),
+            // The angle only: selecting deletes nothing.
+            Kind::SelConnectedMeshFaces => self.connected.options().into_iter().take(1).collect(),
             _ => Vec::new(),
         }
     }
@@ -204,6 +207,15 @@ impl App {
                 ),
             };
         }
+        if kind == Kind::SelConnectedMeshFaces {
+            return match self.mesh_face_at(x, y) {
+                Some((id, k)) => self.sel_connected_mesh_faces(id, k),
+                None => self.curve_tool_say(
+                    "SelConnectedMeshFaces: there is no mesh face under the cursor".into(),
+                    false,
+                ),
+            };
+        }
         if kind == Kind::ExtractConnectedMeshFaces {
             return match self.mesh_face_at(x, y) {
                 Some((id, k)) => self.extract_connected_faces(id, k),
@@ -268,6 +280,7 @@ impl App {
             Kind::DeleteFaces => "DeleteFaces",
             Kind::DeleteMeshFaces => "DeleteMeshFaces",
             Kind::ExtractConnectedMeshFaces => "ExtractConnectedMeshFaces",
+            Kind::SelConnectedMeshFaces => "SelConnectedMeshFaces",
             Kind::FillMeshHole => "FillMeshHole",
             Kind::SplitMeshEdge => "SplitMeshEdge",
             Kind::CollapseMeshVertex => "CollapseMeshVertex",

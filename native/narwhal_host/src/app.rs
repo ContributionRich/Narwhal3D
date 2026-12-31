@@ -1143,6 +1143,15 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "BringForward",
     "SendBackward",
     "ClearDrawOrder",
+    // Selection commands (#1686-#1693).
+    "SelLeader",
+    "SelDimLinear",
+    "SelDimAngular",
+    "SelDimRadial",
+    "SelSelfIntersectingCrv",
+    "SelLinetype",
+    "SelNakedMeshEdgePt",
+    "SelConnectedMeshFaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1557,6 +1566,15 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
 pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "applycrv",
+    // Selection commands (#1686-#1693).
+    "selleader",
+    "seldimlinear",
+    "seldimangular",
+    "seldimradial",
+    "selselfintersectingcrv",
+    "sellinetype",
+    "selnakedmeshedgept",
+    "selconnectedmeshfaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -6860,7 +6878,7 @@ impl App {
         if self.sel_parts.is_empty() && picked_names.is_empty() && bevel_edges.is_empty() {
             return;
         }
-        let parts = crate::mouse::scene(&self.scene, false, &[]);
+        let parts = self.part_scene();
         for &(obj, kind, index) in &self.sel_parts {
             let Some(p) = parts
                 .objects

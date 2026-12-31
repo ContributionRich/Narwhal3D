@@ -22,13 +22,16 @@
 //! * SelNonManifold: a mesh edge used by more than two triangles; for polysurfaces and
 //!   solids an edge of the exact OCCT topology used by more than two faces (host_document
 //!   `has_non_manifold_edge`). A shape with no readable exact form is named unreadable.
-use super::{App, Changed};
+use super::{intersect_self, App, Changed};
 use crate::document::Geometry;
 use narwhal_command_core::find_text::{FindStep, FindText};
 use narwhal_command_core::protocol::{Context, Descriptor, Next, Protocol, StepKind};
 use narwhal_command_core::selection::{self as sel, ObjectFacts, Threshold, ThresholdStep};
 use narwhal_host_document as hd;
+use narwhal_host_document::annotation::{AnnotationKind as A, DimensionKind as D};
 use std::sync::Arc;
+
+const CONTINUOUS: &str = "Continuous";
 
 pub(super) struct Running {
     name: &'static str,
@@ -59,6 +62,12 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelSmall", sel::SELECT_SMALL, &[]),
     ("SelControls", sel::SELECT_CONTROLS, &[]),
     ("FindText", sel::SELECT_TEXT, &[]),
+    ("SelLeader", sel::SELECT_LEADERS, &[]),
+    ("SelDimLinear", sel::SELECT_LINEAR_DIMENSIONS, &[]),
+    ("SelDimAngular", sel::SELECT_ANGULAR_DIMENSIONS, &[]),
+    ("SelDimRadial", sel::SELECT_RADIAL_DIMENSIONS, &[]),
+    ("SelSelfIntersectingCrv", sel::SELECT_SELF_INTERSECTING, &[]),
+    ("SelLinetype", sel::SELECT_LINETYPE, &["Linetype name:"]),
 ];
 
 #[cfg(test)]
@@ -297,6 +306,10 @@ impl App {
             return Some(self.selc_apply(command, &[]));
         }
         self.selc = Some(run);
+        if command == sel::SELECT_LINETYPE {
+            let names = self.linetype_names().join(", ");
+            self.hud.cmd.message(format!("{name}: linetypes: {names}"));
+        }
         self.selc_ask();
         Some(quiet())
     }
@@ -435,9 +448,110 @@ impl App {
         quiet()
     }
 
+    /// The document's linetype names, `Continuous` first.
+    fn linetype_names(&self) -> Vec<String> {
+        let mut names = vec![CONTINUOUS.to_string()];
+        if let Some(a) = &self.history.authority {
+            for l in a.doc.linetypes() {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&l.name)) {
+                    names.push(l.name.clone());
+                }
+            }
+        }
+        names
+    }
+
+    /// Flags the rows the host-matched filters (#1688-#1693) select.
+    ///
+    /// * SelDimLinear takes aligned and rotated dimensions; SelDimRadial radius and
+    ///   diameter ones. Ordinate dimensions are none of the four.
+    /// * SelSelfIntersectingCrv: a curve that crosses, touches or runs back over itself
+    ///   within the model tolerance (IntersectSelf's exact test, with its limits).
+    /// * SelLinetype: the linetype the object draws with -- its own, or its layer's when
+    ///   it is By Layer; no linetype is `Continuous`.
+    fn selc_match(
+        &mut self,
+        command: u32,
+        args: &[String],
+        facts: &mut [ObjectFacts],
+    ) -> Result<(), String> {
+        let typed = args.first().map_or("", |s| s.trim());
+        if command == sel::SELECT_LINETYPE
+            && !self
+                .linetype_names()
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(typed))
+        {
+            return Err(format!("SelLinetype: there is no linetype named '{typed}'"));
+        }
+        let tolerance = self.model_tolerance();
+        let doc = self.history.authority.as_ref().map(|a| &a.doc);
+        let mut unread = 0;
+        for (f, o) in facts.iter_mut().zip(&self.scene.doc.objects) {
+            if f.flags & sel::OBJECT_LOCKED != 0 {
+                continue;
+            }
+            let id = hd::Id(o.id);
+            let found = match (command, &o.geometry) {
+                (sel::SELECT_SELF_INTERSECTING, Geometry::Curve(c)) => {
+                    match intersect_self::self_intersections_within(c, tolerance) {
+                        Ok(x) => !x.points.is_empty() || !x.overlaps.is_empty(),
+                        Err(_) => {
+                            unread += 1;
+                            false
+                        }
+                    }
+                }
+                (sel::SELECT_LINETYPE, _) => doc
+                    .and_then(|d| d.object_linetype(id, None).ok())
+                    .is_some_and(|l| {
+                        let name = l.map_or(CONTINUOUS, |l| l.name.as_str());
+                        name.to_lowercase() == typed.to_lowercase()
+                    }),
+                (sel::SELECT_SELF_INTERSECTING, _) => false,
+                (_, Geometry::Annotation { .. }) => match doc.map(|d| d.annotation_info(id)) {
+                    Some(Ok(a)) => matches!(
+                        (command, a.kind),
+                        (sel::SELECT_LEADERS, A::Leader)
+                            | (
+                                sel::SELECT_LINEAR_DIMENSIONS,
+                                A::Dimension(D::Linear | D::Aligned)
+                            )
+                            | (sel::SELECT_ANGULAR_DIMENSIONS, A::Dimension(D::Angular))
+                            | (
+                                sel::SELECT_RADIAL_DIMENSIONS,
+                                A::Dimension(D::Radius | D::Diameter)
+                            )
+                    ),
+                    _ => {
+                        unread += 1;
+                        false
+                    }
+                },
+                _ => false,
+            };
+            if found {
+                f.flags |= sel::OBJECT_MATCHED;
+            }
+        }
+        if unread > 0 {
+            self.hud.cmd.message(format!(
+                "{unread} object(s) could not be read; not selected"
+            ));
+        }
+        Ok(())
+    }
+
     /// Runs the policy over the fact rows and applies its rows.
     pub(super) fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
-        let (facts, table, before) = self.selc_facts(command);
+        let (mut facts, table, before) = self.selc_facts(command);
+        if (sel::SELECT_LEADERS..=sel::SELECT_LINETYPE).contains(&command) {
+            if let Err(e) = self.selc_match(command, args, &mut facts) {
+                self.hud.cmd.message(e);
+                self.sync();
+                return quiet();
+            }
+        }
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
         let table_ref: Vec<&str> = table.iter().map(String::as_str).collect();
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -818,5 +932,140 @@ mod tests {
 
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    fn newest(a: &App) -> u32 {
+        a.scene.doc.objects.len() as u32 - 1
+    }
+
+    fn run(a: &mut App, line: &str) -> Vec<u32> {
+        a.scene.selected.clear();
+        typed(a, line);
+        a.scene.selected.clone()
+    }
+
+    #[test]
+    fn leaders_and_each_dimension_family_are_selected_alone() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Text\n0,8,0\nNote\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let n = a.scene.doc.objects.len();
+        typed(&mut a, "Leader\n0,0,0\n3,3,0\n5,3,0\n\nNote\n");
+        assert_eq!(a.scene.doc.objects.len(), n + 1, "{}", last(&a));
+        let leader = newest(&a);
+        typed(&mut a, "DimAligned\n0,0,0\n3,4,0\n0,5,0\n");
+        let aligned = newest(&a);
+        typed(&mut a, "DimRotated\n30\n0,0,0\n3,4,0\n5,2,0\n");
+        let rotated = newest(&a);
+        typed(&mut a, "Circle\n10,0,0\n2\n");
+        let circle = newest(&a);
+        a.scene.selected = vec![circle];
+        typed(&mut a, "DimRadius\n14,0,0\n");
+        let radius = newest(&a);
+        a.scene.selected = vec![circle];
+        typed(&mut a, "DimDiameter\n14,2,0\n");
+        let diameter = newest(&a);
+        typed(&mut a, "Line\n20,0,0\n24,0,0\nLine\n20,0,0\n20,4,0\n");
+        a.scene.selected.clear();
+        typed(&mut a, "DimAngle\n");
+        for p in [[23.0, 0.0, 0.0], [20.0, 3.0, 0.0]] {
+            let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+            a.click(x, y);
+        }
+        typed(&mut a, "22,2,0\n");
+        let angular = newest(&a);
+        assert_eq!(a.scene.doc.objects.len() as u32, angular + 1);
+        let before = undos(&a);
+        for (name, want) in [
+            ("SelLeader\n", vec![leader]),
+            ("SelDimLinear\n", vec![aligned, rotated]),
+            ("SelDimAngular\n", vec![angular]),
+            ("SelDimRadial\n", vec![radius, diameter]),
+        ] {
+            assert_eq!(
+                run(&mut a, name),
+                want,
+                "{name}{:?}",
+                a.hud.cmd.transcript()
+            );
+        }
+        // Adds to what is selected; a locked leader is left out.
+        a.scene.selected = vec![0];
+        typed(&mut a, "SelLeader\n");
+        assert_eq!(a.scene.selected, vec![0, leader]);
+        let id = a.scene.doc.objects[leader as usize].id;
+        a.scene.doc.locked.insert(id);
+        assert_eq!(run(&mut a, "SelLeader\n"), Vec::<u32>::new());
+        assert_eq!(undos(&a), before);
+    }
+
+    #[test]
+    fn self_intersecting_curves_are_selected() {
+        let mut a = app();
+        // A line, a circle, a tiny circle (its pieces are shorter than the tolerance
+        // reaches), a bow tie, a smooth figure of eight and an open polyline.
+        for line in [
+            "Line\n0,0,0\n4,0,0\n",
+            "Circle\n8,0,0\n2\n",
+            "Circle\n12,0,0\n0.004\n",
+            "Polyline\n0,5,0\n2,7,0\n2,5,0\n0,7,0\n0,5,0\n\n",
+            "Curve\n10,10,0\n14,14,0\n14,10,0\n10,14,0\n\n",
+            "Polyline\n0,20,0\n2,20,0\n2,22,0\n\n",
+            // Runs back over itself.
+            "Polyline\n0,30,0\n4,30,0\n2,30,0\n\n",
+        ] {
+            typed(&mut a, line);
+        }
+        assert_eq!(a.scene.doc.objects.len(), 7, "{:?}", a.hud.cmd.transcript());
+        let before = undos(&a);
+        assert_eq!(
+            run(&mut a, "SelSelfIntersectingCrv\n"),
+            vec![3, 4, 6],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), before);
+    }
+
+    #[test]
+    fn linetype_takes_the_object_or_its_layer() {
+        let mut a = app();
+        for line in ["0,0,0\n4,0,0\n", "0,1,0\n4,1,0\n", "0,2,0\n4,2,0\n"] {
+            typed(&mut a, &format!("Line\n{line}"));
+        }
+        let ids: Vec<hd::Id> = a.scene.doc.objects.iter().map(|o| hd::Id(o.id)).collect();
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        let mut t = doc.begin("setup");
+        let dashed = t
+            .add_linetype("Dashed", vec![(1.0, true), (0.5, false)])
+            .unwrap();
+        let dotted = t
+            .add_linetype("Dotted", vec![(0.1, true), (0.5, false)])
+            .unwrap();
+        // The second line is Dashed by itself, the third by its layer.
+        t.set_object_linetype(ids[1], hd::SOURCE_OBJECT, dashed)
+            .unwrap();
+        let mut layer = t.document().layers()[0].clone();
+        layer.id = hd::Id::new_random();
+        layer.name = "Dots".into();
+        let on = layer.id;
+        t.add_layer(layer).unwrap();
+        t.set_layer_linetype(on, Some(dotted)).unwrap();
+        t.set_object_layer(ids[2], on).unwrap();
+        t.commit();
+        let before = undos(&a);
+        assert_eq!(run(&mut a, "SelLinetype\ndashed\n"), vec![1]);
+        assert_eq!(run(&mut a, "SelLinetype\nDotted\n"), vec![2]);
+        assert_eq!(run(&mut a, "SelLinetype\nContinuous\n"), vec![0]);
+        assert_eq!(run(&mut a, "SelLinetype\nWavy\n"), Vec::<u32>::new());
+        assert_eq!(last(&a), "SelLinetype: there is no linetype named 'Wavy'");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l == "SelLinetype: linetypes: Continuous, Dashed, Dotted"));
+        assert_eq!(undos(&a), before);
     }
 }

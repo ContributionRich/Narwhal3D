@@ -57,9 +57,14 @@ impl App {
         if faces.is_empty() {
             return None;
         }
+        let meshes: Vec<hd::Id> = self.pickable_meshes().into_iter().map(|m| m.0).collect();
         let s = self.mesh_session();
         for (id, f) in faces {
-            s.toggle_solid_face(id, f);
+            if meshes.contains(&id) {
+                s.toggle_mesh_face(id, f as usize);
+            } else {
+                s.toggle_solid_face(id, f);
+            }
         }
         Some(self.delete_picked_faces())
     }
