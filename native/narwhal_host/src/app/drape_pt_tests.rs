@@ -284,6 +284,49 @@ fn a_solid_in_a_block_is_refused_by_name() {
     assert_eq!(points(&a).len(), 9, "{}", said(&a));
 }
 
+/// A locked object is visible, so it stops the rays.
+#[test]
+fn a_locked_object_is_draped_too() {
+    let mut a = top(BOX);
+    a.scene.selected = vec![0];
+    typed(&mut a, "Lock\n");
+    assert_eq!(a.scene.doc.locked.len(), 1, "{}", said(&a));
+    typed(&mut a, "DrapePt\n0,0,0\n2,2,0\n");
+    assert_eq!(points(&a).len(), 9, "{}", said(&a));
+}
+
+/// A solid that the document holds as triangles only is refused by name, not draped on
+/// those triangles (exact kernel).
+#[test]
+fn a_solid_held_as_triangles_is_refused_by_name() {
+    if !cfg!(feature = "exact") {
+        return;
+    }
+    let mut a = top("Sphere\n0,0,0\n2\n");
+    let id = hd::Id(a.scene.doc.objects[0].id);
+    let h = a.history.authority.as_mut().unwrap();
+    let object = h.doc.object(id).unwrap();
+    let master = hd::Master::measure(object.master.as_ref().unwrap().bintools.clone()).unwrap();
+    let layer = object.attributes.layer;
+    let o = hd::testing::object_from_master_triangulated(&h.doc, master, layer, None).unwrap();
+    h.step("Triangles", |t| {
+        t.delete_object(id)?;
+        t.add_object(o)
+    })
+    .unwrap();
+    a.history.refresh_all(&mut a.scene.doc).unwrap();
+    a.scene.rebuild();
+    assert!(matches!(
+        a.scene.doc.objects[0].geometry,
+        Geometry::Solid(_)
+    ));
+    let before = steps(&a);
+    typed(&mut a, "DrapePt\n0,0,0\n1,1,0\n");
+    let why = "is a solid without an exact NURBS form, which is not implemented yet";
+    assert!(said(&a).contains(why), "{}", said(&a));
+    assert_eq!((points(&a).len(), steps(&a)), (0, before));
+}
+
 /// The row Curve > Points and Basic Curves > Drape Point Grid exists once and is enabled,
 /// and the command has a help line.
 #[test]
