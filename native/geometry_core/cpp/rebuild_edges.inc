@@ -307,14 +307,14 @@ extern "C" std::int32_t narwhal_occt_adapter_rebuild_edges_fixture(
       }
       return false;
     };
-    const auto near = [](double a, double c) { return std::abs(a - c) < 1e-6; };
+    const auto close_to = [](double a, double c) { return std::abs(a - c) < 1e-6; };
     bool found = true;
     if (kind == 0) {
       root = BRepPrimAPI_MakeBox(2.0, 3.0, 4.0).Shape();
-      found = drift(gp_Vec(off, 0, 0), [&](const gp_Pnt& p) { return near(p.X(), 2) && near(p.Y(), 3); });
+      found = drift(gp_Vec(off, 0, 0), [&](const gp_Pnt& p) { return close_to(p.X(), 2) && close_to(p.Y(), 3); });
     } else if (kind == 1) {
       root = BRepPrimAPI_MakeCylinder(2.0, 3.0).Shape();
-      found = drift(gp_Vec(0, 0, off), [&](const gp_Pnt& p) { return near(p.Z(), 3); });
+      found = drift(gp_Vec(0, 0, off), [&](const gp_Pnt& p) { return close_to(p.Z(), 3); });
     } else if (kind == 4) {
       const gp_Circ rim(gp::XOY(), 2.0);
       root = BRepBuilderAPI_MakeFace(
@@ -338,7 +338,7 @@ extern "C" std::int32_t narwhal_occt_adapter_rebuild_edges_fixture(
       BRepLib::BuildCurves3d(root);
       found = kind == 2
           ? drift(gp_Vec(0, 0, -off), [&](const gp_Pnt& p) { return std::abs(p.Z() - 0.5) < 0.1; })
-          : drift(gp_Vec(0, 0, off), [&](const gp_Pnt& p) { return near(p.Z(), 3); });
+          : drift(gp_Vec(0, 0, off), [&](const gp_Pnt& p) { return close_to(p.Z(), 3); });
     } else if (kind == 3) {
       const gp_Pln floor(gp::XOY());
       BRepBuilderAPI_Sewing sewing(std::abs(off) * 2.0 + 1e-6);
