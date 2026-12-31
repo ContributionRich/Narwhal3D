@@ -224,11 +224,49 @@ impl App {
             .then(|| [0, 1, 2].map(|i| g.now[i] - g.start[i]))
     }
 
-    /// The dragged curves as they would be after the release (display only).
+    /// The running Gumball drag's matrix when it moves the selected GRIPS (not their
+    /// objects); None otherwise. Display only -- the release moves the points through
+    /// `perform` exactly as before.
+    pub(super) fn gumball_points_transform(&self) -> Option<[f64; 16]> {
+        let g = self.gum.as_ref()?;
+        (g.moved
+            && g.extrude.is_none()
+            && !g.copy
+            && !self.gum_menu.relocating
+            && !self.sel_points.is_empty())
+        .then_some(g.total)
+    }
+
+    /// Where the grip `(id, k)` at `p` is drawn while a direct grip drag or a Gumball
+    /// drag of grips runs; None when it is not being moved (display only).
+    pub(super) fn live_grip(&self, id: &[u8; 16], k: usize, p: P3) -> Option<P3> {
+        if let Some(d) = self.grip_offset(id, k) {
+            return Some([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+        }
+        let m = self.gumball_points_transform()?;
+        self.sel_points.contains(&(*id, k)).then(|| {
+            [0, 1, 2]
+                .map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
+        })
+    }
+
+    /// The dragged curves and surfaces as they would be after the release (display
+    /// only): a direct grip drag, or a Gumball drag of picked grips (owner bug
+    /// 2026-12-30 -- the curve must deform live, not slide or stay put).
     pub(super) fn grip_ghost_wires(&self) -> Vec<Vec<P3>> {
-        if self.grip_drag.as_ref().is_none_or(|g| !g.moved) {
+        if self.grip_drag.as_ref().is_none_or(|g| !g.moved)
+            && self.gumball_points_transform().is_none()
+        {
             return Vec::new();
         }
+        let moved = |id: &[u8; 16], k: usize, h: &mut [f64], w: f64| {
+            let p = [h[0] / w, h[1] / w, h[2] / w];
+            if let Some(q) = self.live_grip(id, k, p) {
+                for i in 0..3 {
+                    h[i] = q[i] * w;
+                }
+            }
+        };
         let mut out = Vec::new();
         for o in &self.scene.doc.objects {
             let Geometry::Curve(c) = &o.geometry else {
@@ -239,11 +277,8 @@ impl App {
             }
             let mut c = c.clone();
             for (k, h) in c.cvs.chunks_exact_mut(4).enumerate() {
-                if let Some(d) = self.grip_offset(&o.id, k) {
-                    for i in 0..3 {
-                        h[i] += d[i] * h[3];
-                    }
-                }
+                let w = h[3];
+                moved(&o.id, k, h, w);
             }
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
@@ -262,12 +297,8 @@ impl App {
             }
             let mut srf = f.surface.clone();
             for (k, h) in srf.cvs.chunks_exact_mut(4).enumerate() {
-                if let Some(d) = self.grip_offset(&o.id, k) {
-                    let w = if srf.rational { h[3] } else { 1.0 };
-                    for i in 0..3 {
-                        h[i] += d[i] * w;
-                    }
-                }
+                let w = if srf.rational { h[3] } else { 1.0 };
+                moved(&o.id, k, h, w);
             }
             out.extend(surface_ghost(&srf));
         }
@@ -456,6 +487,66 @@ mod tests {
         assert!(a.shown_points().is_empty());
         assert!(a.hud.marks.points.is_empty() && a.hud.marks.polygon.is_empty());
         assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
+    }
+
+    /// With a control point selected, a Gumball drag previews only that point (its
+    /// other endpoint stays put live) and commits one point-only Undo record (#1589).
+    #[test]
+    fn gumball_drag_with_selected_control_point_moves_only_that_point() {
+        use narwhal_host_gumball as hg;
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n40,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        if !a.hud.flag("gumball") {
+            a.hud.toggle("gumball");
+        }
+        typed(&mut a, "PointsOn\n");
+        let id = a.scene.doc.objects[0].id;
+        let cam = a.scene.views[0].camera;
+        let (px, py) = snap::project(&cam, [0.0, 0.0, 0.0]).unwrap();
+        a.click(px, py);
+        assert_eq!(a.sel_points, vec![(id, 0)], "{:?}", a.hud.cmd.transcript());
+        let w = a.gumball_widget(0).expect("gumball");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=8 {
+            a.cursor(x + 16.0 * k as f64 / 8.0, y);
+        }
+        let live = a.control_points(&id);
+        assert!(live[0][0] > 1e-6, "the selected point moves live: {live:?}");
+        // The deformed line is ghosted live: from the moved point to the fixed end.
+        let ghost = a.grip_ghost_wires();
+        assert_eq!(ghost.len(), 1, "one ghosted curve");
+        let (g0, g1) = (ghost[0][0], *ghost[0].last().unwrap());
+        assert!(
+            (g0[0] - live[0][0]).abs() < 1e-6 && (g1[0] - 40.0).abs() < 1e-6,
+            "{g0:?} {g1:?}"
+        );
+        assert!(!a.hud.marks.preview.is_empty(), "the ghost is drawn");
+        assert_eq!(
+            live[1],
+            [40.0, 0.0, 0.0],
+            "the unselected endpoint stays put during the drag"
+        );
+        assert_eq!(
+            a.document_control_points(&id)[0],
+            [0.0, 0.0, 0.0],
+            "document unchanged mid-drag"
+        );
+        a.release(x + 16.0, y);
+        let doc = a.document_control_points(&id);
+        assert!((doc[0][0] - live[0][0]).abs() < 1e-6, "{doc:?}");
+        assert_eq!(doc[1], [40.0, 0.0, 0.0], "only the selected point commits");
+        assert!(a.hud.marks.preview.is_empty() || a.gum.is_none());
     }
 
     /// Owner bug 2026-12-24: a Gumball drag of a curve with its points on must carry the
