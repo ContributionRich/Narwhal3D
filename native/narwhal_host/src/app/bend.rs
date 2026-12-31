@@ -81,9 +81,11 @@ fn no(r: Refusal) -> String {
 }
 
 /// What becomes of one object.
-pub(super) enum New {
+pub(in crate::app) enum New {
     Shape(Geometry),
     Motion([f64; 16]),
+    /// A mesh as it is stored, and as it is shown.
+    Mesh(std::sync::Arc<[u8]>, Geometry),
 }
 
 const STILL: [f64; 16] = [
@@ -97,7 +99,7 @@ fn points(net: &Net) -> impl Iterator<Item = P3> + '_ {
 }
 
 /// The curve or surface with other numbers.
-pub(super) fn with_net(g: Geometry, net: Net) -> Geometry {
+pub(in crate::app) fn with_net(g: Geometry, net: Net) -> Geometry {
     let rational = net.cvs.chunks_exact(4).any(|h| h[3] != 1.0);
     match g {
         Geometry::Brep { mut faces, edges } => {
@@ -265,7 +267,7 @@ impl App {
     }
 
     /// Changed objects in place, in one Undo step.
-    pub(super) fn bend_in_place(&mut self, new: Vec<(hd::Id, New)>) -> Result<(), String> {
+    pub(in crate::app) fn bend_in_place(&mut self, new: Vec<(hd::Id, New)>) -> Result<(), String> {
         let names: Vec<String> = new
             .iter()
             .filter_map(|(id, _)| self.display_name(*id))
@@ -275,7 +277,14 @@ impl App {
                 .iter()
                 .filter_map(|(id, n)| match n {
                     New::Motion(m) => Some((id.0, *m)),
-                    New::Shape(_) => None,
+                    _ => None,
+                })
+                .collect();
+            a.pending_edits = new
+                .iter()
+                .filter_map(|(id, n)| match n {
+                    New::Mesh(archive, _) => Some((id.0, archive.clone())),
+                    _ => None,
                 })
                 .collect();
         }
@@ -284,20 +293,21 @@ impl App {
             .modify_each(&mut self.scene.doc, &names, |id, g| {
                 match new.iter().find(|(k, _)| k.0 == *id) {
                     Some((_, New::Motion(m))) => crate::geom::transform(g, m)?,
-                    Some((_, New::Shape(s))) => *g = s.clone(),
+                    Some((_, New::Shape(s) | New::Mesh(_, s))) => *g = s.clone(),
                     None => {}
                 }
                 Ok(())
             });
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_xforms.clear();
+            a.pending_edits.clear();
         }
         done.map(drop)
     }
 
     /// Changed curves, surfaces and points as new objects, with the attributes of the old
     /// ones, in one Undo step called `what`.
-    pub(super) fn bend_copies(
+    pub(in crate::app) fn bend_copies(
         &mut self,
         what: &str,
         new: Vec<(hd::Id, New)>,
@@ -316,6 +326,10 @@ impl App {
                         .new_object(bytes, twin.attributes.layer)
                         .map_err(said)?
                 }
+                New::Mesh(archive, _) => a
+                    .doc
+                    .new_object(archive, twin.attributes.layer)
+                    .map_err(said)?,
             };
             (o.id, o.attributes) = (twin.id, twin.attributes);
             o.attributes.name = name;

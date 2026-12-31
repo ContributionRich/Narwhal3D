@@ -94,7 +94,7 @@ Remaining work includes:
 | Edge fillet/chamfer | Partial | Variable/asymmetric values, chains, setback/corner controls, exact preview and editing |
 | Move face/edge | Partial | More analytic/topological cases, multiple compatible faces, boundary constraints |
 | Push/pull | Partial | Inner loops, holes, curved faces, robust topology remapping |
-| Bend/twist/taper/flow | Partial | Twist; taper and stretch of solids, trimmed surfaces and polysurfaces; solids bend only as rigid objects; exact or explicitly tolerance-fitted geometry, never viewport-vertex deformation |
+| Bend/twist/taper/flow | Partial | Twist; taper and stretch of solids, trimmed surfaces and polysurfaces; solids bend, and flow along curved surfaces, only as rigid objects; flow along trimmed surfaces and beyond the edges of the base; exact or explicitly tolerance-fitted geometry, never viewport-vertex deformation |
 | Repair/validation | Missing UI/commands | Manifold, orientation, self-intersection, tolerance, feature-size diagnostics |
 
 ## Mesh domain

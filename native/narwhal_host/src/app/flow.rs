@@ -193,7 +193,7 @@ impl App {
             .collect();
         let count = moves.len();
         if copy {
-            self.flow_copies(&moves)?;
+            self.flow_copies("Flow", &moves)?;
         } else {
             if let Some(a) = self.history.authority.as_mut() {
                 a.pending_xforms = moves.iter().map(|(id, _, m)| (id.0, *m)).collect();
@@ -220,7 +220,11 @@ impl App {
 
     /// Copy=Yes at each object's own station: every copy from its source's exact archive
     /// under its own map, as ONE Undo record.
-    fn flow_copies(&mut self, moves: &[(hd::Id, String, [f64; 16])]) -> Result<(), String> {
+    pub(super) fn flow_copies(
+        &mut self,
+        what: &str,
+        moves: &[(hd::Id, String, [f64; 16])],
+    ) -> Result<(), String> {
         let mut copies = Vec::new();
         let mut sources = Vec::new();
         let mut color = crate::edit::DEFAULT_COLOR;
@@ -243,7 +247,7 @@ impl App {
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_copies = sources;
         }
-        let attrs = self.history.named("Flow", vec![None; copies.len()]);
+        let attrs = self.history.named(what, vec![None; copies.len()]);
         self.history.set_new_attrs(attrs, Vec::new());
         let made = self.history.add_all(&mut self.scene.doc, copies, color);
         if let Some(a) = self.history.authority.as_mut() {

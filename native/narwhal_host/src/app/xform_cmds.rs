@@ -26,6 +26,9 @@ use narwhal_pure_core::xform_affine as xa;
 // Flow and Reparameterize: child modules sharing the session.
 #[path = "flow.rs"]
 mod flow;
+// FlowAlongSrf (#94): a child module sharing the session.
+#[path = "flow_srf.rs"]
+mod flow_srf;
 #[path = "reparam.rs"]
 mod reparam;
 // MakeUniformUV (#1630): a child module sharing the session.
@@ -74,6 +77,7 @@ enum Step {
     /// ArrayCrv: the distance between items.
     Distance,
     /// Flow: the base curve, then the target curve (each picked near its matching end).
+    /// FlowAlongSrf: the surfaces, each picked near its matching corner.
     FlowBase,
     FlowTarget,
     /// Reparameterize: the domain in direction 0 (U, or a curve's) or 1 (V); the start
@@ -111,6 +115,9 @@ pub(super) struct Session {
     stretch: bool,
     /// Flow: the base curve and whether it runs from its end.
     flow_base: Option<(hd::Id, bool)>,
+    /// FlowAlongSrf: the base surface with its picked corner, and PreserveStructure.
+    flow_surface: Option<(hd::Id, usize)>,
+    structure: bool,
     /// Reparameterize: the typed start of the domain being asked, the new domains so far
     /// (U, then V), the first object's domains (the defaults shown) and whether a
     /// surface is chosen (V is asked).
@@ -157,6 +164,8 @@ impl Session {
             // OURS: Stretch=No.
             stretch: false,
             flow_base: None,
+            flow_surface: None,
+            structure: false,
             domain_start: None,
             domains: Vec::new(),
             current: [(0.0, 1.0); 2],
@@ -174,7 +183,7 @@ impl Session {
         self.set = ids;
         self.step = match self.kind {
             Kind::ArrayCrv => Step::Path,
-            Kind::Flow => Step::FlowBase,
+            Kind::Flow | Kind::FlowAlongSrf => Step::FlowBase,
             Kind::Reparameterize => Step::Domain(0),
             Kind::MakeUniformUV => Step::UniformDir,
             Kind::OrientOnCrv => Step::OrientBase,
@@ -235,6 +244,9 @@ impl Session {
         if kind == Kind::OrientOnCrv {
             return orient_crv::options(self);
         }
+        if kind == Kind::FlowAlongSrf {
+            return flow_srf::options(self);
+        }
         if kind == Kind::Flow {
             if self.step == Step::Objects {
                 return Vec::new();
@@ -287,6 +299,7 @@ impl Session {
     pub(super) fn prompt(&self, kind: Kind) -> String {
         const AXES: [&str; 3] = ["X", "Y", "Z"];
         match self.step {
+            step if kind == Kind::FlowAlongSrf => flow_srf::prompt(step).into(),
             Step::Objects if kind == Kind::Shear => "Select objects to shear:".into(),
             Step::Objects if kind == Kind::ArrayCrv => "Select objects to array:".into(),
             Step::Objects if kind == Kind::Flow => "Select objects to flow along a curve:".into(),
@@ -564,6 +577,7 @@ impl App {
                 return self.curve_tool_cancel();
             }
             return match self.object_named(text) {
+                Some((_, id)) if kind == Kind::FlowAlongSrf => self.flow_surface(id, 0),
                 Some((_, id)) => self.flow_curve(id, false),
                 None => self.curve_tool_say(format!("No object named '{text}'"), false),
             };
@@ -660,7 +674,7 @@ impl App {
         if orient_crv::LATER.contains(&opt) {
             return self.curve_tool_say(format!("{name} {opt} is not implemented yet"), false);
         }
-        if FLOW_LATER.contains(&opt) {
+        if name == "Flow" && FLOW_LATER.contains(&opt) {
             return self.curve_tool_say(format!("Flow {opt} is not implemented yet"), false);
         }
         if opt == "SubCrv" {
@@ -698,6 +712,7 @@ impl App {
             "WorldCoordinates" => &mut s.world,
             "Stretch" => &mut s.stretch,
             "Flip" => &mut s.flip,
+            "PreserveStructure" => &mut s.structure,
             _ => return quiet(),
         };
         match yes(value.clone(), *slot) {
@@ -752,6 +767,9 @@ impl App {
         let s = self.xf();
         if s.step == Step::OrientCurve {
             return self.orient_curve(id);
+        }
+        if s.kind == Kind::FlowAlongSrf {
+            return self.flow_surface_click(id, x, y);
         }
         let surface_step = s.step == Step::SrfSurface;
         let curve_step = s.step == Step::SrfCurve;

@@ -114,6 +114,28 @@ impl Axis {
         c
     }
 
+    /// The basis functions of `basis`, their first and their second derivatives.
+    fn jet(&self, span: usize, t: f64) -> [Vec<f64>; 3] {
+        let u = &self.knots;
+        let mut c = [vec![1.0], vec![0.0], vec![0.0]];
+        for d in 1..=self.degree {
+            let mut next = [0; 3].map(|_| vec![0.0; d + 1]);
+            for i in 0..d {
+                let (lo, hi) = (u[span + 1 + i - d], u[span + 1 + i]);
+                let s = c[0][i] / (hi - lo);
+                next[0][i] += s * (hi - t);
+                next[0][i + 1] += s * (t - lo);
+                for k in 1..3 {
+                    let s = d as f64 * c[k - 1][i] / (hi - lo);
+                    next[k][i] -= s;
+                    next[k][i + 1] += s;
+                }
+            }
+            c = next;
+        }
+        c
+    }
+
     /// Of degree `q`, clamped, with the breaks and the smoothness at them this has.
     fn raised(&self, q: usize) -> Self {
         if self.degree == 0 {
@@ -390,6 +412,54 @@ impl<'a> Shape<'a> {
         [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
     }
 
+    /// The domain of each direction.
+    pub(crate) fn domain(&self) -> [[f64; 2]; 2] {
+        self.axes
+            .each_ref()
+            .map(|a| [a.knots[a.degree], a.knots[a.count()]])
+    }
+
+    /// The knots of each direction where one span ends and the next begins, and the ends.
+    pub(crate) fn breaks(&self) -> [Vec<f64>; 2] {
+        self.axes.each_ref().map(|a| {
+            let mut at: Vec<f64> = a.spans().into_iter().map(|j| a.knots[j]).collect();
+            at.push(a.knots[a.count()]);
+            at
+        })
+    }
+
+    /// The averages of the knots of each direction, one for each control point.
+    pub(crate) fn sites(&self) -> [Vec<f64>; 2] {
+        self.axes.each_ref().map(Axis::sites)
+    }
+
+    /// The point and its derivatives by u, v, uu, uv and vv.
+    pub(crate) fn jet(&self, at: [f64; 2]) -> [P3; 6] {
+        let [u, v] = &self.axes;
+        let (i, j) = (u.span(at[0]), v.span(at[1]));
+        let (bu, bv) = (u.jet(i, at[0]), v.jet(j, at[1]));
+        let h = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)].map(|(du, dv)| {
+            let mut h = [0.0; 4];
+            for (a, x) in bu[du].iter().enumerate() {
+                for (b, y) in bv[dv].iter().enumerate() {
+                    let k = 4 * ((i - u.degree + a) * v.count() + j - v.degree + b);
+                    (0..4).for_each(|c| h[c] += x * y * self.cvs[k + c]);
+                }
+            }
+            h
+        });
+        // The derivatives of h / w.
+        let w = h[0][3];
+        let p: P3 = std::array::from_fn(|c| h[0][c] / w);
+        let one = |k: usize| -> P3 { std::array::from_fn(|c| (h[k][c] - h[k][3] * p[c]) / w) };
+        let (pu, pv) = (one(1), one(2));
+        let two = |k: usize, (a, wa): (P3, f64), (b, wb): (P3, f64)| -> P3 {
+            std::array::from_fn(|c| (h[k][c] - wa * b[c] - wb * a[c] - h[k][3] * p[c]) / w)
+        };
+        let (a, b) = ((pu, h[1][3]), (pv, h[2][3]));
+        [p, pu, pv, two(3, a, a), two(4, a, b), two(5, b, b)]
+    }
+
     pub(crate) fn homogeneous(&self, at: [f64; 2]) -> [f64; 4] {
         let [u, v] = &self.axes;
         let (i, j) = (u.span(at[0]), v.span(at[1]));
@@ -439,14 +509,14 @@ fn net_over(u: &Axis, v: &Axis, cvs: Vec<f64>) -> Net {
     }
 }
 
-/// The largest distance between `made` and the image of `net`, at points inside the spans
-/// of `made`.
-fn deviation(net: &Net, made: &Net, map: &impl Fn(P3) -> P3) -> Option<f64> {
-    let (from, to) = (Shape::new(net)?, Shape::new(made)?);
+/// The largest distance between `made` and the image at the same parameters, at points
+/// inside the spans of `made`.
+fn deviation(made: &Net, image: &impl Fn([f64; 2]) -> P3) -> Option<f64> {
+    let to = Shape::new(made)?;
     let mut most = 0.0f64;
     for (_, u) in to.axes[0].inside(7) {
         for (_, v) in to.axes[1].inside(7) {
-            let d = apart(map(from.point([u, v])), to.point([u, v]));
+            let d = apart(image([u, v]), to.point([u, v]));
             if d.is_nan() {
                 return None;
             }
@@ -464,13 +534,27 @@ pub fn point(net: &Net, at: [f64; 2]) -> Option<P3> {
 /// The control points moved by the map: degree, knots, weights and number stay. How far
 /// that is from the image depends on how dense they are.
 pub fn move_points(net: &Net, map: impl Fn(P3) -> P3) -> Result<Mapped, Refusal> {
-    Shape::new(net).ok_or(Refusal::Invalid)?;
+    let from = Shape::new(net).ok_or(Refusal::Invalid)?;
+    let to: Vec<P3> = net
+        .cvs
+        .chunks_exact(4)
+        .map(|h| map([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
+        .collect();
+    with_points(net, &to, |at| map(from.point(at)))
+}
+
+/// The net with its control points at these places, and how far it is from the image that
+/// is given at each parameter.
+pub(crate) fn with_points(
+    net: &Net,
+    to: &[P3],
+    image: impl Fn([f64; 2]) -> P3,
+) -> Result<Mapped, Refusal> {
     let mut made = net.clone();
-    for h in made.cvs.chunks_exact_mut(4) {
-        let q = map([h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+    for (h, q) in made.cvs.chunks_exact_mut(4).zip(to) {
         (0..3).for_each(|c| h[c] = q[c] * h[3]);
     }
-    let deviation = deviation(net, &made, &map).ok_or(Refusal::Invalid)?;
+    let deviation = deviation(&made, &image).ok_or(Refusal::Invalid)?;
     Ok(Mapped {
         net: made,
         deviation,
@@ -501,7 +585,7 @@ pub fn image_of_degree(
         let h = map([p[0], p[1], p[2], 1.0]);
         [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
     };
-    let deviation = deviation(net, &made, &place).ok_or(Refusal::Invalid)?;
+    let deviation = deviation(&made, &|at| place(from.point(at))).ok_or(Refusal::Invalid)?;
     Ok(Mapped {
         net: made,
         deviation,
@@ -511,10 +595,20 @@ pub fn image_of_degree(
 /// The image within the tolerance, without weights.
 pub fn fit(net: &Net, map: impl Fn(P3) -> P3, tolerance: f64) -> Result<Mapped, Refusal> {
     let from = Shape::new(net).ok_or(Refusal::Invalid)?;
+    fit_image(net, |at| map(from.point(at)), tolerance)
+}
+
+/// `fit` for an image that is given at each parameter of the net.
+pub(crate) fn fit_image(
+    net: &Net,
+    at: impl Fn([f64; 2]) -> P3,
+    tolerance: f64,
+) -> Result<Mapped, Refusal> {
+    let from = Shape::new(net).ok_or(Refusal::Invalid)?;
     if !(tolerance > 0.0 && tolerance.is_finite()) {
         return Err(Refusal::Invalid);
     }
-    let image = |u: f64, v: f64| map(from.point([u, v]));
+    let image = |u: f64, v: f64| at([u, v]);
     let mut part = 0.5;
     for _ in 0..5 {
         // Each direction along lines of the other, then both.
@@ -539,7 +633,7 @@ pub fn fit(net: &Net, map: impl Fn(P3) -> P3, tolerance: f64) -> Result<Mapped, 
             .flat_map(|p| [p[0], p[1], p[2], 1.0])
             .collect();
         let made = net_over(&u, &v, cvs);
-        let deviation = deviation(net, &made, &map).ok_or(Refusal::Invalid)?;
+        let deviation = deviation(&made, &at).ok_or(Refusal::Invalid)?;
         if deviation <= tolerance {
             return Ok(Mapped {
                 net: made,
