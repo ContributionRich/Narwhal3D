@@ -453,7 +453,19 @@ pub(super) fn offset(what: &str, f: &Face, dist: [f64; 4]) -> Result<(Value, [P3
     Ok((bilinear(o[0], o[1], o[2], o[3]), o))
 }
 
+/// Without the geometry kernel (no `exact` feature) nothing may declare or call it: the
+/// default build must link with no geometry_core set up (#1859).
+#[cfg(not(feature = "exact"))]
+pub(super) fn vertices(_bytes: &[u8]) -> Result<Vec<P3>, String> {
+    Err(
+        "this build has no geometry kernel (geometry_core), so the exact shape's vertices \
+         cannot be read"
+            .to_string(),
+    )
+}
+
 /// The vertices of the exact shape `bytes` (each edge's two ends, deduplicated).
+#[cfg(feature = "exact")]
 pub(super) fn vertices(bytes: &[u8]) -> Result<Vec<P3>, String> {
     extern "C" {
         fn narwhal_geometry_core_edge_ends_v1(
@@ -933,5 +945,14 @@ mod app_tests {
         for p in [[0., 0., 1.], [10., 0., 1.], [10., 10., 2.], [0., 10., 2.]] {
             assert!(v.iter().any(|q| norm(sub(*q, p)) < 1e-9), "{p:?} in {v:?}");
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "exact")))]
+mod no_kernel_tests {
+    #[test]
+    fn vertices_without_the_kernel_names_it() {
+        let e = super::vertices(b"x").unwrap_err();
+        assert!(e.contains("geometry_core"), "{e}");
     }
 }
