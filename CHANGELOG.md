@@ -12,6 +12,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.
 - **Mesh collapse and weld:** CollapseMeshFace, CollapseMeshFacesByArea, CollapseMeshFacesByEdgeLength, CollapseMeshFacesByAspectRatio, Unweld, UnweldEdge and WeldEdge.
 - **Mesh splitting:** MeshBooleanSplit, SplitMeshWithCurve and MeshSelfIntersect.
+- **Stitch (native host):** merges naked mesh vertices within Tolerance (default the document tolerance) across the selected meshes, joining meshes that meet into one mesh; reports the merged count and the naked edges that remain, as one Undo step (#1746).
 - **Selection commands:** SelConnectedMeshFaces, SelNakedMeshEdgePt, SelSelfIntersectingCrv, SelLeader, SelDimLinear, SelDimAngular, SelDimRadial and SelLinetype, under Edit > Select.
 - **Surface edge commands:** RemoveEdge, MergeAllEdges, ExtractPipedCurve and ConnectSrf (planar surfaces; curved surfaces are not implemented yet).
 - **Mesh boolean options:** DeleteInput (and WeldVertices Tolerance) can be typed at the selection prompt, and DeleteInput is remembered for the session for the mesh and planar booleans.

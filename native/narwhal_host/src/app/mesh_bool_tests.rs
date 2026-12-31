@@ -5,6 +5,7 @@ use crate::app::tests::{app, typed};
 use narwhal_pure_core::mesh_boolean::{closed_problem, volume};
 
 type P3 = [f64; 3];
+type MeshPair = (Vec<P3>, Vec<[u32; 4]>);
 
 fn needs_opennurbs() {
     assert!(
@@ -445,4 +446,172 @@ fn delete_input_is_sticky_and_typed_at_the_selection_prompt() {
     select(&mut a, &[b1, b2]);
     typed(&mut a, "MeshBooleanUnion DeleteInput=Yes\n");
     assert_eq!(ids(&a).len(), 1);
+}
+
+/// Two quads whose shared edge lies 1e-5 apart, as two meshes (#1746).
+fn quads_apart() -> (MeshPair, MeshPair) {
+    (
+        (
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            vec![[0, 1, 2, 3]],
+        ),
+        (
+            vec![
+                [1.0, 1.00001, 0.0],
+                [0.0, 1.00001, 0.0],
+                [0.0, 2.00001, 0.0],
+                [1.0, 2.00001, 0.0],
+            ],
+            vec![[0, 1, 2, 3]],
+        ),
+    )
+}
+
+/// #1746: the two quads stitch into a single welded mesh (the seam pairs meet at their
+/// averages), ONE Undo step brings both meshes back.
+#[test]
+fn stitch_two_quads_apart_into_one_mesh_in_one_undo() {
+    needs_opennurbs();
+    let mut a = app();
+    let (qa, qb) = quads_apart();
+    let a1 = add(&mut a, &qa);
+    let b1 = add(&mut a, &qb);
+    select(&mut a, &[a1, b1]);
+    let before = steps(&a);
+    typed(&mut a, "Stitch Tolerance=0.001\n");
+    assert!(
+        said(&a).ends_with(
+            "Stitch: stitched 2 vertices; 6 naked edges remain; joined 2 meshes into one"
+        ),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before + 1, "one Undo step");
+    let now = ids(&a);
+    assert_eq!(now.len(), 1, "the two meshes are one");
+    let (v, f) = doc(&a).mesh_faces(now[0]).unwrap();
+    assert_eq!((v.len(), f.len()), (6, 2));
+    assert_eq!(narwhal_pure_core::mesh_edit::naked_edges(&f).len(), 6);
+    assert!(
+        v.iter()
+            .any(|p| p[0] == 1.0 && (p[1] - 1.000005).abs() < 1e-9),
+        "the seam meets at the average: {v:?}"
+    );
+    typed(&mut a, "Undo\n");
+    assert_eq!(ids(&a), [a1, b1]);
+    assert_eq!(doc(&a).mesh_faces(a1).unwrap(), qa);
+    assert_eq!(doc(&a).mesh_faces(b1).unwrap(), qb);
+}
+
+/// #1746: a seam inside one mesh welds the same way, in place.
+#[test]
+fn stitch_seam_within_one_mesh() {
+    needs_opennurbs();
+    let mut a = app();
+    let seam: (Vec<P3>, Vec<[u32; 4]>) = (
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0001, 0.0],
+        ],
+        vec![[0, 1, 2, 2], [0, 4, 3, 3]],
+    );
+    let id = add(&mut a, &seam);
+    select(&mut a, &[id]);
+    let before = steps(&a);
+    typed(&mut a, "Stitch 0.001\n");
+    assert!(
+        said(&a).ends_with("Stitch: stitched 1 vertex; 4 naked edges remain"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before + 1);
+    let (v, f) = doc(&a).mesh_faces(id).unwrap();
+    assert_eq!((v.len(), f.len()), (4, 2));
+    assert_eq!(narwhal_pure_core::mesh_edit::naked_edges(&f).len(), 4);
+    typed(&mut a, "Undo\n");
+    assert_eq!(doc(&a).mesh_faces(id).unwrap(), seam);
+}
+
+/// #1746: nothing within the tolerance reports 0 and records no Undo step — a closed
+/// mesh, and two quads under a tolerance below their gap.
+#[test]
+fn stitch_nothing_reports_zero_without_undo() {
+    needs_opennurbs();
+    let mut a = app();
+    let id = add(&mut a, &cube([0.0; 3], [1.0; 3]));
+    select(&mut a, &[id]);
+    let before = steps(&a);
+    typed(&mut a, "Stitch\n");
+    assert!(
+        said(&a).ends_with("Stitch: 0 vertices stitched; 0 naked edges remain; nothing changed"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before, "no Undo record");
+    assert_eq!(doc(&a).mesh_faces(id).unwrap(), cube([0.0; 3], [1.0; 3]));
+
+    let (qa, qb) = quads_apart();
+    let a1 = add(&mut a, &qa);
+    let b1 = add(&mut a, &qb);
+    select(&mut a, &[a1, b1]);
+    let before = steps(&a);
+    typed(&mut a, "Stitch 0.000000001\n");
+    assert!(
+        said(&a).ends_with("Stitch: 0 vertices stitched; 8 naked edges remain; nothing changed"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before, "no Undo record");
+    assert_eq!(doc(&a).mesh_faces(a1).unwrap(), qa);
+    assert_eq!(doc(&a).mesh_faces(b1).unwrap(), qb);
+}
+
+/// #1746: with nothing selected the command asks for meshes, and Tolerance typed at the
+/// prompt is taken as the option (not read as an object name, parity B36).
+#[test]
+fn stitch_asks_for_meshes_and_takes_tolerance_at_the_prompt() {
+    needs_opennurbs();
+    let mut a = app();
+    let (qa, qb) = quads_apart();
+    let a1 = add(&mut a, &qa);
+    let b1 = add(&mut a, &qb);
+    typed(&mut a, "Stitch\n");
+    assert_eq!(a.prompt(), "Select meshes to stitch:", "{}", said(&a));
+    typed(&mut a, "Tolerance=0.001\n");
+    assert!(!said(&a).contains("No object named"), "{}", said(&a));
+    assert_eq!(a.prompt(), "Select meshes to stitch:");
+    select(&mut a, &[a1, b1]);
+    typed(&mut a, "\n");
+    assert!(
+        said(&a).contains("stitched 2 vertices; 6 naked edges remain"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(ids(&a).len(), 1);
+}
+
+/// #1746: a selected non-mesh is refused by name and nothing changes.
+#[test]
+fn stitch_refuses_a_non_mesh_by_name() {
+    needs_opennurbs();
+    let mut a = app();
+    typed(&mut a, "Point\n9,9,9\n");
+    let id = *doc(&a).object_ids().last().unwrap();
+    select(&mut a, &[id]);
+    let before = steps(&a);
+    typed(&mut a, "Stitch 0.001\n");
+    assert!(
+        said(&a).contains("is not a mesh") && said(&a).ends_with("nothing changed"),
+        "{}",
+        said(&a)
+    );
+    assert_eq!(steps(&a), before, "no Undo record");
 }
