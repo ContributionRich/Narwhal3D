@@ -250,7 +250,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshSelfIntersect", "Make polylines where the selected meshes pass through themselves."),
     ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). With mesh vertices Ctrl+Shift picked (click or window), only those weld."),
     ("PolylineOnMesh", "Draw a polyline through points on a mesh; between picks it follows the mesh surface."),
-    ("MeshSplit", "Split meshes along their intersection with cutting meshes; each piece is its own mesh."),
+    ("MeshSplit", "Split meshes with cutting meshes, surfaces or curves (curves cut along the view); each piece is its own mesh."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
     ("MeshOutline", "Draw the outline of meshes, surfaces and polysurfaces in the active parallel view as closed polylines on its construction plane."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),

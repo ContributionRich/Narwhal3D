@@ -2,8 +2,10 @@
 //!
 //! Acceptance tests for PolylineOnMesh (`mesh_path`, #1648) and MeshSplit (`mesh_split`,
 //! #1654).
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::mesh_path::{closest_point, polyline_on_mesh, PathRefused, Tri, P3};
-use narwhal_pure_core::mesh_split::{area, split};
+use narwhal_pure_core::mesh_split::{area, split, split_and_cuts, wall, Piece};
+use narwhal_pure_core::nearest::Nurbs;
 
 /// A box [0,2]x[0,3]x[0,1] meshed as openNURBS stores MeshBox: each side its own four
 /// vertices (unwelded), two triangles.
@@ -138,4 +140,274 @@ fn split_box_by_plane_is_two_closed_halves() {
     assert_eq!(pieces.len(), 2);
     let total: f64 = pieces.iter().map(|p| area(&p.vertices, &p.triangles)).sum();
     assert!((total - 22.0).abs() < 1e-9);
+}
+
+/// A curve through straight pieces is a wall without deviation, right through the mesh
+/// along the view, wherever along it the curve lies.
+#[test]
+fn split_box_by_the_wall_of_a_bent_line() {
+    let (v, t) = mesh_box();
+    let cvs = [
+        [0.5, -1.0, 40.0, 1.0],
+        [0.5, 1.5, 7.0, 1.0],
+        [3.0, 1.5, -9.0, 1.0],
+    ]
+    .concat();
+    let line = Nurbs::new(2, &[0.0, 1.0, 2.0], &cvs, false).unwrap();
+    let w = wall(&line, [0.0, 0.0, -1.0], &v, 1e-3).unwrap();
+    assert_eq!((w.vertices.len(), w.deviation), (6, 0.0));
+    let s = split_and_cuts(&v, &t, &[(w.vertices, w.triangles)]).expect("split");
+    let mut areas: Vec<f64> = s
+        .pieces
+        .iter()
+        .map(|p| area(&p.vertices, &p.triangles))
+        .collect();
+    areas.sort_by(f64::total_cmp);
+    // The corner 1.5 x 1.5 x 1: top, bottom and two of its sides.
+    assert_eq!(areas.len(), 2);
+    assert!((areas[0] - 7.5).abs() < 1e-9, "{areas:?}");
+    assert!((areas[1] - 14.5).abs() < 1e-9, "{areas:?}");
+    // The cut: 1.5 + 1.5 on top and bottom and 1 down each of the two sides.
+    let long: f64 = s
+        .cuts
+        .iter()
+        .map(|c| {
+            let [a, b] = c.ends;
+            (0..3).map(|k| (a[k] - b[k]).dpowi(2)).sum::<f64>().sqrt()
+        })
+        .sum();
+    assert!((long - 8.0).abs() < 1e-9, "{long}");
+    assert!(s.cuts.iter().all(|c| c.by == 0));
+    // Nothing else is open: the pieces are closed but for their cut.
+    for p in &s.pieces {
+        assert!((open_length(p) - 8.0).abs() < 1e-9, "{}", open_length(p));
+    }
+}
+
+/// The length of the edges of a piece that only one triangle has.
+fn open_length(p: &Piece) -> f64 {
+    let sides = |t: &Tri| [0, 1, 2].map(|e| [t[e], t[(e + 1) % 3]]);
+    let mut count = std::collections::HashMap::new();
+    for [a, b] in p.triangles.iter().flat_map(sides) {
+        *count.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
+    }
+    let at = |i: u32| p.vertices[i as usize];
+    count
+        .iter()
+        .filter(|(_, n)| **n == 1)
+        .map(|([a, b], _)| {
+            (0..3)
+                .map(|k| (at(*a)[k] - at(*b)[k]).dpowi(2))
+                .sum::<f64>()
+                .sqrt()
+        })
+        .sum()
+}
+
+/// The knots and control points of an exact circle about `c` at height `z`.
+fn circle(c: [f64; 2], r: f64, z: f64) -> ([f64; 10], Vec<f64>) {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let cvs = [
+        [1., 0., 1.],
+        [1., 1., h],
+        [0., 1., 1.],
+        [-1., 1., h],
+        [-1., 0., 1.],
+        [-1., -1., h],
+        [0., -1., 1.],
+        [1., -1., h],
+        [1., 0., 1.],
+    ]
+    .iter()
+    .flat_map(|[x, y, w]| [(c[0] + r * x) * w, (c[1] + r * y) * w, z * w, *w])
+    .collect();
+    ([0., 0., 1., 1., 2., 2., 3., 3., 4., 4.], cvs)
+}
+
+/// Circles of 512 and 992 chords, so that neighbours meet at less than a degree: one of
+/// 3,000 random cuts left a speck of no width as a piece, another a gap that joined the
+/// disc to the rest.
+#[test]
+fn split_by_very_fine_circles_is_always_two_pieces() {
+    let slanted: Vec<P3> = [0.0, 10.0]
+        .iter()
+        .flat_map(|y| [[0.0, *y, 0.0], [10.0, *y, 7.88687498778374]])
+        .collect();
+    let bumps = [
+        0.2659687541543511,
+        0.8460303263803762,
+        1.5312940521297909,
+        0.12548110374183497,
+        0.9349151038187871,
+        1.5739828976618757,
+        0.1921523251330376,
+        1.0857899659703156,
+        1.6669648432278759,
+    ];
+    let bumpy: Vec<P3> = (0..9)
+        .map(|k| [5.0 * (k % 3) as f64, 5.0 * (k / 3) as f64, bumps[k]])
+        .collect();
+    let cases = [
+        (
+            slanted,
+            1,
+            [2.416790596606932, 6.2811975951466845],
+            0.5932530202615887,
+            2.9953290785309754e-5,
+            512,
+        ),
+        (
+            bumpy,
+            2,
+            [3.7999025754576152, 2.697449271716551],
+            1.238417195335283,
+            3.900837650148976e-5,
+            992,
+        ),
+    ];
+    for (v, n, c, r, tol, chords) in cases {
+        let t = sheet(n, [0.0; 2], [1.0; 2], 0.0, [0, 1, 2]).1;
+        let (knots, cvs) = circle(c, r, 3.0);
+        let line = Nurbs::new(3, &knots, &cvs, true).unwrap();
+        let w = wall(&line, [0.0, 0.0, -1.0], &v, tol).unwrap();
+        assert_eq!(w.triangles.len(), 2 * chords);
+        let pieces = split(&v, &t, &[(w.vertices, w.triangles)]).expect("split");
+        assert_eq!(pieces.len(), 2);
+        let total: f64 = pieces.iter().map(|p| area(&p.vertices, &p.triangles)).sum();
+        assert!((total - area(&v, &t)).abs() < 1e-9, "{total}");
+    }
+}
+
+/// A round hole through a box: the chords cross the diagonals of its sides everywhere, and
+/// still each piece is open along the two circles only. The top is 0.9 round, off centre.
+#[test]
+fn split_box_by_a_round_wall_leaves_no_slits() {
+    let (v, t) = mesh_box();
+    let (c, r) = ([0.95, 1.3], 0.9);
+    let (knots, cvs) = circle(c, r, 9.0);
+    let circle = Nurbs::new(3, &knots, &cvs, true).unwrap();
+    let w = wall(&circle, [0.0, 0.0, -1.0], &v, 1e-4).unwrap();
+    assert!(w.deviation > 1e-6 && w.deviation <= 1e-4);
+    let off = w.deviation;
+    let s = split_and_cuts(&v, &t, &[(w.vertices, w.triangles)]).expect("split");
+    // Two discs and the rest.
+    assert_eq!(s.pieces.len(), 3);
+    let round = 2.0 * std::f64::consts::PI * r;
+    let mut total = 0.0;
+    for p in &s.pieces {
+        let a = area(&p.vertices, &p.triangles);
+        total += a;
+        let rims = if a > 10.0 { 2.0 } else { 1.0 };
+        let open = open_length(p);
+        assert!(
+            open <= rims * round && open > rims * (round - 20.0 * off),
+            "{open} of {}",
+            rims * round
+        );
+        if rims == 1.0 {
+            let disc = std::f64::consts::PI * r * r;
+            assert!(a < disc && a > disc - round * off, "{a} {disc}");
+        }
+    }
+    assert!((total - 22.0).abs() < 1e-9, "{total}");
+}
+
+/// An S-shaped cubic, straight at its middle, and a tilted view: the chords' distance is
+/// within the tolerance and is the one measured against the curve's own formula.
+#[test]
+fn wall_of_an_s_curve_reports_its_deviation() {
+    // x = 3 t, y = 3 t (1-t)^2 - 3 t^2 (1-t) = 3 t (1-t) (1-2t), z = 0.
+    let cvs = [
+        [0.0, 0.0, 0.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0],
+        [2.0, -1.0, 0.0, 1.0],
+        [3.0, 0.0, 0.0, 1.0],
+    ]
+    .concat();
+    let s = Nurbs::new(4, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &cvs, false).unwrap();
+    let (v, _) = mesh_box();
+    let w = wall(&s, [0.0, 0.0, -1.0], &v, 1e-3).unwrap();
+    assert!(w.deviation > 1e-5 && w.deviation <= 1e-3, "{}", w.deviation);
+    let line: Vec<P3> = w.vertices.iter().step_by(2).copied().collect();
+    let mut worst = 0.0f64;
+    for k in 0..=3000 {
+        let t = k as f64 / 3000.0;
+        let (x, y) = (3.0 * t, 3.0 * t * (1.0 - t) * (1.0 - 2.0 * t));
+        let near = line
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let u = ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy);
+                let u = u.clamp(0.0, 1.0);
+                (x - a[0] - u * dx).dhypot(y - a[1] - u * dy)
+            })
+            .fold(f64::INFINITY, f64::min);
+        worst = worst.max(near);
+    }
+    assert!(
+        (worst - w.deviation).abs() < 0.05 * worst,
+        "{worst} {}",
+        w.deviation
+    );
+    // Seen from the side it lies on a line: one flat wall of the height of the mesh.
+    let flat = wall(&s, [0.0, 1.0, 0.0], &v, 1e-3).unwrap();
+    assert!(flat.deviation < 1e-12, "{}", flat.deviation);
+    // A line along the view is a point in it.
+    let up = [[1.0, 1.0, 0.0, 1.0], [1.0, 1.0, 5.0, 1.0]].concat();
+    let up = Nurbs::new(2, &[0.0, 1.0], &up, false).unwrap();
+    assert!(wall(&up, [0.0, 0.0, -1.0], &v, 1e-3).is_none());
+}
+
+/// Many cutter triangles: only those near a triangle of the mesh are tried, and the cut
+/// goes the whole way through (40,000 of them on a mesh of 20,000).
+#[test]
+fn split_by_many_triangles_misses_none() {
+    let (v, t) = sheet(100, [0.0, 0.0], [3.0, 3.0], 0.0, [0, 1, 2]);
+    let cutter = sheet(142, [-1.0, -1.0], [4.0, 1.0], 1.3, [1, 2, 0]);
+    let s = split_and_cuts(&v, &t, &[cutter]).expect("split");
+    assert_eq!(s.pieces.len(), 2);
+    let areas: Vec<f64> = s
+        .pieces
+        .iter()
+        .map(|p| area(&p.vertices, &p.triangles))
+        .collect();
+    assert!((areas.iter().sum::<f64>() - 9.0).abs() < 1e-9, "{areas:?}");
+    assert!(areas.iter().any(|a| (a - 3.9).abs() < 1e-9), "{areas:?}");
+}
+
+/// A long chord after a short one: an edge that lies on the cutters at its start and over
+/// most of its length, but not between, does not part the pieces there.
+#[test]
+fn split_by_chords_of_very_different_length_leaves_no_crumbs() {
+    let (v, t) = sheet(1, [0.0, 0.0], [4.0, 4.0], 0.0, [0, 1, 2]);
+    // A slice of a sphere: three short chords between long ones.
+    let line = [
+        [3.6056, 0.0],
+        [3.6056, 1.3394],
+        [3.6297, 1.4229],
+        [3.6300, 1.4243],
+        [3.6306, 1.4298],
+        [3.6465, 1.5429],
+        [3.6465, 4.0],
+    ];
+    let mut wall = (Vec::new(), Vec::new());
+    for [x, y] in line {
+        wall.0.extend([[x, y, -1.0], [x, y, 1.0]]);
+    }
+    // The long ones first: they leave edges that go on past their ends.
+    for k in [10, 2, 0, 8, 6, 4] {
+        wall.1.extend([[k, k + 2, k + 3], [k, k + 3, k + 1]]);
+    }
+    let pieces = split(&v, &t, &[wall]).expect("split");
+    assert_eq!(pieces.len(), 2);
+    let twice: f64 = line
+        .windows(2)
+        .map(|w| (w[0][0] + w[1][0]) * (w[1][1] - w[0][1]))
+        .sum();
+    let left = pieces
+        .iter()
+        .map(|p| area(&p.vertices, &p.triangles))
+        .fold(0.0, f64::max);
+    assert!((left - twice / 2.0).abs() < 1e-9, "{left} {twice}");
 }
