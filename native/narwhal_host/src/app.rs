@@ -168,6 +168,7 @@ mod step_geom;
 mod symmetry;
 mod tangent;
 mod tracecmd;
+pub(crate) mod view_capture;
 mod view_session;
 mod view_tools;
 mod viewcmds;
@@ -340,6 +341,8 @@ pub struct App {
     dialog_purpose: Option<dialogs::Purpose>,
     /// A requested view capture (the host renders it: `service_capture`).
     capture: Option<picture::Capture>,
+    /// ViewCaptureToFile's options while it asks (`view_capture`).
+    capture_draft: picture::Capture,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     /// Text's Height option, remembered for the session (default 1).
@@ -1323,6 +1326,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "UndoView",
     "RedoView",
     "ViewCaptureToClipboard",
+    // ViewCaptureToFile (#1799): `view_capture`.
+    "ViewCaptureToFile",
     "Flip",
     "UnifyMeshNormals",
     "CullDegenerateMeshFaces",
@@ -1627,7 +1632,6 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
     "units",
     "print",
     "picture",
-    "viewcapturetofile",
     "new",
     "open",
     "revert",
@@ -2023,6 +2027,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "undoview",
     "redoview",
     "viewcapturetoclipboard",
+    // ViewCaptureToFile (#1799): `view_capture`.
+    "viewcapturetofile",
     "volume",
     "volumecentroid",
     "what",
@@ -2563,6 +2569,7 @@ impl App {
             picture_wait: false,
             dialog_purpose: None,
             capture: None,
+            capture_draft: Default::default(),
             annotating: None,
             text_height: 1.0,
             tooling: None,
@@ -3313,9 +3320,6 @@ impl App {
                 Some(p) => self.begin_picture(p),
                 None => self.picture_source(),
             },
-            "viewcapturetofile" => {
-                picture::Capture::parse(rest).and_then(|c| self.request_capture(c))
-            }
             "units" => self.units_command(rest, line.trim_start().starts_with('-')),
             "print" => match path {
                 Some(p) => Ok(self.print_typed(&p)),

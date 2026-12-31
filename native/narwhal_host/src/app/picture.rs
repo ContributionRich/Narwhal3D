@@ -29,8 +29,9 @@
 //!
 //! `Picture` with no path waits for a typed path, or Ctrl+V for the clipboard image.
 //!
-//! `ViewCaptureToFile <path>.png [Width=<pixels>] [Height=<pixels>]` writes the active
-//! view as a PNG. MEASURED (help: commands/viewcapture): it "saves the contents of the
+//! `ViewCaptureToFile <path>.png [Width=<pixels>] [Height=<pixels>] [Scale=<factor>]
+//! [TransparentBackground=Yes|No]` writes the active view as a PNG; with no path it asks
+//! ([`super::view_capture`]). MEASURED (help: commands/viewcapture): it "saves the contents of the
 //! view with a specified width and height, disregarding the current viewport size"; the
 //! size is in pixels by default. The help does not settle the rest, so OURS:
 //! * the options are typed on the command's line, before or after the path;
@@ -795,25 +796,43 @@ impl App {
 }
 
 /// A view capture asked for: its PNG path and the typed size in pixels.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Capture {
     path: std::path::PathBuf,
     width: Option<u32>,
     height: Option<u32>,
+    /// The image is this many times the size on both sides.
+    pub(super) scale: f64,
+    /// The view's background is left out (alpha 0).
+    pub(super) transparent: bool,
     /// ViewCaptureToClipboard (#1401): the image goes to the clipboard, not a file.
     clipboard: bool,
 }
 
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            path: Default::default(),
+            width: None,
+            height: None,
+            scale: 1.0,
+            transparent: false,
+            clipboard: false,
+        }
+    }
+}
+
+/// The options this build has; ViewCaptureToClipboard has the first two.
+const OPTIONS: &[&str] = &["Width", "Height", "Scale", "TransparentBackground"];
+
 /// The reference command's options the native host does not have.
 const NOT_YET: &[&str] = &[
-    "Scale",
     "Units",
     "Resolution",
     "LockAspectRatio",
     "DrawGrid",
     "DrawWorldAxes",
     "DrawCPlaneAxes",
-    "TransparentBackground",
     "NumberOfPasses",
     "Autoname",
 ];
@@ -823,17 +842,17 @@ impl Capture {
     pub(super) fn viewport(path: std::path::PathBuf) -> Self {
         Self {
             path,
-            width: None,
-            height: None,
-            clipboard: false,
+            ..Self::default()
         }
     }
 
     /// `ViewCaptureToClipboard [Width=<pixels>] [Height=<pixels>]`: the same size
     /// options as ViewCaptureToFile, the image to the clipboard.
     pub(super) fn parse_clipboard(text: &str) -> Result<Self, String> {
-        let mut c = Self::viewport(Default::default());
-        c.clipboard = true;
+        let mut c = Self {
+            clipboard: true,
+            ..Self::default()
+        };
         for word in text.split_whitespace() {
             c.option(word)?;
         }
@@ -848,75 +867,109 @@ impl Capture {
         }
     }
 
-    /// `<path>.png`, quoted or not (an unquoted path may hold spaces), with
-    /// `Name=value` options before or after it.
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
-        const HOW: &str =
-            "ViewCaptureToFile: type \"ViewCaptureToFile <path>.png Width=<pixels> Height=<pixels>\"";
-        let mut c = Self::viewport(Default::default());
+    pub(super) fn has_path(&self) -> bool {
+        !self.path.as_os_str().is_empty()
+    }
+
+    /// Takes the image's file name; only `.png` is written.
+    pub(super) fn set_path(&mut self, path: PathBuf) -> Result<(), String> {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        {
+            return Err("ViewCaptureToFile: only PNG files are implemented".into());
+        }
+        self.path = path;
+        Ok(())
+    }
+
+    /// Reads `<path>.png`, quoted or not (an unquoted path may hold spaces), with
+    /// `Name=value` options before or after it. The path may be missing.
+    pub(super) fn read(&mut self, text: &str) -> Result<(), String> {
         let mut text = text.trim();
         // Only a known name is an option here: a path may start with "a=b".
-        while let Some((word, rest)) = text.split_once(char::is_whitespace) {
+        while !text.is_empty() {
+            let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
             let known = word.split_once('=').is_some_and(|(name, _)| {
                 let is = |n: &&str| n.eq_ignore_ascii_case(name);
-                ["Width", "Height"].iter().chain(NOT_YET).any(is)
+                OPTIONS.iter().chain(NOT_YET).any(is)
             });
             if !known {
                 break;
             }
-            c.option(word)?;
+            self.option(word)?;
             text = rest.trim_start();
         }
         let (path, options) = match text.strip_prefix('"') {
             Some(t) => t.split_once('"').unwrap_or((t, "")),
             None => text.split_at(unquoted_end(text)),
         };
-        if path.is_empty() {
-            return Err(HOW.into());
-        }
-        c.path = path.into();
-        if !c
-            .path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-        {
-            return Err("ViewCaptureToFile: only PNG files are implemented".into());
+        if !path.is_empty() {
+            self.set_path(path.into())?;
         }
         for word in options.split_whitespace() {
-            c.option(word)?;
-        }
-        Ok(c)
-    }
-
-    fn option(&mut self, word: &str) -> Result<(), String> {
-        let (name, value) = word.split_once('=').unwrap_or((word, ""));
-        let slot = match name.to_ascii_lowercase().as_str() {
-            "width" => &mut self.width,
-            "height" => &mut self.height,
-            _ => {
-                return Err(
-                    match NOT_YET.iter().find(|n| n.eq_ignore_ascii_case(name)) {
-                        Some(n) => format!("{}: {n} is not implemented yet", self.command()),
-                        None => format!("{}: unknown option \"{word}\"", self.command()),
-                    },
-                )
-            }
-        };
-        match value.parse::<u32>() {
-            Ok(n) if n > 0 => *slot = Some(n),
-            _ => {
-                return Err(format!(
-                    "{}: {name} must be a whole number of pixels, 1 or more",
-                    self.command()
-                ))
-            }
+            self.option(word)?;
         }
         Ok(())
     }
 
-    /// The image size for a viewport of `view` pixels.
+    /// One `Name=value`.
+    pub(super) fn option(&mut self, word: &str) -> Result<(), String> {
+        let (name, value) = word.split_once('=').unwrap_or((word, ""));
+        let have = if self.clipboard {
+            &OPTIONS[..2]
+        } else {
+            OPTIONS
+        };
+        let is = |n: &&&str| n.eq_ignore_ascii_case(name);
+        let Some(option) = have.iter().find(is) else {
+            return Err(match OPTIONS.iter().chain(NOT_YET).find(is) {
+                Some(n) => format!("{}: {n} is not implemented yet", self.command()),
+                None => format!("{}: unknown option \"{word}\"", self.command()),
+            });
+        };
+        let pixels = value.parse::<u32>().ok().filter(|n| *n > 0);
+        let (taken, needs) = match *option {
+            "Scale" => {
+                let scale = value.parse::<f64>().ok();
+                let scale = scale.filter(|s| s.is_finite() && *s > 0.0);
+                self.scale = scale.unwrap_or(self.scale);
+                (scale.is_some(), "a number above 0")
+            }
+            "TransparentBackground" => {
+                let yes = match value.to_ascii_lowercase().as_str() {
+                    "yes" => Some(true),
+                    "no" => Some(false),
+                    _ => None,
+                };
+                self.transparent = yes.unwrap_or(self.transparent);
+                (yes.is_some(), "Yes or No")
+            }
+            side => {
+                let slot = if side == "Width" {
+                    &mut self.width
+                } else {
+                    &mut self.height
+                };
+                *slot = pixels.or(*slot);
+                (pixels.is_some(), "a whole number of pixels, 1 or more")
+            }
+        };
+        if taken {
+            return Ok(());
+        }
+        Err(format!("{}: {option} must be {needs}", self.command()))
+    }
+
+    /// The image size for a viewport of `view` pixels, `Scale` included.
     pub(super) fn size(&self, view: (f64, f64)) -> (u32, u32) {
-        let whole = |v: f64| v.round().max(1.0) as u32;
+        let (w, h) = self.unscaled(view);
+        let scaled = |v: u32| whole(v as f64 * self.scale);
+        (scaled(w), scaled(h))
+    }
+
+    /// The image size before `Scale`.
+    pub(super) fn unscaled(&self, view: (f64, f64)) -> (u32, u32) {
         match (self.width, self.height) {
             (Some(w), Some(h)) => (w, h),
             (Some(w), None) => (w, whole(w as f64 * view.1 / view.0)),
@@ -924,6 +977,11 @@ impl Capture {
             (None, None) => (whole(view.0), whole(view.1)),
         }
     }
+}
+
+/// A whole number of pixels, at least one.
+fn whole(v: f64) -> u32 {
+    v.round().max(1.0) as u32
 }
 
 /// Where an unquoted path ends: after its last ".png" that ends a word, else at the end.
@@ -944,7 +1002,12 @@ pub fn service_capture(app: &mut App, gpu: &crate::render::Gpu) {
     };
     let cam = app.scene.camera();
     let (w, h) = capture.size((cam.width, cam.height));
-    let image = app.scene.capture_sized(gpu, app.scene.active, w, h);
+    let shoot = if capture.transparent {
+        crate::Scene::capture_transparent
+    } else {
+        crate::Scene::capture_sized
+    };
+    let image = shoot(&app.scene, gpu, app.scene.active, w, h);
     finish_capture(app, &capture, image);
 }
 
@@ -973,7 +1036,7 @@ pub(super) fn finish_capture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #[test]
     fn pdf_cache_is_per_user_data_on_every_platform() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
@@ -1544,7 +1607,7 @@ mod tests {
     }
 
     /// One blue quad, x 1..7 and y -1..2, in a Top view of 300 x 200 pixels.
-    fn quad_app() -> App {
+    pub(in crate::app) fn quad_app() -> App {
         let mut a = super::super::tests::four_views();
         a.scene.doc.objects.push(crate::document::Object {
             id: [9; 16],
@@ -1653,11 +1716,20 @@ mod tests {
             ("Width=12.5", "Width must be a whole number"),
             ("Width", "Width must be a whole number"),
             ("Width=99999999999", "Width must be a whole number"),
-            ("Width=800 Scale=2", "Scale is not implemented yet"),
+            ("Scale=0", "Scale must be a number above 0"),
+            ("Scale=-2", "Scale must be a number above 0"),
+            ("Scale=inf", "Scale must be a number above 0"),
+            ("Scale=big", "Scale must be a number above 0"),
             (
-                "transparentbackground=Yes",
-                "TransparentBackground is not implemented yet",
+                "TransparentBackground=Maybe",
+                "TransparentBackground must be Yes or No",
             ),
+            (
+                "TransparentBackground",
+                "TransparentBackground must be Yes or No",
+            ),
+            ("Width=800 DrawGrid=No", "DrawGrid is not implemented yet"),
+            ("Width=800 Scale=1e9", "too large"),
             ("Colour=Red", "unknown option \"Colour=Red\""),
             ("Width=4000000 Height=10", "too large"),
             ("Width=8000 Height=8000", "too large"),
@@ -1677,8 +1749,11 @@ mod tests {
     /// Where the path ends and the options start.
     #[test]
     fn a_capture_line_splits_into_path_and_options() {
-        let of =
-            |t: &str| Capture::parse(t).map(|c| (c.path.display().to_string(), c.width, c.height));
+        let of = |t: &str| {
+            let mut c = Capture::default();
+            c.read(t)
+                .map(|()| (c.path.display().to_string(), c.width, c.height))
+        };
         let ok = |p: &str, w, h| Ok((p.to_string(), w, h));
         assert_eq!(of("a.png"), ok("a.png", None, None));
         assert_eq!(of(" my a=b.PNG  Width=8 "), ok("my a=b.PNG", Some(8), None));
@@ -1696,8 +1771,8 @@ mod tests {
             ok("Width=8 r.png", None, None),
             "quoted: a file name"
         );
-        assert!(of("Width=8").is_err());
-        assert!(of("").unwrap_err().contains("type"));
+        assert_eq!(of("Width=8"), ok("", Some(8), None), "no path yet");
+        assert_eq!(of(""), ok("", None, None));
         assert!(of("a.jpg Width=8").unwrap_err().contains("only PNG"));
     }
 }

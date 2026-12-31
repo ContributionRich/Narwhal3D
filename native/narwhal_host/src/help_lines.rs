@@ -505,6 +505,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SolidRepair", "Sew naked edges of polysurfaces within Tolerance; reports the edges closed and the naked edges left."),
     ("UntrimHoles", "Remove the holes of the picked faces; drilled holes in solids close exactly."),
     ("ViewCaptureToClipboard", "Copy an image of the active view to the clipboard."),
+    ("ViewCaptureToFile", "Save an image of the active view as a PNG file (Width, Height, Scale, TransparentBackground)."),
     ("Volume", "Report the volume enclosed by a solid."),
     ("VolumeCentroid", "Place a point at the volume centroid of closed solids."),
     ("VolumeMoments", "Report the volume moments of inertia, principal moments and radii of gyration of closed solids and closed meshes."),

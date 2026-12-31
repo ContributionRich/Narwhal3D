@@ -177,6 +177,17 @@ impl App {
         }
     }
 
+    /// ViewCaptureToFile's chooser (#1799; OURS: starts at `View.png` beside the document).
+    pub(crate) fn capture_request(&self) -> FileRequest {
+        FileRequest {
+            title: "Capture View to File".to_string(),
+            open: false,
+            filters: vec![row("PNG Images", &["png"])],
+            start_dir: start_dir(self.doc_file().as_deref()),
+            file_name: Some("View.png".to_string()),
+        }
+    }
+
     /// The chooser a file command asks when it has no typed path (`None`: it asks none).
     pub(crate) fn command_request(&self, word: &str) -> Option<FileRequest> {
         let doc = self.doc_file();

@@ -1148,6 +1148,42 @@ impl Scene {
         width: u32,
         height: u32,
     ) -> Result<(u32, u32, Vec<u8>), String> {
+        let mut drawn = self.capture_over(graphics, k, width, height, &[None])?;
+        Ok((width, height, drawn.remove(0)))
+    }
+
+    /// [`Scene::capture_sized`] without the view's background: RGBA with straight alpha
+    /// (ViewCaptureToFile's TransparentBackground, #1799).
+    pub fn capture_transparent(
+        &self,
+        graphics: &Gpu,
+        k: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let over = [Some(0.0), Some(1.0)];
+        let drawn = self.capture_over(graphics, k, width, height, &over)?;
+        Ok((
+            width,
+            height,
+            app::view_capture::cut_out(
+                &drawn[0],
+                &drawn[1],
+                render::viewport_format(graphics).is_srgb(),
+            ),
+        ))
+    }
+
+    /// View `k` at `width` x `height` pixels, once over each of `backdrops` (see
+    /// [`Renderer::backdrop`]).
+    fn capture_over(
+        &self,
+        graphics: &Gpu,
+        k: usize,
+        width: u32,
+        height: u32,
+        backdrops: &[Option<f64>],
+    ) -> Result<Vec<Vec<u8>>, String> {
         let v = self.views.get(k).ok_or("no such view")?;
         capture_fits(
             width,
@@ -1160,32 +1196,42 @@ impl Scene {
         cam.width = width as f64;
         cam.height = height as f64;
         // Without scopes a failed allocation is an uncaptured error, which ends the app.
-        let memory = graphics
-            .device
-            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let invalid = graphics
-            .device
-            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let scopes = || {
+            let device = &graphics.device;
+            let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            (
+                memory,
+                device.push_error_scope(wgpu::ErrorFilter::Validation),
+            )
+        };
+        let mut scope = Some(scopes());
         let mut renderer = Renderer::new(graphics, render::viewport_format(graphics));
         renderer.mode = v.mode;
         self.upload(graphics, &mut renderer);
         renderer.flat_shade.set(v.flat);
         let t = render::Offscreen::new(graphics, width, height);
-        renderer.draw_view_grid(
-            graphics,
-            &cam,
-            v.mode,
-            v.grid_render(),
-            &t.color_view,
-            &t.depth_view,
-            true,
-        );
-        let invalid = pollster::block_on(invalid.pop());
-        let memory = pollster::block_on(memory.pop());
-        if let Some(e) = memory.or(invalid) {
-            return Err(format!("the GPU cannot render {width} x {height}: {e}"));
+        let mut drawn = Vec::with_capacity(backdrops.len());
+        for backdrop in backdrops {
+            let (memory, invalid) = scope.take().unwrap_or_else(scopes);
+            renderer.backdrop.set(*backdrop);
+            renderer.draw_view_grid(
+                graphics,
+                &cam,
+                v.mode,
+                v.grid_render(),
+                &t.color_view,
+                &t.depth_view,
+                true,
+            );
+            // Checked before the pixels are read: a frame that failed has none.
+            let invalid = pollster::block_on(invalid.pop());
+            let memory = pollster::block_on(memory.pop());
+            if let Some(e) = memory.or(invalid) {
+                return Err(format!("the GPU cannot render {width} x {height}: {e}"));
+            }
+            drawn.push(t.read(graphics));
         }
-        Ok((width, height, t.read(graphics)))
+        Ok(drawn)
     }
 
     /// View `k` rendered offscreen as [`Scene::capture`] does, plus its depth: (width,

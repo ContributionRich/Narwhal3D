@@ -1083,6 +1083,9 @@ pub struct Renderer {
     views_drawn: std::cell::Cell<u64>,
     /// FlatShade (#1756): the next pane drawn lights each triangle by its own plane.
     pub flat_shade: std::cell::Cell<bool>,
+    /// Draw over this grey (0 black, 1 white) instead of the pane's background, paper and
+    /// grid (a capture with a transparent background).
+    pub backdrop: std::cell::Cell<Option<f64>>,
 }
 
 const IDENTITY_COLS: [f32; 16] = [
@@ -1752,6 +1755,7 @@ impl Renderer {
             msaa: Default::default(),
             views_drawn: Default::default(),
             flat_shade: Default::default(),
+            backdrop: Default::default(),
         }
     }
 
@@ -2610,12 +2614,16 @@ impl Renderer {
         ];
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
-        let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
-            .then(|| self.write_grid(gpu, cam, cols, grid_settings))
-            .flatten();
+        let backdrop = self.backdrop.get();
+        let grid =
+            (mode != Mode::Rendered && !style.is_some_and(|s| s.paper) && backdrop.is_none())
+                .then(|| self.write_grid(gpu, cam, cols, grid_settings))
+                .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
-            let [r, g, b, a] = if self.format.is_srgb() {
+            let [r, g, b, a] = if let Some(grey) = backdrop {
+                [grey, grey, grey, 1.0]
+            } else if self.format.is_srgb() {
                 let lin = |c: f64| {
                     if c <= 0.04045 {
                         c / 12.92
@@ -2683,11 +2691,11 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             // A Rendered pane paints its own white background over the clear colour.
-            if mode == Mode::Rendered {
+            if mode == Mode::Rendered && backdrop.is_none() {
                 pass.set_pipeline(&self.fill);
                 pass.draw(0..3, 0..1);
             }
-            if style.is_some_and(|s| s.paper) {
+            if style.is_some_and(|s| s.paper) && backdrop.is_none() {
                 pass.set_pipeline(&self.paint_fill);
                 pass.draw(0..3, 0..1);
             }

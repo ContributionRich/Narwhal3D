@@ -665,6 +665,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "setmaximizedviewport", "Set Maximized Viewport"),
     ("View", "Camera and Viewports", "oneview", "One View"),
     ("View", "Camera and Viewports", "viewcapturetoclipboard", "Capture View to Clipboard"),
+    ("View", "Camera and Viewports", "viewcapturetofile", "Capture View to File"),
     ("View", "Camera and Viewports", "refreshshade", "Refresh Shading"),
     ("View", "Camera and Viewports", "clearallmeshes", "Clear All Display Meshes"),
     ("Curve", "Points and Basic Curves", "closestpt", "Closest Point"),
