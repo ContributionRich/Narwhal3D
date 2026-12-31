@@ -1947,6 +1947,8 @@ pub(crate) fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> 
         // Annotations (text, dimensions, leaders) are not drawn by the host yet.
         D::Annotation(a) => Some(annotation(&a)),
         D::Hatch { plane, loops } => Some(hatch(plane, &loops)),
+        D::ClippingPlane(c) => Some(crate::special::clipping_plane_widget(&c)),
+        D::Light(l) => Some(crate::special::light_widget(&l)),
         D::Points(_) | D::Unsupported(_) => None,
     }
 }
@@ -2101,6 +2103,7 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
     out.pictures = pictures(doc, &out, &Default::default(), &Default::default());
     out.render_colors = render_colors(doc, &out);
     out.draw_order = draw_orders(doc, &out);
+    crate::special::collect(doc, &mut out);
     Ok(out)
 }
 
@@ -2300,6 +2303,7 @@ pub fn refresh_changed(
     shown.pictures = pictures(doc, shown, &before, &changed);
     shown.render_colors = render_colors(doc, shown);
     shown.draw_order = draw_orders(doc, shown);
+    crate::special::collect(doc, shown);
     Ok(())
 }
 

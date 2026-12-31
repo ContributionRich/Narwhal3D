@@ -44,6 +44,7 @@ pub mod render;
 pub mod select;
 mod shadow;
 pub mod snap;
+pub mod special;
 pub mod strokefont;
 pub mod supervised;
 pub mod tess;
@@ -383,9 +384,7 @@ impl Scene {
                 let scale = c.width.max(c.height);
                 let x = half * c.width / scale;
                 let y = half * c.height / scale;
-                let mut id = [0u8; 16];
-                id[..8].copy_from_slice(&(k as u64 + 1).to_le_bytes());
-                id[8..].copy_from_slice(b"nwview\x40\x80");
+                let id = special::view_id(k);
                 let mut view = NamedView::new(
                     &v.name,
                     c.parallel,
@@ -1039,6 +1038,11 @@ impl Scene {
             .collect()
     }
 
+    /// Gives `renderer` view `k`'s clipping planes and the document's lights.
+    pub fn view_extras(&self, renderer: &Renderer, k: usize) {
+        renderer.set_view_extras(&special::view_clips(&self.doc, k), &self.doc.lights);
+    }
+
     /// Draws every visible view (the first clears the target).
     pub fn draw(
         &self,
@@ -1056,6 +1060,7 @@ impl Scene {
         for (i, k) in self.visible_views().into_iter().enumerate() {
             let v = &self.views[k];
             renderer.flat_shade.set(v.flat);
+            self.view_extras(renderer, k);
             renderer.draw_view_grid(
                 dev,
                 &v.camera,
@@ -1092,6 +1097,7 @@ impl Scene {
         for k in ks {
             let v = &self.views[k];
             renderer.flat_shade.set(v.flat);
+            self.view_extras(renderer, k);
             renderer.redraw_view_grid(dev, &v.camera, v.mode, v.grid_render(), target, depth);
         }
     }
@@ -1171,6 +1177,7 @@ impl Scene {
         self.upload(graphics, &mut renderer);
         renderer.flat_shade.set(v.flat);
         let t = render::Offscreen::new(graphics, width, height);
+        self.view_extras(&renderer, k);
         renderer.draw_view_grid(
             graphics,
             &cam,
@@ -1210,6 +1217,7 @@ impl Scene {
         self.upload(gpu, &mut renderer);
         renderer.flat_shade.set(v.flat);
         let t = render::Offscreen::new(gpu, w, h);
+        self.view_extras(&renderer, k);
         renderer.draw_view_grid(
             gpu,
             &cam,
@@ -1477,6 +1485,7 @@ impl Scene {
         cam.y0 = 0.0;
         cam.width = width as f64;
         cam.height = height as f64;
+        self.view_extras(&renderer, k);
         let target = render::Offscreen::new(gpu, width, height);
         renderer.draw_view_grid(
             gpu,

@@ -329,7 +329,22 @@ struct Uniforms {
     /// (column-major), and its normal matrix (the linear part's cofactors).
     model: [f32; 16],
     normal_model: [f32; 16],
+    /// Clipping planes of this view (shifted coordinates; `n . p + d > 0` is clipped),
+    /// `counts.x` of them; `counts.y` document lights (Rendered).
+    clip: [[f32; 4]; MAX_CLIPS],
+    counts: [f32; 4],
+    /// Per light: position (shifted) with `.w` 0 directional, 1 point, 2 spot; unit
+    /// direction with `.w` the spot cone's cosine; linear colour times intensity.
+    lpos: [[f32; 4]; MAX_LIGHTS],
+    ldir: [[f32; 4]; MAX_LIGHTS],
+    lcol: [[f32; 4]; MAX_LIGHTS],
 }
+
+/// Clipping planes one view clips by (more are refused by name when drawn: the first
+/// [`MAX_CLIPS`] clip, see [`Renderer::set_view_extras`]).
+pub const MAX_CLIPS: usize = 8;
+/// Document lights Rendered lights by (the first [`MAX_LIGHTS`] that are on).
+pub const MAX_LIGHTS: usize = 8;
 
 /// MEASURED: today's Shaded is Blender's Workbench in SOLID / STUDIO light with
 /// `studio.sl` (ui.py set_display_mode; the file is Blender's datafiles/studiolights/
@@ -366,12 +381,23 @@ const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, clip: array<vec4<f32>, 8>, counts: vec4<f32>, lpos: array<vec4<f32>, 8>, ldir: array<vec4<f32>, 8>, lcol: array<vec4<f32>, 8> };
+// Clipping planes (special.rs): the signed distances of `p` to the first eight planes
+// (-1 for unused ones); a fragment with any above 0 is discarded.
+struct CD { a: vec4<f32>, b: vec4<f32> };
+fn clip_dist(p: vec3<f32>) -> CD {
+  var d = array<f32, 8>(-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0);
+  for (var k = 0; k < 8; k++) {
+    if (f32(k) < u.counts.x) { d[k] = dot(u.clip[k].xyz, p) + u.clip[k].w; }
+  }
+  return CD(vec4<f32>(d[0], d[1], d[2], d[3]), vec4<f32>(d[4], d[5], d[6], d[7]));
+}
+fn clipped(a: vec4<f32>, b: vec4<f32>) -> bool { return any(a > vec4<f32>(0.0)) || any(b > vec4<f32>(0.0)); }
 @group(0) @binding(0) var<uniform> u: U;
 // Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
 // quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
 // the centre line.
-struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32> };
+struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32>, @location(2) ca: vec4<f32>, @location(3) cb: vec4<f32> };
 @vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
   return line(p, q, side, c);
 }
@@ -382,6 +408,7 @@ struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) 
 fn line(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>) -> L {
   var o: L;
   o.color = c;
+  let cd = clip_dist(p); o.ca = cd.a; o.cb = cd.b;
   let halfw = u.vp.z;
   var a = u.view_proj * vec4<f32>(p, 1.0);
   var b = u.view_proj * vec4<f32>(q, 1.0);
@@ -406,15 +433,17 @@ fn line(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>) -> L {
   return o;
 }
 @fragment fn fs_line(v: L) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
   var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
   if (cov <= 0.0) { discard; }
   // An sRGB target blends in linear light: this alpha blends a dark line as in sRGB.
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
   return out(to_linear(v.color.rgb), v.color.a * cov);
 }
-struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32>, @location(3) render: vec4<f32> };
+struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32>, @location(3) render: vec4<f32>, @location(4) ca: vec4<f32>, @location(5) cb: vec4<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>, @location(3) rc: vec4<f32>) -> V {
-  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; o.render = rc; return o;
+  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; o.render = rc;
+  let cd = clip_dist(p); o.ca = cd.a; o.cb = cd.b; return o;
 }
 // A Gumball drag's moved preview: the unmoved display triangles under `u.model`, so a
 // pointer move rewrites one matrix instead of rebuilding and uploading the selection.
@@ -423,7 +452,8 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @l
   let w = (u.model * vec4<f32>(p, 1.0)).xyz;
   o.pos = u.view_proj * vec4<f32>(w, 1.0);
   o.normal = (u.normal_model * vec4<f32>(n, 0.0)).xyz;
-  o.color = c; o.world = w; o.render = rc; return o;
+  o.color = c; o.world = w; o.render = rc;
+  let cd = clip_dist(w); o.ca = cd.a; o.cb = cd.b; return o;
 }
 // Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
 // when the target cannot encode (a non-sRGB surface): the shader encodes instead.
@@ -439,6 +469,7 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
 }
 // The hidden-selected-edge mark: alpha 1 - coverage (min-blended into the target).
 @fragment fn fs_line_mark(v: L) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
   var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
   if (cov <= 0.0) { discard; }
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
@@ -448,7 +479,7 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
 @fragment fn fs_selected(v: V) -> @location(0) vec4<f32> { return out(to_linear(vec3<f32>(1.0, 0.85, 0.0)), 1.0); }
 // Exactly one: the pane clear multiplies it by the blend constant.
 @fragment fn fs_one(v: V) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
-@fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
+@fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { if (clipped(v.ca, v.cb)) { discard; } return out(to_linear(v.color.rgb), v.color.a); }
 // Blender Workbench get_world_lighting with studio.sl (see STUDIO_ROUGHNESS), in view
 // space; metallic 0, ambient 0.
 fn wrapped(nl: f32, w: f32) -> f32 { return clamp((nl + w) / ((w + 1.0) * (w + 1.0)), 0.0, 1.0); }
@@ -486,7 +517,7 @@ fn shade_normal(v: V) -> vec3<f32> {
   if (u.vx.w > 0.5 && dot(f, f) > 0.0) { return normalize(f); }
   return normalize(v.normal);
 }
-@fragment fn fs_lit(v: V) -> @location(0) vec4<f32> { return lit(v); }
+@fragment fn fs_lit(v: V) -> @location(0) vec4<f32> { if (clipped(v.ca, v.cb)) { discard; } return lit(v); }
 fn lit(v: V) -> vec4<f32> {
   var n = shade_normal(v);
   if (dot(n, u.light.xyz) < 0.0) { n = -n; }
@@ -502,32 +533,54 @@ fn lit(v: V) -> vec4<f32> {
 // by layer / object / material), lit by the headlight. OURS (owner bug report): the
 // old single-white Rendered ignored the object's colour.
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
+  // The document's lights when it has any that are on (special.rs), double-sided as the
+  // headlight: a little ambient plus each light's Lambert term, a spot light only
+  // inside its cone.
+  if (u.counts.y > 0.5) {
+    let n = shade_normal(v);
+    var acc = vec3<f32>(0.0);
+    for (var k = 0; k < 8; k++) {
+      if (f32(k) >= u.counts.y) { break; }
+      var l = -u.ldir[k].xyz;
+      var att = 1.0;
+      if (u.lpos[k].w > 0.5) { l = normalize(u.lpos[k].xyz - v.world); }
+      if (u.lpos[k].w > 1.5) { att = smoothstep(u.ldir[k].w, min(u.ldir[k].w + 0.02, 1.0), dot(-l, u.ldir[k].xyz)); }
+      acc += u.lcol[k].rgb * abs(dot(n, l)) * att;
+    }
+    return out(to_linear(v.render.rgb) * (vec3<f32>(0.15) + acc), v.color.a);
+  }
   let l = abs(dot(shade_normal(v), u.light.xyz));
   return out(to_linear(v.render.rgb) * (0.35 + 0.65 * l), v.color.a);
 }
 // A moved object's faces in a Ghosted / X-Ray pane: lit, at most that mode's alpha.
 @fragment fn fs_lit_ghosted(v: V) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
   let c = lit(v);
   return vec4<f32>(c.rgb, min(c.a, GHOSTED_ALPHA_));
 }
 @fragment fn fs_lit_xray(v: V) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
   let c = lit(v);
   return vec4<f32>(c.rgb, min(c.a, XRAY_ALPHA_));
 }
 // Line modes: faces and paper in the paint colour, with per-pixel grain.
 @fragment fn fs_paint(v: V) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
   let p = floor(v.pos.xy);
   let h = fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453) * 2.0 - 1.0;
   return out(to_linear(clamp(u.paint.rgb + vec3<f32>(h * u.paint.w), vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
 }
 @fragment fn fs_ink(v: V) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
   return out(to_linear(u.ink.rgb), 1.0);
 }
 // A pane's own background: a full-view triangle in the given colour.
 @vertex fn vs_fill(@builtin(vertex_index) i: u32) -> V {
   var o: V;
   let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
-  o.pos = vec4<f32>(p, 1.0, 1.0); o.normal = vec3<f32>(0.0); o.color = vec4<f32>(1.0); return o;
+  o.pos = vec4<f32>(p, 1.0, 1.0); o.normal = vec3<f32>(0.0); o.color = vec4<f32>(1.0);
+  o.ca = vec4<f32>(-1.0); o.cb = vec4<f32>(-1.0); return o;
 }
 "#;
 
@@ -939,6 +992,9 @@ pub struct Renderer {
     outline_generation: u64,
     /// Silhouette buffers built by draws since the renderer was made (tests).
     pub(crate) silhouette_builds: std::cell::Cell<u64>,
+    /// The next drawn view's clipping planes (world `n . p + d > 0` clipped) and the
+    /// document lights that are on ([`Renderer::set_view_extras`]).
+    extras: std::cell::RefCell<(Vec<[f64; 4]>, Vec<crate::special::SceneLight>)>,
     /// Edges those builds searched (tests: an orbit's per-frame work).
     pub(crate) silhouette_edges: std::cell::Cell<u64>,
     /// A line mode's crease edges, for the outline generation they were found in.
@@ -1673,6 +1729,7 @@ impl Renderer {
             silhouettes: Default::default(),
             outline_generation: 0,
             silhouette_builds: Default::default(),
+            extras: Default::default(),
             silhouette_edges: Default::default(),
             line_creases: Default::default(),
             silhouette_tested: Default::default(),
@@ -2295,6 +2352,47 @@ impl Renderer {
         self.draw_view_in(dev, cam, mode, grid_settings, target, depth, false, true);
     }
 
+    /// The clipping planes (world equations, `n . p + d > 0` clipped) and the document
+    /// lights the next drawn views use (until set again). Only the first [`MAX_CLIPS`]
+    /// planes and [`MAX_LIGHTS`] lights are used.
+    pub fn set_view_extras(&self, clips: &[[f64; 4]], lights: &[crate::special::SceneLight]) {
+        let mut e = self.extras.borrow_mut();
+        e.0 = clips.to_vec();
+        e.1 = lights.to_vec();
+    }
+
+    /// `u`'s clipping planes and lights from [`Renderer::set_view_extras`], in shifted
+    /// coordinates (origin `o`).
+    fn fill_extras(&self, u: &mut Uniforms, o: P3, cam: &Camera) {
+        let e = self.extras.borrow();
+        // OURS: a plane's own widget lies on it; it stays drawn (f32 shifted coordinates).
+        let eps = 1e-5 * cam.distance.max(1e-6);
+        let clips = e.0.iter().take(MAX_CLIPS);
+        for (k, c) in clips.enumerate() {
+            let d = c[3] + c[0] * o[0] + c[1] * o[1] + c[2] * o[2] - eps;
+            u.clip[k] = [c[0] as f32, c[1] as f32, c[2] as f32, d as f32];
+        }
+        u.counts[0] = e.0.len().min(MAX_CLIPS) as f32;
+        for (k, l) in e.1.iter().take(MAX_LIGHTS).enumerate() {
+            let kind = match l.style {
+                narwhal_host_document::display::LIGHT_DIRECTIONAL | 4 => 0.0,
+                narwhal_host_document::display::LIGHT_SPOT | 6 => 2.0,
+                _ => 1.0,
+            };
+            let p = l.location;
+            u.lpos[k] = [
+                (p[0] - o[0]) as f32,
+                (p[1] - o[1]) as f32,
+                (p[2] - o[2]) as f32,
+                kind,
+            ];
+            let d = l.direction;
+            u.ldir[k] = [d[0] as f32, d[1] as f32, d[2] as f32, l.spot_angle.cos() as f32];
+            u.lcol[k] = [l.color[0], l.color[1], l.color[2], 1.0];
+        }
+        u.counts[1] = e.1.len().min(MAX_LIGHTS) as f32;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_view_in(
         &self,
@@ -2372,7 +2470,14 @@ impl Renderer {
             ],
             model: IDENTITY_COLS,
             normal_model: IDENTITY_COLS,
+            clip: [[0.0; 4]; MAX_CLIPS],
+            counts: [0.0; 4],
+            lpos: [[0.0; 4]; MAX_LIGHTS],
+            ldir: [[0.0; 4]; MAX_LIGHTS],
+            lcol: [[0.0; 4]; MAX_LIGHTS],
         };
+        let mut u = u;
+        self.fill_extras(&mut u, o, cam);
         // The view's uniforms, and the moved preview's (the same view under its model matrix).
         let moved = match (&self.preview_model, &self.preview) {
             (Some(m), Some(_)) => {
@@ -5224,6 +5329,10 @@ mod perf_tests;
 #[cfg(all(test, feature = "exact"))]
 #[path = "render_worker_tests.rs"]
 mod worker_tests;
+
+#[cfg(test)]
+#[path = "special_tests.rs"]
+mod special_tests;
 
 #[cfg(test)]
 #[path = "render_frame_tests.rs"]

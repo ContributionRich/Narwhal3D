@@ -101,6 +101,12 @@ pub struct Document {
     pub render_colors: std::collections::BTreeMap<[u8; 16], [u8; 4]>,
     /// Objects with a draw order other than the default 0 (BringToFront ...), by id.
     pub draw_order: std::collections::BTreeMap<[u8; 16], i32>,
+    /// The enabled clipping planes shown ([`crate::special`]).
+    pub clips: Vec<crate::special::Clip>,
+    /// The lights shown that are on (Rendered uses them when there is any).
+    pub lights: Vec<crate::special::SceneLight>,
+    /// The opened file's viewport ids, in pane order (a clipping plane may name them).
+    pub view_ids: Vec<[u8; 16]>,
 }
 
 impl Document {
