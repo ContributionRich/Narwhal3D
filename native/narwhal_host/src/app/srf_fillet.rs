@@ -1,9 +1,4 @@
-            // OURS: OCCT's rolling ball is G1; the planar route alone builds G2Blend
-            // (Extend=Yes runs in OCCT here, geometry_core FILLET_EXTEND).
-            if s.blend_g2 {
-                return self.shapec_hole_end(format!(
-                    "{what}: BlendType=G2Blend is not implemented yet for curved surfaces or \
-                     with Join=Yes. Nothing was changed."// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! FilletSrf (#1411) and ChamferSrf (#1412): a constant-radius fillet or a flat chamfer
 //! between two planar surfaces, run by the host (`shape_cmds`) on an exact worker.
 //!

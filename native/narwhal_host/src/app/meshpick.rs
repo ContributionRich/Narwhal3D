@@ -398,7 +398,7 @@ impl App {
                 }
                 None => self.curve_tool_say(format!("{name}: JoinMesh must be Yes or No"), false),
             },
-            "DeleteInput" => match yes(value, !s.make_copy) {
+            "DeleteInput" if s.kind == Kind::ExtractMeshPart => match yes(value, !s.make_copy) {
                 Some(b) => {
                     s.make_copy = !b;
                     self.mesh_ask()
