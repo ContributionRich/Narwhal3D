@@ -331,6 +331,8 @@ pub struct App {
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
     mesh_extract: curves1::MeshExtractOptions,
+    /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
+    mesh_collapse: curves1::mesh_collapse::Options,
     /// OffsetMultiple: the distance used last.
     offsets_last: Option<f64>,
     crv_tool: Option<curves1::Running>,
@@ -1495,6 +1497,13 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshFromPoints",
     "CollapseMeshVertex",
     "CollapseMeshEdge",
+    "CollapseMeshFace",
+    "CollapseMeshFacesByArea",
+    "CollapseMeshFacesByEdgeLength",
+    "CollapseMeshFacesByAspectRatio",
+    "Unweld",
+    "UnweldEdge",
+    "WeldEdge",
     "ExtractRenderMesh",
     // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
     "PolylineOnMesh",
@@ -1793,6 +1802,13 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "meshfrompoints",
     "collapsemeshvertex",
     "collapsemeshedge",
+    "collapsemeshface",
+    "collapsemeshfacesbyarea",
+    "collapsemeshfacesbyedgelength",
+    "collapsemeshfacesbyaspectratio",
+    "unweld",
+    "unweldedge",
+    "weldedge",
     "extractrendermesh",
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
     "meshbooleanunion",
@@ -2419,6 +2435,7 @@ impl App {
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
             mesh_extract: Default::default(),
+            mesh_collapse: Default::default(),
             offsets_last: None,
             crv_tool: None,
             tangent: None,

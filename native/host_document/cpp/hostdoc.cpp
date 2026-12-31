@@ -1473,6 +1473,43 @@ uint8_t* nhd_mesh_add_edge_vertex_v1(const uint8_t* bytes, size_t n, uint32_t a,
     });
     return r;
 }
+// Unweld (#1681, #1682): the mesh with a copy of vertex sources[i] appended for each i, with
+// its double-precision place, normal, colour, texture coordinates, surface parameter,
+// curvature and hidden flag. Faces stay: the caller moves corners onto the copies with
+// nhd_mesh_set_faces_v1. A mesh with n-gons is refused.
+uint8_t* nhd_mesh_copy_vertices_v1(const uint8_t* bytes, size_t n, const uint32_t* sources, size_t count,
+                                   size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (m->NgonCount() > 0) throw std::runtime_error("the mesh has n-gons");
+        const int vc = m->VertexCount();
+        for (size_t at = 0; at < count; ++at) {
+            if (sources[at] >= static_cast<uint32_t>(vc)) throw std::runtime_error("no such vertex");
+            const int i = static_cast<int>(sources[at]), now = m->VertexCount();
+            if (m->m_dV.Count() == now) { const ON_3dPoint p = m->m_dV[i]; m->m_dV.Append(p); }
+            else m->m_dV.Destroy();
+            const ON_3fPoint v = m->m_V[i];
+            m->m_V.Append(v);
+            if (m->m_N.Count() == now) { const ON_3fVector x = m->m_N[i]; m->m_N.Append(x); }
+            if (m->m_C.Count() == now) { const ON_Color x = m->m_C[i]; m->m_C.Append(x); }
+            if (m->m_T.Count() == now) { const ON_2fPoint x = m->m_T[i]; m->m_T.Append(x); }
+            for (int k = 0; k < m->m_TC.Count(); ++k) {
+                ON_SimpleArray<ON_3fPoint>& tc = m->m_TC[k].m_T;
+                if (tc.Count() == now) { const ON_3fPoint x = tc[i]; tc.Append(x); }
+            }
+            if (m->m_S.Count() == now) { const ON_2dPoint x = m->m_S[i]; m->m_S.Append(x); }
+            if (m->m_K.Count() == now) { const ON_SurfaceCurvature x = m->m_K[i]; m->m_K.Append(x); }
+            if (m->m_H.Count() == now) m->m_H.Append(false);
+        }
+        m->InvalidateVertexBoundingBox();
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
 // A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
 // (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
 // xyz each). A curve with no exact NURBS form is refused by name.

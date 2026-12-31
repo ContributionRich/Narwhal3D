@@ -238,6 +238,14 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_copy_vertices_v1(
+            bytes: *const u8,
+            n: usize,
+            sources: *const u32,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_testing_mesh_set_normals(
             bytes: *const u8,
             n: usize,
@@ -843,7 +851,21 @@ mod imp {
         call!(nhd_mesh_rebuild_v1(bytes.as_ptr(), bytes.len(), keep))
     }
     pub fn mesh_add_edge_vertex(bytes: &[u8], a: u32, b: u32, t: f64) -> Result<Vec<u8>, Error> {
-        call!(nhd_mesh_add_edge_vertex_v1(bytes.as_ptr(), bytes.len(), a, b, t))
+        call!(nhd_mesh_add_edge_vertex_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            a,
+            b,
+            t
+        ))
+    }
+    pub fn mesh_copy_vertices(bytes: &[u8], sources: &[u32]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_copy_vertices_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            sources.as_ptr(),
+            sources.len()
+        ))
     }
     pub fn testing_mesh_set_normals(bytes: &[u8], normals: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_mesh_set_normals(
@@ -1221,6 +1243,9 @@ mod imp {
         no()
     }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_copy_vertices(_: &[u8], _: &[u32]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_set_faces(_: &[u8], _: &[[u32; 4]]) -> Result<Vec<u8>, Error> {

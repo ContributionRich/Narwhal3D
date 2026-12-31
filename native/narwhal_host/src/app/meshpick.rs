@@ -90,6 +90,10 @@ impl Session {
             // DERIVED (help steps), OURS words (#1594, #1595).
             Kind::CollapseMeshVertex => "Select mesh vertex to collapse:",
             Kind::CollapseMeshEdge => "Select mesh edge to collapse:",
+            // OURS prompts (#1673, #1682, #1683).
+            Kind::CollapseMeshFace => "Select mesh faces to collapse. Press Enter when done:",
+            Kind::UnweldEdge => "Select mesh edges to unweld. Press Enter when done:",
+            Kind::WeldEdge => "Select unwelded mesh edges to weld. Press Enter when done:",
             _ => "Select mesh edge to swap:",
         };
         prompt(base, &self.options())
@@ -231,7 +235,7 @@ impl App {
                 None => quiet(),
             };
         }
-        if kind == Kind::ExtractMeshFaces {
+        if matches!(kind, Kind::ExtractMeshFaces | Kind::CollapseMeshFace) {
             let Some(hit) = self.mesh_face_at(x, y) else {
                 return quiet();
             };
@@ -285,6 +289,9 @@ impl App {
             Kind::SplitMeshEdge => "SplitMeshEdge",
             Kind::CollapseMeshVertex => "CollapseMeshVertex",
             Kind::CollapseMeshEdge => "CollapseMeshEdge",
+            Kind::CollapseMeshFace => "CollapseMeshFace",
+            Kind::UnweldEdge => "UnweldEdge",
+            Kind::WeldEdge => "WeldEdge",
             _ => "SwapMeshEdge",
         };
         if let (Kind::SplitMeshEdge, Some((id, e))) = (s.kind, s.split) {
@@ -323,6 +330,18 @@ impl App {
             }
             Kind::DeleteMeshFaces if !s.faces.is_empty() => self.delete_picked_mesh_faces(),
             Kind::SplitMeshEdge => self.curve_tool_end(String::new(), false),
+            Kind::CollapseMeshFace if !s.faces.is_empty() => {
+                let faces = s.faces.clone();
+                self.collapse_picked_faces(&faces)
+            }
+            Kind::UnweldEdge if !s.edges.is_empty() => {
+                let edges = s.edges.clone();
+                self.unweld_picked_edges(&edges)
+            }
+            Kind::WeldEdge if !s.edges.is_empty() => {
+                let edges = s.edges.clone();
+                self.weld_picked_edges(&edges)
+            }
             _ => self.curve_tool_cancel(),
         }
     }

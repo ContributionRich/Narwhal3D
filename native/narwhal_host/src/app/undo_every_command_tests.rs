@@ -170,6 +170,13 @@ fn files(wanted: bool) -> Files {
             "twice.obj",
             format!("{square}{away}f 1 2 3 4\nf 5 6 7\nf 7 6 5\n"),
         ),
+        // A thin quad between two good ones.
+        (
+            "sliver.obj",
+            "v 0 0 0\nv 4 0 0\nv 4 4 0\nv 0 4 0\nv 4.1 0 0\nv 4.1 4 0\nv 8 0 0\nv 8 4 0\n\
+                 f 1 2 3 4\nf 2 5 6 3\nf 5 7 8 6\n"
+                .into(),
+        ),
         ("alias.txt", "zz Line\n".into()),
     ] {
         std::fs::write(dir.join(name), text).unwrap();

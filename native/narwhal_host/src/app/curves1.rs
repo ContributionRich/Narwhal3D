@@ -127,6 +127,9 @@ mod mesh_torus;
 // ExtractMeshEdges (#1517): a child module, so it shares this module's running-tool state.
 #[path = "extract_mesh_edges.rs"]
 mod extract_mesh_edges;
+// CollapseMeshFace(s), Unweld(Edge), WeldEdge (#1673-#1683): a child module.
+#[path = "mesh_collapse.rs"]
+pub(in crate::app) mod mesh_collapse;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -258,6 +261,13 @@ pub(super) enum Kind {
     EndBulge,
     CollapseMeshVertex,
     CollapseMeshEdge,
+    CollapseMeshFace,
+    UnweldEdge,
+    WeldEdge,
+    CollapseMeshFacesByArea,
+    CollapseMeshFacesByEdgeLength,
+    CollapseMeshFacesByAspectRatio,
+    Unweld,
     ExtractRenderMesh,
     InterpCrvOnSrf,
     ExtendCrvOnSrf,
@@ -367,6 +377,19 @@ const NAMES: &[(&str, Kind)] = &[
     ("EndBulge", Kind::EndBulge),
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
+    ("CollapseMeshFace", Kind::CollapseMeshFace),
+    ("UnweldEdge", Kind::UnweldEdge),
+    ("WeldEdge", Kind::WeldEdge),
+    ("CollapseMeshFacesByArea", Kind::CollapseMeshFacesByArea),
+    (
+        "CollapseMeshFacesByEdgeLength",
+        Kind::CollapseMeshFacesByEdgeLength,
+    ),
+    (
+        "CollapseMeshFacesByAspectRatio",
+        Kind::CollapseMeshFacesByAspectRatio,
+    ),
+    ("Unweld", Kind::Unweld),
     ("ExtractRenderMesh", Kind::ExtractRenderMesh),
     ("InterpCrvOnSrf", Kind::InterpCrvOnSrf),
     ("ExtendCrvOnSrf", Kind::ExtendCrvOnSrf),
@@ -505,6 +528,7 @@ pub(super) struct Running {
     mesh_edges: extract_mesh_edges::Session,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
+    mesh_collapse: mesh_collapse::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
     /// ShowEnds' curves and what is shown of them.
@@ -1012,6 +1036,7 @@ impl Kind {
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             k if k.is_face_filter() => r.mx.options(k),
+            k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::MeshFromPoints => r.mesh_from_points.options(),
@@ -1203,6 +1228,10 @@ impl Kind {
             | Kind::ExtractMeshFacesByAspectRatio
             | Kind::ExtractMeshFacesByDraftAngle
             | Kind::ExtractMeshFacesByEdgeLength => r.mx.prompt(r.kind, r.points.len()),
+            k @ (Kind::CollapseMeshFacesByArea
+            | Kind::CollapseMeshFacesByEdgeLength
+            | Kind::CollapseMeshFacesByAspectRatio
+            | Kind::Unweld) => mesh_collapse::prompt(k, r.first.is_some()),
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
             // OURS prompts (#1457).
@@ -1288,7 +1317,10 @@ impl Kind {
             | Kind::ExtractConnectedMeshFaces
             | Kind::SelConnectedMeshFaces
             | Kind::CollapseMeshVertex
-            | Kind::CollapseMeshEdge => "",
+            | Kind::CollapseMeshEdge
+            | Kind::CollapseMeshFace
+            | Kind::UnweldEdge
+            | Kind::WeldEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid
             | Kind::SrfControlPtGrid
@@ -1330,6 +1362,19 @@ impl Kind {
                 | Kind::SelConnectedMeshFaces
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
+                | Kind::CollapseMeshFace
+                | Kind::UnweldEdge
+                | Kind::WeldEdge
+        )
+    }
+    /// The mesh commands that pick objects and then set a value (`mesh_collapse`).
+    fn is_mesh_reduce(self) -> bool {
+        matches!(
+            self,
+            Kind::CollapseMeshFacesByArea
+                | Kind::CollapseMeshFacesByEdgeLength
+                | Kind::CollapseMeshFacesByAspectRatio
+                | Kind::Unweld
         )
     }
     /// The commands that take faces of whole meshes (`mesh_extract_cmds`).
@@ -1556,6 +1601,7 @@ impl App {
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
+            mesh_collapse: self.mesh_collapse,
             show_ends: Default::default(),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
@@ -1667,6 +1713,10 @@ impl App {
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.align_vertices_begin(ids));
+            }
+            k if k.is_mesh_reduce() && !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.mesh_reduce_begin(ids));
             }
             Kind::ShowEnds if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2006,6 +2056,7 @@ impl App {
             r.kind,
             Kind::Mesh | Kind::ReduceMesh | Kind::AlignVertices | Kind::DivideAlongCreases
         ) && r.first.is_some()
+            || r.kind.is_mesh_reduce() && r.first.is_some()
         {
             return quiet();
         }
@@ -2326,6 +2377,7 @@ impl App {
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
+            k if k.is_mesh_reduce() => self.mesh_reduce(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::MeshFromPoints => {
@@ -2502,6 +2554,9 @@ impl App {
         }
         if kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return self.offsets_distance(&text);
+        }
+        if kind.is_mesh_reduce() && r.first.is_some() {
+            return self.mesh_reduce_input(&text);
         }
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
@@ -2694,6 +2749,7 @@ impl App {
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
+            (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::DivideAlongCreases, _) => self.divide_creases_option(opt, value),
             (Kind::Points, "Undo") => {
