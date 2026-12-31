@@ -4,9 +4,14 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).
+- **FitSrf:** `Tolerance=0` now fits at the document tolerance instead of being refused.
+- **RebuildCrvNonUniform:** the tolerance option is now called `RequestedTolerance` (the old name still works when typed).
+- **ConvertDots:** the point output choice is shown as `Output=Point`.
+- **HatchScale:** now sets the document's model space hatch scale (`Scaling=Enabled|Disabled|Toggle`), as in document properties, instead of editing each hatch. Every patterned hatch redraws at that scale; the hatch objects and their exact boundaries are unchanged. One Undo step.
+- **OneView:** turns on single-window modelling: the Perspective view is maximized and its CPlane snaps to the World Top, Bottom, Front, Back, Right or Left plane as you rotate toward it. Options `Enabled`, `Angle` (1-44), `UpdateCPlane`, `ReturnCPlaneToTop` and `MaximizePerspective`; `OneView Enabled=No` turns it off. ViewLabel and Named CPlane snapping are not implemented yet.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
-- **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.
 - **FlatShade:** toggle faceted lighting in the active viewport, from the View menu or the viewport menu (display only).
 - **New solid and surface commands:** Inset (an exact inner face on a planar face, with Depth), SolidRepair (sews small gaps between faces and reports what closed), ReplaceEdge (a surface edge becomes a curve lying on the surface) and ModelBasePoint (the document's base point, saved with it).
 - **Mesh tools:** ExtrudeMesh (an open mesh extruded into a closed mesh), MeshIntersect (polylines where meshes cross) and MeshRepair (degenerate faces, normals, holes and unused vertices, each step reported), under Mesh > Mesh Edit.

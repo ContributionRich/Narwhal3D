@@ -1167,6 +1167,19 @@ impl<'a> Transaction<'a> {
         self.set_reserved_text(crate::MODEL_BASE_POINT_KEY, Some(&text))
     }
 
+    /// Set the document hatch scaling (HatchScale); the default (enabled at 1) removes it.
+    pub fn set_hatch_scaling(&mut self, enabled: bool, scale: f64) -> Result<()> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(Error::new("refused: the hatch scale must be above zero"));
+        }
+        if enabled && scale == 1.0 {
+            return self.set_reserved_text(crate::HATCH_SCALING_KEY, None);
+        }
+        let on = if enabled { "Enabled" } else { "Disabled" };
+        let text = format!("{on},{scale}");
+        self.set_reserved_text(crate::HATCH_SCALING_KEY, Some(&text))
+    }
+
     pub(crate) fn set_reserved_text(&mut self, key: &str, value: Option<&str>) -> Result<()> {
         self.change_tables(|t| {
             set_text(&mut t.document_text, key, value);

@@ -51,6 +51,10 @@ impl App {
                 return self.nav_refuse(nav);
             }
         }
+        if nav == Nav::Rotate {
+            // OneView (#1755): the CPlane follows the turned view.
+            self.one_view_update();
+        }
         Changed {
             redraw: true,
             ..Default::default()
