@@ -149,6 +149,7 @@ mod simplify_crv;
 mod snap_cache_tests;
 mod solid_cmds;
 mod srf_blend;
+mod srf_edges;
 mod srf_extrusions;
 mod srf_fillet;
 mod status_menus;
@@ -1177,6 +1178,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Section",
     "MergeEdge",
     "JoinEdge",
+    // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696, #1694):
+    // `srf_edges`.
+    "RemoveEdge",
+    "MergeAllEdges",
+    "ExtractPipedCurve",
+    "ConnectSrf",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1647,6 +1654,11 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "mergeedge",
     // JoinEdge (#1545): `join_edge`.
     "joinedge",
+    // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf: `srf_edges`.
+    "removeedge",
+    "mergealledges",
+    "extractpipedcurve",
+    "connectsrf",
     "dupfaceborder",
     "untrimall",
     "untrimholes",

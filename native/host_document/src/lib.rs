@@ -2020,10 +2020,28 @@ impl Document {
         occt::delete_faces(bytes, faces, format)
     }
 
+    /// ConnectSrf's exact work (a WORKER runs it): see `occt::connect_srf`.
+    pub fn connect_srf(
+        a: &[u8],
+        edge_a: u32,
+        b: &[u8],
+        edge_b: u32,
+        which: u32,
+        format: u32,
+    ) -> Result<Vec<u8>> {
+        occt::connect_srf(a, edge_a, b, edge_b, which, format)
+    }
+
+    /// The number of distinct edges of an exact BinTools shape (OCCT topology).
+    pub fn edge_count(bytes: &[u8]) -> Result<usize> {
+        Ok(occt::edge_face_counts(bytes)?.len())
+    }
+
     /// An exact face edit of a master (geometry_core `face_edit_v1`; needs no document, so
     /// a WORKER runs it): `op` 1 the picked faces' border edges, 2 one face untrimmed, 3
     /// coplanar faces merged, 4 holes up to loop length `limit` removed (`<= 0`: all), 5 the
-    /// loop of edge `faces[0]` (0-based OCCT edge order) untrimmed, 6 that loop's edges.
+    /// loop of edge `faces[0]` (0-based OCCT edge order) untrimmed, 6 that loop's edges,
+    /// 9 edge `faces[0]` removed (RemoveEdge), 10 every mergeable edge pair merged.
     /// Faces are 0-based OCCT face order. Give a shape result its document form with
     /// [`Self::prepare_master_object`] and no recipe.
     pub fn face_edited(

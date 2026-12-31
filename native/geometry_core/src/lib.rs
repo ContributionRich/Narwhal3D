@@ -11,6 +11,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod cap;
+pub mod connect_srf;
 pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;

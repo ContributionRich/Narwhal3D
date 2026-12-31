@@ -63,6 +63,10 @@ pub(super) enum Kind {
     MergeCoplanarFace,
     SplitFace,
     CutVolume,
+    RemoveEdge,
+    MergeAllEdges,
+    ExtractPipedCurve,
+    ConnectSrf,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -81,6 +85,12 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
     ("SplitFace", Kind::SplitFace),
     ("CutVolume", Kind::CutVolume),
+    // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696,
+    // #1694): `srf_edges`.
+    ("RemoveEdge", Kind::RemoveEdge),
+    ("MergeAllEdges", Kind::MergeAllEdges),
+    ("ExtractPipedCurve", Kind::ExtractPipedCurve),
+    ("ConnectSrf", Kind::ConnectSrf),
 ];
 
 impl Kind {
@@ -102,6 +112,17 @@ impl Kind {
                 | Kind::UnrollSrf
                 | Kind::MergeCoplanarFace
                 | Kind::SplitFace
+                | Kind::RemoveEdge
+                | Kind::MergeAllEdges
+                | Kind::ExtractPipedCurve
+        )
+    }
+
+    /// The face commands that take whole objects only (never picked faces).
+    pub(super) fn objects_only(self) -> bool {
+        matches!(
+            self,
+            Kind::MergeAllCoplanarFaces | Kind::MergeAllEdges | Kind::ExtractPipedCurve
         )
     }
 }
@@ -420,6 +441,8 @@ impl App {
             | Kind::UntrimAll
             | Kind::UntrimHoles
             | Kind::MergeAllCoplanarFaces
+            | Kind::MergeAllEdges
+            | Kind::ExtractPipedCurve
             | Kind::UnrollSrf => {
                 // OURS: DupFaceBorder output goes to the current layer by default.
                 r.output_input = false;
@@ -434,6 +457,8 @@ impl App {
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
+            Kind::RemoveEdge => return Some(self.remove_edge_start(r)),
+            Kind::ConnectSrf => r.step = Step::Edges,
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
             Kind::Contour | Kind::Section => {
@@ -460,6 +485,14 @@ impl App {
             Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
+            Step::Objects if r.kind == Kind::MergeAllEdges => {
+                "Select polysurfaces to merge all edges. Press Enter when done:".into()
+            }
+            Step::Objects if r.kind == Kind::ExtractPipedCurve => {
+                "Select pipes to extract the rail curve from. Press Enter when done:".into()
+            }
+            Step::Edges if r.kind == Kind::RemoveEdge => "Select edge to remove:".into(),
+            Step::Edges if r.kind == Kind::ConnectSrf => super::srf_edges::connect_prompt(r),
             Step::Faces => format!(
                 "Select surfaces to extract. Press Enter when done ( Copy={}  OutputLayer={} ):",
                 yn(r.copy),
@@ -569,6 +602,14 @@ impl App {
             }
             // The question is answered by Yes, No or Enter, not by a click.
             Step::JoinAsk => quiet(),
+            Step::Edges
+                if self
+                    .exc
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.kind, Kind::RemoveEdge | Kind::ConnectSrf)) =>
+            {
+                self.srf_edge_click(x, y)
+            }
             Step::Edges => {
                 let hit = self.edge_at(x, y).and_then(|(name, i)| {
                     let o = self
@@ -715,6 +756,9 @@ impl App {
                 if r.kind == Kind::Untrim {
                     return self.untrim_input(text);
                 }
+                if matches!(r.kind, Kind::RemoveEdge | Kind::ConnectSrf) {
+                    return self.srf_edge_input(text);
+                }
                 if text.is_empty() {
                     return self.exc_end("MergeEdge cancelled".into(), false);
                 }
@@ -755,7 +799,7 @@ impl App {
                 quiet()
             }
             Step::Objects => {
-                if r.kind == Kind::MergeAllCoplanarFaces {
+                if r.kind.objects_only() {
                     return self.face_edit_input(text);
                 }
                 if r.kind == Kind::Silhouette {
