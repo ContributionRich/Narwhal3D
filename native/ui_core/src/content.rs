@@ -619,6 +619,11 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "seldimangular", "Select Angular Dimensions"),
     ("Edit", "Select", "seldimradial", "Select Radial Dimensions"),
     ("Edit", "Select", "sellinetype", "Select Objects by Linetype"),
+    ("Edit", "Select", "selellipse", "Select Ellipses"),
+    ("Edit", "Select", "selperiodic", "Select Periodic Curves and Surfaces"),
+    ("Edit", "Select", "selrational", "Select Rational Curves and Surfaces"),
+    ("Edit", "Select", "selsinglespan", "Select Single-Span Curves"),
+    ("Edit", "Select", "seldegree", "Select by Degree"),
     (
         "Edit",
         "Select",

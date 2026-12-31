@@ -108,6 +108,16 @@ pub const SELECT_LINETYPE: u32 = 47;
 pub const SELECT_OPEN_MESHES: u32 = 48;
 /// SelClosedMesh (#1685): meshes whose every edge has exactly two faces.
 pub const SELECT_CLOSED_MESHES: u32 = 49;
+/// SelEllipse (#1836): closed curves that are exact ellipses (IncludeCircles adds circles).
+/// SelPeriodic, SelRational (#1852, #1853): curves and surfaces whose NURBS form is
+/// periodic / has unequal weights. SelSingleSpan (#1854): curves with one span.
+/// SelDegree (#1837): curves and surfaces of a typed degree. All host-matched
+/// ([`OBJECT_MATCHED`]); the options are [`OptionPrompt`].
+pub const SELECT_ELLIPSES: u32 = 70;
+pub const SELECT_PERIODIC: u32 = 71;
+pub const SELECT_RATIONAL: u32 = 72;
+pub const SELECT_SINGLE_SPAN: u32 = 73;
+pub const SELECT_DEGREE: u32 = 74;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -131,6 +141,11 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_LINETYPE,
     SELECT_OPEN_MESHES,
     SELECT_CLOSED_MESHES,
+    SELECT_ELLIPSES,
+    SELECT_PERIODIC,
+    SELECT_RATIONAL,
+    SELECT_SINGLE_SPAN,
+    SELECT_DEGREE,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -322,6 +337,7 @@ impl ObjectFacts {
             SELECT_COLOR => self.normal() && !self.in_instance(),
             SELECT_CONTROLS => self.flags & OBJECT_CAGE_CONTROL != 0,
             SELECT_LEADERS..=SELECT_LINETYPE => self.flags & OBJECT_MATCHED != 0,
+            SELECT_ELLIPSES..=SELECT_DEGREE => self.flags & OBJECT_MATCHED != 0,
             _ => false,
         }
     }
@@ -1681,4 +1697,116 @@ pub unsafe extern "C" fn nc_selection_threshold(request: *mut ThresholdRequest) 
         r.has_message = u32::from(message.is_some());
         Ok(OK)
     })
+}
+
+/// The option prompt of SelEllipse, SelPeriodic, SelRational and SelDegree (#1836,
+/// #1837, #1852, #1853): Yes/No toggles and, for SelDegree, the degree. OURS prompt
+/// and refusal texts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionPrompt {
+    pub command: u32,
+    /// `(name, value)` in prompt order.
+    pub toggles: Vec<(&'static str, bool)>,
+}
+
+/// What one line did at an [`OptionPrompt`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptionStep {
+    /// Stay at the prompt; `message` is a refusal to print, if any.
+    Prompt(Option<String>),
+    /// Run with the toggles and, for SelDegree, this degree.
+    Done(Option<u32>),
+    /// Enter at SelDegree's prompt with no degree: cancel.
+    Cancel,
+}
+
+impl OptionPrompt {
+    /// The prompt of `command`, `None` when it has no options.
+    pub fn new(command: u32) -> Option<Self> {
+        let toggles = match command {
+            SELECT_ELLIPSES => vec![("IncludeCircles", false)],
+            SELECT_PERIODIC | SELECT_RATIONAL | SELECT_DEGREE => {
+                vec![("Curves", true), ("Surfaces", true)]
+            }
+            _ => return None,
+        };
+        Some(Self { command, toggles })
+    }
+
+    /// A toggle's value (`false` when the command has no such toggle).
+    pub fn value(&self, name: &str) -> bool {
+        self.toggles.iter().any(|&(n, v)| n == name && v)
+    }
+
+    pub fn prompt(&self) -> String {
+        let options: Vec<String> = self
+            .toggles
+            .iter()
+            .map(|(n, v)| format!("{n}={}", yes_no(*v)))
+            .collect();
+        let head = if self.command == SELECT_DEGREE {
+            "Degree of curves and surfaces to select"
+        } else {
+            "Press Enter to select"
+        };
+        format!("{head} ( {} ):", options.join(" "))
+    }
+
+    /// One typed line: a toggle's name (or prefix) flips it, `Name=Yes|No` sets it,
+    /// Enter runs (SelDegree: cancels), and at SelDegree a whole number >= 1 runs.
+    pub fn step(&mut self, text: &str) -> OptionStep {
+        let text = strip_py(text);
+        let degree = self.command == SELECT_DEGREE;
+        let run = |me: &Self, d: Option<u32>| {
+            if me.toggles.len() == 2 && me.toggles.iter().all(|t| !t.1) {
+                OptionStep::Prompt(Some(
+                    "Curves and Surfaces are both No: nothing to select.".into(),
+                ))
+            } else {
+                OptionStep::Done(d)
+            }
+        };
+        if text.is_empty() {
+            return if degree {
+                OptionStep::Cancel
+            } else {
+                run(self, None)
+            };
+        }
+        if degree {
+            if let Ok(d) = text.parse::<i64>() {
+                return if d >= 1 {
+                    run(self, Some(d as u32))
+                } else {
+                    OptionStep::Prompt(Some(
+                        "The degree must be a whole number of 1 or more.".into(),
+                    ))
+                };
+            }
+            if text.parse::<f64>().is_ok() {
+                return OptionStep::Prompt(Some(
+                    "The degree must be a whole number of 1 or more.".into(),
+                ));
+            }
+        }
+        let (name, value) = match text.split_once('=') {
+            Some((n, v)) => (strip_py(n), Some(strip_py(v).to_ascii_lowercase())),
+            None => (text, None),
+        };
+        let lower = name.to_ascii_lowercase();
+        let found = self
+            .toggles
+            .iter_mut()
+            .find(|(n, _)| !lower.is_empty() && n.to_ascii_lowercase().starts_with(&lower));
+        let Some((n, v)) = found else {
+            return OptionStep::Prompt(Some(format!("Unknown command: {text}")));
+        };
+        *v = match value.as_deref() {
+            None => !*v,
+            Some("yes" | "y" | "true") => true,
+            Some("no" | "n" | "false") => false,
+            Some(_) => return OptionStep::Prompt(Some(format!("{n} takes Yes or No."))),
+        };
+        OptionStep::Prompt(None)
+    }
 }
