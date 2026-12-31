@@ -720,6 +720,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "extractnonmanifoldmeshedges", "Extract Non-Manifold Mesh Edges"),
     ("Mesh", "Mesh Edit", "extractmeshpart", "Extract Mesh Part"),
     ("Mesh", "Mesh Edit", "fillmeshholes", "Fill Mesh Holes"),
+    ("Mesh", "Mesh Edit", "removeperfacecolors", "Remove Per-Face Colors"),
     ("Mesh", "Mesh Edit", "weldvertices", "Weld Vertices"),
     ("Mesh", "Mesh Edit", "polylineonmesh", "Polyline on Mesh"),
     ("Mesh", "Mesh Edit", "meshsplit", "Mesh Split"),

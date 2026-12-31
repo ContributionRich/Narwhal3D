@@ -291,4 +291,32 @@ mod tests {
         );
         assert_eq!(doc(&a).undo_count(), 0);
     }
+
+    /// Mesh > Mesh Edit has its own enabled row, which starts the command.
+    #[test]
+    fn remove_per_face_colors_is_on_the_mesh_menu() {
+        use narwhal_host_chrome::content::MenuRow;
+        let mut a = app();
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        let menus = a.hud.chrome.as_ref().unwrap().menus();
+        let (_, mesh) = menus.iter().find(|(name, _)| name == "Mesh").unwrap();
+        let edit = mesh.iter().find_map(|row| match row {
+            MenuRow::Submenu { label, rows, .. } if label == "Mesh Edit" => Some(rows),
+            _ => None,
+        });
+        let row = edit.unwrap().iter().find_map(|row| match row {
+            MenuRow::Item {
+                label,
+                command: Some(command),
+                enabled,
+                ..
+            } if command == "removeperfacecolors" => Some((label.clone(), *enabled)),
+            _ => None,
+        });
+        assert_eq!(row, Some(("Remove Per-Face Colors".to_string(), true)));
+        a.run_chrome_command("removeperfacecolors");
+        assert!(a.prompt().starts_with("Select objects"), "{}", a.prompt());
+    }
 }
