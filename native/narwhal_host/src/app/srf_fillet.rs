@@ -109,6 +109,8 @@ pub(super) struct Sticky {
     /// ChamferSrf Extend and Split (OURS default No for both).
     pub chamfer_extend: bool,
     pub split: bool,
+    /// VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf (`var_srf`).
+    pub var: super::var_srf::Sticky,
 }
 
 impl Default for Sticky {
@@ -122,6 +124,7 @@ impl Default for Sticky {
             extend: false,
             chamfer_extend: false,
             split: false,
+            var: Default::default(),
         }
     }
 }
@@ -138,7 +141,7 @@ pub(super) struct Face {
 }
 
 impl Face {
-    fn size(&self) -> f64 {
+    pub(super) fn size(&self) -> f64 {
         let o = self.pts[0];
         self.pts
             .iter()
@@ -304,7 +307,7 @@ fn cut_off(f: &Face, q: P3, keep: P3, d: P3, lo: f64, hi: f64) -> Vec<P3> {
 }
 
 /// Is the boundary convex (every turn the same way about the normal)?
-fn convex(f: &Face) -> bool {
+pub(super) fn convex(f: &Face) -> bool {
     let n = f.pts.len();
     let tol = 1e-12 * f.size() * f.size();
     let turns: Vec<f64> = (0..n)
@@ -317,7 +320,7 @@ fn convex(f: &Face) -> bool {
 }
 
 /// The parameter interval along `d` of the line `q + d t` inside `f` (a single span).
-fn span(f: &Face, q: P3, d: P3) -> Result<Option<(f64, f64)>, String> {
+pub(super) fn span(f: &Face, q: P3, d: P3) -> Result<Option<(f64, f64)>, String> {
     let m = cross(f.n, d);
     let tol = 1e-9 * f.size();
     let mut ts: Vec<f64> = Vec::new();
@@ -436,7 +439,7 @@ fn notch(f: &Face, q: P3, keep: P3, d: P3, lo: f64, hi: f64) -> Vec<P3> {
     out
 }
 
-fn polyline_face(mut pts: Vec<P3>) -> Value {
+pub(super) fn polyline_face(mut pts: Vec<P3>) -> Value {
     pts.push(pts[0]);
     json!({"kind": "planar_face", "loops": [[{"ctype": "polyline", "points": pts}]]})
 }
@@ -760,6 +763,9 @@ fn doc_source(doc: &Document, what: &str, name: &str) -> Result<crate::exact::So
 
 /// One option word at a surface prompt; `Err` = the message to show (nothing changes).
 pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), String> {
+    if super::var_srf::is_var(what) {
+        return super::var_srf::option(what, word, &mut s.var);
+    }
     let (key, val) = match word.split_once('=') {
         Some((k, v)) => (k.trim(), Some(v.trim())),
         None => match word.split_once(char::is_whitespace) {
@@ -815,6 +821,9 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
 
 /// The surface prompt.
 pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
+    if super::var_srf::is_var(what) {
+        return super::var_srf::prompt(what, picks, &s.var);
+    }
     let which = if picks == 0 { "first" } else { "second" };
     let yn = |b: bool| if b { "Yes" } else { "No" };
     let opts = if what == "FilletSrf" {
@@ -840,6 +849,11 @@ pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
         "Select {which} surface to {} on the side to keep ( {opts} ):",
         noun(what)
     )
+}
+
+/// FilletSrf and VariableFilletSrf take surfaces of any kind; the rest planar ones.
+fn any_kind(what: &str) -> bool {
+    matches!(what, "FilletSrf" | "VariableFilletSrf")
 }
 
 fn noun(what: &str) -> &'static str {
@@ -884,7 +898,7 @@ impl App {
         });
         // FilletSrf takes any surface: one whose exact face passes through the point.
         let hit = hit.or_else(|| {
-            (what == "FilletSrf").then_some(())?;
+            any_kind(what).then_some(())?;
             self.scene.doc.objects.iter().find_map(|o| {
                 let id = o.id_string();
                 if picked.iter().any(|(n, _)| *n == id) || self.scene.doc.locked.contains(&o.id) {
@@ -901,7 +915,7 @@ impl App {
         match hit {
             Some(id) => self.srf_pick(what, id, p),
             None => {
-                let kind = if what == "FilletSrf" { "" } else { "planar " };
+                let kind = if any_kind(what) { "" } else { "planar " };
                 self.hud
                     .cmd
                     .message(format!("{what}: no {kind}surface is at that point"));
@@ -925,7 +939,7 @@ impl App {
                     self.scene.doc.objects[k as usize].geometry,
                     Geometry::Solid(_)
                 );
-                if what == "FilletSrf" && solid {
+                if any_kind(what) && solid {
                     let hit =
                         self.face_hit(x, y)
                             .filter(|(h, _, _)| *h == id)
@@ -969,13 +983,16 @@ impl App {
             return self.shapec_reask_quiet();
         }
         picks.push((id, p));
-        if picks.len() < 2 {
+        if picks.len() < super::var_srf::picks_needed(what) {
             self.shapec_srf_set(picks);
             return self.shapec_reask_quiet();
         }
         self.shapec_srf_set(picks.clone());
         let doc = &self.scene.doc;
         let s = self.shapec_srf_sticky();
+        if super::var_srf::is_var(what) {
+            return self.var_srf_run(what, picks, s.var);
+        }
         let planar = picks.iter().all(|(n, _)| doc_face(doc, what, n).is_ok());
         if what == "FilletSrf" && (s.join || !planar) {
             // OURS: OCCT's rolling ball is G1; the planar route alone builds G2Blend.
@@ -1047,6 +1064,77 @@ impl App {
             .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
         let s = s.clone();
         let build: super::boolean_bg::Build = Box::new(move || built(what, faces, cut, s, color));
+        self.shapec_spawn_or_publish(what, build)
+    }
+}
+
+impl App {
+    /// VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf with all picks made:
+    /// fail fast on the UI thread where it is pure maths, then build exactly (`var_srf`).
+    fn var_srf_run(
+        &mut self,
+        what: &'static str,
+        picks: Picks,
+        s: super::var_srf::Sticky,
+    ) -> Changed {
+        let doc = &self.scene.doc;
+        let color = doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == picks[0].0)
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        let build: super::boolean_bg::Build = match what {
+            "VariableFilletSrf" => {
+                let sources = (|| -> Result<[(String, crate::exact::Source, P3); 2], String> {
+                    let f = |k: usize| -> Result<(String, crate::exact::Source, P3), String> {
+                        let (n, p) = &picks[k];
+                        Ok((n.clone(), doc_source(doc, what, n)?, *p))
+                    };
+                    Ok([f(0)?, f(1)?])
+                })();
+                let sources = match sources {
+                    Ok(v) => v,
+                    Err(e) => return self.shapec_hole_end(e),
+                };
+                Box::new(move || super::var_srf::built_fillet(sources, s, color))
+            }
+            "VariableChamferSrf" => {
+                let faces = (|| -> Result<[(String, Face, P3); 2], String> {
+                    let f = |k: usize| -> Result<(String, Face, P3), String> {
+                        let (n, p) = &picks[k];
+                        Ok((n.clone(), doc_face(doc, what, n)?, *p))
+                    };
+                    Ok([f(0)?, f(1)?])
+                })();
+                let faces = match faces {
+                    Ok(v) => v,
+                    Err(e) => return self.shapec_hole_end(e),
+                };
+                let trim = s.chamfer_tj == super::var_srf::TrimJoin::Trim;
+                if let Err(e) = super::var_srf::chamfer(
+                    what,
+                    &faces[0].1,
+                    faces[0].2,
+                    &faces[1].1,
+                    faces[1].2,
+                    s.distances,
+                    trim,
+                ) {
+                    return self.shapec_hole_end(e);
+                }
+                Box::new(move || super::var_srf::built_chamfer(faces, s, color))
+            }
+            _ => {
+                let face = match doc_face(doc, what, &picks[0].0) {
+                    Ok(f) => f,
+                    Err(e) => return self.shapec_hole_end(e),
+                };
+                if let Err(e) = super::var_srf::offset(what, &face, s.offsets) {
+                    return self.shapec_hole_end(e);
+                }
+                Box::new(move || super::var_srf::built_offset(face, s, color))
+            }
+        };
         self.shapec_spawn_or_publish(what, build)
     }
 }

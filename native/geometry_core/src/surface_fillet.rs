@@ -22,7 +22,25 @@ extern "C" {
         required: *mut usize,
         reason: *mut i32,
     ) -> i32;
+    fn narwhal_occt_adapter_surface_fillet_variable(
+        a: *const u8,
+        a_length: usize,
+        b: *const u8,
+        b_length: usize,
+        picks: *const f64,
+        radii: *const f64,
+        count: usize,
+        flags: u32,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+        reason: *mut i32,
+    ) -> i32;
 }
+
+/// The most radii a variable fillet takes (evenly spaced handles along the edge).
+pub const MAX_FILLET_RADII: usize = 64;
 
 /// `flags` bit: trim the inputs back to the fillet (output `[first, second, fillet]`).
 pub const FILLET_TRIM: u32 = 1;
@@ -116,6 +134,95 @@ pub unsafe extern "C" fn narwhal_geometry_core_surface_fillet_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// VariableFilletSrf (#1716): an EVOLVING rolling-ball fillet between the one-face
+/// surfaces `a` and `b`, as [`narwhal_geometry_core_surface_fillet_v1`] but with `count`
+/// (2..=[`MAX_FILLET_RADII`]) positive `radii` at evenly spaced points along the ONE shared
+/// edge, the first at the end nearer the first pick (OCCT `BRepFilletAPI_MakeFillet::
+/// SetRadius` radius law; exact to OCCT tolerance, never facets). Extra refusals: `*reason`
+/// 15 (the surfaces meet along more than one edge) and 16 (`FILLET_EXTEND` with a variable
+/// radius: not implemented yet).
+/// # Safety
+/// As [`narwhal_geometry_core_surface_fillet_v1`]; `radii` readable for `count` doubles.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_surface_fillet_variable_v1(
+    a: *const u8,
+    a_length: usize,
+    b: *const u8,
+    b_length: usize,
+    picks: *const f64,
+    radii: *const f64,
+    count: usize,
+    flags: u32,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+    reason: *mut i32,
+) -> i64 {
+    if a_length == 0
+        || b_length == 0
+        || a_length > MAX_BUFFER_BYTES
+        || b_length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !(2..=MAX_FILLET_RADII).contains(&count)
+        || !span_metadata_is_valid(a, a_length)
+        || !span_metadata_is_valid(b, b_length)
+        || !span_metadata_is_valid(picks, 6)
+        || !span_metadata_is_valid(radii, count)
+        || !span_metadata_is_valid(reason, 1)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(a, a_length, output, capacity)
+        || spans_overlap(b, b_length, output, capacity)
+        || !(1..=4).contains(&format)
+        || flags > (FILLET_TRIM | FILLET_JOIN | FILLET_EXTEND)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if (0..6).any(|k| !unsafe { *picks.add(k) }.is_finite())
+        || (0..count).any(|k| {
+            let r = unsafe { *radii.add(k) };
+            !(r.is_finite() && r > 0.0)
+        })
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_surface_fillet_variable(
+                a,
+                a_length,
+                b,
+                b_length,
+                picks,
+                radii,
+                count,
+                flags,
+                format,
+                output,
+                capacity,
+                &mut required,
+                reason,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +290,37 @@ mod tests {
             let (n, r) = call(FLOOR, short, [5., 5., 0., 0., 2., 5.], 2.0, flags);
             assert!(n > 0, "flags {flags}: {n} reason {r}");
         }
+    }
+
+    #[test]
+    fn variable_fillet_builds_and_refuses_bad_radii() {
+        let a = replay_recipe(FLOOR.as_bytes(), 0).unwrap();
+        let b = replay_recipe(WALL.as_bytes(), 0).unwrap();
+        let run = |radii: &[f64], flags: u32| {
+            let mut reason = 0;
+            let picks = [5., 1., 0., 0., 1., 5.];
+            let n = unsafe {
+                narwhal_geometry_core_surface_fillet_variable_v1(
+                    a.as_ptr(),
+                    a.len(),
+                    b.as_ptr(),
+                    b.len(),
+                    picks.as_ptr(),
+                    radii.as_ptr(),
+                    radii.len(),
+                    flags,
+                    4,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut reason,
+                )
+            };
+            (n, reason)
+        };
+        let (n, r) = run(&[1.0, 3.0], FILLET_TRIM);
+        assert!(n > 0, "{n} reason {r}");
+        assert_eq!(run(&[1.0, -3.0], FILLET_TRIM).0, ERROR_INVALID_ARGUMENT);
+        assert_eq!(run(&[1.0], FILLET_TRIM).0, ERROR_INVALID_ARGUMENT);
+        assert_eq!(run(&[1.0, 3.0], FILLET_EXTEND), (ERROR_POLICY_REFUSED, 16));
     }
 }
