@@ -953,6 +953,30 @@ fn open_and_closed_mesh_filters_take_only_their_visible_unlocked_meshes() {
     assert!(abi_filter(SELECT_CLOSED_MESHES).0.is_empty());
 }
 
+/// #1733, #1734, #1735: the rows the host flagged, visible and unlocked, are added.
+#[test]
+fn dimension_dot_and_hatch_filters_take_only_flagged_visible_unlocked_objects() {
+    let f = [
+        obj("a", OBJECT_OTHER, OBJECT_MATCHED, 0),
+        obj("text", OBJECT_OTHER, 0, 0),
+        obj("line", OBJECT_CURVE, 0, 0),
+        obj("locked", OBJECT_OTHER, OBJECT_MATCHED | OBJECT_LOCKED, 0),
+        obj("hidden", OBJECT_OTHER, OBJECT_MATCHED | OBJECT_HIDDEN, 0),
+        obj("b", OBJECT_OTHER, OBJECT_MATCHED, 0),
+    ];
+    for command in [SELECT_DIMENSIONS, SELECT_TEXT_DOTS, SELECT_HATCHES] {
+        assert!(is_type_filter(command) && is_host_matched(command));
+        let (rows, apply) = select(command, &f, &["line"]).unwrap();
+        assert_eq!(rows, [0, 5, f.len()], "command {command}");
+        assert_eq!(apply, APPLY_ADD, "line stays selected");
+        assert_eq!(
+            report(command, &f, &["line"], &rows, &[]).unwrap(),
+            "2 objects added to selection."
+        );
+    }
+    assert!(!is_host_matched(SELECT_OPEN_MESHES));
+}
+
 #[test]
 fn selline_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_LINES);

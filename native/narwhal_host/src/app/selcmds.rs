@@ -26,6 +26,8 @@
 //!   `classify_mesh_edges`). OURS: vertices at one place count as one, so an unwelded seam is
 //!   no opening; a mesh without a naked edge but with an edge of three or more faces is
 //!   neither, and is told.
+//! * SelDim, SelDot, SelHatch (#1733-#1735): the object's openNURBS class. OURS: a centre mark
+//!   is no dimension, since it measures nothing.
 use super::{intersect_self, App, Changed};
 use crate::document::Geometry;
 use narwhal_command_core::find_text::{FindStep, FindText};
@@ -75,6 +77,9 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelDimRadial", sel::SELECT_RADIAL_DIMENSIONS, &[]),
     ("SelSelfIntersectingCrv", sel::SELECT_SELF_INTERSECTING, &[]),
     ("SelLinetype", sel::SELECT_LINETYPE, &["Linetype name:"]),
+    ("SelDim", sel::SELECT_DIMENSIONS, &[]),
+    ("SelDot", sel::SELECT_TEXT_DOTS, &[]),
+    ("SelHatch", sel::SELECT_HATCHES, &[]),
     // NEW (OURS prompt, #1776).
     (
         "SelAnnotationStyle",
@@ -86,12 +91,6 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
     COMMANDS.iter().map(|c| c.0).collect()
-}
-
-/// The filters whose rows the host flags itself (`selc_match`).
-fn host_matched(command: u32) -> bool {
-    (sel::SELECT_LEADERS..=sel::SELECT_LINETYPE).contains(&command)
-        || command == sel::SELECT_ANNOTATION_STYLE
 }
 
 fn quiet() -> Changed {
@@ -196,6 +195,18 @@ fn measure(command: u32, g: &Geometry) -> Option<f64> {
     }
 }
 
+/// Whether SelDim, SelDot or SelHatch selects an object of this openNURBS class.
+fn drafting_class(command: u32, class: &str) -> bool {
+    match class {
+        "ON_DimLinear" | "ON_DimAngular" | "ON_DimRadial" | "ON_DimOrdinate" => {
+            command == sel::SELECT_DIMENSIONS
+        }
+        "ON_TextDot" => command == sel::SELECT_TEXT_DOTS,
+        "ON_Hatch" => command == sel::SELECT_HATCHES,
+        _ => false,
+    }
+}
+
 fn fingerprint(g: &Geometry) -> Option<String> {
     Some(match g {
         Geometry::Point(p) => format!("Point {p:?}"),
@@ -233,6 +244,11 @@ impl App {
                     .filter_map(|g| groups.iter().position(|x| x == g).map(|i| i as u32))
                     .collect();
                 f.user_text = a.user_strings.clone();
+            }
+            // A type filter's report looks the objects up by name, and dimensions, dots and
+            // hatches mostly have none.
+            if sel::is_type_filter(command) {
+                f.name = o.id_string();
             }
             f.fingerprint = match command {
                 sel::SELECT_ID => Some(o.id_string()),
@@ -532,7 +548,7 @@ impl App {
         names
     }
 
-    /// Flags the rows the host-matched filters (#1688-#1693) select.
+    /// Flags the rows the host-matched filters (#1688-#1693, #1733-#1735) select.
     ///
     /// * SelDimLinear takes aligned and rotated dimensions; SelDimRadial radius and
     ///   diameter ones. Ordinate dimensions are none of the four.
@@ -569,6 +585,7 @@ impl App {
         };
         let tolerance = self.model_tolerance();
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
+        let class_of = |id| Some(doc?.object(id)?.geometry.class.as_str());
         let mut unread = 0;
         for (f, o) in facts.iter_mut().zip(&self.scene.doc.objects) {
             if f.flags & sel::OBJECT_LOCKED != 0 {
@@ -596,6 +613,11 @@ impl App {
                     .and_then(|d| d.annotation_info(id).ok())
                     .is_some_and(|a| Some(a.dim_style) == style),
                 (sel::SELECT_ANNOTATION_STYLE, _) => false,
+                (sel::SELECT_DIMENSIONS..=sel::SELECT_HATCHES, _) => {
+                    class_of(id).is_some_and(|c| drafting_class(command, c))
+                }
+                // A text dot has no annotation facts, and is none of the kinds below.
+                (_, Geometry::Annotation { .. }) if class_of(id) == Some("ON_TextDot") => false,
                 (_, Geometry::Annotation { .. }) => match doc.map(|d| d.annotation_info(id)) {
                     Some(Ok(a)) => matches!(
                         (command, a.kind),
@@ -619,6 +641,10 @@ impl App {
             };
             if found {
                 f.flags |= sel::OBJECT_MATCHED;
+                // A hatch is drawn as a face, but the report must not call it a surface.
+                if command == sel::SELECT_HATCHES {
+                    f.kind = sel::OBJECT_OTHER;
+                }
             }
         }
         if unread > 0 {
@@ -632,7 +658,7 @@ impl App {
     /// Runs the policy over the fact rows and applies its rows.
     pub(super) fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
         let (mut facts, table, before) = self.selc_facts(command);
-        if host_matched(command) {
+        if sel::is_host_matched(command) {
             if let Err(e) = self.selc_match(command, args, &mut facts) {
                 self.hud.cmd.message(e);
                 self.sync();
@@ -768,6 +794,115 @@ mod tests {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
             assert!(crate::commands::refusal(&n.to_lowercase()).is_none(), "{n}");
         }
+    }
+
+    /// Four dimensions of different kinds, a text, two dots, a hatch, a curve and a point; the
+    /// ids by kind.
+    fn drafted() -> (App, [Vec<u32>; 3]) {
+        let mut a = app();
+        let mut ids = [Vec::new(), Vec::new(), Vec::new()];
+        for made in [
+            "DimAligned\n0,0,0\n3,4,0\n0,5,0\n",
+            "DimRotated\n30\n0,0,0\n3,0,0\n1,1,0\n",
+            "DimOrdinate\n1,1,0\n2,3,0\n",
+        ] {
+            typed(&mut a, made);
+            ids[0].push(newest(&a));
+        }
+        typed(&mut a, "Circle\n10,0,0\n2\n");
+        let circle = newest(&a);
+        a.scene.selected = vec![circle];
+        typed(&mut a, "DimRadius\n14,0,0\n");
+        ids[0].push(newest(&a));
+        a.scene.selected = vec![circle];
+        typed(&mut a, "Hatch\n\n");
+        ids[2].push(newest(&a));
+        typed(&mut a, "Point\n5,5,0\n");
+        typed(&mut a, "Text\n0,9,0\nNote\n");
+        for x in [1.0, 2.0] {
+            let auth = a.history.authority.as_mut().unwrap();
+            auth.step("Dot", |tx| tx.add_text_dot([x, 8.0, 0.0], "Dot"))
+                .unwrap();
+            a.refreshed();
+            ids[1].push(newest(&a));
+        }
+        a.scene.selected.clear();
+        (a, ids)
+    }
+
+    /// #1733, #1734, #1735: each command takes its own kind and leaves the curve, the point,
+    /// the text and the other kinds; the selection stays and there is no Undo step.
+    #[test]
+    fn dimensions_dots_and_hatches_are_selected_by_kind() {
+        let (mut a, ids) = drafted();
+        assert_eq!(ids.each_ref().map(Vec::len), [4, 2, 1]);
+        let before = undos(&a);
+        for (k, name, said) in [
+            (0, "SelDim\n", "4 objects added to selection."),
+            (1, "SelDot\n", "2 objects added to selection."),
+            (2, "SelHatch\n", "1 object added to selection."),
+        ] {
+            assert_eq!(run(&mut a, name), ids[k], "{name}{}", last(&a));
+            assert_eq!(last(&a), said, "{name}");
+            typed(&mut a, name);
+            assert_eq!(last(&a), "No objects added to selection.");
+        }
+        // One dot and the hatch are selected: only the other dot is new.
+        a.scene.selected = vec![ids[1][0], ids[2][0]];
+        typed(&mut a, "SelDot\n");
+        assert_eq!(last(&a), "1 object added to selection.");
+        let mut all = [ids[1].clone(), ids[2].clone()].concat();
+        all.sort_unstable();
+        assert_eq!(a.scene.selected, all, "the hatch stays selected");
+        assert_eq!(undos(&a), before, "a selection is no Undo step");
+        assert!(a.selc.is_none(), "nothing is asked");
+    }
+
+    /// Locked and hidden ones are left alone, and with none left the command says so.
+    #[test]
+    fn locked_and_hidden_dimensions_dots_and_hatches_are_left_alone() {
+        let (mut a, ids) = drafted();
+        a.scene.selected = vec![ids[0][0], ids[1][0], ids[2][0]];
+        typed(&mut a, "Lock\n");
+        a.scene.selected = vec![ids[0][1], ids[1][1]];
+        typed(&mut a, "Hide\n");
+        for (name, said) in [
+            ("SelDim\n", "2 objects added to selection."),
+            ("SelDot\n", "No objects added to selection."),
+            ("SelHatch\n", "No objects added to selection."),
+        ] {
+            run(&mut a, name);
+            assert_eq!(last(&a), said, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_text_a_leader_and_a_centre_mark_are_no_dimension() {
+        for class in ["ON_Text", "ON_Leader", "ON_Centermark", "ON_NurbsCurve"] {
+            for command in sel::SELECT_DIMENSIONS..=sel::SELECT_HATCHES {
+                assert!(!drafting_class(command, class), "{class}");
+            }
+        }
+        for class in [
+            "ON_DimLinear",
+            "ON_DimAngular",
+            "ON_DimRadial",
+            "ON_DimOrdinate",
+        ] {
+            assert!(drafting_class(sel::SELECT_DIMENSIONS, class), "{class}");
+        }
+    }
+
+    /// SelLeader and the filters like it do not call a text dot unreadable.
+    #[test]
+    fn a_text_dot_is_not_told_as_unreadable() {
+        let (mut a, _) = drafted();
+        assert_eq!(run(&mut a, "SelLeader\n"), Vec::<u32>::new());
+        let said = a.hud.cmd.transcript();
+        assert!(
+            !said.iter().any(|l| l.contains("could not be read")),
+            "{said:?}"
+        );
     }
 
     #[test]

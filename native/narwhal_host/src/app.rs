@@ -1377,6 +1377,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowPt",
     "InvertPt",
     "SelControls",
+    // SelDim, SelDot, SelHatch (#1733-#1735): `selcmds`.
+    "SelDim",
+    "SelDot",
+    "SelHatch",
     "SelWindow",
     "SelCrossing",
     "SelVisible",
@@ -1739,6 +1743,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "showpt",
     "invertpt",
     "selcontrols",
+    "seldim",
+    "seldot",
+    "selhatch",
     "selopenmesh",
     "selclosedmesh",
     // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): `select_region`.
