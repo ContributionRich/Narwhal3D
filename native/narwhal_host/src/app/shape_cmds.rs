@@ -961,6 +961,7 @@ impl App {
                 super::crv_along::options(&self.shapec_sticky.along)
             ),
             ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
+            ("Patch", Stage::Solid) => super::patch::START_PROMPT.to_string(),
             (n, Stage::Solid) if hole_cmd(n) => "Select the solid with the hole".to_string(),
             (n, Stage::Hole) => super::move_hole::prompt(n, &r.hole),
             (n, Stage::Srf) => super::srf_fillet::prompt(n, r.srf.len(), &self.shapec_sticky.srf),
@@ -1324,9 +1325,16 @@ impl App {
                     let picked = r.picked.clone();
                     return self.shapec_line_through(picked);
                 }
+                if name == "Patch" && self.shapec_sticky.patch.start {
+                    // StartingSurface=Yes: the starting surface is picked on its own.
+                    r.stage = Stage::Solid;
+                    self.scene.selected.clear();
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if name == "Patch" {
                     let picked = r.picked.clone();
-                    return self.patch_run(picked);
+                    return self.patch_run(picked, None);
                 }
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
@@ -1530,6 +1538,7 @@ impl App {
                     super::fin::flow_input(&mut flow, word, point, &mut self.shapec_sticky.fin);
                 self.fin_act(flow, act)
             }
+            Stage::Solid if name == "Patch" => self.patch_start_typed(word),
             Stage::Solid => {
                 self.hud.cmd.message(format!("{name}: pick the solid"));
                 self.shapec_ask();
@@ -1640,6 +1649,10 @@ impl App {
                     }
                     if r.name == "ExtrudeCrvAlongCrv" {
                         return self.crv_along_path(id, Some((x, y)));
+                    }
+                    if r.name == "Patch" {
+                        let picked = r.picked.clone();
+                        return self.patch_run(picked, Some(id));
                     }
                     if matches!(
                         r.name,

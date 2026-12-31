@@ -24,6 +24,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **ArrayCrvOnSrf:** a path curve clicked nearer its end starts the copies at that end.
 - **EndBulge:** `Continuity1` and `Continuity2` set the continuity at each end separately (typing `Continuity` sets both).
 - **MeshSplit:** lines and polylines cut meshes, extruded along the construction plane's Z; curved cutting curves still refuse by name.
+- **PlanarDifference / PlanarIntersection:** now work on planar surfaces as well as closed curves, giving exact planar faces; results take the first object's layer, colour and other attributes. Surfaces with holes and curve/surface mixes are refused by name.
+- **Patch:** meshes are patched through their vertices; `StartingSurface=Yes` asks for the starting surface on its own and `DeleteInput=Yes` deletes it; `Stiffness` accepts values above 1 (stiffer, flatter), with the deviation still reported.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **Draw order:** BringToFront, SendToBack, BringForward, SendBackward and ClearDrawOrder for curves, hatches and annotations; the order is saved with the file.
 - **RebuildEdges (native host):** edges of surfaces and polysurfaces that are farther than the tolerance from their faces get new curves from the trims of those faces: exact on planes and along u or v, else approximate and named so. Surfaces and all other edges stay as they are, and every run is one Undo step.

@@ -49,9 +49,14 @@ std::vector<double> patch_basis(const std::vector<double>& k, const int n, const
   return b;
 }
 
-// Least-squares poles c (n of them) minimising sum |sum_k B[s][k] c[k] - y[s]|^2.
+// Least-squares poles c (n of them) minimising sum |sum_k B[s][k] c[k] - y[s]|^2, plus
+// (stiffness > 1) a bending penalty on the poles' second differences: Stiffness, OURS
+// mapping of the reference's "how much the best fit deforms" (1 = no penalty; the weight
+// grows with stiffness - 1 relative to the fit's own scale, so very large values approach
+// the straightest surface the boundary allows). The deviation is measured afterwards.
 std::vector<gp_XYZ> patch_lsq(const std::vector<std::vector<double>>& basis,
-                              const std::vector<gp_XYZ>& y, const int n) {
+                              const std::vector<gp_XYZ>& y, const int n,
+                              const double stiffness) {
   math_Matrix a(1, n, 1, n, 0.0);
   math_Vector bx(1, n, 0.0), by(1, n, 0.0), bz(1, n, 0.0);
   for (std::size_t s = 0; s < basis.size(); ++s) {
@@ -62,6 +67,18 @@ std::vector<gp_XYZ> patch_lsq(const std::vector<std::vector<double>>& basis,
       by(i + 1) += wi * y[s].Y();
       bz(i + 1) += wi * y[s].Z();
       for (int j = 0; j < n; ++j) a(i + 1, j + 1) += wi * basis[s][static_cast<std::size_t>(j)];
+    }
+  }
+  if (stiffness > 1.0 && n >= 3) {
+    double trace = 0.0;
+    for (int i = 1; i <= n; ++i) trace += a(i, i);
+    const double lambda = 0.05 * (stiffness - 1.0) * trace / n;
+    for (int i = 0; i + 2 < n; ++i) {
+      const int idx[3] = {i + 1, i + 2, i + 3};
+      const double d[3] = {1.0, -2.0, 1.0};
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) a(idx[r], idx[c]) += lambda * d[r] * d[c];
+      }
     }
   }
   math_Gauss g(a);
@@ -137,9 +154,10 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     void* const context, const std::size_t curve_count, const std::size_t surface_count,
     const std::uint32_t has_start, const double* const points, const std::size_t point_count,
     const std::uint32_t spans_u, const std::uint32_t spans_v, const std::uint32_t flags,
-    const double tolerance, double* const report) noexcept {
+    const double tolerance, const double stiffness, double* const report) noexcept {
   if (report == nullptr || (point_count != 0 && points == nullptr) || spans_u < 1 ||
-      spans_v < 1 || spans_u > 100 || spans_v > 100 || !(tolerance > 0.0)) {
+      spans_v < 1 || spans_u > 100 || spans_v > 100 || !(tolerance > 0.0) ||
+      !(stiffness >= 1.0) || !std::isfinite(stiffness)) {
     return kInvalidArgument;
   }
   return surface_guard(context, [&](RecipeReplay& replay) {
@@ -226,12 +244,12 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     }
     // Columns first: for each sample row i, fit nv poles along v.
     std::vector<std::vector<gp_XYZ>> r(mu);
-    for (int i = 0; i < mu; ++i) r[i] = patch_lsq(bv, q[i], nv);
+    for (int i = 0; i < mu; ++i) r[i] = patch_lsq(bv, q[i], nv, stiffness);
     TColgp_Array2OfPnt poles(1, nu, 1, nv);
     for (int j = 0; j < nv; ++j) {
       std::vector<gp_XYZ> column(mu);
       for (int i = 0; i < mu; ++i) column[i] = r[i][j];
-      const std::vector<gp_XYZ> c = patch_lsq(bu, column, nu);
+      const std::vector<gp_XYZ> c = patch_lsq(bu, column, nu, stiffness);
       for (int i = 0; i < nu; ++i) poles(i + 1, j + 1) = gp_Pnt(c[i]);
     }
     const auto knots = [](const std::uint32_t spans, NCollection_Array1<double>& k,

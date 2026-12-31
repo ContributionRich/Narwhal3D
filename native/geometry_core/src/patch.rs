@@ -24,6 +24,7 @@ extern "C" {
         spans_v: u32,
         flags: u32,
         tolerance: f64,
+        stiffness: f64,
         report: *mut f64,
     ) -> i32;
 }
@@ -75,6 +76,13 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(refuse("the patch tolerance must be positive"));
     }
+    let stiffness = input
+        .get("stiffness")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0);
+    if !(stiffness >= 1.0 && stiffness.is_finite()) {
+        return Err(refuse("the patch stiffness must be a number of at least 1"));
+    }
     if curves.is_empty() && surfaces.is_empty() && points.len() < 9 {
         return Err(refuse(
             "a patch needs at least one curve or surface edge, or three points",
@@ -104,6 +112,7 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
             sv,
             flags,
             tol,
+            stiffness,
             report.as_mut_ptr(),
         )
     };
@@ -217,6 +226,35 @@ mod tests {
         assert_eq!((r[3], r[4]), (10.0, 10.0), "spans {r:?}");
         assert_eq!(r[5], 1.0, "trimmed {r:?}");
         assert_eq!(r[7], 5.0);
+    }
+
+    /// Stiffness > 1 bends the fit less: with the centre point raised 1.5 off the saddle
+    /// (the boundary's own bilinear surface has no bending), a stiffer patch stays nearer
+    /// the saddle, so it passes FARTHER from the point -- measured, and reported.
+    #[test]
+    fn stiffness_bends_less_and_reports_the_deviation() {
+        let at = |s: f64| {
+            let mut v = saddle();
+            v["points"] = json!([[5.0, 5.0, 4.0]]);
+            v["stiffness"] = json!(s);
+            let (bytes, r) = patch(v.to_string().as_bytes()).unwrap();
+            assert_eq!(faces(&bytes), 1);
+            r
+        };
+        let (soft, stiff, very) = (at(1.0), at(50.0), at(5000.0));
+        assert!(soft[1] < 1e-2, "Stiffness=1 meets the point: {}", soft[1]);
+        assert!(
+            stiff[1] > 10.0 * soft[1].max(1e-4),
+            "{} vs {}",
+            stiff[1],
+            soft[1]
+        );
+        assert!(very[1] > stiff[1], "{} vs {}", very[1], stiff[1]);
+        assert!(very[1] < 1.5 + 1e-3, "never past the saddle: {}", very[1]);
+        let mut v = saddle();
+        v["stiffness"] = json!(0.5);
+        let e = patch(v.to_string().as_bytes()).unwrap_err();
+        assert!(e.detail.contains("stiffness"), "{}", e.detail);
     }
 
     #[test]
