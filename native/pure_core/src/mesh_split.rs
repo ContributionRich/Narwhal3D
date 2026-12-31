@@ -21,6 +21,8 @@ use std::collections::HashMap;
 pub struct Piece {
     pub vertices: Vec<P3>,
     pub triangles: Vec<Tri>,
+    /// Which triangle of the mesh each of `triangles` is a part of.
+    pub sources: Vec<u32>,
 }
 
 /// A stretch of the cut: an edge of the pieces that lies on cutter `by`.
@@ -35,6 +37,8 @@ pub struct Cut {
 pub struct Split {
     pub pieces: Vec<Piece>,
     pub cuts: Vec<Cut>,
+    /// Places nearer than this are one corner.
+    pub round: f64,
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -582,6 +586,7 @@ pub fn split_and_cuts(v: &[P3], tris: &[Tri], cutters: &[(Vec<P3>, Vec<Tri>)]) -
                 Piece {
                     vertices: Vec::new(),
                     triangles: Vec::new(),
+                    sources: Vec::new(),
                 },
                 HashMap::new(),
             ));
@@ -598,6 +603,7 @@ pub fn split_and_cuts(v: &[P3], tris: &[Tri], cutters: &[(Vec<P3>, Vec<Tri>)]) -
                 })
             });
             piece.triangles.push(tri);
+            piece.sources.push(s.orig as u32);
         }
     }
     // Each stretch once: the triangles on both sides of it have it.
@@ -617,7 +623,159 @@ pub fn split_and_cuts(v: &[P3], tris: &[Tri], cutters: &[(Vec<P3>, Vec<Tri>)]) -
     Some(Split {
         pieces: pieces.into_iter().map(|p| p.0).collect(),
         cuts,
+        round,
     })
+}
+
+/// A vertex [`trim`] adds: inside or on the side of a triangle of the mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added {
+    pub point: P3,
+    /// Vertices of the mesh, and the share each has in `point` (0 to 1, together 1).
+    pub corners: Tri,
+    pub shares: [f64; 3],
+}
+
+/// What [`trim`] leaves of a mesh: faces on its own vertices and, after them, on `added`.
+/// A triangle repeats its last index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trimmed {
+    pub added: Vec<Added>,
+    pub faces: Vec<[u32; 4]>,
+}
+
+/// MeshTrim (#1744): the mesh `v`, `faces` without piece `gone` of `split`, which cut its
+/// triangles (a quad is two, from its first corner). None when nothing would go or stay.
+///
+/// Only the faces the piece takes a part of are cut. The others keep their corners, also
+/// where a cutter crosses them, unless a new vertex lies on one of their sides: there the
+/// face is divided, so that no slit opens. Faces that share no vertices (an unwelded edge)
+/// share no new one either.
+pub fn trim(v: &[P3], faces: &[[u32; 4]], split: &Split, gone: usize) -> Option<Trimmed> {
+    let mut tris: Vec<(Tri, usize)> = Vec::with_capacity(2 * faces.len());
+    for (k, f) in faces.iter().enumerate() {
+        tris.push(([f[0], f[1], f[2]], k));
+        if f[2] != f[3] {
+            tris.push(([f[0], f[2], f[3]], k));
+        }
+    }
+    let mut touched = vec![false; faces.len()];
+    for s in &split.pieces.get(gone)?.sources {
+        touched[tris.get(*s as usize)?.1] = true;
+    }
+    // What stays, face by face: its corners and the triangle it is a part of.
+    let mut kept: Vec<Vec<([P3; 3], usize)>> = vec![Vec::new(); faces.len()];
+    for (k, (t, face)) in tris.iter().enumerate() {
+        if !touched[*face] {
+            let [Some(a), Some(b), Some(c)] = t.map(|i| v.get(i as usize).copied()) else {
+                return None;
+            };
+            kept[*face].push(([a, b, c], k));
+        }
+    }
+    for (_, piece) in split.pieces.iter().enumerate().filter(|(k, _)| *k != gone) {
+        for (t, s) in piece.triangles.iter().zip(&piece.sources) {
+            let (s, face) = (*s as usize, tris.get(*s as usize)?.1);
+            if touched[face] {
+                kept[face].push((t.map(|i| piece.vertices[i as usize]), s));
+            }
+        }
+    }
+    if !touched.contains(&true) || kept.iter().all(|k| k.is_empty()) {
+        return None;
+    }
+    // Faces sharing a corner are the candidates for sharing a side.
+    let mut by_corner: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
+    // Vertices joined by faces.
+    let mut parent: Vec<usize> = (0..v.len()).collect();
+    for (k, f) in faces.iter().enumerate() {
+        for &i in f {
+            by_corner
+                .entry(key(*v.get(i as usize)?))
+                .or_default()
+                .push(k);
+            let (a, b) = (
+                find(&mut parent, f[0] as usize),
+                find(&mut parent, i as usize),
+            );
+            parent[a.max(b)] = a.min(b);
+        }
+    }
+    let round = split.round;
+    let mut out = Trimmed {
+        added: Vec::new(),
+        faces: Vec::with_capacity(faces.len()),
+    };
+    let mut at: HashMap<(usize, [u64; 3]), u32> = HashMap::new();
+    for (k, f) in faces.iter().enumerate() {
+        let mut near: Vec<usize> = f
+            .iter()
+            .flat_map(|&i| by_corner[&key(v[i as usize])].iter().copied())
+            .filter(|&n| touched[n] && !kept[n].is_empty())
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        let mut parts = Vec::new();
+        for (p, s) in &kept[k] {
+            let mut on = [Vec::new(), Vec::new(), Vec::new()];
+            for q in near.iter().flat_map(|n| &kept[*n]).flat_map(|t| t.0) {
+                if p.iter().any(|c| dist(*c, q) <= round) {
+                    continue;
+                }
+                for (e, on) in on.iter_mut().enumerate() {
+                    let (a, b) = (p[e], p[(e + 1) % 3]);
+                    if dist(closest_on_triangle(q, a, b, b), q) <= round
+                        && !on.iter().any(|o| dist(*o, q) <= round)
+                    {
+                        on.push(q);
+                    }
+                }
+            }
+            let mut divided = Vec::new();
+            divide(*p, on, &mut divided);
+            parts.extend(divided.into_iter().map(|p| (p, *s)));
+        }
+        if !touched[k] && parts.len() == kept[k].len() {
+            out.faces.push(*f);
+            continue;
+        }
+        for (p, s) in parts {
+            let t = tris[s].0;
+            let c = t.map(|i| v[i as usize]);
+            let tri = p.map(|q| {
+                if let Some(e) = (0..3).find(|e| dist(c[*e], q) <= round) {
+                    return t[e];
+                }
+                let group = find(&mut parent, t[0] as usize);
+                *at.entry((group, key(q))).or_insert_with(|| {
+                    out.added.push(Added {
+                        point: q,
+                        corners: t,
+                        shares: shares(c, q),
+                    });
+                    (v.len() + out.added.len() - 1) as u32
+                })
+            });
+            // A needle no wider than rounding is no face.
+            if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
+                out.faces.push([tri[0], tri[1], tri[2], tri[2]]);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The share of each corner of `c` in the place `q` in its plane.
+fn shares(c: [P3; 3], q: P3) -> [f64; 3] {
+    let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+    let part = |a: P3, b: P3| dot(cross(sub(a, q), sub(b, q)), n).max(0.0);
+    let w = [part(c[1], c[2]), part(c[2], c[0]), part(c[0], c[1])];
+    let sum = w[0] + w[1] + w[2];
+    if sum > 0.0 {
+        w.map(|x| x / sum)
+    } else {
+        [1.0, 0.0, 0.0]
+    }
 }
 
 /// A curve as a cutter: the wall it sweeps along the view, and how far, across the view,

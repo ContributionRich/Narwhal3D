@@ -1,10 +1,12 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Acceptance tests for PolylineOnMesh (`mesh_path`, #1648) and MeshSplit (`mesh_split`,
-//! #1654).
+//! Acceptance tests for PolylineOnMesh (`mesh_path`, #1648), MeshSplit (#1654) and
+//! MeshTrim (#1744), both `mesh_split`.
 use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::mesh_path::{closest_point, polyline_on_mesh, PathRefused, Tri, P3};
-use narwhal_pure_core::mesh_split::{area, split, split_and_cuts, wall, Piece};
+use narwhal_pure_core::mesh_split::{
+    area, split, split_and_cuts, trim, wall, Piece, Split, Trimmed,
+};
 use narwhal_pure_core::nearest::Nurbs;
 
 /// A box [0,2]x[0,3]x[0,1] meshed as openNURBS stores MeshBox: each side its own four
@@ -410,4 +412,135 @@ fn split_by_chords_of_very_different_length_leaves_no_crumbs() {
         .map(|p| area(&p.vertices, &p.triangles))
         .fold(0.0, f64::max);
     assert!((left - twice / 2.0).abs() < 1e-9, "{left} {twice}");
+}
+
+/// A 4 x 3 sheet of unit squares in z = 0, four corners a face: vertex x + 5 y.
+fn squares() -> (Vec<P3>, Vec<[u32; 4]>) {
+    let v = (0..20)
+        .map(|k| [(k % 5) as f64, (k / 5) as f64, 0.0])
+        .collect();
+    let f = (0..12)
+        .map(|k| {
+            let a = k % 4 + 5 * (k / 4);
+            [a, a + 1, a + 6, a + 5]
+        })
+        .collect();
+    (v, f)
+}
+
+/// The triangles of `f`, a quad from its first corner.
+fn halves(f: &[[u32; 4]]) -> Vec<Tri> {
+    f.iter()
+        .flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]])
+        .filter(|t| t[1] != t[2])
+        .collect()
+}
+
+/// An upright square cutter through x = `at` (axis 0) or y = `at` (axis 1).
+fn upright(axis: usize, at: f64) -> (Vec<P3>, Vec<Tri>) {
+    let v = [[-9., -9.], [9., -9.], [9., 9.], [-9., 9.]].map(|[u, z]| {
+        if axis == 0 {
+            [at, u, z]
+        } else {
+            [u, at, z]
+        }
+    });
+    (v.to_vec(), vec![[0, 1, 2], [0, 2, 3]])
+}
+
+/// The piece that has the place `q`.
+fn piece_at(s: &Split, q: P3) -> usize {
+    let far = |p: &Piece| {
+        closest_point(&p.vertices, &p.triangles, q)
+            .unwrap()
+            .distance
+    };
+    (0..s.pieces.len())
+        .find(|k| far(&s.pieces[*k]) < 1e-9)
+        .expect("a piece")
+}
+
+/// A trimmed mesh as one piece, its new vertices after the mesh's own.
+fn whole(v: &[P3], t: &Trimmed) -> Piece {
+    let mut vertices = v.to_vec();
+    vertices.extend(t.added.iter().map(|a| a.point));
+    let triangles = halves(&t.faces);
+    Piece {
+        vertices,
+        sources: vec![0; triangles.len()],
+        triangles,
+    }
+}
+
+/// #1744: the faces the cut does not take a part of keep their four corners; the others are
+/// cut along the line, each new vertex once and nowhere a slit.
+#[test]
+fn trim_keeps_the_faces_beside_the_cut() {
+    let (v, f) = squares();
+    let s = split_and_cuts(&v, &halves(&f), &[upright(0, 1.5)]).unwrap();
+    let t = trim(&v, &f, &s, piece_at(&s, [0.5, 0.5, 0.0])).unwrap();
+    // The third and the fourth column.
+    let stay: Vec<[u32; 4]> = f.iter().copied().filter(|q| q[0] % 5 >= 2).collect();
+    let quads: Vec<[u32; 4]> = t.faces.iter().copied().filter(|q| q[2] != q[3]).collect();
+    assert_eq!(quads, stay);
+    // On x = 1.5: the four rows of corners, and the diagonal of each of the three squares.
+    assert_eq!(t.added.len(), 7);
+    assert!(t.added.iter().all(|a| (a.point[0] - 1.5).abs() < 1e-12));
+    let left = whole(&v, &t);
+    assert!((area(&left.vertices, &left.triangles) - 7.5).abs() < 1e-9);
+    assert!((open_length(&left) - 11.0).abs() < 1e-9);
+    // The other side is the rest.
+    let t = trim(&v, &f, &s, piece_at(&s, [3.5, 0.5, 0.0])).unwrap();
+    let left = whole(&v, &t);
+    assert!((area(&left.vertices, &left.triangles) - 4.5).abs() < 1e-9);
+}
+
+/// Two cutters and one corner deleted: what they draw on the rest leaves no mark on it but
+/// where a new vertex lies on the side of a face.
+#[test]
+fn trim_cuts_no_face_the_part_does_not_touch() {
+    let (v, f) = squares();
+    let cutters = [upright(0, 1.5), upright(1, 1.5)];
+    let s = split_and_cuts(&v, &halves(&f), &cutters).unwrap();
+    assert_eq!(s.pieces.len(), 4);
+    let t = trim(&v, &f, &s, piece_at(&s, [0.5, 0.5, 0.0])).unwrap();
+    let left = whole(&v, &t);
+    assert!((area(&left.vertices, &left.triangles) - 9.75).abs() < 1e-9);
+    // One mesh around the missing corner: its outline and no slit.
+    assert!((open_length(&left) - 14.0).abs() < 1e-9);
+    // Four squares lose a part or all, two more have a new vertex on a side.
+    let quads = t.faces.iter().filter(|q| q[2] != q[3]).count();
+    assert_eq!(quads, 6);
+}
+
+/// A new vertex says where it lies in the face it came from.
+#[test]
+fn trim_places_new_vertices_in_their_faces() {
+    let (v, f) = squares();
+    let s = split_and_cuts(&v, &halves(&f), &[upright(0, 1.25)]).unwrap();
+    let t = trim(&v, &f, &s, piece_at(&s, [0.5, 0.5, 0.0])).unwrap();
+    assert!(!t.added.is_empty());
+    for a in &t.added {
+        assert!((a.shares.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        for (k, at) in a.point.iter().enumerate() {
+            let mixed: f64 = (0..3)
+                .map(|c| a.shares[c] * v[a.corners[c] as usize][k])
+                .sum();
+            assert!((mixed - at).abs() < 1e-12, "{a:?}");
+        }
+    }
+}
+
+/// The sides of a box that share no vertices share no new ones: 2 on the edges and 1 on the
+/// diagonal of each of the four sides the plane cuts.
+#[test]
+fn trim_keeps_unwelded_sides_apart() {
+    let (v, t) = mesh_box();
+    let f: Vec<[u32; 4]> = t.iter().map(|t| [t[0], t[1], t[2], t[2]]).collect();
+    let s = split_and_cuts(&v, &t, &[upright(0, 0.5)]).unwrap();
+    let t = trim(&v, &f, &s, piece_at(&s, [0.0, 1.0, 0.5])).unwrap();
+    assert_eq!(t.added.len(), 12);
+    let left = whole(&v, &t);
+    // 1.5 of the 2 along x: two sides 1.5 x 3, two 1.5 x 1 and the end 3 x 1.
+    assert!((area(&left.vertices, &left.triangles) - 15.0).abs() < 1e-9);
 }

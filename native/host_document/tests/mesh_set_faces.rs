@@ -69,6 +69,8 @@ fn a_mesh_with_ngons_is_refused() {
     let (doc, id) = with(testing::mesh_with_normals(&square, &[0, 1, 2, 3], &[0, 1]).unwrap());
     let e = doc.mesh_archive_with_faces(id, &FACES[..1]).unwrap_err();
     assert!(e.message().contains("n-gons"), "{}", e.message());
+    let e = (doc.mesh_archive_cut(id, &[], &[], &[], &FACES)).unwrap_err();
+    assert!(e.message().contains("n-gons"), "{}", e.message());
 }
 
 #[test]
@@ -94,4 +96,65 @@ fn rebuilt_normals_follow_the_faces_and_nothing_else_moves() {
     // A mesh stored with no normals gains them.
     let (d3, id3) = with(square);
     assert!(d3.mesh_archive_with_rebuilt_normals(id3).unwrap().is_some());
+}
+
+/// MeshTrim (#1744): a new vertex has the normal, colour and texture coordinate of the three
+/// it lies between, in its shares; vertices no face uses go with their data.
+#[test]
+fn a_cut_mesh_mixes_the_data_of_its_new_vertices() {
+    if !require_opennurbs() {
+        return;
+    }
+    let points = [[0., 0., 0.], [3., 0., 0.], [3., 3., 0.], [0., 3., 0.]];
+    let bytes = build::mesh(&points, &[[0, 1, 2, 3]]).unwrap();
+    let normals = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 0.]];
+    let bytes = testing::mesh_set_normals(&bytes, &normals).unwrap();
+    let bytes = testing::mesh_painted(&bytes).unwrap();
+    let (doc, id) = with(bytes);
+    let third = 1.0 / 3.0;
+    // On the side 0 3 at two thirds, and in the middle between 1 and 3.
+    let out = doc
+        .mesh_archive_cut(
+            id,
+            &[[0, 3, 1], [1, 3, 2]],
+            &[[third, 2.0 * third, 0.0], [0.5, 0.5, 0.0]],
+            &[[0., 2., 0.], [1.5, 1.5, 0.]],
+            &[[0, 1, 5, 5], [0, 5, 4, 4]],
+        )
+        .unwrap();
+    let (reds, coordinates) = testing::mesh_paint(&out).unwrap();
+    assert_eq!(reds, [0, 1, 2, 2]);
+    // Vertex i has (i, 2 i), and both new ones come to (2, 4).
+    assert_eq!(coordinates, [0, 0, 1, 2, 2, 4, 2, 4]);
+    let n = testing::mesh_normals(&out).unwrap().vertices;
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for (got, want) in n
+        .iter()
+        .zip([normals[0], normals[1], [1., 0., 0.], [half, half, 0.]])
+    {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "{n:?}");
+        }
+    }
+    let (doc, id) = with(out);
+    let (v, f) = doc.mesh_faces(id).unwrap();
+    assert_eq!(v, [points[0], points[1], [0., 2., 0.], [1.5, 1.5, 0.]]);
+    assert_eq!(f, [[0, 1, 3, 3], [0, 3, 2, 2]]);
+}
+
+#[test]
+fn a_cut_mesh_refuses_vertices_that_lie_nowhere() {
+    if !require_opennurbs() {
+        return;
+    }
+    let points = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]];
+    let (doc, id) = with(build::mesh(&points, &[[0, 1, 2, 2]]).unwrap());
+    let cut = |corners: [u32; 3], shares: [f64; 3], x: f64| {
+        doc.mesh_archive_cut(id, &[corners], &[shares], &[[x, 0., 0.]], &[[0, 3, 2, 2]])
+    };
+    assert!(cut([0, 1, 2], [0.5, 0.5, 0.0], 0.5).is_ok());
+    assert!(cut([0, 1, 3], [0.5, 0.5, 0.0], 0.5).is_err());
+    assert!(cut([0, 1, 2], [0.5, 0.4, 0.0], 0.5).is_err());
+    assert!(cut([0, 1, 2], [1.5, -0.5, 0.0], 0.5).is_err());
+    assert!(cut([0, 1, 2], [0.5, 0.5, 0.0], f64::NAN).is_err());
 }

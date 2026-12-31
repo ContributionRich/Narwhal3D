@@ -28,16 +28,16 @@
 use super::*;
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::mesh_path::{polyline_on_mesh, PathRefused};
-use narwhal_pure_core::mesh_split::{split_and_cuts, wall, Cut};
+use narwhal_pure_core::mesh_split::{split_and_cuts, wall, Cut, Split};
 use narwhal_pure_core::nearest::{closest_on_nurbs_surface, Nurbs};
 
 const POLY: &str = "PolylineOnMesh";
 const SPLIT: &str = "MeshSplit";
 
-type Tri = [u32; 3];
+pub(super) type Tri = [u32; 3];
 
 /// What a chosen object cuts with.
-enum Cutter {
+pub(super) enum Cutter {
     Mesh(Vec<P3>, Vec<Tri>),
     Curve(crate::document::NurbsCurve),
     /// A render mesh, and what it stands for.
@@ -45,7 +45,7 @@ enum Cutter {
 }
 
 /// The exact geometry behind a render mesh, to measure a cut against.
-enum Exact {
+pub(super) enum Exact {
     Solid(crate::exact::Source),
     Face(Box<crate::document::NurbsSurface>),
 }
@@ -154,7 +154,7 @@ fn path_refused(e: PathRefused) -> &'static str {
 
 impl App {
     /// The mesh's vertices and triangles, or why the object is not one.
-    fn mesh_of(&self, id: hd::Id) -> Result<(Vec<P3>, Vec<Tri>), String> {
+    pub(super) fn mesh_of(&self, id: hd::Id) -> Result<(Vec<P3>, Vec<Tri>), String> {
         let name = self.label_of(id);
         match self.geometry_of(id) {
             Some(Geometry::Mesh { .. }) => {}
@@ -345,7 +345,7 @@ impl App {
     }
 
     /// What object `id` cuts with, or why it cannot.
-    fn cutter_of(&self, id: hd::Id) -> Result<Cutter, String> {
+    pub(super) fn cutter_of(&self, id: hd::Id) -> Result<Cutter, String> {
         let name = self.label_of(id);
         let g = self
             .geometry_of(id)
@@ -403,6 +403,44 @@ impl App {
         Ok(Cutter::Surface(v, t, exact))
     }
 
+    /// The direction the curves among `cutters` cut along.
+    pub(super) fn cut_along(&self, cutters: &[(hd::Id, Cutter)]) -> Result<P3, String> {
+        match cutters.iter().any(|(_, c)| matches!(c, Cutter::Curve(_))) {
+            true => self.cut_direction(),
+            false => Ok([0.0; 3]),
+        }
+    }
+
+    /// A line for each cutter whose cut is not exact, for command `name`: the route and its
+    /// distance `away`, on a mesh of this `size`.
+    pub(super) fn cut_notes(
+        &self,
+        name: &str,
+        cutters: &[(hd::Id, Cutter)],
+        away: &[f64],
+        size: f64,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        for ((id, cutter), away) in cutters.iter().zip(away) {
+            // Rounding is no approximation.
+            if *away <= 1e-9 * size {
+                continue;
+            }
+            let (label, away) = (self.label_of(*id), py_format_g(*away));
+            lines.push(match cutter {
+                Cutter::Curve(_) => format!(
+                    "{name}: '{label}' cuts along chords (route approx, within {away} of the \
+                     curve as seen in this view)"
+                ),
+                _ => format!(
+                    "{name}: '{label}' cuts through its render mesh (route approx, the cut is \
+                     within {away} of it)"
+                ),
+            });
+        }
+        lines
+    }
+
     fn mesh_split_run(&mut self, cutters: &[(hd::Id, Cutter)]) -> Changed {
         match self.mesh_split_pieces(cutters) {
             Ok((lines, changed)) => self.curve_tool_end(lines.join("\n"), changed),
@@ -417,10 +455,7 @@ impl App {
     ) -> Result<(Vec<String>, bool), String> {
         let targets = self.crv_tool.as_ref().expect("running").set.clone();
         let tolerance = self.model_tolerance();
-        let along = match cutters.iter().any(|(_, c)| matches!(c, Cutter::Curve(_))) {
-            true => self.cut_direction()?,
-            false => [0.0; 3],
-        };
+        let along = self.cut_along(cutters)?;
         // The largest distance of a cut from each cutter, and the size it is judged by.
         let mut away = vec![0.0f64; cutters.len()];
         let mut size = 1.0f64;
@@ -431,40 +466,10 @@ impl App {
         let mut lines = Vec::new();
         for &id in &targets {
             let (v, t) = self.mesh_of(id)?;
-            // A mesh among its own cutters is left out; `mine` keeps which one each is.
-            let mut mine = Vec::new();
-            let mut meshes = Vec::new();
-            for (k, (c, cutter)) in cutters.iter().enumerate() {
-                let (m, off) = match cutter {
-                    _ if *c == id => continue,
-                    Cutter::Mesh(v, t) | Cutter::Surface(v, t, _) => ((v.clone(), t.clone()), 0.0),
-                    Cutter::Curve(c) => {
-                        let curve = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
-                            .ok_or("a cutting curve cannot be evaluated")?;
-                        // A curve seen as a point cuts nothing.
-                        match wall(&curve, along, &v, tolerance) {
-                            Some(w) => ((w.vertices, w.triangles), w.deviation),
-                            None => continue,
-                        }
-                    }
-                };
-                mine.push((k, off));
-                meshes.push(m);
-            }
-            let Some(split) = split_and_cuts(&v, &t, &meshes) else {
+            let Some(split) = cut_mesh(id, (&v, &t), cutters, (along, tolerance), &mut away)?
+            else {
                 continue;
             };
-            for (n, (k, off)) in mine.iter().enumerate() {
-                let cuts: Vec<&Cut> = split.cuts.iter().filter(|c| c.by == n).collect();
-                if cuts.is_empty() {
-                    continue;
-                }
-                let off = match &cutters[*k].1 {
-                    Cutter::Surface(_, _, exact) => exact.away(&cuts, tolerance)?,
-                    _ => *off,
-                };
-                away[*k] = away[*k].max(off);
-            }
             size = v.iter().flatten().fold(size, |m, x| m.max(x.abs()));
             let pieces = split.pieces;
             let name = self.label_of(id);
@@ -497,23 +502,7 @@ impl App {
             let none = "the cutting objects do not split the meshes; nothing changed";
             return Ok((vec![format!("{SPLIT}: {none}")], false));
         }
-        for ((id, cutter), away) in cutters.iter().zip(away) {
-            // Rounding is no approximation.
-            if away <= 1e-9 * size {
-                continue;
-            }
-            let (name, away) = (self.label_of(*id), py_format_g(away));
-            lines.push(match cutter {
-                Cutter::Curve(_) => format!(
-                    "{SPLIT}: '{name}' cuts along chords (route approx, within {away} of the \
-                     curve as seen in this view)"
-                ),
-                _ => format!(
-                    "{SPLIT}: '{name}' cuts through its render mesh (route approx, the cut is \
-                     within {away} of it)"
-                ),
-            });
-        }
+        lines.extend(self.cut_notes(SPLIT, cutters, &away, size));
         let attrs = self.history.named("Mesh", layers);
         self.history.set_new_attrs(attrs, Vec::new());
         if let Some(a) = self.history.authority.as_mut() {
@@ -532,6 +521,53 @@ impl App {
         self.scene.rebuild();
         r.map(|_| (lines, true))
     }
+}
+
+/// The mesh `id` (its vertices and triangles) cut by those of `cutters` that are not itself,
+/// curves along `along`; `away` grows to the largest distance of a cut from each cutter. None
+/// when they do not divide it.
+pub(super) fn cut_mesh(
+    id: hd::Id,
+    (v, t): (&[P3], &[Tri]),
+    cutters: &[(hd::Id, Cutter)],
+    (along, tolerance): (P3, f64),
+    away: &mut [f64],
+) -> Result<Option<Split>, String> {
+    // A mesh among its own cutters is left out; `mine` keeps which one each is.
+    let mut mine = Vec::new();
+    let mut meshes = Vec::new();
+    for (k, (c, cutter)) in cutters.iter().enumerate() {
+        let (m, off) = match cutter {
+            _ if *c == id => continue,
+            Cutter::Mesh(v, t) | Cutter::Surface(v, t, _) => ((v.clone(), t.clone()), 0.0),
+            Cutter::Curve(c) => {
+                let curve = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                    .ok_or("a cutting curve cannot be evaluated")?;
+                // A curve seen as a point cuts nothing.
+                match wall(&curve, along, v, tolerance) {
+                    Some(w) => ((w.vertices, w.triangles), w.deviation),
+                    None => continue,
+                }
+            }
+        };
+        mine.push((k, off));
+        meshes.push(m);
+    }
+    let Some(split) = split_and_cuts(v, t, &meshes) else {
+        return Ok(None);
+    };
+    for (n, (k, off)) in mine.iter().enumerate() {
+        let cuts: Vec<&Cut> = split.cuts.iter().filter(|c| c.by == n).collect();
+        if cuts.is_empty() {
+            continue;
+        }
+        let off = match &cutters[*k].1 {
+            Cutter::Surface(_, _, exact) => exact.away(&cuts, tolerance)?,
+            _ => *off,
+        };
+        away[*k] = away[*k].max(off);
+    }
+    Ok(Some(split))
 }
 
 /// The border of a surface's domain, as trims.

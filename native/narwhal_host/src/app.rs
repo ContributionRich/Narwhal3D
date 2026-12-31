@@ -1543,6 +1543,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
     "PolylineOnMesh",
     "MeshSplit",
+    // MeshTrim (#1744): `mesh_trim`.
+    "MeshTrim",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
     "Repeat",
     "SystemInfo",
@@ -1869,6 +1871,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "weldvertices",
     "polylineonmesh",
     "meshsplit",
+    "meshtrim",
     "repeat",
     "systeminfo",
     "aboutnarwhal3d",

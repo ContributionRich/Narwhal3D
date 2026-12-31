@@ -251,6 +251,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). With mesh vertices Ctrl+Shift picked (click or window), only those weld."),
     ("PolylineOnMesh", "Draw a polyline through points on a mesh; between picks it follows the mesh surface."),
     ("MeshSplit", "Split meshes with cutting meshes, surfaces or curves (curves cut along the view); each piece is its own mesh."),
+    ("MeshTrim", "Trim a mesh with cutting meshes, surfaces or curves (curves cut along the view): the picked part is deleted. DeleteInput=Yes deletes the cutting objects too."),
     ("MeshToNURB", "Make a faceted polysurface of one NURBS surface per face of each selected mesh."),
     ("MeshOutline", "Draw the outline of meshes, surfaces and polysurfaces in the active parallel view as closed polylines on its construction plane."),
     ("MeshTorus", "Draw a closed mesh torus of quads from a base circle and a second circle."),
