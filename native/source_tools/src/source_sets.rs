@@ -595,6 +595,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/mesh_offset.rs",
             "native/pure_core/src/curve_regions.rs",
             "native/pure_core/src/remove_control_point.rs",
+            "native/pure_core/src/dev_loft.rs",
             "native/pure_core/src/ribbon.rs",
             "native/pure_core/src/tangent_pair.rs",
             "native/pure_core/src/tween_surfaces.rs",

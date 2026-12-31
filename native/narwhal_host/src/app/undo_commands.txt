@@ -492,6 +492,7 @@ exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MirrorHole;0,-2,3;;0.
 view PerspectiveAngle 20
 edit RevCloud;0,0,0;4,0,0;4,4,0;0,4,0;
 view Revert
+edit Line;-9,-8,1;-5,-8,1 >> DevLoft;#Line1;#*;
 edit Ribbon;#Line1;Distance=1;-7,-8,0
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.5,-1.5,3;90
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3;;0.5,-2,3;2;

@@ -82,6 +82,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Cylinder", "Draw a cylinder. Center then radius then height."),
     ("Delete", "Delete selected objects."),
     ("DeleteFaces", "Remove the picked faces from meshes and exact polysurfaces; what is left stays exact."),
+    ("DevLoft", "Create a developable surface, one that unrolls flat, between two open rails."),
     ("Diameter", "Report the diameter of a curve (or a round surface) at a picked point."),
     ("DimArea", "Dimension the exact area of a closed planar curve, surface, polysurface or mesh as an annotation at a picked location."),
     ("DimCurveLength", "Dimension the exact length of a curve as text or a leader (Type=Text or Type=Leader)."),

@@ -706,6 +706,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Create Directly or from Curves", "patch", "Patch"),
     ("Surface", "Create Directly or from Curves", "extrudecrvalongcrv", "Extrude Curve Along Curve"),
     ("Surface", "Create Directly or from Curves", "ribbon", "Ribbon"),
+    ("Surface", "Create Directly or from Curves", "devloft", "Developable Loft"),
     ("Surface", "Create Directly or from Curves", "paraboloid", "Paraboloid"),
     ("Surface", "Create Directly or from Curves", "cutplane", "Cut Plane"),
     ("Surface", "Create Directly or from Curves", "srfptgrid", "Surface from Point Grid"),

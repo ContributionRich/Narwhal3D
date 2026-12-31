@@ -168,6 +168,9 @@ mod select_region;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
+// DevLoft (#1720): a child module, so it shares this module's running-tool state.
+#[path = "dev_loft.rs"]
+mod dev_loft;
 // Ribbon (#1459): a child module, so it shares this module's running-tool state.
 #[path = "ribbon.rs"]
 mod ribbon;
@@ -248,6 +251,7 @@ pub(super) enum Kind {
     Stretch,
     PointsFromUV,
     Ribbon,
+    DevLoft,
     SelChain,
     Symmetry,
     ExtendSrf,
@@ -378,6 +382,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
     ("Ribbon", Kind::Ribbon),
+    ("DevLoft", Kind::DevLoft),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
@@ -575,6 +580,8 @@ pub(super) struct Running {
     interp_srf: interp_on_srf::Session,
     /// ExtendCrvOnSrf's option and curves.
     ecos: extend_crv_on_srf::Session,
+    /// DevLoft's options, second rail and result.
+    dev_loft: dev_loft::Session,
     /// Ribbon's options.
     ribbon: ribbon::Session,
     /// SrfPtGrid's counts and options.
@@ -1107,6 +1114,7 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
+            Kind::DevLoft => r.dev_loft.options(),
             Kind::InterpCrvOnSrf => r.interp_srf.options(),
             Kind::ExtendCrvOnSrf => r.ecos.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
@@ -1410,6 +1418,8 @@ impl Kind {
             Kind::Bend => "Select objects to bend:",
             // NEW (OURS prompts, #1459).
             Kind::Ribbon => ribbon::prompt(r),
+            // NEW (OURS prompts, #1720).
+            Kind::DevLoft => r.dev_loft.prompt(r.first.is_some()),
             Kind::Taper if r.first.is_some() => r.taper.prompt(r.points.len()),
             Kind::Taper => "Select objects to taper:",
             Kind::Stretch if r.first.is_some() => stretch::prompt(r.points.len()),
@@ -1729,6 +1739,7 @@ impl App {
             divide_creases: Default::default(),
             select_volume: select_volume::Session::new(kind),
             select_region: Default::default(),
+            dev_loft: Default::default(),
             ribbon: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
@@ -1793,6 +1804,10 @@ impl App {
             Kind::ModifyRadius if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.modify_radius_begin(ids));
+            }
+            Kind::DevLoft if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.dev_loft_objects(&ids));
             }
             Kind::Ribbon if ids.len() == 1 => {
                 self.crv_tool = Some(r);
@@ -2035,6 +2050,7 @@ impl App {
             Some(r) if r.kind == Kind::ExtendSrf => r.first.map_or_else(Vec::new, |id| {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
+            Some(r) if r.kind == Kind::DevLoft => r.dev_loft.wires(),
             Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
             Some(r) if r.kind == Kind::OffsetMultiple => self.offsets_wires(r, cursor),
             _ => Vec::new(),
@@ -2215,6 +2231,9 @@ impl App {
         if matches!(r.kind, Kind::Weight | Kind::MoveUVN) {
             return quiet();
         }
+        if r.kind == Kind::DevLoft && r.dev_loft.ready() {
+            return quiet();
+        }
         if r.kind == Kind::Fair && r.first.is_some() {
             return quiet();
         }
@@ -2327,6 +2346,7 @@ impl App {
             || r.kind == Kind::SelChain
             || r.kind == Kind::Ribbon
             || r.kind == Kind::OffsetMesh
+            || r.kind == Kind::DevLoft
             || r.kind == Kind::RailRevolve
             || r.kind == Kind::AlignProfiles
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
@@ -2657,6 +2677,7 @@ impl App {
             Kind::EndBulge => self.end_bulge_begin(ids),
             Kind::OffsetMultiple => self.offsets_begin(ids),
             Kind::Ribbon => self.ribbon_begin(&ids),
+            Kind::DevLoft => self.dev_loft_objects(&ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::CurveBoolean => self.curve_boolean_objects(&ids),
@@ -2783,6 +2804,9 @@ impl App {
         }
         if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
             return self.ribbon_width(width);
+        }
+        if kind == Kind::DevLoft && r.dev_loft.ready() {
+            return self.dev_loft_input(&text);
         }
         if kind == Kind::PointsFromUV && !r.points_uv.wants_face() {
             return self.points_uv_input(&text);
@@ -3235,6 +3259,10 @@ impl App {
                 }
                 self.ask_curve_tool();
                 quiet()
+            }
+            (Kind::DevLoft, _) => {
+                let opt = opt.to_string();
+                self.dev_loft_option(&opt, value)
             }
             (Kind::Ribbon, _) => {
                 if let Err(e) = r.ribbon.set(opt, value) {
