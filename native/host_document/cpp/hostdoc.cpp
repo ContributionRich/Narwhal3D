@@ -2523,6 +2523,7 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
         model.AddModelComponent(mech, false);
         ON_DimStyle arch(ON_DimStyle::Default); ON_UUID asid = dsid; asid.Data4[7] = 2;
         arch.SetId(asid); arch.SetName(L"Arch"); arch.SetTextHeight(2.0); arch.SetArrowSize(1.5);
+        arch.SetDrawTextMask(true); arch.SetMaskBorder(0.25);
         model.AddModelComponent(arch, false);
         model.m_settings.SetCurrentDimensionStyleId(dsid);
         ON_HatchPattern grid; ON_UUID hpid = ON_nil_uuid; hpid.Data4[6] = 0xAD; hpid.Data4[7] = 1;

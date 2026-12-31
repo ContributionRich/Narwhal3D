@@ -654,6 +654,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "selcircular", "Select with Circle"),
     ("Edit", "Select", "selfence", "Select with Fence"),
     ("Edit", "Select", "lasso", "Select with Lasso"),
+    ("Drafting", "", "textmask", "Text Mask"),
     ("Dimension", "", "hatchscale", "Hatch Scale"),
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),
     ("View", "Camera and Viewports", "shadeselected", "Shade Selected Objects Only"),

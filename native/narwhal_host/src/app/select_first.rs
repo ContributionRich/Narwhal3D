@@ -18,6 +18,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("EditText", "Select text or dimension to edit:"),
     // OURS prompt (#1784).
     ("DimRecenterText", "Select dimensions to recenter text:"),
+    // OURS prompt (#1839).
+    ("TextMask", "Select text or dimensions to mask:"),
     ("ChangeLayer", "Select objects to change layer:"),
     (
         "ChangeToCurrentLayer",

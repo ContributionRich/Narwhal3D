@@ -253,11 +253,13 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
             lines,
             text,
             strokes,
+            mask,
         } => {
             for q in lines
                 .iter_mut()
                 .chain(strokes.iter_mut())
                 .flatten()
+                .chain(mask.iter_mut().flat_map(|m| &mut m.corners))
                 .chain(text.iter_mut().map(|t| &mut t.0))
             {
                 *q = add(*q, v);
@@ -357,11 +359,13 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
             lines,
             text,
             strokes,
+            mask,
         } => {
             for q in lines
                 .iter_mut()
                 .chain(strokes.iter_mut())
                 .flatten()
+                .chain(mask.iter_mut().flat_map(|m| &mut m.corners))
                 .chain(text.iter_mut().map(|t| &mut t.0))
             {
                 *q = apply(m, *q);
@@ -468,8 +472,10 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
             lines,
             text,
             strokes,
+            mask,
         } => {
             pts.extend(lines.iter().chain(strokes).flatten().copied());
+            pts.extend(mask.iter().flat_map(|m| m.corners));
             pts.extend(text.iter().map(|t| t.0));
         }
         Geometry::Instance(parts) => {

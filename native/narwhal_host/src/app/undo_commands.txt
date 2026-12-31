@@ -297,6 +297,7 @@ view ShowEdgesOff
 view ShowOsnap
 view NoEcho
 view +Line1;DimRecenterText
+view +Line1;TextMask
 view DollyZoom Lens=100
 view +Sheet1;ZoomNaked
 view +Sheet1;ZoomNonManifold
@@ -592,6 +593,8 @@ edit =Top;MeshPlane;29,1,0;33,3,0;Line;30.3,0,7;31.2,4,7 >> +MeshPlane1;MeshSpli
 edit =Top;MeshPlane;29,1,0;33,3,0;Line;30.3,0,7;31.2,4,7 >> +MeshPlane1;MeshTrim;+Line3;;29.5,2,0
 view EditText;Esc
 exact +Box1;Section;-2,-1.5,0;5,-1.5,0;
+edit DimAligned;0,0,0;3,1,0;1,2,0 >> +*;TextMask;Background
+edit Text;1,1,0;abc >> +*;TextMask Mask=Solid Color=200,10,30 Margin=0.5
 edit +Circle1;BringToFront
 edit +Circle1;SendToBack
 edit +Line1;BringForward

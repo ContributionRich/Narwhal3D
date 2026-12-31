@@ -201,6 +201,7 @@ fn every_kind_of_object_is_looked_at() {
         lines: vec![vec![[0.0; 3], [4.0, 0.0, 0.0]]],
         text: Some(([20.0, 0.0, 0.0], "8".into())),
         strokes,
+        mask: None,
     };
     assert_eq!(seen(&note(Vec::new()), [2.0, 0.0, 0.0], 3.0), [false, true]);
     assert_eq!(

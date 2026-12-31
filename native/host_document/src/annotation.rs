@@ -92,6 +92,18 @@ pub enum AnnotationKind {
     Hatch,
 }
 
+/// The background mask behind an annotation's text (openNURBS `ON_TextMask`): the
+/// annotation's own, else its dimension style's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextMask {
+    /// The mask is drawn. Its fill and margin are kept while it is not.
+    pub on: bool,
+    /// The fill's colour; None: the background of the view.
+    pub color: Option<[u8; 3]>,
+    /// How far the mask reaches beyond the text, in model units.
+    pub margin: f64,
+}
+
 /// What an annotation or hatch object is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationInfo {
@@ -126,6 +138,8 @@ pub struct AnnotationInfo {
     /// ordinate: base, defining point, leader point, kink 1, kink 2;
     /// leader: its points; text: none.
     pub points: Vec<[f64; 3]>,
+    /// The mask behind its text (a hatch has none).
+    pub mask: TextMask,
 }
 
 /// openNURBS ON::TextHorizontalAlignment::Left / ON::TextVerticalAlignment::Top.
@@ -207,6 +221,7 @@ impl crate::Document {
         let (mut hatch, mut loop_classes) = (None, Vec::new());
         let (mut plane, mut points) = (AnnotationPlane::WORLD_XY, Vec::new());
         let (mut text_height, mut arrow_size) = (0.0, 0.0);
+        let mut mask = TextMask::default();
         let p3 = |r: &mut Reader| -> Result<[f64; 3]> { Ok([r.f64()?, r.f64()?, r.f64()?]) };
         if kind != AnnotationKind::Hatch {
             plane = AnnotationPlane {
@@ -221,6 +236,13 @@ impl crate::Document {
             let (_, h, a) = self.style_of(dim_style);
             text_height = text_height_override.unwrap_or(if h > 0.0 { h } else { default_h });
             arrow_size = if a > 0.0 { a } else { default_a };
+            let (on, colored) = (r.u8()? != 0, r.u8()? != 0);
+            let color = [r.u8()?, r.u8()?, r.u8()?];
+            mask = TextMask {
+                on,
+                color: colored.then_some(color),
+                margin: r.f64()?,
+            };
         } else {
             hatch = Some(HatchSettings {
                 pattern: r.id()?,
@@ -246,6 +268,7 @@ impl crate::Document {
             text_height,
             arrow_size,
             points,
+            mask,
         })
     }
 
@@ -461,6 +484,25 @@ impl Transaction<'_> {
         let (_, h, a) = doc.style_of(info.dim_style);
         let bytes = ffi::set_text_height(&doc.geometry_archive(id)?, (h, a), height)?;
         self.replace_geometry(id, bytes)
+    }
+
+    /// Set the mask behind the text of a text, leader or dimension (TextMask). `false`: it
+    /// was so already and nothing changed. A mask turned off keeps its fill and margin.
+    pub fn set_text_mask(&mut self, id: Id, mask: &TextMask) -> Result<bool> {
+        let doc = self.document();
+        let now = doc.annotation_info(id)?;
+        if now.kind == AnnotationKind::Hatch {
+            return Err(Error::new("a hatch has no text"));
+        }
+        if now.mask == *mask || (!now.mask.on && !mask.on) {
+            return Ok(false);
+        }
+        let archive = doc.geometry_archive(id)?;
+        let bytes = doc
+            .native
+            .text_mask(&archive, mask.on, mask.color, mask.margin)?;
+        self.replace_geometry(id, bytes)?;
+        Ok(true)
     }
 
     /// Change a hatch's pattern, rotation and scale (its boundaries stay as they are).

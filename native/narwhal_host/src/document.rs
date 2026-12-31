@@ -65,7 +65,19 @@ pub enum Geometry {
         text: Option<([f64; 3], String)>,
         /// The text drawn in its plane at its height (empty: drawn as a screen label).
         strokes: Vec<Vec<[f64; 3]>>,
+        /// What is painted behind the strokes (TextMask).
+        mask: Option<Box<TextMask>>,
     },
+}
+
+/// The rectangle painted behind an annotation's text: over what lies behind it and over
+/// the annotation's own lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextMask {
+    /// Counter-clockwise from the lower left, in the text's plane.
+    pub corners: [[f64; 3]; 4],
+    /// None: the background of the view.
+    pub color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
