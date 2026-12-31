@@ -160,7 +160,8 @@ fn mesh_trim_by_a_mesh_and_a_line_together() {
     assert_eq!((a.scene.doc.objects.len(), steps(&a)), (3, before + 1));
 }
 
-/// A flat surface cuts exactly, in a perspective view too; a curve needs a parallel view.
+/// A flat surface cuts exactly, in a perspective view too; a curved curve needs a parallel
+/// view (lines and polylines cut along the CPlane Z in any view).
 #[test]
 fn mesh_trim_by_a_surface_in_a_perspective_view() {
     let mut a = plane_and_line();
@@ -179,9 +180,10 @@ fn mesh_trim_by_a_surface_in_a_perspective_view() {
     authority.step("Add", |t| t.add_object(object)).unwrap();
     a.history.refresh_all(&mut a.scene.doc).unwrap();
     a.scene.rebuild();
+    typed(&mut a, "Circle\n1.5,1.5,7\n1\n");
     a.scene.camera_mut().parallel = false;
     let before = steps(&a);
-    cut(&mut a, &[1]);
+    cut(&mut a, &[3]);
     assert!(said(&a).contains("perspective"), "{}", said(&a));
     // It asks for other cutters.
     assert!(a.prompt().starts_with("Select cutting objects."));

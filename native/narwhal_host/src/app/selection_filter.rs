@@ -198,6 +198,23 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), objects);
     }
 
+    /// A point cloud passes the Points filter (OURS) and no other.
+    #[test]
+    fn a_point_cloud_is_picked_under_the_points_filter() {
+        let mut a = super::super::tests::four_views();
+        typed(&mut a, "Point\n0,0,0\nPoint\n1,0,0\n");
+        a.scene.selected.clear();
+        typed(&mut a, "PointCloud\nDeleteInput=Yes\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        a.scene.selected.clear();
+        typed(&mut a, "SelectionFilter Curves\nSelAll\n");
+        assert!(a.scene.selected.is_empty(), "Curves");
+        typed(&mut a, "SelectionFilter Points\nSelAll\n");
+        assert_eq!(a.scene.selected, vec![0], "Points");
+    }
+
     #[test]
     fn polysurface_filter_and_bad_options() {
         let mut a = box_and_line();

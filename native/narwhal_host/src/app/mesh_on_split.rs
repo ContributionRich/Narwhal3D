@@ -933,11 +933,11 @@ mod tests {
         );
     }
 
-    /// The view decides: from the front the same circle stands on edge and its shadow on a
-    /// mesh box takes the circle's outline out of the front and the back. A perspective
-    /// view is refused, the command goes on.
+    /// The view's CPlane decides for a line: from the front (in perspective too: a line
+    /// needs no parallel view) it cuts along the Front CPlane's Z through the box; from the
+    /// top the same line runs beside the box and cuts nothing.
     #[test]
-    fn mesh_split_by_a_curve_needs_a_parallel_view() {
+    fn mesh_split_by_a_line_follows_the_active_cplane() {
         let mut a = app();
         typed(&mut a, "MeshBox\n0,0,0\n4,5,0\n3\n1\n1\n1\n");
         typed(&mut a, "Line\n-1,-9,1\n5,-9,1\n");
@@ -945,16 +945,6 @@ mod tests {
         a.scene.camera_mut().parallel = false;
         let before = undos(&a);
         cut(&mut a, &[1]);
-        assert!(
-            said(&a).contains("in a perspective view is not implemented yet"),
-            "{}",
-            said(&a)
-        );
-        assert!(a.crv_tool.is_some(), "another view can be chosen");
-        assert_eq!((meshes(&a).len(), undos(&a)), (1, before));
-        a.scene.camera_mut().parallel = true;
-        a.scene.selected = vec![1];
-        typed(&mut a, "\n");
         // The box cut at z = 1: the lower part has the floor and 1 of the walls' 3.
         let got = areas(&a);
         assert_eq!(got.len(), 2, "{}", said(&a));
