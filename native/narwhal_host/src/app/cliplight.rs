@@ -14,15 +14,22 @@
 //! base); (help: setspotlighttoview) the light point and target become the camera point and
 //! target, and NewSpotlight makes a new light instead.
 //!
+//! DERIVED (help: commands/clippingplane, Vertical "Draws the rectangle perpendicular to
+//! the construction plane"): the Default and Center rectangles lie in the active CPlane,
+//! so the plane's normal is the CPlane Z; with the clipped side the normal's side, a plane
+//! drawn in Front clips what is in front of it. MEASURED (help: commands/lights,
+//! DirectionalLight Steps): the target ("a location at which to aim") is picked first,
+//! then the light's location. MEASURED (help: commands/clippingplane): 3Point,
+//! EdgeMidpoint, Vertical and Center draw the rectangle as the Rectangle command's options
+//! do (see `ClipMode`); AroundCurve and CustomDepth are not implemented yet and say so.
+//!
 //! OURS (flagged):
-//! * ClippingPlane's rectangle lies in the active CPlane with its normal the CPlane Z, so
-//!   a plane drawn in Front clips what is in front of it; `Viewports=` takes `All` (the
-//!   default), `Active` or view names separated by commas. Its 3Point, EdgeMidpoint,
-//!   Vertical, Center and AroundCurve options are not implemented yet and say so.
-//! * PointLight: a location. DirectionalLight: where the light comes from, then where it
-//!   shines to. Spotlight: the centre of the cone's base, its radius (a point or a typed
-//!   number), then the light's location (the cone's apex). New lights are white, on, at
-//!   full intensity.
+//! * `Viewports=` is not in the help's option list: it takes `All` (the default, not
+//!   measured), `Active` or view names separated by commas.
+//! * A 3Point, EdgeMidpoint or Vertical plane's normal faces the viewer.
+//! * PointLight: a location. Spotlight: the centre of the cone's base, its radius (a point
+//!   or a typed number), then the light's location (the cone's apex). New lights are
+//!   white, on, at full intensity.
 //! * SetViewToSpotlight makes the active view perspective with the cone filling the
 //!   shorter side of the view (half angle = the spot angle).
 use super::step_cmds::{Ask, State, Sticky};
@@ -94,15 +101,31 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         _ => return "Select a spotlight".into(),
     };
     match (name, k) {
-        ("ClippingPlane", 0) => format!(
-            "First corner of clipping plane ( Viewports={}  3Point  EdgeMidpoint  Vertical  \
-             Center  AroundCurve  CustomDepth )",
-            s.clip_views.word()
-        ),
-        ("ClippingPlane", _) => "Other corner".into(),
+        ("ClippingPlane", k) => match (s.clip_mode, k) {
+            (ClipMode::Corners, 0) => format!(
+                "First corner of clipping plane ( Viewports={}  3Point  EdgeMidpoint  Vertical  \
+                 Center  AroundCurve  CustomDepth )",
+                s.clip_views.word()
+            ),
+            (ClipMode::Corners, _) => "Other corner".into(),
+            (ClipMode::Center, 0) => "Center of clipping plane".into(),
+            (ClipMode::Center, _) => "Corner".into(),
+            (ClipMode::ThreePoint, 0) => "Corner 1".into(),
+            (ClipMode::ThreePoint, 1) => "Corner 2".into(),
+            (ClipMode::ThreePoint, _) => "Opposite side".into(),
+            (ClipMode::EdgeMidpoint, 0) => "Midpoint of first edge".into(),
+            (ClipMode::EdgeMidpoint, 1) => "End of first edge".into(),
+            (ClipMode::EdgeMidpoint, _) => "Opposite side".into(),
+            (ClipMode::Vertical, 0) => "Start of edge".into(),
+            (ClipMode::Vertical, 1) => "End of edge".into(),
+            (ClipMode::Vertical, _) => "Height".into(),
+        },
         ("PointLight", _) => "Light location".into(),
-        ("DirectionalLight", 0) => "Light location (where the light comes from)".into(),
-        ("DirectionalLight", _) => "Light target (where it shines to)".into(),
+        // MEASURED (help: commands/lights, DirectionalLight Steps): "Pick a location at
+        // which to aim the directional light", then "Pick a location for the directional
+        // light" -- the target first.
+        ("DirectionalLight", 0) => "Light target (where it shines to)".into(),
+        ("DirectionalLight", _) => "Light location (where the light comes from)".into(),
         ("Spotlight", 0) => "Base of cone".into(),
         ("Spotlight", 1) => "Radius".into(),
         ("Spotlight", _) => "End of cone (the light's location)".into(),
@@ -133,15 +156,18 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
                 };
                 return Ok(true);
             }
-            for o in [
-                "3Point",
-                "EdgeMidpoint",
-                "Vertical",
-                "Center",
-                "AroundCurve",
-                "CustomDepth",
-                "Depth",
+            for (o, m) in [
+                ("3Point", ClipMode::ThreePoint),
+                ("EdgeMidpoint", ClipMode::EdgeMidpoint),
+                ("Vertical", ClipMode::Vertical),
+                ("Center", ClipMode::Center),
             ] {
+                if key.eq_ignore_ascii_case(o) {
+                    s.clip_mode = m;
+                    return Ok(true);
+                }
+            }
+            for o in ["AroundCurve", "CustomDepth", "Depth"] {
                 if key.eq_ignore_ascii_case(o) {
                     return Err(format!("ClippingPlane: {o} is not implemented yet"));
                 }
@@ -209,6 +235,107 @@ pub(super) fn rectangle(a: P3, b: P3, cplane: [P3; 4]) -> Option<ClippingPlane> 
         enabled: true,
         viewports: Vec::new(),
     })
+}
+
+/// ClippingPlane's way of drawing its rectangle (one run; reset when the command starts).
+/// MEASURED (help: commands/clippingplane, the Rectangle options): Default "two opposite
+/// corners"; 3Point "two adjacent corner locations and a location on the opposite side";
+/// EdgeMidpoint "the midpoint of the first edge, an end of the edge, and a location on the
+/// opposite side"; Vertical "perpendicular to the construction plane"; Center "the center
+/// point and a corner".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ClipMode {
+    #[default]
+    Corners,
+    Center,
+    ThreePoint,
+    EdgeMidpoint,
+    Vertical,
+}
+
+impl ClipMode {
+    /// The picks the mode takes.
+    fn picks(self) -> usize {
+        match self {
+            ClipMode::Corners | ClipMode::Center => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// The rectangle with corner `a`, adjacent corner `b` and the opposite side through `s`,
+/// in the plane of the three points. The normal is turned to face the viewer (`forward`
+/// is the view direction): OURS, so what lies between the eye and the plane is cut away,
+/// as a Default plane drawn in a plan view does.
+fn three_point(a: P3, b: P3, s: P3, forward: P3) -> Option<ClippingPlane> {
+    let e = sub(b, a);
+    let l = len(e);
+    if l < 1e-12 {
+        return None;
+    }
+    let x = [e[0] / l, e[1] / l, e[2] / l];
+    let q = sub(s, a);
+    let t = dot(q, x);
+    let w = [q[0] - x[0] * t, q[1] - x[1] * t, q[2] - x[2] * t];
+    let h = len(w);
+    if h < 1e-12 * l.max(1.0) {
+        return None;
+    }
+    let mut y = [w[0] / h, w[1] / h, w[2] / h];
+    let mut z = cross(x, y);
+    let mut v = [0.0, h];
+    if dot(z, forward) > 0.0 {
+        y = y.map(|c| -c);
+        z = z.map(|c| -c);
+        v = [-h, 0.0];
+    }
+    Some(ClippingPlane {
+        plane: [a, x, y, z],
+        extents: [0.0, l, v[0], v[1]],
+        enabled: true,
+        viewports: Vec::new(),
+    })
+}
+
+/// The ClippingPlane rectangle for `mode` from its picks.
+pub(super) fn mode_rectangle(
+    mode: ClipMode,
+    p: &[P3],
+    cplane: [P3; 4],
+    forward: P3,
+) -> Option<ClippingPlane> {
+    let [_, cx, cy, cz] = cplane;
+    match mode {
+        ClipMode::Corners => rectangle(p[0], p[1], cplane),
+        ClipMode::Center => {
+            // DERIVED: the corner taken into the CPlane through the centre; the opposite
+            // corner is its mirror through the centre.
+            let (c, d) = (p[0], sub(p[1], p[0]));
+            let (u, v) = (dot(d, cx), dot(d, cy));
+            let k = [0, 1, 2].map(|i| c[i] + cx[i] * u + cy[i] * v);
+            let a = [0, 1, 2].map(|i| 2.0 * c[i] - k[i]);
+            rectangle(a, k, cplane)
+        }
+        ClipMode::ThreePoint => three_point(p[0], p[1], p[2], forward),
+        ClipMode::EdgeMidpoint => {
+            // The corners as the Rectangle command's EdgeMidpoint solves them.
+            let c = narwhal_pure_core::primitive_modes::solve_rect_edge_midpoint(
+                p[0], p[1], p[2], cx, cy,
+            )
+            .ok()?;
+            three_point(c[0], c[1], c[2], forward)
+        }
+        ClipMode::Vertical => {
+            // DERIVED (Rectangle Vertical): the edge lies in the CPlane through its start,
+            // the height runs along the CPlane Z.
+            let d = sub(p[1], p[0]);
+            let t = dot(d, cz);
+            let b = [0, 1, 2].map(|i| p[1][i] - cz[i] * t);
+            let hgt = dot(sub(p[2], p[0]), cz);
+            let s = [0, 1, 2].map(|i| b[i] + cz[i] * hgt);
+            three_point(p[0], b, s, forward)
+        }
+    }
 }
 
 impl App {
@@ -309,6 +436,56 @@ impl App {
         }
     }
 
+    /// The Properties panel's light On row was clicked: the selected lights turn off when
+    /// any is on, else on -- ONE Undo step. MEASURED (help: commands/lights): "Selected
+    /// light(s) on/off: Click the button to toggle the selected light(s) on or off". OURS:
+    /// a mixed selection turns off (as "Turn On/Off" has one state to go to).
+    pub(super) fn toggle_selected_lights(&mut self) -> Changed {
+        let ids = self.selected_ids();
+        let names = self.selection_names();
+        let Some(a) = self.history.authority.as_ref() else {
+            return Changed::default();
+        };
+        let lights: Vec<(hd::Id, Light)> = ids
+            .iter()
+            .filter_map(|id| a.doc.light(*id).map(|l| (*id, l)))
+            .collect();
+        if lights.is_empty() {
+            self.hud.cmd.message("Properties: no light selected");
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let on = !lights.iter().any(|(_, l)| l.on);
+        let n = lights.len();
+        let made = self.special_commit("Light On/Off", |t, _| {
+            for (id, mut l) in lights {
+                l.on = on;
+                let o = t
+                    .document()
+                    .object_with_light(id, &l)
+                    .map_err(|e| e.message().to_string())?;
+                t.replace_object(o).map_err(|e| e.message().to_string())?;
+            }
+            Ok(n)
+        });
+        let done = made
+            .map(|n| {
+                format!(
+                    "Properties: turned {n} light{} {}",
+                    if n == 1 { "" } else { "s" },
+                    if on { "on" } else { "off" }
+                )
+            })
+            .map_err(|e| format!("Properties: {e}"));
+        // The commit rebuilds the scene: the light is selected again by name.
+        let c = self.after_layer_edit(Ok(done.unwrap_or_else(|e| e)));
+        self.select_names(&names);
+        self.sync();
+        c
+    }
+
     pub(super) fn disable_clipping_planes(&mut self, picked: Vec<String>) -> Changed {
         let ids: Vec<hd::Id> = self
             .scene
@@ -395,17 +572,19 @@ impl App {
     /// A point at a `Special` step.
     pub(super) fn cliplight_point(&mut self, p: P3) -> Changed {
         let cplane = self.scene.camera().cplane;
+        let forward = self.scene.camera().forward();
+        let mode = self.shapec_sticky.step.clip_mode;
         let (name, st) = self.special_state().expect("running");
         st.points.push(p);
         let k = st.points.len();
         let pts = st.points.clone();
         match (name, k) {
-            ("ClippingPlane", 2) => {
-                let Some(mut c) = rectangle(pts[0], pts[1], cplane) else {
+            ("ClippingPlane", k) if k == mode.picks() => {
+                let Some(mut c) = mode_rectangle(mode, &pts, cplane, forward) else {
                     let st = self.special_state().expect("running").1;
                     st.points.pop();
                     return self.step_say(
-                        "ClippingPlane: those corners make no rectangle; pick another".into(),
+                        "ClippingPlane: those points make no rectangle; pick another".into(),
                     );
                 };
                 let views = self.shapec_sticky.step.clip_views.clone();
@@ -425,13 +604,15 @@ impl App {
                 self.add_light_done("PointLight", l, "point")
             }
             ("DirectionalLight", 2) => {
-                let d = sub(pts[1], pts[0]);
+                // The target was picked first (MEASURED, see `prompt`).
+                let (target, location) = (pts[0], pts[1]);
+                let d = sub(target, location);
                 if len(d) < 1e-12 {
                     let st = self.special_state().expect("running").1;
                     st.points.pop();
-                    return self.step_say("DirectionalLight: pick a different target".into());
+                    return self.step_say("DirectionalLight: pick a different location".into());
                 }
-                let l = new_light(LIGHT_DIRECTIONAL, pts[0], d, 0.0);
+                let l = new_light(LIGHT_DIRECTIONAL, location, d, 0.0);
                 self.add_light_done("DirectionalLight", l, "directional")
             }
             ("Spotlight", 3) => {
@@ -625,8 +806,97 @@ mod tests {
         // Esc adds nothing; an unimplemented option says so.
         typed(&mut a, "ClippingPlane\n0,0,0\n\n");
         assert!(doc(&a).clipping_planes().is_empty());
-        typed(&mut a, "ClippingPlane\n3Point\n\n");
-        assert!(said(&a, "3Point is not implemented yet"));
+        typed(&mut a, "ClippingPlane\nAroundCurve\n\n");
+        assert!(said(&a, "AroundCurve is not implemented yet"));
+        typed(&mut a, "ClippingPlane\nCustomDepth\n\n");
+        assert!(said(&a, "CustomDepth is not implemented yet"));
+    }
+
+    /// The four drawing options, each through the command line in the Perspective view
+    /// (CPlane world Top), each one Undo step. Each corner set fails if its mode is drawn
+    /// as two opposite corners instead.
+    #[test]
+    fn clipping_plane_modes() {
+        let mut a = app();
+        let has = |c: &ClippingPlane, want: &[P3]| {
+            let got = c.corners();
+            want.iter().all(|w| got.iter().any(|g| close(*g, *w)))
+        };
+        let last = |a: &App| doc(a).clipping_planes().last().unwrap().1.clone();
+        let undo = doc(&a).undo_count();
+        // Center: centre and a corner; the opposite corner mirrors through the centre.
+        typed(&mut a, "ClippingPlane\nCenter\n1,1,0\n3,2,0\n");
+        assert_eq!(
+            doc(&a).clipping_planes().len(),
+            1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last(&a);
+        assert!(
+            has(&c, &[[-1.0, 0.0, 0.0], [3.0, 2.0, 0.0]]),
+            "{:?}",
+            c.corners()
+        );
+        assert_eq!(doc(&a).undo_count(), undo + 1);
+        // The mode lasts one run: the next run draws two corners again.
+        typed(&mut a, "ClippingPlane\n0,0,0\n2,2,0\n");
+        assert!(has(&last(&a), &[[0.0, 0.0, 0.0], [2.0, 2.0, 0.0]]));
+        // 3Point: a tilted rectangle in the plane of its three points.
+        // Picked so the right-handed normal faces away: it is turned to the viewer.
+        typed(&mut a, "ClippingPlane\n3Point\n4,0,0\n0,0,0\n9,3,4\n");
+        let c = last(&a);
+        assert!(
+            has(
+                &c,
+                &[
+                    [0.0, 0.0, 0.0],
+                    [4.0, 0.0, 0.0],
+                    [4.0, 3.0, 4.0],
+                    [0.0, 3.0, 4.0]
+                ]
+            ),
+            "{:?}",
+            c.corners()
+        );
+        // Its normal faces the viewer.
+        assert!(dot(c.plane[3], a.scene.camera().forward()) < 0.0);
+        // EdgeMidpoint: the edge is centred on the first pick.
+        typed(&mut a, "ClippingPlane\nEdgeMidpoint\n0,0,0\n2,0,0\n5,3,0\n");
+        assert!(has(
+            &last(&a),
+            &[
+                [-2.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 3.0, 0.0],
+                [-2.0, 3.0, 0.0]
+            ]
+        ));
+        // Vertical: perpendicular to the CPlane, the edge in it, the height along its Z.
+        typed(&mut a, "ClippingPlane\nVertical\n0,0,0\n4,0,1\n7,7,5\n");
+        let c = last(&a);
+        assert!(
+            has(
+                &c,
+                &[
+                    [0.0, 0.0, 0.0],
+                    [4.0, 0.0, 0.0],
+                    [4.0, 0.0, 5.0],
+                    [0.0, 0.0, 5.0]
+                ]
+            ),
+            "{:?}",
+            c.corners()
+        );
+        assert!(
+            c.plane[3][2].abs() < 1e-12,
+            "vertical: the normal lies in the CPlane"
+        );
+        assert_eq!(doc(&a).undo_count(), undo + 5);
+        // Collinear picks make no rectangle, and nothing is added.
+        typed(&mut a, "ClippingPlane\n3Point\n0,0,0\n1,0,0\n2,0,0\n\n");
+        assert!(said(&a, "make no rectangle"));
+        assert_eq!(doc(&a).clipping_planes().len(), 5);
     }
 
     #[test]
@@ -658,7 +928,8 @@ mod tests {
     fn lights_are_added_selected_and_aimed() {
         let mut a = app();
         typed(&mut a, "PointLight\n1,2,3\n");
-        typed(&mut a, "DirectionalLight\n0,0,10\n0,0,0\n");
+        // MEASURED order: the target, then the location.
+        typed(&mut a, "DirectionalLight\n0,0,0\n0,0,10\n");
         typed(&mut a, "Spotlight\n0,0,0\n3\n0,0,4\n");
         let lights = doc(&a).lights();
         assert_eq!(lights.len(), 3, "{:?}", a.hud.cmd.transcript());
@@ -666,6 +937,7 @@ mod tests {
         assert!(close(lights[0].1.location, [1.0, 2.0, 3.0]));
         assert_eq!(lights[1].1.style, LIGHT_DIRECTIONAL);
         assert!(close(lights[1].1.direction, [0.0, 0.0, -10.0]));
+        assert!(close(lights[1].1.location, [0.0, 0.0, 10.0]));
         let spot = &lights[2].1;
         assert_eq!(spot.style, LIGHT_SPOT);
         assert!(close(spot.location, [0.0, 0.0, 4.0]));

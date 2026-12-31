@@ -253,7 +253,10 @@ pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)])
         rows.push(PropRow::Blank);
         for (k, v) in &one.geometry {
             if !matches!(k.as_str(), "Type" | "Name" | "Layer") {
-                rows.push(text(k, v.clone(), None));
+                // A light's On row toggles it (help: commands/lights "Selected light(s)
+                // on/off").
+                let field = (k == "On").then_some(F::LightOn);
+                rows.push(text(k, v.clone(), field));
             }
         }
         rows.push(PropRow::Blank);
@@ -276,6 +279,8 @@ pub enum PropField {
     Material,
     PrintColor,
     PrintWidth,
+    /// A light's On row: a click turns the selected light(s) on or off.
+    LightOn,
 }
 
 /// Everything the chrome shows that the host owns.

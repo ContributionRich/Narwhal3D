@@ -128,6 +128,8 @@ enum Close {
 pub(super) struct Sticky {
     /// ClippingPlane Viewports=; SetSpotlightToView NewSpotlight (`cliplight`).
     pub(super) clip_views: super::cliplight::Views,
+    /// ClippingPlane 3Point, EdgeMidpoint, Vertical or Center (one run).
+    pub(super) clip_mode: super::cliplight::ClipMode,
     pub(super) new_spot: bool,
     count_u: usize,
     count_v: usize,
@@ -171,6 +173,7 @@ impl Default for Sticky {
             persistent_close: false,
             delete_profile: false,
             clip_views: Default::default(),
+            clip_mode: Default::default(),
             new_spot: false,
         }
     }

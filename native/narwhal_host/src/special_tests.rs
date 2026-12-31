@@ -113,6 +113,72 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
     assert_eq!(b1, a1, "Front is not clipped");
 }
 
+/// A Picture is clipped too: the same plane removes the picture's +x half in Top. The
+/// picture's object has no faces of its own drawn (its image is what shows), so this fails
+/// if the picture pass ignores the view's clipping planes.
+#[test]
+fn a_clipping_plane_clips_pictures() {
+    let Some(g) = gpu() else { return };
+    let picture = || {
+        let mut s = square_scene();
+        let c = [
+            [-5.0, -5.0, 0.0],
+            [5.0, -5.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [-5.0, 5.0, 0.0],
+        ];
+        s.doc.pictures.insert(
+            [1; 16],
+            std::sync::Arc::new(crate::document::Picture {
+                corners: c,
+                width: 2,
+                height: 2,
+                rgba: [40u8, 200, 40, 255].repeat(4),
+            }),
+        );
+        s
+    };
+    let plain = picture();
+    let mut clipped = picture();
+    clipped.doc.clips = vec![Clip {
+        id: [2; 16],
+        equation: [1.0, 0.0, 0.0, 0.0],
+        viewports: vec![special::view_id(0)],
+    }];
+    let (w, _, before, rgba) = drawn(&plain, &g, 0);
+    let (_, _, after, _) = drawn(&clipped, &g, 0);
+    // The picture's green shows (not the object's red faces).
+    let green = rgba
+        .chunks_exact(4)
+        .filter(|p| p[1] > 120 && p[0] < 120)
+        .count();
+    assert!(green > 2000, "the picture is drawn: {green}");
+    let col = |i: usize| (i as u32 % w) as f64;
+    let cols: Vec<f64> = (0..before.len()).filter(|&i| before[i]).map(col).collect();
+    let mid = (cols.iter().cloned().fold(f64::MAX, f64::min)
+        + cols.iter().cloned().fold(f64::MIN, f64::max))
+        / 2.0;
+    let (mut left, mut right, mut kept_left, mut kept_right) = (0u32, 0u32, 0u32, 0u32);
+    for i in (0..before.len()).filter(|&i| before[i]) {
+        if col(i) > mid + 2.0 {
+            right += 1;
+            kept_right += after[i] as u32;
+        } else if col(i) < mid - 2.0 {
+            left += 1;
+            kept_left += after[i] as u32;
+        }
+    }
+    assert!(left > 1000 && right > 1000, "drawn: {left} {right}");
+    assert!(
+        kept_left as f64 > 0.98 * left as f64,
+        "-x kept: {kept_left}/{left}"
+    );
+    assert!(
+        kept_right as f64 <= 0.02 * right as f64,
+        "+x clipped: {kept_right}/{right}"
+    );
+}
+
 /// Rendered uses the document's lights: a light straight down onto the square lights it
 /// more than one grazing it; with no light the headlight lights it.
 #[test]

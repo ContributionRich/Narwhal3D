@@ -1138,6 +1138,8 @@ impl App {
         };
         let mut step = super::step_cmds::State::default();
         step.ask = super::step_cmds::first_ask(name);
+        // ClippingPlane's drawing mode lasts one run.
+        self.shapec_sticky.step.clip_mode = Default::default();
         self.shapec = Some(Running {
             name,
             stage,

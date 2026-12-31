@@ -587,19 +587,23 @@ fn lit(v: V) -> vec4<f32> {
 /// Pictures: an image on its rectangle, sampled from an sRGB texture (linear values),
 /// encoded like every other viewport colour.
 const PICTURE_SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, clip: array<vec4<f32>, 8>, counts: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var smp: sampler;
-struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world: vec3<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>) -> V {
-  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.uv = uv; return o;
+  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.uv = uv; o.world = p; return o;
 }
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
   return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 @fragment fn fs(v: V) -> @location(0) vec4<f32> {
   let c = textureSample(image, smp, v.uv);
+  // The view's clipping planes clip a Picture as they clip every other object.
+  for (var k = 0; k < 8; k++) {
+    if (f32(k) < u.counts.x && dot(u.clip[k].xyz, v.world) + u.clip[k].w > 0.0) { discard; }
+  }
   if (u.light.w > 0.5) { return vec4<f32>(to_srgb(c.rgb), 1.0); }
   return vec4<f32>(c.rgb, 1.0);
 }

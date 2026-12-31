@@ -564,6 +564,7 @@ impl App {
         match field {
             PropField::Name => return self.property_command("SetObjectName").unwrap_or(quiet),
             PropField::Layer => return self.property_command("ChangeLayer").unwrap_or(quiet),
+            PropField::LightOn => return self.toggle_selected_lights(),
             _ => {}
         }
         let Some(a) = self.history.authority.as_ref() else {
@@ -774,6 +775,52 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert_eq!(attrs(&a).name, old);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A selected light's On row is clickable: each click turns it off or on, ONE Undo
+    /// step, and Rendered's lights follow; Undo puts it back.
+    #[test]
+    fn the_light_on_row_toggles_the_light() {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, "PointLight\n1,2,3\n");
+        typed(&mut a, "SelLight\n");
+        a.hud.chrome_state.dock_tab = DockTab::Properties;
+        a.sync();
+        let on = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            d.lights()[0].1.on
+        };
+        let undo = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let click_on = |a: &mut App| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&Target::Property(PropField::LightOn))
+                .expect("the light's On row");
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        assert_eq!(a.scene.selected.len(), 1, "SelLight selects it");
+        assert!(on(&a));
+        let u0 = undo(&a);
+        click_on(&mut a);
+        assert!(!on(&a), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(undo(&a), u0 + 1);
+        assert!(a.scene.doc.lights.is_empty(), "Rendered no longer uses it");
+        assert_eq!(a.scene.selected.len(), 1, "the light stays selected");
+        click_on(&mut a);
+        assert!(on(&a));
+        assert_eq!(undo(&a), u0 + 2);
+        assert_eq!(a.scene.doc.lights.len(), 1);
+        typed(&mut a, "Undo\n");
+        assert!(!on(&a));
     }
 
     /// The Display panel's controls change the panes: a mode button sets the active
