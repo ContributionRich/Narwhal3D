@@ -699,6 +699,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/dim_ordinate.rs",
             "native/pure_core/tests/dim_ordinate_golden.rs",
             "native/pure_core/src/direction_arrows.rs",
+            "native/pure_core/src/drape.rs",
             "native/pure_core/src/curve_extend.rs",
             "native/pure_core/src/offset_shell.rs",
             "native/pure_core/src/options_coerce.rs",

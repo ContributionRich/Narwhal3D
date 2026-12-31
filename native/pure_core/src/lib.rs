@@ -82,6 +82,7 @@ pub mod display_modes;
 pub mod distribute;
 pub mod divide;
 pub mod divide_chord;
+pub mod drape;
 pub mod dxf;
 pub mod dxf_approx;
 pub mod dxf_export;

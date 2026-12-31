@@ -152,6 +152,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MergeCoplanarFace", "Merge two picked adjacent faces of a polysurface that lie on one plane (MergeAllCoplanar: the whole planar region)."),
     ("SelCircular", "Select objects inside or crossing a circle in the viewport."),
     ("SelFence", "Select objects crossed by a fence of points."),
+    ("DrapePt", "Lay a grid of points over the visible surfaces, solids and meshes inside a rectangle in a parallel view: each point is where a ray along the view direction first meets an object. Spacing sets the distance between the points."),
     ("SelRectangular", "Select objects inside or crossing a rectangle in the viewport."),
     ("SendBackward", "Draw the selected curves, hatches and annotations one step lower."),
     ("SendToBack", "Draw the selected curves, hatches and annotations below all others."),

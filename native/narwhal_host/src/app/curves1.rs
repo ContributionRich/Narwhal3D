@@ -165,6 +165,9 @@ mod select_volume;
 // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): the same.
 #[path = "select_region.rs"]
 mod select_region;
+// DrapePt (#1771): the same.
+#[path = "drape_pt.rs"]
+mod drape_pt;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
@@ -282,6 +285,7 @@ pub(super) enum Kind {
     SelCircular,
     SelFence,
     Lasso,
+    DrapePt,
     HatchScale,
     MergeSrf,
     RailRevolve,
@@ -418,6 +422,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SelCircular", Kind::SelCircular),
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
+    ("DrapePt", Kind::DrapePt),
     ("HatchScale", Kind::HatchScale),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
@@ -599,6 +604,8 @@ pub(super) struct Running {
     select_volume: select_volume::Session,
     /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
     select_region: select_region::Session,
+    /// The first corner and the spacing of DrapePt.
+    drape_pt: drape_pt::Session,
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
@@ -1128,6 +1135,7 @@ impl Kind {
             Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             k if k.is_region() => r.select_region.options(k),
+            Kind::DrapePt => r.drape_pt.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -1322,6 +1330,7 @@ impl Kind {
             Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso => {
                 r.select_region.prompt(self)
             }
+            Kind::DrapePt => r.drape_pt.prompt(),
             Kind::HatchScale if r.set.is_empty() => "Select hatches to change:",
             Kind::HatchScale => "Pattern scale:",
             // NEW (OURS prompts, #1383).
@@ -1589,6 +1598,7 @@ impl Kind {
                 | Kind::Face3D
                 | Kind::SelBox
                 | Kind::SelVolumeSphere
+                | Kind::DrapePt
         ) || self.is_region()
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
@@ -1748,6 +1758,7 @@ impl App {
             divide_creases: Default::default(),
             select_volume: select_volume::Session::new(kind),
             select_region: Default::default(),
+            drape_pt: Default::default(),
             dev_loft: Default::default(),
             ribbon: Default::default(),
             chain: Default::default(),
@@ -2062,6 +2073,7 @@ impl App {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
             Some(r) if r.kind.is_region() => r.select_region.wires(r.kind, cursor),
+            Some(r) if r.kind == Kind::DrapePt => r.drape_pt.wires(self.scene.camera(), cursor),
             Some(r) if r.kind == Kind::ExtendSrf => r.first.map_or_else(Vec::new, |id| {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
@@ -2406,6 +2418,7 @@ impl App {
             }
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
             k if k.is_region() => self.select_region_point(q),
+            Kind::DrapePt => self.drape_pt_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -2849,6 +2862,9 @@ impl App {
         if kind.is_region() {
             return self.select_region_input(&text);
         }
+        if kind == Kind::DrapePt {
+            return self.drape_pt_input(&text);
+        }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
             let session = r.extend_srf;
             return self.extend_srf_length(id, session, &text);
@@ -3047,6 +3063,7 @@ impl App {
             }
             (Kind::SelBox | Kind::SelVolumeSphere, _) => self.select_volume_option(opt, value),
             (k, _) if k.is_region() => self.select_region_option(opt, value),
+            (Kind::DrapePt, _) => self.drape_pt_option(opt, value),
             (Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self
