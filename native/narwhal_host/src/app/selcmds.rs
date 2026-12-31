@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The prompted and measured selection commands (#1303): SelName, SelID, SelGroup,
 //! SelKey, SelValue, SelKeyValue, SelLayer, SelDup, SelDupAll, SelBadObjects,
-//! SelNonManifold, SelShortCrv and SelSmall, and FindText (#1227), which looks for a
-//! typed text.
+//! SelNonManifold, SelShortCrv and SelSmall, SelOpenMesh and SelClosedMesh (#1684, #1685),
+//! and FindText (#1227), which looks for a typed text.
 //!
 //! The rules, prompts, refusals and report lines are command_core's `selection` (the
 //! same policy today's `_NativeSelectCmd` family calls); this module only asks the
@@ -22,6 +22,10 @@
 //! * SelNonManifold: a mesh edge used by more than two triangles; for polysurfaces and
 //!   solids an edge of the exact OCCT topology used by more than two faces (host_document
 //!   `has_non_manifold_edge`). A shape with no readable exact form is named unreadable.
+//! * SelOpenMesh, SelClosedMesh: the faces at each edge of the mesh (pure_core
+//!   `classify_mesh_edges`). OURS: vertices at one place count as one, so an unwelded seam is
+//!   no opening; a mesh without a naked edge but with an edge of three or more faces is
+//!   neither, and is told.
 use super::{intersect_self, App, Changed};
 use crate::document::Geometry;
 use narwhal_command_core::find_text::{FindStep, FindText};
@@ -61,6 +65,8 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelShortCrv", sel::SELECT_SHORT_CURVES, &[]),
     ("SelSmall", sel::SELECT_SMALL, &[]),
     ("SelControls", sel::SELECT_CONTROLS, &[]),
+    ("SelOpenMesh", sel::SELECT_OPEN_MESHES, &[]),
+    ("SelClosedMesh", sel::SELECT_CLOSED_MESHES, &[]),
     ("FindText", sel::SELECT_TEXT, &[]),
     ("SelLeader", sel::SELECT_LEADERS, &[]),
     ("SelDimLinear", sel::SELECT_LINEAR_DIMENSIONS, &[]),
@@ -127,6 +133,22 @@ fn mesh_non_manifold(triangles: &[[u32; 3]]) -> bool {
         }
     }
     uses.values().any(|&n| n > 2)
+}
+
+/// `Some(true)`: every edge of the mesh has exactly two faces; `Some(false)`: one has a single
+/// face. `None`: neither, or the mesh cannot be read.
+fn mesh_closed(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> Option<bool> {
+    use narwhal_pure_core::show_edges::{classify_mesh_edges, MeshEdgeClass};
+    if triangles.is_empty() {
+        return None;
+    }
+    let faces: Vec<[u32; 4]> = triangles.iter().map(|t| [t[0], t[1], t[2], t[2]]).collect();
+    let edges = classify_mesh_edges(vertices, &faces)?;
+    let has = |class| edges.iter().any(|e| e.1 == class);
+    if has(MeshEdgeClass::Naked) {
+        return Some(false);
+    }
+    (!has(MeshEdgeClass::NonManifold)).then_some(true)
 }
 
 fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
@@ -218,6 +240,19 @@ impl App {
             }
             if command == sel::SELECT_BAD_OBJECTS && !valid(&o.geometry) {
                 f.flags |= sel::OBJECT_INVALID;
+            }
+            if matches!(command, sel::SELECT_OPEN_MESHES | sel::SELECT_CLOSED_MESHES) {
+                if let Geometry::Mesh {
+                    vertices,
+                    triangles,
+                } = &o.geometry
+                {
+                    f.flags |= match mesh_closed(vertices, triangles) {
+                        Some(true) => sel::OBJECT_CLOSED,
+                        Some(false) => 0,
+                        None => sel::OBJECT_CLOSED_UNKNOWN,
+                    };
+                }
             }
             if command == sel::SELECT_NON_MANIFOLD {
                 match &o.geometry {
@@ -599,6 +634,21 @@ impl App {
         if let Some(m) = message {
             self.hud.cmd.message(m);
         }
+        if matches!(command, sel::SELECT_OPEN_MESHES | sel::SELECT_CLOSED_MESHES) {
+            let neither = (facts.iter())
+                .filter(|f| {
+                    f.kind == sel::OBJECT_MESH
+                        && f.flags & sel::OBJECT_CLOSED_UNKNOWN != 0
+                        && f.flags & sel::OBJECT_LOCKED == 0
+                })
+                .count();
+            if neither > 0 {
+                self.hud.cmd.message(format!(
+                    "{neither} mesh(es) skipped: neither open nor closed (an edge has three or \
+                     more faces)"
+                ));
+            }
+        }
         if command == sel::SELECT_SMALL {
             let unmeasured = self
                 .scene
@@ -772,6 +822,135 @@ mod tests {
         a.scene.selected.clear();
         typed(&mut a, "SelBadObjects\n");
         assert!(a.scene.selected.is_empty(), "{}", last(&a));
+    }
+
+    /// A box mesh of twelve triangles at `x`, on eight vertices, or each face on its own three.
+    fn box_mesh(x: f64, welded: bool) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        let corner = |k: u32| {
+            [
+                x + f64::from(k & 1),
+                f64::from(k >> 1 & 1),
+                f64::from(k >> 2),
+            ]
+        };
+        let quads = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let faces: Vec<[u32; 3]> = (quads.iter())
+            .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+            .collect();
+        if welded {
+            return ((0..8).map(corner).collect(), faces);
+        }
+        let own = faces.iter().flatten().map(|&k| corner(k)).collect();
+        (
+            own,
+            (0..12).map(|k| [3 * k, 3 * k + 1, 3 * k + 2]).collect(),
+        )
+    }
+
+    /// A mesh the document holds, not only a drawn one.
+    fn add_mesh(a: &mut App, (vertices, triangles): (Vec<[f64; 3]>, Vec<[u32; 3]>)) -> u32 {
+        a.ensure_authority().unwrap();
+        let faces: Vec<_> = triangles.iter().map(|t| [t[0], t[1], t[2], t[2]]).collect();
+        a.history.authority.as_mut().unwrap().pending_archive =
+            Some(hd::build::mesh(&vertices, &faces).unwrap());
+        let mesh = Geometry::Mesh {
+            vertices,
+            triangles,
+        };
+        a.history.add(&mut a.scene.doc, mesh).unwrap();
+        a.scene.rebuild();
+        a.scene.doc.objects.len() as u32 - 1
+    }
+
+    /// #1684, #1685: a closed box is closed, welded or not, and open without one face. A curve
+    /// is neither, and what was selected stays selected.
+    #[test]
+    fn open_and_closed_meshes_are_told_apart() {
+        let mut a = app();
+        let closed = add_mesh(&mut a, box_mesh(0.0, true));
+        let seams = add_mesh(&mut a, box_mesh(5.0, false));
+        let mut less = box_mesh(10.0, true);
+        less.1.pop();
+        let open = add_mesh(&mut a, less);
+        let curve = add(&mut a, line(20.0, 1.0)) as u32;
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let before = undos(&a);
+        a.scene.selected.clear();
+        typed(&mut a, "SelOpenMesh\n");
+        assert_eq!(a.scene.selected, vec![open], "{}", last(&a));
+        assert_eq!(last(&a), "1 mesh added to selection.");
+        a.scene.selected = vec![curve];
+        typed(&mut a, "SelClosedMesh\n");
+        assert_eq!(a.scene.selected, vec![closed, seams, curve]);
+        assert_eq!(last(&a), "2 meshes added to selection.");
+        typed(&mut a, "SelClosedMesh\n");
+        assert_eq!(last(&a), "No objects added to selection.");
+        assert_eq!(undos(&a), before, "a selection is no Undo step");
+        assert!(a.selc.is_none(), "nothing is asked");
+    }
+
+    /// Locked and hidden meshes are left alone.
+    #[test]
+    fn locked_and_hidden_meshes_are_not_selected_by_open_or_closed() {
+        let mut a = app();
+        let shut = |x| box_mesh(x, true);
+        let cut = |x| {
+            let mut m = box_mesh(x, true);
+            m.1.pop();
+            m
+        };
+        for x in [0.0, 5.0, 10.0] {
+            add_mesh(&mut a, shut(x));
+            add_mesh(&mut a, cut(x));
+        }
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Lock\n");
+        a.scene.selected = vec![2, 3];
+        typed(&mut a, "Hide\n");
+        assert_eq!(a.scene.doc.objects.len(), 4, "two are hidden");
+        for name in ["SelOpenMesh", "SelClosedMesh"] {
+            a.scene.selected.clear();
+            typed(&mut a, &format!("{name}\n"));
+            assert_eq!(last(&a), "1 mesh added to selection.", "{name}");
+            let k = a.scene.selected[0] as usize;
+            assert!(!a.scene.doc.locked.contains(&a.scene.doc.objects[k].id));
+        }
+    }
+
+    /// A wall inside a closed box: no edge is naked, but four of them have three faces.
+    #[test]
+    fn a_mesh_with_three_faces_at_an_edge_is_neither_open_nor_closed() {
+        let mut a = app();
+        let mut wall = box_mesh(0.0, true);
+        wall.1.extend([[0, 1, 7], [0, 7, 6]]);
+        add_mesh(&mut a, wall);
+        for name in ["SelOpenMesh", "SelClosedMesh"] {
+            typed(&mut a, &format!("{name}\n"));
+            assert!(a.scene.selected.is_empty(), "{name}");
+            let said = a.hud.cmd.transcript();
+            assert_eq!(said[said.len() - 2], "No objects added to selection.");
+            assert!(
+                last(&a).starts_with("1 mesh(es) skipped: neither"),
+                "{}",
+                last(&a)
+            );
+        }
+        // With a hole in the box as well it is open.
+        let mut both = box_mesh(5.0, true);
+        both.1.extend([[0, 1, 7], [0, 7, 6]]);
+        both.1.remove(5);
+        let both = add_mesh(&mut a, both);
+        typed(&mut a, "SelOpenMesh\n");
+        assert_eq!(a.scene.selected, vec![both]);
+        assert_eq!(mesh_closed(&[], &[]), None);
+        assert_eq!(mesh_closed(&[[0.0; 3]], &[[0, 1, 2]]), None);
     }
 
     /// Polysurfaces and solids: the exact OCCT edge-to-face counts. A box (every edge on

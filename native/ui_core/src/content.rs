@@ -636,6 +636,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
         "selconnectedmeshfaces",
         "Select Connected Mesh Faces",
     ),
+    ("Edit", "Select", "selopenmesh", "Select Open Meshes"),
+    ("Edit", "Select", "selclosedmesh", "Select Closed Meshes"),
     ("Edit", "Visibility and Access", "unisolatelock", "Unisolate Lock"),
     ("Edit", "Draw Order", "bringtofront", "Bring to Front"),
     ("Edit", "Draw Order", "sendtoback", "Send to Back"),
