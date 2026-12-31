@@ -136,6 +136,9 @@ pub(in crate::app) mod mesh_collapse;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
+// MatchMeshEdge (#1747): the same.
+#[path = "match_mesh_edge.rs"]
+mod match_mesh_edge;
 // SelNakedMeshEdgePt and SelConnectedMeshFaces (#1686, #1687): the same.
 #[path = "sel_mesh.rs"]
 pub(super) mod sel_mesh;
@@ -228,6 +231,7 @@ pub(super) enum Kind {
     ExtractMeshEdges,
     ExtractNonManifoldMeshEdges,
     AlignVertices,
+    MatchMeshEdge,
     TiltView,
     ShowEnds,
     MeshPolyline,
@@ -350,6 +354,7 @@ const NAMES: &[(&str, Kind)] = &[
         Kind::ExtractNonManifoldMeshEdges,
     ),
     ("AlignVertices", Kind::AlignVertices),
+    ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TiltView", Kind::TiltView),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
@@ -540,6 +545,8 @@ pub(super) struct Running {
     mesh_edges: extract_mesh_edges::Session,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
+    /// MatchMeshEdge's options.
+    match_mesh_edge: match_mesh_edge::Session,
     mesh_collapse: mesh_collapse::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
@@ -1048,6 +1055,7 @@ impl Kind {
             Kind::TiltView => tilt_view::options(r),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
+            Kind::MatchMeshEdge => r.match_mesh_edge.options(),
             k if k.is_face_filter() => r.mx.options(k),
             k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
@@ -1245,6 +1253,11 @@ impl Kind {
                 "Distance to adjust. Press Enter to align the vertices:"
             }
             Kind::AlignVertices => "Select meshes to align vertices of:",
+            // OURS prompts (#1747).
+            Kind::MatchMeshEdge if r.first.is_some() => {
+                "Distance to adjust. Press Enter to match the mesh edges:"
+            }
+            Kind::MatchMeshEdge => "Select meshes to match the edges of:",
             // OURS prompts (#1666-#1670).
             Kind::ExtractDuplicateMeshFaces
             | Kind::ExtractMeshFacesByArea
@@ -1627,6 +1640,7 @@ impl App {
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
+            match_mesh_edge: Default::default(),
             mesh_collapse: self.mesh_collapse,
             show_ends: Default::default(),
             merge_srf: Default::default(),
@@ -1743,6 +1757,10 @@ impl App {
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.align_vertices_begin(ids));
+            }
+            Kind::MatchMeshEdge if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.match_mesh_edge_begin(ids));
             }
             k if k.is_mesh_reduce() && !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2085,7 +2103,11 @@ impl App {
         }
         if matches!(
             r.kind,
-            Kind::Mesh | Kind::ReduceMesh | Kind::AlignVertices | Kind::DivideAlongCreases
+            Kind::Mesh
+                | Kind::ReduceMesh
+                | Kind::AlignVertices
+                | Kind::MatchMeshEdge
+                | Kind::DivideAlongCreases
         ) && r.first.is_some()
             || r.kind.is_mesh_reduce() && r.first.is_some()
         {
@@ -2412,6 +2434,7 @@ impl App {
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
+            Kind::MatchMeshEdge => self.match_mesh_edge(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
             k if k.is_mesh_reduce() => self.mesh_reduce(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
@@ -2601,6 +2624,9 @@ impl App {
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
         }
+        if kind == Kind::MatchMeshEdge && r.first.is_some() {
+            return self.match_mesh_edge_input(&text);
+        }
         if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
             return self.ribbon_width(width);
         }
@@ -2789,6 +2815,7 @@ impl App {
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
+            (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
