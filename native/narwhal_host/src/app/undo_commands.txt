@@ -461,6 +461,7 @@ edit +Sheet1;InterpCrvOnSrf;0.5,10.5,0;2,12,0;
 edit Line;1,11,0;2,11,0 >> +*;ExtendCrvOnSrf;Sheet1
 view +MeshBox1;PolygonCount
 view TiltView;Angle;10
+view ZoomTarget;3,-2,1;4,-1,1
 exact Circle;0.5,-1.5,5;0.5 >> +Circle2;Boss;@0,-2,3
 edit Point;1,1,0.5 >> +*;ApplyMeshUVN;@1.5,11.5,0
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-7,0;8,-7,0 >> +Line3;OffsetCrvOnSrf;@8,-5,0;1
@@ -476,6 +477,7 @@ edit +Rectangle1;MeshPolyline
 edit +Point1 Point2 Point3;MeshFromPoints
 edit +Point1 Point2 Point3;PointCloud
 edit +Point1 Point2 Point3;PointCloud >> +PointCloud1;ExtractPt
+edit +Point1 Point2 Point3;PointCloud >> +PointCloud1;ReducePointCloud;1
 exact +Rectangle1;PlanarMesh
 view +Line1;ShowEnds;
 exact SrfControlPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,1

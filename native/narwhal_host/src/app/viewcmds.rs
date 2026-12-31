@@ -179,7 +179,7 @@ impl App {
         }
         self.hud.cmd.set_last("Zoom");
         let options = [
-            "Extents", "Selected", "All", "1to1", "Dynamic", "Factor", "In", "Out",
+            "Extents", "Selected", "All", "1to1", "Dynamic", "Factor", "In", "Out", "Target",
         ];
         let mut every = false;
         let mut msg = None;
@@ -202,6 +202,8 @@ impl App {
             };
             match option {
                 "All" => every = true,
+                // MEASURED (help Zoom, Target): the same as ZoomTarget.
+                "Target" => return self.curve_tool_command("ZoomTarget"),
                 "Extents" => {
                     msg = Some(self.zoom_frame(false, every));
                     break;
