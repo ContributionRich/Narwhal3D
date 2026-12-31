@@ -1393,6 +1393,13 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDim",
     "SelDot",
     "SelHatch",
+    // SelSolid, SelAnnotation, SelNonPlanarSrf, SelKinked (#1831-#1833, #1855): `selcmds`.
+    "SelSolid",
+    "SelAnnotation",
+    "SelNonPlanarSrf",
+    "SelKinked",
+    // ZoomWindow (#1821): `select_region`.
+    "ZoomWindow",
     "SelWindow",
     "SelCrossing",
     "SelVisible",
@@ -1766,6 +1773,10 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seldim",
     "seldot",
     "selhatch",
+    "selsolid",
+    "selannotation",
+    "selnonplanarsrf",
+    "selkinked",
     "selopenmesh",
     "selclosedmesh",
     // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): `select_region`.
@@ -1773,6 +1784,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selcircular",
     "selfence",
     "lasso",
+    "zoomwindow",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
     // SelBoundary (#1728): `sel_boundary`.

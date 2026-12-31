@@ -46,6 +46,8 @@ pub(super) struct Running {
     threshold: Threshold,
     /// FindText's options.
     find: FindText,
+    /// SelNonPlanarSrf and SelKinked: the tolerance asked (model units / degrees).
+    tolerance: f64,
 }
 
 const COMMANDS: &[(&str, u32, &[&str])] = &[
@@ -86,6 +88,11 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
         sel::SELECT_ANNOTATION_STYLE,
         &["Annotation style name:"],
     ),
+    // #1831, #1832, #1833, #1855 (OURS prompts for the last two).
+    ("SelSolid", sel::SELECT_SOLIDS, &[]),
+    ("SelAnnotation", sel::SELECT_ANNOTATIONS, &[]),
+    ("SelNonPlanarSrf", sel::SELECT_NON_PLANAR_SURFACES, &[]),
+    ("SelKinked", sel::SELECT_KINKED, &[]),
 ];
 
 #[cfg(test)]
@@ -195,6 +202,173 @@ fn measure(command: u32, g: &Geometry) -> Option<f64> {
     }
 }
 
+/// SelNonPlanarSrf and SelKinked ask a tolerance before they select.
+/// SelAnnotation: the openNURBS classes of texts, dimensions, leaders and dots.
+fn annotation_class(class: &str) -> bool {
+    matches!(
+        class,
+        "ON_Text"
+            | "ON_Leader"
+            | "ON_TextDot"
+            | "ON_DimLinear"
+            | "ON_DimAngular"
+            | "ON_DimRadial"
+            | "ON_DimOrdinate"
+            | "ON_Centermark"
+    )
+}
+
+fn asks_tolerance(command: u32) -> bool {
+    matches!(
+        command,
+        sel::SELECT_NON_PLANAR_SURFACES | sel::SELECT_KINKED
+    )
+}
+
+fn tolerance_option(command: u32) -> &'static str {
+    if command == sel::SELECT_KINKED {
+        "AngleTolerance"
+    } else {
+        "Tolerance"
+    }
+}
+
+/// OURS wording: the tolerance prompt with its default (Enter keeps it).
+fn tolerance_prompt(command: u32, value: f64) -> String {
+    let what = if command == sel::SELECT_KINKED {
+        "Angle tolerance in degrees"
+    } else {
+        "Planarity tolerance"
+    };
+    format!(
+        "{what} <{value}> ( {}={value} ):",
+        tolerance_option(command)
+    )
+}
+
+/// A typed tolerance: a number of 0 or more, `Option=value`, or Enter for `current`.
+fn parse_tolerance(command: u32, line: &str, current: f64) -> Result<f64, String> {
+    let text = line.trim();
+    if text.is_empty() {
+        return Ok(current);
+    }
+    let option = tolerance_option(command);
+    let value = match text.split_once('=') {
+        Some((k, v)) if k.trim().eq_ignore_ascii_case(option) => v.trim(),
+        Some(_) => text,
+        None => text,
+    };
+    match value.parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
+        _ => Err(format!("{option} must be a number of 0 or more")),
+    }
+}
+
+/// SelNonPlanarSrf: how far the surface's control net leaves the plane through three
+/// spread control points. A NURBS surface lies in the convex hull of its control points,
+/// so a net within the tolerance is a surface within it, and an exactly flat surface has a
+/// flat net (its basis functions are independent). OURS: that plane, not the best-fit one.
+pub(super) fn net_deviation(points: &[[f64; 3]]) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let Some(&a) = points.first() else {
+        return 0.0;
+    };
+    let far = |key: &dyn Fn([f64; 3]) -> f64| {
+        points
+            .iter()
+            .copied()
+            .max_by(|p, q| key(*p).total_cmp(&key(*q)))
+            .unwrap_or(a)
+    };
+    let b = far(&|p| dot(sub(p, a), sub(p, a)));
+    let ab = sub(b, a);
+    let c = far(&|p| {
+        let n = cross(ab, sub(p, a));
+        dot(n, n)
+    });
+    let n = cross(ab, sub(c, a));
+    let len = dot(n, n).sqrt();
+    if len <= f64::EPSILON * dot(ab, ab).max(1.0) {
+        return 0.0;
+    }
+    points
+        .iter()
+        .map(|p| (dot(sub(*p, a), n) / len).abs())
+        .fold(0.0, f64::max)
+}
+
+/// SelKinked: whether the exact curve turns by more than `degrees` anywhere. A NURBS curve
+/// can only lose tangent continuity at a knot of multiplicity >= its degree; there the curve
+/// passes through a control point, and the tangents on either side point along the first
+/// distinct control points before and after it (exact for rational curves too). A closed
+/// curve is also tested at its seam (OURS).
+pub(super) fn has_kink(c: &crate::document::NurbsCurve, degrees: f64) -> bool {
+    let p: Vec<[f64; 3]> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let n = p.len();
+    let degree = c.order.saturating_sub(1);
+    if degree == 0 || n < 3 || c.knots.len() != n + degree - 1 {
+        return false;
+    }
+    let same = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| a[k] == b[k]);
+    let dir = |from: usize, step: isize| -> Option<[f64; 3]> {
+        let mut j = from as isize + step;
+        while (0..n as isize).contains(&j) {
+            let q = p[j as usize];
+            if !same(q, p[from]) {
+                let d = [0, 1, 2].map(|k| (q[k] - p[from][k]) * step as f64);
+                return Some(d);
+            }
+            j += step;
+        }
+        None
+    };
+    let turn = |a: [f64; 3], b: [f64; 3]| {
+        let d: f64 = (0..3).map(|k| a[k] * b[k]).sum();
+        let la = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let lb = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+        (d / (la * lb)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let limit = degrees.max(0.0);
+    let k = &c.knots;
+    // Interior knot runs: k[a..a + m] equal, a > degree - 1, end before the last span.
+    let mut a = degree;
+    while a + degree < k.len() {
+        let mut m = 1;
+        while a + m < k.len() && k[a + m] == k[a] {
+            m += 1;
+        }
+        if a + m + degree - 1 < k.len() && m >= degree && k[a] > k[degree - 1] {
+            // The curve passes through control point `a` at this knot.
+            let at = a + m - degree;
+            if let (Some(l), Some(r)) = (dir(at, -1), dir(at, 1)) {
+                if turn(l, r) > limit {
+                    return true;
+                }
+            }
+        }
+        a += m;
+    }
+    let closed = same(p[0], p[n - 1]);
+    if closed {
+        if let (Some(l), Some(r)) = (dir(n - 1, -1), dir(0, 1)) {
+            return turn(l, r) > limit;
+        }
+    }
+    false
+}
+
 /// Whether SelDim, SelDot or SelHatch selects an object of this openNURBS class.
 fn drafting_class(command: u32, class: &str) -> bool {
     match class {
@@ -270,7 +444,10 @@ impl App {
             if command == sel::SELECT_BAD_OBJECTS && !valid(&o.geometry) {
                 f.flags |= sel::OBJECT_INVALID;
             }
-            if matches!(command, sel::SELECT_OPEN_MESHES | sel::SELECT_CLOSED_MESHES) {
+            if matches!(
+                command,
+                sel::SELECT_OPEN_MESHES | sel::SELECT_CLOSED_MESHES | sel::SELECT_SOLIDS
+            ) {
                 if let Geometry::Mesh {
                     vertices,
                     triangles,
@@ -364,8 +541,10 @@ impl App {
             proto,
             threshold,
             find: FindText::default(),
+            tolerance: self.selc_default_tolerance(command),
         };
-        let asks = sel::is_threshold(command) || command == sel::SELECT_TEXT;
+        let asks =
+            sel::is_threshold(command) || command == sel::SELECT_TEXT || asks_tolerance(command);
         if run.proto.is_none() && !asks {
             return Some(self.selc_apply(command, &[]));
         }
@@ -388,6 +567,7 @@ impl App {
         let text = match &r.proto {
             Some(p) => p.prompt(),
             None if r.command == sel::SELECT_TEXT => r.find.prompt(),
+            None if asks_tolerance(r.command) => tolerance_prompt(r.command, r.tolerance),
             None => sel::threshold_prompt(r.command, r.threshold).unwrap_or_default(),
         };
         self.post_ask(text);
@@ -422,6 +602,19 @@ impl App {
                 FindStep::Find(wanted) => {
                     self.selc = None;
                     self.find_text(options, &wanted)
+                }
+            };
+        }
+        if asks_tolerance(command) {
+            return match parse_tolerance(command, line, r.tolerance) {
+                Ok(t) => {
+                    self.selc = None;
+                    self.selc_apply(command, &[format!("{t:?}")])
+                }
+                Err(m) => {
+                    self.hud.cmd.message(m);
+                    self.selc_ask();
+                    quiet()
                 }
             };
         }
@@ -517,6 +710,15 @@ impl App {
         quiet()
     }
 
+    /// SelNonPlanarSrf: the model tolerance; SelKinked: the document angle tolerance.
+    fn selc_default_tolerance(&self, command: u32) -> f64 {
+        let doc = self.history.authority.as_ref().map(|a| &a.doc);
+        match command {
+            sel::SELECT_KINKED => doc.map_or(1.0, |d| d.angle_tolerance_degrees()),
+            _ => self.model_tolerance(),
+        }
+    }
+
     /// The document's annotation style names, in table order.
     pub(super) fn annotation_style_names(&self) -> Vec<String> {
         self.history.authority.as_ref().map_or_else(Vec::new, |a| {
@@ -583,6 +785,7 @@ impl App {
         } else {
             None
         };
+        let limit = typed.parse::<f64>().unwrap_or(0.0);
         let tolerance = self.model_tolerance();
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let class_of = |id| Some(doc?.object(id)?.geometry.class.as_str());
@@ -613,6 +816,67 @@ impl App {
                     .and_then(|d| d.annotation_info(id).ok())
                     .is_some_and(|a| Some(a.dim_style) == style),
                 (sel::SELECT_ANNOTATION_STYLE, _) => false,
+                // #1831: exact masters by their `airtight`, else the edges pair up; a mesh by
+                // its faces at each edge (`selc_facts`).
+                (
+                    sel::SELECT_SOLIDS,
+                    Geometry::Brep { .. } | Geometry::Solid(_) | Geometry::Mesh { .. },
+                ) => {
+                    let known = f.flags & sel::OBJECT_CLOSED_UNKNOWN == 0;
+                    let closed = known && f.flags & sel::OBJECT_CLOSED != 0;
+                    match &o.geometry {
+                        Geometry::Mesh { .. } => closed,
+                        _ => self.brep_airtight(&o.id).unwrap_or(closed),
+                    }
+                }
+                (sel::SELECT_SOLIDS, _) => false,
+                // #1832: texts, dimensions (centre marks too, OURS), leaders and dots.
+                (sel::SELECT_ANNOTATIONS, _) => class_of(id).is_some_and(annotation_class),
+                // #1833: one surface, by its control net (`net_deviation`).
+                (sel::SELECT_NON_PLANAR_SURFACES, Geometry::Brep { faces, .. }) => {
+                    match faces.as_slice() {
+                        [face] => {
+                            let s = &face.surface;
+                            let net: Vec<[f64; 3]> = s
+                                .cvs
+                                .chunks_exact(4)
+                                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                                .collect();
+                            net_deviation(&net) > limit
+                        }
+                        _ => false,
+                    }
+                }
+                // An exact single-face shape: by its OCCT face type. A plane is flat; a
+                // cylinder, cone, sphere or torus face is curved (OURS: a patch of one is
+                // taken whatever its size). A free-form face there is not read yet.
+                (sel::SELECT_NON_PLANAR_SURFACES, Geometry::Solid(_)) => {
+                    let types = doc
+                        .and_then(|d| d.exact_shape_of(id).ok())
+                        .and_then(|b| hd::Master::measure(b).ok())
+                        .and_then(|m| m.summary.get("face_types").cloned());
+                    let one = types.as_ref().and_then(|t| t.as_object()).and_then(|t| {
+                        let mut it = t.iter().filter(|(_, n)| n.as_u64() != Some(0));
+                        match (it.next(), it.next()) {
+                            (Some((k, n)), None) if n.as_u64() == Some(1) => Some(k.clone()),
+                            _ => None,
+                        }
+                    });
+                    match one.as_deref() {
+                        Some("PLANE") => false,
+                        Some("CYLINDER" | "CONE" | "SPHERE" | "TORUS") => true,
+                        // Several faces: a polysurface, not this filter's.
+                        None if types.is_some() => false,
+                        _ => {
+                            unread += 1;
+                            false
+                        }
+                    }
+                }
+                (sel::SELECT_NON_PLANAR_SURFACES, _) => false,
+                // #1855: the exact curve (`has_kink`).
+                (sel::SELECT_KINKED, Geometry::Curve(c)) => has_kink(c, limit),
+                (sel::SELECT_KINKED, _) => false,
                 (sel::SELECT_DIMENSIONS..=sel::SELECT_HATCHES, _) => {
                     class_of(id).is_some_and(|c| drafting_class(command, c))
                 }
@@ -641,6 +905,12 @@ impl App {
             };
             if found {
                 f.flags |= sel::OBJECT_MATCHED;
+                // An exact shape of one face is a surface in the report.
+                if command == sel::SELECT_NON_PLANAR_SURFACES
+                    && matches!(o.geometry, Geometry::Solid(_))
+                {
+                    f.faces = 1;
+                }
                 // A hatch is drawn as a face, but the report must not call it a surface.
                 if command == sel::SELECT_HATCHES {
                     f.kind = sel::OBJECT_OTHER;
@@ -756,6 +1026,7 @@ mod tests {
     use super::super::tests::{app, typed};
     use super::*;
     use crate::document::NurbsCurve;
+    use narwhal_host_select::PartKind;
 
     fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
@@ -1507,5 +1778,201 @@ mod tests {
             .iter()
             .any(|l| l == "SelLinetype: linetypes: Continuous, Dashed, Dotted"));
         assert_eq!(undos(&a), before);
+    }
+
+    /// #1831: a box and an open surface: only the box. With a face deleted it is open and
+    /// stays out. A selection is no Undo step.
+    #[test]
+    fn sel_solid_takes_closed_solids_only() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n4,2,0\n6\n");
+        let boxed = newest(&a);
+        typed(&mut a, "SrfPt\n10,0,0\n14,0,0\n14,3,0\n10,3,0\n");
+        typed(&mut a, "Line\n20,0,0\n24,0,0\n");
+        let before = undos(&a);
+        assert_eq!(run(&mut a, "SelSolid\n"), [boxed], "{}", last(&a));
+        assert_eq!(last(&a), "1 polysurface added to selection.");
+        assert_eq!(undos(&a), before);
+        if !cfg!(feature = "exact") {
+            return;
+        }
+        let id = a.scene.doc.objects[boxed as usize].id;
+        a.scene.selected.clear();
+        a.sel_parts = vec![(u128::from_le_bytes(id), PartKind::Face, 0)];
+        typed(&mut a, "DeleteFaces\n");
+        a.sel_parts.clear();
+        assert_eq!(run(&mut a, "SelSolid\n"), Vec::<u32>::new(), "{}", last(&a));
+        assert_eq!(last(&a), "No objects added to selection.");
+    }
+
+    /// #1832: a dimension, a text and a curve: the two annotations; a locked one stays out.
+    #[test]
+    fn sel_annotation_takes_texts_dimensions_leaders_and_dots() {
+        let mut a = app();
+        typed(&mut a, "DimAligned\n0,0,0\n3,4,0\n0,5,0\n");
+        let dim = newest(&a);
+        typed(&mut a, "Text\n0,9,0\nNote\n");
+        let text = newest(&a);
+        typed(&mut a, "Line\n20,0,0\n24,0,0\n");
+        assert_eq!(run(&mut a, "SelAnnotation\n"), [dim, text], "{}", last(&a));
+        assert_eq!(last(&a), "2 objects added to selection.");
+        typed(&mut a, "Leader\n0,0,0\n3,3,0\n5,3,0\n\nNote\n");
+        let leader = newest(&a);
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.step("Dot", |tx| tx.add_text_dot([1.0, 8.0, 0.0], "Dot"))
+            .unwrap();
+        a.refreshed();
+        let dot = newest(&a);
+        a.scene.selected = vec![text];
+        typed(&mut a, "Lock\n");
+        assert_eq!(run(&mut a, "SelAnnotation\n"), [dim, leader, dot]);
+        assert!(!annotation_class("ON_Hatch") && !annotation_class("ON_NurbsCurve"));
+    }
+
+    /// #1833: a bent surface past the tolerance is taken, one bent by half the tolerance and
+    /// a flat one are not; a typed tolerance replaces the document's.
+    #[test]
+    fn sel_non_planar_srf_measures_the_exact_surface_against_the_tolerance() {
+        let mut a = app();
+        let tol = a.model_tolerance();
+        typed(&mut a, "SrfPt\n0,0,0\n4,0,0\n4,3,0\n0,3,0\n");
+        let half = add(&mut a, patch(10.0, tol * 0.5)) as u32;
+        let bent = add(&mut a, patch(20.0, 1.0)) as u32;
+        typed(&mut a, "Sphere\n0,0,30\n2\n");
+        let ball = newest(&a);
+        typed(&mut a, "Box\n0,0,10\n4,2,10\n6\n");
+        let before = undos(&a);
+        assert_eq!(
+            run(&mut a, "SelNonPlanarSrf\n\n"),
+            [bent, ball],
+            "{}",
+            last(&a)
+        );
+        assert_eq!(last(&a), "2 surfaces added to selection.");
+        assert_eq!(
+            run(
+                &mut a,
+                &format!("SelNonPlanarSrf\nTolerance={}\n", tol * 0.25)
+            ),
+            [half, bent, ball]
+        );
+        typed(&mut a, "SelNonPlanarSrf\n-1\n");
+        assert_eq!(
+            last(&a),
+            format!("Planarity tolerance <{tol}> ( Tolerance={tol} ):")
+        );
+        let said = a.hud.cmd.transcript();
+        assert!(said
+            .iter()
+            .any(|l| l == "Tolerance must be a number of 0 or more"));
+        assert!(
+            !said.iter().any(|l| l.contains("could not be read")),
+            "{said:?}"
+        );
+        assert!(a.selc.is_some(), "a bad tolerance asks again");
+        typed(&mut a, "\n");
+        assert_eq!(undos(&a), before);
+        // The control net of a sphere's quarter patch leaves every plane.
+        let sphere: Vec<[f64; 3]> = vec![
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        assert!(net_deviation(&sphere) > 0.1);
+        assert_eq!(net_deviation(&sphere[..3]), 0.0);
+    }
+
+    /// A bilinear patch at x0 with one corner raised by `lift`.
+    fn patch(x0: f64, lift: f64) -> Geometry {
+        let p = [
+            [x0, 0.0, 0.0],
+            [x0, 3.0, 0.0],
+            [x0 + 4.0, 0.0, 0.0],
+            [x0 + 4.0, 3.0, lift],
+        ];
+        Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: crate::document::NurbsSurface {
+                    order: [2, 2],
+                    count: [2, 2],
+                    knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+                    cvs: p.iter().flat_map(|q| [q[0], q[1], q[2], 1.0]).collect(),
+                    rational: false,
+                },
+                planar: false,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        }
+    }
+
+    fn polyline(points: &[[f64; 3]]) -> Geometry {
+        Geometry::Curve(NurbsCurve {
+            order: 2,
+            knots: (0..points.len()).map(|i| i as f64).collect(),
+            cvs: points
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect(),
+            rational: false,
+        })
+    }
+
+    /// #1855: an L-shaped curve is kinked, an arc and a circle are not, and a turn below the
+    /// angle tolerance is no kink until the tolerance is lowered. No Undo step.
+    #[test]
+    fn sel_kinked_takes_curves_that_turn_past_the_angle_tolerance() {
+        let mut a = app();
+        let l = add(
+            &mut a,
+            polyline(&[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0]]),
+        );
+        typed(&mut a, "Arc\n0,10,0\n2,10,0\n90\n");
+        typed(&mut a, "Circle\n10,10,0\n2\n");
+        let rise = 10.0 * 0.5f64.to_radians().tan();
+        let slight = add(
+            &mut a,
+            polyline(&[
+                [0.0, 20.0, 0.0],
+                [10.0, 20.0, 0.0],
+                [20.0, 20.0 + rise, 0.0],
+            ]),
+        );
+        typed(&mut a, "Rectangle\n30,0,0\n33,2,0\n");
+        let rect = newest(&a);
+        let before = undos(&a);
+        let l = l as u32;
+        assert_eq!(run(&mut a, "SelKinked\n\n"), [l, rect], "{}", last(&a));
+        assert_eq!(last(&a), "2 curves added to selection.");
+        let slight = slight as u32;
+        assert_eq!(
+            run(&mut a, "SelKinked\nAngleTolerance=0.25\n"),
+            [l, slight, rect]
+        );
+        assert_eq!(undos(&a), before);
+    }
+
+    /// The kink test on the knots: a degree-2 curve with a full-multiplicity interior knot
+    /// turns there; with a simple knot it cannot.
+    #[test]
+    fn a_kink_needs_a_knot_of_full_multiplicity() {
+        let curve = |knots: Vec<f64>| NurbsCurve {
+            order: 3,
+            knots,
+            cvs: [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0]]
+                .iter()
+                .flat_map(|p| [p[0], p[1], 0.0, 1.0])
+                .collect(),
+            rational: false,
+        };
+        assert!(has_kink(&curve(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]), 1.0));
+        assert!(!has_kink(&curve(vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]), 1.0));
+        assert!(!has_kink(&curve(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]), 91.0));
     }
 }

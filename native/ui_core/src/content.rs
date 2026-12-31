@@ -622,6 +622,10 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "seldimradial", "Select Radial Dimensions"),
     ("Edit", "Select", "sellinetype", "Select Objects by Linetype"),
     ("Edit", "Select", "selannotationstyle", "Select by Annotation Style"),
+    ("Edit", "Select", "selsolid", "Select Solids"),
+    ("Edit", "Select", "selannotation", "Select Annotations"),
+    ("Edit", "Select", "selnonplanarsrf", "Select Non-Planar Surfaces"),
+    ("Edit", "Select", "selkinked", "Select Kinked Curves"),
     (
         "Edit",
         "Select",
@@ -660,6 +664,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Construction Plane and Grid", "synchronizecplanes", "Synchronize CPlanes"),
     ("View", "Construction Plane and Grid", "copycplanetoall", "Copy CPlane to All"),
     ("View", "Camera and Viewports", "isometric", "Isometric View"),
+    ("View", "Camera and Viewports", "zoomwindow", "Zoom Window"),
     ("View", "Camera and Viewports", "tiltview", "Tilt View"),
     ("View", "Camera and Viewports", "rotatecamera", "Rotate Camera"),
     ("View", "Camera and Viewports", "perspectiveangle", "Perspective Angle"),
