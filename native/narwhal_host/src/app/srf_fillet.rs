@@ -241,6 +241,8 @@ pub(super) struct FilletCut {
     pub g2: bool,
     /// Extend=Yes: span the union of the contact spans, not only their overlap.
     pub extend: bool,
+    /// FilletSrfToRail: the fillet ends abreast of these points at the latest.
+    pub between: Option<[P3; 2]>,
 }
 
 impl FilletCut {
@@ -251,6 +253,7 @@ impl FilletCut {
             radius,
             g2: false,
             extend: false,
+            between: None,
         }
     }
 }
@@ -528,7 +531,15 @@ pub(super) fn corner_ext(
     // The contact spans must overlap along the corner; Extend=No (the natural
     // end) stops the fillet there, Extend=Yes runs it to the union of the spans
     // (the longer input's edges).
-    let (olo, ohi) = (lo1.max(lo2), hi1.min(hi2));
+    let (mut olo, mut ohi) = (lo1.max(lo2), hi1.min(hi2));
+    if let Cut::Fillet(FilletCut {
+        between: Some(ends),
+        ..
+    }) = cut
+    {
+        let [s, e] = ends.map(|p| dot(sub(p, l0), d));
+        (olo, ohi) = (olo.max(s.min(e)), ohi.min(s.max(e)));
+    }
     if ohi - olo <= 1e-9 * a.size().max(b.size()) {
         return fail("the surfaces do not overlap along the corner");
     }
@@ -1040,6 +1051,7 @@ impl App {
                 radius: s.radius,
                 g2: s.blend_g2,
                 extend: s.extend,
+                between: None,
             })
         } else {
             Cut::Chamfer(s.distances[0], s.distances[1])
@@ -1407,6 +1419,7 @@ mod pure_tests {
                 radius: 2.0,
                 g2: true,
                 extend: false,
+                between: None,
             }),
         )
         .unwrap();
@@ -1442,6 +1455,7 @@ mod pure_tests {
             radius: 2.0,
             g2: false,
             extend: true,
+            between: None,
         });
         let r = corner("FilletSrf", &f, [5., 5., 0.], &w, [0., 2., 5.], cut).unwrap();
         // Floor cut over its whole length (100 - 2*10), wall over its (50 - 2*5).

@@ -96,6 +96,7 @@ pub mod extend_command;
 pub mod extrude_plan;
 pub mod fair_crv;
 pub mod fillet_dynamic_preview;
+pub mod fillet_to_rail;
 pub mod fit;
 pub mod fit_crv;
 pub mod fit_patch;

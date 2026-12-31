@@ -2219,6 +2219,13 @@ impl Document {
         occt::compound_parts(bytes, occt::DEFAULT_BINTOOLS_FORMAT)
     }
 
+    /// [`Document::split_surface`] of the exact shape `bytes` by the exact shapes `cutters`,
+    /// without a document: its pieces except the one nearest `drop`.
+    pub fn split_exact(bytes: &[u8], cutters: &[&[u8]], drop: [f64; 3]) -> Result<Vec<Vec<u8>>> {
+        let tools = occt::compound(cutters)?;
+        occt::surface_split(bytes, &tools, Some(drop), occt::DEFAULT_BINTOOLS_FORMAT)
+    }
+
     /// A prepared object as the replacement for object `id`: same id and attributes.
     /// Commit with `Transaction::replace_object` for one Undo.
     pub fn place_replacement(&self, id: Id, p: PreparedObject) -> Result<Object> {

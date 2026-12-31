@@ -166,6 +166,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SplitFace", "Split one face of a polysurface along its own isocurves through a picked point, exactly."),
     ("CutVolume", "Report the exact volume shared by a closed object and a box."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet. FromTwoPoints sets the radius to the distance between two picked points."),
+    ("FilletSrfToRail", "Fillet between two surfaces that touches the first one along a given curve on it; both surfaces are trimmed (Trim)."),
     ("ApplyMeshUVN", "Wrap meshes and points drawn on world XY onto a surface: x = u, y = v, z along the normal."),
     ("FilletSrf", "Round the corner between two surfaces of any kind with an exact constant-radius rolling-ball fillet (planes give a cylinder, a plane and an upright cylinder a torus); the surfaces are trimmed (Trim) and can be joined into one polysurface (Join); Extend runs the fillet along the longer edge."),
     ("VariableFilletSrf", "Round the corner between two surfaces with an exact rolling-ball fillet whose radius varies along the edge: Radii=r1,r2,... are evenly spaced handles, the first at the end nearer the first pick; TrimAndJoin trims the surfaces (Trim) or also joins them with the fillet into one polysurface (Yes)."),

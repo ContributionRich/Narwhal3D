@@ -71,6 +71,7 @@ pub(super) enum HostCmd {
     /// Dir's flip of a solid (the command keeps running after it).
     DirFlip,
     FilletSrf,
+    FilletSrfToRail,
     ChamferSrf,
     VariableFilletSrf,
     VariableChamferSrf,
@@ -101,6 +102,7 @@ impl HostCmd {
             HostCmd::JoinEdge => "JoinEdge",
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
             HostCmd::FilletSrf => "FilletSrf",
+            HostCmd::FilletSrfToRail => "FilletSrfToRail",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::VariableFilletSrf => "VariableFilletSrf",
             HostCmd::VariableChamferSrf => "VariableChamferSrf",
@@ -633,6 +635,7 @@ impl App {
             | HostCmd::RotateHole
             | HostCmd::ArrayHolePolar
             | HostCmd::FilletSrf
+            | HostCmd::FilletSrfToRail
             | HostCmd::ChamferSrf
             | HostCmd::VariableFilletSrf
             | HostCmd::VariableChamferSrf
@@ -671,6 +674,7 @@ impl App {
                 | HostCmd::RotateHole
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
+                | HostCmd::FilletSrfToRail
                 | HostCmd::ChamferSrf
                 | HostCmd::VariableFilletSrf
                 | HostCmd::VariableChamferSrf
@@ -690,6 +694,7 @@ impl App {
                 | HostCmd::RotateHole
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
+                | HostCmd::FilletSrfToRail
                 | HostCmd::ChamferSrf
                 | HostCmd::VariableFilletSrf
                 | HostCmd::VariableChamferSrf
