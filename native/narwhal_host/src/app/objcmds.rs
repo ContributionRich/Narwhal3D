@@ -1567,7 +1567,6 @@ mod tests {
         );
         for (input, reason) in [
             (format!("{s0}\n{s2}\n"), "degrees 1 x 1 and 2 x 1"),
-            (format!("{s0}\n{s0}\n"), "select two different surfaces"),
             (format!("{s0}\n{b}\n"), "not one untrimmed surface"),
             (format!("{c}\n{s0}\n"), "is not a surface"),
             (
@@ -1591,6 +1590,17 @@ mod tests {
             assert_eq!(a.scene.doc.objects.len(), n);
             assert!(a.objc.is_none());
         }
+        // The same surface twice: the second pick is refused and the command waits.
+        a.scene.selected.clear();
+        typed(&mut a, &format!("TweenSurfaces\n{s0}\n{s0}\n"));
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains(&format!("{s0} was already selected for an earlier prompt")),
+            "{said}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), n);
+        assert!(a.objc.is_some());
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         // The message says what to do about the degrees, and that works.
         typed(
             &mut a,

@@ -5411,6 +5411,40 @@ impl App {
         }
     }
 
+    /// A later selection step never inherits an earlier step's operands: they leave
+    /// the scene selection, the set picks and the runner's offered selection, so
+    /// Enter / a click cannot add Sweep1's rail as a cross-section (owner bug
+    /// 2026-12-30). Clicking one again is refused by `consumed_pick_refused`.
+    fn drop_consumed_picks(&mut self) {
+        let used = self.runner.consumed_picks();
+        if used.is_empty() {
+            return;
+        }
+        let objects = &self.scene.doc.objects;
+        let is_used = |k: &u32| {
+            objects
+                .get(*k as usize)
+                .is_some_and(|o| used.contains(&o.id_string()))
+        };
+        self.scene.selected.retain(|k| !is_used(k));
+        self.set_picks.retain(|k| !is_used(k));
+        self.runner.selection.retain(|n| !used.contains(n));
+    }
+
+    /// The refusal for clicking/naming an object an earlier step already took.
+    fn consumed_pick_refused(&mut self, name: &str, shown: &str) -> Option<Changed> {
+        if !self.runner.consumed_picks().iter().any(|n| n == name) {
+            return None;
+        }
+        self.hud.cmd.message(format!(
+            "{shown} was already selected for an earlier prompt"
+        ));
+        Some(Changed {
+            redraw: true,
+            ..Default::default()
+        })
+    }
+
     fn log(&mut self, step: Step) -> Changed {
         let mut changed = Changed {
             redraw: true,
@@ -5419,6 +5453,7 @@ impl App {
         for m in step.messages {
             self.hud.cmd.message(m);
         }
+        self.drop_consumed_picks();
         if let Some((what, radius)) = self.runner.take_tangent() {
             self.tangent_start(what, radius);
         }
@@ -7690,6 +7725,18 @@ impl App {
                                 self.runner.selection.push(n);
                             }
                         }
+                        let used = self.runner.consumed_picks();
+                        self.runner.selection.retain(|n| !used.contains(n));
+                    }
+                    if let Some(n) = typed_name.as_deref().or((!set_step
+                        && !line.is_empty()
+                        && self.runner.step_kind() == Some(StepKind::Objects))
+                    .then_some(line.as_str()))
+                    {
+                        let n = n.to_string();
+                        if let Some(c) = self.consumed_pick_refused(&n, &n) {
+                            return c;
+                        }
                     }
                     let step = self.runner.feed(input);
                     let c = self.log(step);
@@ -9008,6 +9055,9 @@ impl App {
                 // object, no Undo), only falling back to whole-object picking.
                 if self.curve_pick_wanted() {
                     if let Some((synthetic, shown, curve)) = self.edge_curve_at(x, y) {
+                        if let Some(c) = self.consumed_pick_refused(&synthetic, &shown) {
+                            return c;
+                        }
                         self.picked_edge_curves.insert(synthetic.clone(), curve);
                         if self.runner.step_kind() == Some(StepKind::ObjectsMulti) {
                             if let Some(at) =
@@ -9029,6 +9079,13 @@ impl App {
                         let step = self.runner.feed(Input::Text(&synthetic));
                         let mut c = self.log(step);
                         c.upload = true;
+                        return c;
+                    }
+                }
+                if let Some(k) = self.pick_object(x, y) {
+                    let name = self.scene.doc.objects[k as usize].id_string();
+                    let shown = self.object_display_name(k as usize);
+                    if let Some(c) = self.consumed_pick_refused(&name, &shown) {
                         return c;
                     }
                 }
@@ -21493,6 +21550,9 @@ mod chrome_availability;
 #[cfg(test)]
 #[path = "app/console_parity_tests.rs"]
 mod console_parity_tests;
+#[cfg(all(test, feature = "exact"))]
+#[path = "app/consumed_pick_tests.rs"]
+mod consumed_pick_tests;
 #[cfg(test)]
 mod curve_producers;
 #[cfg(test)]

@@ -143,6 +143,11 @@ impl Descriptor {
     }
 }
 
+/// Commands whose later selection steps may take an object an earlier step took.
+/// OURS: Trim's cutting objects may also be the objects trimmed; Fillet and Chamfer
+/// take two picks on one polyline to round or bevel its corner.
+pub const PICK_REUSE_ALLOWED: &[&str] = &["Trim", "Fillet", "Chamfer"];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arg {
     Point([f64; 3]),
@@ -1053,14 +1058,58 @@ impl Protocol {
         taken > 0 && taken >= ctx.selection.len() && self.kind().is_some_and(StepKind::selection)
     }
 
+    /// A typed or clicked name is refused here; the host also drops these names from the
+    /// selection it offers (Enter keeps each command's own duplicate handling).
+    /// Object names earlier selection steps already took (OURS, owner bug 2026-12-30:
+    /// Sweep1's rail must never also become a cross-section). Empty for commands whose
+    /// later sets may reuse an earlier pick (`PICK_REUSE_ALLOWED`).
+    pub fn consumed_names(&self) -> Vec<String> {
+        if PICK_REUSE_ALLOWED.contains(&self.desc.name.as_str()) {
+            return Vec::new();
+        }
+        let steps = self.active_steps();
+        let mut names = Vec::new();
+        for (i, arg) in self.args.iter().enumerate() {
+            if !steps.get(i).is_some_and(|(_, k)| k.selection()) {
+                continue;
+            }
+            match arg {
+                Arg::Text(n) => names.push(n.clone()),
+                Arg::Names(ns) => names.extend(ns.iter().cloned()),
+                _ => {}
+            }
+        }
+        names
+    }
+
+    fn consumed_refusal(&self, name: &str) -> Option<Step> {
+        self.consumed_names().iter().any(|n| n == name).then(|| {
+            Step::stay(Some(format!(
+                "{name} was already selected for an earlier prompt"
+            )))
+        })
+    }
+
+    /// `advance` at a selection step: the host clears the viewport selection when the
+    /// next step is another selection step, so an earlier pick never preselects it.
+    fn advance_selection(&mut self, arg: Arg) -> Step {
+        let mut step = self.advance(arg);
+        step.clear_selection |=
+            step.next == Next::Continue && self.kind().is_some_and(StepKind::selection);
+        step
+    }
+
     fn feed_objects(&mut self, text: &str, ctx: &Context) -> Step {
         if text.is_empty() {
             return match ctx.selection.first() {
-                Some(first) => self.advance(Arg::Text(first.clone())),
+                Some(first) => self.advance_selection(Arg::Text(first.clone())),
                 None => Step::stay(Some("Nothing selected".into())),
             };
         }
-        self.advance(Arg::Text(text.to_owned()))
+        if let Some(refused) = self.consumed_refusal(text) {
+            return refused;
+        }
+        self.advance_selection(Arg::Text(text.to_owned()))
     }
 
     fn feed_objects_multi(
@@ -1070,6 +1119,9 @@ impl Protocol {
         single_typed_advances: bool,
     ) -> Step {
         if !text.is_empty() {
+            if let Some(refused) = self.consumed_refusal(text) {
+                return refused;
+            }
             if single_typed_advances && self.pending_multi.is_empty() {
                 return self.advance(Arg::Names(vec![text.to_owned()]));
             }

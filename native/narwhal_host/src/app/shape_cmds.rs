@@ -1591,7 +1591,13 @@ impl App {
                 let r = self.shapec.as_mut().expect("running");
                 if stage == Stage::Solid {
                     if r.picked.contains(&id) {
-                        return Changed::default();
+                        // A later pick never re-takes an earlier step's object (owner bug
+                        // 2026-12-30); say so instead of ignoring the click silently.
+                        let shown = self.object_display_name(k as usize);
+                        self.hud.cmd.message(format!(
+                            "{shown} was already selected for an earlier prompt"
+                        ));
+                        return quiet();
                     }
                     if r.name == "ExtrudeCrvAlongCrv" {
                         return self.crv_along_path(id, Some((x, y)));

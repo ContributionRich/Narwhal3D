@@ -647,7 +647,7 @@ mod tests {
         for (z, rise, reason) in [
             (6, 1, "tilted"),
             (4, 0, "already lies on the boundary plane"),
-            (0, 0, "single-face boundary"),
+            (0, 0, "already selected for an earlier prompt"),
         ] {
             let (mut a, n) = boxed();
             let b = if z == 0 {
