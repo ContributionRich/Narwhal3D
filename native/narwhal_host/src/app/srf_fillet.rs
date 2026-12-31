@@ -717,7 +717,8 @@ pub(super) fn built_exact(
     let [(na, sa, pa), (nb, sb, pb)] = inputs;
     let a = crate::exact::brep_bytes(&sa).map_err(fail)?;
     let b = crate::exact::brep_bytes(&sb).map_err(fail)?;
-    let parts = crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join, extend).map_err(fail)?;
+    let parts =
+        crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join, extend).map_err(fail)?;
     let made: Vec<Geometry> = parts
         .into_iter()
         .map(|p| Geometry::Solid(crate::exact::Source::Master(p)))
@@ -1749,7 +1750,8 @@ mod app_tests {
     /// (Extend=Yes runs there: `fillet_srf_extend_on_a_plane_and_cylinder_is_the_full_torus`.)
     #[test]
     fn fillet_srf_of_a_curved_pair_refuses_g2() {
-        for opt in ["BlendType=G2Blend"] {
+        let opt = "BlendType=G2Blend";
+        {
             let mut a = app();
             a.ensure_authority().unwrap();
             solid(&mut a, BIG_FLOOR);
