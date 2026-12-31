@@ -232,6 +232,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Loft", "Loft a surface through curves (optionally closed or tapered to a point)."),
     ("MakeHole", "Cut holes in a solid from closed planar curves, through or to a depth."),
     ("MatchCrvDir", "Change the direction of curves to duplicate the direction of a specified curve."),
+    ("MatchMeshEdge", "Close the gaps between naked mesh edges by moving their vertices together."),
     ("MatchProperties", "Copy the chosen attributes of one object onto the selected objects."),
     ("MatchLayer", "Move the selected objects onto the layer of another object you pick."),
     ("MatchSrf", "Change an untrimmed surface edge to match another surface edge exactly (Position, Tangency or Curvature)."),
