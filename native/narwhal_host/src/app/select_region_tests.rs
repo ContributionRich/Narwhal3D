@@ -127,3 +127,40 @@ fn lasso_closes_itself_and_needs_three_points() {
     assert!(picks(&mut a, "Lasso\n4,0\n6,0\n").is_empty());
     assert!(last(&a).contains("needs three points"), "{}", last(&a));
 }
+
+/// InvertWindow takes what lies completely outside; InvertCrossing what lies partly or
+/// completely outside (help MEASURED, selection_commands).
+#[test]
+fn inverted_modes_select_what_lies_outside() {
+    let mut a = top(vec![
+        line([1.0, 1.0, 0.0], [3.0, 3.0, 0.0]),
+        line([6.0, 1.0, 0.0], [8.0, 3.0, 0.0]),
+        line([20.0, 1.0, 0.0], [22.0, 3.0, 0.0]),
+    ]);
+    // 0 inside, 1 crossing, 2 outside the rectangle 0,0 .. 7,4.
+    assert_eq!(
+        picks(
+            &mut a,
+            "SelRectangular\nSelectionMode=InvertWindow\n0,0\n7,4"
+        ),
+        vec![2]
+    );
+    assert_eq!(
+        picks(
+            &mut a,
+            "SelRectangular\nSelectionMode=InvertCrossing\n0,0\n7,4"
+        ),
+        vec![1, 2]
+    );
+    assert_eq!(
+        picks(
+            &mut a,
+            "Lasso\nSelectionMode=InvertWindow\n0,0\n7,0\n7,4\n0,4\n"
+        ),
+        vec![2]
+    );
+    assert_eq!(
+        picks(&mut a, "SelCircular\nSelectionMode=InvertCrossing\n2,2\n2"),
+        vec![1, 2]
+    );
+}

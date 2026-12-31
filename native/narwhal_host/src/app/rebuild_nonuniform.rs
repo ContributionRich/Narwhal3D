@@ -5,12 +5,12 @@
 //! approximation, and the report says so with the largest measured deviation and the control
 //! point count.
 //!
-//! A curve that is not within RequiredTolerance at MaxPointCount is still rebuilt, as near as
+//! A curve that is not within RequestedTolerance at MaxPointCount is still rebuilt, as near as
 //! it gets, and the report says that the tolerance was not reached. A picked object that is
 //! not a curve refuses the whole run by name. All curves of a run are ONE Undo record.
 //!
 //! OURS (intended, reported): MaxPointCount starts at 100, Degree at 3 and DeleteInput at Yes,
-//! all kept for the next run; RequiredTolerance starts each run at the document tolerance.
+//! all kept for the next run; RequestedTolerance starts each run at the document tolerance.
 //! A corner sharper than the document angle tolerance is kept exactly when MaxPointCount has
 //! room for it. With DeleteInput=Yes a curve keeps its identity, layer and attributes; with
 //! No the new curve goes on the source curve's layer.
@@ -44,7 +44,7 @@ impl Default for Sticky {
 /// The option list shown in both prompts.
 pub(super) fn options(s: &Sticky, tolerance: f64) -> String {
     format!(
-        "( MaxPointCount={}  RequiredTolerance={}  Degree={}  DeleteInput={} )",
+        "( MaxPointCount={}  RequestedTolerance={}  Degree={}  DeleteInput={} )",
         s.max_points,
         py_format_g(tolerance),
         s.degree,
@@ -67,9 +67,9 @@ pub(super) fn set_option(
             Ok(v) if (2..=MAX_POINT_COUNT).contains(&v) => s.max_points = v,
             _ => return Err(format!("MaxPointCount must be from 2 to {MAX_POINT_COUNT}")),
         },
-        "requiredtolerance" => match value.parse::<f64>() {
+        "requestedtolerance" | "requiredtolerance" => match value.parse::<f64>() {
             Ok(v) if v.is_finite() && v > 0.0 => *tolerance = Some(v),
-            _ => return Err("RequiredTolerance must be a positive number".into()),
+            _ => return Err("RequestedTolerance must be a positive number".into()),
         },
         "degree" => match value.parse::<usize>() {
             Ok(v) if (1..=MAX_DEGREE).contains(&v) => s.degree = v,
@@ -131,7 +131,7 @@ impl App {
                 String::new()
             } else {
                 format!(
-                    "; RequiredTolerance={} was not reached with MaxPointCount={}",
+                    "; RequestedTolerance={} was not reached with MaxPointCount={}",
                     py_format_g(tolerance),
                     s.max_points
                 )
@@ -209,12 +209,12 @@ mod tests {
         assert!(
             said(
                 &a,
-                "( MaxPointCount=100  RequiredTolerance=0.01  Degree=3  DeleteInput=Yes )"
+                "( MaxPointCount=100  RequestedTolerance=0.01  Degree=3  DeleteInput=Yes )"
             ),
             "{}",
             log(&a)
         );
-        typed(&mut a, "RequiredTolerance=1e-4\n\n");
+        typed(&mut a, "RequestedTolerance=1e-4\n\n");
         assert!(a.shapec.is_none(), "{}", log(&a));
         assert!(said(&a, " control points; approximate: largest deviation "));
         assert!(!said(&a, "not reached"), "{}", log(&a));
@@ -233,7 +233,7 @@ mod tests {
         // The tolerance starts at the document's again.
         a.scene.selected = vec![0];
         typed(&mut a, "RebuildCrvNonUniform\n");
-        assert!(a.prompt().contains("RequiredTolerance=0.01"));
+        assert!(a.prompt().contains("RequestedTolerance=0.01"));
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
         assert!(
             said(
                 &a,
-                "; RequiredTolerance=1e-06 was not reached with MaxPointCount=5"
+                "; RequestedTolerance=1e-06 was not reached with MaxPointCount=5"
             ),
             "{}",
             log(&a)
@@ -298,11 +298,11 @@ mod tests {
         a.scene.selected = vec![0];
         typed(
             &mut a,
-            "RebuildCrvNonUniform\nMaxPointCount=1\nRequiredTolerance=0\nDegree=12\nDeleteInput=x\nKnots=1\n",
+            "RebuildCrvNonUniform\nMaxPointCount=1\nRequestedTolerance=0\nDegree=12\nDeleteInput=x\nKnots=1\n",
         );
         for text in [
             "MaxPointCount must be from 2 to 500",
-            "RequiredTolerance must be a positive number",
+            "RequestedTolerance must be a positive number",
             "Degree must be from 1 to 11",
             "DeleteInput is Yes or No",
             "\"Knots=1\" is not an option",
