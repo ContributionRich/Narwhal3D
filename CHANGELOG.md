@@ -62,6 +62,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Options:** ExtrudeCrvAlongCrv SubCurve, ToBoundary and SplitAtTangents; ChamferSrf Extend and Split; ArraySrf Mode=Isocurve with a preview step; ChangeLayer picks from the layer list.
 - **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
+- **SelDim, SelDot and SelHatch (native host):** select every visible, unlocked dimension, text dot or hatch; what was selected stays selected (#1733, #1734, #1735).
 
 ## 0.5.1
 

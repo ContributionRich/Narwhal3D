@@ -108,6 +108,10 @@ pub const SELECT_LINETYPE: u32 = 47;
 pub const SELECT_OPEN_MESHES: u32 = 48;
 /// SelClosedMesh (#1685): meshes whose every edge has exactly two faces.
 pub const SELECT_CLOSED_MESHES: u32 = 49;
+/// SelDim, SelDot and SelHatch (#1733-#1735): flagged by the host like SelLeader.
+pub const SELECT_DIMENSIONS: u32 = 50;
+pub const SELECT_TEXT_DOTS: u32 = 51;
+pub const SELECT_HATCHES: u32 = 52;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -131,6 +135,9 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_LINETYPE,
     SELECT_OPEN_MESHES,
     SELECT_CLOSED_MESHES,
+    SELECT_DIMENSIONS,
+    SELECT_TEXT_DOTS,
+    SELECT_HATCHES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -321,7 +328,7 @@ impl ObjectFacts {
             }
             SELECT_COLOR => self.normal() && !self.in_instance(),
             SELECT_CONTROLS => self.flags & OBJECT_CAGE_CONTROL != 0,
-            SELECT_LEADERS..=SELECT_LINETYPE => self.flags & OBJECT_MATCHED != 0,
+            c if is_host_matched(c) => self.flags & OBJECT_MATCHED != 0,
             _ => false,
         }
     }
@@ -460,6 +467,12 @@ pub fn select(
 /// The stateless type filters: no prompt, no option, no argument.
 pub fn is_type_filter(command: u32) -> bool {
     (SELECT_CURVES..=SELECT_OPEN_CURVES).contains(&command) || TYPE_FILTERS.contains(&command)
+}
+
+/// The type filters whose objects the host flags [`OBJECT_MATCHED`].
+pub fn is_host_matched(command: u32) -> bool {
+    (SELECT_LEADERS..=SELECT_LINETYPE).contains(&command)
+        || (SELECT_DIMENSIONS..=SELECT_HATCHES).contains(&command)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the
