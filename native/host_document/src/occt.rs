@@ -258,6 +258,13 @@ mod sys {
             capacity: usize,
             reason: *mut i32,
         ) -> i64;
+        pub fn narwhal_geometry_core_edge_borders_v1(
+            input: *const u8,
+            length: usize,
+            edge: u32,
+            output: *mut u32,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_silhouette_v1(
             input: *const u8,
             length: usize,
@@ -869,6 +876,7 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             9 => "that edge does not separate two faces on one exact surface (only an edge between faces of the same plane or surface can be removed)",
             10 => "there are no edges to merge (only edges that continue each other exactly on the same faces merge)",
             5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
+            9 | 10 => "that face already has the natural boundary of its surface (or cannot be rebuilt on it)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
         }));
     }
@@ -939,6 +947,48 @@ pub fn connect_srf(
 }
 #[cfg(not(has_geometry_core))]
 pub fn connect_srf(_: &[u8], _: u32, _: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+/// What an edge is to one of the faces it bounds (see `Document::edge_borders`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdgeBorder {
+    /// The face, 0-based OCCT face order.
+    pub face: u32,
+    /// The edge is on the face's outer boundary; else it bounds a hole of it.
+    pub outer: bool,
+    /// The edge is a seam (or a degenerate edge) of the face, not a boundary.
+    pub seam: bool,
+}
+
+/// The faces edge `edge` (0-based) bounds (geometry_core `edge_borders_v1`). Counted as a
+/// measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn edge_borders(bytes: &[u8], edge: u32) -> Result<Vec<EdgeBorder>> {
+    count_measure();
+    let call = |out: *mut u32, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_edge_borders_v1(bytes.as_ptr(), bytes.len(), edge, out, capacity)
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new("there is no such edge"));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u32; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let border = |v: u32| EdgeBorder {
+        face: v / 4,
+        outer: v & 1 != 0,
+        seam: v & 2 != 0,
+    };
+    Ok(out.into_iter().map(border).collect())
+}
+#[cfg(not(has_geometry_core))]
+pub fn edge_borders(_: &[u8], _: u32) -> Result<Vec<EdgeBorder>> {
     Err(Error::new(NOT_BUILT))
 }
 

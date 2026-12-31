@@ -160,7 +160,7 @@ pub const UNITS_METERS: u32 = 4;
 pub const UNITS_INCHES: u32 = 8;
 pub const UNITS_FEET: u32 = 9;
 pub use narwhal::{NarwhalContract, NarwhalSnapshot};
-pub use occt::DEFAULT_BINTOOLS_FORMAT;
+pub use occt::{EdgeBorder, DEFAULT_BINTOOLS_FORMAT};
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
 pub const MASTER_KEY: &str = "Narwhal3D:KernelShape";
@@ -2050,6 +2050,8 @@ impl Document {
     /// coplanar faces merged, 4 holes up to loop length `limit` removed (`<= 0`: all), 5 the
     /// loop of edge `faces[0]` (0-based OCCT edge order) untrimmed, 6 that loop's edges,
     /// 9 edge `faces[0]` removed (RemoveEdge), 10 every mergeable edge pair merged.
+    /// 11 the one face alone with the natural bounds of its surface outside and its holes
+    /// kept, 12 that face's outer boundary edges.
     /// Faces are 0-based OCCT face order. Give a shape result its document form with
     /// [`Self::prepare_master_object`] and no recipe.
     pub fn face_edited(
@@ -2060,6 +2062,13 @@ impl Document {
         format: u32,
     ) -> Result<Vec<u8>> {
         occt::face_edit(bytes, op, faces, limit, format)
+    }
+
+    /// UntrimBorder (OURS): what edge `edge` (0-based OCCT edge order) of a master is to
+    /// each face it bounds (geometry_core `edge_borders_v1`; needs no document, so a WORKER
+    /// runs it).
+    pub fn edge_borders(bytes: &[u8], edge: u32) -> Result<Vec<EdgeBorder>> {
+        occt::edge_borders(bytes, edge)
     }
 
     /// Silhouette (OURS): the exact outline edges of a master for a parallel view along

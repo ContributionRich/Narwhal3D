@@ -475,6 +475,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("UnrollSrf", "Unroll developable faces (planes, cylinders, cones) flat into the XY plane, exactly."),
     ("Untrim", "Remove one picked trim of a surface: a hole closes, an outer trim gives way to the natural bounds (KeepTrimObjects keeps it as a curve)."),
     ("UntrimAll", "Rebuild the picked faces on the full natural bounds of their surfaces."),
+    ("UntrimBorder", "Give a trimmed surface its natural outer boundary back; its holes stay (KeepTrimObjects keeps the old boundary as curves)."),
     ("UntrimHoles", "Remove the holes of the picked faces; drilled holes in solids close exactly."),
     ("ViewCaptureToClipboard", "Copy an image of the active view to the clipboard."),
     ("Volume", "Report the volume enclosed by a solid."),

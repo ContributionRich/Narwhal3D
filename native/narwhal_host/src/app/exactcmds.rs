@@ -60,6 +60,7 @@ pub(super) enum Kind {
     UntrimHoles,
     MergeAllCoplanarFaces,
     Untrim,
+    UntrimBorder,
     Silhouette,
     UnrollSrf,
     MergeCoplanarFace,
@@ -83,6 +84,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("UntrimHoles", Kind::UntrimHoles),
     ("MergeAllCoplanarFaces", Kind::MergeAllCoplanarFaces),
     ("Untrim", Kind::Untrim),
+    ("UntrimBorder", Kind::UntrimBorder),
     ("Silhouette", Kind::Silhouette),
     ("UnrollSrf", Kind::UnrollSrf),
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
@@ -459,6 +461,8 @@ impl App {
             Kind::CutVolume => return Some(self.cut_volume_start(r)),
             // NEW (#1439): one trim edge picked; KeepTrimObjects as UntrimAll.
             Kind::Untrim => r.step = Step::Edges,
+            // NEW (#1635): one outer boundary edge; a preselected one runs at once.
+            Kind::UntrimBorder => return Some(self.untrim_border_start(r)),
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
             // NEW (#1557): preselected objects run at once.
@@ -512,6 +516,10 @@ impl App {
             Step::Objects | Step::Tolerance if r.kind == Kind::RebuildEdges => {
                 self.rebuild_edges_prompt(r.step)
             }
+            Step::Edges if r.kind == Kind::UntrimBorder => format!(
+                "Select outer boundary edge to untrim ( KeepTrimObjects={} ):",
+                yn(r.keep_trims)
+            ),
             Step::Objects if r.kind == Kind::Silhouette => {
                 "Select surfaces or polysurfaces for silhouette. Press Enter when done \
                  ( InternalEdges=No ):"
@@ -641,6 +649,9 @@ impl App {
                     Some((id, i)) => {
                         if self.exc.as_ref().is_some_and(|r| r.kind == Kind::Untrim) {
                             return self.untrim_pick(id, i.saturating_sub(1));
+                        }
+                        if (self.exc.as_ref()).is_some_and(|r| r.kind == Kind::UntrimBorder) {
+                            return self.untrim_border_pick(id, i.saturating_sub(1));
                         }
                         self.merge_edge_pick(id, i.saturating_sub(1))
                     }
@@ -777,6 +788,9 @@ impl App {
                 }
                 if matches!(r.kind, Kind::RemoveEdge | Kind::ConnectSrf) {
                     return self.srf_edge_input(text);
+                }
+                if r.kind == Kind::UntrimBorder {
+                    return self.untrim_border_input(text);
                 }
                 if text.is_empty() {
                     return self.exc_end("MergeEdge cancelled".into(), false);

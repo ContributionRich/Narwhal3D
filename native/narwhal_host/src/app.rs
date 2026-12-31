@@ -1198,6 +1198,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "UntrimHoles",
     "MergeAllCoplanarFaces",
     "Untrim",
+    "UntrimBorder",
     "Silhouette",
     // MergeCoplanarFace, SplitFace, CutVolume (#1503-#1505): `face_split_merge`.
     "MergeCoplanarFace",
@@ -1678,6 +1679,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "mergecoplanarface",
     "splitface",
     "untrim",
+    "untrimborder",
     "silhouette",
     "connect",
     "gcon",
