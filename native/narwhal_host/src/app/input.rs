@@ -28,8 +28,10 @@ pub fn shortcut_command(key: &str, mods: u32) -> Option<&'static str> {
 /// Native-host shortcuts past the shared table (MEASURED, command reference shortcut
 /// rows): Ctrl+G Group, Ctrl+Shift+G Ungroup, Ctrl+H Hide, Ctrl+Alt+H Show,
 /// Ctrl+Shift+H ShowSelected, Ctrl+L Lock, Ctrl+Alt+L Unlock, Ctrl+Shift+L
-/// UnlockSelected. (Ctrl+Alt+G stays the Ghosted display mode.)
-const NATIVE_SHORTCUTS: [(&str, u32, &str); 8] = {
+/// UnlockSelected. (Ctrl+Alt+G stays the Ghosted display mode.) Backspace runs
+/// Delete like the Delete key (MEASURED help commands/delete.htm: "Delete or
+/// Backspace"); text on the command line or a focused field keeps the key (#1764).
+const NATIVE_SHORTCUTS: [(&str, u32, &str); 9] = {
     use narwhal_ui_core::keymap_policy::{MOD_ALT as A, MOD_CTRL as C, MOD_SHIFT as S};
     [
         ("G", C, "Group"),
@@ -40,6 +42,7 @@ const NATIVE_SHORTCUTS: [(&str, u32, &str); 8] = {
         ("L", C, "Lock"),
         ("L", C | A, "Unlock"),
         ("L", C | S, "UnlockSelected"),
+        ("BACK_SPACE", 0, "Delete"),
     ]
 };
 

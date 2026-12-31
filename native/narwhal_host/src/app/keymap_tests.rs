@@ -292,3 +292,62 @@ fn import_and_export() {
     assert!(k.message.contains("NoSuchCommand"), "{}", k.message);
     assert_eq!(k.keymap().bindings, wanted.bindings);
 }
+
+/// #1764: Backspace (the Mac "delete" key) deletes the selection as one Undo step, with
+/// the built-in shortcuts and with a user keymap (MEASURED help commands/delete.htm:
+/// "Press Delete or Backspace").
+fn backspace(a: &mut App) {
+    let mut p = Press::new(Key::Named(NamedKey::Backspace), KeyCode::Backspace);
+    p.text = Some("\u{8}".into());
+    press(a, &p);
+}
+
+fn one_selected_curve(a: &mut App) -> usize {
+    typed(a, "Polyline\n0,0,0\n1,0,0\n1,1,0\n\n");
+    assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+    a.scene.selected = vec![0];
+    a.sync();
+    a.history.authority.as_ref().map_or(0, |h| h.doc.undo_count())
+}
+
+#[test]
+fn backspace_deletes_the_selection_as_one_undo_step() {
+    let f = Folder::new("bksp-user");
+    for mut a in [crate::keys::tests::chrome_app(), f.with(&[])] {
+        let n = one_selected_curve(&mut a);
+        backspace(&mut a);
+        assert!(a.scene.doc.objects.is_empty(), "{:?}", a.hud.cmd.transcript());
+        let h = a.history.authority.as_ref().expect("an undo authority");
+        assert_eq!(h.doc.undo_count(), n + 1, "one Undo step");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "Undo restores it");
+    }
+}
+
+#[test]
+fn backspace_edits_command_line_text_instead_of_deleting() {
+    let f = Folder::new("bksp-line");
+    for mut a in [crate::keys::tests::chrome_app(), f.with(&[])] {
+        one_selected_curve(&mut a);
+        hit(&mut a, "a", KeyCode::KeyA, NONE);
+        hit(&mut a, "b", KeyCode::KeyB, NONE);
+        backspace(&mut a);
+        assert_eq!(a.hud.cmd.text(), "a");
+        assert_eq!(a.scene.doc.objects.len(), 1, "the selection stays");
+    }
+}
+
+#[test]
+fn backspace_in_a_text_field_leaves_the_selection() {
+    let f = Folder::new("bksp-field");
+    for mut a in [crate::keys::tests::chrome_app(), f.with(&[])] {
+        one_selected_curve(&mut a);
+        a.hud.chrome_state.dock_tab = narwhal_host_chrome::DockTab::BugReport;
+        a.hud.chrome_state.report.focused = true;
+        hit(&mut a, "x", KeyCode::KeyX, NONE);
+        hit(&mut a, "y", KeyCode::KeyY, NONE);
+        backspace(&mut a);
+        assert_eq!(a.hud.chrome_state.report.text, "x");
+        assert_eq!(a.scene.doc.objects.len(), 1, "the selection stays");
+    }
+}
