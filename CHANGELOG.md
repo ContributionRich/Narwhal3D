@@ -5,6 +5,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 ## Unreleased
 
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
+- **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
+- **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).
+- **Closed curve seam grips:** editing the grips of a closed curve keeps it closed, including at its seam, and a grip drag never previews the whole curve moving.
 - **Mesh precision:** document meshes keep double-precision vertices through moves, saves and reopening.
 - **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.
 - **Mesh collapse and weld:** CollapseMeshFace, CollapseMeshFacesByArea, CollapseMeshFacesByEdgeLength, CollapseMeshFacesByAspectRatio, Unweld, UnweldEdge and WeldEdge.
@@ -63,6 +66,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Options:** ExtrudeCrvAlongCrv SubCurve, ToBoundary and SplitAtTangents; ChamferSrf Extend and Split; ArraySrf Mode=Isocurve with a preview step; ChangeLayer picks from the layer list.
 - **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
+- **ShrinkTrimmedSrfToEdge (native host):** the surfaces under the trimmed faces of the selected surfaces and polysurfaces are cut back exactly to the bounds of their trims, in U, in V or in both (`Direction`). Trims, edges and face types stay as they are, and it is one Undo step. A surface that ends at its trims already is reported as having nothing to shrink.
 
 ## 0.5.1
 

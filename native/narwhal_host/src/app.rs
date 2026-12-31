@@ -1300,6 +1300,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SplitDisjointMesh",
     "DupMeshHoleBoundary",
     "ShrinkTrimmedSrf",
+    "ShrinkTrimmedSrfToEdge",
     "Group",
     "Ungroup",
     "Explode",
@@ -2014,6 +2015,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "cullcontrolpolygon",
     "splitdisjointmesh",
     "shrinktrimmedsrf",
+    "shrinktrimmedsrftoedge",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -4501,6 +4503,7 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        self.sync_pick_highlight();
         self.showdir_refresh();
         self.show_edges_refresh();
         self.draft_angle_refresh();
@@ -5542,6 +5545,20 @@ impl App {
         self.runner.selection.retain(|n| !used.contains(n));
     }
 
+    /// Keeps `Scene::picked` (the earlier-step highlight) equal to the running
+    /// command's earlier picks; empty once it finishes, is cancelled or undone.
+    pub fn sync_pick_highlight(&mut self) {
+        let used = self.runner.picked_this_command();
+        let picked = if used.is_empty() {
+            Vec::new()
+        } else {
+            (0..self.scene.doc.objects.len() as u32)
+                .filter(|&k| used.contains(&self.scene.doc.objects[k as usize].id_string()))
+                .collect()
+        };
+        self.scene.set_picked(picked);
+    }
+
     /// The refusal for clicking/naming an object an earlier step already took.
     fn consumed_pick_refused(&mut self, name: &str, shown: &str) -> Option<Changed> {
         if !self.runner.consumed_picks().iter().any(|n| n == name) {
@@ -5565,6 +5582,7 @@ impl App {
             self.hud.cmd.message(m);
         }
         self.drop_consumed_picks();
+        self.sync_pick_highlight();
         if let Some((what, radius)) = self.runner.take_tangent() {
             self.tangent_start(what, radius);
         }
@@ -6068,7 +6086,7 @@ impl App {
         if let Some(c) = self.mesh_bool_command(line) {
             return c;
         }
-        if let Some(c) = self.shrink_srf_command(word) {
+        if let Some(c) = self.shrink_srf_command(line) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {
@@ -9524,10 +9542,21 @@ impl App {
             }
         }
         if let Some(m) = self.gumball_live_transform(id) {
-            for q in p.iter_mut() {
+            let apply = |q: &mut P3| {
                 *q = [0, 1, 2].map(|r| {
                     m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3]
                 });
+            };
+            if self.sel_points.is_empty() {
+                for q in p.iter_mut() {
+                    apply(q);
+                }
+            } else {
+                for (k, q) in p.iter_mut().enumerate() {
+                    if self.point_picked(id, k) {
+                        apply(q);
+                    }
+                }
             }
         }
         p
@@ -9851,7 +9880,8 @@ impl App {
         if !geom::is_affine(m) {
             return Err("only affine transforms are supported".into());
         }
-        let picked = self.sel_points.clone();
+        // A closed curve's wrap CVs move with their grip, so it stays closed (bug #1).
+        let picked = self.picked_with_twins();
         let trimmed: Vec<[u8; 16]> = {
             let mut v: Vec<[u8; 16]> = picked
                 .iter()
@@ -10241,10 +10271,15 @@ impl App {
             }
         }
         let (moved, extrude, total) = (g.moved, g.extrude, g.total);
+        // With control points selected, the drag moves only those points (committed
+        // by `perform` -> `move_points`). Never hide or transform the whole curve/
+        // object as the shaded preview; the live control-point display follows the
+        // same matrix in `control_points` (#1589).
+        let points_drag = !self.sel_points.is_empty();
         // MEASURED today's `_gumball_defer`: a move drag moves the object's own display
         // (its own shading; the original is not left behind); an extrusion's sides stay
         // a preview beside the kept original.
-        let moving = moved && extrude.is_none() && !g.copy;
+        let moving = !points_drag && moved && extrude.is_none() && !g.copy;
         let hidden = if moving {
             self.scene.selected.clone()
         } else {
@@ -10258,17 +10293,21 @@ impl App {
         self.scene.set_drag_hidden(hidden);
         // The shaded preview: the extrusion's sides, or the selection moved (its
         // triangles taken once, then drawn under the running matrix).
-        match (moved, extrude) {
-            (false, _) => self.scene.set_preview(Default::default()),
-            (true, Some(v)) => self.scene.set_preview(crate::preview::extruded(
-                &self.scene.wires,
-                &self.scene.selected,
-                v,
-            )),
-            (true, None) => {
-                let selected = std::mem::take(&mut self.scene.selected);
-                self.scene.set_moved_preview(&selected, &total);
-                self.scene.selected = selected;
+        if points_drag {
+            self.scene.set_preview(Default::default());
+        } else {
+            match (moved, extrude) {
+                (false, _) => self.scene.set_preview(Default::default()),
+                (true, Some(v)) => self.scene.set_preview(crate::preview::extruded(
+                    &self.scene.wires,
+                    &self.scene.selected,
+                    v,
+                )),
+                (true, None) => {
+                    let selected = std::mem::take(&mut self.scene.selected);
+                    self.scene.set_moved_preview(&selected, &total);
+                    self.scene.selected = selected;
+                }
             }
         }
     }
@@ -10382,6 +10421,7 @@ impl App {
         if !copy {
             self.history.set_label(&format!("Gumball {}", g.label));
         }
+        let points = self.sel_points.len();
         let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
         let o = self.gum_menu.offset;
         let start = g.widget.frame.origin;
@@ -10415,13 +10455,8 @@ impl App {
             };
             if let Some(kind) = kind {
                 let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
-                self.hud
-                    .cmd
-                    .message(narwhal_ui_core::gumball_policy::drag_label(
-                        kind,
-                        axis,
-                        g.drag.total,
-                    ));
+                let label = narwhal_ui_core::gumball_policy::drag_label(kind, axis, g.drag.total);
+                self.hud.cmd.message(points_label(label, points));
             }
         }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
@@ -10828,6 +10863,9 @@ impl App {
                 .gum
                 .as_ref()
                 .filter(|g| g.moved && !(self.scene.drawn_moving && g.extrude.is_none() && !g.copy))
+                // Picked grips: only they move; their curves are ghosted deformed
+                // (`grip_ghost_wires`), never drawn moved whole (bug report #1).
+                .filter(|_| self.sel_points.is_empty())
             {
                 // (A move the renderer draws: its wires are drawn moved on the GPU.)
                 let moving = g.extrude.is_none() && !g.copy;
@@ -10861,6 +10899,23 @@ impl App {
             }
         }
     }
+}
+
+/// A Gumball readout for a drag of `points` picked control points names them, so it
+/// never reads as if the object moved (bug report #1): "Gumball: moved 1 control point
+/// 8.2 along z". OURS wording; `points == 0` keeps the object readout.
+pub(crate) fn points_label(label: String, points: usize) -> String {
+    if points == 0 {
+        return label;
+    }
+    let Some((verb, rest)) = label
+        .strip_prefix("Gumball: ")
+        .and_then(|r| r.split_once(' '))
+    else {
+        return label;
+    };
+    let s = if points == 1 { "" } else { "s" };
+    format!("Gumball: {verb} {points} control point{s} {rest}")
 }
 
 /// MEASURED (reference): the BooleanUnion result is selected after the command; the

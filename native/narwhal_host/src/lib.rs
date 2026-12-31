@@ -91,6 +91,11 @@ pub struct Scene {
     pub area: [f64; 4],
     /// Selected object indices (sorted, unique).
     pub selected: Vec<u32>,
+    /// Objects an earlier step of the running command took (Sweep1's rail at its
+    /// cross-section prompt): drawn in the selection colour but NOT in `selected`, so
+    /// later steps never take them. Sorted, unique; empty when no command runs.
+    /// DERIVED: the reference keeps earlier-prompt picks highlighted until the command ends.
+    pub picked: Vec<u32>,
     /// Ids the next `rebuild` selects again (a finished in-place transform or an Undo
     /// keeps its selection, MEASURED parity transform/rotate_mouse 03-04).
     pub keep_after_rebuild: Vec<[u8; 16]>,
@@ -319,6 +324,7 @@ impl Scene {
             maximized: false,
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
+            picked: Vec::new(),
             keep_after_rebuild: Vec::new(),
             preview: Default::default(),
             picture_preview: None,
@@ -892,6 +898,7 @@ impl Scene {
     pub fn install_document(&mut self, doc: Document, p: PreparedDisplay) {
         self.doc = doc;
         self.selected.clear();
+        self.picked.clear();
         self.exact = p.exact;
         self.shaded = std::sync::Arc::new(p.shaded);
         self.shaded_generation += 1;
@@ -906,9 +913,31 @@ impl Scene {
         // Edits reorder objects (a modified object is re-appended): clear it, then find
         // again by id what the edit asked to keep.
         self.selected.clear();
+        self.picked.clear();
         let keep = std::mem::take(&mut self.keep_after_rebuild);
         if !keep.is_empty() {
             self.reselect(&keep);
+        }
+    }
+
+    /// What draws highlighted: the selection plus the running command's earlier picks.
+    pub fn drawn_selected(&self) -> Vec<u32> {
+        if self.picked.is_empty() {
+            return self.selected.clone();
+        }
+        let mut all: Vec<u32> = self.selected.iter().chain(&self.picked).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Sets the earlier-pick highlight; a change re-uploads the colours.
+    pub fn set_picked(&mut self, mut picked: Vec<u32>) {
+        picked.sort_unstable();
+        picked.dedup();
+        if picked != self.picked {
+            self.picked = picked;
+            self.upload_dirty = true;
         }
     }
 
@@ -959,7 +988,8 @@ impl Scene {
     /// theme WIRE colour, other wires are dark in shaded mode (OURS) and the object
     /// colour in wireframe; the selection is highlighted.
     pub fn colors(&self, mode: Mode, wires: bool) -> Vec<[f32; 4]> {
-        let selected = preview::Owners::new(&self.selected);
+        let drawn = self.drawn_selected();
+        let selected = preview::Owners::new(&drawn);
         self.doc
             .objects
             .iter()
@@ -1228,7 +1258,7 @@ impl Scene {
             origin: self.centre(),
             shaded: self.shaded.clone(),
             wires: self.wires.clone(),
-            selected: self.selected.clone(),
+            selected: self.drawn_selected(),
             ranks: self.doc.draw_ranks(),
             face_colors: self.colors(mode, false),
             render_colors: self.colors(Mode::Rendered, false),

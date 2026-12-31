@@ -219,16 +219,53 @@ impl App {
     /// The live drag offset applied to the selected grips (display only).
     pub(super) fn grip_offset(&self, id: &[u8; 16], k: usize) -> Option<P3> {
         let g = self.grip_drag.as_ref().filter(|g| g.moved)?;
-        self.sel_points
-            .contains(&(*id, k))
+        self.point_picked(id, k)
             .then(|| [0, 1, 2].map(|i| g.now[i] - g.start[i]))
     }
 
-    /// The dragged curves as they would be after the release (display only).
+    /// The running Gumball drag's matrix when it moves the selected GRIPS (not their
+    /// objects); None otherwise. Display only -- the release moves the points through
+    /// `perform` exactly as before.
+    pub(super) fn gumball_points_transform(&self) -> Option<[f64; 16]> {
+        let g = self.gum.as_ref()?;
+        (g.moved
+            && g.extrude.is_none()
+            && !g.copy
+            && !self.gum_menu.relocating
+            && !self.sel_points.is_empty())
+        .then_some(g.total)
+    }
+
+    /// Where the grip `(id, k)` at `p` is drawn while a direct grip drag or a Gumball
+    /// drag of grips runs; None when it is not being moved (display only).
+    pub(super) fn live_grip(&self, id: &[u8; 16], k: usize, p: P3) -> Option<P3> {
+        if let Some(d) = self.grip_offset(id, k) {
+            return Some([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+        }
+        let m = self.gumball_points_transform()?;
+        self.point_picked(id, k).then(|| {
+            [0, 1, 2]
+                .map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
+        })
+    }
+
+    /// The dragged curves and surfaces as they would be after the release (display
+    /// only): a direct grip drag, or a Gumball drag of picked grips (owner bug
+    /// 2026-12-30 -- the curve must deform live, not slide or stay put).
     pub(super) fn grip_ghost_wires(&self) -> Vec<Vec<P3>> {
-        if self.grip_drag.as_ref().is_none_or(|g| !g.moved) {
+        if self.grip_drag.as_ref().is_none_or(|g| !g.moved)
+            && self.gumball_points_transform().is_none()
+        {
             return Vec::new();
         }
+        let moved = |id: &[u8; 16], k: usize, h: &mut [f64], w: f64| {
+            let p = [h[0] / w, h[1] / w, h[2] / w];
+            if let Some(q) = self.live_grip(id, k, p) {
+                for i in 0..3 {
+                    h[i] = q[i] * w;
+                }
+            }
+        };
         let mut out = Vec::new();
         for o in &self.scene.doc.objects {
             let Geometry::Curve(c) = &o.geometry else {
@@ -239,11 +276,8 @@ impl App {
             }
             let mut c = c.clone();
             for (k, h) in c.cvs.chunks_exact_mut(4).enumerate() {
-                if let Some(d) = self.grip_offset(&o.id, k) {
-                    for i in 0..3 {
-                        h[i] += d[i] * h[3];
-                    }
-                }
+                let w = h[3];
+                moved(&o.id, k, h, w);
             }
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
@@ -262,14 +296,92 @@ impl App {
             }
             let mut srf = f.surface.clone();
             for (k, h) in srf.cvs.chunks_exact_mut(4).enumerate() {
-                if let Some(d) = self.grip_offset(&o.id, k) {
-                    let w = if srf.rational { h[3] } else { 1.0 };
-                    for i in 0..3 {
-                        h[i] += d[i] * w;
-                    }
-                }
+                let w = if srf.rational { h[3] } else { 1.0 };
+                moved(&o.id, k, h, w);
             }
             out.extend(surface_ghost(&srf));
+        }
+        out
+    }
+}
+
+/// The number of distinct grips of a CLOSED curve whose trailing control points repeat
+/// its leading ones, or None for any other curve. Index `k` and every `j` with
+/// `j % m == k % m` are one grip (bug report #1, 2026-12-30: dragging one of two
+/// coincident CVs opened the closed curve, and its unmoved twin showed as a stray point).
+/// - periodic (unclamped start): the last `degree` CVs wrap the first `degree`, so
+///   `m = n - degree` (DERIVED: openNURBS's periodic form, which `periodic_curve` builds
+///   for a closed `Curve`; the reference shows one grip per distinct CV);
+/// - clamped and closed: the last CV coincides with the first, so `m = n - 1`.
+pub(crate) fn closed_curve_grips(c: &crate::document::NurbsCurve) -> Option<usize> {
+    let n = c.cvs.len() / 4;
+    let d = c.order.checked_sub(1)?;
+    if d == 0 || n < 3 {
+        return None;
+    }
+    let p = |k: usize| {
+        let h = &c.cvs[4 * k..4 * k + 4];
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3], h[3]]
+    };
+    let same = |a: usize, b: usize| {
+        let (a, b) = (p(a), p(b));
+        (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-9 * (1.0 + a[i].abs().max(b[i].abs())))
+    };
+    let clamped = c.knots.len() >= d && c.knots[..d].iter().all(|&t| t == c.knots[0]);
+    if !clamped && n > d + 1 && (0..d).all(|i| same(i, n - d + i)) {
+        return Some(n - d);
+    }
+    (clamped && same(0, n - 1)).then_some(n - 1)
+}
+
+impl App {
+    /// `closed_curve_grips` of the curve object `id`.
+    pub(super) fn closed_grips(&self, id: &[u8; 16]) -> Option<usize> {
+        match self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        {
+            Some(Geometry::Curve(c)) => closed_curve_grips(c),
+            _ => None,
+        }
+    }
+
+    /// Control point `k` of `id` is a closed curve's repeated (wrap) CV: neither drawn
+    /// nor pickable; it moves with its twin.
+    pub(super) fn point_is_twin(&self, id: &[u8; 16], k: usize) -> bool {
+        self.closed_grips(id).is_some_and(|m| k >= m)
+    }
+
+    /// Control point `k` of `id` moves with the picked grips: it, or its closed-curve
+    /// twin, is picked.
+    pub(super) fn point_picked(&self, id: &[u8; 16], k: usize) -> bool {
+        match self.closed_grips(id) {
+            Some(m) => self
+                .sel_points
+                .iter()
+                .any(|(sid, sk)| sid == id && sk % m == k % m),
+            None => self.sel_points.contains(&(*id, k)),
+        }
+    }
+
+    /// The picked control points with every closed-curve twin added (the edit set).
+    pub(super) fn picked_with_twins(&self) -> Vec<([u8; 16], usize)> {
+        let mut out: Vec<([u8; 16], usize)> = Vec::new();
+        for &(id, k) in &self.sel_points {
+            let n = self.document_control_points(&id).len();
+            let ks: Vec<usize> = match self.closed_grips(&id) {
+                Some(m) => (0..n).filter(|j| j % m == k % m).collect(),
+                None => vec![k],
+            };
+            for j in ks {
+                if !out.contains(&(id, j)) {
+                    out.push((id, j));
+                }
+            }
         }
         out
     }
@@ -283,6 +395,10 @@ impl App {
 impl App {
     /// The control point is hidden by HidePt (so it is neither drawn nor pickable).
     pub(super) fn point_hidden(&self, id: &[u8; 16], k: usize) -> bool {
+        // A closed curve's wrap CV is its twin's grip, never a second (stray) point.
+        if self.point_is_twin(id, k) {
+            return true;
+        }
         self.hidden_points
             .iter()
             .any(|(h, i, n)| h == id && *i == k && *n == self.control_points(id).len())
@@ -456,6 +572,70 @@ mod tests {
         assert!(a.shown_points().is_empty());
         assert!(a.hud.marks.points.is_empty() && a.hud.marks.polygon.is_empty());
         assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
+    }
+
+    /// With a control point selected, a Gumball drag previews only that point (its
+    /// other endpoint stays put live) and commits one point-only Undo record (#1589).
+    #[test]
+    fn gumball_drag_with_selected_control_point_moves_only_that_point() {
+        use narwhal_host_gumball as hg;
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n40,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        if !a.hud.flag("gumball") {
+            a.hud.toggle("gumball");
+        }
+        typed(&mut a, "PointsOn\n");
+        let id = a.scene.doc.objects[0].id;
+        let cam = a.scene.views[0].camera;
+        let (px, py) = snap::project(&cam, [0.0, 0.0, 0.0]).unwrap();
+        a.click(px, py);
+        assert_eq!(a.sel_points, vec![(id, 0)], "{:?}", a.hud.cmd.transcript());
+        let w = a.gumball_widget(0).expect("gumball");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=8 {
+            a.cursor(x + 16.0 * k as f64 / 8.0, y);
+        }
+        let live = a.control_points(&id);
+        assert!(live[0][0] > 1e-6, "the selected point moves live: {live:?}");
+        // The deformed line is ghosted live: from the moved point to the fixed end.
+        let ghost = a.grip_ghost_wires();
+        assert_eq!(ghost.len(), 1, "one ghosted curve");
+        let (g0, g1) = (ghost[0][0], *ghost[0].last().unwrap());
+        assert!(
+            (g0[0] - live[0][0]).abs() < 1e-6 && (g1[0] - 40.0).abs() < 1e-6,
+            "{g0:?} {g1:?}"
+        );
+        assert!(!a.hud.marks.preview.is_empty(), "the ghost is drawn");
+        assert!(
+            a.hud.marks.moved.is_empty(),
+            "the whole line is not drawn moved"
+        );
+        assert_eq!(
+            live[1],
+            [40.0, 0.0, 0.0],
+            "the unselected endpoint stays put during the drag"
+        );
+        assert_eq!(
+            a.document_control_points(&id)[0],
+            [0.0, 0.0, 0.0],
+            "document unchanged mid-drag"
+        );
+        a.release(x + 16.0, y);
+        let doc = a.document_control_points(&id);
+        assert!((doc[0][0] - live[0][0]).abs() < 1e-6, "{doc:?}");
+        assert_eq!(doc[1], [40.0, 0.0, 0.0], "only the selected point commits");
+        assert!(a.hud.marks.preview.is_empty() || a.gum.is_none());
     }
 
     /// Owner bug 2026-12-24: a Gumball drag of a curve with its points on must carry the
@@ -919,6 +1099,145 @@ mod tests {
         a.scene.selected.clear();
         assert_eq!(a.control_points(&id).len(), 6);
         (a, id)
+    }
+
+    /// Bug report #1 (2026-12-30), the owner's exact case: a degree-3 Curve of 7 clicks
+    /// whose last lands on the first closes PERIODIC (one seam grip, no stray twin); with
+    /// points on and one point picked, a Gumball Z drag moves only that grip (the curve
+    /// is ghosted deformed, never drawn moved whole), the curve stays closed, and the
+    /// readout says control points moved.
+    #[test]
+    fn bug1_closed_curve_gumball_z_drag_of_one_grip_keeps_it_closed() {
+        use narwhal_host_gumball as hg;
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(
+            &mut a,
+            "Curve\n-5.318593483146067,1.0987513483146067,0\n6.3377251685393245,4.69756011235955,0\n\
+             20.828503820224714,-1.5764693258426967,0\n9.204033033707866,-7.977890224719101,0\n\
+             -14.968496629213481,-8.869630449438203,0\n-15.605453932584268,0.2070111235955056,0\n\
+             -5.318593483146067,1.0987513483146067,0\n",
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let id = a.scene.doc.objects[0].id;
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("a curve")
+        };
+        // Periodic: 6 distinct CVs + 3 wrapped, unclamped knots.
+        assert_eq!((c.order, c.cvs.len() / 4), (4, 9), "{c:?}");
+        assert_eq!(closed_curve_grips(c), Some(6));
+        a.scene.selected = vec![0];
+        a.sync();
+        if !a.hud.flag("gumball") {
+            a.hud.toggle("gumball");
+        }
+        typed(&mut a, "PointsOn\n");
+        // The wrap CVs are not drawn or pickable (no stray point on the seam).
+        assert!((6..9).all(|k| a.point_hidden(&id, k)));
+        assert!((0..6).all(|k| !a.point_hidden(&id, k)));
+        let p0 = a.document_control_points(&id)[0];
+        let (px, py) = at(&a, p0);
+        a.click(px, py);
+        assert_eq!(a.sel_points, vec![(id, 0)], "{:?}", a.hud.cmd.transcript());
+        let view = 1; // Perspective, as in the report
+        a.scene.active = view;
+        a.scene.views[view]
+            .camera
+            .zoom_extents([-40.0, -40.0, -40.0], [40.0, 40.0, 40.0]);
+        a.sync();
+        let w = a.gumball_widget(view).expect("gumball");
+        let cam = a.scene.views[view].camera;
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 2)
+            .expect("Z arrow");
+        let line = &h.hot[0];
+        let (l0, l1) = (line[0], *line.last().unwrap());
+        let along = |t: f64| [0, 1, 2].map(|i| l0[i] + t * (l1[i] - l0[i]));
+        let base = snap::project(&cam, l0).unwrap();
+        let (x, y) = snap::project(&cam, along(0.2)).unwrap();
+        let tip = snap::project(&cam, l1).unwrap();
+        let (dx, dy) = (tip.0 - base.0, tip.1 - base.1);
+        let s = 60.0 / dx.hypot(dy);
+        let before = a.document_control_points(&id);
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=8 {
+            let t = s * k as f64 / 8.0;
+            a.cursor(x + dx * t, y + dy * t);
+        }
+        assert!(
+            a.hud.marks.moved.is_empty(),
+            "the whole curve must not be drawn moved"
+        );
+        assert!(
+            !a.hud.marks.preview.is_empty(),
+            "the deformed curve is ghosted"
+        );
+        let live = a.control_points(&id);
+        assert!(live[0][2] > 1e-6, "the picked grip moves up live: {live:?}");
+        assert_eq!(live[6], live[0], "its wrap twin moves with it live");
+        for k in [1, 2, 3, 4, 5, 7, 8] {
+            assert_eq!(live[k], before[k], "point {k} stays");
+        }
+        a.release(x + dx * s, y + dy * s);
+        let doc = a.document_control_points(&id);
+        assert!(doc[0][2] > 1e-6, "{doc:?}");
+        assert_eq!(doc[6], doc[0], "the seam stays closed");
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("a curve")
+        };
+        assert_eq!(closed_curve_grips(c), Some(6), "still periodic and closed");
+        let msg = a.hud.cmd.transcript().last().unwrap().clone();
+        assert!(
+            msg.starts_with("Gumball: moved 1 control point ") && msg.ends_with(" along z"),
+            "{msg}"
+        );
+    }
+
+    /// A clamped curve closed by coincident end CVs (e.g. a closed polyline or a read
+    /// file): moving either end moves both, so the curve stays closed.
+    #[test]
+    fn clamped_closed_curve_end_points_move_together() {
+        let mut a = four_views();
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [6.0, 0.0, 0.0],
+            [6.0, 6.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let c = super::super::curve_cmds::control_point_curve(&pts, 2);
+        assert_eq!(closed_curve_grips(&c), Some(3));
+        a.history.add(&mut a.scene.doc, Geometry::Curve(c)).unwrap();
+        a.scene.rebuild();
+        let id = a.scene.doc.objects[0].id;
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        assert!(a.point_hidden(&id, 3) && !a.point_hidden(&id, 0));
+        a.sel_points = vec![(id, 0)];
+        a.move_points(&crate::geom::translation([0.0, 0.0, 2.0]))
+            .unwrap();
+        let doc = a.document_control_points(&id);
+        assert_eq!(doc[0], [0.0, 0.0, 2.0]);
+        assert_eq!(doc[3], [0.0, 0.0, 2.0], "the closing end follows");
+        // Open curves have no twins.
+        let open = super::super::curve_cmds::control_point_curve(&pts[..3], 2);
+        assert_eq!(closed_curve_grips(&open), None);
+    }
+
+    #[test]
+    fn points_label_names_the_control_points() {
+        let l = |s: &str, n| super::super::points_label(s.to_string(), n);
+        assert_eq!(
+            l("Gumball: moved 2 along z", 1),
+            "Gumball: moved 1 control point 2 along z"
+        );
+        assert_eq!(
+            l("Gumball: moved 2 in the xz plane", 3),
+            "Gumball: moved 3 control points 2 in the xz plane"
+        );
+        assert_eq!(l("Gumball: moved 2 along z", 0), "Gumball: moved 2 along z");
     }
 
     fn window_all(a: &mut App) {

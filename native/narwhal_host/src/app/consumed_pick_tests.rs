@@ -191,3 +191,83 @@ const DIAG: &[&str] = &[
     "ProjectToCPlane",
     "CurveBoolean",
 ];
+
+/// Owner request 2026-12-30 ("its hard to tell if a rail was selected"): an earlier
+/// step's pick draws highlighted in every display mode while staying out of
+/// `scene.selected`, and the highlight clears when the command finishes or on Esc.
+fn rail_picked(a: &mut App) -> u32 {
+    typed(a, "Sweep1\n");
+    pick(a, L0);
+    assert_eq!(
+        a.runner.step_kind(),
+        Some(StepKind::ObjectsMulti),
+        "at the cross-section prompt: {}",
+        said(a)
+    );
+    a.sync();
+    let rail = 0u32;
+    assert_eq!(a.scene.picked, vec![rail], "the rail is highlighted");
+    assert!(
+        !a.scene.selected.contains(&rail),
+        "the rail is not selected"
+    );
+    assert!(a.scene.drawn_selected().contains(&rail));
+    for mode in [
+        crate::render::Mode::Wireframe,
+        crate::render::Mode::Shaded,
+        crate::render::Mode::Rendered,
+    ] {
+        for wires in [true, false] {
+            assert_eq!(
+                a.scene.colors(mode, wires)[rail as usize],
+                crate::render::SELECTED,
+                "{mode:?} wires={wires}: the rail draws in the selection colour"
+            );
+        }
+    }
+    assert_ne!(
+        a.scene.colors(crate::render::Mode::Wireframe, true)[1],
+        crate::render::SELECTED,
+        "an unpicked line is not highlighted"
+    );
+    rail
+}
+
+#[test]
+fn earlier_picks_draw_highlighted_until_the_command_ends() {
+    let mut a = four_lines();
+    let n = a.scene.doc.objects.len();
+    rail_picked(&mut a);
+    click(&mut a, L1);
+    typed(&mut a, "\n");
+    for _ in 0..4 {
+        super::boolean_bg_tests::wait(&mut a);
+        if a.runner.active_name().is_none() {
+            break;
+        }
+        a.sync();
+        assert!(
+            !a.scene.picked.is_empty(),
+            "highlight kept at later prompts"
+        );
+        typed(&mut a, "\n");
+    }
+    a.sync();
+    assert!(
+        a.scene.doc.objects.len() > n,
+        "Sweep1 finished: {}",
+        said(&a)
+    );
+    assert!(a.scene.picked.is_empty(), "finished: highlight cleared");
+
+    let mut a = four_lines();
+    rail_picked(&mut a);
+    a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+    a.sync();
+    assert!(a.runner.active_name().is_none(), "Esc cancelled");
+    assert!(a.scene.picked.is_empty(), "Esc: highlight cleared");
+    assert_ne!(
+        a.scene.colors(crate::render::Mode::Wireframe, true)[0],
+        crate::render::SELECTED
+    );
+}
