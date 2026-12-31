@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Draw order:** points take a draw order too; in a mixed selection, surfaces, solids and meshes are ignored rather than refusing the whole command, and the selection prompt does not pick them.
+- **ArrayCrvOnSrf:** a path curve clicked nearer its end starts the copies at that end.
+- **EndBulge:** `Continuity1` and `Continuity2` set the continuity at each end separately (typing `Continuity` sets both).
+- **MeshSplit:** lines and polylines cut meshes, extruded along the construction plane's Z; curved cutting curves still refuse by name.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **Draw order:** BringToFront, SendToBack, BringForward, SendBackward and ClearDrawOrder for curves, hatches and annotations; the order is saved with the file.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.

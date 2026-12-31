@@ -17,7 +17,8 @@
 //! parameter; the picked place is the exact closest point of the surface (or the exact
 //! ray hit of a click); the surface preview is drawn as isocurves.
 //!
-//! Exact NURBS edit, never a refit: `Continuity=Position|Tangency|Curvature` keeps the
+//! Exact NURBS edit, never a refit: `Continuity1`/`Continuity2` (each end's own
+//! `Position|Tangency|Curvature`; typed `Continuity` sets both) keep the
 //! first 1, 2 or 3 control points at that end where they are (with the knots unchanged
 //! that keeps the end point, end derivative and end second derivative exactly), and the
 //! first free control point `P_k` moves by `(target - C(t)) / R_k(t)` -- `R_k` the curve's
@@ -38,8 +39,10 @@ const CONTINUITY: [&str; 3] = ["Position", "Tangency", "Curvature"];
 
 /// The option, the edited curve so far and the pick in progress.
 pub(super) struct Session {
-    /// Control points kept at the end, less one (0 Position, 1 Tangency, 2 Curvature).
-    continuity: usize,
+    /// Control points kept at each end, less one (0 Position, 1 Tangency, 2 Curvature):
+    /// `Continuity1` at the curve's start (a surface's start edge in either direction),
+    /// `Continuity2` at its end (MEASURED, help EndBulge: "the continuity for each end").
+    continuity: [usize; 2],
     /// The curve after this session's edits (none until the first edit).
     work: Option<NurbsCurve>,
     /// The picked place's parameter on `work`, once picked.
@@ -59,7 +62,7 @@ pub(super) struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            continuity: 2,
+            continuity: [2, 2],
             work: None,
             at: None,
             edits: 0,
@@ -73,21 +76,39 @@ impl Default for Session {
 
 impl Session {
     pub(super) fn options(&self) -> Vec<String> {
-        vec![format!("Continuity={}", CONTINUITY[self.continuity])]
+        vec![
+            format!("Continuity1={}", CONTINUITY[self.continuity[0]]),
+            format!("Continuity2={}", CONTINUITY[self.continuity[1]]),
+        ]
+    }
+
+    /// Control points kept at the end nearer the picked place (`at_end`: the end, not
+    /// the start).
+    fn keep(&self, at_end: bool) -> usize {
+        self.continuity[usize::from(at_end)] + 1
     }
 
     pub(super) fn picked(&self) -> bool {
         self.at.is_some() || self.uv.is_some()
     }
 
-    pub(super) fn set(&mut self, value: Option<String>) -> Result<(), String> {
-        self.continuity = match value {
-            None => (self.continuity + 1) % CONTINUITY.len(),
-            Some(v) => CONTINUITY
-                .iter()
-                .position(|c| c.eq_ignore_ascii_case(&v))
-                .ok_or("Continuity: answer Position, Tangency or Curvature")?,
+    /// `Continuity1` / `Continuity2`; a typed `Continuity` sets both (OURS, flagged).
+    pub(super) fn set(&mut self, opt: &str, value: Option<String>) -> Result<(), String> {
+        let ends: &[usize] = match opt.to_ascii_lowercase().as_str() {
+            "continuity1" => &[0],
+            "continuity2" => &[1],
+            "continuity" => &[0, 1],
+            _ => return Err(format!("{opt} is not an option here")),
         };
+        for &e in ends {
+            self.continuity[e] = match &value {
+                None => (self.continuity[e] + 1) % CONTINUITY.len(),
+                Some(v) => CONTINUITY
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(v))
+                    .ok_or(format!("{opt}: answer Position, Tangency or Curvature"))?,
+            };
+        }
         Ok(())
     }
 
@@ -99,7 +120,7 @@ impl Session {
         cursor: Option<P3>,
     ) -> Option<NurbsCurve> {
         if let (Some(t), Some(q), Some(c)) = (self.at, cursor, base.as_ref()) {
-            if let Ok(e) = end_bulged(c, t, q, self.continuity + 1) {
+            if let Ok(e) = end_bulged(c, t, q, self.keep(at_end(c, t))) {
                 return Some(e);
             }
         }
@@ -144,6 +165,14 @@ pub(super) fn elevated(c: &NurbsCurve) -> Option<NurbsCurve> {
         knots,
         cvs,
         rational: c.rational,
+    })
+}
+
+/// True when parameter `t` is nearer `c`'s end than its start (the end EndBulge edits).
+fn at_end(c: &NurbsCurve, t: f64) -> bool {
+    nurbs(c).is_some_and(|n| {
+        let (a, b) = n.domain();
+        t - a > b - t
     })
 }
 
@@ -351,7 +380,7 @@ impl App {
             return s.wires(self.end_bulge_base(), cursor);
         }
         if let (Some(uv), Some(q), Some((_, base))) = (s.uv, cursor, self.end_bulge_surface()) {
-            if let Ok(e) = srf_end_bulged(&base, uv, q, s.continuity + 1) {
+            if let Ok(e) = srf_end_bulged(&base, uv, q, s.keep(srf_edge(&base, uv).1 == 1)) {
                 return srf_wires(&e, Some(uv));
             }
         }
@@ -398,7 +427,7 @@ impl App {
             self.ask_curve_tool();
             return quiet();
         };
-        let keep = r.end_bulge.continuity + 1;
+        let keep = r.end_bulge.keep(srf_edge(&srf, uv).1 == 1);
         let from = srf_point(&srf, uv[0], uv[1]).unwrap_or(q);
         let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
         s.uv = None;
@@ -539,7 +568,7 @@ impl App {
             self.ask_curve_tool();
             return quiet();
         };
-        let keep = r.end_bulge.continuity + 1;
+        let keep = r.end_bulge.keep(at_end(&c, t));
         let from = n.point(t);
         let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
         s.at = None;
@@ -740,6 +769,38 @@ mod tests {
         assert_eq!(undos(&a), n + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(curve(&a, 0), before);
+    }
+
+    /// Each end has its own continuity: Continuity1=Position at the start moves the
+    /// second control point, Continuity2=Tangency at the end moves the third from last.
+    #[test]
+    fn each_end_has_its_own_continuity() {
+        let (mut a, name, before, _) = app_with_curve();
+        typed(&mut a, &format!("EndBulge\n{name}\n"));
+        let opts = a.prompt();
+        assert!(
+            opts.contains("Continuity1=Curvature") && opts.contains("Continuity2=Curvature"),
+            "{opts}"
+        );
+        typed(&mut a, "Continuity1=Position\nContinuity2=Tangency\n");
+        let opts = a.prompt();
+        assert!(
+            opts.contains("Continuity1=Position") && opts.contains("Continuity2=Tangency"),
+            "{opts}"
+        );
+        typed(&mut a, "1,0.5,0\n1,2,0\n9,0.5,0\n9,2,0\n\n");
+        assert!(
+            said(&a).contains("the curve changed (2 edits)"),
+            "{}",
+            said(&a)
+        );
+        let after = curve(&a, 0);
+        let n = before.cvs.len() / 4;
+        assert_eq!(after.cvs.len(), before.cvs.len());
+        let moved: Vec<usize> = (0..n)
+            .filter(|i| after.cvs[4 * i..4 * i + 4] != before.cvs[4 * i..4 * i + 4])
+            .collect();
+        assert_eq!(moved, vec![1, n - 3], "{}", said(&a));
     }
 
     /// Esc after an edit leaves the curve unchanged and makes no Undo step.

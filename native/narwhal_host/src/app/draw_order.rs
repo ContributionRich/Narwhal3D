@@ -16,11 +16,13 @@ const NAMES: [&str; 5] = [
     "ClearDrawOrder",
 ];
 
-/// Curves, hatches, text dots, text, leaders, dimensions and centre marks.
-fn ordered_class(class: &str) -> bool {
+/// Curves, hatches, text dots, text, leaders, dimensions, centre marks and points
+/// (MEASURED, help BringToFront: curves, hatches, annotations, details and points).
+pub(super) fn ordered_class(class: &str) -> bool {
     matches!(
         class,
-        "ON_LineCurve"
+        "ON_Point"
+            | "ON_LineCurve"
             | "ON_ArcCurve"
             | "ON_PolylineCurve"
             | "ON_NurbsCurve"
@@ -138,6 +140,25 @@ fn one_step(items: &[(i32, bool)], up: bool) -> Option<Vec<i32>> {
 }
 
 impl App {
+    /// True when the selection prompt for `cmd` must not pick shown object `k`: the
+    /// draw-order commands select only objects that take a draw order (MEASURED, help
+    /// BringToFront).
+    pub(super) fn draw_order_pick_filtered(&self, cmd: &str, k: u32) -> bool {
+        let word = cmd.split_whitespace().next().unwrap_or("");
+        if !NAMES.iter().any(|n| n.eq_ignore_ascii_case(word)) {
+            return false;
+        }
+        let Some(o) = self.scene.doc.objects.get(k as usize) else {
+            return true;
+        };
+        !self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.object(hd::Id(o.id)))
+            .is_some_and(|o| ordered_class(&o.geometry.class))
+    }
+
     /// The draw-order commands; None: `line` is another command.
     pub(super) fn draw_order_command(&mut self, line: &str) -> Option<Changed> {
         let mut words = line.split_whitespace();
@@ -161,8 +182,8 @@ impl App {
 
     fn run_draw_order(&mut self, name: &str) -> Result<String, String> {
         self.ensure_authority()?;
-        let chosen = self.scene.selected_ids();
-        if chosen.is_empty() {
+        let picked = self.scene.selected_ids();
+        if picked.is_empty() {
             return Err(format!("{name}: select objects first"));
         }
         let shown: std::collections::HashSet<[u8; 16]> =
@@ -170,6 +191,23 @@ impl App {
         let a = self.history.authority.as_mut().ok_or("no document")?;
         let order_of = |o: &hd::Object| o.attributes.draw_order;
         let edits: Vec<(hd::Id, i32)>;
+        // MEASURED (help BringToFront): other objects cannot be selected for these
+        // commands, so a mixed selection orders the ones that can and ignores the rest.
+        let chosen: Vec<[u8; 16]> = picked
+            .iter()
+            .copied()
+            .filter(|&id| {
+                a.doc
+                    .object(hd::Id(id))
+                    .is_some_and(|o| ordered_class(&o.geometry.class))
+            })
+            .collect();
+        if chosen.is_empty() {
+            return Err(format!(
+                "{name}: select curves, hatches, annotations or points"
+            ));
+        }
+        let ignored = picked.len() - chosen.len();
         let mut skipped = 0;
         if name == "ClearDrawOrder" {
             edits = chosen
@@ -180,17 +218,6 @@ impl App {
                 .collect();
             skipped = chosen.len() - edits.len();
         } else {
-            let other = chosen.iter().any(|&id| {
-                !a.doc
-                    .object(hd::Id(id))
-                    .is_some_and(|o| ordered_class(&o.geometry.class))
-            });
-            if other {
-                return Err(format!(
-                    "{name}: select only curves, hatches and annotations (a draw order for \
-                     other objects is not implemented yet)"
-                ));
-            }
             // The step commands count what is shown; the end commands pass hidden
             // objects too, so that none turns up beyond the moved ones later.
             let stepping = name == "BringForward" || name == "SendBackward";
@@ -218,10 +245,13 @@ impl App {
                 .map(|(o, v)| (o.id, v))
                 .collect();
         }
-        let skipped = match skipped {
+        let mut skipped = match skipped {
             0 => String::new(),
             n => format!("; {n} without a draw order skipped"),
         };
+        if ignored > 0 {
+            skipped += &format!("; {ignored} object(s) that take no draw order ignored");
+        }
         if edits.is_empty() {
             return Ok(format!("{name}: nothing to change{skipped}"));
         }
@@ -234,7 +264,7 @@ impl App {
         }
         t.commit();
         self.history.refresh_all(&mut self.scene.doc)?;
-        self.scene.keep_after_rebuild = chosen;
+        self.scene.keep_after_rebuild = picked;
         self.scene.rebuild();
         Ok(format!(
             "{name}: {} object(s) changed{skipped}",

@@ -3,7 +3,7 @@
 //! Acceptance tests for PolylineOnMesh (`mesh_path`, #1648) and MeshSplit (`mesh_split`,
 //! #1654).
 use narwhal_pure_core::mesh_path::{closest_point, polyline_on_mesh, PathRefused, Tri, P3};
-use narwhal_pure_core::mesh_split::{area, split};
+use narwhal_pure_core::mesh_split::{area, curtain, split};
 
 /// A box [0,2]x[0,3]x[0,1] meshed as openNURBS stores MeshBox: each side its own four
 /// vertices (unwelded), two triangles.
@@ -138,4 +138,28 @@ fn split_box_by_plane_is_two_closed_halves() {
     assert_eq!(pieces.len(), 2);
     let total: f64 = pieces.iter().map(|p| area(&p.vertices, &p.triangles)).sum();
     assert!((total - 22.0).abs() < 1e-9);
+}
+
+/// A polyline's wall along Z cuts a sheet exactly along the polyline's projection; a
+/// segment along the direction has no wall and is refused.
+#[test]
+fn a_polyline_curtain_cuts_exactly_along_its_projection() {
+    let (v, t) = sheet(4, [0.0, 0.0], [4.0, 4.0], 0.0, [0, 1, 2]);
+    let wall = curtain(
+        &[[-1.0, 1.3, 9.0], [2.7, 1.3, 9.0], [2.7, -1.0, 9.0]],
+        [0.0, 0.0, 1.0],
+        20.0,
+    )
+    .expect("a wall");
+    let pieces = split(&v, &t, &[wall]).expect("split");
+    assert_eq!(pieces.len(), 2);
+    let mut a: Vec<f64> = pieces
+        .iter()
+        .map(|p| area(&p.vertices, &p.triangles))
+        .collect();
+    a.sort_by(f64::total_cmp);
+    assert!((a[0] - 2.7 * 1.3).abs() < 1e-12, "{a:?}");
+    assert!((a[0] + a[1] - 16.0).abs() < 1e-12, "{a:?}");
+    assert!(curtain(&[[0.0; 3], [0.0, 0.0, 1.0]], [0.0, 0.0, 1.0], 5.0).is_none());
+    assert!(curtain(&[[0.0; 3], [1.0, 0.0, 0.0]], [0.0; 3], 5.0).is_none());
 }

@@ -114,7 +114,16 @@ impl App {
     pub(super) fn pick_for_input(&mut self, line: &str) -> Changed {
         let text = line.trim();
         if !text.is_empty() {
+            let cmd = self
+                .pick_for
+                .as_ref()
+                .map(|p| p.0.clone())
+                .unwrap_or_default();
             match self.object_named(text) {
+                Some((k, _)) if self.draw_order_pick_filtered(&cmd, k) => self
+                    .hud
+                    .cmd
+                    .message(format!("'{text}' cannot take a draw order")),
                 Some((k, _)) => {
                     if !self.scene.selected.contains(&k) {
                         self.scene.selected.push(k);
@@ -152,7 +161,15 @@ impl App {
 
     /// A click at the selection prompt toggles the object under the cursor.
     pub(super) fn pick_for_click(&mut self, x: f64, y: f64) -> Changed {
-        if let Some(k) = self.pick_object(x, y) {
+        let cmd = self
+            .pick_for
+            .as_ref()
+            .map(|p| p.0.clone())
+            .unwrap_or_default();
+        if let Some(k) = self
+            .pick_object(x, y)
+            .filter(|&k| !self.draw_order_pick_filtered(&cmd, k))
+        {
             if let Some(at) = self.scene.selected.iter().position(|&s| s == k) {
                 self.scene.selected.remove(at);
             } else {
