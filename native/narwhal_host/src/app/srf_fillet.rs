@@ -1,4 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+            // OURS: OCCT's rolling ball is G1; the planar route alone builds G2Blend
+            // (Extend=Yes runs in OCCT here, geometry_core FILLET_EXTEND).
+            if s.blend_g2 {
+                return self.shapec_hole_end(format!(
+                    "{what}: BlendType=G2Blend is not implemented yet for curved surfaces or \
+                     with Join=Yes. Nothing was changed."// SPDX-License-Identifier: GPL-3.0-or-later
 //! FilletSrf (#1411) and ChamferSrf (#1412): a constant-radius fillet or a flat chamfer
 //! between two planar surfaces, run by the host (`shape_cmds`) on an exact worker.
 //!
@@ -37,6 +42,12 @@
 //! inputs with the kept pieces trimmed at the contact curves (OURS: the far side of the
 //! intersection is dropped along its whole length); Join=Yes makes the trimmed inputs and
 //! the fillet ONE polysurface. One Undo record either way.
+//! FilletSrf `Extend=Yes` (help: "when one input surface is longer than the other, the
+//! fillet surface is extended on the longer edge") on the OCCT route (curved surfaces or
+//! Join=Yes; planar pairs extend on the planar route below): the
+//! shorter input is enlarged within its own exact surface for the blend, so the fillet
+//! spans the longer edge (geometry_core `FILLET_EXTEND`). OURS: the shorter input itself
+//! is not extended (its trimmed piece is cut back to its original face).
 //!
 //! OURS (flagged) limits, refused by name and nothing changed: the planar route above only
 //! takes planar surfaces bounded by straight edges (one boundary, no holes) -- others go to
@@ -703,8 +714,7 @@ pub(super) fn built(
 pub(super) fn built_exact(
     inputs: [(String, crate::exact::Source, P3); 2],
     radius: f64,
-    trim: bool,
-    join: bool,
+    [trim, join, extend]: [bool; 3],
     color: [u8; 4],
 ) -> Result<super::boolean_bg::Built, String> {
     // shapec_hole_end names the command.
@@ -712,7 +722,7 @@ pub(super) fn built_exact(
     let [(na, sa, pa), (nb, sb, pb)] = inputs;
     let a = crate::exact::brep_bytes(&sa).map_err(fail)?;
     let b = crate::exact::brep_bytes(&sb).map_err(fail)?;
-    let parts = crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join).map_err(fail)?;
+    let parts = crate::exact::surface_fillet(&a, &b, [pa, pb], radius, trim, join, extend).map_err(fail)?;
     let made: Vec<Geometry> = parts
         .into_iter()
         .map(|p| Geometry::Solid(crate::exact::Source::Master(p)))
@@ -972,12 +982,12 @@ impl App {
         let s = self.shapec_srf_sticky();
         let planar = picks.iter().all(|(n, _)| doc_face(doc, what, n).is_ok());
         if what == "FilletSrf" && (s.join || !planar) {
-            // OURS: OCCT's rolling ball is G1 and has no extension; the planar route alone
-            // builds G2Blend and Extend=Yes.
-            if s.blend_g2 || s.extend {
+            // OURS: OCCT's rolling ball is G1; the planar route alone builds G2Blend.
+            // Extend=Yes runs in OCCT here (geometry_core FILLET_EXTEND).
+            if s.blend_g2 {
                 return self.shapec_hole_end(format!(
-                    "{what}: BlendType=G2Blend and Extend=Yes are not implemented yet for curved \
-                     surfaces or with Join=Yes. Nothing was changed."
+                    "{what}: BlendType=G2Blend is not implemented yet for curved surfaces or \
+                     with Join=Yes. Nothing was changed."
                 ));
             }
             let sources = (|| -> Result<[(String, crate::exact::Source, P3); 2], String> {
@@ -996,9 +1006,9 @@ impl App {
                 .iter()
                 .find(|o| o.id_string() == picks[0].0)
                 .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
-            let (radius, trim, join) = (s.radius, s.trim, s.join);
+            let (radius, trim, join, extend) = (s.radius, s.trim, s.join, s.extend);
             let build: super::boolean_bg::Build =
-                Box::new(move || built_exact(sources, radius, trim, join, color));
+                Box::new(move || built_exact(sources, radius, [trim, join, extend], color));
             return self.shapec_spawn_or_publish(what, build);
         }
         let faces = (|| -> Result<[(String, Face, P3); 2], String> {
@@ -1739,12 +1749,12 @@ mod app_tests {
         assert_eq!(kinds(&objs[2].geometry)[4], 1);
     }
 
-    /// The OCCT route (a curved pair) builds only the G1 rolling-ball blend: Extend=Yes and
-    /// BlendType=G2Blend, which only the planar route builds, are refused by name there and
-    /// nothing changes.
+    /// The OCCT route (a curved pair) builds only the G1 rolling-ball blend: BlendType=G2Blend,
+    /// which only the planar route builds, is refused by name there and nothing changes.
+    /// (Extend=Yes runs there: `fillet_srf_extend_on_a_plane_and_cylinder_is_the_full_torus`.)
     #[test]
-    fn fillet_srf_of_a_curved_pair_refuses_g2_and_extend() {
-        for opt in ["Extend=Yes", "BlendType=G2Blend"] {
+    fn fillet_srf_of_a_curved_pair_refuses_g2() {
+        for opt in ["BlendType=G2Blend"] {
             let mut a = app();
             a.ensure_authority().unwrap();
             solid(&mut a, BIG_FLOOR);
@@ -1805,5 +1815,93 @@ mod app_tests {
             a.hud.cmd.transcript()
         );
         assert_eq!((undos(&a), a.scene.doc.objects.len()), (n, 2));
+    }
+
+    /// FilletSrf Extend=Yes (plane/plane): floor y 0..10, wall y 0..5. Without Extend
+    /// the CYLINDER fillet runs along the overlap (area pi r/2 * 5); with Extend it runs
+    /// along the LONGER edge (pi r/2 * 10 = 10 pi). The floor is trimmed to 8 x 10, the
+    /// wall to 5 x 8 -- the shorter input itself is not extended. ONE Undo record.
+    /// (Extend=No keeps the exact planar route, which trims the floor only where the
+    /// fillet is: 80 + 10.)
+    #[test]
+    fn fillet_srf_extend_runs_along_the_longer_edge() {
+        let pi = std::f64::consts::PI;
+        let short_wall = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,5,0],[0,5,10],[0,0,10],[0,0,0]]}]]}"#;
+        // Extend=No trims the floor only where the fillet is (no gap): 80 + 10.
+        for (ext, want, floor) in [("No", 5.0 * pi, 90.0), ("Yes", 10.0 * pi, 80.0)] {
+            let mut a = app();
+            a.ensure_authority().unwrap();
+            solid(&mut a, FLOOR);
+            solid(&mut a, short_wall);
+            let n = undos(&a);
+            typed(
+                &mut a,
+                &format!("FilletSrf\nRadius=2\nExtend={ext}\n5,5,0\n0,2,5\n"),
+            );
+            let objs = &a.scene.doc.objects;
+            assert_eq!(
+                (objs.len(), undos(&a)),
+                (3, n + 1),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            let k = kinds(&objs[2].geometry);
+            assert_eq!((k[1], k.iter().sum::<u64>()), (1, 1), "one CYLINDER: {k:?}");
+            assert!(
+                (area(&objs[2].geometry) - want).abs() < 1e-6,
+                "Extend={ext}"
+            );
+            let (fa, wa) = (area(&objs[0].geometry), area(&objs[1].geometry));
+            assert!(
+                (fa - floor).abs() < 1e-6,
+                "Extend={ext}: floor {fa} wall {wa}"
+            );
+            assert!((wa - 40.0).abs() < 1e-6, "the wall is not extended: {wa}");
+        }
+    }
+
+    /// FilletSrf Extend=Yes on a CURVED pair: a floor covering only y >= 0 cut by the
+    /// radius-3 cylinder wall meets it along a half circle; OCCT's plain rolling ball
+    /// cannot end on the floor's edge there, so Extend=No is refused by name (nothing
+    /// changed). Extend enlarges the floor within its own plane, so the fillet is the FULL
+    /// exact TORUS (Pappus 4 pi^2 - 2 pi) along the longer (cylinder) edge; the floor comes
+    /// back cut to its own extent (200 - 8 pi), still ONE PLANE; the wall 2 pi 3 * 9.
+    #[test]
+    fn fillet_srf_extend_on_a_plane_and_cylinder_is_the_full_torus() {
+        let pi = std::f64::consts::PI;
+        let half_floor = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-10,0,0],[10,0,0],[10,10,0],[-10,10,0],[-10,0,0]]}]]}"#;
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, half_floor);
+        solid(&mut a, &cylinder_wall());
+        let n = undos(&a);
+        typed(&mut a, "FilletSrf\nRadius=1\nExtend=No\n8,8,0\n0,3,6\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.ends_with("Nothing was changed.")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((undos(&a), a.scene.doc.objects.len()), (n, 2));
+        typed(&mut a, "FilletSrf\nExtend=Yes\n8,8,0\n0,3,6\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(
+            (objs.len(), undos(&a)),
+            (3, n + 1),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let k = kinds(&objs[2].geometry);
+        assert_eq!((k[4], k.iter().sum::<u64>()), (1, 1), "one TORUS: {k:?}");
+        let t = area(&objs[2].geometry);
+        assert!((t - (4.0 * pi * pi - 2.0 * pi)).abs() < 1e-6, "torus {t}");
+        assert_eq!(kinds(&objs[0].geometry)[0], 1, "the floor stays one PLANE");
+        let f = area(&objs[0].geometry);
+        assert!((f - (200.0 - 8.0 * pi)).abs() < 1e-6, "floor {f}");
+        let w = area(&objs[1].geometry);
+        assert!((w - 2.0 * pi * 3.0 * 9.0).abs() < 1e-6, "wall {w}");
     }
 }

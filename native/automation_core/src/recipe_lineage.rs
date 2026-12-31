@@ -342,7 +342,11 @@ impl Walker {
                 }
             }
             "extrude_to_boundary" => {
-                for (role, key) in [("source", "source"), ("boundary", "boundary")] {
+                for (role, key) in [
+                    ("source", "source"),
+                    ("sweep", "sweep"),
+                    ("boundary", "boundary"),
+                ] {
                     if let Some(child) = recipe.get(key)
                         && child.as_object().is_some_and(|m| m.contains_key("kind"))
                     {
@@ -733,7 +737,7 @@ fn extract_safe_parameters(
                 | "thick_surface",
                 "a",
             ) => true,
-            ("extrude_to_boundary", "source" | "boundary" | "source_kind") => true,
+            ("extrude_to_boundary", "source" | "boundary" | "source_kind" | "sweep") => true,
             // Known opaque/serialized geometry or provenance keys: explicitly redacted, never echoed.
             ("native_master", "data" | "encoding")
             | ("brep_data", "data")

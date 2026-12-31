@@ -1816,6 +1816,7 @@ pub fn surface_fillet(
     radius: f64,
     trim: bool,
     join: bool,
+    extend: bool,
 ) -> Result<Vec<Vec<u8>>, String> {
     extern "C" {
         fn narwhal_geometry_core_surface_fillet_v1(
@@ -1848,7 +1849,7 @@ pub fn surface_fillet(
         picks[1][1],
         picks[1][2],
     ];
-    let flags = u32::from(trim) | (u32::from(join) << 1);
+    let flags = u32::from(trim) | (u32::from(join) << 1) | (u32::from(extend) << 2);
     // geometry_core's current BinTools format (host_document `DEFAULT_BINTOOLS_FORMAT`).
     let format = 4;
     let mut reason = 0i32;
@@ -1878,6 +1879,8 @@ pub fn surface_fillet(
             (-7, 3) => "the surfaces do not meet (filleting surfaces that do not \
                         intersect is not implemented yet)"
                 .into(),
+            (-7, 13) => "Extend on this kind of surface is not implemented yet".into(),
+            (-7, 14) => "the extended fillet could not cut the shorter surface back".into(),
             (-7, 5 | 7 | 8) => {
                 "OCCT could not build a valid exact fillet for these surfaces".into()
             }
@@ -1926,6 +1929,7 @@ pub fn surface_fillet(
     _: &[u8],
     _: [P3; 2],
     _: f64,
+    _: bool,
     _: bool,
     _: bool,
 ) -> Result<Vec<Vec<u8>>, String> {

@@ -28,13 +28,18 @@ extern "C" {
 pub const FILLET_TRIM: u32 = 1;
 /// `flags` bit: the trimmed inputs and the fillet as ONE polysurface (output `[shell]`).
 pub const FILLET_JOIN: u32 = 2;
+/// `flags` bit: Extend -- the fillet runs along the LONGER input's edge (the shorter
+/// input is enlarged within its own exact surface for the blend, then cut back).
+pub const FILLET_EXTEND: u32 = 4;
 
 /// The fillet of radius `radius` between the one-face surfaces `a` and `b` (BinTools),
 /// keeping each on the side of its pick (`picks`: 6 doubles, the first surface's then the
 /// second's). Output: a BinTools compound at `format` (1..=4), see `FILLET_TRIM` and
 /// `FILLET_JOIN`; without either, `[fillet]`. A refusal is `ERROR_POLICY_REFUSED` with
 /// `*reason` 11/12 (the first/second is not one face), 3 (the surfaces do not meet) or 4
-/// (the fillet failed: the radius is too large for the corner, or tangent surfaces).
+/// (the fillet failed: the radius is too large for the corner, or tangent surfaces), 13
+/// (Extend: a surface kind that cannot be enlarged exactly) or 14 (Extend: the enlarged
+/// input could not be cut back to the original).
 /// Two-pass buffer contract as `surface_split_v1`.
 /// # Safety
 /// `a`/`b` readable for their lengths, `picks` readable for 6 doubles, `reason` writable,
@@ -70,7 +75,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_surface_fillet_v1(
         || spans_overlap(a, a_length, output, capacity)
         || spans_overlap(b, b_length, output, capacity)
         || !(1..=4).contains(&format)
-        || flags > (FILLET_TRIM | FILLET_JOIN)
+        || flags > (FILLET_TRIM | FILLET_JOIN | FILLET_EXTEND)
         || !(radius.is_finite() && radius > 0.0)
     {
         return ERROR_INVALID_ARGUMENT;
@@ -165,5 +170,18 @@ mod tests {
         assert!(got.iter().any(|(n, _)| *n > 0), "{got:?}");
         let (n, r) = call(FLOOR, WALL, [5., 5., 0., 0., 5., 5.], 2.0, FILLET_JOIN);
         assert!(n > 0, "join {n} reason {r}");
+    }
+
+    #[test]
+    fn extend_accepts_unequal_planes() {
+        let short = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,5,0],[0,5,10],[0,0,10],[0,0,0]]}]]}"#;
+        for flags in [
+            FILLET_EXTEND,
+            FILLET_EXTEND | FILLET_TRIM,
+            FILLET_EXTEND | FILLET_JOIN,
+        ] {
+            let (n, r) = call(FLOOR, short, [5., 5., 0., 0., 2., 5.], 2.0, flags);
+            assert!(n > 0, "flags {flags}: {n} reason {r}");
+        }
     }
 }

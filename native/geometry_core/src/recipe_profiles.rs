@@ -567,7 +567,11 @@ pub(crate) fn eval_profile_kind(
             if tapered {
                 return Err(refuse("ToBoundary cannot be combined with DraftAngle yet"));
             }
+            // ExtrudeCrvAlongCrv ToBoundary on a curved path: the exact sweep is built
+            // first and split as is (source_kind 2, the profile only anchors the piece).
+            let sweep = recipe.get("sweep").filter(|v| !v.is_null());
             let source_kind = match recipe.get("source_kind") {
+                _ if sweep.is_some() => 2u32,
                 None | Some(Value::Null) => 0u32,
                 Some(Value::String(s)) if s == "curve" => 0u32,
                 Some(Value::String(s)) if s == "shape" => 1u32,
@@ -583,10 +587,13 @@ pub(crate) fn eval_profile_kind(
             }
             let source = need("source")?;
             let boundary = need("boundary")?;
-            if source_kind == 0 {
-                push_curve(replay, source)?;
-            } else {
+            if source_kind == 1 {
                 operand(source)?;
+            } else {
+                push_curve(replay, source)?;
+            }
+            if let Some(sweep) = sweep {
+                operand(sweep)?;
             }
             operand(boundary)?;
             let solid = u32::from(truthy(recipe.get("solid"), true));

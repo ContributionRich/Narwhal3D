@@ -22,8 +22,9 @@
 //! * `ToBoundary` (help: "extrude the object to a boundary surface"): after the path, a
 //!   boundary surface or polysurface is picked; the profiles are extruded in the path's
 //!   direction and cut by it in OCCT (`extrude_to_boundary`, the piece touching the
-//!   profile kept). OURS V1 limit, refused by name: the path must be a straight line
-//!   (a curved path to a boundary is not implemented yet).
+//!   profile kept). A curved path builds the exact translational sweep over the whole
+//!   path first and splits THAT by the boundary, keeping the start-side piece (OURS: no
+//!   extension past the path end; a boundary the path does not cross is refused by name).
 //! * `SplitAtTangents=Yes` (help: "tangent points on the input curve are extruded as
 //!   joined edges [Yes] or as surface kinks [No]"): the profile is split exactly at every
 //!   interior full-multiplicity knot and each piece becomes its own face, sewn into ONE
@@ -290,8 +291,8 @@ pub(super) fn sub_path(path: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, 
     super::effects_curves::cut(path, t0, t)
 }
 
-/// ToBoundary: the straight path's direction (start to end), refused by name otherwise.
-pub(super) fn line_dir(path: &NurbsCurve) -> Result<P3, String> {
+/// ToBoundary: the straight path's direction (start to end), or None for a curved path.
+pub(super) fn line_dir(path: &NurbsCurve) -> Option<P3> {
     let (p, _) = poles(path);
     let (a, b) = (p[0], p[p.len() - 1]);
     let d = sub(b, a);
@@ -302,14 +303,7 @@ pub(super) fn line_dir(path: &NurbsCurve) -> Result<P3, String> {
             let t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / (l * l);
             dist(*q, add(a, [d[0] * t, d[1] * t, d[2] * t])) <= 1e-9 * l
         });
-    if !straight {
-        return Err(
-            "ToBoundary along a curved path is not implemented yet -- use a straight path. \
-             Nothing was changed."
-                .into(),
-        );
-    }
-    Ok(d)
+    straight.then_some(d)
 }
 
 /// The `extrude_to_boundary` recipe of one profile.
@@ -321,6 +315,29 @@ pub(super) fn boundary_recipe(
 ) -> Value {
     json!({"kind": "extrude_to_boundary", "source": super::extrusion_profile(profile), "dir": dir,
         "boundary": boundary, "solid": s.solid, "split_at_tangents": s.split_at_tangents})
+}
+
+/// ToBoundary along a CURVED path: the exact translational sweep over the whole path
+/// (capped for Solid=Yes) is split by the boundary in OCCT and the piece touching the
+/// profile -- the start side -- is kept (`extrude_to_boundary` with `sweep`). `dir` is the
+/// path chord, recorded only; the sweep is never re-prismed. OURS: the sweep is not
+/// extended past the path end, so a boundary the path never crosses is refused by name.
+pub(super) fn curved_boundary_recipe(
+    profile: &NurbsCurve,
+    path: &NurbsCurve,
+    boundary: &Value,
+    s: &Sticky,
+) -> Value {
+    let sweep = recipe_split(profile, path, s.split_at_tangents);
+    let sweep = if s.solid {
+        json!({"kind": "cap", "tolerance": 1e-6, "a": sweep})
+    } else {
+        sweep
+    };
+    let (p, _) = poles(path);
+    json!({"kind": "extrude_to_boundary", "source": super::extrusion_profile(profile),
+        "dir": sub(p[p.len() - 1], p[0]), "sweep": sweep, "boundary": boundary,
+        "solid": s.solid, "split_at_tangents": s.split_at_tangents})
 }
 
 /// The owned build: one surface (or capped solid) per profile.
@@ -340,7 +357,10 @@ pub(super) fn build(
                 ));
             }
             let r = if let Some(b) = &boundary {
-                boundary_recipe(c, line_dir(&path)?, b, &sticky)
+                match line_dir(&path) {
+                    Some(d) => boundary_recipe(c, d, b, &sticky),
+                    None => curved_boundary_recipe(c, &path, b, &sticky),
+                }
             } else if sticky.solid {
                 json!({"kind": "cap", "tolerance": 1e-6,
                     "a": recipe_split(c, &path, sticky.split_at_tangents)})
@@ -634,18 +654,85 @@ mod tests {
             i.kinds
         );
         assert!((i.volume - PI * 3.0).abs() < 1e-6, "{}", i.volume);
-        // A curved path: refused, nothing changed.
+    }
+
+    /// ToBoundary along a CURVED path: a circle r=1 at z 0 moved along a half-circle arc
+    /// (z 0..2) and cut by the plane z 1.5. The kept piece is the START side: exactly 3
+    /// faces (ONE exact BSpline sweep face and 2 planar caps -- never facets, and not a
+    /// straight prism along the chord), airtight, volume
+    /// pi r^2 * 1.5 (every z-slice is the unit disc). The far piece would be pi * 0.5.
+    /// Solid=No keeps ONE open face. A boundary the path never reaches is refused by name.
+    #[test]
+    fn to_boundary_along_a_curved_path_keeps_the_start_side() {
+        let plane_at = |a: &mut App, z: f64| {
+            add_geom(
+                a,
+                Geometry::Solid(crate::exact::Source::Recipe(format!(
+                    r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[[-30,-30,{z}],[30,-30,{z}],[30,30,{z}],[-30,30,{z}],[-30,-30,{z}]]}}]]}}"#
+                ))),
+            )
+        };
+        for solid in [true, false] {
+            let mut a = app();
+            typed(&mut a, "Circle\n0,0,0\n1\n");
+            let arc = add_geom(
+                &mut a,
+                Geometry::Curve(
+                    crate::geom::arc3([20.0, 0.0, 0.0], [21.0, 0.0, 1.0], [20.0, 0.0, 2.0])
+                        .unwrap(),
+                ),
+            );
+            let plane = plane_at(&mut a, 1.5);
+            a.scene.selected = vec![0];
+            let n = undos(&a);
+            let yn = if solid { "Yes" } else { "No" };
+            typed(
+                &mut a,
+                &format!("ExtrudeCrvAlongCrv\nSolid={yn}\nToBoundary\n{arc}\n{plane}\n"),
+            );
+            assert_eq!(undos(&a), n + 1, "{}", transcript(&a));
+            let i = inspect(&a.scene.doc.objects[3].geometry);
+            if solid {
+                assert_eq!(
+                    (i.face_count, i.kinds[0], i.airtight),
+                    (3, 2, 1),
+                    "{:?}",
+                    i.kinds
+                );
+                // The side follows the ARC (one exact BSpline sweep face), not a straight
+                // prism along the chord (which would be a CYLINDER of the same volume).
+                assert_eq!((i.kinds[1], i.kinds[6]), (0, 1), "{:?}", i.kinds);
+                assert!((i.volume - PI * 1.5).abs() < 1e-5, "{}", i.volume);
+            } else {
+                assert_eq!(
+                    (i.face_count, i.kinds[6], i.airtight),
+                    (1, 1, 0),
+                    "{:?}",
+                    i.kinds
+                );
+            }
+        }
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\n");
         let arc = add_geom(
             &mut a,
             Geometry::Curve(
                 crate::geom::arc3([20.0, 0.0, 0.0], [21.0, 0.0, 1.0], [20.0, 0.0, 2.0]).unwrap(),
             ),
         );
+        let far = plane_at(&mut a, 5.0);
         let count = a.scene.doc.objects.len();
         let n = undos(&a);
         a.scene.selected = vec![0];
-        typed(&mut a, &format!("ExtrudeCrvAlongCrv\nToBoundary\n{arc}\n"));
-        assert!(transcript(&a).contains("ToBoundary along a curved path is not implemented yet"));
+        typed(
+            &mut a,
+            &format!("ExtrudeCrvAlongCrv\nSolid=Yes\nToBoundary\n{arc}\n{far}\n"),
+        );
+        assert!(
+            transcript(&a).contains("boundary does not split the extrusion"),
+            "{}",
+            transcript(&a)
+        );
         assert_eq!((undos(&a), a.scene.doc.objects.len()), (n, count));
     }
 

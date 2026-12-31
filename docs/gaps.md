@@ -80,7 +80,7 @@ Remaining work includes:
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |
 | Surface intersection/trim | Partial | Kernel intersection curves, polysurface trims, periodic seams, tangency/overlap handling |
 | Blend/fillet/match/connect | Partial | BlendSrf, MatchSrf, FilletSrf, ChamferSrf, NetworkSrf and Connect exist with limited topology and options (FilletSrf takes any pair of intersecting single surfaces through OCCT, analytic pairs staying analytic, with Trim and Join; Extend and G2 BlendType remain); broader chains and continuity control remain |
-| Blend/fillet/match/connect | Partial | BlendSrf, MatchSrf, FilletSrf, ChamferSrf, NetworkSrf and Connect exist with limited topology and options; FilletSrf covers planar/planar pairs with `BlendType=Arc/G2Blend`, `Extend` and `Trim` (#1621), but broader chains, curved surfaces and `Join=Yes` remain (#1588) |
+| Blend/fillet/match/connect | Partial | BlendSrf, MatchSrf, FilletSrf, ChamferSrf, NetworkSrf and Connect exist with limited topology and options (FilletSrf takes any pair of intersecting single surfaces through OCCT, analytic pairs staying analytic, with Trim, Join and Extend; an exact G2 BlendType remains -- OCCT only has the G1 rolling ball); broader chains and continuity control remain |
 | Patch | Missing | Tolerance-fitted construction with achieved-deviation reporting |
 | Pull | Missing | Trim-aware pull |
 | Surface control editing | Partial | Control-point weights and insertion on untrimmed surfaces exist; degree, knot, rebuild and fairing operations remain |
