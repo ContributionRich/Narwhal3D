@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
-//! (#1561), Match (#1562), OrientCrvToEdge (#1563) and ApplyCrv (#1555, `apply_crv`): stepped
-//! commands run by the host inside `shape_cmds` (its `Stage::Step`); the exact geometry is
-//! `step_geom`. Every run that changes the document is ONE Undo record.
+//! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`) and
+//! FilletSrfToRail (#1639, `fillet_to_rail`): stepped commands run by the host inside
+//! `shape_cmds` (its `Stage::Step`); the exact geometry is `step_geom`. Every run that changes
+//! the document is ONE Undo record.
 //!
 //! OURS (flagged): ArraySrf's source X is the CPlane X made perpendicular to the up
 //! direction; Bounce's Reflections start at 10 and ArrowLength at 0; ContinueCurve and
@@ -25,6 +26,7 @@ pub(super) const NAMES: &[&str] = &[
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
+    "FilletSrfToRail",
 ];
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
@@ -78,6 +80,8 @@ pub(super) struct State {
     points: Vec<P3>,
     from: P3,
     edge: Option<super::crv_match::Edge>,
+    /// The layers of the objects a worker makes, in order (none: the current one).
+    layers: Vec<Option<hd::Id>>,
 }
 
 impl Default for State {
@@ -95,6 +99,7 @@ impl Default for State {
             points: Vec::new(),
             from: [0.0; 3],
             edge: None,
+            layers: Vec::new(),
         }
     }
 }
@@ -125,6 +130,8 @@ pub(super) struct Sticky {
     /// ContinueCurve: AutoClose and PersistentClose.
     auto_close: bool,
     persistent_close: bool,
+    /// FilletSrfToRail: ExtendToEdges and Trim.
+    rail: super::fillet_to_rail::Sticky,
 }
 
 impl Default for Sticky {
@@ -148,6 +155,7 @@ impl Default for Sticky {
             // OURS: ContinueCurve's AutoClose and PersistentClose start off (as Curve's).
             auto_close: false,
             persistent_close: false,
+            rail: Default::default(),
         }
     }
 }
@@ -212,6 +220,14 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
             st.count_v
         ),
         Ask::Up => "Up direction for the objects. Press Enter for the CPlane Z axis".into(),
+        Ask::Curve | Ask::Surface | Ask::Second if name == "FilletSrfToRail" => {
+            let what = match st.ask {
+                Ask::Curve => "Select the rail curve on the first surface",
+                Ask::Surface => "Select the first surface, which the rail lies on",
+                _ => "Select the second surface",
+            };
+            format!("{what} {}", super::fillet_to_rail::options(&s.rail))
+        }
         Ask::Surface if name == "ApplyCrv" => "Select the surface to apply them to".into(),
         Ask::Surface => "Select the target surface".into(),
         Ask::CountU => format!("Number in the u direction <{}>:", s.count_u),
@@ -280,6 +296,7 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     let is = |k: &str| key.eq_ignore_ascii_case(k);
     let not_yet = |k: &str| Err(format!("{name}: {k} is not implemented yet"));
     match name {
+        "FilletSrfToRail" => return super::fillet_to_rail::option(word, &mut s.rail),
         "ArraySrf" => {
             if is("Mode") {
                 s.isocurve = match value {
@@ -566,7 +583,11 @@ impl App {
                     return Changed::default();
                 };
                 let id = self.scene.doc.objects[k as usize].id_string();
-                let near = self.snapped(x, y).map(|s| s.point);
+                let near = match self.shapec.as_ref().map(|r| r.name) {
+                    // Where the pick ray meets the surface, for the side of the fillet.
+                    Some("FilletSrfToRail") => self.surface_point(&id, x, y),
+                    _ => self.snapped(x, y).map(|s| s.point),
+                };
                 self.step_object(id, near)
             }
             Ask::CountU | Ask::CountV | Ask::Preview => Changed::default(),
@@ -586,6 +607,9 @@ impl App {
         if name == "ApplyCrv" {
             let picked = self.shapec.as_ref().expect("running").picked.clone();
             return self.apply_crv_surface(&picked, &id);
+        }
+        if name == "FilletSrfToRail" && ask != Ask::Curve {
+            return self.fillet_rail_surface(id, near);
         }
         if ask == Ask::Surface {
             let faces = match self.step_faces(name, &id) {
@@ -642,9 +666,50 @@ impl App {
             "MoveCrv" => Ask::From,
             "Crv2View" | "Match" => Ask::Second,
             "OrientCrvToEdge" => Ask::EdgeSrf,
+            "FilletSrfToRail" => Ask::Surface,
             _ => Ask::Next,
         };
         self.step_say(String::new())
+    }
+
+    /// Where the pick ray at the cursor meets the shown surface `id`.
+    fn surface_point(&self, id: &str, x: f64, y: f64) -> Option<P3> {
+        let (hit, _, t) = self.face_hit(x, y)?;
+        let (o, d) = self.view_camera(x, y)?.ray(x, y);
+        (hit == id).then(|| super::face_split_merge::ray_plane(o, d, t))?
+    }
+
+    /// FilletSrfToRail: the surface the rail lies on, then the second one, which starts it.
+    fn fillet_rail_surface(&mut self, id: String, near: Option<P3>) -> Changed {
+        const NAME: &str = super::fillet_to_rail::CMD;
+        if let Err(e) = self.fillet_rail_side(&id) {
+            return self.step_say(format!("{NAME}: {e}"));
+        }
+        let sticky = self.shapec_sticky.step.rail;
+        let st = self.step_state().expect("running").1;
+        let Some(first) = st.surface.clone() else {
+            st.surface = Some(id);
+            st.ask = Ask::Second;
+            return self.step_say(String::new());
+        };
+        if first == id {
+            return self.step_say(format!("{NAME}: pick a different second surface"));
+        }
+        let (_, rail) = st.curve.clone().expect("the rail");
+        self.fillet_rail_run(rail, [first, id], near, sticky)
+    }
+
+    /// The layers of what the worker makes next, in order.
+    pub(super) fn step_layers(&mut self, layers: Vec<Option<hd::Id>>) {
+        if let Some((_, st)) = self.step_state() {
+            st.layers = layers;
+        }
+    }
+
+    pub(super) fn step_take_layers(&mut self) -> Vec<Option<hd::Id>> {
+        self.step_state()
+            .map(|(_, st)| std::mem::take(&mut st.layers))
+            .unwrap_or_default()
     }
 
     fn step_point(&mut self, p: P3) -> Changed {

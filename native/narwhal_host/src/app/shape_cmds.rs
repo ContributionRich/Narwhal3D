@@ -41,6 +41,7 @@ pub(super) const NAMES: &[&str] = &[
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
+    "FilletSrfToRail",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -1053,7 +1054,7 @@ impl App {
     }
 
     /// ArraySrf / Bounce / ApplyCrv (objects first, a preselection taken) or ContinueCurve /
-    /// MoveCrv (their curve step first) (`step_cmds`).
+    /// MoveCrv / FilletSrfToRail (their curve step first) (`step_cmds`).
     fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
         let takes_objects = super::step_cmds::takes_objects(name);
         let stage = if takes_objects && picked.is_empty() {
@@ -1931,14 +1932,19 @@ impl App {
             Err(e) => return self.shapec_end(format!("{name}: {e}"), false),
         };
         let msg = built.suffix.take().unwrap_or_default();
-        self.history.set_new_attrs(
-            vec![crate::authority::NewAttrs {
-                layer: self.shapec_layer.take(),
+        let mut layers = self.step_take_layers();
+        if layers.is_empty() {
+            layers.push(self.shapec_layer.take());
+        }
+        let attrs = layers
+            .into_iter()
+            .map(|layer| crate::authority::NewAttrs {
+                layer,
                 name: None,
                 group: None,
-            }],
-            Vec::new(),
-        );
+            })
+            .collect();
+        self.history.set_new_attrs(attrs, Vec::new());
         match self.publish_built(built, prepared, display) {
             Ok(_) => {
                 self.scene.rebuild();
@@ -2712,6 +2718,7 @@ impl App {
             "RotateHole" => HostCmd::RotateHole,
             "ArrayHolePolar" => HostCmd::ArrayHolePolar,
             "FilletSrf" => HostCmd::FilletSrf,
+            "FilletSrfToRail" => HostCmd::FilletSrfToRail,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,
             "Patch" => HostCmd::Patch,

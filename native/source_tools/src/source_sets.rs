@@ -555,6 +555,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/fair_crv.rs",
             "native/pure_core/src/fillet_dynamic_preview.rs",
             "native/pure_core/tests/fillet_dynamic_preview.rs",
+            "native/pure_core/src/fillet_to_rail.rs",
+            "native/pure_core/tests/fillet_to_rail.rs",
             "native/pure_core/src/fit.rs",
             "native/pure_core/src/gridsnap.rs",
             "native/pure_core/src/ground_shadow.rs",

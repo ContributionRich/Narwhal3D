@@ -70,6 +70,7 @@ pub(super) enum HostCmd {
     /// Dir's flip of a solid (the command keeps running after it).
     DirFlip,
     FilletSrf,
+    FilletSrfToRail,
     ChamferSrf,
     NetworkSrf,
     Patch,
@@ -96,6 +97,7 @@ impl HostCmd {
             HostCmd::JoinEdge => "JoinEdge",
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
             HostCmd::FilletSrf => "FilletSrf",
+            HostCmd::FilletSrfToRail => "FilletSrfToRail",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::NetworkSrf => "NetworkSrf",
             HostCmd::Patch => "Patch",
@@ -624,6 +626,7 @@ impl App {
             | HostCmd::RotateHole
             | HostCmd::ArrayHolePolar
             | HostCmd::FilletSrf
+            | HostCmd::FilletSrfToRail
             | HostCmd::ChamferSrf
             | HostCmd::NetworkSrf
             | HostCmd::Patch
@@ -658,6 +661,7 @@ impl App {
                 | HostCmd::RotateHole
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
+                | HostCmd::FilletSrfToRail
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
                 | HostCmd::Patch
@@ -673,6 +677,7 @@ impl App {
                 | HostCmd::RotateHole
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
+                | HostCmd::FilletSrfToRail
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
                 | HostCmd::Patch
