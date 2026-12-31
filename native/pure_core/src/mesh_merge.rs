@@ -360,7 +360,7 @@ fn sooner(o: P2, back: P2, a: P2, b: P2) -> bool {
 }
 
 /// The positions that can go: every face around them is in a region, and in each region
-/// they are inside or once on a straight side.
+/// they are inside or on straight sides only.
 fn droppable(
     v: &[P3],
     around: &HashMap<usize, Vec<usize>>,
@@ -384,8 +384,8 @@ fn droppable(
                 // Off the line from a to b, and between them.
                 let line = len(cross(d, e)) <= round * len(e);
                 let straight = line && dot(d, sub(b, p)) > 0.0;
-                let once = !seen.contains_key(&ring[i]);
-                seen.insert(ring[i], straight && once);
+                let ok = seen.entry(ring[i]).or_insert(true);
+                *ok = *ok && straight;
             }
         }
         for (p, ok) in seen {
@@ -410,10 +410,11 @@ fn cover(v: &[P3], r: &Region, gone: &HashMap<usize, bool>, round: f64) -> Optio
     let mut outer = None;
     for ring in &r.loops {
         let ring: Vec<usize> = ring.iter().copied().filter(|p| !gone[p]).collect();
-        if ring.len() < 3 {
+        // A hole of two corners is a slit, where another part of the mesh stands on it.
+        if ring.len() < 2 {
             return None;
         }
-        if area(&ring) < 0.0 {
+        if area(&ring) <= 0.0 {
             holes.push(ring);
         } else if outer.replace(ring).is_some() {
             return None;

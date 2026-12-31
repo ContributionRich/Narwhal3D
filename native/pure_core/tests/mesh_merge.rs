@@ -206,11 +206,54 @@ fn turned_faces_and_shared_edges_are_borders() {
     f[3] = [f[3][3], f[3][2], f[3][1], f[3][0]];
     let m = merge(&v, &f, None).unwrap();
     assert_eq!((m.after, m.regions), (2, 2));
-    // A wall on the edge between squares 0 and 1.
-    let (mut v, mut f) = sheet(2, 1, flat);
-    v.extend([[1., 0., 1.], [1., 1., 1.]]);
-    f.push([1, 4, 7, 6]);
-    assert_eq!(merge(&v, &f, None), None);
+    // A wall across the middle of four squares: the floor stays two regions.
+    let (mut v, mut f) = sheet(4, 1, flat);
+    v.extend([[2., 0., 1.], [2., 1., 1.]]);
+    f.push([2, 7, 11, 10]);
+    let m = merge(&v, &f, None).unwrap();
+    assert_eq!((m.before, m.after, m.regions), (4, 2, 2));
+    assert_eq!(m.faces[2], [2, 7, 11, 10]);
+}
+
+/// A wall that stands inside a floor: the floor keeps an edge under it, in one piece.
+#[test]
+fn a_floor_keeps_the_foot_of_a_wall() {
+    let (mut v, mut f) = sheet(4, 4, flat);
+    // On (2, 1), (2, 2), (2, 3), which are the vertices 7, 12 and 17.
+    v.extend([1., 2., 3.].map(|y| [2., y, 1.]));
+    f.extend([[7, 12, 26, 25], [12, 17, 27, 26]]);
+    let m = merge(&v, &f, None).unwrap();
+    assert_eq!((m.before, m.regions), (18, 2));
+    // The wall is one face on the edge from 7 to 17, with two of the floor on the same edge.
+    let foot = |q: &&Face| q.contains(&7) && q.contains(&17);
+    assert_eq!(m.faces.iter().filter(foot).count(), 3, "{:?}", m.faces);
+    assert!(m.faces.iter().all(|q| !q.contains(&12)));
+    let floor: Vec<Face> = (m.faces.iter().copied())
+        .filter(|q| q.iter().all(|i| *i < 25))
+        .collect();
+    assert_eq!(area(&v, &floor, UP), 16.0);
+    assert_eq!(open_length(&v, &m.faces), 16.0 + 4.0);
+}
+
+/// The nearest corner to a hole can be behind a gap, or behind another hole.
+#[test]
+fn holes_are_joined_past_gaps_and_other_holes() {
+    let without = |gone: &dyn Fn(u32, u32) -> bool| {
+        let (v, f) = sheet(12, 12, flat);
+        let f: Vec<Face> = (0..144u32)
+            .filter(|k| !gone(k % 12, k / 12))
+            .map(|k| f[k as usize])
+            .collect();
+        let m = merge(&v, &f, None).unwrap();
+        assert_eq!(m.regions, 1);
+        assert_eq!(m.before, f.len(), "all of it");
+        assert_eq!(area(&v, &m.faces, UP), f.len() as f64);
+        assert_eq!(open_length(&v, &m.faces), open_length(&v, &f));
+    };
+    // A slot from the top with a pocket on its far side; the hole is left of the slot.
+    without(&|x, y| (x == 5 && y > 0) || [(6, 5), (3, 5)].contains(&(x, y)));
+    // The corner (1, 1), and two holes on the diagonal from it.
+    without(&|x, y| [(0, 0), (2, 2), (4, 4)].contains(&(x, y)));
 }
 
 /// Only the chosen faces merge, and a vertex another face needs stays.
