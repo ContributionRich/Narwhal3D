@@ -5394,9 +5394,9 @@ impl App {
         if !self.runner.consumed_picks().iter().any(|n| n == name) {
             return None;
         }
-        self.hud
-            .cmd
-            .message(format!("{shown} was already selected for an earlier prompt"));
+        self.hud.cmd.message(format!(
+            "{shown} was already selected for an earlier prompt"
+        ));
         Some(Changed {
             redraw: true,
             ..Default::default()
@@ -21492,11 +21492,11 @@ mod chrome_availability;
 #[cfg(test)]
 #[path = "app/console_parity_tests.rs"]
 mod console_parity_tests;
-#[cfg(test)]
-mod curve_producers;
 #[cfg(all(test, feature = "exact"))]
 #[path = "app/consumed_pick_tests.rs"]
 mod consumed_pick_tests;
+#[cfg(test)]
+mod curve_producers;
 #[cfg(test)]
 #[path = "app/delete_key_tests.rs"]
 mod delete_key_tests;

@@ -425,8 +425,14 @@ mod tests {
         assert!(last(&a).contains("do not overlap"), "{}", last(&a));
         typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{open}\n\n"));
         assert!(last(&a).contains("is not a closed solid"), "{}", last(&a));
-        typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{bx}\n\n"));
-        assert!(last(&a).contains("other than itself"), "{}", last(&a));
+        // The same solid as its own cutter is refused at the pick (owner bug 2026-12-30).
+        typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{bx}\n"));
+        assert!(
+            last(&a).contains("already selected for an earlier prompt"),
+            "{}",
+            last(&a)
+        );
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert_eq!(a.scene.doc.objects, before);
     }
 
