@@ -324,7 +324,7 @@ pub(super) struct Running {
     pub(super) explode: bool,
     /// MergeCoplanarFace: MergeAllCoplanar.
     pub(super) all_coplanar: bool,
-    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both).
+    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). RefitTrim: Degree (0 Default).
     pub(super) direction: u32,
     /// Contour: Range -- only the planes from the base point to the direction point.
     range: bool,
@@ -753,6 +753,10 @@ impl App {
                     }
                 }
             }
+            // RefitTrim picks an edge at its Step::Faces prompt.
+            Step::Faces if self.exc.as_ref().is_some_and(|r| r.kind == Kind::RefitTrim) => {
+                self.poly_edits_click(x, y)
+            }
             Step::Faces => {
                 let hit = self.face_at(x, y).and_then(|(name, i)| {
                     let o = self
@@ -771,10 +775,6 @@ impl App {
                         }
                         self.sync();
                         quiet()
-                    }
-                    // RefitTrim also takes a trimmed surface object.
-                    None if self.exc.as_ref().is_some_and(|r| r.kind == Kind::RefitTrim) => {
-                        self.poly_edits_click(x, y)
                     }
                     None => {
                         let name = self.exc.as_ref().map_or("ExtractSrf", |r| r.kind.name());

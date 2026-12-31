@@ -941,13 +941,14 @@ pub struct PolyhedronEdit {
     /// The edited shape as BinTools (op 0: the description); None when nothing changed.
     pub bytes: Option<Vec<u8>>,
     /// geometry_core `polyhedron_edit_v1`'s report: rebuilds and folds [faces changed,
-    /// bilinear faces, volume]; RefitTrim [trims refit, largest distance, face area].
+    /// bilinear faces, volume]; RefitTrim [degree in the fitting direction, edge deviation, new
+    /// area, surface deviation].
     pub report: [f64; 4],
 }
 
 /// Polyhedron edit `op` of BinTools `bytes` (geometry_core `polyhedron_edit_v1`: 0 describe,
-/// 1/2 new vertex points, 3 RefitTrim, 4 FoldFace) at face `index` with `params`. Refusals
-/// name their reason. Counted as a measure on this thread.
+/// 1/2 new vertex points, 3 RefitTrim (`index` an edge), 4 FoldFace) at face `index` with
+/// `params`. Refusals name their reason. Counted as a measure on this thread.
 #[cfg(has_geometry_core)]
 pub fn polyhedron_edit(
     bytes: &[u8],
@@ -986,16 +987,23 @@ pub fn polyhedron_edit(
                 .into(),
             3 => "a face would not stay planar and has more than four sides".into(),
             5 => "not implemented yet: only one closed solid can be edited this way".into(),
+            6 if op == 3 => "not implemented yet: only a single trimmed surface can be refit \
+                             (extract the face first)"
+                .into(),
             6 => "there is no such face".into(),
-            7 => "nothing to refit: the face is not trimmed".into(),
-            8 => format!(
-                "a trim cannot be refit within the tolerance (it is {} from its edge)",
-                report[1]
-            ),
+            7 => "nothing to refit: the edge is not trimmed (it lies on its surface's own \
+                  boundary)"
+                .into(),
             9 => "the number of points does not match the vertices".into(),
             10 => "that edge is not an edge of the face".into(),
             11 => "the turned face does not meet the planes of its neighbours at one point".into(),
             12 => "a face would turn inside out".into(),
+            13 => "the edge does not cross the full U or V range of its surface".into(),
+            14 => "the edge turns back across its surface (it cannot be one boundary)".into(),
+            15 => "the face is not on one side of the edge".into(),
+            16 => "not implemented yet: refitting a surface with holes".into(),
+            17 => "not implemented yet: refitting a surface with other trims".into(),
+            19 => "the surface could not be fit to the edge".into(),
             _ => "the result would not be a valid shape".into(),
         }));
     }

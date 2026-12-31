@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **RefitTrim:** now refits the surface so the picked trimmed edge, which must cross the full U or V range, becomes an untrimmed edge (an exact B-spline, never facets), and reports the max deviation from the original edge; `Degree` sets the degree in the fitting direction (never below the surface's own). The old trim re-projection is gone. Surfaces with holes or other trims, faces of polysurfaces, CreateBeziers, DeleteInput=No, ShowGrips and EditKnots are refused or reported as not implemented yet.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.
