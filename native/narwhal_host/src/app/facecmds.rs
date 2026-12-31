@@ -62,6 +62,8 @@ pub(super) struct FaceEditMade {
     pub(super) rewrite: Vec<hd::Id>,
     /// A line before the report.
     pub(super) said: Option<String>,
+    /// SelVolumeObject: nothing changes, these objects are selected.
+    pub(super) found: Option<super::sel_volume_object::Found>,
 }
 
 impl FaceEditMade {
@@ -96,6 +98,14 @@ impl FaceEditMade {
             add: Vec::new(),
             curves,
             report,
+            ..Self::default()
+        }
+    }
+
+    /// Nothing changes; what was found is selected (SelVolumeObject).
+    pub(super) fn found(found: super::sel_volume_object::Found) -> Self {
+        Self {
+            found: Some(found),
             ..Self::default()
         }
     }
@@ -389,6 +399,9 @@ impl App {
         };
         if let Some(said) = m.said {
             self.hud.cmd.message(said);
+        }
+        if let Some(found) = m.found {
+            return self.sel_volume_object_finish(&found);
         }
         if m.replace.is_empty()
             && m.rewrite.is_empty()

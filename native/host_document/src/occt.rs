@@ -285,6 +285,18 @@ mod sys {
             report: *mut f64,
             reason: *mut i32,
         ) -> i64;
+        pub fn narwhal_geometry_core_inside_solid_v1(
+            solid: *const u8,
+            solid_length: usize,
+            kinds: *const u8,
+            lengths: *const usize,
+            count: usize,
+            data: *const u8,
+            data_length: usize,
+            tolerance: f64,
+            out: *mut u8,
+            reason: *mut i32,
+        ) -> i32;
         pub fn narwhal_geometry_core_edge_borders_v1(
             input: *const u8,
             length: usize,
@@ -1148,6 +1160,85 @@ pub fn solid_edit(
 }
 #[cfg(not(has_geometry_core))]
 pub fn solid_edit(_: &[u8], _: u32, _: u32, _: [f64; 2], _: &[u8], _: u32) -> Result<SolidEdit> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// A thing [`inside_solid`] looks at, by its exact geometry.
+#[derive(Clone, Debug)]
+pub enum InsidePart {
+    /// An exact shape (BinTools).
+    Shape(std::sync::Arc<[u8]>),
+    Points(Vec<[f64; 3]>),
+    Polyline(Vec<[f64; 3]>),
+    /// A mesh's own triangles.
+    Triangles(Vec<[[f64; 3]; 3]>),
+}
+
+/// For each part, whether it lies completely inside the closed solid `solid` or on its
+/// boundary, within `tolerance` (geometry_core `inside_solid_v1`); None: the kernel cannot
+/// tell. Refused when `solid` is not one closed solid. Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn inside_solid(
+    solid: &[u8],
+    parts: &[InsidePart],
+    tolerance: f64,
+) -> Result<Vec<Option<bool>>> {
+    count_measure();
+    let (mut kinds, mut lengths, mut data) = (Vec::new(), Vec::new(), Vec::new());
+    for part in parts {
+        let start = data.len();
+        let mut put = |p: &[[f64; 3]]| {
+            data.extend(p.iter().flatten().flat_map(|v| v.to_ne_bytes()));
+        };
+        kinds.push(match part {
+            InsidePart::Shape(bytes) => {
+                data.extend_from_slice(bytes);
+                0u8
+            }
+            InsidePart::Points(p) => {
+                put(p);
+                1
+            }
+            InsidePart::Polyline(p) => {
+                put(p);
+                2
+            }
+            InsidePart::Triangles(t) => {
+                t.iter().for_each(|t| put(t));
+                3
+            }
+        });
+        lengths.push(data.len() - start);
+    }
+    let (mut out, mut reason) = (vec![0u8; parts.len()], 0i32);
+    let status = unsafe {
+        sys::narwhal_geometry_core_inside_solid_v1(
+            solid.as_ptr(),
+            solid.len(),
+            kinds.as_ptr(),
+            lengths.as_ptr(),
+            parts.len(),
+            data.as_ptr(),
+            data.len(),
+            tolerance,
+            out.as_mut_ptr(),
+            &mut reason,
+        )
+    };
+    match status {
+        0 => {}
+        -7 => return Err(Error::new("it is not one closed solid")),
+        n => return Err(core_error(i64::from(n))),
+    }
+    let answer = |v: u8| match v {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    Ok(out.into_iter().map(answer).collect())
+}
+#[cfg(not(has_geometry_core))]
+pub fn inside_solid(_: &[u8], _: &[InsidePart], _: f64) -> Result<Vec<Option<bool>>> {
     Err(Error::new(NOT_BUILT))
 }
 

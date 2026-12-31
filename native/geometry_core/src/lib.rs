@@ -16,6 +16,7 @@ pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;
 pub mod face_edit;
+pub mod inside_solid;
 pub mod join_edges;
 pub mod merge_edges;
 pub mod polyhedron_edit;

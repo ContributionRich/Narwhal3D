@@ -364,7 +364,7 @@ impl App {
     }
 
     /// `hits` with every group they belong to.
-    fn whole_groups(&self, hits: &[u128]) -> Vec<u128> {
+    pub(in crate::app) fn whole_groups(&self, hits: &[u128]) -> Vec<u128> {
         let doc = &self.scene.doc;
         let groups = self.object_groups();
         let object = |(k, group): (usize, Option<u64>)| hs::Object {

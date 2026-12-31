@@ -69,6 +69,7 @@ pub(super) enum Kind {
     // FoldFace, RefitTrim (#1726, #1713): `poly_edits`.
     FoldFace,
     RefitTrim,
+    SelVolumeObject,
     RemoveEdge,
     UnjoinEdge,
     MergeAllEdges,
@@ -103,6 +104,8 @@ const NAMES: &[(&str, Kind)] = &[
     // FoldFace, RefitTrim (#1726, #1713): `poly_edits`.
     ("FoldFace", Kind::FoldFace),
     ("RefitTrim", Kind::RefitTrim),
+    // `sel_volume_object` (#1739).
+    ("SelVolumeObject", Kind::SelVolumeObject),
     // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696,
     // #1694): `srf_edges`.
     ("RemoveEdge", Kind::RemoveEdge),
@@ -196,6 +199,8 @@ pub(super) enum Step {
     /// CutVolume: the closed object, then the cutting box.
     CutObject,
     CutBox(hd::Id),
+    /// SelVolumeObject: the closed object.
+    Volume,
     /// RebuildEdges: the value of its option.
     Tolerance,
     /// Inset: the distance for the picked face (object, 0-based face).
@@ -509,6 +514,8 @@ impl App {
             Kind::CutVolume => return Some(self.cut_volume_start(r)),
             // NEW (#1726, #1713): a picked face; preselected faces answer the pick.
             Kind::FoldFace | Kind::RefitTrim => return Some(self.poly_edits_start(r)),
+            // NEW (#1739): a preselected closed object answers the prompt.
+            Kind::SelVolumeObject => return Some(self.sel_volume_object_start(r)),
             // NEW (#1439): one trim edge picked; KeepTrimObjects as UntrimAll.
             Kind::Untrim => r.step = Step::Edges,
             // NEW (#1635): one outer boundary edge; a preselected one runs at once.
@@ -555,6 +562,7 @@ impl App {
             Step::CutBox(_) => "Select cutting box:".into(),
             // `solid_edits` answers its own steps above.
             Step::InsetDistance(..) | Step::ReplaceCurve(..) | Step::BasePoint => String::new(),
+            Step::Volume => "Select a closed surface or polysurface to select inside:".into(),
             Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
@@ -633,7 +641,8 @@ impl App {
             | Step::InsetDistance(..)
             | Step::FoldEdge(..)
             | Step::FoldAngle(..)
-            | Step::ReplaceCurve(..) => None,
+            | Step::ReplaceCurve(..)
+            | Step::Volume => None,
         }
     }
 
@@ -778,6 +787,7 @@ impl App {
             Step::SplitPoint(..) => self.split_face_click(x, y),
             Step::FoldEdge(..) | Step::FoldAngle(..) => self.poly_edits_click(x, y),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
+            Step::Volume => self.sel_volume_object_click(x, y),
             // Typed only.
             Step::Tolerance => quiet(),
             Step::Objects => {
@@ -899,6 +909,7 @@ impl App {
             Step::FoldEdge(..) | Step::FoldAngle(..) => quiet(),
             Step::SplitPoint(..) => self.split_face_input(text),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_input(text),
+            Step::Volume => self.sel_volume_object_input(text),
             Step::Faces => {
                 if text.is_empty() {
                     if r.faces.is_empty() {

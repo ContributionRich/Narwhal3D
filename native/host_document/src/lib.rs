@@ -53,6 +53,7 @@ pub use io::{read_step_pieces, step_unit, StepReader, DEFAULT_MESH_ANGLE_DEG, ME
 pub use properties::{CurveFacts, ExtrusionFacts, GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
+pub use occt::InsidePart;
 mod open_parity;
 mod recipe;
 
@@ -2178,6 +2179,22 @@ impl Document {
             .get("volume")
             .and_then(serde_json::Value::as_f64)
             .ok_or_else(|| Error::new("their common part is not a closed solid"))
+    }
+
+    /// The exact shape `bytes` carried by the row-major placement `m` (a block member; a
+    /// WORKER runs it).
+    pub fn shape_at(bytes: &[u8], m: &[f64; 16]) -> Result<Arc<[u8]>> {
+        Ok(occt::transform(bytes, m, occt::DEFAULT_BINTOOLS_FORMAT)?.into())
+    }
+
+    /// SelVolumeObject (OURS): which `parts` lie completely inside the closed solid `solid`
+    /// (a WORKER runs it): see `occt::inside_solid`.
+    pub fn inside_solid(
+        solid: &[u8],
+        parts: &[occt::InsidePart],
+        tolerance: f64,
+    ) -> Result<Vec<Option<bool>>> {
+        occt::inside_solid(solid, parts, tolerance)
     }
 
     /// UnrollSrf: the faces `faces` (0-based, all when empty) of the master `bytes`

@@ -426,6 +426,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SelTrimmedSrf", "Select all trimmed surfaces."),
     ("SelUntrimmedSrf", "Select all untrimmed surfaces."),
     ("SelValue", "Select objects by their user attribute value."),
+    ("SelVolumeObject", "Select the objects completely inside a closed surface or polysurface."),
     ("SelVolumeSphere", "Select what lies in a sphere, or touches it."),
     ("Select", "Select objects: All, None, or object names; Enter when done."),
     ("SetActiveViewport", "Make the viewport with a typed name the active one."),

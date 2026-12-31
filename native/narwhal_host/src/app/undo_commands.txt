@@ -528,6 +528,7 @@ view Shade
 view Turntable Revolutions=1
 view SelBox;-100,-100,0;100,100,0;50
 view SelVolumeSphere;0,0,0;50
+exact-view +Box1;SelVolumeObject
 view Properties
 view Pan;Left;
 view RotateView;Left;

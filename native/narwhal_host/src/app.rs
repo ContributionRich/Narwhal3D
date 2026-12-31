@@ -152,6 +152,8 @@ mod selection_measure_tests;
 mod session_prompt;
 mod set_linetype;
 mod setcmds;
+// SelVolumeObject (#1739).
+mod sel_volume_object;
 mod shape_cmds;
 mod show_edges;
 mod showdir;
@@ -1254,6 +1256,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MergeCoplanarFace",
     "SplitFace",
     "CutVolume",
+    // SelVolumeObject (#1739): `sel_volume_object`.
+    "SelVolumeObject",
     "Connect",
     "GCon",
     "DeleteFaces",
@@ -2026,6 +2030,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // SelBox and SelVolumeSphere (#95): `select_volume`.
     "selbox",
     "selvolumesphere",
+    "selvolumeobject",
     // #1491-#1494 (`viewport_cmds`).
     "setactiveviewport",
     "setmaximizedviewport",
