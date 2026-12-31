@@ -164,3 +164,42 @@ fn inverted_modes_select_what_lies_outside() {
         vec![1, 2]
     );
 }
+
+/// B38.7 (MEASURED selection_commands.htm#Lasso "Undo: Removes the last point of the
+/// lasso path").
+#[test]
+fn lasso_undo_removes_the_last_point() {
+    let mut a = three_lines();
+    a.scene.selected.clear();
+    typed(&mut a, "Lasso\n4,0\n6,0\n6,10\n");
+    assert!(a.prompt().contains("Undo"), "{}", a.prompt());
+    typed(&mut a, "4,10\nUndo\nUndo\n\n");
+    assert!(last(&a).contains("needs three points"), "{}", last(&a));
+    assert!(a.scene.selected.is_empty());
+}
+
+/// B38.20 (MEASURED selection_commands.htm#SelFence "Select an existing curve as the
+/// selector"): the curve is the fence and is not selected itself.
+#[test]
+fn sel_fence_curve_uses_a_picked_curve() {
+    let mut a = three_lines();
+    // A bent fence 1,5 - 3,5 - 9,8 reaching the third line.
+    put(
+        &mut a,
+        Geometry::Curve(NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0, 2.0],
+            cvs: vec![1.0, 5.0, 0.0, 1.0, 3.0, 5.0, 0.0, 1.0, 9.0, 8.0, 0.0, 1.0],
+            rational: false,
+        }),
+    );
+    a.scene.selected.clear();
+    typed(&mut a, "SelFence\nCurve\n");
+    assert_eq!(a.prompt(), "Select a curve as the fence:");
+    let cam = a.scene.views[a.scene.active].camera;
+    let (x, y) = crate::snap::project(&cam, [1.5, 5.0, 0.0]).unwrap();
+    a.click(x, y);
+    assert!(a.crv_tool.is_none(), "{}", last(&a));
+    assert_eq!(a.scene.selected, vec![0, 1, 2], "{}", last(&a));
+    assert_eq!(last(&a), "3 objects added to selection.");
+}

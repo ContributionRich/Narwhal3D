@@ -2236,6 +2236,9 @@ impl App {
         if matches!(r.kind, Kind::SetSurfaceTangent | Kind::Heightfield) {
             return self.surface_pick_click(x, y);
         }
+        if self.sel_fence_wants_curve() {
+            return self.sel_fence_curve_click(x, y);
+        }
         if r.kind == Kind::Symmetry && r.symmetry.place.is_none() {
             return self.symmetry_click(r.first, x, y);
         }

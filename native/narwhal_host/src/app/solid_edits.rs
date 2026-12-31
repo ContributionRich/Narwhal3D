@@ -28,6 +28,8 @@ use narwhal_pure_core::coords_message::py_format_g;
 const OP_INSET: u32 = 1;
 const OP_SOLID_REPAIR: u32 = 2;
 const OP_REPLACE_EDGE: u32 = 3;
+/// ReplaceEdge Mode (MEASURED trim.htm#ReplaceEdge); OURS default SelectCurve.
+const REPLACE_MODES: [&str; 3] = ["SelectCurve", "ReplaceWithLine", "ExtendSideEdges"];
 
 fn typed_point(text: &str) -> Option<P3> {
     let v: Vec<f64> = text
@@ -107,9 +109,12 @@ impl App {
                 "Select polysurfaces to repair. Press Enter when done ( Tolerance={} ):",
                 g(r.limit)
             ),
-            (Kind::ReplaceEdge, Step::Edges) => {
-                format!("Select edge to replace ( Tolerance={} ):", g(r.limit))
-            }
+            // MEASURED (trim.htm#ReplaceEdge): the step text and Mode.
+            (Kind::ReplaceEdge, Step::Edges) => format!(
+                "Select surface edges to delete ( Mode={}  Tolerance={} ):",
+                REPLACE_MODES[r.direction as usize % 3],
+                g(r.limit)
+            ),
             (Kind::ReplaceEdge, _) => {
                 format!("Select replacement curve ( Tolerance={} ):", g(r.limit))
             }
@@ -166,6 +171,22 @@ impl App {
                     }
                     _ => self.exc_say(format!("{name}: the distance must be a number above 0")),
                 }
+            }
+            (Kind::ReplaceEdge, Step::Edges) if opt == "mode" => {
+                let k = match val {
+                    None => (r.direction as usize + 1) % 3,
+                    Some(v) => match REPLACE_MODES.iter().position(|m| m.eq_ignore_ascii_case(v)) {
+                        Some(k) => k,
+                        None => {
+                            return self.exc_say(format!(
+                                "{name}: Mode is SelectCurve, ReplaceWithLine or ExtendSideEdges"
+                            ))
+                        }
+                    },
+                };
+                r.direction = k as u32;
+                self.sync();
+                quiet()
             }
             _ if opt == "tolerance" => {
                 match number(val) {
@@ -340,6 +361,48 @@ impl App {
                 "ReplaceEdge: {label} is not a surface with an exact master -- pick another edge"
             ));
         }
+        let mode = self.exc.as_ref().map_or(0, |r| r.direction);
+        if mode == 2 {
+            return self.exc_say(
+                "ReplaceEdge: Mode=ExtendSideEdges is not implemented yet -- use SelectCurve or \
+                 ReplaceWithLine"
+                    .into(),
+            );
+        }
+        if mode == 1 {
+            // MEASURED "Replace the edge with a line between the edge end points."
+            let ends = self
+                .scene
+                .exact
+                .get(&id.0)
+                .and_then(|d| d.edges.get(edge as usize))
+                .and_then(|l| Some((*l.first()?, *l.last()?)));
+            let Some((p, q)) = ends else {
+                return self.exc_say("ReplaceEdge: that edge has no end points".into());
+            };
+            if p == q {
+                return self
+                    .exc_say("ReplaceEdge: the edge is closed; a line cannot replace it".into());
+            }
+            let line = hd::build::nurbs_curve(
+                3,
+                false,
+                2,
+                2,
+                &[p[0], p[1], p[2], q[0], q[1], q[2]],
+                &[0.0, 1.0],
+            )
+            .and_then(|b| hd::ShapeInput::curve_archive(&b));
+            return match line {
+                Ok(input) => {
+                    if let Some(r) = self.exc.as_mut() {
+                        r.step = Step::ReplaceCurve(id, edge);
+                    }
+                    self.replace_edge_with(input)
+                }
+                Err(e) => self.exc_say(format!("ReplaceEdge: the line: {}", e.message())),
+            };
+        }
         if let Some(r) = self.exc.as_mut() {
             r.step = Step::ReplaceCurve(id, edge);
         }
@@ -348,12 +411,12 @@ impl App {
     }
 
     pub(super) fn replace_edge_curve(&mut self, curve: hd::Id) -> Changed {
-        let Some((Step::ReplaceCurve(id, edge), tolerance)) =
-            self.exc.as_ref().map(|r| (r.step, r.limit))
-        else {
+        if !matches!(
+            self.exc.as_ref().map(|r| r.step),
+            Some(Step::ReplaceCurve(..))
+        ) {
             return Changed::default();
-        };
-        let label = self.label_of(id);
+        }
         let Some(a) = self.history.authority.as_ref() else {
             return self.exc_end("ReplaceEdge: no document".into(), false);
         };
@@ -364,13 +427,27 @@ impl App {
         {
             return self.exc_say("ReplaceEdge: that is not a curve -- pick a curve".into());
         }
-        let (bytes, format) = match a.doc.master_source(id, "ReplaceEdge") {
-            Ok(s) => s,
-            Err(e) => return self.exc_end(format!("ReplaceEdge: {label}: {}", e.message()), false),
-        };
         let input = match a.doc.exact_shape_input(curve) {
             Ok(i) => i,
             Err(e) => return self.exc_say(format!("ReplaceEdge: that curve: {}", e.message())),
+        };
+        self.replace_edge_with(input)
+    }
+
+    /// The picked edge becomes the exact curve `input` (it must lie on the edge's faces).
+    fn replace_edge_with(&mut self, input: hd::ShapeInput) -> Changed {
+        let Some((Step::ReplaceCurve(id, edge), tolerance)) =
+            self.exc.as_ref().map(|r| (r.step, r.limit))
+        else {
+            return Changed::default();
+        };
+        let label = self.label_of(id);
+        let Some(a) = self.history.authority.as_ref() else {
+            return self.exc_end("ReplaceEdge: no document".into(), false);
+        };
+        let (bytes, format) = match a.doc.master_source(id, "ReplaceEdge") {
+            Ok(s) => s,
+            Err(e) => return self.exc_end(format!("ReplaceEdge: {label}: {}", e.message()), false),
         };
         self.face_edit_spawn(Kind::ReplaceEdge, move || {
             let err = |e: hd::Error| e.message().to_string();
@@ -558,6 +635,37 @@ mod tests {
                 .all(|m| m.contains("the curve is 1 from the surface")),
             "{off:?}"
         );
+    }
+
+    /// B38.9 (MEASURED trim.htm#ReplaceEdge): the step is "Select surface edges to delete"
+    /// with Mode; ReplaceWithLine replaces the picked edge with the exact line between its
+    /// end points at once; ExtendSideEdges is refused by name.
+    #[test]
+    fn replace_edge_mode_replace_with_line() {
+        let (mut a, id) = with(2);
+        typed(&mut a, "ReplaceEdge\n");
+        assert_eq!(
+            a.prompt(),
+            "Select surface edges to delete ( Mode=SelectCurve  Tolerance=0.01 ):"
+        );
+        typed(&mut a, "Mode=ExtendSideEdges\n");
+        a.replace_edge_pick(id, 0);
+        assert!(
+            last(&a).contains("ExtendSideEdges is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "Mode=ReplaceWithLine\n");
+        assert!(
+            a.prompt().contains("Mode=ReplaceWithLine"),
+            "{}",
+            a.prompt()
+        );
+        let undos = doc(&a).undo_count();
+        a.replace_edge_pick(id, 0);
+        assert!(last(&a).contains("edge 1 of"), "{}", last(&a));
+        assert!(last(&a).contains("edge length 2)"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), undos + 1);
     }
 
     /// #1727: base point 1,2,3 is kept exactly through a save and reopen; Esc and the same

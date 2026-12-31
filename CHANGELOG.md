@@ -15,6 +15,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Heightfield:** choose the image file, then pick the two corners on the construction plane (the rectangle keeps the image's proportions) or type a length. Typed corners still work.
 - **SelBoundary:** `SelectionMode=InvertWindow` and `InvertCrossing` select what lies outside the boundary; `Precise=Yes` tests the exact boundary, `Precise=No` allows about half a pixel round it.
 - **RemoveKnot:** on surfaces, `Direction=Both` takes the nearest knot line in either direction and `Toggle` swaps U and V; `Undo` puts back the last knot removed without leaving the command.
+- **Lasso:** `Undo` removes the last lasso point.
+- **SelFence:** `Curve` uses an existing curve as the fence.
+- **ReplaceEdge:** the prompt is now "Select surface edges to delete"; `Mode=ReplaceWithLine` replaces the picked edge with the straight line between its ends (`SelectCurve` still picks a curve; `ExtendSideEdges` is not implemented yet).
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **FlatShade:** toggle faceted lighting in the active viewport, from the View menu or the viewport menu (display only).

@@ -21,14 +21,29 @@ pub(super) struct Session {
     points: Vec<P3>,
     /// An index into [`MODES`].
     mode: usize,
+    /// SelFence `Curve` (MEASURED "Select an existing curve as the selector"): the next
+    /// click picks the curve.
+    curve: bool,
+    /// The fence curve, which is not selected by itself.
+    exclude: Option<u32>,
 }
 
 impl Session {
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         if kind == Kind::SelFence {
-            return Vec::new();
+            // MEASURED (selection_commands.htm#SelFence): Curve.
+            return if self.points.is_empty() && !self.curve {
+                vec!["Curve".into()]
+            } else {
+                Vec::new()
+            };
         }
-        vec![format!("SelectionMode={}", MODES[self.mode])]
+        let mut o = vec![format!("SelectionMode={}", MODES[self.mode])];
+        if kind == Kind::Lasso && !self.points.is_empty() {
+            // MEASURED (#Lasso): "Undo: Removes the last point of the lasso path."
+            o.push("Undo".into());
+        }
+        o
     }
 
     pub(super) fn prompt(&self, kind: Kind) -> &'static str {
@@ -37,6 +52,7 @@ impl Session {
             (Kind::SelRectangular, _) => "Opposite corner:",
             (Kind::SelCircular, 0) => "Center of selection circle:",
             (Kind::SelCircular, _) => "Radius:",
+            (Kind::SelFence, 0) if self.curve => "Select a curve as the fence:",
             (Kind::SelFence, 0) => "First fence point:",
             (Kind::SelFence, _) => "Next fence point. Press Enter when done:",
             (_, 0) => "First lasso point:",
@@ -96,7 +112,17 @@ impl App {
     }
 
     pub(super) fn select_region_option(&mut self, opt: &str, value: Option<String>) -> Changed {
-        let (_, s) = self.region_session();
+        let (kind, s) = self.region_session();
+        if opt == "Undo" && kind == Kind::Lasso {
+            s.points.pop();
+            self.sync();
+            return quiet();
+        }
+        if opt == "Curve" && kind == Kind::SelFence {
+            s.curve = true;
+            self.ask_curve_tool();
+            return quiet();
+        }
         match value {
             None => s.mode = (s.mode + 1) % MODES.len(),
             Some(v) => match MODES.iter().position(|m| m.eq_ignore_ascii_case(&v)) {
@@ -198,10 +224,11 @@ impl App {
         } else {
             hits
         };
+        let exclude = self.region_session().1.exclude;
         let before = self.scene.selected.len();
         for h in hits {
             let k = h as u32;
-            if !self.scene.selected.contains(&k) {
+            if Some(k) != exclude && !self.scene.selected.contains(&k) {
                 self.scene.selected.push(k);
             }
         }
@@ -220,3 +247,38 @@ impl App {
 #[cfg(test)]
 #[path = "select_region_tests.rs"]
 mod tests;
+
+impl App {
+    /// Whether SelFence waits for its curve.
+    pub(super) fn sel_fence_wants_curve(&self) -> bool {
+        self.crv_tool
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::SelFence && r.select_region.curve)
+    }
+
+    /// SelFence `Curve`: the picked curve, followed from its exact form within the
+    /// document tolerance, is the fence (OURS: the curve itself is left out).
+    pub(super) fn sel_fence_curve_click(&mut self, x: f64, y: f64) -> Changed {
+        let Some(k) = self.pick_object(x, y) else {
+            return quiet();
+        };
+        let Some(Geometry::Curve(c)) = self
+            .scene
+            .doc
+            .objects
+            .get(k as usize)
+            .map(|o| o.geometry.clone())
+        else {
+            return self.curve_tool_say("SelFence: the fence must be a curve".into(), false);
+        };
+        let tol = self.model_tolerance().max(1e-6);
+        let Some(points) = crate::app::sel_boundary::follow(&c, tol / 4.0) else {
+            return self.curve_tool_say("SelFence: the curve cannot be read".into(), false);
+        };
+        let (_, s) = self.region_session();
+        s.points = points;
+        s.curve = false;
+        s.exclude = Some(k);
+        self.select_region_run(None)
+    }
+}

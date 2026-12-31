@@ -324,7 +324,8 @@ pub(super) struct Running {
     pub(super) explode: bool,
     /// MergeCoplanarFace: MergeAllCoplanar.
     pub(super) all_coplanar: bool,
-    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both).
+    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
+    /// SelectCurve, 1 ReplaceWithLine, 2 ExtendSideEdges).
     pub(super) direction: u32,
     /// Contour: Range -- only the planes from the base point to the direction point.
     range: bool,

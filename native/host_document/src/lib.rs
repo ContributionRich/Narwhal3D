@@ -3848,6 +3848,12 @@ enum Input {
 }
 
 impl ShapeInput {
+    /// A curve not in the document (an openNURBS curve archive, as [`build::nurbs_curve`]
+    /// makes), as exact shape input.
+    pub fn curve_archive(bytes: &[u8]) -> Result<Self> {
+        Ok(ShapeInput(Input::Curve(ffi::nhc(bytes)?)))
+    }
+
     /// The exact OCCT shape, exactly as [`Document::exact_shape_of`] makes it.
     pub fn shape(self) -> Result<Arc<[u8]>> {
         match self.0 {
