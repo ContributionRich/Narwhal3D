@@ -106,6 +106,8 @@ pub mod gumball_frame;
 pub mod handlecurve;
 pub mod handlecurve_spec;
 pub mod hatch;
+/// Heightfield (#1719): exact sampled heights from an image.
+pub mod heightfield;
 pub mod hydrostatics;
 pub mod incremental_save;
 pub mod insert_line;
@@ -226,10 +228,6 @@ pub mod python_norm;
 mod python_text;
 pub mod rail_revolve;
 pub mod rebuild_curve;
-/// RebuildUV, FitSrf and SetSurfaceTangent (#1712, #1711, #1715): one-direction surface edits.
-pub mod surface_dir;
-/// Heightfield (#1719): exact sampled heights from an image.
-pub mod heightfield;
 pub mod rebuild_nonuniform;
 pub mod reduce_polyline;
 pub mod remove_control_point;
@@ -254,6 +252,8 @@ pub mod stl_import;
 pub mod stretch;
 pub mod subcrv;
 pub mod surface;
+/// RebuildUV, FitSrf and SetSurfaceTangent (#1712, #1711, #1715): one-direction surface edits.
+pub mod surface_dir;
 pub mod surface_display;
 pub mod surface_fillet;
 pub mod surface_intersect_policy;

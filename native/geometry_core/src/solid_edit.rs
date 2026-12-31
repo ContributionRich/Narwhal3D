@@ -155,6 +155,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_solid_edit_fixture_v1(
 mod tests {
     use super::*;
     use crate::document_master::{narwhal_geometry_core_shape_summary_v1, SUMMARY_VALUES};
+    use narwhal_detmath::DetMath;
     use std::ptr;
 
     fn fixture(kind: u32) -> Vec<u8> {
@@ -321,9 +322,9 @@ mod tests {
         assert_eq!(bent.len(), 1);
         let (out, report) = &bent[0];
         // Radius 1.25 (chord 2, sagitta 0.5), half-angle asin(0.8).
-        let (r, half) = (1.25f64, 0.8f64.asin());
+        let (r, half) = (1.25f64, 0.8f64.dasin());
         assert!((report[1] - 2.0 * r * half).abs() < 1e-9, "{report:?}");
-        let segment = r * r * (2.0 * half - (2.0 * half).sin()) / 2.0;
+        let segment = r * r * (2.0 * half - (2.0 * half).dsin()) / 2.0;
         let s = summary(out);
         assert_eq!(s[1], 1.0, "valid");
         let area = crate::solid_edit::tests::area(out);
