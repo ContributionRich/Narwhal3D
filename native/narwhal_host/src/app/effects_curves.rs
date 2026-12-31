@@ -507,9 +507,9 @@ impl App {
                     .map_err(|e| e.message().to_string())?
                     .id;
             }
-            moves.push(o);
+            moves.push((o, t));
         }
-        let made: Vec<String> = moves.iter().map(|o| name_of(o.id)).collect();
+        let made: Vec<String> = moves.iter().map(|(o, _)| name_of(o.id)).collect();
         let a = self
             .history
             .authority
@@ -517,11 +517,13 @@ impl App {
             .ok_or("no document: edits need the native document")?;
         let mut tx = a.doc.begin(if copy { "Scale Copy" } else { "Scale" });
         let done = (|| {
-            for o in moves {
+            for (o, t) in moves {
                 if copy {
                     tx.add_object(o)?;
                 } else {
+                    let id = o.id;
                     tx.replace_object(o)?;
+                    tx.object_moved(id, &t)?;
                 }
             }
             Ok::<_, hd::Error>(())

@@ -929,6 +929,7 @@ impl<'a> Transaction<'a> {
                 None => self.doc.transformed_object(id, &s)?,
             };
             self.replace_object(scaled)?;
+            self.object_moved(id, &s)?;
         }
         Ok(())
     }

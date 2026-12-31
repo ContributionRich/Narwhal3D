@@ -38,6 +38,7 @@ mod history;
 mod history_memory;
 mod viewport_cplanes;
 mod viewport_grids;
+mod viewport_mplanes;
 pub use display_toggles::DisplayToggles;
 /// A mesh's vertices and its faces (a triangle repeats its last index).
 pub type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);

@@ -1470,6 +1470,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ZoomNaked",
     "ZoomNonManifold",
     "CopyCPlaneToAll",
+    "MPlane",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
     // EMap / EMapOff (#1820): `shape_cmds`, `emap`.
@@ -2186,6 +2187,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "zoomnaked",
     "zoomnonmanifold",
     "copycplanetoall",
+    "mplane",
     "draftangleanalysis",
     "draftangleanalysisoff",
     "emap",

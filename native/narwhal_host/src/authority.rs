@@ -635,6 +635,8 @@ impl Authority {
         // groups are swapped for NEW groups, one per (source group, transform) (OURS spec,
         // as the reference application: a copy of a group is a new group).
         let mut regroup: Vec<(usize, [u64; 16])> = Vec::new();
+        // Objects moved whole, for the construction planes that go with them (MPlane).
+        let mut moved: Vec<(hd::Id, [f64; 16])> = Vec::new();
         for o in added {
             let id = hd::Id(o.id);
             let shift = each
@@ -642,6 +644,9 @@ impl Authority {
                 .find(|(k, _)| *k == o.id)
                 .map(|(_, m)| *m)
                 .or(all);
+            if let (Some(_), Some(m)) = (self.doc.object(id), shift) {
+                moved.push((id, m));
+            }
             let mut object = match (self.doc.object(id), shift) {
                 // A recipe solid moves by its recipe: replayed under the composed
                 // transform into a fresh master and proxy (the old proxy is not
@@ -813,6 +818,9 @@ impl Authority {
                 }
                 t.add_object(object).map_err(err)?;
             }
+        }
+        for (id, m) in &moved {
+            t.object_moved(*id, m).map_err(err)?;
         }
         t.commit();
         Ok(())
