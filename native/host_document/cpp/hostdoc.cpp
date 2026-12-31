@@ -279,6 +279,12 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     o.f64(a.m_plot_weight_mm);
     o.f64(a.LinetypePatternScale());
     o.i32(a.m_display_order);
+    // the object's own display modes: viewport id (nil: every other viewport), mode id
+    o.u32(static_cast<uint32_t>(a.m_dmref.Count()));
+    for (int i = 0; i < a.m_dmref.Count(); ++i) {
+        o.id(a.m_dmref[i].m_viewport_id);
+        o.id(a.m_dmref[i].m_display_material_id);
+    }
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -336,6 +342,14 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     a.m_plot_weight_mm = in.f64();
     a.SetLinetypePatternScale(in.f64());
     a.m_display_order = in.i32();
+    a.m_dmref.SetCount(0);
+    const uint32_t modes = in.u32();
+    for (uint32_t i = 0; i < modes; ++i) {
+        ON_DisplayMaterialRef r;
+        r.m_viewport_id = in.id();
+        r.m_display_material_id = in.id();
+        a.m_dmref.Append(r);
+    }
 }
 
 void put_layer(Out& o, const ON_Layer& l) {

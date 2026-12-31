@@ -106,7 +106,7 @@ fn plate(id: u128, c: [f64; 2], h: f64, z: f64) -> Object {
         display: Display {
             polylines: vec![q.to_vec(), vec![q[3], q[0]]],
             triangles: tris,
-            points: vec![],
+            ..Default::default()
         },
         parts,
     }

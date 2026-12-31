@@ -57,6 +57,7 @@ mod gumball_menu;
 mod gumball_object_frame;
 mod hatch_regions;
 mod input;
+mod object_display_mode;
 mod paraboloid;
 mod planar_bool;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
@@ -318,6 +319,8 @@ pub struct App {
     pub(crate) selection_rows_key: Option<(Vec<narwhal_host_document::Id>, u64)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
+    /// SetObjectDisplayMode's Viewport option while it asks for the mode: All, not Active.
+    object_mode_all: bool,
     /// SetObjectName's AppendCounter option (MEASURED default No).
     name_counter: bool,
     /// Hatch's options while it asks them (with `prop_prompt` "Hatch").
@@ -1175,6 +1178,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "BringForward",
     "SendBackward",
     "ClearDrawOrder",
+    // SetObjectDisplayMode (#1757): `object_display_mode`.
+    "SetObjectDisplayMode",
     // Selection commands (#1686-#1693).
     "SelLeader",
     "SelDimLinear",
@@ -1660,6 +1665,8 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
 pub const HOST_DISPATCH_KEYS: &[&str] = &[
+    // SetObjectDisplayMode (#1757): `object_display_mode`.
+    "setobjectdisplaymode",
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "applycrv",
     // Selection commands (#1686-#1693).
@@ -2552,6 +2559,7 @@ impl App {
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
+            object_mode_all: false,
             name_counter: false,
             hatch_ask: None,
             doc_prompt: None,
@@ -4283,12 +4291,13 @@ impl App {
         let camera = &planar_camera;
         let lock = from.and(self.lock);
         let modes = self.modes();
+        let occluder = self.occluder_at(x, y);
         let hit = snap::snap_cached(
             &mut self.snap_cache.borrow_mut(),
             camera,
             &self.scene.doc,
             &self.scene.exact,
-            self.mode.opaque().then_some(&self.scene.shaded),
+            occluder.as_deref(),
             x,
             y,
             modes,
@@ -4713,7 +4722,8 @@ impl App {
         }
         self.sync_cplane();
         self.sync_view_gizmos();
-        let occluder = self.mode.opaque().then_some(&*self.scene.shaded);
+        let occluder = self.occluder_in(self.scene.active);
+        let occluder = occluder.as_deref();
         let mut marks = Marks::default();
 
         let cams: Vec<&crate::camera::Camera> = self
@@ -6148,6 +6158,9 @@ impl App {
         if let Some(c) = self.draw_order_command(line) {
             return c;
         }
+        if let Some(c) = self.object_mode_command(line) {
+            return c;
+        }
         if let Some(c) = self.mode_command(word) {
             return c;
         }
@@ -7280,10 +7293,14 @@ impl App {
             }
         }
         // As for picking: faces hide what is behind them only in the modes that fill them.
-        let shows = if self.mode.opaque() {
-            crate::select::visible_pixels(cam, &self.scene.shaded, a, b, &caught)
-        } else {
-            caught.iter().map(|&c| u32::from(c)).collect()
+        let shows = match self.occluder_in(self.scene.active) {
+            Some(faces) if std::sync::Arc::ptr_eq(&faces, &self.scene.shaded) => {
+                crate::select::visible_pixels(cam, &faces, a, b, &caught)
+            }
+            Some(faces) => {
+                crate::select::visible_beside(cam, [&faces, &self.scene.shaded], a, b, &caught)
+            }
+            None => caught.iter().map(|&c| u32::from(c)).collect(),
         };
         for ((fact, caught), shows) in facts.iter_mut().zip(caught).zip(shows) {
             if caught {
@@ -7819,6 +7836,9 @@ impl App {
             Action::Run(line) if self.prop_prompt == Some("Hatch") => {
                 self.hud.cmd.clear();
                 self.hatch_input(&line)
+            }
+            Action::Run(line) if self.prop_prompt == Some("SetObjectDisplayMode") => {
+                self.object_mode_input(&line)
             }
             Action::Run(line) if self.prop_prompt == Some("SelColor") => {
                 self.prop_prompt = None;
@@ -8412,11 +8432,23 @@ impl App {
         self.click_with(x, y, false, false)
     }
 
+    /// The faces that hide what is behind them in view `k` (None: none do): those of the
+    /// objects it draws in a mode that fills them.
+    fn occluder_in(&self, k: usize) -> Option<std::sync::Arc<crate::tess::Shaded>> {
+        self.scene.faces_drawn(k, self.mode, Mode::opaque)
+    }
+
+    /// [`App::occluder_in`] for the view under frame pixel (x, y).
+    fn occluder_at(&self, x: f64, y: f64) -> Option<std::sync::Arc<crate::tess::Shaded>> {
+        self.occluder_in(self.scene.view_at(x, y).unwrap_or(self.scene.active))
+    }
+
     /// The object under viewport pixel (x, y): a visible point object within the
     /// curve pick radius first (OURS: points as curves), then wires and faces.
     pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
         let cam = self.view_camera(x, y)?;
-        let occluder = self.mode.opaque().then_some(&*self.scene.shaded);
+        let occluder = self.occluder_at(x, y);
+        let occluder = occluder.as_deref();
         let point = self
             .scene
             .doc
@@ -8438,11 +8470,7 @@ impl App {
         if let Some((_, k)) = point {
             return Some(k);
         }
-        let hit = if self.mode == Mode::Wireframe {
-            crate::pick::pick(cam, &Default::default(), &self.scene.wires, x, y)
-        } else {
-            self.scene.pick(x, y)
-        };
+        let hit = self.scene.pick_in(self.mode, x, y);
         hit.map(|p| p.object).filter(|&k| {
             !self
                 .scene
@@ -8810,7 +8838,7 @@ impl App {
         let on_object = !mods.alt && self.press_on_object(at);
         let pick = narwhal_host_select::press_is_pick(at, [x, y], on_object, mods.alt);
         let end = [x, y];
-        let scene = self.select_scene(if pick {
+        let gesture = if pick {
             Gesture::Click(cam, at, mods.shift && mods.ctrl)
         } else if mods.shift && mods.ctrl {
             // A Ctrl+Shift rectangle picks sub-objects (#1652), so they must be in it.
@@ -8818,7 +8846,8 @@ impl App {
         } else {
             let mode = narwhal_ui_core::selection_gesture::drag_mode(at[0], x);
             Gesture::Rectangle(cam, at, end, mode)
-        });
+        };
+        let scene = self.select_scene_in(k, gesture);
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
         sel.selection.parts = self.parts_by_index();
@@ -8882,7 +8911,7 @@ impl App {
         self.scene.view_at(at[0], at[1]).is_some_and(|k| {
             let cam = &self.scene.views[k].camera;
             !self
-                .select_scene(Gesture::Click(cam, at, false))
+                .select_scene_in(k, Gesture::Click(cam, at, false))
                 .candidates(&crate::mouse::view(cam), at, false)
                 .is_empty()
         })
@@ -8905,14 +8934,32 @@ impl App {
             .collect()
     }
 
-    /// What host_select picks from, for one gesture.
+    /// What host_select picks from in the active view, for one gesture.
     fn select_scene(&self, gesture: crate::mouse::Gesture) -> narwhal_host_select::Scene {
+        self.select_scene_in(self.scene.active, gesture)
+    }
+
+    /// [`App::select_scene`] for view `k`.
+    fn select_scene_in(
+        &self,
+        k: usize,
+        gesture: crate::mouse::Gesture,
+    ) -> narwhal_host_select::Scene {
         let groups = self.object_groups();
         let wireframe = self.mode == Mode::Wireframe;
         let mut sc = crate::mouse::scene_for(&self.scene, wireframe, &groups, gesture);
         let on = self.part_kinds;
         for o in &mut sc.objects {
             o.parts.retain(|p| on[p.kind as usize]);
+        }
+        // Objects with a mode of their own hide what is behind them by that mode.
+        let modes = self.scene.own_modes();
+        let own = self.scene.views.get(k).map_or(&[][..], |v| modes.of(v.id));
+        if own.iter().any(Option::is_some) {
+            sc.wireframe = false;
+            for (o, own) in sc.objects.iter_mut().zip(own) {
+                o.display.see_through = own.unwrap_or(self.mode) == Mode::Wireframe;
+            }
         }
         sc
     }

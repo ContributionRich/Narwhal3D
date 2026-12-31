@@ -116,6 +116,11 @@ pub struct Scene {
             std::sync::Arc<Vec<Option<[f32; 4]>>>,
         )>,
     >,
+    /// The faces picking last asked for in views that draw some objects in another mode
+    /// ([`Scene::faces_drawn`]), each with the mesh and the owners they were taken from.
+    #[allow(clippy::type_complexity)]
+    faces_cache:
+        std::cell::RefCell<Vec<(std::sync::Arc<Shaded>, Vec<bool>, std::sync::Arc<Shaded>)>>,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
     /// Only the preview's matrix changed since the renderer last took it.
@@ -167,6 +172,9 @@ pub struct Scene {
 /// One viewport: its title and camera (whose `x0, y0, width, height` is its rect).
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
+    /// Which viewport of the document this is (from 1; [`viewport_id`]): it stays the
+    /// same while other panes open and close, and is saved with the layout.
+    pub id: u64,
     pub name: String,
     pub camera: Camera,
     /// This pane's display mode (the reference application keeps one per viewport).
@@ -181,6 +189,14 @@ pub struct View {
 }
 
 impl View {
+    /// What the renderer draws this view in.
+    pub fn pane_mode(&self) -> render::PaneMode {
+        render::PaneMode {
+            mode: self.mode,
+            view: self.id,
+        }
+    }
+
     /// The renderer's grid for this pane (ui.py `_grid_settings_for_area`).
     pub fn grid_render(&self) -> narwhal_ui_core::grid_render::GridSettings {
         let g = &self.grid;
@@ -192,6 +208,14 @@ impl View {
             show_axes: g.show_grid_axes,
         }
     }
+}
+
+/// The viewport id saved for the view `id` ([`View::id`]).
+pub fn viewport_id(id: u64) -> narwhal_host_document::Id {
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&id.to_le_bytes());
+    out[8..].copy_from_slice(b"nwview\x40\x80");
+    narwhal_host_document::Id(out)
 }
 
 /// The layout file's name for a display mode (OURS).
@@ -309,7 +333,9 @@ impl Scene {
         let shaded = tess::shade(&doc, &exact, 0.0);
         let views = FOUR_VIEWS
             .iter()
-            .map(|n| View {
+            .zip(1..)
+            .map(|(n, id)| View {
+                id,
                 name: n.to_string(),
                 camera: Camera::named(n, width, height).expect("a default named view"),
                 mode: Mode::Shaded,
@@ -333,6 +359,7 @@ impl Scene {
             picture_preview: None,
             draft: None,
             draft_cache: Default::default(),
+            faces_cache: Default::default(),
             preview_dirty: false,
             preview_matrix_dirty: false,
             shaded_generation: 0,
@@ -368,11 +395,10 @@ impl Scene {
 
     /// Exact camera and standard display id for the .3dm live viewport table.
     pub fn document_views(&self) -> Vec<narwhal_host_document::NamedView> {
-        use narwhal_host_document::{Id, NamedView};
+        use narwhal_host_document::NamedView;
         self.views
             .iter()
-            .enumerate()
-            .map(|(k, v)| {
+            .map(|v| {
                 let c = &v.camera;
                 let near = c.distance * 1e-3;
                 let far = c.distance * 1e3;
@@ -383,9 +409,6 @@ impl Scene {
                 let scale = c.width.max(c.height);
                 let x = half * c.width / scale;
                 let y = half * c.height / scale;
-                let mut id = [0u8; 16];
-                id[..8].copy_from_slice(&(k as u64 + 1).to_le_bytes());
-                id[8..].copy_from_slice(b"nwview\x40\x80");
                 let mut view = NamedView::new(
                     &v.name,
                     c.parallel,
@@ -395,7 +418,7 @@ impl Scene {
                     [-x, x, -y, y, near, far],
                     c.target,
                 );
-                view.id = Id(id);
+                view.id = viewport_id(v.id);
                 view.display_mode = v.mode.document_id();
                 view
             })
@@ -471,6 +494,86 @@ impl Scene {
         }
     }
 
+    /// An id for a new view: one that no view has and no object has a display mode for.
+    fn free_view_id(&self) -> u64 {
+        let named = |id: u64| {
+            let id = viewport_id(id).0;
+            (self.doc.display_modes.values().flatten()).any(|(view, _)| *view == id)
+        };
+        (1..)
+            .find(|&id| self.views.iter().all(|v| v.id != id) && !named(id))
+            .expect("fewer views than numbers")
+    }
+
+    /// The display modes the objects have of their own (SetObjectDisplayMode): in every
+    /// view with one, and in the others. A mode this program does not know draws as the
+    /// view's (the file keeps it).
+    pub fn own_modes(&self) -> render::OwnModes {
+        let mut out = render::OwnModes::default();
+        let known = |view: [u8; 16], refs: &[document::ViewMode]| {
+            let id = refs.iter().find(|(v, _)| *v == view)?.1;
+            (Mode::IMPLEMENTED.into_iter()).find(|m| m.document_id().0 == id)
+        };
+        let of = |view: Option<[u8; 16]>| -> Vec<Option<Mode>> {
+            (self.doc.objects.iter())
+                .map(|o| {
+                    let refs = self.doc.display_modes.get(&o.id)?;
+                    match view.filter(|v| refs.iter().any(|r| r.0 == *v)) {
+                        Some(view) => known(view, refs),
+                        None => known([0; 16], refs),
+                    }
+                })
+                .collect()
+        };
+        if self.doc.display_modes.is_empty() {
+            return out;
+        }
+        out.all = of(None);
+        for v in &self.views {
+            let own = of(Some(viewport_id(v.id).0));
+            if own != out.all {
+                out.by_view.insert(v.id, own);
+            }
+        }
+        if out.all.iter().all(Option::is_none) && out.by_view.is_empty() {
+            out.all.clear();
+        }
+        out
+    }
+
+    /// The faces view `k` draws in the modes `test` accepts (`mode`: the view's own),
+    /// None when it draws none: what picking and snapping hit and hide behind.
+    pub fn faces_drawn(
+        &self,
+        k: usize,
+        mode: Mode,
+        test: fn(Mode) -> bool,
+    ) -> Option<std::sync::Arc<tess::Shaded>> {
+        let own = self.own_modes();
+        let own = self.views.get(k).map_or(&[][..], |v| own.of(v.id));
+        let keep: Vec<bool> = own.iter().map(|m| test(m.unwrap_or(mode))).collect();
+        if keep.iter().all(|&k| k == test(mode)) {
+            return test(mode).then(|| self.shaded.clone());
+        }
+        let mut cache = self.faces_cache.borrow_mut();
+        // The two questions picking asks of one view take turns: both stay.
+        if let Some((_, _, faces)) = (cache.iter())
+            .find(|(of, kept, _)| std::sync::Arc::ptr_eq(of, &self.shaded) && *kept == keep)
+        {
+            return Some(faces.clone());
+        }
+        let faces = std::sync::Arc::new(
+            self.shaded
+                .of_owners(|o| keep.get(o as usize).copied().unwrap_or_else(|| test(mode))),
+        );
+        cache.retain(|(of, ..)| std::sync::Arc::ptr_eq(of, &self.shaded));
+        if cache.len() > 3 {
+            cache.remove(0);
+        }
+        cache.push((self.shaded.clone(), keep, faces.clone()));
+        Some(faces)
+    }
+
     /// SplitViewportHorizontal (`true`) / SplitViewportVertical: the active view splits;
     /// the new half is a copy of it (camera and construction plane) and becomes active.
     pub fn split_view(&mut self, horizontal: bool) -> Result<(), String> {
@@ -478,8 +581,9 @@ impl Scene {
             self.maximize(false);
         }
         let k = layout::split(&mut self.rects, self.active, horizontal)?;
+        let id = self.free_view_id();
         let copy = self.views[self.active].clone();
-        self.views.push(copy);
+        self.views.push(View { id, ..copy });
         self.active = k;
         self.layout_views();
         self.refresh_wires();
@@ -515,7 +619,7 @@ impl Scene {
             .zip(&self.rects)
             .map(|(v, r)| {
                 let c = &v.camera;
-                serde_json::json!({"name": v.name, "rect": r, "target": c.target,
+                serde_json::json!({"id": v.id, "name": v.name, "rect": r, "target": c.target,
                     "rotation": c.rotation, "distance": c.distance, "parallel": c.parallel,
                     "cplane": c.cplane, "mode": mode_name(v.mode)})
             })
@@ -536,6 +640,7 @@ impl Scene {
         };
         let p3 = |v: &Value| nums(v, 3).map(|n| [n[0], n[1], n[2]]);
         struct V {
+            id: Option<u64>,
             name: String,
             rect: layout::Rect,
             target: P3,
@@ -554,6 +659,8 @@ impl Scene {
             let distance = v["distance"].as_f64().filter(|d| *d > 0.0)?;
             ok.then_some(())?;
             Some(V {
+                // Absent in layouts saved before views had one: their place then.
+                id: v["id"].as_u64(),
                 name: v["name"].as_str()?.to_string(),
                 rect,
                 target: p3(&v["target"])?,
@@ -582,12 +689,18 @@ impl Scene {
         if views.is_empty() || active >= views.len() {
             return Err(bad());
         }
+        // Each view its own id: a missing or repeated one makes them the places.
+        let mut ids: Vec<u64> = views.iter().filter_map(|v| v.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let own_ids = ids.len() == views.len() && !ids.contains(&0);
         let l_maximized = l["maximized"].as_bool().unwrap_or(false);
         let (w, h) = (self.area[2], self.area[3]);
         let current = self.views[self.active].mode;
         self.views = views
             .iter()
-            .map(|v| {
+            .zip(1..)
+            .map(|(v, place)| {
                 let mut camera = Camera::named("Perspective", w, h).expect("a named view");
                 camera.target = v.target;
                 camera.rotation = v.rotation;
@@ -595,6 +708,7 @@ impl Scene {
                 camera.parallel = v.parallel;
                 camera.cplane = v.cplane;
                 View {
+                    id: v.id.filter(|_| own_ids).unwrap_or(place),
                     name: v.name.clone(),
                     camera,
                     mode: v.mode.unwrap_or(current),
@@ -629,7 +743,9 @@ impl Scene {
         let mode = self.views[self.active].mode;
         self.views = names
             .iter()
-            .map(|n| View {
+            .zip(1..)
+            .map(|(n, id)| View {
+                id,
                 name: n.to_string(),
                 camera: Camera::named(n, w, h).expect("a default named view"),
                 mode,
@@ -656,6 +772,9 @@ impl Scene {
         let (w, h) = (self.area[2], self.area[3]);
         let current = self.views[self.active].mode;
         let mut had: Vec<View> = std::mem::take(&mut self.views);
+        // The views that stay keep their ids; the new ones take the free ones.
+        let taken: Vec<u64> = had.iter().map(|v| v.id).collect();
+        let mut free = (1..).filter(|id| !taken.contains(id));
         self.views = panes
             .iter()
             .map(|(name, _, mode)| {
@@ -669,6 +788,7 @@ impl Scene {
                 let named = Camera::named(name, w, h);
                 let perspective = || Camera::named("Perspective", w, h).expect("a named view");
                 View {
+                    id: free.next().expect("fewer views than numbers"),
                     name: name.to_string(),
                     camera: named.unwrap_or_else(perspective),
                     mode,
@@ -1050,7 +1170,7 @@ impl Scene {
         let panes: Vec<_> = self
             .visible_views()
             .into_iter()
-            .map(|k| (self.views[k].camera, self.views[k].mode))
+            .map(|k| (self.views[k].camera, self.views[k].pane_mode()))
             .collect();
         renderer.prepare_silhouettes(dev, &panes);
         for (i, k) in self.visible_views().into_iter().enumerate() {
@@ -1059,7 +1179,7 @@ impl Scene {
             renderer.draw_view_grid(
                 dev,
                 &v.camera,
-                v.mode,
+                v.pane_mode(),
                 v.grid_render(),
                 target,
                 depth,
@@ -1086,13 +1206,20 @@ impl Scene {
             .collect();
         let cams: Vec<_> = ks
             .iter()
-            .map(|&k| (self.views[k].camera, self.views[k].mode))
+            .map(|&k| (self.views[k].camera, self.views[k].pane_mode()))
             .collect();
         renderer.prepare_silhouettes(dev, &cams);
         for k in ks {
             let v = &self.views[k];
             renderer.flat_shade.set(v.flat);
-            renderer.redraw_view_grid(dev, &v.camera, v.mode, v.grid_render(), target, depth);
+            renderer.redraw_view_grid(
+                dev,
+                &v.camera,
+                v.pane_mode(),
+                v.grid_render(),
+                target,
+                depth,
+            );
         }
     }
 
@@ -1108,7 +1235,7 @@ impl Scene {
                 let v = &self.views[k];
                 (
                     k,
-                    format!("{:?}{:?}{:?}", v.camera, v.mode, v.grid_render()),
+                    format!("{:?}{:?}{:?}", v.camera, v.pane_mode(), v.grid_render()),
                 )
                     .hash(&mut h);
                 h.finish()
@@ -1125,7 +1252,7 @@ impl Scene {
         (generation, width, height).hash(&mut h);
         for k in self.visible_views() {
             let v = &self.views[k];
-            format!("{:?}{:?}{:?}", v.camera, v.mode, v.grid_render()).hash(&mut h);
+            format!("{:?}{:?}{:?}", v.camera, v.pane_mode(), v.grid_render()).hash(&mut h);
         }
         h.finish()
     }
@@ -1174,7 +1301,7 @@ impl Scene {
         renderer.draw_view_grid(
             graphics,
             &cam,
-            v.mode,
+            v.pane_mode(),
             v.grid_render(),
             &t.color_view,
             &t.depth_view,
@@ -1213,7 +1340,7 @@ impl Scene {
         renderer.draw_view_grid(
             gpu,
             &cam,
-            v.mode,
+            v.pane_mode(),
             v.grid_render(),
             &t.color_view,
             &t.depth_view,
@@ -1283,10 +1410,11 @@ impl Scene {
                 .iter()
                 .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
                 .collect(),
+            own_modes: self.own_modes(),
             panes: self
                 .visible_views()
                 .into_iter()
-                .map(|k| (self.views[k].camera, self.views[k].mode))
+                .map(|k| (self.views[k].camera, self.views[k].pane_mode()))
                 .collect(),
         }
     }
@@ -1410,11 +1538,16 @@ impl Scene {
     /// modes and Wireframe also outline every owner), and no selected Picture,
     /// see-through object or tinted block member (those draw apart from the split).
     pub fn renderer_can_move(&self) -> bool {
-        let modes_ok = self.visible_views().into_iter().all(|k| {
+        let movable = |m: Mode| {
             matches!(
-                self.views[k].mode,
+                m,
                 Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay
             )
+        };
+        let own = self.own_modes();
+        let modes_ok = self.visible_views().into_iter().all(|k| {
+            let v = &self.views[k];
+            movable(v.mode) && own.of(v.id).iter().flatten().all(|&m| movable(m))
         });
         let selected = preview::Owners::new(&self.selected);
         let plain = self.selected.iter().all(|&k| {
@@ -1481,7 +1614,10 @@ impl Scene {
         renderer.draw_view_grid(
             gpu,
             &cam,
-            mode,
+            render::PaneMode {
+                mode,
+                view: self.views[k].id,
+            },
             self.views[k].grid_render(),
             &target.color_view,
             &target.depth_view,
@@ -1491,8 +1627,20 @@ impl Scene {
     }
 
     pub fn pick(&self, x: f64, y: f64) -> Option<pick::Pick> {
-        let cam = &self.views[self.view_at(x, y).unwrap_or(self.active)].camera;
-        pick::pick(cam, &self.shaded, &self.wires, x, y)
+        self.pick_in(
+            self.views[self.view_at(x, y).unwrap_or(self.active)].mode,
+            x,
+            y,
+        )
+    }
+
+    /// [`Scene::pick`] with the view's mode given: Wireframe objects have no faces to hit.
+    pub fn pick_in(&self, mode: Mode, x: f64, y: f64) -> Option<pick::Pick> {
+        let k = self.view_at(x, y).unwrap_or(self.active);
+        let faces = self
+            .faces_drawn(k, mode, |m| m != Mode::Wireframe)
+            .unwrap_or_default();
+        pick::pick(&self.views[k].camera, &faces, &self.wires, x, y)
     }
 }
 

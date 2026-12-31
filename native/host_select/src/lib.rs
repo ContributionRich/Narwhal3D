@@ -106,6 +106,9 @@ pub struct Display {
     pub polylines: Vec<Vec<P3>>,
     pub triangles: Vec<[P3; 3]>,
     pub points: Vec<P3>,
+    /// Its faces are not drawn filled (an object in Wireframe of its own): they hide
+    /// nothing, as every face in a [`Scene::wireframe`] scene.
+    pub see_through: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -306,7 +309,7 @@ impl Scene {
         let reach = reach + 1.0;
         self.objects
             .iter()
-            .filter(|o| !o.hidden)
+            .filter(|o| !o.hidden && !o.display.see_through)
             .flat_map(|o| &o.display.triangles)
             .flat_map(|t| {
                 // A triangle partly behind the eye is clipped to its visible part (a fan),

@@ -50,6 +50,24 @@ pub struct Shaded {
     pub(crate) index: Lazy<Triangles>,
 }
 
+impl Shaded {
+    /// Only the triangles of the owners `keep` accepts (what a view picks from).
+    pub(crate) fn of_owners(&self, keep: impl Fn(u32) -> bool) -> Shaded {
+        let kept = |k: &usize| keep(self.owner[*k]);
+        let at: Vec<usize> = (0..self.triangles.len()).filter(kept).collect();
+        Shaded {
+            positions: self.positions.clone(),
+            normals: self.normals.clone(),
+            triangles: at.iter().map(|&k| self.triangles[k]).collect(),
+            owner: at.iter().map(|&k| self.owner[k]).collect(),
+            tint: (at.iter())
+                .map(|&k| self.tint.get(k).copied().flatten())
+                .collect(),
+            ..Default::default()
+        }
+    }
+}
+
 /// Display polylines (curves, brep edges): flat points with `offsets[k]..offsets[k+1]`.
 #[derive(Clone, Debug, Default)]
 pub struct Wires {

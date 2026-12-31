@@ -84,6 +84,9 @@ impl Object {
     }
 }
 
+/// A viewport id and a display mode id, as an object stores them.
+pub type ViewMode = ([u8; 16], [u8; 16]);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub objects: Vec<Object>,
@@ -101,6 +104,9 @@ pub struct Document {
     pub render_colors: std::collections::BTreeMap<[u8; 16], [u8; 4]>,
     /// Objects with a draw order other than the default 0 (BringToFront ...), by id.
     pub draw_order: std::collections::BTreeMap<[u8; 16], i32>,
+    /// Objects with display modes of their own (SetObjectDisplayMode), by id: each a
+    /// viewport id (zero: every viewport not named) and a display mode id.
+    pub display_modes: std::collections::BTreeMap<[u8; 16], Vec<ViewMode>>,
 }
 
 impl Document {

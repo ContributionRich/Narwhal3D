@@ -613,6 +613,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("File", "", "igesexport", "Export IGES..."),
     ("Edit", "", "repeat", "Repeat Last Command"),
     ("Edit", "", "setlinetype", "Set Linetype"),
+    ("Edit", "Object Data", "setobjectdisplaymode", "Object Display Mode"),
     ("Edit", "Select", "seldupall", "Select All Duplicates"),
     ("Edit", "Select", "selleader", "Select Leaders"),
     ("Edit", "Select", "seldimlinear", "Select Linear Dimensions"),

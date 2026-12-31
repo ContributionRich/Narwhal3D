@@ -415,6 +415,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetLayerToObject", "Make the layer of a picked object the current layer."),
     ("OneView", "Show only the active viewport; run again to bring the others back."),
     ("SetMaximizedViewport", "Maximize the viewport with a typed name."),
+    ("SetObjectDisplayMode", "Draw the selected objects in a display mode of their own, in one viewport or in all."),
     ("SetObjectName", "Assign a name to selected objects."),
     ("SetOrtho", "Turn ortho mode on, off, or toggle it."),
     ("SetPlanar", "Turn planar mode on, off, or toggle it."),

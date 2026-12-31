@@ -371,8 +371,9 @@ fn packed_rim_planes_find_the_direct_silhouettes() {
     let mut r = Renderer::new(&dev, viewport_format(&dev));
     a.scene.upload(&dev, &mut r);
     // Wireframe's (unlifted) groups: a silhouette's line runs between the edge's ends.
+    let parts = OwnModes::default().parts(Mode::Wireframe.into());
     let groups: Vec<_> = r
-        .silhouette_groups(true)
+        .silhouette_groups(&RimPass::of(&parts)[0])
         .into_iter()
         .filter(|g| !g.4)
         .collect();
@@ -448,7 +449,8 @@ fn an_orbit_tests_only_rim_clusters_that_can_turn() {
     let a = solids(4, 28);
     let mut r = Renderer::new(&dev, viewport_format(&dev));
     a.scene.upload(&dev, &mut r);
-    let groups = r.silhouette_groups(true);
+    let parts = OwnModes::default().parts(Mode::Wireframe.into());
+    let groups = r.silhouette_groups(&RimPass::of(&parts)[0]);
     let whole: Vec<Vec<RimCluster>> = groups
         .iter()
         .map(|g| {

@@ -122,6 +122,9 @@ fn property_edits_are_one_record_each_save_and_undo() {
     let red = tx.add_material("Blue", [0, 0, 255, 255]).unwrap();
     tx.commit();
     let id = oid(1);
+    // A mode for every viewport, one for viewport 5, and hidden in the layout detail 6.
+    let hidden = Id::parse_uuid(narwhal_host_document::HIDDEN_IN_DETAIL).unwrap();
+    let modes = [(Id::NIL, oid(21)), (oid(5), oid(22)), (oid(6), hidden)];
     let start = doc.undo_count();
     let edits: Vec<Box<Edit<'_>>> = vec![
         Box::new(|tx| tx.set_object_name(id, "Bolt")),
@@ -133,6 +136,7 @@ fn property_edits_are_one_record_each_save_and_undo() {
         Box::new(|tx| tx.set_object_print_width(id, 1, 0.35)),
         Box::new(|tx| tx.set_object_linetype_scale(id, 2.5)),
         Box::new(|tx| tx.set_object_user_text(id, "Part", Some("M6"))),
+        Box::new(move |tx| tx.set_object_display_modes(id, modes.to_vec())),
     ];
     for (k, edit) in edits.iter().enumerate() {
         let mut tx = doc.begin("Properties");
@@ -163,6 +167,7 @@ fn property_edits_are_one_record_each_save_and_undo() {
             a.linetype_scale, 2.5,
             "linetype scale survives save + reopen"
         );
+        assert_eq!(a.display_modes, modes, "in this order");
         assert!(a
             .user_strings
             .contains(&("Part".to_string(), "M6".to_string())));
@@ -171,6 +176,18 @@ fn property_edits_are_one_record_each_save_and_undo() {
     let out = s.file("edited.3dm");
     doc.save_3dm(&out).unwrap();
     check(&Document::open_3dm(&out).unwrap());
+    // Read from a file with display modes, set anew: only the new one is saved.
+    let mut again = Document::open_3dm(&out).unwrap();
+    let mut tx = again.begin("Properties");
+    tx.set_object_display_modes(id, modes[..1].to_vec())
+        .unwrap();
+    tx.commit();
+    again.save_3dm(&s.file("again.3dm")).unwrap();
+    let again = Document::open_3dm(&s.file("again.3dm")).unwrap();
+    assert_eq!(
+        again.object(id).unwrap().attributes.display_modes,
+        modes[..1]
+    );
     // refusals change nothing
     let mut tx = doc.begin("Properties");
     assert!(tx.set_object_layer(id, Id::new_random()).is_err());
@@ -179,6 +196,8 @@ fn property_edits_are_one_record_each_save_and_undo() {
     assert!(tx.set_object_color(id, 7, [0; 4]).is_err());
     assert!(tx.set_object_print_width(id, 2, 0.1).is_err());
     assert!(tx.set_object_linetype_scale(id, 0.0).is_err());
+    let twice = vec![(oid(5), oid(21)), (oid(5), oid(22))];
+    assert!(tx.set_object_display_modes(id, twice).is_err());
     assert!(tx.set_object_print_width(id, 1, f64::NAN).is_err());
     assert!(!tx.commit());
     for _ in 0..edits.len() + 1 {

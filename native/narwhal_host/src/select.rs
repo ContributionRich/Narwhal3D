@@ -95,6 +95,46 @@ pub fn visible_pixels(
     })
 }
 
+/// [`visible_pixels`] in a view that draws some objects see-through beside filled ones:
+/// `filled` holds the faces that hide what is behind them, `all` every object's. A
+/// see-through object counts as shown when a point of its display mesh's edges (one of nine
+/// along each) lies in the window with no filled face before it.
+pub fn visible_beside(
+    cam: &Camera,
+    [filled, all]: [&Shaded; 2],
+    a: [f64; 2],
+    b: [f64; 2],
+    caught: &[bool],
+) -> Vec<u32> {
+    let mut shows = visible_pixels(cam, filled, a, b, caught);
+    let mut hides = vec![false; caught.len()];
+    for &o in &filled.owner {
+        if let Some(h) = hides.get_mut(o as usize) {
+            *h = true;
+        }
+    }
+    let within = |(x, y): (f64, f64)| {
+        x >= a[0].min(b[0]) && x <= a[0].max(b[0]) && y >= a[1].min(b[1]) && y <= a[1].max(b[1])
+    };
+    for (t, &o) in all.triangles.iter().zip(&all.owner) {
+        let k = o as usize;
+        if caught.get(k) != Some(&true) || hides[k] || shows[k] > 0 {
+            continue;
+        }
+        let shown = [(0, 1), (1, 2), (2, 0)].into_iter().any(|(from, to)| {
+            let [p, q] = [from, to].map(|c: usize| all.positions[t[c] as usize]);
+            (0..=8).any(|step| {
+                let at = f64::from(step) / 8.0;
+                let p = [0, 1, 2].map(|i| p[i] + (q[i] - p[i]) * at);
+                crate::snap::project(cam, p).is_some_and(within)
+                    && crate::snap::visible(cam, Some(filled), p)
+            })
+        });
+        shows[k] = u32::from(shown);
+    }
+    shows
+}
+
 fn points(c: &NurbsCurve) -> Vec<[f64; 3]> {
     c.cvs
         .chunks_exact(4)

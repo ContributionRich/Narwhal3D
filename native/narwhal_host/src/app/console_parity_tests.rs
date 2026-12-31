@@ -229,6 +229,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "Group" => "Grouped 1 objects as Group01",
             "Ungroup" => "Removed 0 group(s)",
             "UngroupAll" => "the selection is not in any group",
+            "SetObjectDisplayMode" => "Display mode ( UseViewport ",
             "BringToFront" => "BringToFront: 1 object(s) changed",
             "SendToBack" => "SendToBack: 1 object(s) changed",
             "BringForward" => "BringForward: nothing to change",
