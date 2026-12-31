@@ -21,7 +21,7 @@ fn picture_at(
     pan: [f64; 2],
     zoom: f64,
 ) -> Option<(Vec<u8>, f64)> {
-    let gpu = Gpu::new(None, Gpu::instance())
+    let gfx = Gpu::new(None, Gpu::instance())
         .map_err(|e| eprintln!("{e}: skipped"))
         .ok()?;
     let line = document::Object {
@@ -57,11 +57,11 @@ fn picture_at(
             patterns,
         });
     }
-    let mut r = Renderer::new(&gpu, viewport_format(&gpu));
-    scene.upload(&gpu, &mut r);
-    let t = Offscreen::new(&gpu, W, H);
-    scene.draw(&gpu, &r, &t.color_view, &t.depth_view);
-    Some((t.read(&gpu), ppu))
+    let mut r = Renderer::new(&gfx, viewport_format(&gfx));
+    scene.upload(&gfx, &mut r);
+    let t = Offscreen::new(&gfx, W, H);
+    scene.draw(&gfx, &r, &t.color_view, &t.depth_view);
+    Some((t.read(&gfx), ppu))
 }
 
 fn dark(px: &[u8], x: u32, y: u32) -> bool {

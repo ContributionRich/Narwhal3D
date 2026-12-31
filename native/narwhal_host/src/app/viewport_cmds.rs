@@ -187,7 +187,7 @@ impl Running {
     }
 }
 
-pub(super) fn names() -> [&'static str; 11] {
+pub(super) fn names() -> [&'static str; 12] {
     [
         "NextViewport",
         "ViewCaptureToFile",

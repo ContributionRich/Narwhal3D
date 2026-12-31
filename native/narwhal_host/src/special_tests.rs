@@ -6,7 +6,7 @@ use crate::render::{Gpu, Mode};
 use crate::special::{self, Clip, SceneLight};
 use crate::Scene;
 
-fn gpu() -> Option<Gpu> {
+fn gfx() -> Option<Gpu> {
     Gpu::new(None, Gpu::instance())
         .map_err(|e| eprintln!("{e}: skipped"))
         .ok()
@@ -64,7 +64,7 @@ fn drawn(s: &Scene, g: &Gpu, k: usize) -> (u32, u32, Vec<bool>, Vec<u8>) {
 /// they were.
 #[test]
 fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
-    let Some(g) = gpu() else { return };
+    let Some(g) = gfx() else { return };
     let plain = square_scene();
     let mut clipped = square_scene();
     clipped.doc.clips = vec![Clip {
@@ -118,7 +118,7 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
 /// if the picture pass ignores the view's clipping planes.
 #[test]
 fn a_clipping_plane_clips_pictures() {
-    let Some(g) = gpu() else { return };
+    let Some(g) = gfx() else { return };
     let picture = || {
         let mut s = square_scene();
         let c = [
@@ -183,7 +183,7 @@ fn a_clipping_plane_clips_pictures() {
 /// more than one grazing it; with no light the headlight lights it.
 #[test]
 fn rendered_uses_document_lights() {
-    let Some(g) = gpu() else { return };
+    let Some(g) = gfx() else { return };
     let mean = |s: &Scene| {
         let (_, _, mask, rgba) = drawn(s, &g, 0);
         let (sum, n) = mask
