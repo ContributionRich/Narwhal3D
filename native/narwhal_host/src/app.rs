@@ -4392,6 +4392,7 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        self.sync_pick_highlight();
         self.showdir_refresh();
         self.show_edges_refresh();
         self.curv_graph_refresh();
@@ -5431,6 +5432,20 @@ impl App {
         self.runner.selection.retain(|n| !used.contains(n));
     }
 
+    /// Keeps `Scene::picked` (the earlier-step highlight) equal to the running
+    /// command's earlier picks; empty once it finishes, is cancelled or undone.
+    pub fn sync_pick_highlight(&mut self) {
+        let used = self.runner.picked_this_command();
+        let picked = if used.is_empty() {
+            Vec::new()
+        } else {
+            (0..self.scene.doc.objects.len() as u32)
+                .filter(|&k| used.contains(&self.scene.doc.objects[k as usize].id_string()))
+                .collect()
+        };
+        self.scene.set_picked(picked);
+    }
+
     /// The refusal for clicking/naming an object an earlier step already took.
     fn consumed_pick_refused(&mut self, name: &str, shown: &str) -> Option<Changed> {
         if !self.runner.consumed_picks().iter().any(|n| n == name) {
@@ -5454,6 +5469,7 @@ impl App {
             self.hud.cmd.message(m);
         }
         self.drop_consumed_picks();
+        self.sync_pick_highlight();
         if let Some((what, radius)) = self.runner.take_tangent() {
             self.tangent_start(what, radius);
         }

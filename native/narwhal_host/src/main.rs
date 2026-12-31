@@ -818,10 +818,11 @@ mod window {
                     let moving = self.app.scene.moving;
                     if moving.is_some()
                         && (live.renderer.building()
-                            || live.renderer.uploaded_selection() != self.app.scene.selected)
+                            || live.renderer.uploaded_selection()
+                                != self.app.scene.drawn_selected())
                     {
                         finish_builds(live, &mut self.app.scene, true);
-                        if live.renderer.uploaded_selection() != self.app.scene.selected {
+                        if live.renderer.uploaded_selection() != self.app.scene.drawn_selected() {
                             self.app.scene.upload(&live.gpu, &mut live.renderer);
                         }
                     }
@@ -846,6 +847,7 @@ mod window {
                         .set_preview_matrix(self.app.scene.preview.matrix());
                     live.window.request_redraw();
                 }
+                self.app.sync_pick_highlight();
                 c.upload |= std::mem::take(&mut self.app.scene.upload_dirty);
                 if c.upload || c.geometry {
                     if let Some(cache) = &mut live.cache {
