@@ -13,7 +13,7 @@
 //! A hatch keeps its boundaries as exact curves in its plane (arcs stay arcs, NURBS stay
 //! NURBS); a boundary that is not closed and coplanar is refused.
 
-use crate::{ffi, Error, Id, Object, Result, Transaction};
+use crate::{ffi, DimStyle, Error, Id, Object, Result, Transaction};
 use std::sync::Arc;
 
 /// A plane: origin and two in-plane axes (x, y).
@@ -160,7 +160,82 @@ impl Reader<'_> {
     }
 }
 
+/// What [`Transaction::import_dim_styles`] did, by style name in the file's order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportedDimStyles {
+    pub added: Vec<String>,
+    /// Styles of this document that took over the file's settings.
+    pub replaced: Vec<String>,
+    /// The name is taken here and the settings differ: this document's style was kept.
+    pub kept: Vec<String>,
+    /// Here already with the same settings.
+    pub same: Vec<String>,
+    /// Not taken: the style draws its arrows with a block of the file.
+    pub block_arrows: Vec<String>,
+}
+
+/// A style as read from its document, or why it is not one to copy.
+enum StyleRead {
+    Style(DimStyle),
+    BlockArrow,
+}
+
 impl crate::Document {
+    /// Style `from` of this document's file with all its settings, its lengths times
+    /// `scale` into length unit `unit`, as the style `id` named `name`.
+    fn read_dim_style(
+        &self,
+        from: Id,
+        (scale, unit): (f64, u32),
+        id: Id,
+        name: &str,
+    ) -> Result<StyleRead> {
+        let raw = self.native.dim_style(&from.0, (scale, unit), &id.0, name)?;
+        let mut r = Reader(&raw, 0);
+        Ok(match r.u8()? {
+            1 => StyleRead::BlockArrow,
+            _ => StyleRead::Style(DimStyle {
+                id,
+                name: name.to_owned(),
+                text_height: r.f64()?,
+                arrow_size: r.f64()?,
+                archive: Some(raw[r.1..].into()),
+            }),
+        })
+    }
+
+    /// Is `now`, a style of this document, already what `new` would make it?
+    fn same_dim_style(&self, now: &DimStyle, new: &DimStyle) -> bool {
+        if (now.text_height, now.arrow_size) != (new.text_height, new.arrow_size) {
+            return false;
+        }
+        if now.archive.is_some() {
+            return now.archive == new.archive;
+        }
+        let own = self.read_dim_style(now.id, (1.0, self.units), now.id, &now.name);
+        matches!(own, Ok(StyleRead::Style(own)) if own.archive == new.archive)
+    }
+
+    /// Takes over a style table. Annotations draw at their style's sizes, so when a style
+    /// that is here changes, they (and the blocks that may hold them) count as changed.
+    pub(crate) fn set_dim_styles(&mut self, styles: &[DimStyle]) {
+        let restyled = self
+            .dim_styles
+            .iter()
+            .any(|d| !styles.iter().any(|s| s == d));
+        self.dim_styles = styles.to_vec();
+        if restyled {
+            let drawn = |o: &&Object| {
+                let class = o.geometry.class.as_str();
+                o.geometry.instance.is_some()
+                    || class.starts_with("ON_Dim")
+                    || matches!(class, "ON_Text" | "ON_Leader")
+            };
+            let ids = self.objects.values().filter(drawn).map(|o| o.id);
+            self.changed.extend(ids);
+        }
+    }
+
     /// The style a new annotation uses: (id, text height, arrow size); 0 sizes mean
     /// openNURBS' built-in default style.
     fn style_of(&self, id: Id) -> ([u8; 16], f64, f64) {
@@ -278,6 +353,63 @@ fn kind_code(kind: DimensionKind) -> Result<u32> {
 }
 
 impl Transaction<'_> {
+    /// Copies the annotation styles of `file` with all their settings (lengths converted to
+    /// this document's units). A style whose name is taken here, in any case, stays as it
+    /// is, or with `overwrite` takes over the file's settings: it keeps its id, so what is
+    /// drawn in it follows. The current style stays the current one.
+    pub fn import_dim_styles(
+        &mut self,
+        file: &crate::Document,
+        overwrite: bool,
+    ) -> Result<ImportedDimStyles> {
+        if file.dim_styles.is_empty() {
+            return Err(Error::new("the file has no annotation styles"));
+        }
+        let doc = self.document();
+        let unit = doc.units;
+        let scale = if file.units == unit {
+            1.0
+        } else {
+            crate::Document::unit_scale(file.units, unit)?
+        };
+        let mut done = ImportedDimStyles::default();
+        let mut styles = doc.dim_styles.clone();
+        for from in &file.dim_styles {
+            let name = from.name.clone();
+            let taken = styles
+                .iter()
+                .position(|d| d.name.to_lowercase() == name.to_lowercase());
+            let (id, named) = match taken {
+                Some(k) => (styles[k].id, styles[k].name.clone()),
+                None => (Id::new_random(), name.clone()),
+            };
+            let new = match file.read_dim_style(from.id, (scale, unit), id, &named)? {
+                StyleRead::Style(s) => s,
+                StyleRead::BlockArrow => {
+                    done.block_arrows.push(name);
+                    continue;
+                }
+            };
+            match taken {
+                None => {
+                    styles.push(new);
+                    done.added.push(name);
+                }
+                Some(k) if doc.same_dim_style(&styles[k], &new) => done.same.push(named),
+                Some(_) if !overwrite => done.kept.push(named),
+                Some(k) => {
+                    styles[k] = new;
+                    done.replaced.push(named);
+                }
+            }
+        }
+        self.change_tables(|t| {
+            t.dim_styles = styles;
+            Ok(())
+        })?;
+        Ok(done)
+    }
+
     fn add_geometry(&mut self, geometry: Vec<u8>) -> Result<Id> {
         let doc = self.document();
         let object: Object = doc.new_object(Arc::from(geometry), doc.current_layer())?;

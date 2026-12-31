@@ -527,6 +527,9 @@ pub struct DimStyle {
     pub name: String,
     pub text_height: f64,
     pub arrow_size: f64,
+    /// All settings of a style taken from another file (`import_dim_styles`), as the
+    /// archive a save writes; the two sizes above win over it. None: the opened file's own.
+    pub(crate) archive: Option<Arc<[u8]>>,
 }
 
 /// A hatch pattern of the file (read-only).
@@ -1183,7 +1186,7 @@ impl Document {
         self.layer_materials = t.layer_materials.clone();
         self.linetypes = t.linetypes.clone();
         self.layer_linetypes = t.layer_linetypes.clone();
-        self.dim_styles = t.dim_styles.clone();
+        self.set_dim_styles(&t.dim_styles);
         self.current_dim_style = t.current_dim_style;
         self.blocks = t.blocks.clone();
         self.current_layer = t.current_layer;
@@ -3510,6 +3513,16 @@ pub mod testing {
                     .to_owned(),
             )
         })
+    }
+    /// ImportAnnotationStyles' fixture: styles Mech, Shop, Default, Blocks (a block for its
+    /// arrow) and a child of Mech, in inches or millimetres.
+    pub fn write_styles_fixture(path: &Path, inches: bool) -> Result<()> {
+        ffi::write_styles_fixture(path, inches)
+    }
+    /// Dimension style `name` of a `.3dm` in words, with settings the document does not model.
+    pub fn dim_style_in_words(path: &Path, name: &str) -> Result<String> {
+        let words = ffi::dim_style_in_words(path, name)?;
+        Ok(String::from_utf8_lossy(&words).into_owned())
     }
     /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.

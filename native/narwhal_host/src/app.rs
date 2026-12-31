@@ -56,6 +56,7 @@ mod gumball_follow;
 mod gumball_menu;
 mod gumball_object_frame;
 mod hatch_regions;
+mod import_styles;
 mod input;
 mod one_view;
 mod paraboloid;
@@ -1361,6 +1362,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Paraboloid",
     "Boolean2Objects",
     "Hatch",
+    "ImportAnnotationStyles",
     "LayerStateManager",
     "NamedSelections",
     "Workspace",
@@ -2030,6 +2032,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "invert",
     "isolate",
     "joincopy",
+    "importannotationstyles",
     "layerstatemanager",
     "leader",
     "length",

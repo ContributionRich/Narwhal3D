@@ -660,6 +660,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "selboundary", "Select with Boundary Curve"),
     ("Dimension", "", "convertdots", "Convert Dots"),
     ("Edit", "Select", "selptcloud", "Select Point Clouds"),
+    ("Drafting", "", "importannotationstyles", "Import Annotation Styles..."),
     ("Edit", "Visibility and Access", "unisolatelock", "Unisolate Lock"),
     ("Edit", "Draw Order", "bringtofront", "Bring to Front"),
     ("Edit", "Draw Order", "sendtoback", "Send to Back"),
