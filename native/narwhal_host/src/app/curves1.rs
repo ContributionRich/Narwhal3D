@@ -1375,7 +1375,7 @@ impl Kind {
             Kind::MeshPolyline => "Select closed polylines to mesh:",
             Kind::MeshFromPoints => "Select points to mesh:",
             // OURS prompt.
-            Kind::PointCloud => "Select points and point clouds:",
+            Kind::PointCloud => r.point_cloud.prompt(),
             // DERIVED (help steps), OURS wording.
             Kind::PlanarMesh => "Select closed planar curves to mesh:",
             // OURS prompts (#1582).
@@ -1617,6 +1617,7 @@ impl Kind {
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
             || (self == Kind::PolylineOnMesh && r.on_mesh.chosen())
+            || (self == Kind::PointCloud && r.point_cloud.wants_points())
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -1914,7 +1915,17 @@ impl App {
                 return Some(self.mesh_from_points(&ids, r.mesh_from_points))
             }
             Kind::PointCloud if !ids.is_empty() => {
-                return Some(self.point_cloud_make(&ids, r.point_cloud))
+                let mut s = r.point_cloud.clone();
+                match self.point_cloud_start(&ids, &mut s) {
+                    Some(done) => return Some(done),
+                    None => {
+                        r.point_cloud = s;
+                        self.crv_tool = Some(r);
+                        self.scene.selected.clear();
+                        self.ask_curve_tool();
+                        return Some(quiet());
+                    }
+                }
             }
             Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
             Kind::DivideAlongCreases if !ids.is_empty() => {
@@ -2220,6 +2231,9 @@ impl App {
         if r.kind == Kind::MeshTrim && r.mesh_trim.wants_part() {
             return self.mesh_trim_click(x, y);
         }
+        if r.kind == Kind::PointCloud && r.point_cloud.wants_points() {
+            return self.point_cloud_click(x, y);
+        }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
         }
@@ -2397,6 +2411,7 @@ impl App {
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::EndBulge => self.end_bulge_point(q),
             Kind::Face3D => self.face3d_point(q),
+            Kind::PointCloud => self.point_cloud_point(q),
             Kind::Points => {
                 r.points.push(q);
                 let attr = self.history.named("Point", [None]);
@@ -2622,7 +2637,7 @@ impl App {
                 self.mesh_from_points(&ids, s)
             }
             Kind::PointCloud => {
-                let s = r.point_cloud;
+                let s = r.point_cloud.clone();
                 self.point_cloud_make(&ids, s)
             }
             Kind::PlanarMesh => self.planar_mesh(&ids),
@@ -2902,6 +2917,7 @@ impl App {
                 Kind::RevCloud => self.rev_cloud_finish(false),
                 Kind::InterpCrvOnSrf => self.interp_srf_finish(false),
                 Kind::Face3D => self.face3d_finish(),
+                Kind::PointCloud => self.point_cloud_remove_finish(),
                 Kind::PolylineOnMesh => self.polyline_on_mesh_finish(),
                 Kind::EndBulge => self.end_bulge_finish(),
                 // "Press Enter when done": after a report Enter finishes.

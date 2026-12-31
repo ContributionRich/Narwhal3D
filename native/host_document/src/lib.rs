@@ -3363,7 +3363,14 @@ pub mod build {
     }
     /// A point cloud archive's contents (see [`PointCloudParts`]).
     pub fn point_cloud_parts(bytes: &[u8]) -> Result<PointCloudParts> {
-        let b = ffi::point_cloud_parts(bytes)?;
+        cloud_parts(&ffi::point_cloud_parts(bytes)?)
+    }
+    /// A mesh archive's vertices as cloud parts: every vertex exactly, with its vertex
+    /// colours and normals when the mesh has one per vertex (PointCloud from a mesh).
+    pub fn mesh_point_parts(bytes: &[u8]) -> Result<PointCloudParts> {
+        cloud_parts(&ffi::mesh_point_parts(bytes)?)
+    }
+    fn cloud_parts(b: &[u8]) -> Result<PointCloudParts> {
         let bad = || Error::new("the point cloud contents could not be read");
         let n = u32::from_le_bytes(b.get(..4).ok_or_else(bad)?.try_into().unwrap()) as usize;
         let (hc, hn) = (

@@ -469,6 +469,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_point_parts(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_box(
             corners: *const f64,
             size: *mut usize,
@@ -1058,6 +1064,9 @@ mod imp {
     pub fn point_cloud_parts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_point_cloud_parts(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_point_parts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_point_parts(bytes.as_ptr(), bytes.len()))
+    }
     pub fn build_box(c: &[f64; 24]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_box(c.as_ptr()))
     }
@@ -1457,6 +1466,9 @@ mod imp {
         no()
     }
     pub fn point_cloud_parts(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_point_parts(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_box(_: &[f64; 24]) -> Result<Vec<u8>, Error> {

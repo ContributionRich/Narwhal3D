@@ -323,7 +323,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("PlaneThroughPt", "Fit a rectangular planar surface through three or more selected point objects."),
     ("Point", "Draw a single point object at a location."),
     ("Points", "Draw multiple point objects; an empty Enter finishes."),
-    ("PointCloud", "Make one point cloud from selected points and point clouds, exactly; DeleteInput removes them."),
+    ("PointCloud", "Make one point cloud from selected points, mesh vertices and point clouds, exactly. UsePointColors keeps the input colours. With one cloud selected first: Add or Remove points (Output=Points|PointCloud)."),
     ("InterpCrvOnSrf", "Draw a degree-3 curve through points picked on a surface, lying on it (fitted within tolerance). Options Close, Undo."),
     ("ExtendCrvOnSrf", "Extend curves lying on a surface along it to the surface's trim or edge (fitted within tolerance). Option EndToExtend."),
     ("PointsFromUV", "Create points of a surface at typed parameters u and v."),

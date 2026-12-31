@@ -12,31 +12,65 @@
 //! those types be picked; `SelectionFilter Disable` (or `All`) restores normal picking;
 //! `SelectionFilter` alone reports the active filter. The filter lasts for the session
 //! and never changes the document, so it records no Undo step. Surfaces are breps of
-//! one face; polysurfaces are breps of more and exact solids. Lights are accepted as a
-//! type, but the document holds none, so filtering to Lights alone picks nothing.
+//! one face; polysurfaces are breps of more and exact solids.
+//!
+//! MEASURED (help selectionfilter.htm): the types Points, Curves, Surfaces, Polysurfaces,
+//! SubDs, Meshes, Annotations ("Dimensions, Leaders, Dots, and Text"), Lights, Blocks,
+//! Control points, Point clouds, Hatches and Others ("the object types that are not
+//! explicitly listed ... Clipping Planes, Cages, Detail views"). The document class
+//! decides (ON_SubD, ON_PointCloud, ON_Hatch, ON_Light, ON_InstanceRef...); a class
+//! no type names is Others. Control points and Sub-objects filter grips and sub-object
+//! picks, which are not wired to the filter yet, so they are refused by name.
 use super::{App, Changed};
 use crate::document::Geometry;
+use narwhal_host_document as hd;
 
 pub(super) const NAME: &str = "SelectionFilter";
 
 /// The filterable types, in option order, with their bit.
-const TYPES: [(&str, u16); 8] = [
+const TYPES: [(&str, u16); 12] = [
     ("Points", 1),
     ("Curves", 2),
     ("Surfaces", 4),
     ("Polysurfaces", 8),
+    ("SubDs", 256),
     ("Meshes", 16),
     ("Annotations", 32),
     ("Lights", 64),
     ("Blocks", 128),
+    ("PointClouds", 512),
+    ("Hatches", 1024),
+    ("Others", 2048),
 ];
+
+/// MEASURED filter types not wired yet (refused by name).
+const NOT_YET: [&str; 2] = ["ControlPoints", "SubObjects"];
+
+/// The type bit of a document class, when the class decides it.
+fn class_bit(class: &str) -> Option<u16> {
+    Some(match class {
+        "ON_Point" => 1,
+        "ON_SubD" => 256,
+        "ON_Mesh" => 16,
+        "ON_Text" | "ON_TextDot" | "ON_Leader" | "ON_Centermark" => 32,
+        c if c.starts_with("ON_Dim") => 32,
+        "ON_Light" => 64,
+        "ON_InstanceRef" => 128,
+        "ON_PointCloud" => 512,
+        "ON_Hatch" => 1024,
+        c if c.ends_with("Curve") => 2,
+        // Breps, extrusions and surfaces: by face count (the drawn geometry).
+        "ON_Brep" | "ON_Extrusion" => return None,
+        c if c.ends_with("Surface") && c != "ON_ClippingPlaneSurface" => return None,
+        _ => 2048,
+    })
+}
 
 /// The type bit of one geometry.
 fn type_bit(g: &Geometry) -> u16 {
     match g {
         Geometry::Point(_) => 1,
-        // OURS: a point cloud passes the Points filter (no separate point cloud type yet).
-        Geometry::Points(_) => 1,
+        Geometry::Points(_) => 512,
         Geometry::Curve(_) => 2,
         Geometry::Brep { faces, .. } if faces.len() == 1 => 4,
         Geometry::Brep { .. } | Geometry::Solid(_) => 8,
@@ -54,13 +88,22 @@ fn parse(rest: &str) -> Result<Option<u16>, String> {
         if w.eq_ignore_ascii_case("disable") || w.eq_ignore_ascii_case("all") {
             return Ok(None);
         }
+        if let Some(n) = NOT_YET.iter().find(|n| n.eq_ignore_ascii_case(w)) {
+            return Err(format!("{NAME}: the {n} filter is not implemented yet"));
+        }
+        let w = if w.eq_ignore_ascii_case("hatch") {
+            "Hatches"
+        } else {
+            w
+        };
         let Some((_, bit)) = TYPES
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(w) || n[..n.len() - 1].eq_ignore_ascii_case(w))
         else {
             return Err(format!(
                 "{NAME}: unknown option '{w}'; type Points, Curves, Surfaces, Polysurfaces, \
-                 Meshes, Annotations, Lights, Blocks or Disable"
+                 SubDs, Meshes, Annotations, Lights, Blocks, PointClouds, Hatches, Others \
+                 or Disable"
             ));
         };
         mask |= bit;
@@ -86,7 +129,12 @@ impl App {
     /// Whether object row `k` passes the selection filter.
     pub(super) fn pick_admits(&self, k: usize) -> bool {
         match (self.sel_type_filter, self.scene.doc.objects.get(k)) {
-            (Some(mask), Some(o)) => mask & type_bit(&o.geometry) != 0,
+            (Some(mask), Some(o)) => {
+                let class = (self.history.authority.as_ref())
+                    .and_then(|a| a.doc.object(hd::Id(o.id)))
+                    .and_then(|d| class_bit(&d.geometry.class));
+                mask & class.unwrap_or_else(|| type_bit(&o.geometry)) != 0
+            }
             _ => true,
         }
     }
@@ -198,21 +246,55 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), objects);
     }
 
-    /// A point cloud passes the Points filter (OURS) and no other.
+    /// A point cloud passes the PointClouds filter (MEASURED "Point clouds") and no other.
     #[test]
     fn a_point_cloud_is_picked_under_the_points_filter() {
         let mut a = super::super::tests::four_views();
         typed(&mut a, "Point\n0,0,0\nPoint\n1,0,0\n");
         a.scene.selected.clear();
-        typed(&mut a, "PointCloud\nDeleteInput=Yes\n");
+        typed(&mut a, "PointCloud\n");
         a.scene.selected = vec![0, 1];
         typed(&mut a, "\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Delete\n");
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
         a.scene.selected.clear();
         typed(&mut a, "SelectionFilter Curves\nSelAll\n");
         assert!(a.scene.selected.is_empty(), "Curves");
         typed(&mut a, "SelectionFilter Points\nSelAll\n");
-        assert_eq!(a.scene.selected, vec![0], "Points");
+        assert!(a.scene.selected.is_empty(), "Points");
+        typed(&mut a, "SelectionFilter PointClouds\nSelAll\n");
+        assert_eq!(a.scene.selected, vec![0], "PointClouds");
+        a.scene.selected.clear();
+        typed(&mut a, "SelectionFilter Others SubDs Hatches\nSelAll\n");
+        assert!(a.scene.selected.is_empty(), "Others/SubDs/Hatches");
+    }
+
+    /// A hatch is a Hatches object (MEASURED), not an Annotation; a class no type names
+    /// is Others; Control points are refused by name.
+    #[test]
+    fn hatches_others_and_refusals() {
+        assert_eq!(super::class_bit("ON_Hatch"), Some(1024));
+        assert_eq!(super::class_bit("ON_TextDot"), Some(32));
+        assert_eq!(super::class_bit("ON_DimLinear"), Some(32));
+        assert_eq!(super::class_bit("ON_SubD"), Some(256));
+        assert_eq!(super::class_bit("ON_ClippingPlaneSurface"), Some(2048));
+        assert_eq!(super::class_bit("ON_DetailView"), Some(2048));
+        assert_eq!(super::class_bit("ON_NurbsCurve"), Some(2));
+        assert_eq!(super::class_bit("ON_Brep"), None);
+        assert_eq!(super::class_bit("ON_PlaneSurface"), None);
+        let mut a = box_and_line();
+        typed(&mut a, "SelectionFilter ControlPoints\n");
+        assert!(
+            last(&a).contains("ControlPoints filter is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "SelectionFilter Hatch Curves\n");
+        assert_eq!(
+            last(&a),
+            "Selection filter: only Curves, Hatches can be picked"
+        );
     }
 
     #[test]
