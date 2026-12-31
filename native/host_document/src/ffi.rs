@@ -253,6 +253,16 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_add_inner_vertices_v1(
+            bytes: *const u8,
+            n: usize,
+            corners: *const u32,
+            shares: *const f64,
+            points: *const f64,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_copy_vertices_v1(
             bytes: *const u8,
             n: usize,
@@ -918,6 +928,25 @@ mod imp {
             t
         ))
     }
+    /// `corners`, `shares` and `points` hold one entry per new vertex.
+    pub fn mesh_add_inner_vertices(
+        bytes: &[u8],
+        corners: &[[u32; 3]],
+        shares: &[[f64; 3]],
+        points: &[[f64; 3]],
+    ) -> Result<Vec<u8>, Error> {
+        if shares.len() != corners.len() || points.len() != corners.len() {
+            return Err(Error::new("three lists of one length are needed"));
+        }
+        call!(nhd_mesh_add_inner_vertices_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            corners.as_ptr().cast(),
+            shares.as_ptr().cast(),
+            points.as_ptr().cast(),
+            corners.len()
+        ))
+    }
     pub fn mesh_copy_vertices(bytes: &[u8], sources: &[u32]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_copy_vertices_v1(
             bytes.as_ptr(),
@@ -1339,6 +1368,14 @@ mod imp {
         no()
     }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_add_inner_vertices(
+        _: &[u8],
+        _: &[[u32; 3]],
+        _: &[[f64; 3]],
+        _: &[[f64; 3]],
+    ) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_copy_vertices(_: &[u8], _: &[u32]) -> Result<Vec<u8>, Error> {

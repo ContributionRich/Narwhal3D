@@ -1483,6 +1483,89 @@ uint8_t* nhd_mesh_add_edge_vertex_v1(const uint8_t* bytes, size_t n, uint32_t a,
     });
     return r;
 }
+// MeshTrim (#1744): the mesh with `count` vertices appended, each at its own place (3 f64)
+// inside a triangle of three vertices (3 u32) that have the given shares in it (3 f64, 0 to
+// 1, together 1): its normal, colour, texture coordinates, surface parameter and curvature
+// are those of the three in these shares. Faces stay: the caller cuts them with
+// nhd_mesh_set_faces_v1. A mesh with n-gons is refused.
+uint8_t* nhd_mesh_add_inner_vertices_v1(const uint8_t* bytes, size_t n, const uint32_t* corners,
+                                        const double* shares, const double* points, size_t count,
+                                        size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (m->NgonCount() > 0) throw std::runtime_error("the mesh has n-gons");
+        const int vc = m->VertexCount();
+        const bool dv = m->m_dV.Count() == vc, nn = m->m_N.Count() == vc, cc = m->m_C.Count() == vc,
+                   tt = m->m_T.Count() == vc, ss = m->m_S.Count() == vc, kk = m->m_K.Count() == vc,
+                   hh = m->m_H.Count() == vc;
+        std::vector<bool> tc;
+        for (int k = 0; k < m->m_TC.Count(); ++k) tc.push_back(m->m_TC[k].m_T.Count() == vc);
+        if (!dv) m->m_dV.Destroy();
+        for (size_t i = 0; i < count; ++i) {
+            int c[3];
+            double w[3], sum = 0.0;
+            for (int j = 0; j < 3; ++j) {
+                if (corners[3 * i + j] >= static_cast<uint32_t>(vc))
+                    throw std::runtime_error("a new vertex names a missing one");
+                c[j] = static_cast<int>(corners[3 * i + j]);
+                w[j] = shares[3 * i + j];
+                if (!(w[j] >= 0.0 && w[j] <= 1.0)) throw std::runtime_error("a share is not between 0 and 1");
+                sum += w[j];
+            }
+            if (!(std::fabs(sum - 1.0) <= 1e-9)) throw std::runtime_error("the shares do not add up to 1");
+            const ON_3dPoint p(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+            if (!p.IsValid()) throw std::runtime_error("a vertex cannot go there");
+            auto mix = [&](auto get) { return w[0] * get(c[0]) + w[1] * get(c[1]) + w[2] * get(c[2]); };
+            if (dv) m->m_dV.Append(p);
+            m->m_V.Append(ON_3fPoint(p));
+            if (nn) {
+                ON_3dVector v(mix([&](int j) { return static_cast<double>(m->m_N[j].x); }),
+                              mix([&](int j) { return static_cast<double>(m->m_N[j].y); }),
+                              mix([&](int j) { return static_cast<double>(m->m_N[j].z); }));
+                m->m_N.Append(v.Unitize() ? ON_3fVector(v) : ON_3fVector(m->m_N[c[0]]));
+            }
+            if (cc) {
+                auto channel = [&](auto get) {
+                    return static_cast<int>(std::lround(mix([&](int j) { return static_cast<double>(get(m->m_C[j])); })));
+                };
+                m->m_C.Append(ON_Color(channel([](const ON_Color& x) { return x.Red(); }),
+                                       channel([](const ON_Color& x) { return x.Green(); }),
+                                       channel([](const ON_Color& x) { return x.Blue(); }),
+                                       channel([](const ON_Color& x) { return x.Alpha(); })));
+            }
+            if (tt)
+                m->m_T.Append(ON_2fPoint(
+                    static_cast<float>(mix([&](int j) { return static_cast<double>(m->m_T[j].x); })),
+                    static_cast<float>(mix([&](int j) { return static_cast<double>(m->m_T[j].y); }))));
+            for (int k = 0; k < m->m_TC.Count(); ++k) {
+                if (!tc[k]) continue;
+                ON_SimpleArray<ON_3fPoint>& t = m->m_TC[k].m_T;
+                const ON_3dPoint q(mix([&](int j) { return static_cast<double>(t[j].x); }),
+                                   mix([&](int j) { return static_cast<double>(t[j].y); }),
+                                   mix([&](int j) { return static_cast<double>(t[j].z); }));
+                t.Append(ON_3fPoint(q));
+            }
+            if (ss) {
+                const ON_2dPoint q(mix([&](int j) { return m->m_S[j].x; }), mix([&](int j) { return m->m_S[j].y; }));
+                m->m_S.Append(q);
+            }
+            if (kk) {
+                ON_SurfaceCurvature k;
+                k.k1 = mix([&](int j) { return m->m_K[j].k1; });
+                k.k2 = mix([&](int j) { return m->m_K[j].k2; });
+                m->m_K.Append(k);
+            }
+            if (hh) m->m_H.Append(false);  // shown: m_hidden_count stays right
+        }
+        m->InvalidateVertexBoundingBox();
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
 // Unweld (#1681, #1682): the mesh with a copy of vertex sources[i] appended for each i, with
 // its double-precision place, normal, colour, texture coordinates, surface parameter,
 // curvature and hidden flag. Faces stay: the caller moves corners onto the copies with

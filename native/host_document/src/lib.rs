@@ -2992,6 +2992,24 @@ impl Document {
         Ok(ffi::mesh_set_faces(&more, faces)?.into())
     }
 
+    /// The exact archive of a mesh object with vertices added at `points`, each inside a
+    /// triangle of three of its vertices (`corners`) with these `shares` in it (its normal,
+    /// colour and texture data mixed in them; indices from the old vertex count on), then its
+    /// faces replaced by `faces`, which use them (unused vertices removed). A mesh with
+    /// n-gons is refused. Additive (narwhal_host MeshTrim, #1744).
+    pub fn mesh_archive_cut(
+        &self,
+        id: Id,
+        corners: &[[u32; 3]],
+        shares: &[[f64; 3]],
+        points: &[[f64; 3]],
+        faces: &[[u32; 4]],
+    ) -> Result<Arc<[u8]>> {
+        let bytes = self.geometry_archive(id)?;
+        let more = ffi::mesh_add_inner_vertices(&bytes, corners, shares, points)?;
+        Ok(ffi::mesh_set_faces(&more, faces)?.into())
+    }
+
     /// The exact archive of a mesh object with its vertices moved to `points` (one per
     /// vertex), then its faces replaced by `faces` (unused vertices removed) and its
     /// normals recomputed. Additive (narwhal_host CollapseMeshFace, WeldEdge).

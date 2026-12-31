@@ -1651,6 +1651,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshSplit",
     // IntersectTwoSets (#91): `intersect_two_sets`.
     "IntersectTwoSets",
+    // MeshTrim (#1744): `mesh_trim`.
+    "MeshTrim",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
     "Repeat",
     "SystemInfo",
@@ -2020,6 +2022,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "weldvertices",
     "polylineonmesh",
     "meshsplit",
+    "meshtrim",
     "repeat",
     "systeminfo",
     "aboutnarwhal3d",
