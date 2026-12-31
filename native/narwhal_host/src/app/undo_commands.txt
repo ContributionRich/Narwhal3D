@@ -133,6 +133,10 @@ edit Units;Meters;Yes
 edit Units;Meters;No
 edit +Curve1;Reparameterize;0;1
 view +Sheet1;MakeUniformUV;
+edit +Sheet1;RebuildUV Direction=U PointCount=4 Degree=3
+view +Sheet1;FitSrf Tolerance=0.001
+edit +Sheet1;SetSurfaceTangent Edge=U0 Direction=0,1,1
+view Heightfield
 edit +Curve1;Fair;
 edit +Circle1;ModifyRadius;3
 edit AlignProfiles;#Rectangle1;#Circle1

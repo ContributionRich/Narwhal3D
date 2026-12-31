@@ -198,6 +198,7 @@ mod save_bg;
 #[cfg(test)]
 mod select_visible_tests;
 mod shrink_srf;
+mod surface_dir_cmds;
 mod triangulate;
 mod units_typed;
 mod unsaved;
@@ -1199,6 +1200,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MergeAllCoplanarFaces",
     "Untrim",
     "UntrimBorder",
+    // RebuildUV, FitSrf, SetSurfaceTangent (#1712, #1711, #1715): `surface_dir_cmds`.
+    "RebuildUV",
+    "FitSrf",
+    "SetSurfaceTangent",
+    // Heightfield (#1719): `surface_dir_cmds`.
+    "Heightfield",
     "Silhouette",
     // MergeCoplanarFace, SplitFace, CutVolume (#1503-#1505): `face_split_merge`.
     "MergeCoplanarFace",
@@ -2014,6 +2021,10 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "cullcontrolpolygon",
     "splitdisjointmesh",
     "shrinktrimmedsrf",
+    "rebuilduv",
+    "fitsrf",
+    "setsurfacetangent",
+    "heightfield",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -6069,6 +6080,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.shrink_srf_command(word) {
+            return c;
+        }
+        if let Some(c) = self.surface_dir_command(line) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

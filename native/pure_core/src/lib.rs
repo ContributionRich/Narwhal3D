@@ -226,6 +226,10 @@ pub mod python_norm;
 mod python_text;
 pub mod rail_revolve;
 pub mod rebuild_curve;
+/// RebuildUV, FitSrf and SetSurfaceTangent (#1712, #1711, #1715): one-direction surface edits.
+pub mod surface_dir;
+/// Heightfield (#1719): exact sampled heights from an image.
+pub mod heightfield;
 pub mod reduce_polyline;
 pub mod remove_control_point;
 pub mod remove_join_cv;
