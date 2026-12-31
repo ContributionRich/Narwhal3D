@@ -292,12 +292,21 @@ fn rt03_keys_are_enabled_in_menus_and_toolbars() {
     }
 }
 
-/// UI-06: at 1000 px the category strip overflows; wheel notches over it reach every
-/// category (MEASURED 83 px a notch in today's app), and elsewhere the chrome declines.
+/// UI-06: in a narrow window the category strip overflows (1000 px in the standard
+/// layout, 600 px with the compact default's narrower buttons); wheel notches over it
+/// reach every category (MEASURED 83 px a notch in today's app), and elsewhere the
+/// chrome declines.
 #[test]
 fn category_strip_scrolls_to_every_category_at_narrow_width() {
-    let (w, h) = (1000u32, 800u32);
+    scrolls_to_every_category(1000, false);
+    scrolls_to_every_category(600, true);
+}
+
+fn scrolls_to_every_category(w: u32, compact: bool) {
+    let h = 800u32;
     let mut a = super::tests::app();
+    a.hud.chrome_state.compact = compact;
+    a.hud.chrome_state.toolbar_labels = !compact;
     a.enable_chrome().unwrap();
     a.resize(w, h);
     a.hud.encode(w, h, &mut measure).unwrap();

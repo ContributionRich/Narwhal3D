@@ -60,6 +60,15 @@ fn state() -> ChromeState {
     }
 }
 
+/// [`state`] in the standard layout with labels (the default is compact, #1815).
+fn standard() -> ChromeState {
+    ChromeState {
+        compact: false,
+        toolbar_labels: true,
+        ..state()
+    }
+}
+
 fn lay(c: &mut Chrome, s: &ChromeState) -> Vec<PaintOp> {
     let mut l = DrawList::new(W, H, 1).unwrap();
     c.layout(W, H, s, &mut measure, &mut l).unwrap();
@@ -235,7 +244,7 @@ fn menus_come_from_ui_core_content() {
 #[test]
 fn golden_boxes() {
     let mut c = Chrome::new(&registry()).unwrap();
-    lay(&mut c, &state());
+    lay(&mut c, &standard());
     let f = c.frame();
     // Menubar titles: 4 px start, 7.5 px pad either side (MEASURED today's topbar),
     // measured 11 px text.
@@ -847,11 +856,11 @@ fn icons_are_drawn_only_once_registered() {
             .filter(|o| matches!(o, PaintOp::Image { .. }))
             .count()
     };
-    assert_eq!(images(&lay(&mut c, &state())), 0);
+    assert_eq!(images(&lay(&mut c, &standard())), 0);
     assert!(c.icon_ids().contains_key("narwhal-cancel.png"));
     assert!(c.icon_ids().contains_key("generated-panel-layers.png"));
     c.mark_icon_ready("narwhal-cancel.png");
-    let ops = lay(&mut c, &state());
+    let ops = lay(&mut c, &standard());
     let id = c.icon_ids()["narwhal-cancel.png"];
     let drawn: Vec<_> = ops
         .iter()
@@ -1651,4 +1660,85 @@ fn a_press_hides_the_toolbar_tooltip_until_another_button() {
         texts(&lay(&mut c, &s)).len() > base,
         "another button's tip shows"
     );
+}
+
+/// #1815: toolbar labels off -- no category name under any icon; hovering a category
+/// button shows its name in a tooltip just under the button, and nowhere else.
+#[test]
+fn toolbar_labels_off_show_the_category_name_only_on_hover() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let on = standard();
+    let t = texts(&lay(&mut c, &on));
+    assert!(t.iter().any(|x| x == "CPlanes"), "labels on: {t:?}");
+    let off = ChromeState {
+        toolbar_labels: false,
+        ..standard()
+    };
+    let t = texts(&lay(&mut c, &off));
+    // ("Standard" is also the tool panel's header.)
+    assert!(!t.iter().any(|x| x == "CPlanes"), "{t:?}");
+    let cell = c
+        .frame()
+        .rect_of(&Target::Category("CPlanes".into()))
+        .unwrap();
+    let (x, y) = centre(cell);
+    c.event(Input::PointerMove { x, y });
+    let ops = lay(&mut c, &off);
+    let tips: Vec<_> = ops
+        .iter()
+        .filter_map(|o| match o {
+            PaintOp::Text { text, y, .. } if text == "CPlanes" => Some(*y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tips.len(), 1, "one name, the hovered one");
+    assert!(
+        (tips[0] as f64) < cell[1],
+        "the tooltip sits under the button"
+    );
+    // With labels on, hover adds no second copy.
+    let ops = lay(&mut c, &on);
+    let n = texts(&ops).iter().filter(|x| *x == "CPlanes").count();
+    assert_eq!(n, 1);
+}
+
+/// #1815: the compact layout preset -- a shorter strip of narrower, icon-only buttons;
+/// the viewports gain exactly the height the strip gives up; the side bands follow.
+#[test]
+fn the_compact_layout_frees_viewport_height() {
+    for s in [1.0, 1.3] {
+        let std = ChromeState {
+            scale: s,
+            ..standard()
+        };
+        let compact = ChromeState {
+            compact: true,
+            ..std.clone()
+        };
+        let a = Chrome::regions_state(W, H, &std);
+        let b = Chrome::regions_state(W, H, &compact);
+        let strip = |r: &Regions| r.category[3] - r.category[1];
+        assert!((strip(&a) - 78.0 * s).abs() < 1e-9);
+        assert!((strip(&b) - 44.0 * s).abs() < 1e-9);
+        let gained = b.viewport[3] - a.viewport[3];
+        assert!(
+            (gained - 34.0 * s).abs() <= 1.0,
+            "scale {s}: viewport gained {gained}"
+        );
+        assert_eq!(b.left[3], b.viewport[3]);
+        assert_eq!(b.right[3], b.viewport[3]);
+        assert_eq!(a, Chrome::regions(W, H, s), "standard is unchanged");
+    }
+    let mut c = Chrome::new(&registry()).unwrap();
+    let compact = ChromeState {
+        compact: true,
+        ..state()
+    };
+    let t = texts(&lay(&mut c, &compact));
+    assert!(!t.iter().any(|x| x == "CPlanes"), "icon only: {t:?}");
+    let f = c.frame();
+    let b = f.rect_of(&Target::Category("Standard".into())).unwrap();
+    assert!((b[2] - b[0] - 46.0).abs() < 1e-9, "{b:?}");
+    let r = f.regions;
+    assert!(b[1] >= r.category[1] && b[3] <= r.category[3]);
 }

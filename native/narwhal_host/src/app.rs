@@ -4591,6 +4591,9 @@ impl App {
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
         self.hud.view_gizmo_enabled = crate::prefs::view_gizmo(&path);
+        let (compact, labels) = crate::prefs::layout_preset(&path);
+        self.hud.chrome_state.compact = compact;
+        self.hud.chrome_state.toolbar_labels = labels;
         self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),
@@ -4652,11 +4655,12 @@ impl App {
     /// at the viewports' top right, the docked panel's size, 80% of its height).
     pub(crate) fn undock_panel(&mut self) {
         let s = self.hud.chrome_state.scale;
-        let r = narwhal_host_chrome::Chrome::regions_panel(
+        let r = narwhal_host_chrome::Chrome::regions_layout(
             self.width,
             self.height,
             s,
             self.hud.chrome_state.dock_width,
+            self.hud.chrome_state.compact,
         );
         let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
         let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);
@@ -12888,6 +12892,9 @@ pub(crate) mod tests {
             let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
             a.width = w;
             a.hud.chrome_state.scale = s;
+            // Today's app has the standard layout (ours is compact by default, #1815).
+            a.hud.chrome_state.compact = false;
+            a.hud.chrome_state.toolbar_labels = true;
             a.enable_chrome().unwrap();
             a.resize(w, h);
             a.hud.encode(w, h, &mut mono).unwrap();
@@ -12916,6 +12923,9 @@ pub(crate) mod tests {
             let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
             a.width = w;
             a.hud.chrome_state.scale = s;
+            // Today's app has the standard layout (ours is compact by default, #1815).
+            a.hud.chrome_state.compact = false;
+            a.hud.chrome_state.toolbar_labels = true;
             a.enable_chrome().unwrap();
             a.resize(w, h);
             a.hud.encode(w, h, &mut mono).unwrap();
@@ -12968,7 +12978,7 @@ pub(crate) mod tests {
         a.enable_chrome().unwrap();
         a.resize(w, h);
         a.hud.encode(w, h, &mut mono).unwrap();
-        let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
+        let r = narwhal_host_chrome::Chrome::regions_state(w, h, &a.hud.chrome_state);
         // MEASURED: the dark band is 35 px of design.STATUS_H 37 (Blender's area edge).
         assert_eq!(r.status[3] - r.status[1], 35.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
@@ -21483,6 +21493,10 @@ mod view_preferences {
             let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
             a.width = w;
             a.hud.follow_interface_scale = true;
+            // The standard layout puts a Theme row over the command box; the compact
+            // default (#1815) moves the box clear of the Theme rows.
+            a.hud.chrome_state.compact = false;
+            a.hud.chrome_state.toolbar_labels = true;
             a.enable_chrome().unwrap();
             a.resize(w, h);
             assert!(

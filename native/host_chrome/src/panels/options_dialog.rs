@@ -2,7 +2,9 @@
 //! The Options window: the application settings that exist (the Python app's
 //! `NARWHAL_OT_options_dialog`). Built: Files > AutoSave -- "Save every (minutes,
 //! 0 = off)" (0..=1440) and "Recovery copies to keep" (1..=1000), View > Viewports --
-//! "Axis gizmo in perspective views" (a check box, the `view_gizmo` preference), and the button of the
+//! "Axis gizmo in perspective views" (a check box, the `view_gizmo` preference), Appearance --
+//! "Compact layout" (`compact_layout`) and "Show toolbar labels" (`toolbar_labels`)
+//! check boxes (#1815), and the button of the
 //! keyboard shortcuts (`keyboard_dialog`). No other Options page is built or shown. Tab moves between the fields; Enter / OK applies; Esc /
 //! Cancel changes nothing. Layout is OURS.
 
@@ -16,6 +18,10 @@ pub enum OptionsHit {
     Field(usize),
     /// The View > Viewports "Axis gizmo" check box.
     Gizmo,
+    /// Appearance: the compact layout preset.
+    Compact,
+    /// Appearance: category names under the toolbar icons.
+    Labels,
     Keyboard,
     Ok,
     Cancel,
@@ -35,6 +41,10 @@ pub struct OptionsDialog {
     pub note: String,
     /// The axis gizmo check box (perspective viewports).
     pub gizmo: bool,
+    /// The compact layout check box.
+    pub compact: bool,
+    /// The toolbar labels check box.
+    pub labels: bool,
     hover: Option<OptionsHit>,
     hits: Vec<(Rect, OptionsHit)>,
 }
@@ -47,6 +57,8 @@ impl OptionsDialog {
             error: String::new(),
             note: note.into(),
             gizmo: true,
+            compact: true,
+            labels: false,
             hover: None,
             hits: Vec::new(),
         }
@@ -82,6 +94,8 @@ impl OptionsDialog {
             minutes: v[0],
             keep: v[1],
             gizmo: self.gizmo,
+            compact: self.compact,
+            labels: self.labels,
         }
     }
 
@@ -99,6 +113,14 @@ impl OptionsDialog {
                 }
                 Some(OptionsHit::Gizmo) => {
                     self.gizmo = !self.gizmo;
+                    Outcome::Pending
+                }
+                Some(OptionsHit::Compact) => {
+                    self.compact = !self.compact;
+                    Outcome::Pending
+                }
+                Some(OptionsHit::Labels) => {
+                    self.labels = !self.labels;
                     Outcome::Pending
                 }
                 Some(OptionsHit::Ok) => self.ok(),
@@ -128,6 +150,46 @@ impl OptionsDialog {
         }
     }
 
+    /// One check box row under `y`; returns the next row's `y`.
+    #[allow(clippy::too_many_arguments)]
+    fn check_box(
+        &self,
+        l: &mut DrawList,
+        t: ThemeId,
+        s: f64,
+        font: f64,
+        x0: f64,
+        x1: f64,
+        y: f64,
+        row: f64,
+        gap: f64,
+        part: OptionsHit,
+        hits: &mut Vec<(Rect, OptionsHit)>,
+    ) -> Result<f64, DrawListError> {
+        let (on, label): (bool, &[u8]) = match part {
+            OptionsHit::Compact => (self.compact, b"Compact layout (smaller toolbars)"),
+            OptionsHit::Labels => (self.labels, b"Show toolbar labels"),
+            _ => (self.gizmo, b"Axis gizmo in perspective views"),
+        };
+        let bx = [x0, y - row + 6.0 * s, x0 + row - 12.0 * s, y - 6.0 * s];
+        let hot = self.hover == Some(part);
+        l.rect(bx, rgba(t, if hot { "ACCENT" } else { "BORDER" }))?;
+        l.rect(
+            [bx[0] + 1.0, bx[1] + 1.0, bx[2] - 1.0, bx[3] - 1.0],
+            rgba(t, if on { "ACCENT" } else { "FIELD_BG" }),
+        )?;
+        l.text(
+            bx[2] + 8.0 * s,
+            (bx[1] + bx[3]) / 2.0 - font * 0.35,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            label,
+        )?;
+        hits.push(([x0, y - row, x1, y], part));
+        Ok(y - row - gap)
+    }
+
     pub(crate) fn paint(
         &mut self,
         l: &mut DrawList,
@@ -145,6 +207,8 @@ impl OptionsDialog {
             + 2.0 * (20.0 * s + row + gap)
             + 2.0 * 18.0 * s
             + row
+            + 20.0 * s
+            + 2.0 * (row + gap)
             + 20.0 * s
             + row
             + gap;
@@ -224,23 +288,55 @@ impl OptionsDialog {
             b"View: Viewports",
         )?;
         y -= 20.0 * s;
-        let bx = [x0, y - row + 6.0 * s, x0 + row - 12.0 * s, y - 6.0 * s];
-        let hot = self.hover == Some(OptionsHit::Gizmo);
-        l.rect(bx, rgba(t, if hot { "ACCENT" } else { "BORDER" }))?;
-        l.rect(
-            [bx[0] + 1.0, bx[1] + 1.0, bx[2] - 1.0, bx[3] - 1.0],
-            rgba(t, if self.gizmo { "ACCENT" } else { "FIELD_BG" }),
+        y = self.check_box(
+            l,
+            t,
+            s,
+            font,
+            x0,
+            x1,
+            y,
+            row,
+            gap,
+            OptionsHit::Gizmo,
+            &mut hits,
         )?;
+        // Appearance (#1815): the compact layout preset and the toolbar labels.
         l.text(
-            bx[2] + 8.0 * s,
-            (bx[1] + bx[3]) / 2.0 - font * 0.35,
+            x0,
+            y + 5.0 * s - 20.0 * s,
             font,
             0,
-            rgba(t, "TEXT"),
-            b"Axis gizmo in perspective views",
+            rgba(t, "TEXT_STRONG"),
+            b"Appearance",
         )?;
-        hits.push(([x0, y - row, x1, y], OptionsHit::Gizmo));
-        y -= row + gap;
+        y -= 20.0 * s;
+        y = self.check_box(
+            l,
+            t,
+            s,
+            font,
+            x0,
+            x1,
+            y,
+            row,
+            gap,
+            OptionsHit::Compact,
+            &mut hits,
+        )?;
+        y = self.check_box(
+            l,
+            t,
+            s,
+            font,
+            x0,
+            x1,
+            y,
+            row,
+            gap,
+            OptionsHit::Labels,
+            &mut hits,
+        )?;
         y -= 14.0 * s;
         if !self.note.is_empty() {
             l.text(

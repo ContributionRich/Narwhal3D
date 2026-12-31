@@ -78,6 +78,10 @@ pub enum Outcome {
         minutes: i64,
         keep: i64,
         gizmo: bool,
+        /// The compact layout preset (#1815).
+        compact: bool,
+        /// Category names under the toolbar icons (#1815).
+        labels: bool,
     },
     /// The Options window's Keyboard button: the keyboard shortcuts instead.
     Keyboard,

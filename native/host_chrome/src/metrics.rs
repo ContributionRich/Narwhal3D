@@ -11,6 +11,11 @@ pub const BRAND_ICON_X: f64 = 6.0; // MEASURED left edge 6 px at scale 1
 pub const BRAND_ADVANCE: f64 = 20.0; // MEASURED "File" 20 px further right with the mark
 pub const CATEGORY_H: f64 = 78.0; // MEASURED design.CATEGORY_H
 pub const CATEGORY_BUTTON_W: f64 = 80.0; // MEASURED design.CATEGORY_BUTTON_W
+                                         // OURS (#1815): the compact layout preset's category strip -- icons only, the name
+                                         // in a hover tooltip -- and its narrower buttons.
+pub const COMPACT_CATEGORY_H: f64 = 44.0;
+pub const COMPACT_CATEGORY_BUTTON_W: f64 = 46.0;
+pub const CATEGORY_TIP_GAP: f64 = 4.0; // OURS gap between a button and its name tooltip
 pub const CATEGORY_GAP: f64 = 3.0; // MEASURED design.CATEGORY_GAP
 pub const CATEGORY_PAD_X: f64 = 7.0; // MEASURED design.CATEGORY_PAD_X
 pub const CATEGORY_WHEEL_STEP: f64 = 83.0; // MEASURED ui.py `_fpx(83)` per wheel notch

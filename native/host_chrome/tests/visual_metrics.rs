@@ -49,7 +49,12 @@ fn metrics_match_today() {
 #[test]
 fn category_strip_has_separators_and_rounded_active_chip() {
     let mut c = Chrome::new(&registry()).unwrap();
-    let st = ChromeState::default();
+    // The standard layout (the default is compact, #1815).
+    let st = ChromeState {
+        compact: false,
+        toolbar_labels: true,
+        ..ChromeState::default()
+    };
     let ops = lay(&mut c, &st, 1600, 900);
     // Inactive buttons: a 1 px soft separator at x1 + 0.5 .. x1 + 1.5 (CPlanes ends at 170).
     let seps = ops

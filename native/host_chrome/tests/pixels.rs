@@ -325,3 +325,65 @@ fn dark_theme_chrome_pixels_differ_from_light() {
         );
     }
 }
+
+/// #1815 pixels: with labels off the hovered category's name tooltip is painted (menu
+/// background) just under its button, and nothing is there without the hover; the
+/// compact strip is 44 px of ribbon with the body starting under it.
+#[test]
+fn layout_preset_pixels() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let registry: BTreeSet<String> = BTreeSet::new();
+    let mut chrome = Chrome::new(&registry).unwrap();
+    chrome.register_icons(&mut painter, &gpu.device, &gpu.queue, &icons_dir());
+    let mut render = |chrome: &mut Chrome, state: &ChromeState| {
+        let list = {
+            let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+            chrome.paint_list(W, H, state, &mut m).unwrap()
+        };
+        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
+            .unwrap()
+            .0
+    };
+    for (name, compact) in [("layout_labels_off", false), ("layout_compact", true)] {
+        let state = ChromeState {
+            toolbar_labels: compact,
+            compact,
+            ..Default::default()
+        };
+        let plain = render(&mut chrome, &state);
+        save(&plain, &format!("{name}.png"));
+        let cell = chrome
+            .frame()
+            .rect_of(&Target::Category("CPlanes".into()))
+            .unwrap();
+        let probe = ((cell[0] + cell[2]) / 2.0, cell[1] - 12.0);
+        let tip_x = (cell[0] + cell[2]) / 2.0 - 20.0;
+        let before = at(&plain, tip_x, probe.1 + 6.0);
+        chrome.event(Input::PointerMove {
+            x: (cell[0] + cell[2]) / 2.0,
+            y: H as f64 - (cell[1] + cell[3]) / 2.0,
+        });
+        let hover = render(&mut chrome, &state);
+        save(&hover, &format!("{name}_hover.png"));
+        assert_ne!(
+            before,
+            at(&hover, tip_x, cell[1] - 6.0),
+            "{name}: hover changes it"
+        );
+        assert!(
+            close(at(&hover, tip_x, cell[1] - 6.0), tok("MENU_BG")),
+            "{name}: tooltip under the button: {:?}",
+            at(&hover, tip_x, cell[1] - 6.0)
+        );
+        chrome.event(Input::PointerMove { x: 640.0, y: 500.0 });
+        if compact {
+            let r = chrome.frame().regions;
+            assert!((r.category[3] - r.category[1] - 44.0).abs() < 1e-9);
+            assert!(close(
+                at(&plain, 900.0, r.category[1] + 3.0),
+                tok("RIBBON_BG")
+            ));
+        }
+    }
+}

@@ -312,11 +312,14 @@ impl App {
                     minutes,
                     keep,
                     gizmo,
+                    compact,
+                    labels,
                 },
             ) => {
                 let m = self.apply_options(minutes, keep);
                 self.hud.cmd.message(m);
                 self.set_view_gizmo(gizmo);
+                self.set_layout_preset(compact, labels);
                 redraw()
             }
             (Some(Purpose::Options), Outcome::Keyboard) => self.keyboard_open(),
