@@ -1497,6 +1497,7 @@
       "native/pure_core/src/sweep_plan.rs",
       "native/pure_core/src/tangent_circle.rs",
       "native/automation_core/tests/document_settings_policy.rs",
+      "native/pure_core/src/soft_edit_surface.rs",
       "native/pure_core/src/taper.rs",
       "native/pure_core/src/tapered_smooth_corners.rs",
       "native/pure_core/src/text_annotation.rs",

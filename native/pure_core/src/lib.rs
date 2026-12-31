@@ -249,6 +249,7 @@ pub mod show_edges;
 pub mod simplify_crv;
 pub mod single_span;
 pub mod smash;
+pub mod soft_edit_surface;
 pub mod soft_move;
 pub mod solid_constraints;
 pub mod split_isocurve;

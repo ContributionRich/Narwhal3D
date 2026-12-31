@@ -480,6 +480,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetObjectName", "Assign a name to selected objects."),
     ("SetOrtho", "Turn ortho mode on, off, or toggle it."),
     ("SetPlanar", "Turn planar mode on, off, or toggle it."),
+    ("SoftEditSrf", "Move places on a surface to points; each move fades out smoothly along the surface."),
     ("EndBulge", "Reshape a curve near its end, keeping each end's position, tangent or curvature (Continuity1, Continuity2)."),
     ("SoftEditCrv", "Move a place on a curve to a point; the move fades out smoothly along the curve."),
     ("SoftMove", "Move a place on a curve or surface; the control points within a radius follow, less the farther they are."),

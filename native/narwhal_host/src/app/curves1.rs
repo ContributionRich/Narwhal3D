@@ -78,6 +78,9 @@ mod soft_move;
 // EndBulge (#1645): the same.
 #[path = "end_bulge.rs"]
 mod end_bulge;
+// SoftEditSrf (#1867): the same.
+#[path = "soft_edit_srf.rs"]
+mod soft_edit_srf;
 // Bend (#1437): a child module, so it shares this module's running-tool state.
 #[path = "bend.rs"]
 pub(in crate::app) mod bend;
@@ -357,6 +360,7 @@ pub(super) enum Kind {
     SoftEditCrv,
     SoftMove,
     EndBulge,
+    SoftEditSrf,
     CollapseMeshVertex,
     CollapseMeshEdge,
     CollapseMeshFace,
@@ -512,6 +516,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SoftEditCrv", Kind::SoftEditCrv),
     ("SoftMove", Kind::SoftMove),
     ("EndBulge", Kind::EndBulge),
+    ("SoftEditSrf", Kind::SoftEditSrf),
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
     ("CollapseMeshFace", Kind::CollapseMeshFace),
@@ -642,6 +647,8 @@ pub(super) struct Running {
     soft_move: soft_move::Session,
     /// EndBulge's option, edits so far and pick.
     end_bulge: end_bulge::Session,
+    /// SoftEditSrf's options, edits so far and pick.
+    soft_edit_srf: soft_edit_srf::Session,
     /// Bend's options.
     bend: bend::Session,
     /// OffsetMultiple's option, distance and sides.
@@ -1267,6 +1274,7 @@ impl Kind {
             Kind::SoftEditCrv if r.first.is_some() => r.soft_edit.options(),
             Kind::SoftMove if r.first.is_some() => r.soft_move.options(),
             Kind::EndBulge if r.first.is_some() => r.end_bulge.options(),
+            Kind::SoftEditSrf if r.first.is_some() => r.soft_edit_srf.options(),
             // MEASURED (help): Angle sets the bend amount, once the spine is drawn.
             Kind::Bend if r.first.is_some() => {
                 let mut out = r.bend.options();
@@ -1549,6 +1557,7 @@ impl Kind {
             Kind::SoftEditCrv => "Select curve to edit:",
             Kind::SoftMove => "Select curve or surface to edit:",
             Kind::EndBulge => "Select curve or surface to adjust near its end:",
+            Kind::SoftEditSrf => "Select surface to edit:",
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
@@ -1747,6 +1756,7 @@ impl Kind {
             || (self == Kind::SoftEditCrv && r.first.is_some())
             || (self == Kind::SoftMove && r.first.is_some())
             || (self == Kind::EndBulge && r.first.is_some())
+            || (self == Kind::SoftEditSrf && r.first.is_some())
             || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
             || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
@@ -1888,6 +1898,7 @@ impl App {
             soft_edit: Default::default(),
             soft_move: Default::default(),
             end_bulge: Default::default(),
+            soft_edit_srf: Default::default(),
             bend: Default::default(),
             taper: Default::default(),
             offsets: Default::default(),
@@ -1985,6 +1996,10 @@ impl App {
             Kind::EndBulge if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.end_bulge_begin(ids));
+            }
+            Kind::SoftEditSrf if ids.len() == 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.soft_edit_srf_begin(ids));
             }
             Kind::ModifyRadius if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2244,6 +2259,7 @@ impl App {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
             Some(r) if r.kind == Kind::EndBulge => self.end_bulge_wires(cursor),
+            Some(r) if r.kind == Kind::SoftEditSrf => self.soft_edit_srf_wires(cursor),
             Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.kind == Kind::InsertEditPoint => r.edit_points.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
@@ -2310,6 +2326,9 @@ impl App {
         }
         if r.kind == Kind::EndBulge && r.first.is_some() {
             return Some(prompt(self.end_bulge_prompt(), &r.kind.options(r)));
+        }
+        if r.kind == Kind::SoftEditSrf && r.first.is_some() {
+            return Some(prompt(self.soft_edit_srf_prompt(), &r.kind.options(r)));
         }
         if r.kind == Kind::ModifyRadius && r.first.is_some() {
             return Some(prompt(&self.modify_radius_prompt(), &r.kind.options(r)));
@@ -2543,6 +2562,12 @@ impl App {
                     .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
             });
         }
+        if r.kind == Kind::SoftEditSrf && r.first.is_some() && r.soft_edit_srf.wants_place() {
+            return match self.soft_edit_srf_place(x, y) {
+                Some(p) => self.curve_tool_point(p),
+                None => Changed::default(),
+            };
+        }
         if r.kind == Kind::EndBulge && r.first.is_some() && !r.end_bulge.picked() {
             // The press that picks the place may be held and dragged: the release
             // gives the new location (end_bulge_release).
@@ -2608,6 +2633,7 @@ impl App {
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
             || (r.kind == Kind::SoftMove && r.first.is_none())
             || (r.kind == Kind::EndBulge && r.first.is_none())
+            || (r.kind == Kind::SoftEditSrf && r.first.is_none())
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -2637,6 +2663,7 @@ impl App {
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::SoftMove => self.soft_move_point(q),
             Kind::EndBulge => self.end_bulge_point(q),
+            Kind::SoftEditSrf => self.soft_edit_srf_point(q),
             Kind::Face3D => self.face3d_point(q),
             Kind::PointCloud => self.point_cloud_point(q),
             Kind::Points => {
@@ -2958,6 +2985,7 @@ impl App {
             Kind::SoftEditCrv => self.soft_edit_begin(ids),
             Kind::SoftMove => self.soft_move_begin(ids),
             Kind::EndBulge => self.end_bulge_begin(ids),
+            Kind::SoftEditSrf => self.soft_edit_srf_begin(ids),
             Kind::OffsetMultiple => self.offsets_begin(ids),
             Kind::Ribbon => self.ribbon_begin(&ids),
             Kind::DevLoft => self.dev_loft_objects(&ids),
@@ -3199,6 +3227,7 @@ impl App {
                 Kind::PointCloud => self.point_cloud_remove_finish(),
                 Kind::PolylineOnMesh => self.polyline_on_mesh_finish(),
                 Kind::EndBulge => self.end_bulge_finish(),
+                Kind::SoftEditSrf => self.soft_edit_srf_finish(),
                 // "Press Enter when done": after a report Enter finishes.
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter | Kind::CurvatureCircle
                     if r.reported > 0 =>
@@ -3614,6 +3643,7 @@ impl App {
             (Kind::AlignProfiles, _) => {
                 self.curve_tool_say("AlignProfiles: SubCrv is not implemented yet".into(), false)
             }
+            (Kind::SoftEditSrf, _) => self.soft_edit_srf_set(opt, value),
             (Kind::EndBulge, _) => {
                 if let Err(e) = r.end_bulge.set(opt, value) {
                     return self.curve_tool_say(format!("EndBulge: {e}"), false);
