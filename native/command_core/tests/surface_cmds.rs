@@ -506,17 +506,14 @@ fn sweep2_steps_options_and_refusals_match_python() {
     assert_eq!(m, "Sweep2: sweeping through 2 cross-sections is not implemented yet -- one cross-section is. Nothing was created.");
     let (_, r, m) = run(
         CommandId::Sweep2,
-        &[
-            Input::Text("a"),
-            Input::Text("b"),
-            Input::Text("a"),
-            Input::Enter,
-        ],
+        &[Input::Text("a"), Input::Text("b"), Input::Text("a")],
     );
+    // A rail is never also a cross-section: the pick is refused at the prompt
+    // (owner bug 2026-12-30) and nothing is created.
     assert!(r.is_none());
-    assert_eq!(
-        m,
-        "Sweep2: no cross-section curve was selected. Nothing was created."
+    assert!(
+        m.contains("a was already selected for an earlier prompt"),
+        "{m}"
     );
 }
 

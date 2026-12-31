@@ -602,12 +602,18 @@ fn subcrv_selects_part_of_a_curve_as_input() {
 #[test]
 fn refusals_name_the_problem_and_change_nothing() {
     // OURS refusals, each by name (rule 4: never silently do something else).
-    // The same curve twice.
+    // The same curve twice: the second pick is refused at the prompt (owner bug
+    // 2026-12-30: a later pick never re-takes an earlier one) and the command waits.
     let (mut d, _reply) = Drive::new(CommandId::ArcBlend, &[]);
     d.line("Curve 1");
     let r = d.line("Curve 1");
-    assert_eq!(r.transition, Transition::Cancelled);
-    assert_eq!(r.message, "ArcBlend: select two DIFFERENT curves");
+    assert_eq!(r.transition, Transition::Prompt);
+    assert!(
+        r.message
+            .contains("Curve 1 was already selected for an earlier prompt"),
+        "{}",
+        r.message
+    );
     // Not a curve.
     let (ca, cb) = corner_curves();
     let (mut d, _reply) = Drive::new(CommandId::ArcBlend, &[]);

@@ -458,6 +458,23 @@ impl Runner {
         self.active.as_mut()?.session.pop_pending_multi()
     }
 
+    /// Object names an EARLIER selection step of the running command already took
+    /// (Sweep1's rail at its cross-section prompt, Boolean's first set at the second).
+    /// Empty unless the current step is itself a selection step (`Protocol::consumed_names`).
+    pub fn consumed_picks(&self) -> Vec<String> {
+        let Some(a) = self.active.as_ref() else {
+            return Vec::new();
+        };
+        let protocol = a.session.protocol();
+        if !matches!(
+            protocol.current_kind(),
+            Some(StepKind::Objects | StepKind::ObjectsMulti)
+        ) {
+            return Vec::new();
+        }
+        protocol.consumed_names()
+    }
+
     /// The kind of input the running command is prompting for.
     pub fn step_kind(&self) -> Option<StepKind> {
         self.active
