@@ -167,6 +167,7 @@ fn made(
         add,
         curves,
         report,
+        ..FaceEditMade::default()
     })
 }
 

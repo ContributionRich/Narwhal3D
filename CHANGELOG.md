@@ -4,6 +4,15 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
+- **Mesh precision:** document meshes keep double-precision vertices through moves, saves and reopening.
+- **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.
+- **Mesh collapse and weld:** CollapseMeshFace, CollapseMeshFacesByArea, CollapseMeshFacesByEdgeLength, CollapseMeshFacesByAspectRatio, Unweld, UnweldEdge and WeldEdge.
+- **Mesh splitting:** MeshBooleanSplit, SplitMeshWithCurve and MeshSelfIntersect.
+- **Selection commands:** SelConnectedMeshFaces, SelNakedMeshEdgePt, SelSelfIntersectingCrv, SelLeader, SelDimLinear, SelDimAngular, SelDimRadial and SelLinetype, under Edit > Select.
+- **Surface edge commands:** RemoveEdge, MergeAllEdges, ExtractPipedCurve and ConnectSrf (planar surfaces; curved surfaces are not implemented yet).
+- **Mesh boolean options:** DeleteInput (and WeldVertices Tolerance) can be typed at the selection prompt, and DeleteInput is remembered for the session for the mesh and planar booleans.
+- **ExtrudeCrvAlongCrv ToBoundary on curved paths** and **FilletSrf Extend=Yes on curved surfaces**, both exact through OCCT (an exact curved G2 blend is still not implemented).
 - **New mesh commands:** ExtractMeshPart separates the disjoint piece of a mesh under the picked face (DeleteInput); ExtractNonManifoldMeshEdges copies edges shared by three or more faces out as exact lines.
 - **InterpCrv StartTangent / EndTangent:** set the start and end direction of an interpolated curve from a direction point; the curve still passes exactly through every point.
 - **FilletEdge FromTwoPoints:** the distance between two picked points becomes the fillet radius, the same exact fillet as a typed radius.

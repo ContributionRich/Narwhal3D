@@ -876,7 +876,7 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             9 => "that edge does not separate two faces on one exact surface (only an edge between faces of the same plane or surface can be removed)",
             10 => "there are no edges to merge (only edges that continue each other exactly on the same faces merge)",
             5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
-            9 | 10 => "that face already has the natural boundary of its surface (or cannot be rebuilt on it)",
+            11 | 12 => "that face already has the natural boundary of its surface (or cannot be rebuilt on it)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
         }));
     }

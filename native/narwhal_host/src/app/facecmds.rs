@@ -87,6 +87,7 @@ impl FaceEditMade {
             add: Vec::new(),
             curves,
             report,
+            ..Self::default()
         }
     }
 

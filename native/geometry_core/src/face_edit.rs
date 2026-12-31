@@ -404,7 +404,7 @@ extern "C" {
     ) -> i32;
 }
 
-/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=16, see
+/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=19, see
 /// `cpp/face_edit.inc`). Returns the byte count (with `capacity == 0`: the size needed) or
 /// a negative core error.
 /// # Safety
