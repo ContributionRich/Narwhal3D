@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Patch (#1587): one exact NURBS surface fitted through the picked curves, point objects
-//! and the naked edges of picked surfaces, run by the host (`shape_cmds`) with the OCCT
+//! Patch (#1587): one exact NURBS surface fitted through the picked curves, point objects,
+//! mesh vertices (MEASURED help: "curves, meshes, point objects, and point clouds") and
+//! the naked edges of picked surfaces, run by the host (`shape_cmds`) with the OCCT
 //! plate fit (`GeomPlate_BuildPlateSurface`, geometry_core `patch_v1`) on an exact worker.
 //!
 //! A plate fit is APPROXIMATE by nature: the surface passes NEAR its inputs. The result
@@ -10,10 +11,14 @@
 //! Options: USpans / VSpans (exact cubic span counts of the result, 1..100),
 //! AdjustTangency (naked edges are tangency constraints to their surfaces), AutomaticTrim
 //! (trim to the outermost closed loop the curves/edges form). OURS (flagged): defaults
-//! 10 x 10 spans, AdjustTangency=No, AutomaticTrim=Yes; StartingSurface=Yes makes the
-//! LAST picked surface the starting surface (its edges are then not constraints).
-//! Stiffness has no OCCT plate counterpart: only its default 1 is accepted, any other value
-//! says "not implemented yet".
+//! 10 x 10 spans, AdjustTangency=No, AutomaticTrim=Yes, DeleteInput=No. StartingSurface=Yes
+//! asks for the starting surface on its own after Enter (MEASURED help: "Select starting
+//! surface"); DeleteInput=Yes deletes that starting surface with the new surface (MEASURED
+//! help: "The starting surface is deleted after the new surface is made").
+//! Stiffness (>= 1, MEASURED help: bigger is stiffer and more planar) is OURS mapping: a
+//! bending penalty on the fitted poles (geometry_core `patch_adapter`), the deviation then
+//! measured and reported as for every fit. Point clouds are not a host object type yet,
+//! so they cannot be picked; a mesh contributes its vertices as point constraints.
 use super::{App, Changed};
 use crate::document::Geometry;
 use serde_json::{json, Value};
@@ -25,6 +30,8 @@ pub(super) struct Sticky {
     pub tangency: bool,
     pub trim: bool,
     pub start: bool,
+    pub stiffness: f64,
+    pub delete: bool,
 }
 
 impl Default for Sticky {
@@ -35,6 +42,8 @@ impl Default for Sticky {
             tangency: false,
             trim: true,
             start: false,
+            stiffness: 1.0,
+            delete: false,
         }
     }
 }
@@ -49,19 +58,22 @@ fn yes(b: bool) -> &'static str {
 
 fn options(s: &Sticky) -> String {
     format!(
-        "( USpans={} VSpans={} Stiffness=1 AdjustTangency={} AutomaticTrim={} StartingSurface={} )",
+        "( USpans={} VSpans={} Stiffness={} AdjustTangency={} AutomaticTrim={} \
+         StartingSurface={} DeleteInput={} )",
         s.u,
         s.v,
+        narwhal_pure_core::coords_message::py_format_g(s.stiffness),
         yes(s.tangency),
         yes(s.trim),
-        yes(s.start)
+        yes(s.start),
+        yes(s.delete)
     )
 }
 
 pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
     if empty {
         format!(
-            "Select curves, points and surfaces to patch {}. Press Enter when done",
+            "Select curves, points, meshes and surfaces to patch {}. Press Enter when done",
             options(s)
         )
     } else {
@@ -98,11 +110,12 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
         "adjusttangency" => s.tangency = flag(s.tangency)?,
         "automatictrim" => s.trim = flag(s.trim)?,
         "startingsurface" => s.start = flag(s.start)?,
+        "deleteinput" => s.delete = flag(s.delete)?,
         "stiffness" => match v.as_deref().and_then(|t| t.parse::<f64>().ok()) {
-            Some(1.0) => {}
+            Some(x) if x.is_finite() && (1.0..=1e6).contains(&x) => s.stiffness = x,
             _ => {
                 return Err(format!(
-                    "Patch: {word}: not implemented yet (only Stiffness=1)"
+                    "Patch: {word}: Stiffness must be a number 1..1000000"
                 ))
             }
         },
@@ -187,9 +200,46 @@ pub(super) fn message(r: &[f64; 8], has_curves: bool, has_points: bool, has_edge
     msg
 }
 
+/// The StartingSurface=Yes step's prompt.
+pub(super) const START_PROMPT: &str = "Select the starting surface";
+
 impl App {
-    /// Fits the patch through `names` (the plate fit runs on the exact worker).
-    pub(super) fn patch_run(&mut self, names: Vec<String>) -> Changed {
+    /// The starting-surface step typed: an object's name picks it; Enter cancels.
+    pub(super) fn patch_start_typed(&mut self, word: &str) -> Changed {
+        if word.is_empty() {
+            return self
+                .shapec_hole_end("Patch: no starting surface picked. Nothing was changed.".into());
+        }
+        let found = self.scene.doc.objects.iter().any(|o| o.id_string() == word);
+        let picked = self
+            .shapec
+            .as_ref()
+            .map(|r| r.picked.clone())
+            .unwrap_or_default();
+        if !found || picked.iter().any(|p| p == word) {
+            self.hud.cmd.message(format!(
+                "Patch: {word}: pick a surface that is not an input"
+            ));
+            self.shapec_ask();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        self.patch_run(picked, Some(word.to_string()))
+    }
+
+    /// The exact (BinTools) shape of a surface object.
+    fn patch_shape(&self, id: [u8; 16]) -> Result<Vec<u8>, String> {
+        let a = self.history.authority.as_ref().ok_or("no document")?;
+        (a.doc.exact_shape_of(narwhal_host_document::Id(id)))
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("has no exact shape: {}", e.message().trim()))
+    }
+
+    /// Fits the patch through `names` (the plate fit runs on the exact worker), deformed
+    /// from `start` when given.
+    pub(super) fn patch_run(&mut self, names: Vec<String>, start: Option<String>) -> Changed {
         let what = "Patch";
         let s = self.shapec_sticky.patch.clone();
         let (mut curves, mut points, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
@@ -202,7 +252,8 @@ impl App {
             match &o.geometry {
                 Geometry::Curve(c) => curves.push(super::curve_profile(c)),
                 Geometry::Point(p) => points.push(json!(p)),
-                Geometry::Solid(src) => match crate::exact::brep_bytes(src) {
+                Geometry::Mesh { vertices, .. } => points.extend(vertices.iter().map(|p| json!(p))),
+                Geometry::Solid(_) | Geometry::Brep { .. } => match self.patch_shape(o.id) {
                     Ok(b) => surfaces.push(super::intersect::native_master_recipe(&b)),
                     Err(e) => {
                         return self
@@ -211,23 +262,37 @@ impl App {
                 },
                 _ => {
                     return self.shapec_hole_end(format!(
-                        "{what}: only curves, points and surfaces can be patched ({n}). \
+                        "{what}: only curves, points, meshes and surfaces can be patched ({n}). \
                          Nothing was changed."
                     ))
                 }
             }
         }
-        let start = if s.start {
-            match surfaces.pop() {
-                Some(x) => x,
-                None => {
+        let mut remove = Vec::new();
+        let start = match &start {
+            None => Value::Null,
+            Some(n) => {
+                let o = self.scene.doc.objects.iter().find(|o| o.id_string() == *n);
+                let Some(o) =
+                    o.filter(|o| matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }))
+                else {
                     return self.shapec_hole_end(format!(
-                        "{what}: StartingSurface=Yes needs a picked surface. Nothing was changed."
-                    ))
+                        "{what}: the starting surface ({n}) must be a surface. Nothing was changed."
+                    ));
+                };
+                match self.patch_shape(o.id) {
+                    Ok(b) => {
+                        if s.delete {
+                            remove.push(n.clone());
+                        }
+                        super::intersect::native_master_recipe(&b)
+                    }
+                    Err(e) => {
+                        return self
+                            .shapec_hole_end(format!("{what}: {n}: {e}. Nothing was changed."))
+                    }
                 }
             }
-        } else {
-            Value::Null
         };
         if curves.is_empty() && surfaces.is_empty() && points.len() < 3 {
             return self.shapec_hole_end(format!(
@@ -242,7 +307,7 @@ impl App {
         );
         let input = json!({"curves": curves, "points": points, "surfaces": surfaces,
             "start": start, "spans_u": s.u, "spans_v": s.v, "tangency": s.tangency,
-            "trim": s.trim, "tol": tol});
+            "trim": s.trim, "tol": tol, "stiffness": s.stiffness});
         self.shapec_set_target(names[0].clone());
         let color = color.unwrap_or(crate::edit::DEFAULT_COLOR);
         let build: super::boolean_bg::Build = Box::new(move || {
@@ -251,7 +316,7 @@ impl App {
             let face = super::intersect::native_master_recipe(&bytes);
             Ok(super::boolean_bg::Built {
                 made: vec![super::exact_solid(what, face)?],
-                remove: Vec::new(),
+                remove,
                 color,
                 extra: None,
                 suffix: Some(message(&report, hc, hp, he)),
@@ -263,6 +328,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "exact")]
     use super::super::tests::{app, typed};
     use super::*;
     #[cfg(feature = "exact")]
@@ -276,10 +342,19 @@ mod tests {
         option("AdjustTangency", &mut s).unwrap();
         option("AutomaticTrim=No", &mut s).unwrap();
         option("Stiffness=1", &mut s).unwrap();
+        option("Stiffness=250", &mut s).unwrap();
+        option("DeleteInput", &mut s).unwrap();
         assert_eq!((s.u, s.v, s.tangency, s.trim), (4, 7, true, false));
-        assert!(option("Stiffness=3", &mut s)
+        assert_eq!((s.stiffness, s.delete), (250.0, true));
+        assert!(
+            prompt(&s, false).contains("Stiffness=250 "),
+            "{}",
+            prompt(&s, false)
+        );
+        assert!(option("Stiffness=0.5", &mut s)
             .unwrap_err()
-            .contains("not implemented yet"));
+            .contains("Stiffness must be"));
+        assert_eq!(s.stiffness, 250.0);
         assert!(option("USpans=0", &mut s).is_err());
         assert!(option("PointSpacing=1", &mut s)
             .unwrap_err()
@@ -302,6 +377,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "exact")]
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
     }
@@ -375,30 +451,119 @@ mod tests {
         );
     }
 
+    /// Stiffness reaches the fit: the saddle's raised centre point (1.5 off the boundary's
+    /// bilinear surface) is met at Stiffness=1 and left well behind at Stiffness=5000.
+    #[cfg(feature = "exact")]
     #[test]
-    fn a_mesh_is_refused_and_nothing_changes() {
+    fn stiffness_reaches_the_surface() {
+        let gap = |stiffness: &str| {
+            let mut a = app();
+            saddle(&mut a);
+            typed(&mut a, &format!("Patch\nStiffness={stiffness}\n\n"));
+            let Geometry::Solid(s) = &a.scene.doc.objects[5].geometry else {
+                panic!("{:?}", a.hud.cmd.transcript())
+            };
+            let bytes = crate::exact::brep_bytes(s).unwrap();
+            let p = [5.0, 5.0, 4.0];
+            let f = crate::exact::nearest_face_frame(&bytes, p)
+                .unwrap()
+                .unwrap();
+            ((f[0][0] - p[0]).powi(2) + (f[0][1] - p[1]).powi(2) + (f[0][2] - p[2]).powi(2)).sqrt()
+        };
+        let (soft, stiff) = (gap("1"), gap("5000"));
+        assert!(soft < 1e-2, "{soft}");
+        assert!(stiff > 0.1, "{stiff}");
+    }
+
+    /// A mesh's vertices are point constraints: the patch passes near the raised centre
+    /// vertex, ONE Undo record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_mesh_is_patched_through_its_vertices() {
         let mut a = app();
         a.ensure_authority().unwrap();
         a.history
             .add(
                 &mut a.scene.doc,
                 Geometry::Mesh {
-                    vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                    triangles: vec![[0, 1, 2]],
+                    vertices: vec![
+                        [0.0, 0.0, 0.0],
+                        [10.0, 0.0, 0.0],
+                        [10.0, 10.0, 0.0],
+                        [0.0, 10.0, 0.0],
+                        [5.0, 5.0, 2.0],
+                    ],
+                    triangles: vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
                 },
             )
             .unwrap();
         a.sync();
         a.scene.selected = vec![0];
         let n = undos(&a);
-        typed(&mut a, "Patch\n\n");
+        typed(
+            &mut a, "Patch
+
+",
+        );
         let t = a.hud.cmd.transcript();
         assert!(
             t.iter()
-                .any(|l| l.contains("only curves, points and surfaces")),
+                .any(|l| l.starts_with("Patch: 1 surface created") && l.contains("of the points")),
             "{t:?}"
         );
-        assert_eq!(undos(&a), n);
-        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(undos(&a), n + 1);
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let Geometry::Solid(s) = &a.scene.doc.objects[1].geometry else {
+            panic!()
+        };
+        let bytes = crate::exact::brep_bytes(s).unwrap();
+        let p = [5.0, 5.0, 2.0];
+        let f = crate::exact::nearest_face_frame(&bytes, p)
+            .unwrap()
+            .unwrap();
+        let d =
+            ((f[0][0] - p[0]).powi(2) + (f[0][1] - p[1]).powi(2) + (f[0][2] - p[2]).powi(2)).sqrt();
+        assert!(d < 1e-2, "the raised vertex is {d} from the patch");
+    }
+
+    /// StartingSurface=Yes asks for the starting surface on its own; DeleteInput=Yes
+    /// deletes it with the new patch in ONE Undo record (No keeps it).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn starting_surface_is_picked_and_deleted_on_request() {
+        for delete in [true, false] {
+            let mut a = app();
+            saddle(&mut a);
+            typed(&mut a, "Plane\n0,0,1\n10,10,1\n");
+            assert_eq!(a.scene.doc.objects.len(), 6);
+            let start = a.scene.doc.objects[5].id_string();
+            a.scene.selected = (0..5).collect();
+            let n = undos(&a);
+            let d = if delete { "Yes" } else { "No" };
+            typed(
+                &mut a,
+                &format!("Patch\nStartingSurface=Yes\nDeleteInput={d}\n\n"),
+            );
+            let prompt = a.ask_prompt.clone();
+            assert_eq!(
+                prompt.as_deref(),
+                Some(START_PROMPT),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            typed(&mut a, &format!("{start}\n"));
+            let t = a.hud.cmd.transcript();
+            assert!(
+                t.iter().any(|l| l.starts_with("Patch: 1 surface created")),
+                "{t:?}"
+            );
+            assert_eq!(undos(&a), n + 1);
+            let kept = a.scene.doc.objects.iter().any(|o| o.id_string() == start);
+            assert_eq!(kept, !delete, "DeleteInput={d}");
+            assert_eq!(a.scene.doc.objects.len(), if delete { 6 } else { 7 });
+            typed(&mut a, "Undo\n");
+            assert!(a.scene.doc.objects.iter().any(|o| o.id_string() == start));
+            assert_eq!(a.scene.doc.objects.len(), 6);
+        }
     }
 }

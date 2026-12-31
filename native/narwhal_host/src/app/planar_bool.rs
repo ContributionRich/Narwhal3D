@@ -4,7 +4,13 @@
 //! `narwhal_pure_core::curve_regions` (CurveBoolean's arrangement); the region choice is
 //! `Regions::planar`. Every result is built from exact sub-curves of the inputs.
 //!
-//! OURS: the prompts, DeleteInput=Yes by default, new curves on the current layer.
+//! Planar surfaces (MEASURED help: "closed planar curves or surfaces"): a one-face PLANE
+//! surface takes part through its exact border (its naked edges joined); the results are
+//! then exact planar faces (PlanarSrf's, nested outlines are holes). A surface with holes,
+//! a non-planar or multi-face surface, and a mix of curves and surfaces are refused by name.
+//! The results take the FIRST input's attributes (layer, colour, name...; MEASURED help).
+//!
+//! OURS: the prompts, DeleteInput=Yes by default.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_host_document as hd;
@@ -67,6 +73,30 @@ impl Session {
     }
 }
 
+/// The exact border of a one-face planar surface, joined into one closed curve.
+fn planar_border(src: &crate::exact::Source, tolerance: f64) -> Result<NurbsCurve, String> {
+    let i = crate::exact::inspect_brep(&crate::exact::brep_bytes(src)?)?;
+    if i.face_count != 1 || i.kinds[0] != 1 {
+        return Err("is not a planar surface (one plane face)".into());
+    }
+    let naked = crate::exact::naked_edge_ids(src)?;
+    let edges: Vec<NurbsCurve> = crate::exact::edge_curves_indexed(src)?
+        .into_iter()
+        .filter(|(id, _)| naked.contains(id))
+        .map(|(_, c)| c)
+        .collect();
+    let mut borders = super::effects_curves::join_chains(&edges, tolerance)?;
+    if borders.len() != 1 {
+        return Err(
+            "has holes: planar booleans of surfaces with holes are not implemented yet".into(),
+        );
+    }
+    match borders.remove(0).parts().0 {
+        Geometry::Curve(c) => Ok(c),
+        _ => Err("has a border that is not a curve".into()),
+    }
+}
+
 impl App {
     /// An object step answered: the first set is kept, or the boolean runs.
     pub(super) fn planar_bool_objects(&mut self, op: Planar, ids: &[hd::Id]) -> Changed {
@@ -84,11 +114,12 @@ impl App {
         let done = self.planar_bool_run(op, &first, &rest, s.delete_input);
         let nm = name(op);
         match done {
-            Ok(n) => {
+            Ok((n, srf)) => {
+                let kind = if srf { "surface" } else { "curve" };
                 let what = if n == 1 {
-                    "1 curve".into()
+                    format!("1 {kind}")
                 } else {
-                    format!("{n} curves")
+                    format!("{n} {kind}s")
                 };
                 self.curve_tool_end(format!("{nm}: added {what}"), true)
             }
@@ -102,10 +133,11 @@ impl App {
         first: &[hd::Id],
         rest: &[hd::Id],
         delete_input: bool,
-    ) -> Result<usize, String> {
+    ) -> Result<(usize, bool), String> {
         let mut inputs: Vec<hd::Id> = Vec::new();
         let (mut names, mut curves) = (Vec::new(), Vec::new());
-        let mut first_count = 0;
+        let (mut first_count, mut surfaces, mut lines) = (0, 0, 0);
+        let tolerance = self.model_tolerance();
         for (set, ids) in [first, rest].into_iter().enumerate() {
             for id in ids {
                 let name = self.label_of(*id);
@@ -115,8 +147,20 @@ impl App {
                     }
                     continue;
                 }
-                let Some(Geometry::Curve(c)) = self.geometry_of(*id) else {
-                    return Err(format!("'{name}' is not a curve"));
+                let c = match self.geometry_of(*id) {
+                    Some(Geometry::Curve(c)) => {
+                        lines += 1;
+                        c
+                    }
+                    Some(Geometry::Solid(_) | Geometry::Brep { .. }) => {
+                        surfaces += 1;
+                        let a = self.history.authority.as_ref().ok_or("no document")?;
+                        let bytes = (a.doc.exact_shape_of(*id))
+                            .map_err(|e| format!("'{name}' has no exact shape: {}", e.message()))?;
+                        let src = crate::exact::Source::Master(bytes.to_vec());
+                        planar_border(&src, tolerance).map_err(|e| format!("'{name}' {e}"))?
+                    }
+                    _ => return Err(format!("'{name}' is not a curve or a planar surface")),
                 };
                 inputs.push(*id);
                 names.push(name);
@@ -131,6 +175,9 @@ impl App {
                 first_count = inputs.len();
             }
         }
+        if surfaces > 0 && lines > 0 {
+            return Err("a mix of curves and surfaces is not implemented yet".into());
+        }
         match op {
             Planar::Union if inputs.len() < 2 => return Err("select two or more curves".into()),
             _ if inputs.is_empty() || first_count == 0 => {
@@ -141,7 +188,6 @@ impl App {
             }
             _ => {}
         }
-        let tolerance = self.model_tolerance();
         if let Some(k) = curves.iter().position(|c| !c.is_closed(tolerance)) {
             return Err(format!("'{}' is not closed", names[k]));
         }
@@ -176,16 +222,92 @@ impl App {
                     rational: c.rational,
                 })
                 .collect();
-            made.push((super::effects_curves::joined(&parts)?, None));
+            made.push(super::effects_curves::joined(&parts)?);
         }
-        let mut remove = Vec::new();
-        for id in inputs.iter().filter(|_| delete_input) {
-            let name = self.display_name(*id);
-            remove.push(name.ok_or("a selected curve is not in the document any more")?);
-        }
+        let remove: Vec<hd::Id> = if delete_input {
+            inputs.clone()
+        } else {
+            Vec::new()
+        };
         let n = made.len();
-        self.commit_exact_layered(name(op), &remove, made)?;
-        Ok(n)
+        let solids = if surfaces > 0 {
+            // The kept outlines as PlanarSrf's exact faces (an outline inside another is
+            // its hole).
+            let mut picked = std::collections::HashMap::new();
+            let mut keys = Vec::new();
+            for (k, m) in made.into_iter().enumerate() {
+                let Geometry::Curve(c) = m.parts().0 else {
+                    return Err("an outline that is not a curve".into());
+                };
+                keys.push(format!("outline {k}"));
+                picked.insert(format!("outline {k}"), c);
+            }
+            made = Vec::new();
+            let (faces, _) =
+                super::effects_surfaces::planar_srf_faces(&self.scene.doc, &keys, &picked)?;
+            faces
+        } else {
+            Vec::new()
+        };
+        let n = if surfaces > 0 { solids.len() } else { n };
+        self.planar_bool_commit(name(op), &remove, made, solids, inputs[0])?;
+        Ok((n, surfaces > 0))
+    }
+
+    /// `made` curves and `solids` added with `like`'s attributes and `remove` deleted, as
+    /// ONE Undo record named `label`.
+    fn planar_bool_commit(
+        &mut self,
+        label: &str,
+        remove: &[hd::Id],
+        made: Vec<super::effects_curves::Made>,
+        solids: Vec<Geometry>,
+        like: hd::Id,
+    ) -> Result<(), String> {
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let attrs = a
+            .doc
+            .object(like)
+            .ok_or("a selected object is not in the document any more")?
+            .attributes
+            .clone();
+        let mut objects = Vec::new();
+        for m in made {
+            let mut o = (a.doc.new_object(m.parts().1, attrs.layer))
+                .map_err(|e| e.message().to_string())?;
+            o.attributes = attrs.clone();
+            objects.push(o);
+        }
+        for g in solids {
+            let Geometry::Solid(src) = g else {
+                return Err("a result that is not a surface".into());
+            };
+            let mut o = a.master_object(&src, attrs.layer)?;
+            o.attributes = attrs.clone();
+            objects.push(o);
+        }
+        let mut tx = a.doc.begin(label);
+        let done = (|| {
+            for id in remove {
+                tx.delete_object(*id)?;
+            }
+            for o in objects {
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(())
     }
 
     fn planar_bool_session(&mut self) -> &mut Session {
@@ -387,5 +509,126 @@ mod tests {
         let t = format!("{}\n", ids(&a, 1, 2));
         typed(&mut a, &t);
         assert!((area(&curve(&a, 0)) - 3.0).abs() < 1e-12, "{}", last(&a));
+    }
+
+    fn named(a: &mut App, k: usize, name: &str) {
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let mut o = auth.doc.object(id).unwrap().clone();
+        o.attributes.name = name.into();
+        o.attributes.color_source = 1;
+        o.attributes.color = [10, 20, 30, 255];
+        let mut tx = auth.doc.begin("name");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        a.history.refresh(&mut a.scene.doc).unwrap();
+    }
+
+    fn attrs(a: &App, k: usize) -> hd::Attributes {
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        a.history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .attributes
+            .clone()
+    }
+
+    /// The exact border of the surface `k` (a one-face plane).
+    #[cfg(feature = "exact")]
+    fn border(a: &App, k: usize) -> Result<NurbsCurve, String> {
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let auth = a.history.authority.as_ref().unwrap();
+        let bytes = auth.doc.exact_shape_of(id).unwrap().to_vec();
+        planar_border(&crate::exact::Source::Master(bytes), 1e-6)
+    }
+
+    /// MEASURED help: closed planar curves OR SURFACES. Two planar squares: the
+    /// difference is ONE exact planar face whose border encloses area 3, the
+    /// intersection one of area 1; a contained cutter leaves a face with a hole; a
+    /// surface with holes, and a mix of curves and surfaces, are refused by name.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn planar_booleans_of_planar_surfaces_make_exact_planar_faces() {
+        let planes = "Plane\n0,0,0\n2,2,0\nPlane\n1,1,0\n3,3,0\n";
+        for (op, want) in [("PlanarDifference", 3.0), ("PlanarIntersection", 1.0)] {
+            let mut a = drawn(planes);
+            let n = steps(&a);
+            let t = format!("{op}\n{}\n{}\n", ids(&a, 0, 1), ids(&a, 1, 2));
+            typed(&mut a, &t);
+            assert_eq!(last(&a), format!("{op}: added 1 surface"));
+            assert_eq!(a.scene.doc.objects.len(), 1, "inputs deleted");
+            assert_eq!(steps(&a), n + 1);
+            let id = hd::Id(a.scene.doc.objects[0].id);
+            let bytes = (a.history.authority.as_ref().unwrap().doc.exact_shape_of(id)).unwrap();
+            let i = crate::exact::inspect_brep(&bytes).unwrap();
+            assert_eq!((i.face_count, i.kinds[0]), (1, 1), "one exact plane face");
+            let b = border(&a, 0).unwrap();
+            assert!((area(&b) - want).abs() < 1e-9, "{op}: {}", area(&b));
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 2);
+        }
+        // A contained cutter: one face with a hole, which is then refused as an input.
+        let mut a = drawn("Plane\n0,0,0\n4,4,0\nPlane\n1,1,0\n3,3,0\nPlane\n5,0,0\n6,1,0\n");
+        let t = format!("PlanarDifference\n{}\n{}\n", ids(&a, 0, 1), ids(&a, 1, 2));
+        typed(&mut a, &t);
+        assert_eq!(last(&a), "PlanarDifference: added 1 surface");
+        let k = a.scene.doc.objects.len() - 1;
+        assert!(border(&a, k).unwrap_err().contains("has holes"));
+        let (n, before) = (steps(&a), all(&a));
+        let t = format!(
+            "PlanarIntersection\n{}\n{}\n",
+            ids(&a, k, k + 1),
+            ids(&a, 0, 1)
+        );
+        typed(&mut a, &t);
+        assert!(last(&a).contains("has holes"), "{}", last(&a));
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert_eq!((steps(&a), all(&a)), (n, before));
+        // A curve and a surface together.
+        let mut a = drawn("Plane\n0,0,0\n2,2,0\nRectangle\n1,1,0\n3,3,0\n");
+        let (n, before) = (steps(&a), all(&a));
+        let t = format!("PlanarDifference\n{}\n{}\n", ids(&a, 0, 1), ids(&a, 1, 2));
+        typed(&mut a, &t);
+        assert!(
+            last(&a).contains("mix of curves and surfaces"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!((steps(&a), all(&a)), (n, before));
+    }
+
+    /// MEASURED help: the result takes the FIRST object's attributes (here its name and
+    /// colour), for curves and for surfaces.
+    #[test]
+    fn the_result_takes_the_first_objects_attributes() {
+        let mut a = drawn(SQUARES);
+        named(&mut a, 0, "first");
+        let want = attrs(&a, 0);
+        let t = format!("PlanarIntersection\n{}\n{}\n", ids(&a, 0, 1), ids(&a, 1, 2));
+        typed(&mut a, &t);
+        assert_eq!(last(&a), "PlanarIntersection: added 1 curve");
+        let got = attrs(&a, 0);
+        assert_eq!(
+            (got.name.as_str(), got.color, got.color_source, got.layer),
+            (
+                want.name.as_str(),
+                want.color,
+                want.color_source,
+                want.layer
+            )
+        );
+        #[cfg(feature = "exact")]
+        {
+            let mut a = drawn("Plane\n0,0,0\n2,2,0\nPlane\n1,1,0\n3,3,0\n");
+            named(&mut a, 0, "first");
+            let t = format!("PlanarDifference\n{}\n{}\n", ids(&a, 0, 1), ids(&a, 1, 2));
+            typed(&mut a, &t);
+            let got = attrs(&a, 0);
+            assert_eq!((got.name.as_str(), got.color), ("first", [10, 20, 30, 255]));
+        }
     }
 }

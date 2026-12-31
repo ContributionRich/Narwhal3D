@@ -4,6 +4,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **PlanarDifference / PlanarIntersection:** now work on planar surfaces as well as closed curves, giving exact planar faces; results take the first object's layer, colour and other attributes. Surfaces with holes and curve/surface mixes are refused by name.
+- **Patch:** meshes are patched through their vertices; `StartingSurface=Yes` asks for the starting surface on its own and `DeleteInput=Yes` deletes it; `Stiffness` accepts values above 1 (stiffer, flatter), with the deviation still reported.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **Draw order:** BringToFront, SendToBack, BringForward, SendBackward and ClearDrawOrder for curves, hatches and annotations; the order is saved with the file.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.
