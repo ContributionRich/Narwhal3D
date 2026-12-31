@@ -662,6 +662,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Dimension", "", "hatchscale", "Hatch Scale"),
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),
     ("View", "Camera and Viewports", "shadeselected", "Shade Selected Objects Only"),
+    ("View", "Camera and Viewports", "showzbuffer", "Show Z-Buffer"),
     ("Edit", "Select", "selboundary", "Select with Boundary Curve"),
     ("Dimension", "", "convertdots", "Convert Dots"),
     ("Drafting", "", "matchannotation", "Match Annotation"),

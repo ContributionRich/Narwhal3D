@@ -17,6 +17,7 @@ pub mod camera;
 pub mod clip;
 pub mod cmdline;
 pub mod commands;
+mod depth_image;
 pub mod document;
 pub mod draft;
 pub mod edit;
@@ -196,9 +197,24 @@ pub struct View {
     /// AutoAlignCPlane (#1801): this pane's own construction plane, while the selected
     /// object's is shown.
     pub auto_cplane: Option<app::auto_cplane::Over>,
+    /// ShowZBuffer (#1863): this pane shows its depth buffer as greys (display only).
+    pub z_buffer: bool,
 }
 
 impl View {
+    /// What the pane's pixels depend on besides the document and the frame size.
+    fn picture_key(&self) -> String {
+        format!(
+            "{:?}{:?}{:?}{}{}{}",
+            self.camera,
+            self.pane_mode(),
+            self.grid_render(),
+            self.flat,
+            self.shade_selected,
+            self.z_buffer
+        )
+    }
+
     /// What the renderer draws this view in.
     pub fn pane_mode(&self) -> render::PaneMode {
         render::PaneMode {
@@ -356,6 +372,7 @@ impl Scene {
                 flat: false,
                 shade_selected: false,
                 auto_cplane: None,
+                z_buffer: false,
             })
             .collect();
         let mut scene = Self {
@@ -732,6 +749,7 @@ impl Scene {
                     flat: false,
                     shade_selected: false,
                     auto_cplane: None,
+                    z_buffer: false,
                 }
             })
             .collect();
@@ -771,6 +789,7 @@ impl Scene {
                 flat: false,
                 shade_selected: false,
                 auto_cplane: None,
+                z_buffer: false,
             })
             .collect();
         self.rects = rects;
@@ -816,6 +835,7 @@ impl Scene {
                     flat: false,
                     shade_selected: false,
                     auto_cplane: None,
+                    z_buffer: false,
                 }
             })
             .collect();
@@ -1204,6 +1224,7 @@ impl Scene {
             renderer.flat_shade.set(v.flat);
             self.view_extras(renderer, k);
             renderer.shade_selected.set(v.shade_selected);
+            renderer.z_buffer.set(v.z_buffer);
             renderer.draw_view_grid(
                 dev,
                 &v.camera,
@@ -1242,6 +1263,7 @@ impl Scene {
             renderer.flat_shade.set(v.flat);
             self.view_extras(renderer, k);
             renderer.shade_selected.set(v.shade_selected);
+            renderer.z_buffer.set(v.z_buffer);
             renderer.redraw_view_grid(
                 dev,
                 &v.camera,
@@ -1263,11 +1285,7 @@ impl Scene {
             .map(|k| {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 let v = &self.views[k];
-                (
-                    k,
-                    format!("{:?}{:?}{:?}", v.camera, v.pane_mode(), v.grid_render()),
-                )
-                    .hash(&mut h);
+                (k, v.picture_key()).hash(&mut h);
                 h.finish()
             })
             .collect()
@@ -1282,7 +1300,7 @@ impl Scene {
         (generation, width, height).hash(&mut h);
         for k in self.visible_views() {
             let v = &self.views[k];
-            format!("{:?}{:?}{:?}", v.camera, v.pane_mode(), v.grid_render()).hash(&mut h);
+            v.picture_key().hash(&mut h);
         }
         h.finish()
     }
@@ -1367,6 +1385,7 @@ impl Scene {
         self.upload(graphics, &mut renderer);
         renderer.flat_shade.set(v.flat);
         renderer.shade_selected.set(v.shade_selected);
+        renderer.z_buffer.set(v.z_buffer);
         let t = render::Offscreen::new(graphics, width, height);
         self.view_extras(&renderer, k);
         let mut drawn = Vec::with_capacity(backdrops.len());
@@ -1415,6 +1434,7 @@ impl Scene {
         self.upload(gpu, &mut renderer);
         renderer.flat_shade.set(v.flat);
         renderer.shade_selected.set(v.shade_selected);
+        renderer.z_buffer.set(v.z_buffer);
         let t = render::Offscreen::new(gpu, w, h);
         self.view_extras(&renderer, k);
         renderer.draw_view_grid(

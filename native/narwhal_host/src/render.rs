@@ -32,7 +32,7 @@ pub fn viewport_format(gpu: &Gpu) -> wgpu::TextureFormat {
 /// The 2D chrome's format: the same texels viewed without sRGB encoding (its colours
 /// are already display values).
 pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// OURS: multisample anti-aliasing of the viewport (edges and silhouettes), resolved
 /// into the target. 4 is the count every wgpu backend supports for these formats.
 pub const SAMPLES: u32 = 4;
@@ -1334,6 +1334,9 @@ pub struct Renderer {
     /// Draw over this grey (0 black, 1 white) instead of the pane's background, paper and
     /// grid (a capture with a transparent background).
     pub backdrop: std::cell::Cell<Option<f64>>,
+    /// ShowZBuffer (#1863): the next pane drawn shows its depth buffer as greys.
+    pub z_buffer: std::cell::Cell<bool>,
+    depth_image: std::cell::OnceCell<crate::depth_image::DepthImage>,
 }
 
 const IDENTITY_COLS: [f32; 16] = [
@@ -2030,6 +2033,8 @@ impl Renderer {
             flat_shade: Default::default(),
             shade_selected: Default::default(),
             backdrop: Default::default(),
+            z_buffer: Default::default(),
+            depth_image: Default::default(),
         }
     }
 
@@ -2942,7 +2947,12 @@ impl Renderer {
                             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
                             d.map(|v| v / l)
                         };
-                        let lift = if silhouette { lift } else { 0.0 };
+                        // A depth picture shows where the edge is, not the lift.
+                        let lift = if silhouette && !self.z_buffer.get() {
+                            lift
+                        } else {
+                            0.0
+                        };
                         v.push(Vertex {
                             pos: [0, 1, 2].map(|k| p[k] + d[k] * lift),
                             normal: [0.0; 3],
@@ -3002,6 +3012,16 @@ impl Renderer {
         let silhouettes: Vec<(bool, Option<Buffer>)> = RimPass::of(&parts)
             .iter()
             .map(|pass| {
+                // ShowZBuffer: at their own depth, without the selection's lift, so not
+                // the kept ones.
+                if self.z_buffer.get() {
+                    let built = self.silhouette_groups_for(pass).and_then(|mut groups| {
+                        groups.iter_mut().for_each(|g| g.4 = false);
+                        let (eye, f) = self.silhouette_eye(cam);
+                        Self::upload(gpu, &silhouette_vertices(&groups, eye, f, cam.parallel))
+                    });
+                    return (pass.through, built);
+                }
                 let (key, sig) = self.silhouette_slot(cam, pane, pass);
                 let buffer = self.cached_silhouette(&key, &sig).unwrap_or_else(|| {
                     let built = self.silhouette_groups_for(pass).and_then(|groups| {
@@ -3365,6 +3385,20 @@ impl Renderer {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
+        }
+        if self.z_buffer.get() {
+            let pane = crate::depth_image::DepthPane {
+                rect: [
+                    cam.x0.max(0.0) as u32,
+                    cam.y0.max(0.0) as u32,
+                    (cam.width as u32).max(1),
+                    (cam.height as u32).max(1),
+                ],
+                clip: (!cam.parallel).then(|| cam.clip()),
+            };
+            self.depth_image
+                .get_or_init(|| crate::depth_image::DepthImage::new(gpu, self.format))
+                .paint(gpu, &mut enc, pane, color_view, resolve, depth_view);
         }
         gpu.queue.submit([enc.finish()]);
     }

@@ -176,6 +176,8 @@ mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
 mod selection_filter;
+#[cfg(test)]
+mod show_z_buffer_tests;
 mod solid_edits;
 mod step_geom;
 mod symmetry;
@@ -1553,6 +1555,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LockViewport",
     "FlatShade",
     "ShadeSelected",
+    "ShowZBuffer",
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
@@ -2204,6 +2207,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "clearallmeshes",
     "flatshade",
     "shadeselected",
+    "showzbuffer",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
@@ -5146,6 +5150,10 @@ impl App {
             if v.locked {
                 // LockViewport (#1527): the title says so.
                 slot.1.push_str(" (Locked)");
+            }
+            if v.z_buffer {
+                // ShowZBuffer (#1863): so do the greys.
+                slot.1.push_str(" (Z-Buffer)");
             }
         }
         marks.maximized = self.scene.maximized;

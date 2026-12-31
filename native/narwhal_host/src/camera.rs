@@ -412,7 +412,8 @@ impl Camera {
         (dx, dy, (r - l).max(b - t).max(1.0))
     }
 
-    fn clip(&self) -> (f64, f64) {
+    /// The near and far distances of a perspective view.
+    pub(crate) fn clip(&self) -> (f64, f64) {
         (self.distance * 1e-3, self.distance * 1e3)
     }
 

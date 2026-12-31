@@ -572,6 +572,7 @@ view +Line1;LayerBook;Next;
 view LockViewport
 view FlatShade
 view ShadeSelected
+view ShowZBuffer
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;
