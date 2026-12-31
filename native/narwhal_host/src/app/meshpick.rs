@@ -525,6 +525,7 @@ impl App {
         copy: bool,
         notes: Vec<String>,
     ) -> Changed {
+        let part = command == "ExtractMeshPart";
         let mut lines = Vec::new();
         let mut parents: Vec<(hd::Id, std::sync::Arc<[u8]>, Geometry)> = Vec::new();
         let mut new: Vec<(hd::Id, std::sync::Arc<[u8]>, Geometry)> = Vec::new();

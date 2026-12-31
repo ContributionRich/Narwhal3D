@@ -1963,6 +1963,7 @@ impl Renderer {
             skip,
             &self.selected_owner,
             &[],
+            &[],
         );
         self.commit_scene(dev, part);
     }
@@ -5236,6 +5237,7 @@ mod analysis_colour_tests {
             &shaded,
             &[grey],
             &[grey],
+            &[],
             &[],
             &[],
             &[Some([1.0, 0.0, 0.0, 1.0]), None, Some([0.0, 0.0, 1.0, 0.5])],
