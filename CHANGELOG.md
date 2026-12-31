@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **SoftMove (native host):** moves a place on a curve or an untrimmed surface and lets the control points within Radius follow, the less the farther they are (Falloff=Smooth or Linear), in one Undo step. Degree, knots and weights stay. Copy=Yes leaves the original. Trimmed surfaces, polysurfaces and solids are refused by name. Under Transform > Deform (#1826).
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.

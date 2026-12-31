@@ -444,6 +444,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetPlanar", "Turn planar mode on, off, or toggle it."),
     ("EndBulge", "Reshape a curve near its end, keeping each end's position, tangent or curvature (Continuity1, Continuity2)."),
     ("SoftEditCrv", "Move a place on a curve to a point; the move fades out smoothly along the curve."),
+    ("SoftMove", "Move a place on a curve or surface; the control points within a radius follow, less the farther they are."),
     ("SetPt", "Set chosen X, Y and Z coordinates of objects or control points to those of a picked location."),
     ("SetSnap", "Turn Grid Snap mode on, off, or toggle it."),
     ("SetUserText", "Attach a key/value user string to one selected object."),
