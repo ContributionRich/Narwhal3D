@@ -17,6 +17,19 @@ fn exe(imports: &[(&str, &[&str])], marker: &[u8]) -> Vec<u8> {
     data
 }
 
+/// A synthetic `Narwhal3D.exe`: marker, GUI subsystem and a root resource directory with
+/// one RT_GROUP_ICON (14) entry at RVA 0x1180 (free space of the synthetic section).
+fn portable_exe(subsystem: u16, icon_type: u32) -> Vec<u8> {
+    let mut data = exe(SYSTEM, PORTABLE_EXE_MARKER);
+    data[0x98 + 68..0x98 + 70].copy_from_slice(&subsystem.to_le_bytes());
+    data[0x98 + 128..0x98 + 132].copy_from_slice(&0x1180u32.to_le_bytes());
+    data[0x98 + 132..0x98 + 136].copy_from_slice(&0x20u32.to_le_bytes());
+    let root = 0x1180 - 0x1000 + 0x200;
+    data[root + 14..root + 16].copy_from_slice(&1u16.to_le_bytes());
+    data[root + 16..root + 20].copy_from_slice(&icon_type.to_le_bytes());
+    data
+}
+
 fn put(path: &Path, data: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, data).unwrap();
@@ -44,6 +57,7 @@ impl Inputs {
             welcome.extend_from_slice(marker);
         }
         put(&s.join("welcome.exe"), &welcome);
+        put(&s.join("Narwhal3D.exe"), &portable_exe(2, 14));
         put(&s.join("brep_writer.exe"), &exe(SYSTEM, HELPER_PROTOCOL));
         for name in crate::release_common::HOST_HELPERS {
             let mut marker = b"narwhal-library-core 1".to_vec();
@@ -91,6 +105,7 @@ impl Inputs {
         assemble(&AssembleArgs {
             dist: s.join("dist"),
             welcome: s.join("welcome.exe"),
+            launcher: s.join("Narwhal3D.exe"),
             exact_save_helper: s.join("brep_writer.exe"),
             helpers: s.join("helpers"),
             pdf_renderer: s.join("pdf"),
@@ -205,6 +220,18 @@ fn every_tampering_after_assembly_is_refused_by_name() {
     });
     edit(LAUNCHER, b"@echo off\r\nnarwhal-host.exe\r\n", &|| {
         refused(verify(&package, &EXPECTED), "not the welcome launcher")
+    });
+    edit(PORTABLE_EXE, &portable_exe(3, 14), &|| {
+        refused(
+            verify(&package, &EXPECTED),
+            "not a Windows GUI subsystem program",
+        )
+    });
+    edit(PORTABLE_EXE, &portable_exe(2, 3), &|| {
+        refused(verify(&package, &EXPECTED), "no icon group resource")
+    });
+    edit(PORTABLE_EXE, &exe(SYSTEM, b""), &|| {
+        refused(verify(&package, &EXPECTED), "not the portable launcher")
     });
     edit(WELCOME, &exe(SYSTEM, b""), &|| {
         refused(verify(&package, &EXPECTED), "launch/request contract")
@@ -362,4 +389,26 @@ fn package_and_asset_names_are_the_ones_the_updater_matches() {
     assert_eq!(package_name("0.5.0"), "Narwhal_3D-0.5.0-Windows-x86_64");
     let setup = format!("{}-Setup.exe", package_name("0.5.0")).to_ascii_lowercase();
     assert!(setup.ends_with("-windows-x86_64-setup.exe"));
+}
+
+/// MEASURED (0.5.1): the portable ZIP had no exe at its top. A ZIP without Narwhal3D.exe
+/// at the package top (only deeper exes, as in 0.5.1) is refused by name.
+#[test]
+fn a_zip_without_the_top_level_narwhal3d_exe_is_refused() {
+    let inputs = Inputs::new(good_host());
+    let (package, _) = inputs.assemble().unwrap();
+    let report = verify(&package, &EXPECTED).unwrap();
+    assert!(report["imports"].get(PORTABLE_EXE).is_some());
+    fs::remove_file(package.join(PORTABLE_EXE)).unwrap();
+    let zip = inputs
+        .scratch
+        .0
+        .join("bad")
+        .join(format!("{}.zip", package_name(VERSION)));
+    fs::create_dir_all(zip.parent().unwrap()).unwrap();
+    crate::windows_assemble::write_zip(&package, &zip, 1_700_000_000).unwrap();
+    refused(
+        verify(&zip, &EXPECTED),
+        &format!("missing regular file: {PORTABLE_EXE}"),
+    );
 }

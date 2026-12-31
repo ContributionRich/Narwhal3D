@@ -1,0 +1,20 @@
+[package]
+name = "narwhal-windows-launcher"
+version = "0.5.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Top-level Narwhal3D.exe of the Windows portable ZIP: starts the welcome launcher"
+build = "build.rs"
+
+[workspace]
+
+[[bin]]
+name = "Narwhal3D"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

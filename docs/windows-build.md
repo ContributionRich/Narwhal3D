@@ -5,7 +5,7 @@ cross-built on Linux with the exact geometry kernel.
 
 - **Installer:** needs no administrator rights and installs into
   `%LOCALAPPDATA%\Programs\Narwhal3D`, with a Start-menu shortcut and `.3dm` association.
-- **Portable ZIP:** extract the whole folder and run `Narwhal3D.cmd`.
+- **Portable ZIP:** extract the whole folder and run `Narwhal3D.exe` (`Narwhal3D.cmd` does the same, kept for compatibility).
 
 The builds are not code-signed, so SmartScreen may ask you to choose **More info → Run anyway**.
 The external MCP server is not available on Windows yet.
@@ -75,7 +75,7 @@ launcher, the exact-save helper `brep_writer` (MinGW-w64, linked with the same p
 openNURBS as the host), then `narwhal-source-tools windows-release assemble-exact` and
 `verify-exact` (`native/source_tools/src/windows_exact.rs`). Output in `WORK/release`:
 
-* `Narwhal_3D-<v>-Windows-x86_64/` -- the portable folder: run `Narwhal3D.cmd`;
+* `Narwhal_3D-<v>-Windows-x86_64/` -- the portable folder: run `Narwhal3D.exe` (GUI launcher, `native/windows_launcher`) or `Narwhal3D.cmd`;
 * `Narwhal_3D-<v>-Windows-x86_64.zip` and `.zip.sha256` (deterministic: fixed stamps).
 
 `verify-exact` refuses a missing or extra file, any hash/size not in
