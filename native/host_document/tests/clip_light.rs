@@ -177,3 +177,14 @@ fn edits_moves_and_undo() {
         DisplayGeometry::Light(_)
     ));
 }
+
+#[test]
+fn what_names_them() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (doc, c, s, p) = made();
+    assert_eq!(doc.what(c).unwrap().type_name, "clipping plane");
+    assert_eq!(doc.what(s).unwrap().type_name, "spot light");
+    assert_eq!(doc.what(p).unwrap().type_name, "point light");
+}

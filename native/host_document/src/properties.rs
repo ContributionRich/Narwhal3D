@@ -174,7 +174,19 @@ impl Document {
                 }
             }
         }
+        // Clipping planes and lights are not geometry: named as what they are.
+        let special = match o.geometry.class.as_str() {
+            "ON_ClippingPlaneSurface" => Some("clipping plane"),
+            "ON_Light" => Some(self.light(id).map_or("light", |l| l.kind_name())),
+            _ => None,
+        };
+        let representation = if special.is_some() {
+            Representation::Other
+        } else {
+            representation
+        };
         let type_name = match facts.kind {
+            _ if special.is_some() => special.unwrap_or_default(),
             1 if o.geometry.class == "ON_PolyCurve" => {
                 if facts.closed[0] {
                     "closed polycurve"
