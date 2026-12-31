@@ -29,6 +29,8 @@ pub(super) struct ZoomDyn {
     start: crate::camera::Camera,
     drag_y: Option<f64>,
     moved: bool,
+    /// DollyZoom (#1800): the drag changes the lens and the distance together.
+    dolly: bool,
 }
 
 impl ZoomDyn {
@@ -38,6 +40,12 @@ impl ZoomDyn {
 }
 
 const DYN_PROMPT: &str = "Zoom Dynamic (hold left mouse button and drag up/down, Esc to cancel):";
+const DOLLY_PROMPT: &str =
+    "DollyZoom (hold left mouse button and drag up/down to change the lens, Esc to cancel):";
+
+fn format_lens(lens: f64) -> String {
+    narwhal_command_core::text::format_num((lens * 1000.0).round() / 1000.0)
+}
 
 /// `views.ASSUMED_SCREEN_DPI` (OURS #64: assumed, not monitor-calibrated).
 const ASSUMED_DPI: f64 = 96.0;
@@ -100,6 +108,59 @@ impl App {
             }
         }
         lo[0].is_finite().then_some((lo, hi))
+    }
+
+    /// DollyZoom (#1800): in the active perspective viewport the lens changes and the
+    /// camera moves along its view direction so the target plane keeps its size. A
+    /// drag up/down sets it (as Zoom Dynamic; Enter or release ends, Esc restores);
+    /// `Lens=<mm>` on the line sets the lens at once (OURS). Camera only: no Undo step.
+    pub(super) fn dolly_zoom_command(&mut self, rest: &str) -> Changed {
+        self.hud.cmd.set_last("DollyZoom");
+        let pane = self.scene.active;
+        if self.scene.views[pane].camera.parallel {
+            self.hud.cmd.message(
+                "DollyZoom: the active viewport is parallel; it needs a perspective viewport",
+            );
+            self.sync();
+            return view_changed();
+        }
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            let lens = rest
+                .split_once('=')
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case("Lens"))
+                .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+                .filter(|l| (crate::camera::LENS_MIN_MM..=crate::camera::LENS_MAX_MM).contains(l));
+            let msg = match lens {
+                Some(l) if l == self.scene.views[pane].camera.lens => {
+                    "DollyZoom: view unchanged".to_string()
+                }
+                Some(l) => {
+                    self.scene.views[pane].camera.dolly_zoom(l);
+                    self.scene.refresh_wires();
+                    format!("DollyZoom: lens {} mm", format_lens(l))
+                }
+                None => format!(
+                    "DollyZoom: unknown option {} (Lens=<mm> from {} to {})",
+                    narwhal_command_core::text::repr(rest),
+                    crate::camera::LENS_MIN_MM,
+                    crate::camera::LENS_MAX_MM
+                ),
+            };
+            self.hud.cmd.message(msg);
+            self.sync();
+            return view_changed();
+        }
+        self.zoomdyn = Some(ZoomDyn {
+            pane,
+            start: self.scene.views[pane].camera,
+            drag_y: None,
+            moved: false,
+            dolly: true,
+        });
+        self.hud.cmd.message(DOLLY_PROMPT);
+        self.sync();
+        view_changed()
     }
 
     /// Zoom / Plan typed on the command line (options on the same line).
@@ -184,6 +245,7 @@ impl App {
                         start: self.scene.views[pane].camera,
                         drag_y: None,
                         moved: false,
+                        dolly: false,
                     });
                     self.hud.cmd.message(
                         "Zoom Dynamic: hold left mouse button and drag up/down to zoom (Esc to cancel)",
@@ -207,6 +269,12 @@ impl App {
         let Some(k) = self.scene.view_at(x, y) else {
             return Some(Changed::default());
         };
+        if z.dolly && self.scene.views[k].camera.parallel {
+            self.hud
+                .cmd
+                .message("DollyZoom: this viewport is parallel; it needs a perspective viewport");
+            return Some(view_changed());
+        }
         if k != z.pane {
             // `on_dynamic_press` with another area: that pane's state is captured.
             z.pane = k;
@@ -228,13 +296,29 @@ impl App {
         )?;
         z.moved = true;
         let cam = &mut self.scene.views[z.pane].camera;
-        cam.distance = step.new_distance;
+        if z.dolly {
+            // Up the drag lengthens the lens as Zoom Dynamic moves closer.
+            let lens = z.start.lens * z.start.distance / step.new_distance;
+            *cam = z.start;
+            cam.dolly_zoom(lens);
+        } else {
+            cam.distance = step.new_distance;
+        }
         Some(view_changed())
     }
 
     /// Release (or Enter): the session ends with today's report line.
     pub(super) fn zoom_dynamic_release(&mut self) -> Option<Changed> {
         let z = self.zoomdyn.take()?;
+        if z.dolly {
+            let lens = self.scene.views[z.pane].camera.lens;
+            self.hud.cmd.message(match z.moved {
+                true => format!("DollyZoom: lens {} mm", format_lens(lens)),
+                false => "DollyZoom: view unchanged".to_string(),
+            });
+            self.sync();
+            return Some(view_changed());
+        }
         self.hud.cmd.message(if z.moved {
             "Zoom Dynamic complete (view Undo is not implemented yet)"
         } else {
@@ -246,10 +330,16 @@ impl App {
 
     /// Esc: the starting view comes back.
     pub(super) fn zoom_dynamic_cancel(&mut self) -> Changed {
+        let mut dolly = false;
         if let Some(z) = self.zoomdyn.take() {
             self.scene.views[z.pane].camera = z.start;
+            dolly = z.dolly;
         }
-        self.hud.cmd.message("Zoom cancelled");
+        self.hud.cmd.message(if dolly {
+            "DollyZoom cancelled"
+        } else {
+            "Zoom cancelled"
+        });
         self.sync();
         view_changed()
     }

@@ -253,6 +253,10 @@ view +Curve1;ShowDir;Esc
 view ShowDirOff
 view +Sheet1;ShowEdges;Esc
 view ShowEdgesOff
+view ShowOsnap
+view NoEcho
+view +Line1;DimRecenterText
+view DollyZoom Lens=100
 view +Sheet1;ZoomNaked
 view +Sheet1;ZoomNonManifold
 view +Sheet1;DraftAngleAnalysis

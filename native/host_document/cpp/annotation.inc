@@ -197,6 +197,44 @@ uint8_t* nhd_edit_text(const uint8_t* bytes, size_t nb, double text_height, doub
     return r;
 }
 
+// A dimension's text position (DimRecenterText): mode 0 puts the text back at its
+// default point (SetUseDefaultTextPoint), mode 1 moves it to the plane point (x, y) as a
+// dragged text is. Nothing else of the dimension changes.
+uint8_t* nhd_dim_text_point(const uint8_t* bytes, size_t nb, uint32_t mode, double x, double y, size_t* size,
+                            char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        ON_Dimension* d = ON_Dimension::Cast(o.get());
+        if (!d) throw std::runtime_error("not a dimension");
+        if (mode == 0) {
+            d->SetUseDefaultTextPoint(true);
+        } else if (mode == 1 && std::isfinite(x) && std::isfinite(y)) {
+            d->Set2dTextPoint(ON_2dPoint(x, y));
+            d->SetUseDefaultTextPoint(false);
+        } else {
+            throw std::runtime_error("unknown text point mode");
+        }
+        r = nhd_give_annotation(*d, size);
+    });
+    return r;
+}
+
+// A dimension's text position: u8 uses-default, then the text point (plane x, y).
+uint8_t* nhd_dim_text_state(const uint8_t* bytes, size_t nb, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        const ON_Dimension* d = ON_Dimension::Cast(o.get());
+        if (!d) throw std::runtime_error("not a dimension");
+        Out out;
+        const ON_2dPoint p = d->TextPoint();
+        out.u8(d->UseDefaultTextPoint() ? 1 : 0); out.f64(p.x); out.f64(p.y);
+        r = give(out.b, size);
+    });
+    return r;
+}
+
 // A hatch of closed, coplanar boundary curves (outer first) kept as exact 2D curves in
 // the hatch plane. plan: u32 count, then [u32 length, curve archive] each.
 uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const uint8_t* pattern16, double rotation,

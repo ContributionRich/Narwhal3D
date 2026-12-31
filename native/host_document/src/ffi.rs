@@ -64,6 +64,21 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_dim_text_point(
+            bytes: *const u8,
+            nb: usize,
+            mode: u32,
+            x: f64,
+            y: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_dim_text_state(
+            bytes: *const u8,
+            nb: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_hatch(
             model: crate::read_only_model::ReadOnly,
             plan: *const u8,
@@ -751,6 +766,15 @@ mod imp {
             text.len()
         ))
     }
+    /// A dimension's text back at its default point (`None`) or at a plane point.
+    pub fn dim_text_point(bytes: &[u8], at: Option<[f64; 2]>) -> Result<Vec<u8>, Error> {
+        let (mode, [x, y]) = at.map_or((0, [0.0, 0.0]), |p| (1, p));
+        call!(nhd_dim_text_point(bytes.as_ptr(), bytes.len(), mode, x, y))
+    }
+    /// A dimension's text state: uses its default point, and the text point.
+    pub fn dim_text_state(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_dim_text_state(bytes.as_ptr(), bytes.len()))
+    }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
     }
@@ -1215,6 +1239,12 @@ mod imp {
         no()
     }
     pub fn edit_text(_: &[u8], _: (f64, f64), _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn dim_text_point(_: &[u8], _: Option<[f64; 2]>) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn dim_text_state(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> {

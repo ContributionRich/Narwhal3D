@@ -171,6 +171,15 @@ impl crate::Document {
         }
     }
 
+    /// A dimension's text position: whether it sits at its default point, and the
+    /// text point in the dimension's plane (an error for anything but a dimension).
+    pub fn dimension_text_state(&self, id: Id) -> Result<(bool, [f64; 2])> {
+        let raw = ffi::dim_text_state(&self.geometry_archive(id)?)?;
+        let mut r = Reader(&raw, 0);
+        let default = r.u8()? != 0;
+        Ok((default, [r.f64()?, r.f64()?]))
+    }
+
     /// Describe a text, leader, dimension or hatch object.
     pub fn annotation_info(&self, id: Id) -> Result<AnnotationInfo> {
         let bytes = self.geometry_archive(id)?;
@@ -418,6 +427,26 @@ impl Transaction<'_> {
         let info = doc.annotation_info(id)?;
         let (_, h, a) = doc.style_of(info.dim_style);
         let bytes = ffi::edit_text(&doc.geometry_archive(id)?, (h, a), text)?;
+        self.replace_geometry(id, bytes)
+    }
+
+    /// Put a dimension's text back at its default point (DimRecenterText). `false`:
+    /// it was already there and nothing changed. Measurements are untouched.
+    pub fn recenter_dimension_text(&mut self, id: Id) -> Result<bool> {
+        let doc = self.document();
+        if doc.dimension_text_state(id)?.0 {
+            return Ok(false);
+        }
+        let bytes = ffi::dim_text_point(&doc.geometry_archive(id)?, None)?;
+        self.replace_geometry(id, bytes)?;
+        Ok(true)
+    }
+
+    /// Move a dimension's text to the plane point `at`, as a dragged text is.
+    pub fn set_dimension_text_point(&mut self, id: Id, at: [f64; 2]) -> Result<()> {
+        let doc = self.document();
+        doc.dimension_text_state(id)?;
+        let bytes = ffi::dim_text_point(&doc.geometry_archive(id)?, Some(at))?;
         self.replace_geometry(id, bytes)
     }
 
