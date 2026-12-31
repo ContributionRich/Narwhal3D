@@ -287,6 +287,8 @@ view +Sheet1;ZoomNonManifold
 view +Sheet1;DraftAngleAnalysis
 view DraftAngleAnalysisOff
 edit CopyCPlaneToAll
+view AutoAlignCPlane Enabled=Yes
+view AutoAlignCPlane;Enabled;Mode=World;
 view +Curve1;Domain
 view +Circle1;AreaMoments
 view Audit

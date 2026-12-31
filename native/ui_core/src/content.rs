@@ -658,6 +658,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Draw Order", "sendbackward", "Send Backward"),
     ("Edit", "Draw Order", "cleardraworder", "Clear Draw Order"),
     ("View", "Construction Plane and Grid", "synchronizecplanes", "Synchronize CPlanes"),
+    ("View", "Construction Plane and Grid", "autoaligncplane", "Auto-align CPlane"),
     ("View", "Construction Plane and Grid", "copycplanetoall", "Copy CPlane to All"),
     ("View", "Camera and Viewports", "isometric", "Isometric View"),
     ("View", "Camera and Viewports", "tiltview", "Tilt View"),

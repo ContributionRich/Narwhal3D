@@ -490,6 +490,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("DraftAngleAnalysisOff", "Turn off the colours of DraftAngleAnalysis."),
     ("FillMeshHole", "Fill the one mesh hole whose border edge you pick."),
     ("SplitMeshEdge", "Split a mesh edge at a picked location; the faces using it are cut through the new vertex."),
+    ("AutoAlignCPlane", "Align the construction plane to the selected planar curve, surface or face automatically."),
     ("SwapView", "Exchange the views of the active viewport and another one."),
     ("SrfSeam", "Move the seam of a closed surface to a picked location."),
     (

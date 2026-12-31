@@ -12,6 +12,7 @@ impl App {
         if pane >= self.scene.views.len() {
             return Err("CPlane: no such viewport".into());
         }
+        self.auto_cplane_lift();
         let current: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
         let authority = self
             .history
@@ -26,21 +27,12 @@ impl App {
         tx.set_viewport_cplane(pane, plane)
             .map_err(|e| e.message().to_string())?;
         let changed = tx.commit();
+        self.auto_cplane_pause();
         self.sync_history_cplanes();
         self.sync();
         Ok(changed)
     }
     pub(super) fn sync_history_cplanes(&mut self) {
-        if let Some(planes) = self
-            .history
-            .authority
-            .as_ref()
-            .and_then(|a| a.doc.viewport_cplanes())
-        {
-            for (pane, plane) in self.scene.views.iter_mut().zip(planes) {
-                pane.camera.cplane = plane;
-            }
-            self.sync_cplane();
-        }
+        self.auto_cplane_refresh();
     }
 }

@@ -57,6 +57,8 @@ pub(super) enum Running {
     /// SetView typed bare (B28.1): the coordinate system (None), then the view of the
     /// World (`Some(true)`) or of the CPlane (`Some(false)`).
     SetView(Option<bool>),
+    /// AutoAlignCPlane (#1801, `auto_cplane`): its settings at the start (for Esc).
+    AutoCPlane(super::auto_cplane::Settings),
 }
 
 /// A camera's target and rotation (RotateCamera's start, for Esc).
@@ -180,11 +182,12 @@ impl Running {
             Running::Pan(..) => "Pan",
             Running::Orient(_) => "OrientCameraToSrf",
             Running::SetView(_) => "SetView",
+            Running::AutoCPlane(_) => "AutoAlignCPlane",
         }
     }
 }
 
-pub(super) fn names() -> [&'static str; 10] {
+pub(super) fn names() -> [&'static str; 11] {
     [
         "OrientCameraToSrf",
         "RotateView",
@@ -196,6 +199,7 @@ pub(super) fn names() -> [&'static str; 10] {
         "Isometric",
         "SynchronizeCPlanes",
         "RotateCamera",
+        "AutoAlignCPlane",
     ]
 }
 
@@ -215,6 +219,7 @@ impl App {
         self.hud.cmd.set_last(name);
         let run = match name {
             "SetActiveViewport" => Running::Active,
+            "AutoAlignCPlane" => Running::AutoCPlane(self.auto_cplane.settings),
             "SetMaximizedViewport" => Running::Maximize,
             "Isometric" => Running::Iso(false),
             "SynchronizeCPlanes" => Running::SyncCp(true),
@@ -268,6 +273,9 @@ impl App {
             self.vpc_ask();
             return Some(view_changed());
         }
+        if let Running::AutoCPlane(start) = run {
+            return Some(self.auto_cplane_input(start, rest, true));
+        }
         Some(self.vpc_input(rest))
     }
 
@@ -303,6 +311,7 @@ impl App {
                 "Rotate the camera ( Down Left Right Up ). Press Enter when done:".to_string()
             }
             Some(Running::Orient(o)) => self.orient_prompt(o),
+            Some(Running::AutoCPlane(_)) => self.auto_cplane_prompt(),
             // MEASURED live (LIVE-20261229 Session 3): the two SetView prompts.
             Some(Running::SetView(None)) => {
                 "Choose coordinate system ( CPlane  World ):".to_string()
@@ -334,6 +343,9 @@ impl App {
                 v.camera.target = start.target;
                 v.camera.rotation = start.rotation;
             }
+        }
+        if let Some(Running::AutoCPlane(start)) = self.vpc {
+            self.auto_cplane_cancel(start);
         }
         if let Some(r) = self.vpc.take() {
             self.hud.cmd.message(format!("{} cancelled", r.name()));
@@ -379,6 +391,9 @@ impl App {
         }
         if let Running::Orient(o) = run {
             return self.orient_input(o, text);
+        }
+        if let Running::AutoCPlane(start) = run {
+            return self.auto_cplane_input(start, text, false);
         }
         if let Running::SetView(system) = run {
             return self.vpc_set_view(system, text);
@@ -850,6 +865,7 @@ impl App {
             return view_changed();
         }
         self.vpc = None;
+        self.auto_cplane_lift();
         let views = &mut self.scene.views;
         let (a, b) = (views[first].camera, views[other].camera);
         let take = |to: &mut crate::camera::Camera, from: &crate::camera::Camera| {

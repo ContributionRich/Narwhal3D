@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 mod ai_panel;
 mod annot;
 mod apply_crv;
+pub(crate) mod auto_cplane;
 mod boolean2;
 mod cagecmds;
 mod clipboard;
@@ -413,6 +414,8 @@ pub struct App {
     ortho_angle: f64,
     /// SetActiveViewport / SetMaximizedViewport / SwapView / PerspectiveAngle waiting.
     vpc: Option<viewport_cmds::Running>,
+    /// AutoAlignCPlane (#1801): its settings and what it is aligned to.
+    auto_cplane: auto_cplane::Auto,
     /// RotateView's sticky Angle in degrees.
     rotate_view_angle: f64,
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
@@ -1457,6 +1460,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "PerspectiveAngle",
     "Isometric",
     "SynchronizeCPlanes",
+    "AutoAlignCPlane",
     "RotateCamera",
     // OrientCameraToSrf (#1590): `viewport_cmds`, `orient_cam`.
     "OrientCameraToSrf",
@@ -2043,6 +2047,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // Isometric (#1515), SynchronizeCPlanes (#1516), RotateCamera (#1519): `viewport_cmds`.
     "isometric",
     "synchronizecplanes",
+    "autoaligncplane",
     "rotatecamera",
     // OrientCameraToSrf (#1590): `viewport_cmds`, `orient_cam`.
     "orientcameratosrf",
@@ -2700,6 +2705,7 @@ impl App {
             setc: None,
             ortho_angle: 90.0,
             vpc: None,
+            auto_cplane: Default::default(),
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
@@ -3635,6 +3641,10 @@ impl App {
         }
         self.ensure_authority().map_err(|e| format!("Save: {e}"))?;
         let shot = self.thumbnail.as_mut().map(|f| f(&self.scene, self.mode));
+        // An aligned plane shown over a viewport's own is not what is saved.
+        self.auto_cplane_lift();
+        let layout = self.scene.layout_json();
+        self.sync_history_cplanes();
         let a = self.history.authority.as_mut().expect("set above");
         let mut note = String::new();
         match shot {
@@ -3647,7 +3657,7 @@ impl App {
             None => {}
         }
         // The panes (cameras, construction planes, layout) are saved with the document.
-        a.doc.set_viewport_layout(&self.scene.layout_json());
+        a.doc.set_viewport_layout(&layout);
         a.doc.set_viewport_views(self.scene.document_views());
         if self.background_saves && crate::authority::is_narwhal(&path) {
             return self.start_background_save(path, note);

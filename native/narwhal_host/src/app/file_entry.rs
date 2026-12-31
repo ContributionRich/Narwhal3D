@@ -164,7 +164,9 @@ impl App {
             .map_err(|e| format!("{label}: {e:?}"))
         };
         let first = next_name(&folder)?;
+        self.auto_cplane_lift();
         let (layout, views) = (self.scene.layout_json(), self.scene.document_views());
+        self.sync_history_cplanes();
         let a = self.history.authority.as_mut().expect("has a file");
         a.doc.set_viewport_layout(&layout);
         a.doc.set_viewport_views(views);

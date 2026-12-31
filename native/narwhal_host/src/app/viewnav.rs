@@ -51,6 +51,8 @@ impl App {
                 return self.nav_refuse(nav);
             }
         }
+        // AutoAlignCPlane: the plane turns with the view, in the same frame.
+        self.sync_history_cplanes();
         Changed {
             redraw: true,
             ..Default::default()

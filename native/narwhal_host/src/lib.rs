@@ -178,6 +178,9 @@ pub struct View {
     pub locked: bool,
     /// FlatShade (#1756): this pane lights each render-mesh triangle flat (display only).
     pub flat: bool,
+    /// AutoAlignCPlane (#1801): this pane's own construction plane, while the selected
+    /// object's is shown.
+    pub auto_cplane: Option<app::auto_cplane::Over>,
 }
 
 impl View {
@@ -318,6 +321,7 @@ impl Scene {
                 grid: Default::default(),
                 locked: false,
                 flat: false,
+                auto_cplane: None,
             })
             .collect();
         let mut scene = Self {
@@ -603,6 +607,7 @@ impl Scene {
                     grid: Default::default(),
                     locked: false,
                     flat: false,
+                    auto_cplane: None,
                 }
             })
             .collect();
@@ -638,6 +643,7 @@ impl Scene {
                 grid: Default::default(),
                 locked: false,
                 flat: false,
+                auto_cplane: None,
             })
             .collect();
         self.rects = rects;
@@ -677,6 +683,7 @@ impl Scene {
                     grid: Default::default(),
                     locked: false,
                     flat: false,
+                    auto_cplane: None,
                 }
             })
             .collect();

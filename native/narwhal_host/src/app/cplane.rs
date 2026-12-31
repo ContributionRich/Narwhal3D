@@ -235,14 +235,14 @@ impl App {
             .authority
             .as_ref()
             .and_then(|a| a.doc.undo_name().map(str::to_string));
-        let before: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
+        let before = self.own_cplanes();
         let msg = if doc_top.as_deref() != Some("CPlane") {
             "CPlane: the last Undo step is not a construction plane change"
         } else if !self.history.undo(&mut self.scene.doc) {
             "CPlane: nothing to Undo"
         } else {
             self.sync_history_cplanes();
-            let moved = |k: usize| self.scene.views[k].camera.cplane != before[k];
+            let moved = |k: usize| self.own_cplanes()[k] != before[k];
             if moved(pane) {
                 "CPlane: restored previous construction plane"
             } else {
@@ -589,6 +589,7 @@ impl App {
 
     fn cplane_all(&mut self, frames: Vec<Result<[P3; 4], String>>, done: &str) -> Changed {
         self.cplaning = None;
+        self.auto_cplane_lift();
         let current: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
         let result = (|| {
             let frames = frames.into_iter().collect::<Result<Vec<_>, String>>()?;
@@ -606,6 +607,7 @@ impl App {
                     .map_err(|e| e.message().to_string())?;
             }
             tx.commit();
+            self.auto_cplane_pause();
             Ok::<_, String>(())
         })();
         match result {
@@ -628,12 +630,12 @@ impl App {
             .authority
             .as_ref()
             .and_then(|a| a.doc.redo_name().map(str::to_string));
-        let before: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
+        let before = self.own_cplanes();
         let msg = if next.as_deref() != Some("CPlane") || !self.history.redo(&mut self.scene.doc) {
             "CPlane: nothing to Redo for this viewport"
         } else {
             self.sync_history_cplanes();
-            if self.scene.views[pane].camera.cplane != before[pane] {
+            if self.own_cplanes()[pane] != before[pane] {
                 "CPlane: re-applied construction plane"
             } else {
                 self.history.undo(&mut self.scene.doc);
