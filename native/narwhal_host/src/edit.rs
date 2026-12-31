@@ -381,13 +381,15 @@ impl History {
         };
         let layer_step = name == Some("Layer");
         let layers = a.doc.layers().to_vec();
+        let hatch_scale = a.doc.model_hatch_scale();
         let done = if redo { a.doc.redo() } else { a.doc.undo() };
         if done.is_err() {
             return false;
         }
         // Whatever the step is called (OneLayerOff, a restored layer state): a layer shown
         // or hidden changes objects the step itself does not name.
-        if layer_step || a.doc.layers() != layers {
+        // The document hatch scale (HatchScale) redraws every patterned hatch.
+        if layer_step || a.doc.layers() != layers || a.doc.model_hatch_scale() != hatch_scale {
             self.refresh_all(doc).is_ok()
         } else {
             self.refresh(doc).is_ok()

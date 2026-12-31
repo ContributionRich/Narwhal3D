@@ -1592,7 +1592,9 @@ fn hatch_pattern_display(
                 dashes: l.dashes.clone(),
             })
             .collect::<Vec<_>>(),
-        settings.scale,
+        // MEASURED (commands/hatch.htm#HatchScale): model viewports draw the pattern at
+        // the document's model space hatch scale when hatch scaling is enabled.
+        settings.scale * doc.model_hatch_scale(),
         settings.rotation,
     )
     .ok()?;

@@ -1,82 +1,102 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
-//! HatchScale (#1752): change the pattern scale of the picked hatches.
+//! HatchScale (#1752): the document's model space hatch scale.
 //!
-//! Only the scale changes (host_document `set_hatch` keeps the pattern, the rotation and
-//! the exact boundary curves). One Undo step for every hatch changed; a run that changes
-//! nothing records none.
+//! MEASURED (commands/hatch.htm#HatchScale): "The HatchScale command sets the scale factor
+//! of hatch patterns in model viewports. This command changes hatch scaling settings in
+//! document properties." Steps: "Specify the hatch scale value." Option Scaling =
+//! Enabled / Disabled / Toggle. MEASURED (documentproperties/hatch.htm): "Hatch patterns in
+//! model viewports are scaled by the Model space hatch scale value"; Disabled: "Hatch
+//! patterns will not scale."
 //!
-//! OURS: the wording; objects that are not hatches among the picks are left out and told.
+//! No hatch object changes: each keeps its own pattern scale, rotation and exact boundary;
+//! only the display multiplies the pattern by the document scale. One Undo step; a run
+//! that changes nothing records none.
+//!
+//! OURS: the wording; the setting is kept as reserved document text (host_document
+//! `HATCH_SCALING_KEY`).
 use super::*;
-use narwhal_host_document::annotation::{AnnotationKind, HatchSettings};
 
 impl App {
-    /// The hatches among `ids`, with their settings.
-    fn hatches_of(&self, ids: &[hd::Id]) -> Vec<(hd::Id, HatchSettings)> {
-        let Some(a) = self.history.authority.as_ref() else {
-            return Vec::new();
-        };
-        ids.iter()
-            .filter_map(|&id| {
-                let info = a.doc.annotation_info(id).ok()?;
-                (info.kind == AnnotationKind::Hatch).then_some((id, info.hatch?))
-            })
-            .collect()
+    fn hatch_scaling_now(&self) -> (bool, f64) {
+        self.history
+            .authority
+            .as_ref()
+            .map_or((true, 1.0), |a| a.doc.hatch_scaling())
     }
 
-    /// The object step answered.
-    pub(super) fn hatch_scale_objects(&mut self, ids: Vec<hd::Id>) -> Changed {
-        self.scene.selected.clear();
-        let found: Vec<hd::Id> = self.hatches_of(&ids).into_iter().map(|h| h.0).collect();
-        if found.is_empty() {
-            return self.curve_tool_say("HatchScale: select hatches".into(), false);
-        }
-        let others = ids.len() - found.len();
-        if others > 0 {
-            self.hud.cmd.message(format!(
-                "HatchScale: {others} object(s) that are not hatches left out"
-            ));
-        }
-        self.crv_tool.as_mut().expect("running").set = found;
+    /// The run starts at the value step with the document's settings.
+    pub(super) fn hatch_scale_begin(&mut self, mut r: Running) -> Changed {
+        r.hatch_scaling = self.hatch_scaling_now().0;
+        self.crv_tool = Some(r);
         self.ask_curve_tool();
         quiet()
     }
 
-    /// A typed scale.
+    /// MEASURED step wording "hatch scale value"; OURS: the default in angle brackets.
+    pub(super) fn hatch_scale_prompt(&self) -> String {
+        let s = self.hatch_scaling_now().1;
+        format!(
+            "Hatch scale <{}>:",
+            narwhal_pure_core::coords_message::py_format_g(s)
+        )
+    }
+
+    /// Scaling=Enabled|Disabled|Toggle (a bare click toggles).
+    pub(super) fn hatch_scale_option(&mut self, value: Option<String>) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let v = value.as_deref().map(str::to_ascii_lowercase);
+        r.hatch_scaling = match v.as_deref() {
+            None | Some("toggle") | Some("t") => !r.hatch_scaling,
+            Some("enabled") | Some("e") | Some("yes") | Some("on") => true,
+            Some("disabled") | Some("d") | Some("no") | Some("off") => false,
+            Some(_) => {
+                return self.curve_tool_say(
+                    "HatchScale: Scaling is Enabled, Disabled or Toggle".into(),
+                    false,
+                )
+            }
+        };
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// A typed scale; Enter keeps the current one (and applies a Scaling change).
     pub(super) fn hatch_scale_input(&mut self, text: &str) -> Changed {
-        if text.is_empty() {
-            return self.curve_tool_cancel();
-        }
-        let Ok(scale) = text.parse::<f64>() else {
-            return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
+        let (was_on, was_scale) = self.hatch_scaling_now();
+        let scale = if text.is_empty() {
+            was_scale
+        } else {
+            match text.parse::<f64>() {
+                Ok(v) => v,
+                Err(_) => return self.curve_tool_say(format!("Unknown answer \"{text}\""), false),
+            }
         };
         if !(scale.is_finite() && scale > 0.0) {
             return self.curve_tool_say("HatchScale: the scale must be above zero".into(), false);
         }
-        let ids = self.crv_tool.as_ref().expect("running").set.clone();
-        let edits: Vec<(hd::Id, HatchSettings)> = self
-            .hatches_of(&ids)
-            .into_iter()
-            .filter(|(_, s)| s.scale != scale)
-            .map(|(id, s)| (id, HatchSettings { scale, ..s }))
-            .collect();
-        if edits.is_empty() {
+        let on = self.crv_tool.as_ref().expect("running").hatch_scaling;
+        if (on, scale) == (was_on, was_scale) {
             return self.curve_tool_end("HatchScale: nothing to change".into(), false);
         }
         let a = self.history.authority.as_mut().expect("authority");
         let mut t = a.doc.begin("HatchScale");
-        for (id, s) in &edits {
-            if let Err(e) = t.set_hatch(*id, s) {
-                t.cancel();
-                return self.curve_tool_end(format!("HatchScale: {}", e.message()), false);
-            }
+        if let Err(e) = t.set_hatch_scaling(on, scale) {
+            t.cancel();
+            return self.curve_tool_end(format!("HatchScale: {}", e.message()), false);
         }
         t.commit();
         if let Err(e) = self.history.refresh_all(&mut self.scene.doc) {
             return self.curve_tool_end(format!("HatchScale: {e}"), false);
         }
         self.scene.rebuild();
-        let n = edits.len();
-        self.curve_tool_end(format!("HatchScale: {n} hatch(es) changed"), true)
+        let state = if on { "enabled" } else { "disabled" };
+        self.curve_tool_end(
+            format!(
+                "HatchScale: hatch scale {}, scaling {state}",
+                narwhal_pure_core::coords_message::py_format_g(scale)
+            ),
+            true,
+        )
     }
 }
 
@@ -84,6 +104,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::{app, typed};
+    use narwhal_host_document::annotation::HatchSettings;
 
     fn hatch_settings(a: &App) -> HatchSettings {
         let d = &a.history.authority.as_ref().unwrap().doc;
@@ -91,66 +112,90 @@ mod tests {
         d.annotation_info(o).unwrap().hatch.unwrap()
     }
 
-    fn boundary(a: &App) -> Geometry {
-        a.scene.doc.objects.last().unwrap().geometry.clone()
+    fn scaling(a: &App) -> (bool, f64) {
+        a.history.authority.as_ref().unwrap().doc.hatch_scaling()
     }
 
-    #[test]
-    fn hatch_scale_changes_only_the_scale_in_one_undo() {
-        if !narwhal_host_document::opennurbs_available() {
-            return;
+    /// The drawn pattern edges of the last object (a Grid hatch on a 4x4 square).
+    fn pattern_edges(a: &App) -> usize {
+        match a.scene.doc.objects.last().map(|o| &o.geometry) {
+            Some(Geometry::Brep { edges, .. }) => edges.len() - 1,
+            _ => panic!("{:?}", a.hud.cmd.transcript()),
         }
+    }
+
+    fn grid_hatch() -> App {
+        let dir = std::env::temp_dir().join(format!("nw-hatch-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grid.3dm");
+        narwhal_host_document::testing::write_structures_fixture(&path).unwrap();
         let mut a = app();
-        typed(&mut a, "Polyline\nw0,0,0\nw4,0,0\nw4,4,0\nw0,4,0\nC\n");
-        a.scene.selected = vec![0];
-        typed(&mut a, "Hatch\n\n");
+        typed(&mut a, &format!("Open {}\n", path.display()));
         let n = a.scene.doc.objects.len();
-        assert_eq!(n, 2, "{:?}", a.hud.cmd.transcript());
-        let (was, shape) = (hatch_settings(&a), boundary(&a));
-        assert_eq!(was.scale, 1.0);
-        a.scene.selected = vec![1];
-        typed(&mut a, "HatchScale\n2\n");
-        assert!(a.crv_tool.is_none(), "{:?}", a.hud.cmd.transcript());
-        let now = hatch_settings(&a);
-        assert_eq!(now.scale, 2.0);
-        assert_eq!((now.pattern, now.rotation), (was.pattern, was.rotation));
-        assert_eq!(boundary(&a), shape, "the boundary is untouched");
-        typed(&mut a, "Undo\n");
-        assert_eq!(hatch_settings(&a).scale, 1.0, "one Undo step");
-        // The same scale again changes nothing.
-        a.scene.selected = vec![1];
-        typed(&mut a, "HatchScale\n1\n");
-        assert!(a
-            .hud
-            .cmd
-            .transcript()
-            .last()
-            .unwrap()
-            .contains("nothing to change"));
+        typed(&mut a, "Polyline\nw0,0,0\nw4,0,0\nw4,4,0\nw0,4,0\nC\n");
+        a.scene.selected = vec![n as u32];
+        typed(&mut a, "Hatch\nPattern=Grid\n\n");
+        a.scene.selected.clear();
+        a
     }
 
     #[test]
-    fn hatch_scale_refuses_a_scale_at_or_below_zero_and_non_hatches() {
+    fn hatch_scale_sets_the_document_scale_and_redraws_patterns_in_one_undo() {
         if !narwhal_host_document::opennurbs_available() {
             return;
         }
-        let mut a = app();
-        typed(&mut a, "Polyline\nw0,0,0\nw4,0,0\nw4,4,0\nw0,4,0\nC\n");
-        a.scene.selected = vec![0];
-        typed(&mut a, "Hatch\n\n");
-        a.scene.selected = vec![1];
+        let mut a = grid_hatch();
+        let was = hatch_settings(&a);
+        let dense = pattern_edges(&a);
+        assert_eq!(scaling(&a), (true, 1.0), "MEASURED default: enabled at 1");
+        typed(&mut a, "HatchScale\n");
+        let p = a.curve_tool_prompt().unwrap();
+        assert!(
+            p.contains("Hatch scale <1>") && p.contains("Scaling=Enabled"),
+            "{p}"
+        );
+        typed(&mut a, "1.5\n");
+        assert!(a.crv_tool.is_none(), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(scaling(&a), (true, 1.5));
+        assert_eq!(hatch_settings(&a), was, "the hatch object is untouched");
+        let sparse = pattern_edges(&a);
+        assert!(
+            sparse > 0 && sparse < dense,
+            "a 1.5x pattern draws fewer lines: {sparse} vs {dense}"
+        );
+        // Disabled: patterns do not scale, the stored scale is kept.
+        typed(&mut a, "HatchScale\nScaling=Toggle\n\n");
+        assert_eq!(scaling(&a), (false, 1.5));
+        assert_eq!(
+            pattern_edges(&a),
+            dense,
+            "disabled draws at the hatch's own scale"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(scaling(&a), (true, 1.5), "one Undo step per run");
+        assert_eq!(pattern_edges(&a), sparse);
+        typed(&mut a, "Undo\n");
+        assert_eq!(scaling(&a), (true, 1.0));
+        assert_eq!(pattern_edges(&a), dense);
+    }
+
+    #[test]
+    fn hatch_scale_refuses_bad_scales_and_records_nothing_unchanged() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let mut a = grid_hatch();
         for bad in ["0", "-1"] {
             typed(&mut a, &format!("HatchScale\n{bad}\n"));
             let t = a.hud.cmd.transcript().join("\n");
             assert!(t.contains("the scale must be above zero"), "{t}");
             assert!(a.crv_tool.is_some(), "asks again");
             typed(&mut a, "\n");
-            a.scene.selected = vec![1];
         }
-        assert_eq!(hatch_settings(&a).scale, 1.0);
-        a.scene.selected = vec![0];
-        typed(&mut a, "HatchScale\n");
-        let t = a.hud.cmd.transcript().join("\n");
-        assert!(t.contains("HatchScale: select hatches"), "{t}");
+        assert_eq!(scaling(&a), (true, 1.0));
+        typed(&mut a, "HatchScale\nScaling=Disabled\nScaling=Enabled\n1\n");
+        let t = a.hud.cmd.transcript();
+        assert!(t.last().unwrap().contains("nothing to change"), "{t:?}");
+        assert!(a.crv_tool.is_none());
     }
 }

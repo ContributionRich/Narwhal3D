@@ -118,6 +118,12 @@ pub const CUSTOM_UNIT_NAME_KEY: &str = "Narwhal3D:CustomUnitName";
 /// undoes, saves and reopens with the document in .3dm and .narwhal alike.
 pub const MODEL_BASE_POINT_KEY: &str = "Narwhal3D:ModelBasePoint";
 
+/// Document text holding the document hatch scaling (HatchScale): "Enabled,<scale>" or
+/// "Disabled,<scale>". MEASURED (commands/hatch.htm#HatchScale, documentproperties/hatch.htm):
+/// a document property, "Enable hatch scaling" and "Model space hatch scale". OURS: kept as
+/// reserved document text (like the base point), not yet in openNURBS' annotation settings.
+pub const HATCH_SCALING_KEY: &str = "Narwhal3D:HatchScaling";
+
 /// Millimetres per custom unit, or the app's refusal text for a bad scale.
 pub fn custom_unit_scale_mm(meters: f64) -> Result<f64> {
     custom_unit_mm(meters)
@@ -1596,6 +1602,32 @@ impl Document {
             (v.len() == 3 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2]])
         });
         parsed.unwrap_or([0.0; 3])
+    }
+
+    /// The document hatch scaling: (enabled, model space hatch scale). MEASURED default
+    /// (openNURBS `m_bEnableHatchScaling = 1`, scale 1): enabled at 1 when none was set or the
+    /// stored text does not read.
+    pub fn hatch_scaling(&self) -> (bool, f64) {
+        let parsed = self.reserved_text(HATCH_SCALING_KEY).and_then(|t| {
+            let (on, s) = t.split_once(',')?;
+            let s: f64 = s.trim().parse().ok()?;
+            let on = match on.trim() {
+                "Enabled" => true,
+                "Disabled" => false,
+                _ => return None,
+            };
+            (s.is_finite() && s > 0.0).then_some((on, s))
+        });
+        parsed.unwrap_or((true, 1.0))
+    }
+
+    /// The factor hatch patterns are drawn at in model viewports: the model space hatch
+    /// scale when scaling is enabled, else 1.
+    pub fn model_hatch_scale(&self) -> f64 {
+        match self.hatch_scaling() {
+            (true, s) => s,
+            (false, _) => 1.0,
+        }
     }
 
     pub(crate) fn reserved_text(&self, key: &str) -> Option<String> {

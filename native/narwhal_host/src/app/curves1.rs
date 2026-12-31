@@ -497,6 +497,8 @@ pub(super) struct Running {
     keep_original: bool,
     /// MergeCrv `DeleteInput`.
     delete_input: bool,
+    /// HatchScale: the Scaling choice (the document's when the run starts).
+    hatch_scaling: bool,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
     /// CrvSeam: the closed curves being adjusted (empty: at the object step), and the
@@ -1074,6 +1076,14 @@ impl Kind {
             Kind::InterpCrvOnSrf => r.interp_srf.options(),
             Kind::ExtendCrvOnSrf => r.ecos.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
+            Kind::HatchScale => vec![format!(
+                "Scaling={}",
+                if r.hatch_scaling {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+            )],
             Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             k if k.is_region() => r.select_region.options(k),
@@ -1268,8 +1278,6 @@ impl Kind {
             Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso => {
                 r.select_region.prompt(self)
             }
-            Kind::HatchScale if r.set.is_empty() => "Select hatches to change:",
-            Kind::HatchScale => "Pattern scale:",
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             // NEW (OURS prompts, #1213).
@@ -1400,6 +1408,7 @@ impl Kind {
             | Kind::InterpCrvOnSrf
             | Kind::ExtendCrvOnSrf
             | Kind::MeshTorus
+            | Kind::HatchScale
             | Kind::Face3D => "",
             // OURS prompts (#1506, #1507).
             Kind::MeshFromLines => "Select lines to mesh:",
@@ -1639,6 +1648,7 @@ impl App {
             evaluate: self.evaluate_options,
             keep_original: false,
             delete_input: true,
+            hatch_scaling: false,
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
@@ -1716,6 +1726,7 @@ impl App {
                 return Some(quiet());
             }
             Kind::SetPt => return Some(self.set_pt_begin(r, ids)),
+            Kind::HatchScale => return Some(self.hatch_scale_begin(r)),
             Kind::OffsetMultiple if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.offsets_begin(ids));
@@ -1780,10 +1791,6 @@ impl App {
                 return Some(self.extend_srf_object(&ids));
             }
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
-            Kind::HatchScale if !ids.is_empty() => {
-                self.crv_tool = Some(r);
-                return Some(self.hatch_scale_objects(ids));
-            }
             // No options: a preselection answers at once. The filters with values show
             // them first; Enter then takes the selection.
             Kind::ExtractDuplicateMeshFaces if !ids.is_empty() => {
@@ -2023,6 +2030,9 @@ impl App {
         }
         if r.kind == Kind::MeshTorus {
             return Some(prompt(&r.mesh_torus.prompt(), &r.kind.options(r)));
+        }
+        if r.kind == Kind::HatchScale {
+            return Some(prompt(&self.hatch_scale_prompt(), &r.kind.options(r)));
         }
         if r.kind == Kind::Face3D {
             return Some(prompt(&r.face3d.prompt(), &r.kind.options(r)));
@@ -2484,7 +2494,8 @@ impl App {
                 self.merge_curves(&ids, delete_input)
             }
             Kind::PolygonCount => self.polygon_count(&ids),
-            Kind::HatchScale => self.hatch_scale_objects(ids),
+            // No pick step: a click answers nothing (MEASURED: "Specify the hatch scale value").
+            Kind::HatchScale => quiet(),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
@@ -2703,7 +2714,7 @@ impl App {
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
         }
-        if kind == Kind::HatchScale && !r.set.is_empty() {
+        if kind == Kind::HatchScale {
             return self.hatch_scale_input(&text);
         }
         if kind.is_region() {
@@ -2882,6 +2893,7 @@ impl App {
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
+            (Kind::HatchScale, _) => self.hatch_scale_option(value),
             (Kind::DivideAlongCreases, _) => self.divide_creases_option(opt, value),
             (Kind::Points, "Undo") => {
                 if r.points.pop().is_none() {
