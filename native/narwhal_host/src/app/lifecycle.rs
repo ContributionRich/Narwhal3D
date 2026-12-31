@@ -148,6 +148,8 @@ fn process_may_run(pid: u32) -> bool {
 }
 
 #[cfg(not(windows))]
+// One `return` per platform block: only one of them is compiled.
+#[allow(clippy::needless_return)]
 fn process_may_run(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {

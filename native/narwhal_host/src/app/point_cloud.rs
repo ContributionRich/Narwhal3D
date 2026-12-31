@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn a_cloud_is_picked_at_its_points() {
         let a = cloud_and_point();
-        let cam = a.scene.camera().clone();
+        let cam = *a.scene.camera();
         let (x, y) = crate::snap::project(&cam, PTS[2]).unwrap();
         assert_eq!(a.pick_object(x, y), Some(0), "picked at its point");
     }

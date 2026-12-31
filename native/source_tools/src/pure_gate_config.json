@@ -169,7 +169,9 @@
       "offset_smooth_corner",
       "mesh_path_split",
       "mesh_cut_self",
-      "rebuild_nonuniform"
+      "rebuild_nonuniform",
+      "dev_loft",
+      "fillet_to_rail"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -560,7 +562,9 @@
       "native/pure_core/tests/offset_smooth_corner.rs",
       "native/pure_core/tests/mesh_path_split.rs",
       "native/pure_core/tests/mesh_cut_self.rs",
-      "native/pure_core/tests/rebuild_nonuniform.rs"
+      "native/pure_core/tests/rebuild_nonuniform.rs",
+      "native/pure_core/tests/dev_loft.rs",
+      "native/pure_core/tests/fillet_to_rail.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {

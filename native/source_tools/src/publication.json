@@ -1483,6 +1483,7 @@
       "native/pure_core/tests/srf_pt_grid.rs",
       "native/pure_core/tests/fit_crv.rs",
       "native/pure_core/tests/rebuild_nonuniform.rs",
+      "native/pure_core/tests/dev_loft.rs",
       "native/pure_core/tests/mesh_sphere.rs",
       "native/pure_core/src/units_layer_states.rs",
       "native/pure_core/src/sweep_options.rs",
