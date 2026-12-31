@@ -140,6 +140,24 @@ pub fn rigid_part(m: &M4, centre: P3) -> M4 {
     t
 }
 
+/// ScalePositions: how far each of `centres` moves when the distances to `base` are scaled
+/// by `factor`. Only translations, so nothing that moves by them changes size or turns.
+/// `None` unless the factor is positive and every value is finite.
+pub fn scale_positions(base: P3, factor: f64, centres: &[P3]) -> Option<Vec<P3>> {
+    if !(factor.is_finite() && factor > 0.0) {
+        return None;
+    }
+    let moves: Vec<P3> = centres
+        .iter()
+        .map(|c| scale(sub(*c, base), factor - 1.0))
+        .collect();
+    moves
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite())
+        .then_some(moves)
+}
+
 /// ArrayCrv's orientation of each copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orientation {
@@ -464,6 +482,21 @@ mod tests {
         assert!(near(apply(&m, [1., 1., 0.]), [2., 2., 0.]));
         assert!(near(apply(&m, [-1., 1., 0.]), [-1., 1., 0.]));
         assert!(scale_nu([0.; 3], [[1., 0., 0.], [1., 0., 0.], [0., 0., 1.]], [1.; 3]).is_none());
+    }
+
+    /// By hand: from the base (1,2,3), centres 2 along x and (0,-4,6) away.
+    #[test]
+    fn scale_positions_scales_the_distances_to_the_base() {
+        let base = [1., 2., 3.];
+        let centres = [[3., 2., 3.], [1., -2., 9.], base];
+        let by = |f: f64| scale_positions(base, f, &centres).unwrap();
+        assert_eq!(by(3.), [[4., 0., 0.], [0., -8., 12.], [0.; 3]]);
+        assert_eq!(by(0.5), [[-1., 0., 0.], [0., 2., -3.], [0.; 3]]);
+        assert_eq!(by(1.), [[0.; 3]; 3]);
+        for bad in [0., -2., f64::NAN, f64::INFINITY] {
+            assert_eq!(scale_positions(base, bad, &centres), None, "{bad}");
+        }
+        assert_eq!(scale_positions(base, 1e300, &[[1e300, 0., 0.]]), None);
     }
 
     #[test]

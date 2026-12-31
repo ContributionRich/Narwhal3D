@@ -1438,6 +1438,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Distribute",
     "Dir",
     "ScaleNU",
+    "ScalePositions",
     "Shear",
     "ArrayCrv",
     "Flow",
@@ -1740,6 +1741,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "distribute",
     // Transform > Scale > Non-uniform scale (#94).
     "scalenu",
+    // Transform > Scale > Scale positions (#94).
+    "scalepositions",
     // Transform > Shear (#94).
     "shear",
     // Transform > Array > Along curve (#94).
