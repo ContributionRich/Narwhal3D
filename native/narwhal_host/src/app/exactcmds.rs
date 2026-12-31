@@ -66,6 +66,7 @@ pub(super) enum Kind {
     MergeCoplanarFace,
     SplitFace,
     CutVolume,
+    SelVolumeObject,
     RemoveEdge,
     MergeAllEdges,
     ExtractPipedCurve,
@@ -90,6 +91,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
     ("SplitFace", Kind::SplitFace),
     ("CutVolume", Kind::CutVolume),
+    // `sel_volume_object` (#1739).
+    ("SelVolumeObject", Kind::SelVolumeObject),
     // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696,
     // #1694): `srf_edges`.
     ("RemoveEdge", Kind::RemoveEdge),
@@ -157,6 +160,8 @@ pub(super) enum Step {
     /// CutVolume: the closed object, then the cutting box.
     CutObject,
     CutBox(hd::Id),
+    /// SelVolumeObject: the closed object.
+    Volume,
     /// RebuildEdges: the value of its option.
     Tolerance,
 }
@@ -459,6 +464,8 @@ impl App {
             Kind::MergeCoplanarFace | Kind::SplitFace => return Some(self.face_pick_start(r)),
             // NEW (#1505): a closed object, then a box.
             Kind::CutVolume => return Some(self.cut_volume_start(r)),
+            // NEW (#1739): a preselected closed object answers the prompt.
+            Kind::SelVolumeObject => return Some(self.sel_volume_object_start(r)),
             // NEW (#1439): one trim edge picked; KeepTrimObjects as UntrimAll.
             Kind::Untrim => r.step = Step::Edges,
             // NEW (#1635): one outer boundary edge; a preselected one runs at once.
@@ -493,6 +500,7 @@ impl App {
             Step::SplitPoint(..) => self.split_face_point_prompt(r),
             Step::CutObject => "Select a closed surface or polysurface ( InfinitePlane ):".into(),
             Step::CutBox(_) => "Select cutting box:".into(),
+            Step::Volume => "Select a closed surface or polysurface to select inside:".into(),
             Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
@@ -565,6 +573,7 @@ impl App {
             | Step::JoinAsk
             | Step::CutObject
             | Step::CutBox(_)
+            | Step::Volume
             | Step::Tolerance => None,
         }
     }
@@ -693,6 +702,7 @@ impl App {
             }
             Step::SplitPoint(..) => self.split_face_click(x, y),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
+            Step::Volume => self.sel_volume_object_click(x, y),
             // Typed only.
             Step::Tolerance => quiet(),
             Step::Objects => {
@@ -802,6 +812,7 @@ impl App {
             Step::Faces if r.kind.is_face_edit() => self.face_edit_input(text),
             Step::SplitPoint(..) => self.split_face_input(text),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_input(text),
+            Step::Volume => self.sel_volume_object_input(text),
             Step::Faces => {
                 if text.is_empty() {
                     if r.faces.is_empty() {

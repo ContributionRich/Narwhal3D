@@ -277,6 +277,9 @@ int64_t narwhal_geometry_core_face_edit_v1(const uint8_t*, size_t, uint32_t, con
  * the line where they meet; which 0 writes a's result, 1 b's, BinTools at format 1..4; refusals -7 with
  * *reason 1 not planar, 2 cannot meet, 3 edge not straight, 4 line crosses the edge, 5 not one face, 6 bad edge. */
 int64_t narwhal_geometry_core_connect_srf_v1(const uint8_t*, size_t, uint32_t, const uint8_t*, size_t, uint32_t, uint32_t, uint32_t, uint8_t*, size_t, int32_t*);
+/* SelVolumeObject (OURS): out[i] = 1 when part i lies completely inside the closed solid, 0 not, 2 undecided. Part i: kinds[i]
+ * (0 BinTools, 1 points, 2 polyline, 3 triangles; f64 xyz) and lengths[i] bytes of data; -7 with *reason 1: not a closed solid. */
+int32_t narwhal_geometry_core_inside_solid_v1(const uint8_t*, size_t, const uint8_t*, const size_t*, size_t, const uint8_t*, size_t, double, uint8_t*, int32_t*);
 /* What an edge (0-based) of a master is to each face it bounds (OURS): 4 * face index, + 1 on its outer loop,
  * + 2 a seam or degenerate edge of it, one uint32 a face; returns their number, -7 no such edge. */
 int64_t narwhal_geometry_core_edge_borders_v1(const uint8_t*, size_t, uint32_t, uint32_t*, size_t);

@@ -4823,6 +4823,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "rebuild_edges.inc"
 #include "face_edit.inc"
 #include "connect_srf.inc"
+#include "inside_solid.inc"
 #include "part_transform.inc"
 #include "face_points.inc"
 #include "surface_split.inc"

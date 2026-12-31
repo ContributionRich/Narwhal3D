@@ -66,6 +66,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
 - **ShrinkTrimmedSrfToEdge (native host):** the surfaces under the trimmed faces of the selected surfaces and polysurfaces are cut back exactly to the bounds of their trims, in U, in V or in both (`Direction`). Trims, edges and face types stay as they are, and it is one Undo step. A surface that ends at its trims already is reported as having nothing to shrink.
+- **SelVolumeObject (native host):** selects the objects completely inside a closed surface or polysurface. Every object is decided on its exact geometry; what touches the boundary from inside counts as inside, and objects without an exact form are left out by name.
 
 ## 0.5.1
 
