@@ -133,6 +133,9 @@ mod extract_mesh_edges;
 // CollapseMeshFace(s), Unweld(Edge), WeldEdge (#1673-#1683): a child module.
 #[path = "mesh_collapse.rs"]
 pub(in crate::app) mod mesh_collapse;
+// OffsetMesh (#1742): a child module, for the same reason.
+#[path = "offset_mesh.rs"]
+pub(in crate::app) mod offset_mesh;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -217,6 +220,7 @@ pub(super) enum Kind {
     Bend,
     Taper,
     OffsetMultiple,
+    OffsetMesh,
     Stretch,
     PointsFromUV,
     Ribbon,
@@ -335,6 +339,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Bend", Kind::Bend),
     ("Taper", Kind::Taper),
     ("OffsetMultiple", Kind::OffsetMultiple),
+    ("OffsetMesh", Kind::OffsetMesh),
     ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
     ("Ribbon", Kind::Ribbon),
@@ -541,6 +546,8 @@ pub(super) struct Running {
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
     mesh_collapse: mesh_collapse::Options,
+    /// OffsetMesh's options.
+    offset_mesh: offset_mesh::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
     /// ShowEnds' curves and what is shown of them.
@@ -1048,6 +1055,7 @@ impl Kind {
             Kind::TiltView => tilt_view::options(r),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
+            Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
             k if k.is_face_filter() => r.mx.options(k),
             k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
@@ -1240,6 +1248,11 @@ impl Kind {
             Kind::ExtractNonManifoldMeshEdges => {
                 "Select meshes to extract non-manifold edges from:"
             }
+            // OURS prompts (#1742).
+            Kind::OffsetMesh if r.first.is_some() => {
+                "Offset distance. Press Enter to offset the mesh:"
+            }
+            Kind::OffsetMesh => "Select mesh to offset:",
             // OURS prompts (#1518).
             Kind::AlignVertices if r.first.is_some() => {
                 "Distance to adjust. Press Enter to align the vertices:"
@@ -1628,6 +1641,7 @@ impl App {
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
             mesh_collapse: self.mesh_collapse,
+            offset_mesh: self.offset_mesh,
             show_ends: Default::default(),
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
@@ -1739,6 +1753,10 @@ impl App {
             }
             Kind::ExtractNonManifoldMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_non_manifold_edges(&ids))
+            }
+            Kind::OffsetMesh if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.offset_mesh_begin(&ids));
             }
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2085,7 +2103,11 @@ impl App {
         }
         if matches!(
             r.kind,
-            Kind::Mesh | Kind::ReduceMesh | Kind::AlignVertices | Kind::DivideAlongCreases
+            Kind::Mesh
+                | Kind::ReduceMesh
+                | Kind::AlignVertices
+                | Kind::OffsetMesh
+                | Kind::DivideAlongCreases
         ) && r.first.is_some()
             || r.kind.is_mesh_reduce() && r.first.is_some()
         {
@@ -2178,6 +2200,7 @@ impl App {
             || r.kind == Kind::SrfSeam
             || r.kind == Kind::SelChain
             || r.kind == Kind::Ribbon
+            || r.kind == Kind::OffsetMesh
             || r.kind == Kind::RailRevolve
             || r.kind == Kind::AlignProfiles
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
@@ -2412,6 +2435,7 @@ impl App {
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
+            Kind::OffsetMesh => self.offset_mesh_begin(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
             k if k.is_mesh_reduce() => self.mesh_reduce(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
@@ -2597,6 +2621,9 @@ impl App {
         }
         if kind.is_mesh_reduce() && r.first.is_some() {
             return self.mesh_reduce_input(&text);
+        }
+        if kind == Kind::OffsetMesh && r.first.is_some() {
+            return self.offset_mesh_input(&text);
         }
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
@@ -2788,6 +2815,7 @@ impl App {
                 quiet()
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
+            (Kind::OffsetMesh, _) => self.offset_mesh_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),

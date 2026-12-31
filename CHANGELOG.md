@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **OffsetMesh (native host):** a mesh with every vertex moved `Distance` along its vertex normal, in double precision. `Solid=Yes` joins the two into one closed mesh with side faces at the naked edges, `BothSides=Yes` offsets to both sides, `DeleteInput=Yes` removes the original. One Undo step.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Mesh precision:** document meshes keep double-precision vertices through moves, saves and reopening.
 - **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.
