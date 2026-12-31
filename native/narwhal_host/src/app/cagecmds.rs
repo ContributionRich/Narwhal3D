@@ -564,6 +564,7 @@ fn captive_points(g: &Geometry) -> Result<Vec<P3>, String> {
     };
     match g {
         Geometry::Point(p) => Ok(vec![*p]),
+        Geometry::Points(ps) => Ok(ps.clone()),
         Geometry::Curve(c) => Ok(dehom(&c.cvs)),
         Geometry::Brep { faces, .. } => {
             Ok(faces.iter().flat_map(|f| dehom(&f.surface.cvs)).collect())

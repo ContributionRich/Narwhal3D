@@ -221,6 +221,42 @@ extern "C" uint8_t* nhd_build_point(const double* xyz, size_t* size, char** erro
     return r;
 }
 
+// A point cloud (ON_PointCloud) of n points, with optional per-point colours (r, g, b
+// bytes; ON_Color alpha 0 = opaque) and normals. Every value is kept exactly.
+extern "C" uint8_t* nhd_build_point_cloud(const double* xyz, size_t n, const uint8_t* rgb,
+                                          const double* normals, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (n == 0) throw std::runtime_error("a point cloud needs at least one point");
+        ON_PointCloud pc;
+        pc.m_P.Reserve(static_cast<int>(n));
+        for (size_t i = 0; i < n; ++i) pc.m_P.Append(ON_3dPoint(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]));
+        if (rgb) for (size_t i = 0; i < n; ++i) pc.m_C.Append(ON_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2]));
+        if (normals) for (size_t i = 0; i < n; ++i) pc.m_N.Append(ON_3dVector(normals[3 * i], normals[3 * i + 1], normals[3 * i + 2]));
+        pc.InvalidateBoundingBox();
+        r = give(archive_of(pc), size);
+    });
+    return r;
+}
+
+// A point cloud's contents: u32 n, u8 has colours, u8 has normals, n points (3 f64),
+// then n colours (r, g, b u8) and n normals (3 f64) when present.
+extern "C" uint8_t* nhd_point_cloud_parts(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto pc = typed_from<ON_PointCloud>(Bytes(bytes, bytes + n), "a point cloud");
+        const int count = pc->m_P.Count();
+        const bool c = pc->m_C.Count() == count && count > 0, nn = pc->m_N.Count() == count && count > 0;
+        Out o;
+        o.u32(static_cast<uint32_t>(count)); o.u8(c ? 1 : 0); o.u8(nn ? 1 : 0);
+        for (int i = 0; i < count; ++i) { o.f64(pc->m_P[i].x); o.f64(pc->m_P[i].y); o.f64(pc->m_P[i].z); }
+        if (c) for (int i = 0; i < count; ++i) { o.u8(pc->m_C[i].Red()); o.u8(pc->m_C[i].Green()); o.u8(pc->m_C[i].Blue()); }
+        if (nn) for (int i = 0; i < count; ++i) { o.f64(pc->m_N[i].x); o.f64(pc->m_N[i].y); o.f64(pc->m_N[i].z); }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 extern "C" uint8_t* nhd_build_box(const double* corners24, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {

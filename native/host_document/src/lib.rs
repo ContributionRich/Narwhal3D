@@ -3062,6 +3062,15 @@ pub(crate) type Overrides = HashMap<Id, Arc<[u8]>>;
 
 /// Exact geometry builders (openNURBS objects, archived).
 pub mod build {
+    /// A point cloud's contents, exactly as stored.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PointCloudParts {
+        pub points: Vec<[f64; 3]>,
+        /// One (r, g, b) per point, when the cloud has colours.
+        pub colors: Option<Vec<[u8; 3]>>,
+        /// One normal per point, when the cloud has normals.
+        pub normals: Option<Vec<[f64; 3]>>,
+    }
     use super::{ffi, Error, Result};
     use std::sync::Arc;
     /// A NURBS curve: `cv` holds `count` points of `dim` (+1 weight when rational,
@@ -3170,6 +3179,62 @@ pub mod build {
             return Err(Error::new("a point needs finite coordinates"));
         }
         Ok(ffi::build_point(&p)?.into())
+    }
+    /// A point cloud (ON_PointCloud): its points, exactly, with optional per-point
+    /// colours (r, g, b) and normals, each one per point.
+    pub fn point_cloud(
+        points: &[[f64; 3]],
+        colors: Option<&[[u8; 3]]>,
+        normals: Option<&[[f64; 3]]>,
+    ) -> Result<Arc<[u8]>> {
+        if points.is_empty() {
+            return Err(Error::new("a point cloud needs at least one point"));
+        }
+        if points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::new("a point cloud needs finite coordinates"));
+        }
+        if colors.is_some_and(|c| c.len() != points.len())
+            || normals.is_some_and(|n| n.len() != points.len())
+        {
+            return Err(Error::new(
+                "a point cloud needs one colour and normal per point",
+            ));
+        }
+        let flat: Vec<f64> = points.iter().flatten().copied().collect();
+        let rgb: Option<Vec<u8>> = colors.map(|c| c.iter().flatten().copied().collect());
+        let nrm: Option<Vec<f64>> = normals.map(|n| n.iter().flatten().copied().collect());
+        Ok(ffi::build_point_cloud(&flat, rgb.as_deref(), nrm.as_deref())?.into())
+    }
+    /// A point cloud archive's contents (see [`PointCloudParts`]).
+    pub fn point_cloud_parts(bytes: &[u8]) -> Result<PointCloudParts> {
+        let b = ffi::point_cloud_parts(bytes)?;
+        let bad = || Error::new("the point cloud contents could not be read");
+        let n = u32::from_le_bytes(b.get(..4).ok_or_else(bad)?.try_into().unwrap()) as usize;
+        let (hc, hn) = (
+            *b.get(4).ok_or_else(bad)? == 1,
+            *b.get(5).ok_or_else(bad)? == 1,
+        );
+        let need = 6 + n * 24 + if hc { n * 3 } else { 0 } + if hn { n * 24 } else { 0 };
+        if b.len() != need {
+            return Err(bad());
+        }
+        let f = |at: usize| f64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        let p3 = |at: usize| [f(at), f(at + 8), f(at + 16)];
+        let points = (0..n).map(|i| p3(6 + 24 * i)).collect();
+        let mut at = 6 + 24 * n;
+        let colors = hc.then(|| {
+            let c = (0..n)
+                .map(|i| [b[at + 3 * i], b[at + 3 * i + 1], b[at + 3 * i + 2]])
+                .collect();
+            at += 3 * n;
+            c
+        });
+        let normals = hn.then(|| (0..n).map(|i| p3(at + 24 * i)).collect());
+        Ok(PointCloudParts {
+            points,
+            colors,
+            normals,
+        })
     }
     /// An exact box brep (6 planar faces) from its 8 corners in openNURBS ON_BrepBox order:
     /// bottom face counter-clockwise, then the top face above it.

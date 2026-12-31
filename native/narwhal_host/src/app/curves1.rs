@@ -124,6 +124,9 @@ mod mesh_polyline;
 // MeshFromPoints (#1653): a child module, so it shares this module's running-tool state.
 #[path = "mesh_from_points.rs"]
 mod mesh_from_points;
+// PointCloud (#1738 family): a child module, so it shares this module's running-tool state.
+#[path = "point_cloud.rs"]
+mod point_cloud;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
@@ -232,6 +235,7 @@ pub(super) enum Kind {
     ShowEnds,
     MeshPolyline,
     MeshFromPoints,
+    PointCloud,
     PlanarMesh,
     DivideAlongCreases,
     PlanarUnion,
@@ -354,6 +358,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshFromPoints", Kind::MeshFromPoints),
+    ("PointCloud", Kind::PointCloud),
     ("PlanarMesh", Kind::PlanarMesh),
     ("DivideAlongCreases", Kind::DivideAlongCreases),
     ("PlanarUnion", Kind::PlanarUnion),
@@ -561,6 +566,7 @@ pub(super) struct Running {
     gcon: gcon::Session,
     mesh_from_lines: mesh_from_lines::Session,
     mesh_from_points: mesh_from_points::Session,
+    point_cloud: point_cloud::Session,
     mesh_convert: mesh_convert::Session,
     rev_cloud: rev_cloud::Session,
     face3d: face3d::Session,
@@ -1053,6 +1059,7 @@ impl Kind {
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::MeshFromPoints => r.mesh_from_points.options(),
+            Kind::PointCloud => r.point_cloud.options(),
             Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB => mesh_convert::options(r),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
             Kind::Face3D => r.face3d.options(),
@@ -1262,6 +1269,8 @@ impl Kind {
             // OURS prompt (#1455).
             Kind::MeshPolyline => "Select closed polylines to mesh:",
             Kind::MeshFromPoints => "Select points to mesh:",
+            // OURS prompt.
+            Kind::PointCloud => "Select points and point clouds:",
             // DERIVED (help steps), OURS wording.
             Kind::PlanarMesh => "Select closed planar curves to mesh:",
             // OURS prompts (#1582).
@@ -1641,6 +1650,7 @@ impl App {
             gcon: Default::default(),
             mesh_from_lines: Default::default(),
             mesh_from_points: Default::default(),
+            point_cloud: Default::default(),
             mesh_convert: Default::default(),
             rev_cloud: Default::default(),
             face3d: Default::default(),
@@ -1755,6 +1765,9 @@ impl App {
             Kind::MeshPolyline if !ids.is_empty() => return Some(self.mesh_polylines(&ids)),
             Kind::MeshFromPoints if !ids.is_empty() => {
                 return Some(self.mesh_from_points(&ids, r.mesh_from_points))
+            }
+            Kind::PointCloud if !ids.is_empty() => {
+                return Some(self.point_cloud_make(&ids, r.point_cloud))
             }
             Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
             Kind::DivideAlongCreases if !ids.is_empty() => {
@@ -2420,6 +2433,10 @@ impl App {
                 let s = r.mesh_from_points;
                 self.mesh_from_points(&ids, s)
             }
+            Kind::PointCloud => {
+                let s = r.point_cloud;
+                self.point_cloud_make(&ids, s)
+            }
             Kind::PlanarMesh => self.planar_mesh(&ids),
             Kind::DivideAlongCreases => self.divide_creases(&ids),
             Kind::MeshOutline => self.mesh_outline(&ids),
@@ -2751,6 +2768,13 @@ impl App {
             }
             (Kind::MeshFromPoints, _) => {
                 if let Err(e) = r.mesh_from_points.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::PointCloud, _) => {
+                if let Err(e) = r.point_cloud.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

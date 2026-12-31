@@ -276,7 +276,9 @@ fn framing_bounds(doc: &Document, shaded: &Shaded, wires: &Wires) -> Option<(P3,
     };
     fn walk_non_solid(g: &document::Geometry, merge: &mut impl FnMut((P3, P3))) {
         match g {
-            document::Geometry::Curve(_) | document::Geometry::Point(_) => {
+            document::Geometry::Curve(_)
+            | document::Geometry::Point(_)
+            | document::Geometry::Points(_) => {
                 if let Some(b) = geom::bounds(g) {
                     merge(b);
                 }

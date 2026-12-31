@@ -1530,6 +1530,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // ArrayCrvOnSrf (#1646, `xform_cmds`), MeshFromPoints (#1653).
     "ArrayCrvOnSrf",
     "MeshFromPoints",
+    // Point clouds: PointCloud (`point_cloud`), SelPtCloud (#1738, `selcmds`).
+    "PointCloud",
+    "SelPtCloud",
     "CollapseMeshVertex",
     "CollapseMeshEdge",
     "CollapseMeshFace",
@@ -1854,6 +1857,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // ArrayCrvOnSrf (#1646, `xform_cmds`), MeshFromPoints (#1653).
     "arraycrvonsrf",
     "meshfrompoints",
+    "pointcloud",
+    "selptcloud",
     "collapsemeshvertex",
     "collapsemeshedge",
     "collapsemeshface",
@@ -4649,6 +4654,21 @@ impl App {
                 .views
                 .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
             for o in &self.scene.doc.objects {
+                // A point cloud: each of its points a simple dot in the object's colour,
+                // in every display mode (OURS: the Point style, not a control-point grip).
+                if let Geometry::Points(ps) = &o.geometry {
+                    let [r, g, b, _] = o.color.map(|v| v as f64 / 255.0);
+                    for &p in ps {
+                        if !snap::visible(cam, occluder, p) {
+                            continue;
+                        }
+                        if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
+                            marks
+                                .points
+                                .push((s, [r, g, b, 1.0], pd::Style::RoundSimple as u32));
+                        }
+                    }
+                }
                 if let Geometry::Point(p) = o.geometry {
                     if !snap::visible(cam, occluder, p) {
                         continue;
@@ -8316,15 +8336,23 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, o)| !self.scene.doc.locked.contains(&o.id))
-            .filter_map(|(k, o)| match o.geometry {
-                Geometry::Point(p) => {
+            .filter_map(|(k, o)| {
+                // A point object, or the nearest point of a point cloud.
+                let near = |p: [f64; 3]| {
                     let (sx, sy) = snap::project(cam, p)?;
                     let d = (sx - x).hypot(sy - y);
                     // The occlusion ray last: only for points in the aperture.
                     (d <= crate::pick::CURVE_PICK_PX && snap::visible(cam, occluder, p))
                         .then_some((d, k as u32))
+                };
+                match &o.geometry {
+                    Geometry::Point(p) => near(*p),
+                    Geometry::Points(ps) => ps
+                        .iter()
+                        .filter_map(|p| near(*p))
+                        .min_by(|a, b| a.0.total_cmp(&b.0)),
+                    _ => None,
                 }
-                _ => None,
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, k)) = point {
@@ -21304,7 +21332,8 @@ mod host_gaps {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A point cloud (not drawable yet) is reported by count, class and name on Open.
+    /// The fixture's point cloud is drawn now (its two points, exactly), so Open reports
+    /// nothing undrawn; the report itself names objects by count, class and name.
     #[test]
     fn undrawn_objects_are_reported_by_class_and_name() {
         let (dir, f) = fixture("undrawn");
@@ -21312,12 +21341,15 @@ mod host_gaps {
         let _ = au::take_undrawn();
         typed(&mut a, &format!("Open {}\n", f.display()));
         let t = a.hud.cmd.transcript().join("\n");
+        assert!(!t.contains("Not drawn"), "{t}");
         assert!(
-            t.contains("Not drawn (not supported by the native host yet): 1 ON_PointCloud"),
-            "{t}"
+            a.scene.doc.objects.iter().any(|o| o.geometry
+                == crate::document::Geometry::Points(vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])),
+            "the point cloud is drawn: {t}"
         );
-        assert!(t.contains("1 ON_PointCloud (\"cloud\")"), "by name: {t}");
         assert!(au::take_undrawn().is_empty(), "reported once");
+        let m = au::undrawn_message(&[("ON_PointCloud".into(), vec!["\"cloud\"".into()])]).unwrap();
+        assert!(m.contains("1 ON_PointCloud (\"cloud\")"), "by name: {m}");
         // Unnamed objects are named by id; past five of a class the rest are counted.
         let ids: Vec<String> = (0..7).map(|k| format!("id{k}")).collect();
         let m = au::undrawn_message(&[("ON_Hatch".into(), ids)]).unwrap();

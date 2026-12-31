@@ -199,6 +199,7 @@ view SelExtrusion
 view SelMesh
 view SelOpenMesh
 view SelClosedMesh
+view SelPtCloud
 view SelLine
 view SelPolyline
 view SelPlanarCrv
@@ -426,6 +427,8 @@ edit MeshEllipsoid;0,0,0;3,0,0;0,2,0;0,0,1;8;8
 edit MeshTruncatedCone;0,0,0;2;0,0,3;1;4;8
 edit +Rectangle1;MeshPolyline
 edit +Point1 Point2 Point3;MeshFromPoints
+edit +Point1 Point2 Point3;PointCloud
+edit +Point1 Point2 Point3;PointCloud >> +PointCloud1;ExtractPt
 exact +Rectangle1;PlanarMesh
 view +Line1;ShowEnds;
 exact SrfControlPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,1

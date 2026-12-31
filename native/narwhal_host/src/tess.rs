@@ -880,6 +880,7 @@ fn shade_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, tol: f64) -> Shaded {
             Part::Geometry(
                 Geometry::Curve(_)
                 | Geometry::Point(_)
+                | Geometry::Points(_)
                 | Geometry::Instance(_)
                 | Geometry::Annotation { .. }
                 | Geometry::Solid(_),
@@ -996,7 +997,12 @@ fn wires_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, pixels_per_unit: f64)
                     }
                 }
             }
-            Part::Geometry(Geometry::Point(_) | Geometry::Instance(_) | Geometry::Solid(_)) => {}
+            Part::Geometry(
+                Geometry::Point(_)
+                | Geometry::Points(_)
+                | Geometry::Instance(_)
+                | Geometry::Solid(_),
+            ) => {}
         }
         out.tint.resize(out.owner.len(), tint);
         out.solid_edge

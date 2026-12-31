@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Point clouds:** point clouds are now drawn in every display mode, picked and snapped to at their points, moved exactly, kept with their colours and normals through .3dm and .narwhal saves, and reported by What and Properties.
+- **PointCloud and SelPtCloud:** PointCloud makes one point cloud from selected points and point clouds (DeleteInput); SelPtCloud selects every point cloud (#1738). Point Cloud is under Curve > Points and Basic Curves, Select Point Clouds under Edit > Select.
+- **Point clouds as input:** ExtractPt makes a point per cloud point, MeshFromPoints meshes a cloud's points, and Patch fits through them.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).
