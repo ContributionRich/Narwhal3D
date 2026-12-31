@@ -39,11 +39,15 @@ impl Press {
 /// The key a press means. A layout that leaves the Delete key unnamed (logical
 /// `Unidentified`/`Dead`) still means Delete by its physical code; so does the keypad's
 /// Delete (KP_Delete, NumLock off), which winit names `Delete` at the numpad location.
-/// With NumLock on the keypad key types "." and stays a character.
+/// With NumLock on the keypad key types "." and stays a character. The same naming
+/// fallback names an unnamed ⌫ (Backspace) by its physical code (#1764).
 fn effective(p: &Press) -> Key {
     match (&p.logical, p.physical) {
         (Key::Unidentified(_) | Key::Dead(_), PhysicalKey::Code(KeyCode::Delete)) => {
             Key::Named(NamedKey::Delete)
+        }
+        (Key::Unidentified(_) | Key::Dead(_), PhysicalKey::Code(KeyCode::Backspace)) => {
+            Key::Named(NamedKey::Backspace)
         }
         (Key::Unidentified(_) | Key::Dead(_), PhysicalKey::Code(KeyCode::NumpadDecimal))
             if p.text.as_deref().is_none_or(str::is_empty) =>
@@ -187,6 +191,20 @@ pub fn press(app: &mut App, p: &Press) -> (Changed, String) {
         }
     } else if let Some(c) = app.shortcut(&name, shortcut_mods(p.mods)) {
         return (c, format!("shortcut {name}"));
+    }
+    // OURS (#1764): ⌫ is the delete key on Mac keyboards and the Backspace key on
+    // Windows, and winit names it Backspace on both — so a bare ⌫ on an empty command
+    // line with a selection deletes the selection, like Delete. ⌫ with text on the
+    // line (or in a focused field, popup or menu, where `shortcut` declines) keeps
+    // editing text.
+    if key == Key::Named(NamedKey::Backspace)
+        && shortcut_mods(p.mods) == 0
+        && app.hud.cmd.text().is_empty()
+        && !app.scene.selected.is_empty()
+    {
+        if let Some(c) = app.shortcut("DEL", 0) {
+            return (c, "shortcut DEL".into());
+        }
     }
     let (k, mut text) = route_key(&key, p.text.as_deref());
     // A chord's text is not typed (Alt+X is not "x"), nor a composing key.

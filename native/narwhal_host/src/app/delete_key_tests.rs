@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Delete key, through the window's real key path (`keys::press`): every way the
 //! key can arrive deletes a click-selected point, curve or box; the keypad's key with
-//! NumLock on stays a typed ".".
+//! NumLock on stays a typed ".". The ⌫ key (MacBook's delete key, Windows' Backspace,
+//! named Backspace by winit on both) deletes the selection too (#1764).
 use super::tests::{four_views, last, typed};
 use super::*;
 use crate::keys::{self, Press};
@@ -127,6 +128,96 @@ fn delete_with_shift_held_or_repeating() {
     };
     keys::press(&mut a, &p);
     assert_eq!(a.scene.doc.objects.len(), 1, "Ctrl+Delete is not Delete");
+}
+
+/// The ways the ⌫ key reaches the window: winit names it Backspace at the Backspace
+/// code on macOS and Windows alike (its text is DEL 0x7f on macOS, BS 0x8 elsewhere).
+fn backspace_variants() -> Vec<(&'static str, Press)> {
+    vec![
+        (
+            "Backspace key",
+            Press::new(WKey::Named(NamedKey::Backspace), KeyCode::Backspace),
+        ),
+        (
+            "Backspace with its macOS DEL text",
+            Press {
+                text: Some("\u{7f}".into()),
+                ..Press::new(WKey::Named(NamedKey::Backspace), KeyCode::Backspace)
+            },
+        ),
+        (
+            "unnamed by the layout",
+            Press::new(
+                WKey::Unidentified(NativeKey::Unidentified),
+                KeyCode::Backspace,
+            ),
+        ),
+    ]
+}
+
+/// #1764: ⌫ is the delete key on a MacBook (and the top-right key on Windows), but
+/// winit names it Backspace, so it used to trim the empty command line — nothing —
+/// even with a selection. On an empty, idle line it now deletes like Delete.
+#[test]
+fn backspace_key_deletes_a_click_selected_point_curve_and_box() {
+    for kind in ["point", "curve", "box"] {
+        for (what, p) in backspace_variants() {
+            let mut a = with_selected(kind);
+            let (_, handler) = keys::press(&mut a, &p);
+            assert_eq!(handler, "shortcut DEL", "{kind}, {what}");
+            assert!(
+                a.scene.doc.objects.is_empty(),
+                "{kind}, {what}: not deleted ({:?})",
+                last(&a)
+            );
+            assert!(a.scene.selected.is_empty(), "{kind}, {what}");
+        }
+    }
+}
+
+/// ⌫ still edits text: with text on the command line it trims the line (the selection
+/// stays), with nothing selected on an empty line it does nothing (it does not start
+/// Delete asking for objects), and Ctrl+⌫ is not Delete.
+#[test]
+fn backspace_with_text_or_no_selection_does_not_delete() {
+    let p = Press::new(WKey::Named(NamedKey::Backspace), KeyCode::Backspace);
+    let mut a = with_selected("box");
+    a.hud.cmd.paste("ab");
+    keys::press(&mut a, &p);
+    assert_eq!(a.hud.cmd.text(), "a", "⌫ trims the line's text");
+    assert_eq!(a.scene.doc.objects.len(), 1, "and keeps the object");
+    let mut a = with_selected("box");
+    a.scene.selected.clear();
+    a.sync();
+    keys::press(&mut a, &p);
+    assert_eq!(a.scene.doc.objects.len(), 1);
+    assert_eq!(a.prompt(), "Command:", "⌫ alone starts no Delete prompt");
+    let mut a = with_selected("box");
+    keys::press(
+        &mut a,
+        &Press {
+            mods: winit::keyboard::ModifiersState::CONTROL,
+            ..p.clone()
+        },
+    );
+    assert_eq!(a.scene.doc.objects.len(), 1, "Ctrl+⌫ is not Delete");
+}
+
+/// ⌫ in a focused dock text field edits the field, never the document behind it.
+#[test]
+fn backspace_in_a_focused_text_field_edits_the_field_not_the_document() {
+    use narwhal_host_chrome::DockTab;
+    let mut a = with_selected("box");
+    a.hud.chrome_state.dock_tab = DockTab::BugReport;
+    a.hud.chrome_state.report.focused = true;
+    a.hud.chrome_state.report.text = "xy".into();
+    a.hud.chrome_state.report.caret = 2;
+    keys::press(
+        &mut a,
+        &Press::new(WKey::Named(NamedKey::Backspace), KeyCode::Backspace),
+    );
+    assert_eq!(a.hud.chrome_state.report.text, "x");
+    assert_eq!(a.scene.doc.objects.len(), 1);
 }
 
 /// The welcome window held the keyboard; the host takes it back the moment the
