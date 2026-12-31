@@ -48,6 +48,14 @@ pub(super) struct Session {
     pub(super) connected: super::mesh_extract_cmds::Connected,
     /// SplitMeshEdge (#1592): the picked edge waiting for its split location.
     split: Option<(hd::Id, [u32; 2])>,
+    /// ExtractMeshPart (MEASURED help, -ExtractMeshPart): `BorderOnly` (line segments of the
+    /// part's boundary), `ExtractWholeDisjointParts` and `ExtractToNonManifoldEdges`.
+    border: bool,
+    whole: bool,
+    to_non_manifold: bool,
+    /// ExtractConnectedMeshFaces `MeasureAngle` (MEASURED help: "Select two mesh faces to
+    /// specify the angle"): `Some` while picking, with the faces picked so far.
+    measuring: Option<Vec<(hd::Id, usize)>>,
 }
 
 impl Session {
@@ -64,12 +72,23 @@ impl Session {
             join: true,
             split: None,
             connected: Default::default(),
+            // OURS defaults (the help gives none): the part stops at unwelded edges, as
+            // the command's description says.
+            border: false,
+            whole: false,
+            to_non_manifold: false,
+            measuring: None,
         }
     }
 
     pub(super) fn prompt(&self) -> String {
         if self.asking_angle {
             return format!("Break angle in degrees <{}>:", fmt(self.break_angle));
+        }
+        match self.measuring.as_ref().map(Vec::len) {
+            Some(0) => return "Select the first face to measure the angle:".into(),
+            Some(_) => return "Select the second face:".into(),
+            None => {}
         }
         // MEASURED step texts ("select a mesh edge", "select mesh faces; Enter"), OURS words.
         let base = match self.kind {
@@ -111,7 +130,20 @@ impl Session {
             ],
             Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
             // MakeCopy as the reference names it; DeleteInput=No is still typed.
-            Kind::ExtractMeshPart => vec![format!("MakeCopy={}", yn(self.make_copy))],
+            Kind::ExtractMeshPart => {
+                let mut v = vec![
+                    format!("MakeCopy={}", yn(self.make_copy)),
+                    format!("BorderOnly={}", yn(self.border)),
+                    format!("ExtractWholeDisjointParts={}", yn(self.whole)),
+                ];
+                if !self.whole {
+                    v.push(format!(
+                        "ExtractToNonManifoldEdges={}",
+                        yn(self.to_non_manifold)
+                    ));
+                }
+                v
+            }
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
             Kind::ExtractConnectedMeshFaces => self.connected.options(),
             // The angle only: selecting deletes nothing.
@@ -224,6 +256,9 @@ impl App {
                 ),
             };
         }
+        if kind == Kind::ExtractConnectedMeshFaces && self.mesh_session().measuring.is_some() {
+            return self.measure_angle_click(x, y);
+        }
         if kind == Kind::ExtractConnectedMeshFaces {
             return match self.mesh_face_at(x, y) {
                 Some((id, k)) => self.extract_connected_faces(id, k),
@@ -243,12 +278,23 @@ impl App {
             let Some((id, k)) = self.mesh_face_at(x, y) else {
                 return quiet();
             };
+            let s = self.mesh_session();
+            let (whole, stop, border) = (s.whole, s.to_non_manifold, s.border);
             let piece = self
                 .pickable_meshes()
                 .into_iter()
                 .find(|m| m.0 == id)
-                .map(|(_, v, f)| mesh_edit::connected_piece(&v, &f, k))
+                .map(|(_, v, f)| {
+                    if whole {
+                        mesh_edit::connected_piece(&v, &f, k)
+                    } else {
+                        mesh_edit::welded_part(&f, k, stop)
+                    }
+                })
                 .unwrap_or_default();
+            if border {
+                return self.border_of_faces("ExtractMeshPart", &[(id, piece)], true);
+            }
             self.mesh_session().faces = piece.into_iter().map(|i| (id, i)).collect();
             return self.extract_mesh_faces();
         }
@@ -419,13 +465,35 @@ impl App {
                     }
                 }
             }
-            "AngleTolerance" | "DeleteInput" | "MakeCopy" => match s.connected.set(opt, value) {
-                Ok(()) => {
-                    self.mesh_extract.connected = s.connected;
-                    self.mesh_ask()
+            "BorderOnly" | "ExtractWholeDisjointParts" | "ExtractToNonManifoldEdges"
+                if s.kind == Kind::ExtractMeshPart =>
+            {
+                let at = match opt {
+                    "BorderOnly" => &mut s.border,
+                    "ExtractWholeDisjointParts" => &mut s.whole,
+                    _ => &mut s.to_non_manifold,
+                };
+                match yes(value, *at) {
+                    Some(b) => {
+                        *at = b;
+                        self.mesh_ask()
+                    }
+                    None => self.curve_tool_say(format!("{name}: {opt} must be Yes or No"), false),
                 }
-                Err(e) => self.curve_tool_say(e, false),
-            },
+            }
+            "MeasureAngle" => {
+                s.measuring = Some(Vec::new());
+                self.mesh_ask()
+            }
+            "AngleTolerance" | "DeleteInput" | "MakeCopy" | "Mode" | "BorderOnly" => {
+                match s.connected.set(opt, value) {
+                    Ok(()) => {
+                        self.mesh_extract.connected = s.connected;
+                        self.mesh_ask()
+                    }
+                    Err(e) => self.curve_tool_say(e, false),
+                }
+            }
             _ => self.all_naked_edges(),
         }
     }
@@ -504,6 +572,77 @@ impl App {
         }
         let what = if lines { "line" } else { "polyline" };
         self.curve_tool_end(format!("Created {}", count(n, what)), true)
+    }
+
+    /// ExtractConnectedMeshFaces `MeasureAngle`: two faces of one mesh; the angle between
+    /// their normals becomes AngleTolerance.
+    fn measure_angle_click(&mut self, x: f64, y: f64) -> Changed {
+        const NAME: &str = "ExtractConnectedMeshFaces";
+        let Some(hit) = self.mesh_face_at(x, y) else {
+            let said = format!("{NAME}: there is no mesh face under the cursor");
+            return self.curve_tool_say(said, false);
+        };
+        let picked = self.mesh_session().measuring.as_mut().expect("measuring");
+        picked.push(hit);
+        if picked.len() < 2 {
+            return self.mesh_ask();
+        }
+        let (a, b) = (picked[0], picked[1]);
+        self.mesh_session().measuring = None;
+        let angle = (a.0 == b.0)
+            .then(|| self.pickable_meshes().into_iter().find(|m| m.0 == a.0))
+            .flatten()
+            .and_then(|(_, v, f)| narwhal_pure_core::mesh_extract::face_angle(&v, &f, a.1, b.1));
+        let Some(angle) = angle else {
+            let said = format!("{NAME}: pick two faces of one mesh that have normals");
+            return self.curve_tool_say(said, false);
+        };
+        let s = self.mesh_session();
+        s.connected.set_angle(angle);
+        self.mesh_extract.connected = s.connected;
+        self.curve_tool_say(format!("{NAME}: AngleTolerance={}", fmt(angle)), false)
+    }
+
+    /// BorderOnly: the outline of the faces `picked` of each mesh as polylines (`lines`: a
+    /// line for each edge) through the mesh vertices; the meshes are not changed. ONE Undo
+    /// record; the tool ends.
+    pub(super) fn border_of_faces(
+        &mut self,
+        command: &str,
+        picked: &[(hd::Id, Vec<usize>)],
+        lines: bool,
+    ) -> Changed {
+        let mut curves: Vec<Geometry> = Vec::new();
+        for (id, v, f) in self.pickable_meshes() {
+            let take: Vec<usize> = picked
+                .iter()
+                .filter(|(k, _)| *k == id)
+                .flat_map(|(_, i)| i.iter().copied())
+                .collect();
+            if take.is_empty() {
+                continue;
+            }
+            for run in narwhal_pure_core::mesh_extract::border(&v, &f, &take) {
+                let pts: Vec<P3> = run.iter().map(|&k| v[k as usize]).collect();
+                if lines {
+                    for w in pts.windows(2) {
+                        curves.push(Geometry::Curve(crate::geom::polyline(w)));
+                    }
+                } else {
+                    curves.push(Geometry::Curve(crate::geom::polyline(&pts)));
+                }
+            }
+        }
+        let n = curves.len();
+        if n == 0 {
+            return self.curve_tool_end(format!("{command}: the faces have no border"), false);
+        }
+        let base = if lines { "Line" } else { "Polyline" };
+        if let Err(e) = self.add_named(base, curves, vec![None; n]) {
+            return self.curve_tool_end(format!("{command}: {e}"), false);
+        }
+        let what = if lines { "line" } else { "polyline" };
+        self.curve_tool_end(format!("{command}: created {}", count(n, what)), true)
     }
 
     /// ExtractMeshFaces: the picked faces.
@@ -1284,7 +1423,8 @@ mod tests {
             typed(&mut a, "ExtractMeshPart\n");
             assert_eq!(
                 a.prompt(),
-                "Select a mesh face of the part to extract ( MakeCopy=No ):"
+                "Select a mesh face of the part to extract ( MakeCopy=No  BorderOnly=No  \
+                 ExtractWholeDisjointParts=No  ExtractToNonManifoldEdges=No ):"
             );
             if !delete {
                 typed(&mut a, "MakeCopy=Yes\n");

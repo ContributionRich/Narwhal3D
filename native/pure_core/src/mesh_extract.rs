@@ -209,6 +209,20 @@ const COPLANAR_DEGREES: f64 = 1e-6;
 /// the normals of its two faces differ by less than that many degrees; at 0 only coplanar
 /// neighbours (within [`COPLANAR_DEGREES`]) are crossed. 180 reaches every connected face.
 pub fn connected(v: &[P3], faces: &[Face], start: usize, max_angle: f64) -> Vec<usize> {
+    connected_by(v, faces, start, max_angle, false)
+}
+
+/// [`connected`] with the reference's "Less than / Greater than" mode (MEASURED help: "Extract
+/// faces connected with angle: Less than / Greater than ___ degrees"). With `greater` an edge
+/// is crossed only when the normals of its two faces differ by MORE than `angle` (at 0: by
+/// more than [`COPLANAR_DEGREES`]); DERIVED reading of the option, as the help gives no more.
+pub fn connected_by(
+    v: &[P3],
+    faces: &[Face],
+    start: usize,
+    max_angle: f64,
+    greater: bool,
+) -> Vec<usize> {
     if start >= faces.len() {
         return Vec::new();
     }
@@ -226,7 +240,9 @@ pub fn connected(v: &[P3], faces: &[Face], start: usize, max_angle: f64) -> Vec<
             return false;
         }
         let t = angle(normals[a], normals[b]);
-        if max_angle <= 0.0 {
+        if greater {
+            t > max_angle.max(COPLANAR_DEGREES)
+        } else if max_angle <= 0.0 {
             t <= COPLANAR_DEGREES
         } else {
             t < max_angle
@@ -246,6 +262,40 @@ pub fn connected(v: &[P3], faces: &[Face], start: usize, max_angle: f64) -> Vec<
         }
     }
     (0..faces.len()).filter(|&i| seen[i]).collect()
+}
+
+/// The angle in degrees between the normals of faces `a` and `b` (ExtractConnectedMeshFaces
+/// "Select faces to measure angle", MEASURED help: "Select two mesh faces to specify the
+/// angle"); `None` for a face without a normal or an index out of range.
+pub fn face_angle(v: &[P3], faces: &[Face], a: usize, b: usize) -> Option<f64> {
+    let (na, nb) = (normal(v, faces.get(a)?), normal(v, faces.get(b)?));
+    (len(na) > 0.0 && len(nb) > 0.0).then(|| angle(na, nb))
+}
+
+/// BorderOnly (MEASURED help: "Makes polylines out of the edges of the selected mesh faces"):
+/// the border of the faces `take` -- the edges just one of them uses, compared by the
+/// positions of their ends, so an unwelded seam inside the set is no border -- chained into
+/// runs of vertex indices ([`chain`](crate::mesh_edit::chain), never broken by angle). The
+/// points are the mesh vertices themselves: nothing is moved.
+pub fn border(v: &[P3], faces: &[Face], take: &[usize]) -> Vec<Vec<u32>> {
+    let key = |k: u32| v[k as usize].map(|x| (x + 0.0).to_bits());
+    let mut first: HashMap<[u64; 3], u32> = HashMap::new();
+    for k in 0..v.len() as u32 {
+        first.entry(key(k)).or_insert(k);
+    }
+    let one = |k: u32| first[&key(k)];
+    let mut uses: std::collections::BTreeMap<[u32; 2], usize> = Default::default();
+    for &i in take.iter().filter(|&&i| i < faces.len()) {
+        let c = corners(&faces[i]);
+        for j in 0..c.len() {
+            let (a, b) = (one(c[j]), one(c[(j + 1) % c.len()]));
+            if a != b {
+                *uses.entry([a.min(b), a.max(b)]).or_default() += 1;
+            }
+        }
+    }
+    let edges: Vec<[u32; 2]> = uses.into_iter().filter(|e| e.1 == 1).map(|e| e.0).collect();
+    crate::mesh_edit::chain(v, &edges, 180.0)
 }
 
 #[cfg(test)]
@@ -420,5 +470,42 @@ mod tests {
         ];
         let f = [[0, 1, 2, 2], [3, 5, 4, 4], [5, 6, 7, 7]];
         assert_eq!(connected(&v, &f, 0, 0.0), [0, 1]);
+    }
+
+    #[test]
+    fn greater_than_crosses_only_the_sharper_edges() {
+        let (v, f) = tri_box(0.0);
+        // Every box edge is 90 degrees: more than 90 crosses none, more than 89 all.
+        assert_eq!(connected_by(&v, &f, 3, 90.0, true), [3]);
+        assert_eq!(connected_by(&v, &f, 3, 89.0, true).len(), 12);
+        assert_eq!(connected_by(&v, &f, 3, 90.0, false), [2, 3]);
+        assert_eq!(face_angle(&v, &f, 3, 4), Some(90.0));
+        assert_eq!(face_angle(&v, &f, 2, 3), Some(0.0));
+        assert_eq!(face_angle(&v, &f, 2, 99), None);
+    }
+
+    #[test]
+    fn border_is_the_outline_of_the_taken_faces_and_skips_unwelded_seams() {
+        let (v, f) = tri_box(0.0);
+        let top = border(&v, &f, &[2, 3]);
+        assert_eq!(top.len(), 1, "{top:?}");
+        assert_eq!(top[0].len(), 5, "a closed square: {top:?}");
+        assert_eq!(top[0].first(), top[0].last());
+        assert!(top[0].iter().all(|&k| v[k as usize][2] == 1.0));
+        // Two squares, unwelded along x = 1: one outline of six edges.
+        let v = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [2., 0., 0.],
+            [2., 1., 0.],
+            [1., 1., 0.],
+        ];
+        let f = [[0, 1, 2, 3], [4, 5, 6, 7]];
+        let b = border(&v, &f, &[0, 1]);
+        assert_eq!((b.len(), b[0].len()), (1, 7), "{b:?}");
+        assert_eq!(border(&v, &f, &[1])[0].len(), 5);
     }
 }

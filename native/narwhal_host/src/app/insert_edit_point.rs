@@ -16,6 +16,13 @@ const NAME: &str = "InsertEditPoint";
 pub(super) struct Session {
     /// The curve as it was, then as each pick left it.
     curves: Vec<NurbsCurve>,
+    /// `SubCrv` (MEASURED help: "Type subcrv to select part of a curve as input"): the picks
+    /// are limited to the part between two picked places (DERIVED: inserting an edit point
+    /// keeps the shape, so the part is where they may go). OURS: the part runs from the
+    /// lower to the higher parameter of the two places.
+    subcrv: bool,
+    /// The parameters of the part's ends picked so far.
+    ends: Vec<f64>,
 }
 
 impl Session {
@@ -23,12 +30,29 @@ impl Session {
         self.curves.len().saturating_sub(1)
     }
 
-    pub(super) fn shown(&self) -> Vec<String> {
+    pub(super) fn shown(&self, chosen: bool) -> Vec<String> {
         if self.picks() > 0 {
             vec!["Undo".into()]
+        } else if !chosen && !self.subcrv {
+            vec!["SubCrv".into()]
         } else {
             Vec::new()
         }
+    }
+
+    pub(super) fn prompt(&self, chosen: bool) -> &'static str {
+        match (chosen, self.subcrv, self.ends.len()) {
+            (false, true, _) => "Select curve to temporarily shorten:",
+            (false, false, _) => "Select curve for edit point insertion:",
+            (true, true, 0) => "Start of curve:",
+            (true, true, 1) => "End of curve:",
+            _ => "Point on curve to add edit point. Press Enter when done:",
+        }
+    }
+
+    /// `SubCrv`: the next curve picked is shortened first.
+    pub(super) fn sub_curve(&mut self) {
+        self.subcrv = true;
     }
 
     /// The control polygon with the new points.
@@ -64,6 +88,20 @@ impl App {
         let n = nurbs(&c).expect("checked");
         let t = narwhal_pure_core::nearest::search(&n, at, is_closed(&c)).t;
         let shown = narwhal_pure_core::coords_message::py_format_g;
+        let s = self.edit_points();
+        if s.subcrv && s.ends.len() < 2 {
+            s.ends.push(t);
+            if s.ends.len() == 2 && s.ends[0] == s.ends[1] {
+                s.ends.pop();
+                return self.curve_tool_say(format!("{NAME}: the part has no length"), false);
+            }
+            s.ends.sort_by(f64::total_cmp);
+            return self.curve_tool_say(format!("{name}: part end at {}", shown(t)), false);
+        }
+        if s.subcrv && (t <= s.ends[0] || t >= s.ends[1]) {
+            let said = format!("{name}: {} is outside the part; nothing added", shown(t));
+            return self.curve_tool_say(said, false);
+        }
         let said = match insert_control_point(c.order, &c.knots, &c.cvs, c.rational, t) {
             Some(InsertedKink::Inserted { t, knots, cvs }) => {
                 let made = NurbsCurve { knots, cvs, ..c };
@@ -177,7 +215,7 @@ mod tests {
         assert_eq!((before.order, before.cvs.len() / 4), (4, 4));
         let id = a.scene.doc.objects[0].id_string();
         typed(&mut a, "InsertEditPoint\n");
-        let ask = "Select curve for edit point insertion:";
+        let ask = "Select curve for edit point insertion ( SubCrv ):";
         assert_eq!(a.curve_tool_prompt().unwrap(), ask);
         typed(&mut a, &format!("{id}\n"));
         let ask = "Point on curve to add edit point. Press Enter when done:";
@@ -310,6 +348,41 @@ mod tests {
             last(&a)
         );
         assert_eq!(curve(&a), moved);
+    }
+
+    /// SubCrv (MEASURED help option): two places bound the part; a pick outside it adds
+    /// nothing, one inside adds the edit point there, shape kept.
+    #[test]
+    fn sub_crv_limits_the_picks_to_a_part() {
+        let mut a = drawn(ARCH);
+        a.scene.selected.clear();
+        let (before, n) = (curve(&a), steps(&a));
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "InsertEditPoint\n");
+        assert!(a.prompt().ends_with("( SubCrv ):"), "{}", a.prompt());
+        typed(&mut a, "SubCrv\n");
+        assert_eq!(a.prompt(), "Select curve to temporarily shorten:");
+        typed(&mut a, &format!("{id}\n"));
+        assert_eq!(a.prompt(), "Start of curve:");
+        typed(&mut a, "0,3,0\n");
+        assert_eq!(a.prompt(), "End of curve:");
+        typed(&mut a, "3,4.5,0\n");
+        typed(&mut a, "6,3,0\n");
+        assert!(
+            last(&a).ends_with("is outside the part; nothing added"),
+            "{}",
+            last(&a)
+        );
+        assert!(a.curve_tool_wires(None).is_empty());
+        typed(&mut a, "1.6905,4.095,0\n");
+        assert!(last(&a).contains(": edit point at "), "{}", last(&a));
+        typed(&mut a, "\n");
+        let after = curve(&a);
+        assert_eq!((after.cvs.len() / 4, steps(&a)), (5, n + 1));
+        same_shape(&before, &after);
+        let (t0, t1) = nurbs(&before).unwrap().domain();
+        let new = (after.knots[3] - t0) / (t1 - t0);
+        assert!((new - 0.35).abs() < 1e-3, "where it was picked: {new}");
     }
 
     /// Tab on the whole name starts it, not its catalog neighbour InsertKnot.

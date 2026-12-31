@@ -1061,7 +1061,7 @@ impl Kind {
             Kind::CurveBoolean => r.curve_boolean.shown(),
             k if k.planar().is_some() => r.planar_bool.shown(),
             Kind::PlanarUnion => r.planar_boolean.shown(),
-            Kind::InsertEditPoint => r.edit_points.shown(),
+            Kind::InsertEditPoint => r.edit_points.shown(r.first.is_some()),
             Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
@@ -1168,10 +1168,7 @@ impl Kind {
             }
             Kind::InsertKink => "Select curve for kink insertion:",
             // NEW (OURS prompts, #1632).
-            Kind::InsertEditPoint if r.first.is_some() => {
-                "Point on curve to add edit point. Press Enter when done:"
-            }
-            Kind::InsertEditPoint => "Select curve for edit point insertion:",
+            Kind::InsertEditPoint => r.edit_points.prompt(r.first.is_some()),
             // NEW (OURS prompts, #1208).
             Kind::RemoveKnot if r.first.is_some() => {
                 "Point on curve near the knot to remove. Press Enter when done:"
@@ -2038,6 +2035,9 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if r.mesh.is_some() {
             return self.mesh_pick_click(x, y);
+        }
+        if r.kind.is_face_filter() && r.mx.picking.is_some() {
+            return self.mesh_filter_face_click(x, y);
         }
         if r.kind == Kind::Symmetry && r.symmetry.place.is_none() {
             return self.symmetry_click(r.first, x, y);
@@ -2939,6 +2939,11 @@ impl App {
                 quiet()
             }
             (Kind::InsertEditPoint, "Undo") => self.edit_point_back(),
+            (Kind::InsertEditPoint, "SubCrv") => {
+                r.edit_points.sub_curve();
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::InsertKnot, "Midpoints") => {
                 match yes(value, r.midpoints) {
                     Some(b) => r.midpoints = b,
