@@ -44,6 +44,7 @@ impl App {
             }
             Some(Geometry::Mesh { .. }) => "a mesh (meshes are not implemented yet)",
             Some(Geometry::Point(_)) => "a point",
+            Some(Geometry::Points(_)) => "a point cloud",
             Some(Geometry::Annotation { .. }) => "an annotation",
             Some(Geometry::Instance(_)) => "a block (explode it first)",
             None => return Err(format!("'{name}' is gone")),

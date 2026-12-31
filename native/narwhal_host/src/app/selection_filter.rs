@@ -35,6 +35,8 @@ const TYPES: [(&str, u16); 8] = [
 fn type_bit(g: &Geometry) -> u16 {
     match g {
         Geometry::Point(_) => 1,
+        // OURS: a point cloud passes the Points filter (no separate point cloud type yet).
+        Geometry::Points(_) => 1,
         Geometry::Curve(_) => 2,
         Geometry::Brep { faces, .. } if faces.len() == 1 => 4,
         Geometry::Brep { .. } | Geometry::Solid(_) => 8,
