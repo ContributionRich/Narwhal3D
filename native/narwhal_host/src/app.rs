@@ -423,6 +423,9 @@ pub struct App {
     dragmode_wait: bool,
     /// A command waiting for a typed value (ExtrudeMesh's distance): its line so far.
     line_ask: Option<String>,
+    /// ExtrudeMesh (B38.22): the line that started a face/edge pick, and the parts picked.
+    extrude_mesh_base: String,
+    extrude_mesh_parts: Option<mesh_extrude::Parts>,
     /// Turntable / Shade (#1578, #1579) running, and Turntable's sticky Speed.
     view_session: Option<view_session::ViewSession>,
     turntable_speed: f64,
@@ -2708,6 +2711,8 @@ impl App {
             drag_plane: Default::default(),
             dragmode_wait: false,
             line_ask: None,
+            extrude_mesh_base: String::new(),
+            extrude_mesh_parts: None,
             view_session: None,
             turntable_speed: view_session::TURNTABLE_SPEED,
             repeat: None,

@@ -56,8 +56,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     // OURS prompt (#1386).
     ("SplitDisjointMesh", "Select meshes to split:"),
     // OURS prompts (#1743, #1745, #1748, #1754, #1728).
-    ("ExtrudeMesh", "Select a mesh to extrude:"),
-    ("MeshIntersect", "Select meshes to intersect:"),
+    // MEASURED (meshintersect.htm step).
+    ("MeshIntersect", "Select the objects."),
     ("MeshRepair", "Select meshes to repair:"),
     ("ConvertDots", "Select text dots to convert:"),
     ("SelBoundary", "Select a closed planar boundary curve:"),
@@ -74,10 +74,6 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     // OURS prompts (#1712, #1711, #1715).
     ("RebuildUV", "Select surfaces to rebuild in one direction:"),
     ("FitSrf", "Select surfaces to fit:"),
-    (
-        "SetSurfaceTangent",
-        "Select surface to set the edge tangent of:",
-    ),
     // OURS prompt (#1529).
     ("RefreshShade", "Select objects to refresh shading:"),
     // OURS prompt (#1577).

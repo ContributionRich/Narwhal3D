@@ -312,6 +312,9 @@ pub(super) enum Kind {
     CollapseMeshVertex,
     CollapseMeshEdge,
     CollapseMeshFace,
+    ExtrudeMesh,
+    SetSurfaceTangent,
+    Heightfield,
     UnweldEdge,
     WeldEdge,
     CollapseMeshFacesByArea,
@@ -448,6 +451,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
     ("CollapseMeshFace", Kind::CollapseMeshFace),
+    ("ExtrudeMesh", Kind::ExtrudeMesh),
+    ("SetSurfaceTangent", Kind::SetSurfaceTangent),
+    ("Heightfield", Kind::Heightfield),
     ("UnweldEdge", Kind::UnweldEdge),
     ("WeldEdge", Kind::WeldEdge),
     ("CollapseMeshFacesByArea", Kind::CollapseMeshFacesByArea),
@@ -503,7 +509,7 @@ pub(super) struct EvaluateOptions {
 
 /// A running curve tool.
 pub(super) struct Running {
-    kind: Kind,
+    pub(super) kind: Kind,
     points: Vec<P3>,
     /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertControlPoint,
     /// InsertKink, RemoveKnot, ExtractSubCrv: the curve.
@@ -640,6 +646,8 @@ pub(super) struct Running {
     /// PolylineOnMesh's mesh and picks.
     on_mesh: mesh_on_split::OnMesh,
     mesh_trim: mesh_trim::Session,
+    /// SetSurfaceTangent and Heightfield picks (B38.14, B38.15).
+    pub(super) sdc: super::surface_dir_cmds::Pick,
     /// Points: each placed point is in the document at once, as the run's ONE Undo
     /// record (replaced on every pick); the names stay stable across replacements.
     point_attrs: Vec<crate::authority::NewAttrs>,
@@ -1468,8 +1476,10 @@ impl Kind {
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge
             | Kind::CollapseMeshFace
+            | Kind::ExtrudeMesh
             | Kind::UnweldEdge
             | Kind::WeldEdge => "",
+            Kind::SetSurfaceTangent | Kind::Heightfield => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid
             | Kind::SrfControlPtGrid
@@ -1514,6 +1524,7 @@ impl Kind {
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
                 | Kind::CollapseMeshFace
+                | Kind::ExtrudeMesh
                 | Kind::UnweldEdge
                 | Kind::WeldEdge
         )
@@ -1789,6 +1800,7 @@ impl App {
             face3d: Default::default(),
             on_mesh: Default::default(),
             mesh_trim: Default::default(),
+            sdc: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -2088,6 +2100,9 @@ impl App {
     /// The running tool's prompt, for the prompt line.
     pub(super) fn curve_tool_prompt(&self) -> Option<String> {
         let r = self.crv_tool.as_ref()?;
+        if matches!(r.kind, Kind::SetSurfaceTangent | Kind::Heightfield) {
+            return self.surface_pick_prompt();
+        }
         if let Some(s) = &r.xf {
             return Some(prompt(&s.prompt(r.kind), &r.kind.options(r)));
         }
@@ -2217,6 +2232,9 @@ impl App {
         }
         if r.kind.is_face_filter() && r.mx.picking.is_some() {
             return self.mesh_filter_face_click(x, y);
+        }
+        if matches!(r.kind, Kind::SetSurfaceTangent | Kind::Heightfield) {
+            return self.surface_pick_click(x, y);
         }
         if r.kind == Kind::Symmetry && r.symmetry.place.is_none() {
             return self.symmetry_click(r.first, x, y);
@@ -2759,6 +2777,9 @@ impl App {
         let kind = r.kind;
         if kind == Kind::Dir {
             return self.dir_input(&text);
+        }
+        if matches!(kind, Kind::SetSurfaceTangent | Kind::Heightfield) {
+            return self.surface_pick_input(&text);
         }
         if kind.is_affine() {
             return self.xf_input(&text);
@@ -6464,5 +6485,12 @@ mod tests {
             assert_eq!(a.scene.doc.objects.len(), 4);
             assert!(a.crv_tool.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+impl Running {
+    pub(super) fn sdc_edge_name(&self) -> Option<&'static str> {
+        self.sdc.edge_name()
     }
 }
