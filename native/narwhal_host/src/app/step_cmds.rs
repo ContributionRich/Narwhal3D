@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
-//! (#1561), Match (#1562), OrientCrvToEdge (#1563) and ApplyCrv (#1555, `apply_crv`): stepped
-//! commands run by the host inside `shape_cmds` (its `Stage::Step`); the exact geometry is
+//! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`) and
+//! RevolvedHole (#1640, `revolved_hole`): stepped commands run by the host inside `shape_cmds` (its `Stage::Step`); the exact geometry is
 //! `step_geom`. Every run that changes the document is ONE Undo record.
 //!
 //! OURS (flagged): ArraySrf's source X is the CPlane X made perpendicular to the up
@@ -25,6 +25,7 @@ pub(super) const NAMES: &[&str] = &[
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
+    "RevolvedHole",
 ];
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
@@ -59,9 +60,13 @@ pub(super) enum Ask {
     EdgePt,
     /// ContinueCurve: the next control point.
     Next,
-    /// MoveCrv: the point to move from, then to.
+    /// MoveCrv: the point to move from, then to. RevolvedHole: the base point of the
+    /// profile, then its axis.
     From,
     To,
+    /// RevolvedHole: the face of a solid, then points on it.
+    Face,
+    Hole,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +83,9 @@ pub(super) struct State {
     points: Vec<P3>,
     from: P3,
     edge: Option<super::crv_match::Edge>,
+    /// RevolvedHole: the profile, and the solid with the picked face.
+    profile: Option<super::revolved_hole::Profile>,
+    face: Option<(String, super::revolved_hole::Face)>,
 }
 
 impl Default for State {
@@ -95,6 +103,8 @@ impl Default for State {
             points: Vec::new(),
             from: [0.0; 3],
             edge: None,
+            profile: None,
+            face: None,
         }
     }
 }
@@ -125,6 +135,8 @@ pub(super) struct Sticky {
     /// ContinueCurve: AutoClose and PersistentClose.
     auto_close: bool,
     persistent_close: bool,
+    /// RevolvedHole: DeleteInput, the profile only.
+    delete_profile: bool,
 }
 
 impl Default for Sticky {
@@ -148,6 +160,7 @@ impl Default for Sticky {
             // OURS: ContinueCurve's AutoClose and PersistentClose start off (as Curve's).
             auto_close: false,
             persistent_close: false,
+            delete_profile: false,
         }
     }
 }
@@ -245,6 +258,37 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
              Merge )",
             s.continuity.word()
         ),
+        Ask::Curve if name == "RevolvedHole" => {
+            format!(
+                "Select the profile curve ( DeleteInput={} )",
+                yes(s.delete_profile)
+            )
+        }
+        Ask::From if name == "RevolvedHole" => {
+            format!(
+                "Base point of the profile ( DeleteInput={} )",
+                yes(s.delete_profile)
+            )
+        }
+        Ask::To if name == "RevolvedHole" => format!(
+            "Axis direction, out of the solid ( DeleteInput={} )",
+            yes(s.delete_profile)
+        ),
+        Ask::Face => format!(
+            "Select a planar face of a solid ( DeleteInput={} )",
+            yes(s.delete_profile)
+        ),
+        Ask::Hole => format!(
+            "Point on the face for hole {} ( DeleteInput={}{} ){}",
+            st.points.len() + 1,
+            yes(s.delete_profile),
+            if st.points.is_empty() { "" } else { "  Undo" },
+            if st.points.is_empty() {
+                ""
+            } else {
+                ". Press Enter when done"
+            }
+        ),
         Ask::Curve => "Select an open curve near an end ( SubCrv )".into(),
         Ask::Next => format!(
             "Next point ( Sharp  Close  AutoClose={}  PersistentClose={}  Undo ). Press Enter \
@@ -259,7 +303,7 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
 
 pub(super) fn kind(ask: &Ask) -> StepKind {
     match ask {
-        Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => StepKind::Objects,
+        Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face => StepKind::Objects,
         Ask::CountU | Ask::CountV => StepKind::Number,
         Ask::Preview => StepKind::Name,
         _ => StepKind::Point,
@@ -375,6 +419,15 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
                     return not_yet(k);
                 }
             }
+        }
+        "RevolvedHole" if is("DeleteInput") => {
+            s.delete_profile = match value {
+                None => !s.delete_profile,
+                Some(v) if v.eq_ignore_ascii_case("Yes") => true,
+                Some(v) if v.eq_ignore_ascii_case("No") => false,
+                Some(_) => return Err("RevolvedHole: DeleteInput is Yes or No".into()),
+            };
+            return Ok(true);
         }
         "MoveCrv" => {
             if is("End") {
@@ -510,7 +563,15 @@ impl App {
                 self.step_say(msg)
             }
             Ask::EdgePt if word.is_empty() => self.orient_edge_finish(),
-            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => {
+            Ask::Hole if word.is_empty() => self.revolved_hole_finish(),
+            Ask::Hole if word.eq_ignore_ascii_case("Undo") => {
+                let undone = self.step_state().expect("running").1.points.pop();
+                self.step_say(match undone {
+                    Some(_) => String::new(),
+                    None => format!("{name}: no point to undo"),
+                })
+            }
+            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face => {
                 if word.is_empty() {
                     return self.shapec_end(format!("{name} cancelled"), false);
                 }
@@ -570,6 +631,31 @@ impl App {
                 self.step_object(id, near)
             }
             Ask::CountU | Ask::CountV | Ask::Preview => Changed::default(),
+            // Where the pick ray meets the face under the cursor.
+            Ask::Face => {
+                let hit = self.face_hit(x, y).and_then(|(id, _, t)| {
+                    let (o, d) = self.view_camera(x, y)?.ray(x, y);
+                    Some((id, super::face_split_merge::ray_plane(o, d, t)?))
+                });
+                match hit {
+                    Some((id, p)) => self.step_object(id, Some(p)),
+                    None => self.step_say("RevolvedHole: pick a face of a solid".into()),
+                }
+            }
+            // An object snap, else where the pick ray meets the plane of the picked face.
+            Ask::Hole => {
+                let snap = self.snapped(x, y).filter(|s| s.kind.is_some());
+                let face = self.shapec.as_ref().and_then(|r| r.step.face.as_ref());
+                let on_plane = || {
+                    let f = face?.1;
+                    let (o, d) = self.view_camera(x, y)?.ray(x, y);
+                    f.meets(o, d)
+                };
+                match snap.map(|s| s.point).or_else(on_plane) {
+                    Some(p) => self.step_point(p),
+                    None => Changed::default(),
+                }
+            }
             _ => match self.snapped(x, y) {
                 Some(p) => self.step_point(p.point),
                 None => Changed::default(),
@@ -582,6 +668,22 @@ impl App {
         let ask = st.ask.clone();
         if ask == Ask::EdgeSrf {
             return self.orient_edge_surface(id, near);
+        }
+        if ask == Ask::Face {
+            let Some(p) = near else {
+                return self.step_say(format!(
+                    "{name}: click the face, or type the solid's name and a point on the face"
+                ));
+            };
+            return match self.revolved_hole_face(&id, p) {
+                Ok(f) => {
+                    let st = self.step_state().expect("running").1;
+                    st.face = Some((id, f));
+                    st.ask = Ask::Hole;
+                    self.step_say(String::new())
+                }
+                Err(e) => self.step_say(format!("{name}: {e}")),
+            };
         }
         if name == "ApplyCrv" {
             let picked = self.shapec.as_ref().expect("running").picked.clone();
@@ -616,7 +718,7 @@ impl App {
                 _ => self.match_run(id, c),
             };
         }
-        if matches!(name, "ContinueCurve" | "Match") && sg::is_closed(&c) {
+        if matches!(name, "ContinueCurve" | "Match" | "RevolvedHole") && sg::is_closed(&c) {
             return self.step_say(format!("{name}: '{label}' is closed; select an open curve"));
         }
         if name == "MoveCrv" && c.order != 2 {
@@ -639,7 +741,7 @@ impl App {
         st.curve = Some((id, c));
         st.at_start = at_start;
         st.ask = match name {
-            "MoveCrv" => Ask::From,
+            "MoveCrv" | "RevolvedHole" => Ask::From,
             "Crv2View" | "Match" => Ask::Second,
             "OrientCrvToEdge" => Ask::EdgeSrf,
             _ => Ask::Next,
@@ -648,7 +750,8 @@ impl App {
     }
 
     fn step_point(&mut self, p: P3) -> Changed {
-        let st = self.step_state().expect("running").1;
+        let tolerance = self.model_tolerance();
+        let (name, st) = self.step_state().expect("running");
         match st.ask {
             Ask::Base => {
                 st.base = p;
@@ -689,6 +792,27 @@ impl App {
                 st.from = p;
                 st.ask = Ask::To;
             }
+            Ask::To if name == "RevolvedHole" => {
+                let (_, c) = st.curve.as_ref().expect("the profile");
+                match super::revolved_hole::Profile::new(c, st.from, p, tolerance) {
+                    Ok(made) => {
+                        st.profile = Some(made);
+                        st.ask = Ask::Face;
+                    }
+                    Err(e) => {
+                        // Another base point or axis may do.
+                        st.ask = Ask::From;
+                        return self.step_say(format!("{name}: {e}"));
+                    }
+                }
+            }
+            Ask::Hole => {
+                let (id, f) = st.face.clone().expect("the face");
+                match self.revolved_hole_on_face(&id, f, p) {
+                    Ok(q) => self.step_state().expect("running").1.points.push(q),
+                    Err(e) => return self.step_say(format!("{name}: {e}")),
+                }
+            }
             Ask::To => return self.move_crv_run(p),
             Ask::EdgePt => {
                 st.points.push(p);
@@ -699,6 +823,20 @@ impl App {
             _ => {}
         }
         self.step_say(String::new())
+    }
+
+    /// RevolvedHole: Enter at the points cuts the holes.
+    fn revolved_hole_finish(&mut self) -> Changed {
+        let delete = self.shapec_sticky.step.delete_profile;
+        let st = self.step_state().expect("running").1;
+        let (curve, _) = st.curve.clone().expect("the profile");
+        let profile = st.profile.clone().expect("the profile");
+        let (solid, face) = st.face.clone().expect("the face");
+        let points = st.points.clone();
+        if points.is_empty() {
+            return self.shapec_end("RevolvedHole cancelled".into(), false);
+        }
+        self.revolved_hole_run(solid, (curve, profile), face, points, delete)
     }
 
     fn step_finish(&mut self, made: Result<String, String>) -> Changed {
@@ -746,8 +884,13 @@ impl App {
 
     /// The Preview step's wires (display only): each copy's curves, and a short line
     /// along each copy's up direction (OURS) so points and solids show where they go.
+    /// RevolvedHole: the profile and its widest circle at each picked point.
     pub(super) fn array_srf_preview(&self) -> Option<Vec<Vec<P3>>> {
         let r = self.shapec.as_ref()?;
+        if let (Ask::Hole, Some(p), Some((_, f))) = (&r.step.ask, &r.step.profile, &r.step.face) {
+            let wires = r.step.points.iter().flat_map(|q| p.wires(*q, f.normal));
+            return Some(wires.collect());
+        }
         if r.name != "ArraySrf" || r.step.ask != Ask::Preview {
             return None;
         }

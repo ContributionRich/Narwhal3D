@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **RevolvedHole (native host):** cuts holes into a planar face of a solid by revolving a profile curve about the face's normal at each picked point, as one exact Boolean: straight and round pieces of the profile give planes, cylinders, cones, spheres and tori. All holes of a run are one Undo step. Option DeleteInput.
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **Draw order:** BringToFront, SendToBack, BringForward, SendBackward and ClearDrawOrder for curves, hatches and annotations; the order is saved with the file.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.

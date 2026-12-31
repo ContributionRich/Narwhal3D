@@ -306,6 +306,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("RevCloud", "Draw a revision cloud: pick points; each edge becomes exact arcs bulging outward."),
     ("Repeat", "Run a command again each time it finishes, until Esc."),
     ("Revert", "Discard the unsaved changes and reopen the saved file."),
+    ("RevolvedHole", "Cut holes into a planar face of a solid by revolving a profile curve about the face's normal."),
     ("Revolve", "Revolve a curve about an axis: axis start, axis end, start angle, angle."),
     ("Ribbon", "Create a surface between an open curve and its offset."),
     ("Rotate", "Rotate selected objects about the CPlane normal: center, then an angle or two reference points."),
