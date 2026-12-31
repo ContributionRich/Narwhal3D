@@ -1,23 +1,66 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ShrinkTrimmedSrf (#1373): the surfaces under the trimmed faces of the selected objects are
 //! cut back to just outside the trims (`Document::object_with_shrunk_surfaces`, openNURBS).
+//!
+//! ShrinkTrimmedSrfToEdge (#1636): they are cut exactly at the parameter bounds of the outer
+//! trims, in U, in V or in both (`Direction`, at the selection prompt or on the command line;
+//! objects selected beforehand are shrunk at once, in both unless the line says otherwise).
+//! Trims, edges and the faces' types stay.
 use super::{App, Changed};
 use crate::document::Geometry;
 use narwhal_host_document as hd;
 
 const NAME: &str = "ShrinkTrimmedSrf";
+const TO_EDGE: &str = "ShrinkTrimmedSrfToEdge";
+
+const DIRECTIONS: [(&str, [bool; 2]); 3] = [
+    ("Both", [true, true]),
+    ("U", [true, false]),
+    ("V", [false, true]),
+];
+
+/// The index in [`DIRECTIONS`] that the words after the command name give; the last one counts.
+fn direction(words: &str) -> Result<usize, String> {
+    words.split_whitespace().try_fold(0, |_, w| {
+        let (option, value) = w.split_once('=').unwrap_or((w, ""));
+        if !option.eq_ignore_ascii_case("Direction") {
+            return Err(format!("unknown option '{w}' (Direction=U|V|Both)"));
+        }
+        (DIRECTIONS.iter())
+            .position(|(n, _)| n.eq_ignore_ascii_case(value))
+            .ok_or_else(|| "Direction must be U, V or Both".into())
+    })
+}
+
+/// The words after ShrinkTrimmedSrfToEdge when `line` runs it.
+fn to_edge_words(line: &str) -> Option<&str> {
+    let line = line.trim().trim_start_matches(['_', '-', '!']);
+    let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    word.eq_ignore_ascii_case(TO_EDGE).then_some(rest)
+}
+
+/// The option shown at the selection prompt of `line`'s command, if it has one.
+pub(super) fn prompt_option(line: &str) -> Option<String> {
+    let k = direction(to_edge_words(line)?).unwrap_or(0);
+    Some(format!("Direction={}", DIRECTIONS[k].0))
+}
 
 impl App {
-    /// Runs this module's command by name.
-    pub(super) fn shrink_srf_command(&mut self, word: &str) -> Option<Changed> {
-        let word = word.trim_start_matches(['_', '-', '!']);
-        if !word.eq_ignore_ascii_case(NAME) {
+    /// Runs one of this module's commands by name.
+    pub(super) fn shrink_srf_command(&mut self, line: &str) -> Option<Changed> {
+        let word = line.split_whitespace().next()?;
+        let (name, result) = if let Some(words) = to_edge_words(line) {
+            let run = |k: usize| self.shrink_selected(TO_EDGE, Some(DIRECTIONS[k]));
+            (TO_EDGE, direction(words).and_then(run))
+        } else if (word.trim_start_matches(['_', '-', '!'])).eq_ignore_ascii_case(NAME) {
+            (NAME, self.shrink_selected(NAME, None))
+        } else {
             return None;
-        }
-        self.hud.cmd.set_last(NAME);
-        let (message, changed) = match self.shrink_selected() {
+        };
+        self.hud.cmd.set_last(name);
+        let (message, changed) = match result {
             Ok((lines, changed)) => (lines.join("\n"), changed),
-            Err(e) => (format!("{NAME}: {e}; nothing changed"), false),
+            Err(e) => (format!("{name}: {e}; nothing changed"), false),
         };
         self.hud.cmd.message(message);
         self.sync();
@@ -28,9 +71,37 @@ impl App {
         })
     }
 
-    /// Shrinks the selected objects' surfaces as ONE Undo record. An object without a
-    /// surface that reaches past its trims is named and stays as it is.
-    fn shrink_selected(&mut self) -> Result<(Vec<String>, bool), String> {
+    /// The Direction option typed or clicked at the selection prompt of `command`: the command
+    /// line with it, or what is wrong with it. `None`: `text` is something else.
+    pub(super) fn shrink_prompt_input(
+        &self,
+        command: &str,
+        text: &str,
+    ) -> Option<Result<String, String>> {
+        let now = direction(to_edge_words(command)?).unwrap_or(0);
+        let option = text.split('=').next()?.trim();
+        if !option.eq_ignore_ascii_case("Direction") {
+            return None;
+        }
+        let k = match text.split_once('=') {
+            Some((_, value)) => direction(&format!("Direction={}", value.trim())),
+            None => Ok((now + 1) % DIRECTIONS.len()),
+        };
+        Some(
+            k.map(|k| format!("{TO_EDGE} Direction={}", DIRECTIONS[k].0))
+                .map_err(|e| format!("{TO_EDGE}: {e}")),
+        )
+    }
+
+    /// Shrinks the selected objects' surfaces as ONE Undo record, to their edges in the
+    /// direction `to_edge`, or to just outside them. An object without a surface that reaches
+    /// past its trims is named and stays as it is.
+    fn shrink_selected(
+        &mut self,
+        name: &'static str,
+        to_edge: Option<(&str, [bool; 2])>,
+    ) -> Result<(Vec<String>, bool), String> {
+        let command = name;
         self.ensure_authority()?;
         let picked: Vec<(hd::Id, bool)> = (self.scene.selected.iter())
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
@@ -48,19 +119,32 @@ impl App {
             let name = self.label_of(id);
             if !faces {
                 lines.push(format!(
-                    "{NAME}: '{name}' is not a surface or polysurface; not changed"
+                    "{command}: '{name}' is not a surface or polysurface; not changed"
                 ));
                 continue;
             }
             let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
-            let shrunk = doc.object_with_shrunk_surfaces(id);
+            let shrunk = match to_edge {
+                Some((_, uv)) => doc.object_with_surfaces_shrunk_to_edges(id, uv),
+                None => doc.object_with_shrunk_surfaces(id),
+            };
             match shrunk.map_err(|e| format!("'{name}': {}", e.message().trim()))? {
-                None => lines.push(format!(
-                    "{NAME}: '{name}' has no surface to shrink; not changed"
-                )),
+                None => {
+                    let what = match to_edge {
+                        Some(("Both", _)) => "nothing to shrink".into(),
+                        Some((way, _)) => format!("nothing to shrink in {way}"),
+                        None => "no surface to shrink".to_string(),
+                    };
+                    lines.push(format!("{command}: '{name}' has {what}; not changed"));
+                }
                 Some((object, n)) => {
                     let what = if n == 1 { "face" } else { "faces" };
-                    lines.push(format!("{NAME}: shrank {n} {what} of '{name}'"));
+                    let way = match to_edge {
+                        Some(("Both", _)) => " to the edges".into(),
+                        Some((way, _)) => format!(" to the edges in {way}"),
+                        None => String::new(),
+                    };
+                    lines.push(format!("{command}: shrank {n} {what} of '{name}'{way}"));
                     edits.push(object);
                 }
             }
@@ -69,7 +153,7 @@ impl App {
             return Ok((lines, false));
         }
         let a = self.history.authority.as_mut().ok_or("no document")?;
-        a.step(NAME, |t| {
+        a.step(command, |t| {
             edits.into_iter().try_for_each(|o| t.replace_object(o))
         })?;
         self.history.refresh_all(&mut self.scene.doc)?;
@@ -284,5 +368,111 @@ mod tests {
         assert!(said.contains(named), "{said}");
         assert_eq!(doc(&a).undo_count(), steps + 1, "the other one is shrunk");
         assert!(reach(&faces(&a, 1)[0]) < 2.1 && doc(&a).object(id).is_some());
+    }
+
+    /// A 2 x 2 square about (1, 1) on a plane of 10 x 10.
+    fn square() -> Arc<[u8]> {
+        let corners = [[0., 0.], [2., 0.], [2., 2.], [0., 2.], [0., 0.]];
+        let cvs: Vec<f64> = corners.iter().flat_map(|[x, y]| [*x, *y, 0., 1.]).collect();
+        let edge = hd::build::nurbs_curve(3, true, 2, 5, &cvs, &[0., 1., 2., 3., 4.]).unwrap();
+        let face = hd::build::planar_face(&edge, &[]).unwrap();
+        hd::testing::extended_surfaces(&face, 2.0).unwrap()
+    }
+
+    /// The domain of a face's surface and the bounds of its trims, in U and in V.
+    fn domains(f: &Face) -> [[[f64; 2]; 2]; 2] {
+        let knots = &f.surface.knots;
+        let of = |k: usize| {
+            // Straight trims: their control points are their ends.
+            let points = f.uv_loops[0].iter().flat_map(|c| c.cvs.chunks(4));
+            let trims = points.map(|h| h[k] / h[3]);
+            let reach = [
+                trims.clone().fold(f64::INFINITY, f64::min),
+                trims.fold(-f64::INFINITY, f64::max),
+            ];
+            [[knots[k][0], *knots[k].last().unwrap()], reach]
+        };
+        [of(0), of(1)]
+    }
+
+    fn same(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+    }
+
+    /// The issue's first case, through the prompt: U is cut to the square, V stays, the face
+    /// does not change, and it is one Undo step. V is cut the same way.
+    #[test]
+    fn shrink_to_edge_cuts_only_the_chosen_direction_in_one_undo() {
+        needs_opennurbs();
+        for (k, word) in [(0, "U"), (1, "V")] {
+            let mut a = app();
+            let id = add(&mut a, square());
+            let before = faces(&a, 0);
+            let old = domains(&before[0]);
+            assert!(
+                old.iter().all(|[d, _]| (d[1] - d[0] - 10.0).abs() < 1e-9),
+                "{old:?}"
+            );
+            let was = doc(&a).geometry_archive(id).unwrap();
+            let steps = doc(&a).undo_count();
+            a.scene.selected.clear();
+            typed(&mut a, "ShrinkTrimmedSrfToEdge\n");
+            let ask = |way: &str| {
+                format!("Select trimmed surfaces to shrink to their edges ( Direction={way} ):")
+            };
+            assert_eq!(a.prompt(), ask("Both"));
+            typed(&mut a, "Direction=Z\n");
+            assert!(
+                last(&a).ends_with("Direction must be U, V or Both"),
+                "{}",
+                last(&a)
+            );
+            typed(&mut a, "Direction\n");
+            assert_eq!(a.prompt(), ask("U"));
+            typed(&mut a, &format!("direction={}\n", word.to_lowercase()));
+            assert_eq!(a.prompt(), ask(word));
+            a.scene.selected = vec![0];
+            typed(&mut a, "\n");
+            let said = format!("' to the edges in {word}");
+            assert!(last(&a).contains(": shrank 1 face of '") && last(&a).ends_with(&said));
+            assert_eq!(doc(&a).undo_count(), steps + 1);
+            let after = faces(&a, 0);
+            let new = domains(&after[0]);
+            assert!(same(new[k][0], new[k][1]), "{new:?}");
+            assert_eq!(new[1 - k], old[1 - k], "the other direction");
+            assert_eq!(after[0].outer_loop, before[0].outer_loop, "the edge");
+            assert_eq!(after[0].uv_loops, before[0].uv_loops, "the trims");
+            assert!((drawn(&after[0]).0 - 4.0).abs() < 1e-9);
+            typed(&mut a, "Undo\n");
+            assert_eq!(doc(&a).undo_count(), steps);
+            assert_eq!(doc(&a).geometry_archive(id).unwrap(), was);
+        }
+    }
+
+    /// Selected beforehand it runs at once in both directions, to the rim itself (which
+    /// ShrinkTrimmedSrf leaves a margin round); then nothing is left to shrink.
+    #[test]
+    fn shrink_to_edge_goes_to_the_rim_and_then_has_nothing_to_shrink() {
+        needs_opennurbs();
+        let mut a = app();
+        add(&mut a, disc());
+        let steps = doc(&a).undo_count();
+        typed(&mut a, "ShrinkTrimmedSrfToEdge Direction=Up\n");
+        let said = "ShrinkTrimmedSrfToEdge: Direction must be U, V or Both; nothing changed";
+        assert_eq!(last(&a), said);
+        typed(&mut a, "ShrinkTrimmedSrfToEdge Way=U\n");
+        assert!(last(&a).contains("unknown option 'Way=U'"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), steps);
+        typed(&mut a, "ShrinkTrimmedSrf\n");
+        assert!(reach(&faces(&a, 0)[0]) > 2.01);
+        typed(&mut a, "ShrinkTrimmedSrfToEdge\n");
+        assert!(last(&a).ends_with("' to the edges"), "{}", last(&a));
+        assert!((reach(&faces(&a, 0)[0]) - 2.0).abs() < 1e-9);
+        assert_eq!(doc(&a).undo_count(), steps + 2);
+        typed(&mut a, "ShrinkTrimmedSrfToEdge\n");
+        assert!(last(&a).ends_with("has nothing to shrink; not changed"));
+        typed(&mut a, "ShrinkTrimmedSrfToEdge Direction=V\n");
+        assert!(last(&a).ends_with("has nothing to shrink in V; not changed"));
+        assert_eq!(doc(&a).undo_count(), steps + 2);
     }
 }

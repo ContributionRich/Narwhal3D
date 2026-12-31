@@ -334,6 +334,13 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_brep_shrink_to_edge_v1(
+            bytes: *const u8,
+            n: usize,
+            directions: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_testing_extend_surfaces(
             bytes: *const u8,
             n: usize,
@@ -967,6 +974,13 @@ mod imp {
     pub fn brep_shrink_surfaces(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_shrink_surfaces_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn brep_shrink_to_edge(bytes: &[u8], directions: u32) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_shrink_to_edge_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            directions
+        ))
+    }
     pub fn testing_extend_surfaces(bytes: &[u8], by: f64) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_extend_surfaces(bytes.as_ptr(), bytes.len(), by))
     }
@@ -1323,6 +1337,9 @@ mod imp {
         no()
     }
     pub fn brep_shrink_surfaces(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn brep_shrink_to_edge(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_extend_surfaces(_: &[u8], _: f64) -> Result<Vec<u8>, Error> {

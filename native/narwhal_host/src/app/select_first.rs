@@ -56,6 +56,11 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "ShrinkTrimmedSrf",
         "Select trimmed surfaces or polysurfaces to shrink:",
     ),
+    // OURS prompt (#1636); `shrink_srf` adds its Direction option.
+    (
+        "ShrinkTrimmedSrfToEdge",
+        "Select trimmed surfaces to shrink to their edges:",
+    ),
     // OURS prompt (#1529).
     ("RefreshShade", "Select objects to refresh shading:"),
     // OURS prompt (#1577).
@@ -106,7 +111,11 @@ impl App {
     }
 
     pub(super) fn pick_for_prompt(&self) -> Option<String> {
-        self.pick_for.as_ref().map(|(_, p)| p.to_string())
+        let (command, prompt) = self.pick_for.as_ref()?;
+        Some(match super::shrink_srf::prompt_option(command) {
+            Some(option) => format!("{} ( {option} ):", prompt.trim_end_matches(':')),
+            None => prompt.to_string(),
+        })
     }
 
     /// A typed line at the selection prompt: an object name adds it; Enter runs the
@@ -120,6 +129,16 @@ impl App {
             .unwrap_or_default();
         if !text.is_empty() && super::mesh_bool::is_option_word(&cmd, text) {
             self.mesh_bool_prompt_option(text);
+            self.sync();
+            return redraw();
+        }
+        let option = (self.pick_for.as_ref()).and_then(|(c, _)| self.shrink_prompt_input(c, text));
+        if let Some(option) = option {
+            match (option, self.pick_for.as_mut()) {
+                (Ok(command), Some(p)) => p.0 = command,
+                (Err(e), _) => self.hud.cmd.message(e),
+                _ => {}
+            }
             self.sync();
             return redraw();
         }

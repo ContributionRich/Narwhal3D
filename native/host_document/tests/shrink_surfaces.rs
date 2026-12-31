@@ -120,3 +120,85 @@ fn a_recipe_goes_and_what_cannot_stay_exact_is_refused() {
         }
     }
 }
+
+/// ShrinkTrimmedSrfToEdge: a trim whose control points lie outside it is reached itself, not
+/// its control points, and never cut short.
+#[test]
+fn the_edge_itself_bounds_the_surface_in_the_direction_asked_for() {
+    if !require_opennurbs() {
+        return;
+    }
+    // Two cubic arcs: x reaches 0..4 at the ends, y three quarters of the way to +-4.
+    let cvs: Vec<f64> = [
+        [0., 0.],
+        [0., 4.],
+        [4., 4.],
+        [4., 0.],
+        [4., -4.],
+        [0., -4.],
+        [0., 0.],
+    ]
+    .iter()
+    .flat_map(|[x, y]| [*x, *y, 0., 1.])
+    .collect();
+    let knots = [0., 0., 0., 1., 1., 1., 2., 2., 2.];
+    let rim = build::nurbs_curve(3, true, 4, 7, &cvs, &knots).unwrap();
+    let face = build::planar_face(&rim, &[]).unwrap();
+    let long = testing::extended_surfaces(&face, 1.0).unwrap();
+    let sizes = |s: &NurbsSurface| {
+        let side = |k: usize| s.knots[k].last().unwrap() - s.knots[k][0];
+        [side(0), side(1)]
+    };
+    let old = sizes(&surface(&long));
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let shrunk = |uv: [bool; 2]| {
+        let (doc, id) = with(long.clone());
+        let made = doc.object_with_surfaces_shrunk_to_edges(id, uv).unwrap();
+        let (object, n) = made.unwrap();
+        assert_eq!((object.id, n), (id, 1));
+        let (doc, id) = with(doc_archive(doc, object));
+        let left = doc.object_with_surfaces_shrunk_to_edges(id, uv).unwrap();
+        assert!(left.is_none(), "nothing is left to shrink");
+        sizes(&surface(&doc.geometry_archive(id).unwrap()))
+    };
+    let both = shrunk([true, true]);
+    let mut sorted = both;
+    sorted.sort_by(f64::total_cmp);
+    assert!(near(sorted[0], 4.0) && near(sorted[1], 6.0), "{both:?}");
+    let (u, v) = (shrunk([true, false]), shrunk([false, true]));
+    assert!(near(u[0], both[0]) && u[1] == old[1], "{u:?} {old:?}");
+    assert!(near(v[1], both[1]) && v[0] == old[0], "{v:?} {old:?}");
+}
+
+/// A closed cylinder whose wall and caps reach further than it: all three are cut back and it
+/// stays closed; an untrimmed surface has nothing to shrink.
+#[test]
+fn a_closed_solid_shrunk_to_its_edges_stays_closed() {
+    if !require_opennurbs() {
+        return;
+    }
+    let solid = testing::revolution_cylinder(2.0, 5.0, [0.0, 1.0], false).unwrap();
+    let (doc, id) = with(testing::extended_surfaces(&solid, 0.5).unwrap());
+    let (object, n) = doc
+        .object_with_surfaces_shrunk_to_edges(id, [true, true])
+        .unwrap()
+        .unwrap();
+    assert_eq!(n, 3);
+    let bytes = doc_archive(doc, object);
+    let DisplayGeometry::Brep { faces, .. } = decode(&bytes).unwrap() else {
+        panic!("not a brep")
+    };
+    let mut reach: Vec<f64> = (faces.iter())
+        .map(|f| {
+            let h = f.surface.cvs.chunks(4);
+            h.map(|h| (h[2] / h[3] - 2.5).abs()).fold(0.0, f64::max)
+        })
+        .collect();
+    reach.sort_by(f64::total_cmp);
+    assert!(reach.iter().all(|z| (z - 2.5).abs() < 1e-9), "{reach:?}");
+    let (doc, id) = with(bytes);
+    assert!(doc.what(id).unwrap().facts.solid);
+    let (doc, id) = with(patch());
+    let none = doc.object_with_surfaces_shrunk_to_edges(id, [true, true]);
+    assert!(none.unwrap().is_none());
+}

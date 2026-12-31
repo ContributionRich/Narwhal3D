@@ -340,6 +340,7 @@ view Print $DIR/c.pdf
 edit Line;2,0,0;3,0,0;Circle;0,0,0;2 >> RailRevolve;Line3;Circle2;0,0,0;0,0,9
 exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf
 edit +Disc1;ShrinkTrimmedSrf
+edit +Disc1;ShrinkTrimmedSrfToEdge
 exact ExtractSrf;@0,-2,3;
 exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1

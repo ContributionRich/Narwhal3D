@@ -1300,6 +1300,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SplitDisjointMesh",
     "DupMeshHoleBoundary",
     "ShrinkTrimmedSrf",
+    "ShrinkTrimmedSrfToEdge",
     "Group",
     "Ungroup",
     "Explode",
@@ -2014,6 +2015,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "cullcontrolpolygon",
     "splitdisjointmesh",
     "shrinktrimmedsrf",
+    "shrinktrimmedsrftoedge",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -6084,7 +6086,7 @@ impl App {
         if let Some(c) = self.mesh_bool_command(line) {
             return c;
         }
-        if let Some(c) = self.shrink_srf_command(word) {
+        if let Some(c) = self.shrink_srf_command(line) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

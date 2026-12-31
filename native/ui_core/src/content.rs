@@ -699,6 +699,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Modify and Close", "rebuildedges", "Rebuild Edges"),
     ("Surface", "Modify and Close", "untrimborder", "Untrim Border"),
     ("Surface", "Surface Edit Tools", "makeuniformuv", "Make Uniform UV"),
+    ("Surface", "Surface Edit Tools", "shrinktrimmedsrftoedge", "Shrink Trimmed Surface to Edge"),
     ("Solid", "Create and Edit", "copyhole", "Copy Hole"),
     ("Solid", "Create and Edit", "mirrorhole", "Mirror Hole"),
     ("Solid", "Create and Edit", "mergeedge", "Merge Edge"),

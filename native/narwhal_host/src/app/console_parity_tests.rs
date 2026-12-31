@@ -167,7 +167,11 @@ fn selection_commands_prompt_for_objects_then_run() {
         a.scene.selected.clear();
         a.sync();
         typed(&mut a, &format!("{name}\n"));
-        assert_eq!(a.prompt(), *prompt, "{name}: {:?}", transcript(&a));
+        let prompt = match *name {
+            "ShrinkTrimmedSrfToEdge" => prompt.replace(':', " ( Direction=Both ):"),
+            _ => prompt.to_string(),
+        };
+        assert_eq!(a.prompt(), prompt, "{name}: {:?}", transcript(&a));
         // Enter with nothing selected ends the command (release blocker: no command
         // may wait for Enter after Enter with nothing happening); start it again.
         typed(&mut a, "\n");
@@ -211,7 +215,9 @@ fn selection_commands_prompt_for_objects_then_run() {
             | "RebuildMesh"
             | "TriangulateMesh"
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
-            "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",
+            "ShrinkTrimmedSrf" | "ShrinkTrimmedSrfToEdge" => {
+                "'Line1' is not a surface or polysurface; not changed"
+            }
             "RefreshShade" => "Refreshed the shading of 1 object",
             "MoveTargetToObjects" => "View target moved to 2.5,0,0",
             "Group" => "Grouped 1 objects as Group01",
