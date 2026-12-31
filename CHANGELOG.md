@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Delete key (⌫):** pressing ⌫ — the key labelled delete on Mac keyboards, Backspace on Windows — with objects selected and an empty command line now deletes the selection, like the Delete key (#1764).
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).
