@@ -4,6 +4,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Connected mesh faces:** ExtractConnectedMeshFaces and SelConnectedMeshFaces with AngleTolerance=0 take only the faces coplanar with the picked one (180 takes every connected face).
+- **Extract mesh faces as a copy:** ExtractDuplicateMeshFaces and ExtractMeshFacesByArea/AspectRatio/DraftAngle/EdgeLength gain MakeCopy; ExtractMeshPart and ExtractConnectedMeshFaces show MakeCopy (DeleteInput=No still works).
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).

@@ -66,8 +66,10 @@ fn connected_faces_are_sub_selected_without_an_undo_step() {
     v.extend(w);
     f.extend(g.iter().map(|t| t.map(|k| k + 8)));
     for (option, want) in [
-        ("", vec![0, 1, 2, 3, 4, 5]),
+        // 0 (the default): the coplanar faces only; 180: every connected face.
+        ("", vec![1]),
         ("AngleTolerance=30\n", vec![1]),
+        ("AngleTolerance=180\n", vec![0, 1, 2, 3, 4, 5]),
     ] {
         let mut a = app();
         add(&mut a, &v, &f);

@@ -13,7 +13,7 @@ use narwhal_pure_core::mesh_extract;
 /// ExtractConnectedMeshFaces' options.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) struct Connected {
-    /// Degrees; 0 is any angle.
+    /// Degrees; 0 is the coplanar faces only.
     angle: f64,
     delete_input: bool,
 }
@@ -28,7 +28,7 @@ impl Default for Connected {
 }
 
 impl Connected {
-    /// AngleTolerance, in degrees (0: any).
+    /// AngleTolerance, in degrees (0: coplanar only).
     pub(super) fn angle(&self) -> f64 {
         self.angle
     }
@@ -36,16 +36,17 @@ impl Connected {
     pub(super) fn options(&self) -> Vec<String> {
         vec![
             format!("AngleTolerance={}", py_format_g(self.angle)),
-            format!(
-                "DeleteInput={}",
-                if self.delete_input { "Yes" } else { "No" }
-            ),
+            // MakeCopy, the reference's "Extract a copy"; DeleteInput=No is still typed.
+            format!("MakeCopy={}", if self.delete_input { "No" } else { "Yes" }),
         ]
     }
 
     pub(super) fn set(&mut self, opt: &str, value: Option<String>) -> Result<(), String> {
         const NAME: &str = "ExtractConnectedMeshFaces";
-        if opt == "DeleteInput" {
+        if opt == "MakeCopy" {
+            self.delete_input = !yes(value, !self.delete_input)
+                .ok_or_else(|| format!("{NAME}: MakeCopy must be Yes or No"))?;
+        } else if opt == "DeleteInput" {
             self.delete_input = yes(value, self.delete_input)
                 .ok_or_else(|| format!("{NAME}: DeleteInput must be Yes or No"))?;
         } else {
@@ -68,6 +69,8 @@ pub(in crate::app) struct Options {
     max_angle: f64,
     length: f64,
     longer: bool,
+    /// MakeCopy ("Extract a copy"): the faces are copied, the meshes keep them.
+    make_copy: bool,
 }
 
 impl Default for Options {
@@ -82,6 +85,7 @@ impl Default for Options {
             max_angle: 5.0,
             length: 1.0,
             longer: false,
+            make_copy: false,
         }
     }
 }
@@ -119,7 +123,7 @@ impl Session {
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         let o = &self.o;
         let g = py_format_g;
-        match kind {
+        let mut v = match kind {
             Kind::ExtractMeshFacesByArea => vec![
                 format!("MinimumArea={}", g(o.min_area)),
                 format!("MaximumArea={}", g(o.max_area)),
@@ -140,7 +144,12 @@ impl Session {
                 format!("Mode={}", if o.longer { "Longer" } else { "Shorter" }),
             ],
             _ => Vec::new(),
-        }
+        };
+        v.push(format!(
+            "MakeCopy={}",
+            if o.make_copy { "Yes" } else { "No" }
+        ));
+        v
     }
 
     pub(super) fn prompt(&self, kind: Kind, points: usize) -> &'static str {
@@ -167,6 +176,10 @@ impl Session {
             "MaxAngle" => o.max_angle = number(name, opt, value, -90.0, 90.0)?,
             "CPlaneZ" => o.pull = None,
             "EdgeLength" => o.length = number(name, opt, value, 0.0, f64::MAX)?,
+            "MakeCopy" => {
+                o.make_copy = yes(value, o.make_copy)
+                    .ok_or_else(|| format!("{name}: MakeCopy must be Yes or No"))?;
+            }
             _ => {
                 o.longer = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
                     None => !o.longer,
@@ -289,7 +302,7 @@ impl App {
             notes.insert(0, format!("{name}: {none}"));
             return self.curve_tool_end(notes.join("\n"), false);
         }
-        self.take_mesh_faces(name, &picked, false, notes)
+        self.take_mesh_faces(name, &picked, o.make_copy, notes)
     }
 
     /// ExtractConnectedMeshFaces: the face clicked and all it connects to.

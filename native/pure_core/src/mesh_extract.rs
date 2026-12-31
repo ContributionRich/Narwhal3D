@@ -201,9 +201,13 @@ pub fn duplicates(v: &[P3], faces: &[Face], tol: f64) -> Vec<usize> {
     out
 }
 
+/// Normals this close (degrees) count as coplanar for `connected` at angle 0.
+const COPLANAR_DEGREES: f64 = 1e-6;
+
 /// The faces reached from face `start` across shared edges (two corners at equal positions,
 /// so unwelded seams connect too). With `max_angle` above 0 an edge is crossed only when
-/// the normals of its two faces differ by less than that many degrees; 0 is any angle.
+/// the normals of its two faces differ by less than that many degrees; at 0 only coplanar
+/// neighbours (within [`COPLANAR_DEGREES`]) are crossed. 180 reaches every connected face.
 pub fn connected(v: &[P3], faces: &[Face], start: usize, max_angle: f64) -> Vec<usize> {
     if start >= faces.len() {
         return Vec::new();
@@ -215,11 +219,18 @@ pub fn connected(v: &[P3], faces: &[Face], start: usize, max_angle: f64) -> Vec<
         }
     }
     let normals: Vec<P3> = faces.iter().map(|f| normal(v, f)).collect();
+    // 0 (or less): only the faces coplanar with their neighbour, as the reference's
+    // "a setting of 0 gives the connected faces planar with the one picked".
     let crossed = |a: usize, b: usize| {
-        max_angle <= 0.0
-            || (len(normals[a]) > 0.0
-                && len(normals[b]) > 0.0
-                && angle(normals[a], normals[b]) < max_angle)
+        if len(normals[a]) <= 0.0 || len(normals[b]) <= 0.0 {
+            return false;
+        }
+        let t = angle(normals[a], normals[b]);
+        if max_angle <= 0.0 {
+            t <= COPLANAR_DEGREES
+        } else {
+            t < max_angle
+        }
     };
     let mut seen = vec![false; faces.len()];
     seen[start] = true;
@@ -373,8 +384,11 @@ mod tests {
         let (w, g) = tri_box(3.0);
         v.extend(w);
         f.extend(g.iter().map(|t| t.map(|k| k + 8)));
-        assert_eq!(connected(&v, &f, 3, 0.0), (0..12).collect::<Vec<_>>());
-        assert_eq!(connected(&v, &f, 13, 0.0), (12..24).collect::<Vec<_>>());
+        // 0: the coplanar faces only (the picked face's side of the box).
+        assert_eq!(connected(&v, &f, 3, 0.0), [2, 3]);
+        assert_eq!(connected(&v, &f, 13, 0.0), [12, 13]);
+        assert_eq!(connected(&v, &f, 3, 180.0), (0..12).collect::<Vec<_>>());
+        assert_eq!(connected(&v, &f, 13, 180.0), (12..24).collect::<Vec<_>>());
         assert_eq!(connected(&v, &f, 3, 30.0), [2, 3]);
         assert_eq!(
             connected(&v, &f, 3, 90.0),

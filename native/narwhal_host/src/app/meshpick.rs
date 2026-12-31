@@ -110,7 +110,8 @@ impl Session {
                 format!("Output={}", if self.lines { "Lines" } else { "Polylines" }),
             ],
             Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
-            Kind::ExtractMeshPart => vec![format!("DeleteInput={}", yn(!self.make_copy))],
+            // MakeCopy as the reference names it; DeleteInput=No is still typed.
+            Kind::ExtractMeshPart => vec![format!("MakeCopy={}", yn(self.make_copy))],
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
             Kind::ExtractConnectedMeshFaces => self.connected.options(),
             // The angle only: selecting deletes nothing.
@@ -407,14 +408,18 @@ impl App {
                     self.curve_tool_say(format!("{name}: DeleteInput must be Yes or No"), false)
                 }
             },
-            "MakeCopy" => match yes(value, s.make_copy) {
-                Some(b) => {
-                    s.make_copy = b;
-                    self.mesh_ask()
+            "MakeCopy" if s.kind != Kind::ExtractConnectedMeshFaces => {
+                match yes(value, s.make_copy) {
+                    Some(b) => {
+                        s.make_copy = b;
+                        self.mesh_ask()
+                    }
+                    None => {
+                        self.curve_tool_say(format!("{name}: MakeCopy must be Yes or No"), false)
+                    }
                 }
-                None => self.curve_tool_say(format!("{name}: MakeCopy must be Yes or No"), false),
-            },
-            "AngleTolerance" | "DeleteInput" => match s.connected.set(opt, value) {
+            }
+            "AngleTolerance" | "DeleteInput" | "MakeCopy" => match s.connected.set(opt, value) {
                 Ok(()) => {
                     self.mesh_extract.connected = s.connected;
                     self.mesh_ask()
@@ -1279,10 +1284,10 @@ mod tests {
             typed(&mut a, "ExtractMeshPart\n");
             assert_eq!(
                 a.prompt(),
-                "Select a mesh face of the part to extract ( DeleteInput=Yes ):"
+                "Select a mesh face of the part to extract ( MakeCopy=No ):"
             );
             if !delete {
-                typed(&mut a, "DeleteInput=No\n");
+                typed(&mut a, "MakeCopy=Yes\n");
             }
             click_at(&mut a, [1.0, 1.5, 4.0]);
             assert!(last(&a).starts_with("ExtractMeshPart: "), "{}", last(&a));

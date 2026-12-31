@@ -122,7 +122,12 @@ fn connected_faces_of_one_box_of_two_and_of_one_side() {
     let (w, g) = tri_box(3.0);
     v.extend(w);
     f.extend(g.iter().map(|t| t.map(|k| k + 8)));
-    for (option, taken) in [("", 12), ("AngleTolerance=30\n", 2)] {
+    // 0 (the default) is the coplanar faces only; 180 every connected face.
+    for (option, taken) in [
+        ("", 2),
+        ("AngleTolerance=30\n", 2),
+        ("AngleTolerance=180\n", 12),
+    ] {
         let mut a = app();
         let id = add(&mut a, &v, &f);
         let before = steps(&a);
@@ -147,12 +152,12 @@ fn connected_keeps_its_options_and_can_copy() {
         &a,
         "ExtractConnectedMeshFaces: AngleTolerance must be 0 to 180"
     ));
-    typed(&mut a, "AngleTolerance=30\nDeleteInput=No\n");
+    typed(&mut a, "AngleTolerance=30\nMakeCopy=Yes\n");
     a.curve_tool_escape();
     typed(&mut a, "ExtractConnectedMeshFaces\n");
     assert_eq!(
         a.prompt(),
-        "Select a mesh face ( AngleTolerance=30  DeleteInput=No ):"
+        "Select a mesh face ( AngleTolerance=30  MakeCopy=Yes ):"
     );
     click_at(&mut a, [0.7, 0.3, 1.0]);
     assert_eq!((faces(&a, newest(&a)), faces(&a, id)), (2, 12));
@@ -200,7 +205,7 @@ fn the_area_range_takes_the_large_face_and_an_empty_one_nothing() {
     typed(&mut a, "ExtractMeshFacesByArea\n");
     assert_eq!(
         a.prompt(),
-        "Select meshes to extract faces from ( MinimumArea=2  MaximumArea=4 ):"
+        "Select meshes to extract faces from ( MinimumArea=2  MaximumArea=4  MakeCopy=No ):"
     );
     typed(&mut a, "MaximumArea=-1\n");
     assert!(said(
@@ -215,6 +220,32 @@ fn the_area_range_takes_the_large_face_and_an_empty_one_nothing() {
         "ExtractMeshFacesByArea: no faces match",
         before,
     );
+}
+
+/// MakeCopy ("Extract a copy"): the faces become a new mesh, the mesh keeps all of them,
+/// one Undo step; the value is kept for the next run.
+#[test]
+fn a_filter_can_extract_a_copy() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let mut a = app();
+    let (v, f) = grid();
+    let id = add(&mut a, &v, &f);
+    let before = steps(&a);
+    run(
+        &mut a,
+        "ExtractMeshFacesByArea\nMakeCopy=Yes\nMinimumArea=2\nMaximumArea=4\n",
+    );
+    assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+    assert_eq!((faces(&a, newest(&a)), faces(&a, id)), (1, 3));
+    assert_eq!(steps(&a), before + 1);
+    a.scene.selected.clear();
+    typed(&mut a, "ExtractMeshFacesByEdgeLength\n");
+    assert!(a.prompt().ends_with("MakeCopy=Yes ):"), "{}", a.prompt());
+    typed(&mut a, "MakeCopy=maybe\n");
+    assert!(said(
+        &a,
+        "ExtractMeshFacesByEdgeLength: MakeCopy must be Yes or No"
+    ));
 }
 
 #[test]
