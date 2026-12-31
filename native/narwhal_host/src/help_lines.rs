@@ -138,6 +138,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("FilletSrf", "Round the corner between two surfaces of any kind with an exact constant-radius rolling-ball fillet (planes give a cylinder, a plane and an upright cylinder a torus); the surfaces are trimmed (Trim) and can be joined into one polysurface (Join)."),
     ("ApplyMeshUVN", "Wrap meshes and points drawn on world XY onto a surface: x = u, y = v, z along the normal."),
     ("Fin", "Sweep curves lying on a surface along its normal or tangent to a height, exactly."),
+    ("RebuildCrvNonUniform", "Rebuild curves with knots where they bend most, within a tolerance or up to a point count (an approximation)."),
     ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
     ("Flow", "Carry objects from a base curve to a target curve, exactly (straight curves or Rigid)."),
     ("Flip", "Reverse the direction of curves, or the normal direction of open surfaces."),

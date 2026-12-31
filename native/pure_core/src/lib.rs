@@ -223,6 +223,7 @@ pub mod python_norm;
 mod python_text;
 pub mod rail_revolve;
 pub mod rebuild_curve;
+pub mod rebuild_nonuniform;
 pub mod reduce_polyline;
 pub mod remove_control_point;
 pub mod remove_join_cv;

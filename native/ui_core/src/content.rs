@@ -652,6 +652,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Modify", "removecontrolpoint", "Remove Control Point"),
     ("Curve", "Modify", "removeknot", "Remove Knot"),
     ("Curve", "Modify", "makenonperiodic", "Make Non-Periodic"),
+    ("Curve", "Modify", "rebuildcrvnonuniform", "Rebuild Curve Non-Uniform"),
     ("Curve", "Modify", "reducepolyline", "Reduce Polyline"),
     ("Curve", "Control-Point Display", "showpt", "Show Hidden Points"),
     ("Curve", "Control-Point Display", "invertpt", "Invert Point Selection"),

@@ -70,6 +70,7 @@ pub(super) const NAMES: &[&str] = &[
     "ShowEdges",
     "ShowEdgesOff",
     "FitCrv",
+    "RebuildCrvNonUniform",
     "Convert",
     "Boss",
     "Fin",
@@ -166,6 +167,7 @@ pub(super) struct Sticky {
     depth: Option<f64>,
     srf: super::srf_fillet::Sticky,
     fit: super::fit_crv::Sticky,
+    nonuniform: super::rebuild_nonuniform::Sticky,
     convert: super::convert::Sticky,
     along: super::crv_along::Sticky,
     boss: super::boss::Sticky,
@@ -185,6 +187,7 @@ impl Default for Sticky {
             depth: None,
             srf: Default::default(),
             fit: Default::default(),
+            nonuniform: Default::default(),
             convert: Default::default(),
             along: Default::default(),
             boss: Default::default(),
@@ -778,7 +781,7 @@ impl App {
             match name {
                 "FilletCorners" => Stage::Radius,
                 "RemapCPlane" => Stage::Target,
-                "FitCrv" | "Convert" => Stage::Fit,
+                "FitCrv" | "RebuildCrvNonUniform" | "Convert" => Stage::Fit,
                 "CutPlane" => Stage::Cut,
                 _ => Stage::Solid,
             }
@@ -883,6 +886,14 @@ impl App {
             ("Convert", Stage::Fit) => format!(
                 "Convert options {}. Press Enter to convert:",
                 self.convert_options(r)
+            ),
+            ("RebuildCrvNonUniform", Stage::Objects) => format!(
+                "Select curves to rebuild {}. Press Enter when done",
+                self.nonuniform_options(r)
+            ),
+            ("RebuildCrvNonUniform", Stage::Fit) => format!(
+                "Rebuild options {}. Press Enter to rebuild:",
+                self.nonuniform_options(r)
             ),
             (_, Stage::Fit) => format!("Fit options {}. Press Enter to fit:", self.fit_options(r)),
             ("Boss", Stage::Objects) => format!(
@@ -1030,6 +1041,45 @@ impl App {
                 self.shapec_end(String::new(), true)
             }
             Err(e) => self.shapec_end(format!("FitCrv: {e}; nothing changed"), false),
+        }
+    }
+
+    fn nonuniform_options(&self, r: &Running) -> String {
+        let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
+        super::rebuild_nonuniform::options(&self.shapec_sticky.nonuniform, tolerance)
+    }
+
+    /// One RebuildCrvNonUniform option line, then the prompt again.
+    fn shapec_nonuniform_option(&mut self, word: &str) -> Changed {
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        if let Err(e) = super::rebuild_nonuniform::set_option(
+            word,
+            &mut self.shapec_sticky.nonuniform,
+            &mut r.tolerance,
+        ) {
+            self.hud.cmd.message(format!("RebuildCrvNonUniform: {e}"));
+        }
+        self.shapec_ask();
+        quiet()
+    }
+
+    /// Rebuilds the picked curves, ending the command.
+    fn shapec_nonuniform(&mut self) -> Changed {
+        let Some(r) = &self.shapec else {
+            return Changed::default();
+        };
+        let picked = r.picked.clone();
+        let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
+        match self.rebuild_nonuniform(&picked, self.shapec_sticky.nonuniform, tolerance) {
+            Ok(lines) => {
+                for l in lines {
+                    self.hud.cmd.message(l);
+                }
+                self.shapec_end(String::new(), true)
+            }
+            Err(e) => self.shapec_end(format!("RebuildCrvNonUniform: {e}; nothing changed"), false),
         }
     }
 
@@ -1238,6 +1288,9 @@ impl App {
                 if !word.is_empty() && name == "FitCrv" {
                     return self.shapec_fit_option(word);
                 }
+                if !word.is_empty() && name == "RebuildCrvNonUniform" {
+                    return self.shapec_nonuniform_option(word);
+                }
                 if !word.is_empty() && name == "Convert" {
                     return self.shapec_convert_option(word);
                 }
@@ -1319,7 +1372,7 @@ impl App {
                 r.stage = match name {
                     "FilletCorners" => Stage::Radius,
                     "RemapCPlane" => Stage::Target,
-                    "FitCrv" | "Convert" => Stage::Fit,
+                    "FitCrv" | "RebuildCrvNonUniform" | "Convert" => Stage::Fit,
                     "CutPlane" => Stage::Cut,
                     _ => Stage::Solid,
                 };
@@ -1375,6 +1428,13 @@ impl App {
                 }
             }
             Stage::Fit => {
+                if name == "RebuildCrvNonUniform" {
+                    return if word.is_empty() {
+                        self.shapec_nonuniform()
+                    } else {
+                        self.shapec_nonuniform_option(word)
+                    };
+                }
                 if name == "Convert" {
                     return if word.is_empty() {
                         self.shapec_convert()
