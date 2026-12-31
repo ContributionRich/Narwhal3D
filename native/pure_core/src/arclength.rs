@@ -827,6 +827,12 @@ impl ArcLengthTable {
         self.total
     }
 
+    /// The arc length from the start to the interior knot `t`; `None`: no such knot.
+    pub(crate) fn length_at_knot(&self, t: f64) -> Option<f64> {
+        let i = self.interior.iter().position(|&k| k == t)?;
+        Some(self.cum[i + 1])
+    }
+
     fn prepared<'c, 'a>(&'c self, curve: &'c Nurbs<'a>) -> Prepared<'c, 'a> {
         let (nodes, weights) = gauss_legendre_24();
         Prepared {

@@ -134,6 +134,7 @@ mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod rebuild_nonuniform;
 mod ref_snap;
 mod repeat_info;
 mod revert;
@@ -1273,6 +1274,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
     "FitCrv",
+    "RebuildCrvNonUniform",
     "LineThroughPt",
     "CurvatureGraph",
     "CurvatureGraphOff",
@@ -1793,6 +1795,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "curvaturegraph",
     "curvaturegraphoff",
     "fitcrv",
+    // RebuildCrvNonUniform (#1633): `rebuild_nonuniform`.
+    "rebuildcrvnonuniform",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these

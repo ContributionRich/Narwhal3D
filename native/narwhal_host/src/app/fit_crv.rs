@@ -156,7 +156,19 @@ impl App {
             };
             made.push((id, Geometry::Curve(fitted)));
         }
-        if s.delete_input {
+        self.put_curves(names, made, s.delete_input)?;
+        Ok(lines)
+    }
+
+    /// The new curves `made` (with the id of the curve each is from) in one Undo record: in
+    /// place of the curves `names`, or beside them on their layers.
+    pub(super) fn put_curves(
+        &mut self,
+        names: &[String],
+        made: Vec<([u8; 16], Geometry)>,
+        delete_input: bool,
+    ) -> Result<(), String> {
+        if delete_input {
             let keep = self.selection_names();
             let done = self
                 .history
@@ -177,7 +189,7 @@ impl App {
             self.add_named("Curve", geometry, layers)?;
             self.scene.selected.clear();
         }
-        Ok(lines)
+        Ok(())
     }
 }
 
