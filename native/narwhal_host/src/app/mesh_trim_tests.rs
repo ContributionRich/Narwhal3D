@@ -137,6 +137,13 @@ fn mesh_trim_deletes_the_part_that_is_clicked() {
     let (x, y) = snap::project(a.scene.camera(), [2.0, 0.0, 2.5]).unwrap();
     a.click(x, y);
     assert!((mesh_area(&a) - 38.0).abs() < 1e-9, "{}", mesh_area(&a));
+    // From the top both parts are under the cursor: the upper one is in front.
+    typed(&mut a, "Undo\n");
+    cut(&mut a, &[1]);
+    view(&mut a, "Top");
+    let (x, y) = snap::project(a.scene.camera(), [2.0, 2.0, 3.0]).unwrap();
+    a.click(x, y);
+    assert!((mesh_area(&a) - 38.0).abs() < 1e-9, "{}", mesh_area(&a));
 }
 
 /// Several cutters: one part goes, the rest stays one mesh.
