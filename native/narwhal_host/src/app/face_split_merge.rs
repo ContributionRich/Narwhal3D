@@ -94,6 +94,20 @@ impl App {
                 }
                 Some(self.face_edit_run())
             }
+            Kind::Inset => {
+                if r.faces.is_empty() {
+                    return None;
+                }
+                if r.faces.len() > 1 {
+                    r.faces.clear();
+                    self.sel_parts.clear();
+                    return Some(self.exc_say(format!("{name}: pick one face -- pick again")));
+                }
+                let (id, face) = r.faces[0];
+                r.step = Step::InsetDistance(id, face);
+                self.sync();
+                Some(quiet())
+            }
             Kind::SplitFace => {
                 if r.faces.is_empty() {
                     return None;

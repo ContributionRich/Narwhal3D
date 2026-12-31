@@ -360,6 +360,10 @@ exact SplitFace;@0,-2,3;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> Untrim;@8,-6.5,0
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
 exact +Circle1;PlanarSrf >> UntrimBorder;@-5.5,-3,0
+exact Box;20,20,0;24,24,0;4 >> Inset;@22,22,4;1
+exact-view +Box1;SolidRepair
+exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Arc;7,-9,0;9,-9,0;180 >> ReplaceEdge;@6,-9,0;@7,-7,0
+edit ModelBasePoint;1,2,3
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimHoles
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> MergeEdge;@6,-9,0;@8,-9,0
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> +*;MergeAllEdges

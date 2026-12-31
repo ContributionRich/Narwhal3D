@@ -155,6 +155,8 @@ mod srf_extrusions;
 mod srf_fillet;
 mod status_menus;
 mod step_cmds;
+// Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
+mod solid_edits;
 mod step_geom;
 mod symmetry;
 mod tangent;
@@ -1210,6 +1212,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // Heightfield (#1719): `surface_dir_cmds`.
     "Heightfield",
     "Silhouette",
+    // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727):
+    // `solid_edits`.
+    "Inset",
+    "SolidRepair",
+    "ReplaceEdge",
+    "ModelBasePoint",
     // MergeCoplanarFace, SplitFace, CutVolume (#1503-#1505): `face_split_merge`.
     "MergeCoplanarFace",
     "SplitFace",
@@ -1710,6 +1718,11 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "splitface",
     "untrim",
     "untrimborder",
+    // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
+    "inset",
+    "solidrepair",
+    "replaceedge",
+    "modelbasepoint",
     "silhouette",
     "connect",
     "gcon",
