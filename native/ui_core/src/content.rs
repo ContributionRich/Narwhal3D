@@ -732,6 +732,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Solid", "Create and Edit", "removeedge", "Remove Edge"),
     ("Solid", "Create and Edit", "unjoinedge", "Unjoin Edge"),
     ("Solid", "Create and Edit", "mergealledges", "Merge All Edges"),
+    ("Solid", "Create and Edit", "pushpull", "Push/Pull Faces"),
     ("Solid", "Create and Edit", "extractpipedcurve", "Extract Piped Curve"),
     ("Solid", "Create and Edit", "inset", "Inset Face"),
     ("Solid", "Create and Edit", "solidrepair", "Solid Repair"),

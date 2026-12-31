@@ -280,6 +280,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Move", "Move selected objects: a point to move from, then a point to move to."),
     ("MoveUVN", "Move the selected control points along the U, V or normal direction of their shape."),
     ("MoveEdge", "Move an edge of a solid; the faces on either side follow, exactly."),
+    ("PushPull", "Push or pull planar faces of a closed solid; the faces around them extend or trim, exactly."),
     ("MoveFace", "Move a face of a solid; the surrounding faces follow, exactly."),
     ("MoveHole", "Move a round hole of a solid to another place on its face, exactly."),
     ("MirrorHole", "Mirror round holes of a solid across an axis on their face, exactly."),

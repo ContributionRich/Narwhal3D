@@ -284,6 +284,10 @@ int64_t narwhal_geometry_core_solid_edit_v1(const uint8_t*, size_t, uint32_t, ui
 /* SelVolumeObject (OURS): out[i] = 1 when part i lies completely inside the closed solid, 0 not, 2 undecided. Part i: kinds[i]
  * (0 BinTools, 1 points, 2 polyline, 3 triangles; f64 xyz) and lengths[i] bytes of data; -7 with *reason 1: not a closed solid. */
 int32_t narwhal_geometry_core_inside_solid_v1(const uint8_t*, size_t, const uint8_t*, const size_t*, size_t, const uint8_t*, size_t, double, uint8_t*, int32_t*);
+/* PushPull (OURS): the planar faces[0..count) (0-based) of one closed solid offset by distance (> 0 outward), the
+ * surrounding faces extended or trimmed on their own surfaces; BinTools at format 1..4; refusals -7 with *reason
+ * 1 not a closed solid, 2 bad face, 3 not planar, 4 surrounding surface, 5 an edge vanishes, 6 runs into the solid, 7 invalid. */
+int64_t narwhal_geometry_core_push_pull_v1(const uint8_t*, size_t, const uint32_t*, size_t, double, uint32_t, uint8_t*, size_t, int32_t*);
 /* What an edge (0-based) of a master is to each face it bounds (OURS): 4 * face index, + 1 on its outer loop,
  * + 2 a seam or degenerate edge of it, one uint32 a face; returns their number, -7 no such edge. */
 int64_t narwhal_geometry_core_edge_borders_v1(const uint8_t*, size_t, uint32_t, uint32_t*, size_t);

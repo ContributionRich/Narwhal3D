@@ -55,7 +55,7 @@ pub(super) struct FaceIn {
 pub(super) struct FaceEditMade {
     pub(super) replace: Vec<(hd::Id, hd::PreparedObject)>,
     delete: Vec<hd::Id>,
-    add: Vec<(hd::Id, hd::PreparedObject)>,
+    pub(super) add: Vec<(hd::Id, hd::PreparedObject)>,
     curves: Vec<(hd::Id, Arc<[u8]>)>,
     pub(super) report: String,
     /// RebuildEdges: objects that stay as they are, but belong to the Undo step.
