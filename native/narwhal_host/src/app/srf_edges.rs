@@ -62,7 +62,8 @@ impl App {
             .map(|p| (hd::Id(p.0.to_le_bytes()), p.2))
             .collect();
         r.step = Step::Edges;
-        if edges.len() == 1 {
+        // UnjoinEdge (#1722) takes every preselected edge at once.
+        if edges.len() == 1 || (r.kind == Kind::UnjoinEdge && !edges.is_empty()) {
             r.faces = edges;
             self.exc = Some(r);
             return self.face_edit_run();
@@ -100,7 +101,7 @@ impl App {
         let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
-        if r.kind == Kind::RemoveEdge {
+        if matches!(r.kind, Kind::RemoveEdge | Kind::UnjoinEdge) {
             r.faces = vec![(id, edge)];
             return self.face_edit_run();
         }
@@ -454,6 +455,44 @@ mod tests {
             }
         }
         assert_eq!(ok.len(), 1, "only the split line: {ok:?}");
+    }
+
+    /// UnjoinEdge (#1722) on a plain box: every edge unjoins as ONE Undo record; the six
+    /// PLANE faces stay, the box opens (no longer airtight) with one edge more, and Undo
+    /// brings the closed box back. Unjoining that edge again is refused with no record.
+    #[test]
+    fn unjoin_edge_opens_a_box_along_one_edge() {
+        let mut a = fresh();
+        let id = add(
+            &mut a,
+            crate::exact::replay(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#).unwrap(),
+        );
+        assert_eq!(edges_of(&a, id), 12);
+        let undos = doc(&a).undo_count();
+        start_and_pick(&mut a, "UnjoinEdge", &[(id, 0)]);
+        assert_eq!(doc(&a).undo_count(), undos + 1, "{}", last(&a));
+        assert_eq!(last(&a), "UnjoinEdge: unjoined 1 edge(s)");
+        let s = summary(&a, id);
+        assert_eq!(s["face_types"], json!({"PLANE": 6}));
+        assert_eq!(s["airtight"], Value::Bool(false));
+        assert_eq!(edges_of(&a, id), 13);
+        // The old shared edge is naked now: unjoining it (or its twin) again is refused.
+        let n = edges_of(&a, id) as u32;
+        let refused = (0..n)
+            .filter(|&e| {
+                let before = doc(&a).undo_count();
+                start_and_pick(&mut a, "UnjoinEdge", &[(id, e)]);
+                let r = doc(&a).undo_count() == before;
+                if !r {
+                    typed(&mut a, "Undo\n");
+                }
+                r
+            })
+            .count();
+        assert_eq!(refused, 2, "exactly the two naked edges");
+        typed(&mut a, "Undo\n");
+        assert_eq!(summary(&a, id)["airtight"], Value::Bool(true));
+        assert_eq!(edges_of(&a, id), 12);
     }
 
     /// MergeAllEdges: a box edge split in two merges back (13 -> 12 edges, 6 PLANE faces)

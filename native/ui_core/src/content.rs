@@ -612,6 +612,7 @@ impl Content {
 const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("File", "", "igesexport", "Export IGES..."),
     ("Edit", "", "repeat", "Repeat Last Command"),
+    ("Edit", "", "setlinetype", "Set Linetype"),
     ("Edit", "Select", "seldupall", "Select All Duplicates"),
     ("Edit", "Select", "selleader", "Select Leaders"),
     ("Edit", "Select", "seldimlinear", "Select Linear Dimensions"),
@@ -654,6 +655,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "swapview", "Swap Views"),
     ("View", "Camera and Viewports", "setactiveviewport", "Set Active Viewport"),
     ("View", "Camera and Viewports", "setmaximizedviewport", "Set Maximized Viewport"),
+    ("View", "Camera and Viewports", "oneview", "One View"),
     ("View", "Camera and Viewports", "viewcapturetoclipboard", "Capture View to Clipboard"),
     ("View", "Camera and Viewports", "refreshshade", "Refresh Shading"),
     ("View", "Camera and Viewports", "clearallmeshes", "Clear All Display Meshes"),
@@ -704,6 +706,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Solid", "Create and Edit", "mirrorhole", "Mirror Hole"),
     ("Solid", "Create and Edit", "mergeedge", "Merge Edge"),
     ("Solid", "Create and Edit", "removeedge", "Remove Edge"),
+    ("Solid", "Create and Edit", "unjoinedge", "Unjoin Edge"),
     ("Solid", "Create and Edit", "mergealledges", "Merge All Edges"),
     ("Solid", "Create and Edit", "extractpipedcurve", "Extract Piped Curve"),
     ("Solid", "Create and Edit", "mergeallcoplanarfaces", "Merge All Coplanar Faces"),

@@ -140,6 +140,7 @@ mod select_first;
 #[cfg(all(test, feature = "exact"))]
 mod selection_measure_tests;
 mod session_prompt;
+mod set_linetype;
 mod setcmds;
 mod shape_cmds;
 mod show_edges;
@@ -1188,6 +1189,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696, #1694):
     // `srf_edges`.
     "RemoveEdge",
+    // UnjoinEdge (#1722): `srf_edges`.
+    "UnjoinEdge",
     "MergeAllEdges",
     "ExtractPipedCurve",
     "ConnectSrf",
@@ -1274,6 +1277,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SetObjectName",
     "EditText",
     "ChangeLayer",
+    // SetLinetype (#1753): `set_linetype`.
+    "SetLinetype",
     "ChangeToCurrentLayer",
     "Osnap",
     "DisableOsnap",
@@ -1360,6 +1365,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelVolumeSphere",
     "SetActiveViewport",
     "SetMaximizedViewport",
+    // OneView (#1755): `view_command`, the MaxViewport toggle.
+    "OneView",
     "SwapView",
     "PerspectiveAngle",
     "Isometric",
@@ -1598,6 +1605,7 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
     "undo",
     "redo",
     "maxviewport",
+    "oneview",
     "4view",
     "setview",
     "setdisplaymode",
@@ -1668,6 +1676,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "joinedge",
     // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf: `srf_edges`.
     "removeedge",
+    "unjoinedge",
     "mergealledges",
     "extractpipedcurve",
     "connectsrf",
@@ -1767,6 +1776,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "boolean2objects",
     "changedegree",
     "changelayer",
+    "setlinetype",
     "checkforupdates",
     "clearundo",
     "closecrv",
@@ -3079,7 +3089,9 @@ impl App {
             self.set_view_gizmo(on);
             return Some(Ok(()));
         }
-        if name.eq_ignore_ascii_case("MaxViewport") {
+        // OneView (#1755): the active viewport alone, the second run brings the others
+        // back with their views unchanged -- the same toggle as MaxViewport (OURS).
+        if name.eq_ignore_ascii_case("MaxViewport") || name.eq_ignore_ascii_case("OneView") {
             s.maximize(!s.maximized);
             return Some(Ok(()));
         }
@@ -6279,6 +6291,7 @@ impl App {
             "EditText",
             "ChangeLayer",
             "ChangeToCurrentLayer",
+            "SetLinetype",
         ]
         .into_iter()
         .find(|w| w.eq_ignore_ascii_case(word))?;
@@ -6330,6 +6343,8 @@ impl App {
                 self.sync();
                 self.hud.cmd.message(if which == "SetObjectName" {
                     self.object_name_prompt()
+                } else if which == "SetLinetype" {
+                    set_linetype::PROMPT.to_string()
                 } else {
                     "Layer name or path (A::B):".to_string()
                 });
@@ -7768,6 +7783,7 @@ impl App {
                         a.set_object_names(&ids, &names)
                             .map(|n| format!("Named {n} object(s) {base:?}"))
                     }
+                    Some(a) if which == "SetLinetype" => set_linetype::answer(a, &ids, &line),
                     Some(a) => a.find_layer(&line).and_then(|l| {
                         a.set_properties(&ids, None, Some(l))
                             .map(|n| format!("Moved {n} object(s) to layer {:?}", line.trim()))
@@ -12008,6 +12024,16 @@ pub(crate) mod tests {
         assert_eq!(a.hud.marks.views.len(), 1);
         a.toggle_maximize();
         assert!(!a.scene.maximized);
+        // OneView (#1755): the same toggle; the cameras come back unchanged.
+        let before: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        typed(&mut a, "OneView\n");
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.visible_views(), vec![0]);
+        typed(&mut a, "OneView\n");
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.visible_views().len(), 4);
+        let after: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        assert_eq!(before, after);
         // SetView changes direction and projection, keeps the CPlane, renames the view.
         let front = a.scene.views[2].camera;
         a.click(front.x0 + 10.0, front.y0 + 10.0);

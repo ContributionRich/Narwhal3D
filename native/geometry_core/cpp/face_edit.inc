@@ -38,6 +38,9 @@
 // * op 11 UNTRIM_OUTER (UntrimBorder): the picked FACE alone with the natural bounds of its
 //   surface (as op 2) as its outer loop and all its holes kept, whoever shares its edges;
 //   op 12 OUTER_EDGES: that face's outer loop as a compound of the source's own edges.
+// * op 13 UNJOIN_EDGES (UnjoinEdge): each picked EDGE (0-based edge order) shared by two faces
+//   is split into two naked edges, one per face; every surface, curve and trim is kept. A
+//   solid becomes its open shell. See below.
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
@@ -49,6 +52,7 @@
 #include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_Ellipse.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
+#include <ShapeBuild_Edge.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp.hxx>
@@ -708,6 +712,68 @@ TopoDS_Shape face_edit_merge_all_edges(const TopoDS_Shape& source) {
   return result;
 }
 
+// op 13 UNJOIN_EDGES: for each picked edge bounding exactly two faces (never a seam or a
+// degenerated edge), the second face gets its own copy of the edge -- the same 3-D curve,
+// trims (pcurves) and end vertices, so nothing moves -- and the edge becomes naked on both
+// sides. A solid comes back as its shell. The free-edge count must rise by exactly two per
+// edge and the result must be valid -- which also refuses an edge whose unjoining would cut
+// a face loose (BRepCheck_NotConnected: a cylinder's cap hangs on its one rim); otherwise
+// refused.
+TopoDS_Shape face_edit_unjoin_edges(const TopoDS_Shape& source, const std::uint32_t* picked,
+                                    std::size_t count) {
+  if (count == 0 || picked == nullptr) throw FaceEditRefusal{};
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(source, TopAbs_EDGE, edges);
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  const std::vector<std::uint32_t> picks = face_edit_picks(picked, count, edges.Extent());
+  // Per face that gets new edges, its own reshape.
+  std::vector<std::pair<TopoDS_Face, BRepTools_ReShape>> per_face;
+  for (std::uint32_t k : picks) {
+    const TopoDS_Edge e = TopoDS::Edge(edges(static_cast<int>(k) + 1));
+    if (BRep_Tool::Degenerated(e)) throw FaceEditRefusal{};
+    const TopTools_ListOfShape& fs = edge_faces.FindFromKey(e);
+    if (fs.Extent() != 2) throw FaceEditRefusal{};
+    const TopoDS_Face f2 = TopoDS::Face(fs.Last());
+    if (BRep_Tool::IsClosed(e, TopoDS::Face(fs.First())) || BRep_Tool::IsClosed(e, f2))
+      throw FaceEditRefusal{};
+    const TopoDS_Edge copy = TopoDS::Edge(ShapeBuild_Edge().Copy(e, true));
+    auto at = std::find_if(per_face.begin(), per_face.end(),
+                           [&](const auto& p) { return p.first.IsSame(f2); });
+    if (at == per_face.end()) {
+      per_face.emplace_back(f2, BRepTools_ReShape());
+      at = per_face.end() - 1;
+    }
+    at->second.Replace(e.Oriented(TopAbs_FORWARD), copy.Oriented(TopAbs_FORWARD));
+  }
+  BRepTools_ReShape whole;
+  for (auto& [face, local] : per_face) {
+    const TopoDS_Shape fwd = face.Oriented(TopAbs_FORWARD);
+    whole.Replace(fwd, local.Apply(fwd));
+  }
+  TopoDS_Shape result = whole.Apply(source);
+  // A solid opened up is no solid: its shell (or shells, as a compound).
+  if (result.ShapeType() == TopAbs_SOLID || result.ShapeType() == TopAbs_COMPSOLID) {
+    TopTools_IndexedMapOfShape shells;
+    TopExp::MapShapes(result, TopAbs_SHELL, shells);
+    if (shells.Extent() == 1) {
+      result = shells(1);
+    } else {
+      BRep_Builder b;
+      TopoDS_Compound c;
+      b.MakeCompound(c);
+      for (int i = 1; i <= shells.Extent(); ++i) b.Add(c, shells(i));
+      result = c;
+    }
+  }
+  if (count_sub(result, TopAbs_FACE) != count_sub(source, TopAbs_FACE) ||
+      face_edit_free_edges(result) !=
+          face_edit_free_edges(source) + 2 * static_cast<int>(picks.size()) ||
+      !BRepCheck_Analyzer(result, true).IsValid())
+    throw FaceEditRefusal{};
+  return result;
+}
+
 TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
                                  const std::uint32_t* picked, std::size_t count, double limit) {
   exact_shape_budget(source);
@@ -715,6 +781,7 @@ TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
   if (op == 6) return face_edit_loop_edges(source, picked, count);
   if (op == 9) return face_edit_remove_edge(source, picked, count);
   if (op == 10) return face_edit_merge_all_edges(source);
+  if (op == 13) return face_edit_unjoin_edges(source, picked, count);
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(source, TopAbs_FACE, faces);
   if (faces.Extent() == 0) throw FaceEditRefusal{};
@@ -874,7 +941,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 12)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 13)
     return kInvalidArgument;
   *required = 0;
   try {

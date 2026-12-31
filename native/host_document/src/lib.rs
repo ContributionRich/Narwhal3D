@@ -2085,6 +2085,7 @@ impl Document {
     /// 9 edge `faces[0]` removed (RemoveEdge), 10 every mergeable edge pair merged.
     /// 11 the one face alone with the natural bounds of its surface outside and its holes
     /// kept, 12 that face's outer boundary edges.
+    /// 13 the edges `faces` unjoined (UnjoinEdge).
     /// Faces are 0-based OCCT face order. Give a shape result its document form with
     /// [`Self::prepare_master_object`] and no recipe.
     pub fn face_edited(

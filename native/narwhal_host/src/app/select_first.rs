@@ -21,6 +21,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "ChangeToCurrentLayer",
         "Select objects to change to the current layer:",
     ),
+    // OURS prompt (#1753).
+    ("SetLinetype", "Select objects to change linetype:"),
     ("Export", "Select objects to export:"),
     // OURS prompt (#969).
     ("IGESExport", "Select objects to export to IGES:"),
