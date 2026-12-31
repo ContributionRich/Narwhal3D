@@ -54,15 +54,20 @@ impl Session {
         let (Some(a), Some(b)) = (self.first, cursor) else {
             return Vec::new();
         };
-        let f = frame(cam);
-        let ([x0, y0, z], [x1, y1, _]) = (f.local(a), f.local(b));
-        let ring = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
-        vec![ring.map(|[x, y]| f.world([x, y, z])).to_vec()]
+        vec![rectangle(cam, a, b)]
     }
 }
 
+/// The rectangle between two corners, square to the view, at the depth of the first.
+pub(super) fn rectangle(cam: &crate::camera::Camera, a: P3, b: P3) -> Vec<P3> {
+    let f = frame(cam);
+    let ([x0, y0, z], [x1, y1, _]) = (f.local(a), f.local(b));
+    let ring = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+    ring.map(|[x, y]| f.world([x, y, z])).to_vec()
+}
+
 /// The view's right, up and forward directions.
-fn frame(cam: &crate::camera::Camera) -> Frame {
+pub(super) fn frame(cam: &crate::camera::Camera) -> Frame {
     let [right, up, _] = cam.view_axes();
     Frame([right, up, cam.forward()])
 }
@@ -179,30 +184,7 @@ impl App {
         grid: &Grid,
         corners: [[f64; 2]; 2],
     ) -> Result<(usize, usize), String> {
-        let shapes = self.drape_shapes(frame, corners)?;
-        let tol = self.model_tolerance();
-        let bad = "a surface cannot be evaluated";
-        let mut surfaces = Vec::with_capacity(shapes.faces.len());
-        for (f, cvs) in &shapes.faces {
-            let s = &f.surface;
-            let ([p, q], [n, m], [u, v]) = (s.order, s.count, &s.knots);
-            surfaces.push(NurbsSurfaceData::new(p - 1, q - 1, n, m, u, v, cvs).ok_or(bad)?);
-        }
-        let mut faces = Vec::with_capacity(surfaces.len());
-        for ((f, _), s) in shapes.faces.iter().zip(&surfaces) {
-            let loops: Vec<Vec<Trim>> = (f.uv_loops.iter())
-                .map(|l| {
-                    l.iter()
-                        .map(|c| (c.order, &c.knots[..], &c.cvs[..]))
-                        .collect()
-                })
-                .collect();
-            faces.push(RayFace::new(frame, s, &loops, tol).ok_or(bad)?);
-        }
-        let meshes: Vec<(&[P3], &[[u32; 3]])> = (shapes.meshes.iter())
-            .map(|(v, t)| (&v[..], &t[..]))
-            .collect();
-        let found = first_points(frame, grid, &faces, &meshes, tol);
+        let found = self.drape_rays(corners, true, &[(frame, *grid)])?.remove(0);
         let points: Vec<Geometry> = found.into_iter().flatten().map(Geometry::Point).collect();
         let n = points.len();
         if n > 0 {
@@ -214,12 +196,61 @@ impl App {
         Ok((n, grid.total() - n))
     }
 
+    /// What the rays of each frame and grid first meet of the visible objects under the
+    /// rectangle, the locked ones only with `locked`. The frames share right and up.
+    pub(super) fn drape_rays(
+        &mut self,
+        corners: [[f64; 2]; 2],
+        locked: bool,
+        rays: &[(Frame, Grid)],
+    ) -> Result<Vec<Vec<Option<P3>>>, String> {
+        let Some(&(frame, _)) = rays.first() else {
+            return Ok(Vec::new());
+        };
+        let shapes = self.drape_shapes(frame, corners, locked)?;
+        let tol = self.model_tolerance();
+        let bad = "a surface cannot be evaluated";
+        let mut surfaces = Vec::with_capacity(shapes.faces.len());
+        for (f, cvs) in &shapes.faces {
+            let s = &f.surface;
+            let ([p, q], [n, m], [u, v]) = (s.order, s.count, &s.knots);
+            surfaces.push(NurbsSurfaceData::new(p - 1, q - 1, n, m, u, v, cvs).ok_or(bad)?);
+        }
+        let meshes: Vec<(&[P3], &[[u32; 3]])> = (shapes.meshes.iter())
+            .map(|(v, t)| (&v[..], &t[..]))
+            .collect();
+        let mut found = Vec::with_capacity(rays.len());
+        for (frame, grid) in rays {
+            let mut faces = Vec::with_capacity(surfaces.len());
+            for ((f, _), s) in shapes.faces.iter().zip(&surfaces) {
+                let loops: Vec<Vec<Trim>> = (f.uv_loops.iter())
+                    .map(|l| {
+                        l.iter()
+                            .map(|c| (c.order, &c.knots[..], &c.cvs[..]))
+                            .collect()
+                    })
+                    .collect();
+                faces.push(RayFace::new(*frame, s, &loops, tol).ok_or(bad)?);
+            }
+            found.push(first_points(*frame, grid, &faces, &meshes, tol));
+        }
+        Ok(found)
+    }
+
     /// What is drawn under the rectangle and has a surface.
-    fn drape_shapes(&mut self, frame: Frame, corners: [[f64; 2]; 2]) -> Result<Shapes, String> {
+    fn drape_shapes(
+        &mut self,
+        frame: Frame,
+        corners: [[f64; 2]; 2],
+        locked: bool,
+    ) -> Result<Shapes, String> {
         self.ensure_authority()?;
         let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
         let mut shapes = Shapes::default();
         for o in &self.scene.doc.objects {
+            if !locked && self.scene.doc.locked.contains(&o.id) {
+                continue;
+            }
             let id = hd::Id(o.id);
             let refuse = |what: &str| -> Result<(), String> {
                 match self.drape_reaches(id, &o.geometry, frame, corners) {

@@ -217,9 +217,13 @@ fn collinear(points: &[[f64; 3]]) -> bool {
 
 /// The interpolants of every line at the shared parameters `t`: the full clamped knot
 /// vector and one control polygon per line.
-type Lines = (Vec<f64>, Vec<Vec<[f64; 3]>>);
+pub(crate) type Lines = (Vec<f64>, Vec<Vec<[f64; 3]>>);
 
-fn open_lines(mut lines: Vec<Vec<[f64; 3]>>, t: &[f64], degree: usize) -> Result<Lines, GridError> {
+pub(crate) fn open_lines(
+    mut lines: Vec<Vec<[f64; 3]>>,
+    t: &[f64],
+    degree: usize,
+) -> Result<Lines, GridError> {
     let n = t.len();
     let mut knots = vec![t[0]; degree + 1];
     for j in 1..n - degree {

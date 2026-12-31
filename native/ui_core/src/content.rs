@@ -741,6 +741,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Create Directly or from Curves", "cutplane", "Cut Plane"),
     ("Surface", "Create Directly or from Curves", "srfptgrid", "Surface from Point Grid"),
     ("Surface", "Create Directly or from Curves", "srfcontrolptgrid", "Surface from Control Point Grid"),
+    ("Surface", "Create Directly or from Curves", "drape", "Drape"),
     ("Surface", "Modify and Close", "joinedge", "Join Edge"),
     ("Surface", "Modify and Close", "connectsrf", "Connect Surfaces"),
     ("Surface", "Modify and Close", "rebuildedges", "Rebuild Edges"),

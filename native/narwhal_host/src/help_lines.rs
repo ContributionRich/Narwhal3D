@@ -157,6 +157,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MergeCoplanarFace", "Merge two picked adjacent faces of a polysurface that lie on one plane (MergeAllCoplanar: the whole planar region)."),
     ("SelCircular", "Select objects inside or crossing a circle in the viewport."),
     ("SelFence", "Select objects crossed by a fence of points."),
+    ("Drape", "Lay a smooth surface over the visible, unlocked surfaces, solids and meshes inside a rectangle in a parallel view. Spacing or AutoSpacing sets its points; AutoDetectMaxDepth=No asks how deep it goes beside the objects. The measured deviation is reported."),
     ("DrapePt", "Lay a grid of points over the visible surfaces, solids and meshes inside a rectangle in a parallel view: each point is where a ray along the view direction first meets an object. Spacing sets the distance between the points."),
     ("SelRectangular", "Select objects inside or crossing a rectangle in the viewport."),
     ("ZoomWindow", "Zoom the view to a rectangle picked in it."),

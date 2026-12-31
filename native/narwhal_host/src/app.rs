@@ -1472,8 +1472,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelCircular",
     "SelFence",
     "Lasso",
-    // DrapePt (#1771): `drape_pt`.
+    // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "DrapePt",
+    "Drape",
     "HatchScale",
     "ScaleTextHeight",
     "SelLast",
@@ -1888,8 +1889,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selfence",
     "lasso",
     "zoomwindow",
-    // DrapePt (#1771): `drape_pt`.
+    // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "drapept",
+    "drape",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
     "scaletextheight",
