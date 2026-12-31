@@ -12,6 +12,7 @@
 # 1. scripts/cross_build_windows_exact.sh: narwhal-host.exe (exact,dialogs), the patched-OCCT
 #    narwhal_geometry_core.dll, narwhal-converter-supervisor.exe, openNURBS (MinGW-w64);
 # 2. narwhal-welcome.exe (the launcher that runs the host's preflight, then supervises it);
+#    2a. Narwhal3D.exe (native/windows_launcher), the top-level GUI launcher with the app icon;
 # 3. brep_writer-windows-x86_64.exe, the exact-save helper, linked with the same openNURBS;
 # 4. `narwhal-source-tools windows-release assemble-exact` lays out the portable folder and
 #    writes the deterministic ZIP + .sha256, then `verify-exact` checks the ZIP (marker
@@ -56,6 +57,11 @@ log "building narwhal-welcome.exe"
 cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
   --manifest-path "$ROOT/native/welcome/Cargo.toml" --target-dir "$WORK/target-welcome" >&2
 WELCOME=$WORK/target-welcome/$TARGET/release/narwhal-welcome.exe
+# ---- 2a. top-level Narwhal3D.exe (native/windows_launcher: GUI, icon + version resource) ----
+log "building Narwhal3D.exe"
+NARWHAL3D_VERSION=$VERSION cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
+  --manifest-path "$ROOT/native/windows_launcher/Cargo.toml" --target-dir "$WORK/target-launcher" >&2
+LAUNCHER=$WORK/target-launcher/$TARGET/release/Narwhal3D.exe
 # ---- 2b. helper programs (release_common::HOST_HELPERS; verify-exact requires each) ----
 HELPERS=$WORK/helpers
 mkdir -p "$HELPERS"
@@ -93,7 +99,7 @@ cargo build --offline --locked --release -j "$JOBS" \
 TOOLS=$WORK/target-source-tools/release/narwhal-source-tools
 OUT=$WORK/release
 rm -rf "$OUT"
-"$TOOLS" windows-release assemble-exact --dist "$DIST" --welcome "$WELCOME" \
+"$TOOLS" windows-release assemble-exact --dist "$DIST" --welcome "$WELCOME" --launcher "$LAUNCHER" \
   --exact-save-helper "$HELPER" --helpers "$HELPERS" --pdf-renderer "$PDF_RENDERER" --source-root "$ROOT" --version "$VERSION" \
   --source-revision "$REVISION" --source-date-epoch "$EPOCH" --output-dir "$OUT" >&2
 NAME=Narwhal_3D-$VERSION-Windows-x86_64
@@ -129,6 +135,10 @@ if command -v wine >/dev/null; then
   NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine cmd /c "Z:${P//\//\\}\\Narwhal3D.cmd" \
     | tr -d '\r' | grep -q '^NARWHAL_GEOMETRY_CORE=.*narwhal_geometry_core.dll$' || {
       echo "error: the launcher does not resolve the packaged geometry core" >&2; exit 1; }
+  log "launcher native-paths report (Narwhal3D.exe)"
+  NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine "$P/Narwhal3D.exe" \
+    | tr -d '\r' | grep -q '^NARWHAL_GEOMETRY_CORE=.*narwhal_geometry_core.dll$' || {
+      echo "error: Narwhal3D.exe does not resolve the packaged geometry core" >&2; exit 1; }
   log "narwhal-host --preflight"
   timeout 600 wine "$P/app/runtime/windows-x86_64/bin/narwhal-host.exe" --preflight 2>&1 | tr -d '\r'
   log "narwhal-picture-pdf: packaged renderer, Job Object containment, public fixture"

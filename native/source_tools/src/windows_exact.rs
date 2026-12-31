@@ -6,7 +6,8 @@
 //!
 //! | path | what |
 //! |---|---|
-//! | `Narwhal3D.cmd` | starts the welcome launcher: `--launch --root app` |
+//! | `Narwhal3D.exe` | GUI launcher (icon + version resource, `native/windows_launcher`): starts the welcome exactly as `Narwhal3D.cmd` |
+//! | `Narwhal3D.cmd` | compatibility script: starts the welcome launcher: `--launch --root app` |
 //! | `app/runtime/windows-x86_64/bin/narwhal-host.exe` | the host, marker `exact,dialogs` |
 //! | `app/runtime/windows-x86_64/bin/narwhal_geometry_core.dll` | OCCT inside, beside the host |
 //! | `app/runtime/windows-x86_64/bin/narwhal-converter-supervisor.exe` | supervised Cap |
@@ -50,8 +51,15 @@ pub const SUPERVISOR: &str = "app/runtime/windows-x86_64/bin/narwhal-converter-s
 pub const WELCOME: &str = "app/runtime/windows-x86_64/bin/narwhal-welcome.exe";
 pub const HELPER: &str = "app/narwhal3d/kernel/bin/brep_writer-windows-x86_64.exe";
 pub const LAUNCHER: &str = "Narwhal3D.cmd";
+/// The top-level launcher program (`native/windows_launcher`). MEASURED (0.5.1 ZIP): the
+/// package had no exe at its top, only `Narwhal3D.cmd`, and the welcome updater refuses a
+/// package without `Narwhal3D.exe` (`native/welcome/src/main.rs` WINDOWS_UPDATER_SCRIPT).
+pub const PORTABLE_EXE: &str = "Narwhal3D.exe";
+/// `native/windows_launcher/src/main.rs` `MARKER`.
+pub const PORTABLE_EXE_MARKER: &[u8] = b"narwhal3d-portable-launcher 1";
 pub const HELPER_PROTOCOL: &[u8] = b"brep_writer ONBREP 1";
-pub const REQUIRED: [&str; 11] = [
+pub const REQUIRED: [&str; 12] = [
+    PORTABLE_EXE,
     LAUNCHER,
     "README-FIRST.txt",
     "app/LICENSE",
@@ -180,6 +188,47 @@ pub const SYSTEM_DLLS: [&str; 42] = [
     "dnsapi.dll",
 ];
 
+/// The top-level `Narwhal3D.exe`: the portable launcher (marker), a Windows GUI program (no
+/// console window) with an icon group resource (the app icon in Explorer and the taskbar).
+pub fn check_portable_exe(data: &[u8]) -> R<()> {
+    let u16at = |o: usize| -> R<u16> {
+        data.get(o..o + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .ok_or_else(|| "Narwhal3D.exe has a truncated PE header".to_string())
+    };
+    let u32at = |o: usize| -> R<u32> {
+        data.get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| "Narwhal3D.exe has a truncated PE header".to_string())
+    };
+    if !contains(data, PORTABLE_EXE_MARKER) {
+        return Err("Narwhal3D.exe is not the portable launcher".into());
+    }
+    let pe = u32at(0x3c)? as usize;
+    let optional = pe + 24;
+    if u16at(optional + 68)? != 2 {
+        return Err("Narwhal3D.exe is not a Windows GUI subsystem program".into());
+    }
+    let resource = u32at(optional + 112 + 16)?;
+    let sections = optional + u16at(pe + 20)? as usize;
+    let mut root = None;
+    for i in 0..u16at(pe + 6)? as usize {
+        let s = sections + 40 * i;
+        let (va, raw_size, raw) = (u32at(s + 12)?, u32at(s + 16)?, u32at(s + 20)?);
+        if resource != 0 && resource >= va && resource - va < raw_size {
+            root = Some((raw + resource - va) as usize);
+        }
+    }
+    let root = root.ok_or("Narwhal3D.exe has no resource directory (no app icon)")?;
+    let (named, ids) = (u16at(root + 12)? as usize, u16at(root + 14)? as usize);
+    for k in named..named + ids {
+        if u32at(root + 16 + 8 * k)? == 14 {
+            return Ok(());
+        }
+    }
+    Err("Narwhal3D.exe has no icon group resource (no app icon)".into())
+}
+
 fn system_dll(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with("api-ms-win-") || SYSTEM_DLLS.contains(&lower.as_str())
@@ -265,6 +314,7 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<Value> {
     if read(root, LAUNCHER)? != LAUNCHER_TEXT.as_bytes() {
         return Err("Narwhal3D.cmd is not the welcome launcher".into());
     }
+    check_portable_exe(&read(root, PORTABLE_EXE)?)?;
     let icons = format!("app/{}/", crate::release_common::ICONS_DIR);
     if !files
         .iter()
@@ -405,6 +455,8 @@ pub struct AssembleArgs {
     /// `scripts/cross_build_windows_exact.sh` output: host, geometry DLL, supervisor, BUILD-INFO.
     pub dist: PathBuf,
     pub welcome: PathBuf,
+    /// `native/windows_launcher` build: Narwhal3D.exe, copied to the package top.
+    pub launcher: PathBuf,
     pub exact_save_helper: PathBuf,
     /// Folder holding `<name>.exe` for every `HOST_HELPERS` program except the welcome.
     pub helpers: PathBuf,
@@ -468,6 +520,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
         )?;
         copy(&args.dist.join("BUILD-INFO"), &package, "app/BUILD-INFO")?;
         copy(&args.welcome, &package, WELCOME)?;
+        copy(&args.launcher, &package, PORTABLE_EXE)?;
         copy(&args.exact_save_helper, &package, HELPER)?;
         for name in crate::release_common::HOST_HELPERS {
             if name != "narwhal-welcome" {
@@ -515,7 +568,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
             package.join("README-FIRST.txt"),
             format!(
                 "Narwhal 3D {} early prerelease (Windows x86_64, exact native host)\r\n\r\n\
-                 Extract the complete folder and run Narwhal3D.cmd. Keep the app folder beside it.\r\n\
+                 Extract the complete folder and run Narwhal3D.exe (Narwhal3D.cmd does the same). Keep the app folder beside it.\r\n\
                  Cross-built on Linux with MinGW-w64; unsigned, so Windows SmartScreen may warn.\r\n\
                  Physical-GPU and real-Windows acceptance are pending.\r\n",
                 args.version
@@ -550,7 +603,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
     Ok((package, archive))
 }
 
-pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --exact-save-helper H --helpers D --pdf-renderer P --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
+pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --launcher L --exact-save-helper H --helpers D --pdf-renderer P --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
        windows-release verify-exact <dir|zip> --expected-version V --expected-source-revision R";
 
 /// `windows-release assemble-exact|verify-exact ...` (dispatched by `windows_assemble::cli`).
@@ -599,6 +652,7 @@ pub fn cli(command: &str, rest: &[String]) -> R<()> {
             let args = AssembleArgs {
                 dist: get("--dist")?.into(),
                 welcome: get("--welcome")?.into(),
+                launcher: get("--launcher")?.into(),
                 exact_save_helper: get("--exact-save-helper")?.into(),
                 helpers: get("--helpers")?.into(),
                 pdf_renderer: get("--pdf-renderer")?.into(),
