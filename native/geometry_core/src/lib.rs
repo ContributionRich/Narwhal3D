@@ -19,6 +19,7 @@ pub mod face_edit;
 pub mod join_edges;
 pub mod merge_edges;
 pub mod rebuild_edges;
+pub mod solid_edit;
 // Test-only exports (the host suites' fixtures and oracles); never in a release library.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod document_test_fixtures;

@@ -1155,6 +1155,18 @@ impl<'a> Transaction<'a> {
         self.set_reserved_text(key, value)
     }
 
+    /// Set the model base point (ModelBasePoint): stored exactly; the origin removes it.
+    pub fn set_model_base_point(&mut self, p: [f64; 3]) -> Result<()> {
+        if p.iter().any(|x| !x.is_finite()) {
+            return Err(Error::new("refused: the base point must be finite"));
+        }
+        if p == [0.0; 3] {
+            return self.set_reserved_text(crate::MODEL_BASE_POINT_KEY, None);
+        }
+        let text = format!("{},{},{}", p[0], p[1], p[2]);
+        self.set_reserved_text(crate::MODEL_BASE_POINT_KEY, Some(&text))
+    }
+
     pub(crate) fn set_reserved_text(&mut self, key: &str, value: Option<&str>) -> Result<()> {
         self.change_tables(|t| {
             set_text(&mut t.document_text, key, value);

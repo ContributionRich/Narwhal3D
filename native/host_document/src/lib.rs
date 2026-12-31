@@ -113,6 +113,11 @@ pub const CUSTOM_UNIT_SCALE_KEY: &str = "Narwhal3D:CustomUnitScale";
 /// Document text holding a custom unit's display name (model.py `CUSTOM_UNIT_NAME_KEY`).
 pub const CUSTOM_UNIT_NAME_KEY: &str = "Narwhal3D:CustomUnitName";
 
+/// Document text holding the model base point (ModelBasePoint), "x,y,z" in shortest
+/// round-trip decimals so it reopens bit for bit. OURS: kept as reserved document text, so it
+/// undoes, saves and reopens with the document in .3dm and .narwhal alike.
+pub const MODEL_BASE_POINT_KEY: &str = "Narwhal3D:ModelBasePoint";
+
 /// Millimetres per custom unit, or the app's refusal text for a bad scale.
 pub fn custom_unit_scale_mm(meters: f64) -> Result<f64> {
     custom_unit_mm(meters)
@@ -160,7 +165,7 @@ pub const UNITS_METERS: u32 = 4;
 pub const UNITS_INCHES: u32 = 8;
 pub const UNITS_FEET: u32 = 9;
 pub use narwhal::{NarwhalContract, NarwhalSnapshot};
-pub use occt::{EdgeBorder, DEFAULT_BINTOOLS_FORMAT};
+pub use occt::{EdgeBorder, SolidEdit, DEFAULT_BINTOOLS_FORMAT};
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
 pub const MASTER_KEY: &str = "Narwhal3D:KernelShape";
@@ -1583,6 +1588,16 @@ impl Document {
         &self.document_text
     }
 
+    /// The model base point (ModelBasePoint); the world origin when none was set or the
+    /// stored text does not read as three finite numbers.
+    pub fn model_base_point(&self) -> [f64; 3] {
+        let parsed = self.reserved_text(MODEL_BASE_POINT_KEY).and_then(|t| {
+            let v: Vec<f64> = t.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            (v.len() == 3 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2]])
+        });
+        parsed.unwrap_or([0.0; 3])
+    }
+
     pub(crate) fn reserved_text(&self, key: &str) -> Option<String> {
         self.document_text
             .iter()
@@ -2038,6 +2053,19 @@ impl Document {
         format: u32,
     ) -> Result<Vec<u8>> {
         occt::connect_srf(a, edge_a, b, edge_b, which, format)
+    }
+
+    /// Inset, SolidRepair and ReplaceEdge's exact work (a WORKER runs it): see
+    /// `occt::solid_edit`.
+    pub fn solid_edited(
+        bytes: &[u8],
+        op: u32,
+        index: u32,
+        params: [f64; 2],
+        extra: &[u8],
+        format: u32,
+    ) -> Result<SolidEdit> {
+        occt::solid_edit(bytes, op, index, params, extra, format)
     }
 
     /// The number of distinct edges of an exact BinTools shape (OCCT topology).

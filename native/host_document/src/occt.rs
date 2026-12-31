@@ -258,6 +258,20 @@ mod sys {
             capacity: usize,
             reason: *mut i32,
         ) -> i64;
+        pub fn narwhal_geometry_core_solid_edit_v1(
+            input: *const u8,
+            length: usize,
+            op: u32,
+            index: u32,
+            params: *const f64,
+            extra: *const u8,
+            extra_length: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            reason: *mut i32,
+        ) -> i64;
         pub fn narwhal_geometry_core_edge_borders_v1(
             input: *const u8,
             length: usize,
@@ -949,6 +963,92 @@ pub fn connect_srf(
 pub fn connect_srf(_: &[u8], _: u32, _: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
+/// A solid edit's result (see `Document::solid_edited`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SolidEdit {
+    /// The edited shape as BinTools; None when nothing changed.
+    pub bytes: Option<Vec<u8>>,
+    /// `cpp/solid_edit.inc`'s report: Inset [inner area]; SolidRepair [edges closed, naked
+    /// edges left, 1 when solid]; ReplaceEdge [largest distance from the faces, new length].
+    pub report: [f64; 4],
+}
+
+/// Exact solid edit `op` (1 Inset, 2 SolidRepair, 3 ReplaceEdge) of a master at face or
+/// edge `index` (geometry_core `solid_edit_v1`). Refusals name their reason. Counted as a
+/// measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn solid_edit(
+    bytes: &[u8],
+    op: u32,
+    index: u32,
+    params: [f64; 2],
+    extra: &[u8],
+    format: u32,
+) -> Result<SolidEdit> {
+    count_measure();
+    let (mut reason, mut report) = (0i32, [0.0f64; 4]);
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_solid_edit_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            op,
+            index,
+            params.as_ptr(),
+            if extra.is_empty() {
+                std::ptr::null()
+            } else {
+                extra.as_ptr()
+            },
+            extra.len(),
+            format,
+            out,
+            capacity,
+            report.as_mut_ptr(),
+            &mut reason,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match reason {
+            1 => "not implemented yet: only a planar face can be inset".to_string(),
+            2 => "that distance is too large for the face (the inset would fold over)".into(),
+            3 => "not implemented yet: Depth needs one closed solid".into(),
+            4 => "not implemented yet: a face with holes cannot be inset".into(),
+            5 => "not implemented yet: the replacement must be one curve (not a polycurve)".into(),
+            6 => "the curve's ends are not the edge's ends".into(),
+            7 => format!(
+                "the curve is {} from the surface, more than the tolerance",
+                report[0]
+            ),
+            8 => "there is no such face or edge".into(),
+            10 => "not implemented yet: a seam edge cannot be replaced".into(),
+            _ => "the result would not be a valid shape".into(),
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    if n == 0 {
+        return Ok(SolidEdit {
+            bytes: None,
+            report,
+        });
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(SolidEdit {
+        bytes: Some(out),
+        report,
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn solid_edit(_: &[u8], _: u32, _: u32, _: [f64; 2], _: &[u8], _: u32) -> Result<SolidEdit> {
+    Err(Error::new(NOT_BUILT))
+}
+
 /// What an edge is to one of the faces it bounds (see `Document::edge_borders`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EdgeBorder {

@@ -70,6 +70,12 @@ pub(super) enum Kind {
     MergeAllEdges,
     ExtractPipedCurve,
     ConnectSrf,
+    // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727):
+    // `solid_edits`.
+    Inset,
+    SolidRepair,
+    ReplaceEdge,
+    ModelBasePoint,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -96,6 +102,12 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeAllEdges", Kind::MergeAllEdges),
     ("ExtractPipedCurve", Kind::ExtractPipedCurve),
     ("ConnectSrf", Kind::ConnectSrf),
+    // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727):
+    // `solid_edits`.
+    ("Inset", Kind::Inset),
+    ("SolidRepair", Kind::SolidRepair),
+    ("ReplaceEdge", Kind::ReplaceEdge),
+    ("ModelBasePoint", Kind::ModelBasePoint),
 ];
 
 impl Kind {
@@ -120,6 +132,14 @@ impl Kind {
                 | Kind::RemoveEdge
                 | Kind::MergeAllEdges
                 | Kind::ExtractPipedCurve
+        )
+    }
+
+    /// Inset, SolidRepair, ReplaceEdge and ModelBasePoint (`solid_edits`).
+    pub(super) fn is_solid_edit(self) -> bool {
+        matches!(
+            self,
+            Kind::Inset | Kind::SolidRepair | Kind::ReplaceEdge | Kind::ModelBasePoint
         )
     }
 
@@ -159,6 +179,12 @@ pub(super) enum Step {
     CutBox(hd::Id),
     /// RebuildEdges: the value of its option.
     Tolerance,
+    /// Inset: the distance for the picked face (object, 0-based face).
+    InsetDistance(hd::Id, u32),
+    /// ReplaceEdge: the replacement curve for the picked edge (object, 0-based edge).
+    ReplaceCurve(hd::Id, u32),
+    /// ModelBasePoint: the point.
+    BasePoint,
 }
 
 /// Section's output options (MEASURED help: AssignProperties ByCurrentLayer /
@@ -278,6 +304,8 @@ pub(super) struct Running {
     pub(super) direction: u32,
     /// Contour: Range -- only the planes from the base point to the direction point.
     range: bool,
+    /// Inset: Depth (its distance is `limit`).
+    pub(super) depth: f64,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -429,6 +457,7 @@ impl App {
             all_coplanar: false,
             direction: 0,
             range: false,
+            depth: 0.0,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -470,6 +499,9 @@ impl App {
             Kind::MergeEdge => r.step = Step::Edges,
             Kind::RemoveEdge => return Some(self.remove_edge_start(r)),
             Kind::ConnectSrf => r.step = Step::Edges,
+            Kind::Inset | Kind::SolidRepair | Kind::ReplaceEdge | Kind::ModelBasePoint => {
+                return Some(self.solid_edits_start(r))
+            }
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
             Kind::Contour | Kind::Section => {
@@ -488,11 +520,16 @@ impl App {
     pub(super) fn exc_prompt(&self) -> Option<String> {
         let r = self.exc.as_ref()?;
         let yn = |b: bool| if b { "Yes" } else { "No" };
+        if r.kind.is_solid_edit() {
+            return Some(self.solid_edits_prompt(r));
+        }
         Some(match r.step {
             Step::Faces if r.kind.is_face_edit() => self.face_edit_prompt(r),
             Step::SplitPoint(..) => self.split_face_point_prompt(r),
             Step::CutObject => "Select a closed surface or polysurface ( InfinitePlane ):".into(),
             Step::CutBox(_) => "Select cutting box:".into(),
+            // `solid_edits` answers its own steps above.
+            Step::InsetDistance(..) | Step::ReplaceCurve(..) | Step::BasePoint => String::new(),
             Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
@@ -557,7 +594,8 @@ impl App {
             | Step::Direction(_)
             | Step::SplitPoint(..)
             | Step::SecStart
-            | Step::SecEnd(_) => Some(StepKind::Point),
+            | Step::SecEnd(_)
+            | Step::BasePoint => Some(StepKind::Point),
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
             Step::Faces
@@ -565,7 +603,9 @@ impl App {
             | Step::JoinAsk
             | Step::CutObject
             | Step::CutBox(_)
-            | Step::Tolerance => None,
+            | Step::Tolerance
+            | Step::InsetDistance(..)
+            | Step::ReplaceCurve(..) => None,
         }
     }
 
@@ -621,6 +661,13 @@ impl App {
         let Some(step) = self.exc.as_ref().map(|r| r.step) else {
             return Changed::default();
         };
+        match self.exc.as_ref().map(|r| (r.kind, r.step)) {
+            Some((Kind::Inset, Step::InsetDistance(..))) => return quiet(),
+            Some((Kind::ReplaceEdge, Step::ReplaceCurve(..)) | (Kind::ModelBasePoint, _)) => {
+                return self.solid_edits_click(x, y)
+            }
+            _ => {}
+        }
         match step {
             Step::Edges if self.exc.as_ref().is_some_and(|r| r.kind == Kind::JoinEdge) => {
                 self.join_edge_click(x, y)
@@ -652,6 +699,9 @@ impl App {
                         }
                         if (self.exc.as_ref()).is_some_and(|r| r.kind == Kind::UntrimBorder) {
                             return self.untrim_border_pick(id, i.saturating_sub(1));
+                        }
+                        if (self.exc.as_ref()).is_some_and(|r| r.kind == Kind::ReplaceEdge) {
+                            return self.replace_edge_pick(id, i.saturating_sub(1));
                         }
                         self.merge_edge_pick(id, i.saturating_sub(1))
                     }
@@ -777,7 +827,12 @@ impl App {
         let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
+        if r.kind.is_solid_edit() {
+            return self.solid_edits_input(text);
+        }
         match r.step {
+            // `solid_edits` takes its own input above.
+            Step::InsetDistance(..) | Step::ReplaceCurve(..) | Step::BasePoint => quiet(),
             Step::JoinAsk => self.join_edge_input(text),
             Step::Edges => {
                 if r.kind == Kind::JoinEdge {

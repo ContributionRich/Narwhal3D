@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **New solid and surface commands:** Inset (an exact inner face on a planar face, with Depth), SolidRepair (sews small gaps between faces and reports what closed), ReplaceEdge (a surface edge becomes a curve lying on the surface) and ModelBasePoint (the document's base point, saved with it).
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Mesh precision:** document meshes keep double-precision vertices through moves, saves and reopening.
 - **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.

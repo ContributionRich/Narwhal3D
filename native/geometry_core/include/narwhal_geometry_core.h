@@ -277,6 +277,10 @@ int64_t narwhal_geometry_core_face_edit_v1(const uint8_t*, size_t, uint32_t, con
  * the line where they meet; which 0 writes a's result, 1 b's, BinTools at format 1..4; refusals -7 with
  * *reason 1 not planar, 2 cannot meet, 3 edge not straight, 4 line crosses the edge, 5 not one face, 6 bad edge. */
 int64_t narwhal_geometry_core_connect_srf_v1(const uint8_t*, size_t, uint32_t, const uint8_t*, size_t, uint32_t, uint32_t, uint32_t, uint8_t*, size_t, int32_t*);
+/* Solid edits (OURS): op 1 Inset planar face index by params[0], Depth params[1]; 2 SolidRepair sew naked edges
+ * within params[0]; 3 ReplaceEdge edge index by the one-curve shape extra within params[0]. report[4], BinTools at
+ * format 1..4 (0 bytes: nothing changed); refusals -7 with *reason (see cpp/solid_edit.inc). */
+int64_t narwhal_geometry_core_solid_edit_v1(const uint8_t*, size_t, uint32_t, uint32_t, const double*, const uint8_t*, size_t, uint32_t, uint8_t*, size_t, double*, int32_t*);
 /* What an edge (0-based) of a master is to each face it bounds (OURS): 4 * face index, + 1 on its outer loop,
  * + 2 a seam or degenerate edge of it, one uint32 a face; returns their number, -7 no such edge. */
 int64_t narwhal_geometry_core_edge_borders_v1(const uint8_t*, size_t, uint32_t, uint32_t*, size_t);
