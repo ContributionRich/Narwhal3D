@@ -702,13 +702,13 @@ impl App {
         let Some(step) = self.exc.as_ref().map(|r| r.step) else {
             return Changed::default();
         };
-        match self.exc.as_ref().map(|r| (r.kind, r.step)) {
-            Some(
-                (Kind::Inset, Step::InsetDistance(..))
-                | (Kind::ReplaceEdge, Step::ReplaceCurve(..))
-                | (Kind::ModelBasePoint, _),
-            ) => return self.solid_edits_click(x, y),
-            _ => {}
+        if let Some(
+            (Kind::Inset, Step::InsetDistance(..))
+            | (Kind::ReplaceEdge, Step::ReplaceCurve(..))
+            | (Kind::ModelBasePoint, _),
+        ) = self.exc.as_ref().map(|r| (r.kind, r.step))
+        {
+            return self.solid_edits_click(x, y);
         }
         match step {
             Step::Edges if self.exc.as_ref().is_some_and(|r| r.kind == Kind::JoinEdge) => {

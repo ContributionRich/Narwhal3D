@@ -225,6 +225,26 @@ impl App {
     }
 }
 
+impl App {
+    /// RemoveKnot's `Undo` (MEASURED "Reverses the last action"): the last knot this run
+    /// removed comes back (its Undo record is undone); the command goes on.
+    pub(super) fn remove_knot_undo(&mut self) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        if r.remove_line.removed == 0 {
+            return self.curve_tool_say(format!("{NAME}: nothing to undo"), false);
+        }
+        r.remove_line.removed -= 1;
+        let undone = self.history.undo(&mut self.scene.doc);
+        self.scene.rebuild();
+        let msg = if undone {
+            format!("{NAME}: the last knot removed is back")
+        } else {
+            format!("{NAME}: nothing to undo")
+        };
+        self.curve_tool_say(msg, undone)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,25 +594,5 @@ mod tests {
         );
         assert!(a.crv_tool.is_none());
         assert_eq!((surface(&a, id), undos(&a)), (first, n));
-    }
-}
-
-impl App {
-    /// RemoveKnot's `Undo` (MEASURED "Reverses the last action"): the last knot this run
-    /// removed comes back (its Undo record is undone); the command goes on.
-    pub(super) fn remove_knot_undo(&mut self) -> Changed {
-        let r = self.crv_tool.as_mut().expect("running");
-        if r.remove_line.removed == 0 {
-            return self.curve_tool_say(format!("{NAME}: nothing to undo"), false);
-        }
-        r.remove_line.removed -= 1;
-        let undone = self.history.undo(&mut self.scene.doc);
-        self.scene.rebuild();
-        let msg = if undone {
-            format!("{NAME}: the last knot removed is back")
-        } else {
-            format!("{NAME}: nothing to undo")
-        };
-        self.curve_tool_say(msg, undone)
     }
 }

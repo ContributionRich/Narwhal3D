@@ -1222,6 +1222,71 @@ impl App {
         }
     }
 }
+
+impl App {
+    /// ExtrudeMesh (B38.22): a click picks the face under the cursor or, off every face,
+    /// the boundary edge nearest it (EdgeLoop: the edge's whole loop). Picked again drops
+    /// it. OURS: the parts come from one mesh.
+    fn extrude_mesh_click(&mut self, x: f64, y: f64) -> Changed {
+        use crate::app::mesh_extrude::{edge_loop, is_naked};
+        let face = self.mesh_face_at(x, y);
+        let edge = self.mesh_edge_at(x, y);
+        let meshes = self.pickable_meshes();
+        let faces_of = |id: hd::Id| meshes.iter().find(|m| m.0 == id).map(|m| m.2.clone());
+        // An edge on the boundary wins over the face it lies on.
+        let naked = edge.filter(|(id, e)| faces_of(*id).is_some_and(|f| is_naked(&f, *e)));
+        let s = self.mesh_session();
+        let owner = s
+            .faces
+            .first()
+            .map(|f| f.0)
+            .or(s.edges.first().map(|e| e.0));
+        let picked_id = naked.map(|e| e.0).or(face.map(|f| f.0));
+        let Some(id) = picked_id else {
+            return self.curve_tool_say(
+                "ExtrudeMesh: there is no mesh face or boundary edge under the cursor".into(),
+                false,
+            );
+        };
+        if owner.is_some_and(|o| o != id) {
+            return self.curve_tool_say(
+                "ExtrudeMesh: pick faces and edges of one mesh at a time".into(),
+                false,
+            );
+        }
+        let s = self.mesh_session();
+        if let Some((id, e)) = naked {
+            let looped = std::mem::take(&mut s.edge_loop);
+            let all = if looped {
+                edge_loop(&faces_of(id).unwrap_or_default(), e)
+            } else {
+                vec![e]
+            };
+            for e in all {
+                match s.edges.iter().position(|p| *p == (id, e)) {
+                    Some(k) if !looped => {
+                        s.edges.remove(k);
+                    }
+                    Some(_) => {}
+                    None => s.edges.push((id, e)),
+                }
+            }
+        } else if let Some(hit) = face {
+            match s.faces.iter().position(|f| *f == hit) {
+                Some(k) => {
+                    s.faces.remove(k);
+                }
+                None => s.faces.push(hit),
+            }
+        }
+        let (nf, ne) = (s.faces.len(), s.edges.len());
+        self.curve_tool_say(
+            format!("{} and {} picked", count(nf, "face"), count(ne, "edge")),
+            false,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::tests::{app, typed};
@@ -1760,69 +1825,5 @@ mod tests {
             typed(&mut a, "Undo\n");
             assert_eq!(stored(&a, id), (square.to_vec(), pair.clone()));
         }
-    }
-}
-
-impl App {
-    /// ExtrudeMesh (B38.22): a click picks the face under the cursor or, off every face,
-    /// the boundary edge nearest it (EdgeLoop: the edge's whole loop). Picked again drops
-    /// it. OURS: the parts come from one mesh.
-    fn extrude_mesh_click(&mut self, x: f64, y: f64) -> Changed {
-        use crate::app::mesh_extrude::{edge_loop, is_naked};
-        let face = self.mesh_face_at(x, y);
-        let edge = self.mesh_edge_at(x, y);
-        let meshes = self.pickable_meshes();
-        let faces_of = |id: hd::Id| meshes.iter().find(|m| m.0 == id).map(|m| m.2.clone());
-        // An edge on the boundary wins over the face it lies on.
-        let naked = edge.filter(|(id, e)| faces_of(*id).is_some_and(|f| is_naked(&f, *e)));
-        let s = self.mesh_session();
-        let owner = s
-            .faces
-            .first()
-            .map(|f| f.0)
-            .or(s.edges.first().map(|e| e.0));
-        let picked_id = naked.map(|e| e.0).or(face.map(|f| f.0));
-        let Some(id) = picked_id else {
-            return self.curve_tool_say(
-                "ExtrudeMesh: there is no mesh face or boundary edge under the cursor".into(),
-                false,
-            );
-        };
-        if owner.is_some_and(|o| o != id) {
-            return self.curve_tool_say(
-                "ExtrudeMesh: pick faces and edges of one mesh at a time".into(),
-                false,
-            );
-        }
-        let s = self.mesh_session();
-        if let Some((id, e)) = naked {
-            let looped = std::mem::take(&mut s.edge_loop);
-            let all = if looped {
-                edge_loop(&faces_of(id).unwrap_or_default(), e)
-            } else {
-                vec![e]
-            };
-            for e in all {
-                match s.edges.iter().position(|p| *p == (id, e)) {
-                    Some(k) if !looped => {
-                        s.edges.remove(k);
-                    }
-                    Some(_) => {}
-                    None => s.edges.push((id, e)),
-                }
-            }
-        } else if let Some(hit) = face {
-            match s.faces.iter().position(|f| *f == hit) {
-                Some(k) => {
-                    s.faces.remove(k);
-                }
-                None => s.faces.push(hit),
-            }
-        }
-        let (nf, ne) = (s.faces.len(), s.edges.len());
-        self.curve_tool_say(
-            format!("{} and {} picked", count(nf, "face"), count(ne, "edge")),
-            false,
-        )
     }
 }

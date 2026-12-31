@@ -4969,6 +4969,13 @@ impl App {
 }
 
 #[cfg(test)]
+impl Running {
+    pub(super) fn sdc_edge_name(&self) -> Option<&'static str> {
+        self.sdc.edge_name()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::tests::{app, typed};
     use super::*;
@@ -6497,12 +6504,5 @@ mod tests {
             assert_eq!(a.scene.doc.objects.len(), 4);
             assert!(a.crv_tool.is_none());
         }
-    }
-}
-
-#[cfg(test)]
-impl Running {
-    pub(super) fn sdc_edge_name(&self) -> Option<&'static str> {
-        self.sdc.edge_name()
     }
 }
