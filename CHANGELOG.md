@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **New commands:** UnjoinEdge (split a polysurface along picked edges into naked edges, nothing moves), SetLinetype (set the selected objects' linetype by name, ByLayer or ByParent) and OneView (show only the active viewport, run again to restore the layout).
 - **FilletSrf options:** `BlendType=G2Blend` builds an exact curvature-continuous (G2) quintic fillet between two planar surfaces, and `Extend=Yes` extends the fillet to the longer surface; `Trim=No` keeps both inputs untrimmed. `Join=Yes` and curved surfaces still refuse by name.
 - **Draw order:** BringToFront, SendToBack, BringForward, SendBackward and ClearDrawOrder for curves, hatches and annotations; the order is saved with the file.
 - **New commands:** Repeat, SystemInfo, and Help > About Narwhal 3D.

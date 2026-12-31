@@ -789,6 +789,7 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             3 => "there are no adjacent coplanar faces to merge",
             8 => "those faces are not two adjacent planar faces on one plane (or, with MergeAllCoplanar, the face has no planar neighbour on its plane)",
             9 => "that edge does not separate two faces on one exact surface (only an edge between faces of the same plane or surface can be removed)",
+            11 => "that edge cannot be unjoined: pick an edge shared by two faces (a naked edge, a seam, or an edge whose unjoining would cut a face loose is refused)",
             10 => "there are no edges to merge (only edges that continue each other exactly on the same faces merge)",
             5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",

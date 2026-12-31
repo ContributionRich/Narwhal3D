@@ -101,6 +101,7 @@ const OP_MERGE_COPLANAR: u32 = 3;
 const OP_REMOVE_HOLES: u32 = 4;
 const OP_MERGE_PICKED: u32 = 8;
 const OP_REMOVE_EDGE: u32 = 9;
+const OP_UNJOIN_EDGES: u32 = 11;
 const OP_MERGE_ALL_EDGES: u32 = 10;
 
 fn yn(b: bool) -> &'static str {
@@ -739,6 +740,7 @@ fn face_edit_made(
     let mut faces_before = 0u32;
     let mut faces_after = 0u64;
     let mut merged_edges = 0usize;
+    let mut unjoined = 0usize;
     for i in inputs {
         let all: Vec<u32> = if i.faces.is_empty() {
             (0..i.total).collect()
@@ -830,18 +832,24 @@ fn face_edit_made(
             Kind::UntrimHoles
             | Kind::MergeAllCoplanarFaces
             | Kind::MergeCoplanarFace
-            | Kind::RemoveEdge => {
+            | Kind::RemoveEdge
+            | Kind::UnjoinEdge => {
                 let (op, faces, lim) = match kind {
                     Kind::UntrimHoles => (OP_REMOVE_HOLES, i.faces.clone(), limit),
                     Kind::MergeCoplanarFace => (OP_MERGE_PICKED, i.faces.clone(), limit),
                     // RemoveEdge: `faces` holds the one picked EDGE (0-based edge order).
                     Kind::RemoveEdge => (OP_REMOVE_EDGE, i.faces.clone(), 0.0),
+                    // UnjoinEdge: `faces` holds the picked EDGES (0-based edge order).
+                    Kind::UnjoinEdge => (OP_UNJOIN_EDGES, i.faces.clone(), 0.0),
                     _ => (OP_MERGE_COPLANAR, Vec::new(), 0.0),
                 };
                 let r = hd::Document::face_edited(&i.bytes, op, &faces, lim, i.format);
                 match r.map_err(err).and_then(prepared) {
                     Ok((p, after)) => {
                         count += 1;
+                        if kind == Kind::UnjoinEdge {
+                            unjoined += faces.len();
+                        }
                         faces_before += i.total;
                         faces_after += after;
                         m.replace.push((i.id, p));
@@ -888,6 +896,8 @@ fn face_edit_made(
         Kind::RemoveEdge => {
             format!("{name}: removed 1 edge, {faces_before} faces to {faces_after}{tail}")
         }
+        Kind::UnjoinEdge if count == 0 => format!("{name}: no edge was unjoined{tail}"),
+        Kind::UnjoinEdge => format!("{name}: unjoined {unjoined} edge(s){tail}"),
         Kind::MergeAllEdges if count == 0 => format!("{name}: no edges to merge{tail}"),
         Kind::MergeAllEdges => format!(
             "{name}: merged {merged_edges} edge(s) of {count} object(s){tail}"

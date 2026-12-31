@@ -2032,7 +2032,8 @@ impl Document {
     /// a WORKER runs it): `op` 1 the picked faces' border edges, 2 one face untrimmed, 3
     /// coplanar faces merged, 4 holes up to loop length `limit` removed (`<= 0`: all), 5 the
     /// loop of edge `faces[0]` (0-based OCCT edge order) untrimmed, 6 that loop's edges,
-    /// 9 edge `faces[0]` removed (RemoveEdge), 10 every mergeable edge pair merged.
+    /// 9 edge `faces[0]` removed (RemoveEdge), 10 every mergeable edge pair merged, 11 the
+    /// edges `faces` unjoined (UnjoinEdge).
     /// Faces are 0-based OCCT face order. Give a shape result its document form with
     /// [`Self::prepare_master_object`] and no recipe.
     pub fn face_edited(

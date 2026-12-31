@@ -199,6 +199,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "SetObjectName" => "New object name ( AppendCounter=No ):",
             "EditText" => "not a text, leader or dimension",
             "ChangeLayer" => "Layer name or path",
+            "SetLinetype" => "Linetype name ( ByLayer  ByParent  Continuous ):",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",
             "Export" => "Export",
             "IGESExport" => {

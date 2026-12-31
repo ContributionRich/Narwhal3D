@@ -47,6 +47,9 @@ pub const OP_MERGE_PICKED: u32 = 8;
 pub const OP_REMOVE_EDGE: u32 = 9;
 /// MergeAllEdges: every pair of edges continuing each other on the same faces merged.
 pub const OP_MERGE_ALL_EDGES: u32 = 10;
+/// UnjoinEdge: each picked EDGE (0-based edge order) shared by two faces split into two
+/// naked edges, one per face; nothing moves. A solid comes back as its open shell.
+pub const OP_UNJOIN_EDGES: u32 = 11;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -81,7 +84,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_MERGE_ALL_EDGES).contains(&op)
+        || !(OP_BORDER..=OP_UNJOIN_EDGES).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -1262,5 +1265,58 @@ mod tests {
             Err(ERROR_POLICY_REFUSED),
             "kinks never merge"
         );
+    }
+
+    /// Edges used by one face only (naked).
+    fn naked(b: &[u8]) -> usize {
+        use crate::document_master::narwhal_geometry_core_edge_face_counts_v1 as counts;
+        let n = unsafe { counts(b.as_ptr(), b.len(), ptr::null_mut(), 0) };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u32; n as usize];
+        unsafe { counts(b.as_ptr(), b.len(), out.as_mut_ptr(), out.len()) };
+        out.iter().filter(|&&c| c == 1).count()
+    }
+
+    /// UnjoinEdge on a box: one edge becomes two naked edges, the six planes and the
+    /// box's extents stay exactly; two edges give four. Naked edges, repeats and out of
+    /// range indices are refused.
+    #[test]
+    fn unjoin_edge_opens_one_box_edge() {
+        let box6 = replayed(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#);
+        let s0 = summary(&box6);
+        assert_eq!(naked(&box6), 0);
+        let one = edit(&box6, OP_UNJOIN_EDGES, &[0], 0.0).unwrap();
+        let s = summary(&one);
+        assert_eq!(
+            (s[1], s[2], s[PLANE], s[FACES]),
+            (1.0, 0.0, 6.0, 6.0),
+            "{s:?}"
+        );
+        assert_eq!(&s[15..21], &s0[15..21], "nothing moved");
+        assert_eq!(naked(&one), 2);
+        assert_eq!(edges(&one), 13, "one edge more");
+        let two = edit(&box6, OP_UNJOIN_EDGES, &[0, 5], 0.0).unwrap();
+        assert_eq!(naked(&two), 4);
+        // Unjoining the now naked edge again is refused.
+        let naked_index = (0..edges(&one) as u32)
+            .find(|&e| edit(&one, OP_UNJOIN_EDGES, &[e], 0.0).is_err())
+            .expect("a naked edge");
+        assert!(edit(&one, OP_UNJOIN_EDGES, &[naked_index], 0.0).is_err());
+        assert_eq!(
+            edit(&box6, OP_UNJOIN_EDGES, &[0, 0], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            edit(&box6, OP_UNJOIN_EDGES, &[99], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            edit(&box6, OP_UNJOIN_EDGES, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        // A cylinder: the seam is never unjoined, and each rim would cut its cap loose
+        // from the shell -- refused, never split into pieces silently.
+        let cyl = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        assert!((0..edges(&cyl) as u32).all(|e| edit(&cyl, OP_UNJOIN_EDGES, &[e], 0.0).is_err()));
     }
 }

@@ -64,6 +64,7 @@ pub(super) enum Kind {
     SplitFace,
     CutVolume,
     RemoveEdge,
+    UnjoinEdge,
     MergeAllEdges,
     ExtractPipedCurve,
     ConnectSrf,
@@ -88,6 +89,8 @@ const NAMES: &[(&str, Kind)] = &[
     // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696,
     // #1694): `srf_edges`.
     ("RemoveEdge", Kind::RemoveEdge),
+    // UnjoinEdge (#1722): `srf_edges`.
+    ("UnjoinEdge", Kind::UnjoinEdge),
     ("MergeAllEdges", Kind::MergeAllEdges),
     ("ExtractPipedCurve", Kind::ExtractPipedCurve),
     ("ConnectSrf", Kind::ConnectSrf),
@@ -113,6 +116,7 @@ impl Kind {
                 | Kind::MergeCoplanarFace
                 | Kind::SplitFace
                 | Kind::RemoveEdge
+                | Kind::UnjoinEdge
                 | Kind::MergeAllEdges
                 | Kind::ExtractPipedCurve
         )
@@ -457,7 +461,7 @@ impl App {
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
-            Kind::RemoveEdge => return Some(self.remove_edge_start(r)),
+            Kind::RemoveEdge | Kind::UnjoinEdge => return Some(self.remove_edge_start(r)),
             Kind::ConnectSrf => r.step = Step::Edges,
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
@@ -492,6 +496,7 @@ impl App {
                 "Select pipes to extract the rail curve from. Press Enter when done:".into()
             }
             Step::Edges if r.kind == Kind::RemoveEdge => "Select edge to remove:".into(),
+            Step::Edges if r.kind == Kind::UnjoinEdge => "Select edge to unjoin:".into(),
             Step::Edges if r.kind == Kind::ConnectSrf => super::srf_edges::connect_prompt(r),
             Step::Faces => format!(
                 "Select surfaces to extract. Press Enter when done ( Copy={}  OutputLayer={} ):",
@@ -603,10 +608,12 @@ impl App {
             // The question is answered by Yes, No or Enter, not by a click.
             Step::JoinAsk => quiet(),
             Step::Edges
-                if self
-                    .exc
-                    .as_ref()
-                    .is_some_and(|r| matches!(r.kind, Kind::RemoveEdge | Kind::ConnectSrf)) =>
+                if self.exc.as_ref().is_some_and(|r| {
+                    matches!(
+                        r.kind,
+                        Kind::RemoveEdge | Kind::UnjoinEdge | Kind::ConnectSrf
+                    )
+                }) =>
             {
                 self.srf_edge_click(x, y)
             }
@@ -756,7 +763,10 @@ impl App {
                 if r.kind == Kind::Untrim {
                     return self.untrim_input(text);
                 }
-                if matches!(r.kind, Kind::RemoveEdge | Kind::ConnectSrf) {
+                if matches!(
+                    r.kind,
+                    Kind::RemoveEdge | Kind::UnjoinEdge | Kind::ConnectSrf
+                ) {
                     return self.srf_edge_input(text);
                 }
                 if text.is_empty() {
