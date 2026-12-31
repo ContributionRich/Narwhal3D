@@ -1633,6 +1633,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
     "PolylineOnMesh",
     "MeshSplit",
+    // IntersectTwoSets (#91): `intersect_two_sets`.
+    "IntersectTwoSets",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
     "Repeat",
     "SystemInfo",
@@ -1819,6 +1821,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "roundhole",
     // Curve > Curve from objects > Intersect self (#1462).
     "intersectself",
+    "intersecttwosets",
     "simplifycrv",
     "movehole",
     "filletsrf",
