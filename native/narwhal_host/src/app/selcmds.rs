@@ -67,6 +67,7 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelControls", sel::SELECT_CONTROLS, &[]),
     ("SelOpenMesh", sel::SELECT_OPEN_MESHES, &[]),
     ("SelClosedMesh", sel::SELECT_CLOSED_MESHES, &[]),
+    ("SelPtCloud", sel::SELECT_POINT_CLOUDS, &[]),
     ("FindText", sel::SELECT_TEXT, &[]),
     ("SelLeader", sel::SELECT_LEADERS, &[]),
     ("SelDimLinear", sel::SELECT_LINEAR_DIMENSIONS, &[]),

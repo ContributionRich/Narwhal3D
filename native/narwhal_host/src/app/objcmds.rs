@@ -94,6 +94,7 @@ fn label(g: &Geometry) -> &'static str {
         Geometry::Instance(_) => "InstanceReference",
         Geometry::Annotation { .. } => "Annotation",
         Geometry::Point(_) => "Point",
+        Geometry::Points(_) => "PointCloud",
         Geometry::Curve(_) => "NurbsCurve",
         Geometry::Mesh { .. } => "Mesh",
     }

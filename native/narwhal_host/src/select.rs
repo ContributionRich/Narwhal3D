@@ -232,6 +232,7 @@ pub fn facts_with_closed(
             }
             let (kind, faces) = match &o.geometry {
                 Geometry::Point(_) => (sel::OBJECT_POINT, 0),
+                Geometry::Points(_) => (sel::OBJECT_POINT_CLOUD, 0),
                 Geometry::Curve(c) => {
                     let p = points(c);
                     let closed = p.len() > 2 && norm(sub(p[0], p[p.len() - 1])) <= TOL;

@@ -101,6 +101,7 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 .map_err(err)
         }
         Geometry::Point(p) => hd::build::point(*p).map_err(err),
+        Geometry::Points(ps) => hd::build::point_cloud(ps, None, None).map_err(err),
         // A mesh object (#1223): stored as its triangles (a triangle repeats
         // its last index in the four-wide face record).
         Geometry::Mesh {
@@ -132,7 +133,7 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
             "{}: the native document cannot store it yet (host_document builds curves, \
              points, meshes and boxes only)",
             match other {
-                Geometry::Point(_) => unreachable!(),
+                Geometry::Point(_) | Geometry::Points(_) => unreachable!(),
                 Geometry::Brep { .. } => "a brep",
                 Geometry::Mesh { .. } => "a mesh",
                 Geometry::Solid(_) => "an exact OCCT solid",
@@ -1947,7 +1948,8 @@ pub(crate) fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> 
         // Annotations (text, dimensions, leaders) are not drawn by the host yet.
         D::Annotation(a) => Some(annotation(&a)),
         D::Hatch { plane, loops } => Some(hatch(plane, &loops)),
-        D::Points(_) | D::Unsupported(_) => None,
+        D::Points(p) => Some(Geometry::Points(p)),
+        D::Unsupported(_) => None,
     }
 }
 

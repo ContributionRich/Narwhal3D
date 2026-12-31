@@ -201,6 +201,7 @@ pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
     fn add(g: &Geometry, out: &mut Vec<(P3, SnapKind)>) {
         match g {
             Geometry::Point(p) => out.push((*p, SnapKind::Point)),
+            Geometry::Points(ps) => out.extend(ps.iter().map(|p| (*p, SnapKind::Point))),
             Geometry::Curve(c) if c.cvs.len() >= 8 => {
                 out.extend(curve_ends(c).map(|p| (p, SnapKind::End)))
             }
@@ -260,6 +261,7 @@ fn object_targets(
     while let Some(g) = stack.pop() {
         match g {
             Geometry::Point(p) => push(Some(G::Point(*p))),
+            Geometry::Points(ps) => push(Some(G::Points(ps.clone()))),
             Geometry::Curve(c) => push(curve(c).map(G::Curve)),
             Geometry::Brep { edges, .. } => {
                 for e in edges {

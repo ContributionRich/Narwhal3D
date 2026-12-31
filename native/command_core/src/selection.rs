@@ -108,6 +108,8 @@ pub const SELECT_LINETYPE: u32 = 47;
 pub const SELECT_OPEN_MESHES: u32 = 48;
 /// SelClosedMesh (#1685): meshes whose every edge has exactly two faces.
 pub const SELECT_CLOSED_MESHES: u32 = 49;
+/// SelPtCloud (#1738): point cloud objects. Only the native host runs it.
+pub const SELECT_POINT_CLOUDS: u32 = 50;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -131,6 +133,7 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_LINETYPE,
     SELECT_OPEN_MESHES,
     SELECT_CLOSED_MESHES,
+    SELECT_POINT_CLOUDS,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -140,6 +143,8 @@ pub const OBJECT_POINT: u32 = 2;
 pub const OBJECT_BREP: u32 = 3;
 pub const OBJECT_EXTRUSION: u32 = 4;
 pub const OBJECT_MESH: u32 = 5;
+/// A point cloud (ON_PointCloud). Only the native host reports it.
+pub const OBJECT_POINT_CLOUD: u32 = 6;
 
 pub const OBJECT_HIDDEN: u32 = 1;
 pub const OBJECT_LOCKED: u32 = 2;
@@ -298,6 +303,7 @@ impl ObjectFacts {
             SELECT_OPEN_POLYSURFACES => self.polysurface() && self.known_solid() == Some(false),
             SELECT_EXTRUSIONS => self.kind == OBJECT_EXTRUSION,
             SELECT_MESHES => self.kind == OBJECT_MESH,
+            SELECT_POINT_CLOUDS => self.kind == OBJECT_POINT_CLOUD,
             SELECT_OPEN_MESHES => self.known_closed_mesh() == Some(false),
             SELECT_CLOSED_MESHES => self.known_closed_mesh() == Some(true),
             SELECT_LINES => self.curve() && self.shape(OBJECT_LINEAR) == Some(true),
@@ -398,6 +404,7 @@ impl ObjectFacts {
             OBJECT_EXTRUSION => "extrusion",
             OBJECT_MESH => "mesh",
             OBJECT_POINT => "point",
+            OBJECT_POINT_CLOUD => "point cloud",
             _ => "object",
         }
     }

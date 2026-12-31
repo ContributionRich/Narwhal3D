@@ -178,6 +178,14 @@ fn look_at(
 ) -> bool {
     match g {
         Geometry::Point(p) => look.point(*p),
+        Geometry::Points(ps) => {
+            for p in ps {
+                if look.settled() {
+                    break;
+                }
+                look.point(*p);
+            }
+        }
         Geometry::Curve(c) => look_at_curve(look, c),
         Geometry::Brep { faces, edges } => {
             for e in edges {

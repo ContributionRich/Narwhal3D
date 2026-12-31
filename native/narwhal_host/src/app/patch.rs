@@ -253,6 +253,8 @@ impl App {
                 Geometry::Curve(c) => curves.push(super::curve_profile(c)),
                 Geometry::Point(p) => points.push(json!(p)),
                 Geometry::Mesh { vertices, .. } => points.extend(vertices.iter().map(|p| json!(p))),
+                // A point cloud: each of its points, exactly as a point object would be.
+                Geometry::Points(ps) => points.extend(ps.iter().map(|p| json!(p))),
                 Geometry::Solid(_) | Geometry::Brep { .. } => match self.patch_shape(o.id) {
                     Ok(b) => surfaces.push(super::intersect::native_master_recipe(&b)),
                     Err(e) => {
@@ -397,6 +399,57 @@ mod tests {
             .unwrap();
         a.sync();
         a.scene.selected = (0..5).collect();
+    }
+
+    /// A point cloud is patched through like point objects: the saddle with its centre
+    /// point given as a one-point cloud makes the same raised face, in one Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_point_cloud_is_patched_through_like_points() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let z = |x: f64, y: f64| [x, y, x * y / 10.0];
+        let c = [z(0., 0.), z(10., 0.), z(10., 10.), z(0., 10.)];
+        for i in 0..4 {
+            line(&mut a, c[i], c[(i + 1) % 4]);
+        }
+        let archive =
+            narwhal_host_document::build::point_cloud(&[[5.0, 5.0, 4.0]], None, None).unwrap();
+        a.history.authority.as_mut().unwrap().pending_archives = vec![archive].into();
+        a.history
+            .replace(
+                &mut a.scene.doc,
+                &[],
+                vec![Geometry::Points(vec![[5.0, 5.0, 4.0]])],
+                [0; 4],
+            )
+            .unwrap();
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .pending_archives
+            .clear();
+        a.sync();
+        a.scene.selected = (0..5).collect();
+        let n = undos(&a);
+        typed(&mut a, "Patch\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch: 1 surface created")),
+            "{t:?}"
+        );
+        assert_eq!(undos(&a), n + 1);
+        let Geometry::Solid(s) = &a.scene.doc.objects[5].geometry else {
+            panic!()
+        };
+        let bytes = crate::exact::brep_bytes(s).unwrap();
+        let f = crate::exact::nearest_face_frame(&bytes, [5.0, 5.0, 4.0])
+            .unwrap()
+            .unwrap();
+        let d =
+            ((f[0][0] - 5.0).powi(2) + (f[0][1] - 5.0).powi(2) + (f[0][2] - 4.0).powi(2)).sqrt();
+        assert!(d < 1e-2, "the cloud point is {d} from the patch");
     }
 
     /// One trimmed NURBS face through the saddle's boundary and centre point, ONE Undo

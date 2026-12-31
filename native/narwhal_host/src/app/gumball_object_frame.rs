@@ -62,6 +62,7 @@ pub(crate) fn object_frame(g: &Geometry) -> Result<(P3, [P3; 3]), String> {
         Geometry::Curve(c) => curve_frame(c),
         Geometry::Mesh { .. } => Err("Mesh".into()),
         Geometry::Point(_) => Err("Point".into()),
+        Geometry::Points(_) => Err("PointCloud".into()),
         Geometry::Instance(_) => Err("InstanceReferenceGeometry".into()),
         Geometry::Annotation { .. } => Err("Annotation".into()),
     }

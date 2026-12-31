@@ -424,6 +424,20 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_point_cloud(
+            xyz: *const f64,
+            n: usize,
+            rgb: *const u8,
+            normals: *const f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_point_cloud_parts(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_box(
             corners: *const f64,
             size: *mut usize,
@@ -962,6 +976,18 @@ mod imp {
     pub fn build_point(p: &[f64; 3]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_point(p.as_ptr()))
     }
+    pub fn build_point_cloud(
+        xyz: &[f64],
+        rgb: Option<&[u8]>,
+        normals: Option<&[f64]>,
+    ) -> Result<Vec<u8>, Error> {
+        let rgb = rgb.map_or(std::ptr::null(), |c| c.as_ptr());
+        let nrm = normals.map_or(std::ptr::null(), |c| c.as_ptr());
+        call!(nhd_build_point_cloud(xyz.as_ptr(), xyz.len() / 3, rgb, nrm))
+    }
+    pub fn point_cloud_parts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_point_cloud_parts(bytes.as_ptr(), bytes.len()))
+    }
     pub fn build_box(c: &[f64; 24]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_box(c.as_ptr()))
     }
@@ -1325,6 +1351,16 @@ mod imp {
         no()
     }
     pub fn build_point(_: &[f64; 3]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_point_cloud(
+        _: &[f64],
+        _: Option<&[u8]>,
+        _: Option<&[f64]>,
+    ) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn point_cloud_parts(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_box(_: &[f64; 24]) -> Result<Vec<u8>, Error> {

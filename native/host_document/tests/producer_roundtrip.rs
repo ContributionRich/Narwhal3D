@@ -877,6 +877,15 @@ fn archives() -> Vec<(&'static str, Arc<[u8]>)> {
         ),
         ("point", build::point([0.1, -7.7, 1.0 / 3.0]).unwrap()),
         (
+            "point_cloud",
+            build::point_cloud(
+                &[[0.1, -7.7, 1.0 / 3.0], [2.5, 1e-9, -4.0]],
+                Some(&[[255, 0, 7], [1, 2, 3]]),
+                Some(&[[0.0, 0.0, 1.0], [0.6, 0.8, 0.0]]),
+            )
+            .unwrap(),
+        ),
+        (
             "mesh",
             build::mesh(
                 &[
@@ -914,7 +923,7 @@ fn archives() -> Vec<(&'static str, Arc<[u8]>)> {
 }
 
 /// `build` functions that make no geometry.
-const NOT_BUILDERS: [&str; 1] = ["opennurbs_version"];
+const NOT_BUILDERS: [&str; 2] = ["opennurbs_version", "point_cloud_parts"];
 
 fn document_builders() -> BTreeSet<String> {
     let source = include_str!("../src/lib.rs");
@@ -1108,6 +1117,13 @@ fn facts(doc: &Document, id: Id) -> Facts {
             f.push("control points", vertices.as_flattened());
         }
         DisplayGeometry::Point(p) => f.push("control points", &p),
+        // A point cloud: its points, colours and normals, every bit.
+        DisplayGeometry::Points(p) => {
+            f.push("control points", p.as_flattened());
+            let c = build::point_cloud_parts(&archive).unwrap();
+            shape = format!("{:?}", c.colors);
+            f.push("normals", c.normals.unwrap_or_default().as_flattened());
+        }
         other => panic!("not an exact form: {other:?}"),
     }
     f.text("form structure", shape);

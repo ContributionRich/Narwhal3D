@@ -1,12 +1,12 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //! MeshFromPoints (#1653): one triangle mesh through the selected point objects, by a
-//! Delaunay triangulation in their best-fit plane or the CPlane
-//! (`narwhal_pure_core::mesh_from_points`). Each mesh vertex is exactly one input point.
+//! Delaunay triangulation in their best-fit plane or the CPlane (a point
+//! cloud gives each of its points) (`narwhal_pure_core::mesh_from_points`). Each mesh vertex is exactly one input point.
 //! The mesh is added (and, with `DeleteInput=Yes`, the points removed) as ONE Undo step.
 //!
 //! OURS: Plane=BestFit and DeleteInput=No by default; exact duplicate points are kept once
 //! and counted; surfaces, polysurfaces and solids are refused by name (this is a mesh
-//! command: they are not points); point clouds are not a host object type yet; the wording.
+//! command: they are not points); a point cloud gives each of its points; the wording.
 use super::*;
 use narwhal_pure_core::mesh_from_points::mesh_from_points;
 
@@ -73,6 +73,11 @@ impl App {
             match self.geometry_of(id) {
                 Some(Geometry::Point(p)) => {
                     points.push(p);
+                    used.push(id);
+                }
+                // A point cloud's points are vertices too, each exactly.
+                Some(Geometry::Points(ps)) => {
+                    points.extend(ps);
                     used.push(id);
                 }
                 Some(Geometry::Brep { .. } | Geometry::Solid(_)) => nurbs += 1,

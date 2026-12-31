@@ -264,6 +264,7 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
             }
         }
         Geometry::Point(p) => *p = add(*p, v),
+        Geometry::Points(ps) => ps.iter_mut().for_each(|p| *p = add(*p, v)),
         Geometry::Curve(c) => move_cvs(&mut c.cvs, v),
         Geometry::Brep { faces, edges } => {
             for f in faces {
@@ -367,6 +368,7 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
             }
         }
         Geometry::Point(p) => *p = apply(m, *p),
+        Geometry::Points(ps) => ps.iter_mut().for_each(|p| *p = apply(m, *p)),
         Geometry::Curve(c) => xform_cvs(&mut c.cvs, m),
         Geometry::Brep { faces, edges } => {
             for f in faces {
@@ -452,6 +454,7 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
     let mut pts: Vec<P3> = Vec::new();
     match g {
         Geometry::Point(p) => return p.iter().all(|v| v.is_finite()).then_some((*p, *p)),
+        Geometry::Points(ps) => pts.extend(ps.iter().copied()),
         Geometry::Curve(c) => return curve_tight_bounds(c),
         Geometry::Brep { faces, .. } => {
             for f in faces {

@@ -28,6 +28,7 @@ pub fn label(g: &Geometry, k: usize) -> String {
         Geometry::Brep { .. } => "Polysurface",
         Geometry::Mesh { .. } => "Mesh",
         Geometry::Point(_) => "Point",
+        Geometry::Points(_) => "Point cloud",
         Geometry::Solid(_) => "Solid",
         Geometry::Instance(_) => "Block instance",
         Geometry::Annotation { .. } => "Annotation",
@@ -101,6 +102,7 @@ pub fn scene_for(
             let mut all = Bounds::EMPTY;
             match &s.doc.objects[k].geometry {
                 Geometry::Point(p) => all.add(*p),
+                Geometry::Points(ps) => ps.iter().for_each(|p| all.add(*p)),
                 Geometry::Annotation {
                     text: Some((at, _)),
                     ..
@@ -140,6 +142,7 @@ pub fn scene_for(
                 points: match &o.geometry {
                     _ if shown[k] != Shown::All => shown[k].corners(),
                     Geometry::Point(p) => vec![*p],
+                    Geometry::Points(ps) => ps.clone(),
                     // An annotation is picked at its text anchor too.
                     Geometry::Annotation {
                         text: Some((at, _)),

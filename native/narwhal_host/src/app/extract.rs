@@ -214,6 +214,8 @@ impl App {
                         .collect(),
                 ),
                 Some(Geometry::Mesh { vertices, .. }) => Some(vertices),
+                // A point cloud: a point object per point, exactly (#1738 family).
+                Some(Geometry::Points(ps)) => Some(ps),
                 Some(Geometry::Solid(_)) => self.master_face_points(id),
                 _ => None,
             };
@@ -240,8 +242,8 @@ impl App {
         if items == 0 {
             return done(
                 self,
-                "ExtractPt: nothing to extract -- the selection contains no curves, surfaces \
-                 or meshes (a point object has no control points)"
+                "ExtractPt: nothing to extract -- the selection contains no curves, surfaces, \
+                 meshes or point clouds (a point object has no control points)"
                     .into(),
                 false,
             );

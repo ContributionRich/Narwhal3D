@@ -49,6 +49,9 @@ pub enum Geometry {
         triangles: Vec<[u32; 3]>,
     },
     Point([f64; 3]),
+    /// A point cloud (ON_PointCloud) as drawn: its points, exactly (its colours and
+    /// normals stay in the document archive).
+    Points(Vec<[f64; 3]>),
     /// An exact OCCT solid (recipe tree or master); display comes from `exact`.
     Solid(crate::exact::Source),
     /// A block instance as drawn: each definition member's geometry already carried by
