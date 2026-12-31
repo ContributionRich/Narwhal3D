@@ -2053,9 +2053,11 @@ pub enum EffectKind {
     /// `{center, x, y, z, {radius, vertical_count, around_count}}`;
     /// reply/claim `point` is the center.
     CreateMeshSphere = 90,
-    /// MakeNonPeriodic (#1207): `nc_session_effect_names` gives the converted curves and
-    /// `nc_session_effect_curve` the clamped curve for each; the one point is
-    /// `[converted, unchanged, delete input]`. APPLIED text = how many curves were added.
+    /// MakeNonPeriodic (#1207): `nc_session_effect_names` gives the converted curves, then
+    /// the selected surfaces, which the host clamps; `nc_session_effect_curve` the clamped
+    /// curve for each converted curve; the one point is `[converted curves, unchanged curves,
+    /// delete input]`. APPLIED text = how many objects were added (a surface that is not
+    /// periodic is not).
     MakeNonPeriodic = 91,
     /// A mesh box (#1222): `nc_session_effect_points` gives
     /// `{corner, x, y, z, size, counts}`; reply/claim `point` is the corner.

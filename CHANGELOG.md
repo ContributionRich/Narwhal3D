@@ -45,6 +45,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Options:** ExtrudeCrvAlongCrv SubCurve, ToBoundary and SplitAtTangents; ChamferSrf Extend and Split; ArraySrf Mode=Isocurve with a preview step; ChangeLayer picks from the layer list.
 - **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
+- **MakeNonPeriodic (native host):** also takes untrimmed surfaces: every direction a surface is periodic in gets clamped end knots, with exactly the same shape. Trimmed surfaces and polysurfaces are refused by name; `DeleteInput` works as for curves and one run is one Undo step (#1207).
 
 ## 0.5.1
 

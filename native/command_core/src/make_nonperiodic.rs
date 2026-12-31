@@ -1,18 +1,22 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! `MakeNonPeriodic` (#1207): each selected periodic curve becomes a clamped curve of the
-//! same shape.
+//! `MakeNonPeriodic` (#1207): each selected periodic curve or surface becomes a clamped one
+//! of the same shape.
 //!
-//! The command has one step, the curve selection, with a `DeleteInput` option (default No).
+//! The command has one step, the selection, with a `DeleteInput` option (default No).
 //! The host then feeds every selected curve's exact NURBS form (`nc_session_feed_curve`) and
 //! the last one runs the command. `narwhal_pure_core::make_nonperiodic` clamps the ends
-//! exactly. A curve that is not periodic is reported and left alone. An object that is not a
-//! curve is refused by name and nothing changes: a surface's periodic direction is not
-//! supported yet.
+//! exactly. A curve that is not periodic is reported and left alone.
 //!
-//! The host adds the new curves, and deletes the inputs when asked, in ONE Undo record.
+//! A single surface is fed without data (`NC_CURVE_SINGLE_SURFACE`): the request names it and
+//! the host clamps its own exact surface with
+//! `narwhal_pure_core::make_nonperiodic::make_nonperiodic_surface`, in every direction it is
+//! periodic in, and reports how many changed. Anything else is refused by name and nothing
+//! changes.
+//!
+//! The host adds the new objects, and deletes the inputs when asked, in ONE Undo record.
 
-use crate::curve_input::CurveData;
+use crate::curve_input::{CurveData, CURVE_SINGLE_SURFACE};
 use crate::curve_output::{OutputCurve, JOIN_NEW, KIND_NURBS};
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
@@ -22,15 +26,16 @@ use narwhal_pure_core::make_nonperiodic::make_nonperiodic;
 use std::sync::{Arc, OnceLock};
 
 pub const NAME: &str = "MakeNonPeriodic";
-/// OURS: the curve selection prompt.
-pub const SELECT: &str = "Select periodic curves to make non-periodic:";
+/// OURS: the selection prompt.
+pub const SELECT: &str = "Select periodic curves or surfaces to make non-periodic:";
 
 /// One run's document change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MakeNonPeriodicRequest {
-    /// The converted curves, in selection order.
+    /// The converted curves in selection order, then every selected surface (see
+    /// [`Self::surfaces`]): the host finds out which of the surfaces are periodic.
     pub names: Vec<String>,
-    /// The clamped curve for each of `names`.
+    /// The clamped curve for each converted curve, the first of `names`.
     pub curves: Vec<OutputCurve>,
     pub delete_input: bool,
     /// How many selected curves were not periodic, and stay as they are.
@@ -38,10 +43,20 @@ pub struct MakeNonPeriodicRequest {
 }
 
 impl MakeNonPeriodicRequest {
-    /// `[converted, unchanged, 1 when the inputs are deleted]`.
+    /// The converted curves' names, one for each of `curves`.
+    pub fn curve_names(&self) -> &[String] {
+        &self.names[..self.curves.len()]
+    }
+
+    /// The selected surfaces' names.
+    pub fn surfaces(&self) -> &[String] {
+        &self.names[self.curves.len()..]
+    }
+
+    /// `[converted curves, unchanged curves, 1 when the inputs are deleted]`.
     pub fn row(&self) -> [f64; 3] {
         [
-            self.names.len() as f64,
+            self.curves.len() as f64,
             self.unchanged as f64,
             f64::from(u8::from(self.delete_input)),
         ]
@@ -139,11 +154,16 @@ impl MakeNonPeriodicState {
             delete_input: protocol.option_value("DeleteInput") == Some(&Value::Bool(true)),
             unchanged: 0,
         };
+        let mut surfaces = Vec::new();
         for curve in &self.curves {
             let name = &curve.name;
+            if curve.flags & CURVE_SINGLE_SURFACE != 0 {
+                surfaces.push(name.clone());
+                continue;
+            }
             if !curve.is_curve() {
                 return Err(format!(
-                    "{NAME}: {name} is not a curve -- only curves are supported; nothing changed"
+                    "{NAME}: {name} is not a curve or a single surface; nothing changed"
                 ));
             }
             if curve.knots.is_empty() {
@@ -168,6 +188,7 @@ impl MakeNonPeriodicState {
             request.names.push(name.clone());
             request.curves.push(output);
         }
+        request.names.append(&mut surfaces);
         if request.names.is_empty() {
             return Err(format!(
                 "{NAME}: {} curve(s) already non-periodic; nothing changed",
@@ -178,20 +199,29 @@ impl MakeNonPeriodicState {
     }
 }
 
-/// The message for an applied run; `text` is how many curves the host added.
+/// The message for an applied run; `text` is how many objects the host added: every curve of
+/// the request and at least one object in all. Surfaces it did not add were not periodic.
 pub fn applied_message(request: &MakeNonPeriodicRequest, text: &str) -> Option<String> {
-    let count = request.names.len();
-    if text != count.to_string() {
+    let added: usize = text.parse().ok()?;
+    let curves = request.curves.len();
+    if added == 0 || added < curves || added > request.names.len() {
         return None;
     }
+    let surfaces = added - curves;
+    let unchanged = request.unchanged + request.names.len() - added;
+    let what = match (curves, surfaces) {
+        (_, 0) => format!("{curves} curve(s)"),
+        (0, _) => format!("{surfaces} surface(s)"),
+        _ => format!("{curves} curve(s) and {surfaces} surface(s)"),
+    };
     let input = if request.delete_input {
         "deleted"
     } else {
         "kept"
     };
-    let mut message = format!("Made {count} curve(s) non-periodic; input {input}");
-    if request.unchanged > 0 {
-        message += &format!("; {} already non-periodic", request.unchanged);
+    let mut message = format!("Made {what} non-periodic; input {input}");
+    if unchanged > 0 {
+        message += &format!("; {unchanged} already non-periodic");
     }
     Some(message)
 }
@@ -199,7 +229,7 @@ pub fn applied_message(request: &MakeNonPeriodicRequest, text: &str) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curve_input::{CURVE_NOT_A_CURVE, CURVE_SINGLE_SURFACE};
+    use crate::curve_input::{CURVE_HOST_SPLITS_EXACT, CURVE_NOT_A_CURVE};
     use crate::engine::{CommandId, Effect, Outcome, Reply, Session, Transition};
     use crate::protocol::CPlane;
 
@@ -314,7 +344,7 @@ mod tests {
         let mut run = Run::new(&[]);
         assert_eq!(
             run.reply.prompt,
-            "Select periodic curves to make non-periodic ( DeleteInput=No ):"
+            "Select periodic curves or surfaces to make non-periodic ( DeleteInput=No ):"
         );
         run.input(Input::Text("DeleteInput")).unwrap();
         for name in ["A", "Line", "B"] {
@@ -357,18 +387,63 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_object_that_is_not_a_curve_stops_the_whole_run() {
-        let mut run = Run::new(&["Ring", "Surface 1"]);
-        run.curve(ring("Ring")).unwrap();
+    fn surface(name: &str) -> CurveData {
         let flags = CURVE_NOT_A_CURVE | CURVE_SINGLE_SURFACE;
-        run.curve(CurveData::new("Surface 1", flags, 0, 0, &[], &[]).unwrap())
+        CurveData::new(name, flags, 0, 0, &[], &[]).unwrap()
+    }
+
+    #[test]
+    fn surfaces_are_named_for_the_host_after_the_curves() {
+        let mut run = Run::new(&["Srf A", "Ring", "Line", "Srf B"]);
+        for object in [
+            surface("Srf A"),
+            ring("Ring"),
+            line("Line"),
+            surface("Srf B"),
+        ] {
+            run.curve(object).unwrap();
+        }
+        let request = run.planned();
+        assert_eq!(request.names, ["Ring", "Srf A", "Srf B"]);
+        assert_eq!(request.curve_names(), ["Ring"]);
+        assert_eq!(request.surfaces(), ["Srf A", "Srf B"]);
+        assert_eq!(request.curves.len(), 1);
+        assert_eq!(request.row(), [1.0, 1.0, 0.0]);
+        for text in ["0", "4", "x"] {
+            assert_eq!(run.applied(text), Err(Error::Malformed), "{text}");
+        }
+        // The curve and one surface were added; Line and the other surface were not periodic.
+        run.applied("2").unwrap();
+        assert_eq!(
+            run.reply.message,
+            "Made 1 curve(s) and 1 surface(s) non-periodic; input kept; 2 already non-periodic"
+        );
+    }
+
+    #[test]
+    fn a_surface_alone_is_left_to_the_host() {
+        let mut run = Run::new(&["Srf"]);
+        run.curve(surface("Srf")).unwrap();
+        assert_eq!(run.planned().surfaces(), ["Srf"]);
+        run.applied("1").unwrap();
+        assert_eq!(
+            run.reply.message,
+            "Made 1 surface(s) non-periodic; input kept"
+        );
+    }
+
+    #[test]
+    fn a_polysurface_stops_the_whole_run() {
+        let mut run = Run::new(&["Ring", "Polysurface 1"]);
+        run.curve(ring("Ring")).unwrap();
+        let flags = CURVE_NOT_A_CURVE | CURVE_HOST_SPLITS_EXACT;
+        run.curve(CurveData::new("Polysurface 1", flags, 0, 0, &[], &[]).unwrap())
             .unwrap();
         assert_eq!(run.reply.transition, Transition::Cancelled);
         assert!(run.reply.effect.is_none());
-        assert!(run
-            .reply
-            .message
-            .starts_with("MakeNonPeriodic: Surface 1 is not a curve"));
+        assert_eq!(
+            run.reply.message,
+            "MakeNonPeriodic: Polysurface 1 is not a curve or a single surface; nothing changed"
+        );
     }
 }
