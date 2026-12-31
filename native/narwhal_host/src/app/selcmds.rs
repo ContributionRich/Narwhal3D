@@ -915,6 +915,15 @@ impl App {
                 (sel::SELECT_DIMENSIONS..=sel::SELECT_HATCHES, _) => {
                     class_of(id).is_some_and(|c| drafting_class(command, c))
                 }
+                // SelCircle / SelArc (#1834, #1835): the exact circle recogniser (rational
+                // NURBS only; within its relative tolerance), closed = a whole circle.
+                (sel::SELECT_CIRCLES | sel::SELECT_ARCS, Geometry::Curve(c)) => {
+                    narwhal_pure_core::dim_diameter::recognize_nurbs_circle(
+                        c.order, &c.knots, &c.cvs, c.rational,
+                    )
+                    .is_ok_and(|r| r.is_full_circle == (command == sel::SELECT_CIRCLES))
+                }
+                (sel::SELECT_CIRCLES | sel::SELECT_ARCS, _) => false,
                 // A text dot has no annotation facts, and is none of the kinds below.
                 (_, Geometry::Annotation { .. }) if class_of(id) == Some("ON_TextDot") => false,
                 (sel::SELECT_ELLIPSES..=sel::SELECT_DEGREE, g) => {
