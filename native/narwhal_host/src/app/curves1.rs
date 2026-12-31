@@ -152,6 +152,14 @@ mod select_volume;
 // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): the same.
 #[path = "select_region.rs"]
 mod select_region;
+// SplitKink and EqualizeKnots (#1846, #1845), ChamferCorners (#1840): the same.
+#[path = "chamfer_corners.rs"]
+mod chamfer_corners;
+#[path = "split_kink.rs"]
+mod split_kink;
+// TCone (#1829): the same.
+#[path = "tcone.rs"]
+mod tcone;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
@@ -192,6 +200,10 @@ pub(super) enum Kind {
     InsertEditPoint,
     RemoveKnot,
     RemoveMultiKnot,
+    SplitKink,
+    EqualizeKnots,
+    ChamferCorners,
+    TCone,
     RemoveControlPoint,
     ExtractSubCrv,
     DeleteSubCrv,
@@ -316,6 +328,10 @@ const NAMES: &[(&str, Kind)] = &[
     ("InsertEditPoint", Kind::InsertEditPoint),
     ("RemoveKnot", Kind::RemoveKnot),
     ("RemoveMultiKnot", Kind::RemoveMultiKnot),
+    ("SplitKink", Kind::SplitKink),
+    ("EqualizeKnots", Kind::EqualizeKnots),
+    ("ChamferCorners", Kind::ChamferCorners),
+    ("TCone", Kind::TCone),
     ("RemoveControlPoint", Kind::RemoveControlPoint),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
@@ -557,6 +573,12 @@ pub(super) struct Running {
     /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
     select_region: select_region::Session,
     chain: super::sel_chain::Options,
+    /// SplitKink's AngleTolerance.
+    split_kink: split_kink::Session,
+    /// ChamferCorners' distances and step.
+    chamfer: chamfer_corners::Session,
+    /// TCone's options and answers.
+    tcone: tcone::Session,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
     /// ExtractMeshEdges' options.
@@ -1075,6 +1097,9 @@ impl Kind {
             Kind::ExtendCrvOnSrf => r.ecos.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
             Kind::DivideAlongCreases => r.divide_creases.options(),
+            Kind::SplitKink => r.split_kink.options(),
+            Kind::ChamferCorners => r.chamfer.options(),
+            Kind::TCone => r.tcone.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             k if k.is_region() => r.select_region.options(k),
             Kind::SelChain => r.chain.shown(),
@@ -1218,6 +1243,11 @@ impl Kind {
             }
             Kind::RemoveKnot => "Select curve or surface for knot removal:",
             Kind::RemoveMultiKnot => "Select curves to simplify by their repeated knots:",
+            // OURS prompts (#1846, #1845, #1840).
+            Kind::SplitKink => "Select curves to split at kinks:",
+            Kind::EqualizeKnots => "Select curves to equalize knots:",
+            Kind::ChamferCorners => r.chamfer.prompt(!r.set.is_empty()),
+            Kind::TCone => r.tcone.prompt(),
             // NEW (OURS prompts, #1291).
             Kind::RemoveControlPoint if r.first.is_some() => {
                 "Control point to remove. Press Enter when done:"
@@ -1516,6 +1546,7 @@ impl Kind {
                 | Kind::Face3D
                 | Kind::SelBox
                 | Kind::SelVolumeSphere
+                | Kind::TCone
         ) || self.is_region()
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
@@ -1639,6 +1670,9 @@ impl App {
             evaluate: self.evaluate_options,
             keep_original: false,
             delete_input: true,
+            split_kink: Default::default(),
+            chamfer: Default::default(),
+            tcone: Default::default(),
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
@@ -1833,6 +1867,14 @@ impl App {
                 return Some(self.extract_render_meshes(&ids))
             }
             Kind::RemoveMultiKnot if !ids.is_empty() => return Some(self.remove_multi_knots(&ids)),
+            Kind::SplitKink if !ids.is_empty() => {
+                return Some(self.split_kinks(&ids, r.split_kink.angle))
+            }
+            Kind::EqualizeKnots if !ids.is_empty() => return Some(self.equalize_knots(&ids)),
+            Kind::ChamferCorners if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.chamfer_corners_objects(ids));
+            }
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -2285,6 +2327,7 @@ impl App {
                 self.points_recommit()
             }
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
+            Kind::TCone => self.tcone_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
@@ -2508,6 +2551,12 @@ impl App {
             Kind::MeshToNURB => self.mesh_to_nurb(&ids),
             Kind::ExtractRenderMesh => self.extract_render_meshes(&ids),
             Kind::RemoveMultiKnot => self.remove_multi_knots(&ids),
+            Kind::SplitKink => {
+                let angle = r.split_kink.angle;
+                self.split_kinks(&ids, angle)
+            }
+            Kind::EqualizeKnots => self.equalize_knots(&ids),
+            Kind::ChamferCorners => self.chamfer_corners_objects(ids),
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
@@ -2700,8 +2749,14 @@ impl App {
         if kind == Kind::DivideAlongCreases && r.first.is_some() {
             return self.divide_creases_input(&text);
         }
+        if kind == Kind::TCone && !text.contains('=') {
+            return self.tcone_input(&text);
+        }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
+        }
+        if kind == Kind::ChamferCorners && !r.set.is_empty() && !text.contains('=') {
+            return self.chamfer_corners_input(&text);
         }
         if kind == Kind::HatchScale && !r.set.is_empty() {
             return self.hatch_scale_input(&text);
@@ -2924,6 +2979,27 @@ impl App {
                             false,
                         )
                     }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::SplitKink, _) => {
+                if let Err(e) = r.split_kink.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::TCone, _) => {
+                if let Err(e) = r.tcone.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::ChamferCorners, _) => {
+                if let Err(e) = r.chamfer.set(opt, value) {
+                    return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
                 quiet()

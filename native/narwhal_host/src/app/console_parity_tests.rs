@@ -105,8 +105,9 @@ fn console_matches_todays_transcript() {
         "Redoing Box",
     ];
     assert_eq!(t[t.len() - want.len()..], want, "{t:?}");
-    typed(&mut a, "QA\n");
-    assert_eq!(last(&a), "Unknown command: 'QA'  (type Help)");
+    // Not "QA": that now fuzzy-matches EqualizeKnots (#1845).
+    typed(&mut a, "QXZ\n");
+    assert_eq!(last(&a), "Unknown command: 'QXZ'  (type Help)");
     // A repeat prints the help line, not "> Box".
     let n = t.len() + 2;
     typed(&mut a, "\n");

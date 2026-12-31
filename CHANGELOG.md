@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **SplitKink:** split curves at their kinks (corners sharper than AngleTolerance); every piece is the exact part of the curve, and a smooth curve is left alone.
+- **EqualizeKnots:** renumber a curve's knots 0, 1, 2, ... when they are already equally spaced, so the shape stays exactly the same; curves with unequal spacing are refused rather than reshaped.
+- **TCone:** a truncated cone from a base centre, base radius, top point and top radius: one exact cone face and two flat discs (equal radii give an exact cylinder); Solid=No makes the open side surface.
+- **ChamferCorners:** chamfer every corner of a polyline with exact straight segments (Distance1 and Distance2); a corner the distances do not fit is left sharp and named.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.

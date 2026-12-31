@@ -33,6 +33,7 @@ exact Cone;0,0,0;2;4
 exact Torus;0,0,0;3;1
 exact Ellipsoid;0,0,0;3,0,0;0,2,0;0,0,1
 exact TruncatedCone;0,0,0;2;3;1
+exact TCone;0,0,0;2;0,0,3;1
 exact Tube;0,0,0;2;1;3
 exact Pyramid;0,0,0;2,0,0;3
 exact TruncatedPyramid;0,0,0;2,0,0;3;1
@@ -148,6 +149,9 @@ edit EndBulge;#Curve1;-7,1,0;-7,3,0;
 edit +Curve1;FitCrv;
 edit +Curve1;RebuildCrvNonUniform;
 edit Polyline;0,0,0;1,0,0;2,0,0;2,2,0; >> +Polyline1;SimplifyCrv
+edit Polyline;0,0,0;4,0,0;4,3,0; >> +Polyline1;SplitKink
+edit Line;0,0,0;3,0,0 >> +Line1;EqualizeKnots
+edit Polyline;0,0,0;4,0,0;4,3,0; >> +Polyline1;ChamferCorners;1;1
 edit +Rectangle1;FilletCorners;0.3
 edit +Line1;CrvStart
 edit +Line1;CrvEnd

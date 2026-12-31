@@ -1435,6 +1435,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExtractSubCrv",
     "RemoveKnot",
     "RemoveMultiKnot",
+    "SplitKink",
+    "EqualizeKnots",
+    "ChamferCorners",
+    "TCone",
     "RemoveControlPoint",
     "Weight",
     "MoveUVN",
@@ -2052,6 +2056,12 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "removecontrolpoint",
     "removeknot",
     "removemultiknot",
+    // SplitKink, EqualizeKnots, ChamferCorners (#1846, #1845, #1840).
+    "splitkink",
+    "equalizeknots",
+    "chamfercorners",
+    // TCone (#1829).
+    "tcone",
     "rename",
     "selchain",
     "centermark",
