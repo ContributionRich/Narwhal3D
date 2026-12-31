@@ -84,6 +84,16 @@ pub(super) const NAMES: &[&str] = &[
     "MatchProperties",
     "LineThroughPt",
     "ApplyMeshUVN",
+    // Clipping planes and lights (`cliplight`).
+    "ClippingPlane",
+    "DisableClippingPlane",
+    "SelClippingPlane",
+    "SelLight",
+    "PointLight",
+    "DirectionalLight",
+    "Spotlight",
+    "SetViewToSpotlight",
+    "SetSpotlightToView",
 ];
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
@@ -774,6 +784,9 @@ impl App {
         if name == "LineThroughPt" && !picked.is_empty() {
             return Some(self.shapec_line_through(picked));
         }
+        if let Some(c) = self.cliplight_begin(name, &picked) {
+            return Some(c);
+        }
         if super::step_cmds::is_step(name) {
             return Some(self.step_begin(name, picked));
         }
@@ -1104,6 +1117,11 @@ impl App {
         }
     }
 
+    /// Starts `name` at its first step with nothing picked (a preselection is used by the caller).
+    pub(super) fn step_begin_for(&mut self, name: &'static str) {
+        let _ = self.step_begin(name, Vec::new());
+    }
+
     /// ArraySrf / Bounce / ApplyCrv (objects first, a preselection taken) or ContinueCurve /
     /// MoveCrv / RevolvedHole (their curve step first) (`step_cmds`).
     fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
@@ -1369,6 +1387,10 @@ impl App {
                 let reapply = name == "DraftAngleAnalysis" && self.draft_angle.on();
                 if r.picked.is_empty() && !reapply {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
+                }
+                if name == "DisableClippingPlane" {
+                    let picked = r.picked.clone();
+                    return self.disable_clipping_planes(picked);
                 }
                 if super::step_cmds::is_step(name) {
                     r.stage = Stage::Step;

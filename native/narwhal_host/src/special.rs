@@ -153,7 +153,11 @@ pub fn light_widget(l: &Light) -> Geometry {
             lines.push(vec![k[0], k[1], k[2], k[3], k[0]]);
             let centre = add(p, scale(add(a, b), 0.5));
             let size = norm(a).max(norm(b)).max(1e-9);
-            lines.extend(arrow(centre, add(centre, scale(unit(dir), 0.5 * size)), 0.1 * size));
+            lines.extend(arrow(
+                centre,
+                add(centre, scale(unit(dir), 0.5 * size)),
+                0.1 * size,
+            ));
         }
         _ => {
             // A point light: three axis rays either way and three rings.

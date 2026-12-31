@@ -74,23 +74,17 @@ impl Document {
 }
 
 impl Transaction<'_> {
-    /// A new clipping plane on the current layer.
-    pub fn add_clipping_plane(&mut self, c: &ClippingPlane) -> Result<Id> {
+    /// A new clipping plane on `layer`.
+    pub fn add_clipping_plane(&mut self, c: &ClippingPlane, layer: Id) -> Result<Id> {
         let doc = self.document();
-        let o = doc.new_object(
-            Arc::from(display::clipping_plane_archive(c, None)?),
-            doc.current_layer(),
-        )?;
+        let o = doc.new_object(Arc::from(display::clipping_plane_archive(c, None)?), layer)?;
         self.add_object(o)
     }
 
-    /// A new light on the current layer.
-    pub fn add_light(&mut self, l: &Light) -> Result<Id> {
+    /// A new light on `layer`.
+    pub fn add_light(&mut self, l: &Light, layer: Id) -> Result<Id> {
         let doc = self.document();
-        let o = doc.new_object(
-            Arc::from(display::light_archive(l, None)?),
-            doc.current_layer(),
-        )?;
+        let o = doc.new_object(Arc::from(display::light_archive(l, None)?), layer)?;
         self.add_object(o)
     }
 }

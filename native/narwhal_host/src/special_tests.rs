@@ -76,7 +76,9 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
     let (_, _, after, _) = drawn(&clipped, &g, 0);
     let col = |i: usize| (i as u32 % w) as f64;
     let cols: Vec<f64> = (0..before.len()).filter(|&i| before[i]).map(col).collect();
-    let mid = (cols.iter().cloned().fold(f64::MAX, f64::min) + cols.iter().cloned().fold(f64::MIN, f64::max)) / 2.0;
+    let mid = (cols.iter().cloned().fold(f64::MAX, f64::min)
+        + cols.iter().cloned().fold(f64::MIN, f64::max))
+        / 2.0;
     let (mut left, mut right, mut kept_left, mut kept_right) = (0, 0, 0, 0);
     for i in 0..before.len() {
         if !before[i] {
@@ -93,9 +95,18 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
             kept_left += after[i] as u32;
         }
     }
-    assert!(left > 1000 && right > 1000, "the square is drawn: {left} {right}");
-    assert!(kept_left as f64 > 0.98 * left as f64, "-x kept: {kept_left}/{left}");
-    assert!(kept_right as f64 <= 0.02 * right as f64, "+x clipped: {kept_right}/{right}");
+    assert!(
+        left > 1000 && right > 1000,
+        "the square is drawn: {left} {right}"
+    );
+    assert!(
+        kept_left as f64 > 0.98 * left as f64,
+        "-x kept: {kept_left}/{left}"
+    );
+    assert!(
+        kept_right as f64 <= 0.02 * right as f64,
+        "+x clipped: {kept_right}/{right}"
+    );
     // Another view the plane does not name is untouched.
     let (_, _, b1, _) = drawn(&plain, &g, 2);
     let (_, _, a1, _) = drawn(&clipped, &g, 2);
@@ -148,12 +159,7 @@ fn display_cache_collects_planes_and_lights() {
     }
     let mut doc = Hd::new().unwrap();
     let plane = |enabled| ClippingPlane {
-        plane: [
-            [0.0; 3],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0],
-        ],
+        plane: [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
         extents: [-1.0, 1.0, -1.0, 1.0],
         enabled,
         viewports: vec![Id(special::view_id(1))],
@@ -170,11 +176,12 @@ fn display_cache_collects_planes_and_lights() {
         intensity: 1.0,
         name: String::new(),
     };
+    let l = doc.current_layer();
     let mut t = doc.begin("add");
-    t.add_clipping_plane(&plane(true)).unwrap();
-    t.add_clipping_plane(&plane(false)).unwrap();
-    t.add_light(&light(true)).unwrap();
-    t.add_light(&light(false)).unwrap();
+    t.add_clipping_plane(&plane(true), l).unwrap();
+    t.add_clipping_plane(&plane(false), l).unwrap();
+    t.add_light(&light(true), l).unwrap();
+    t.add_light(&light(false), l).unwrap();
     assert!(t.commit());
     let shown = crate::authority::display_cache(&doc).unwrap();
     assert_eq!(shown.objects.len(), 4, "all four draw");
@@ -184,7 +191,10 @@ fn display_cache_collects_planes_and_lights() {
         .all(|o| matches!(&o.geometry, Geometry::Annotation { lines, .. } if !lines.is_empty())));
     assert_eq!(shown.clips.len(), 1, "only the enabled plane clips");
     assert_eq!(special::view_clips(&shown, 1), vec![[1.0, 0.0, 0.0, 0.0]]);
-    assert!(special::view_clips(&shown, 0).is_empty(), "Top is not named");
+    assert!(
+        special::view_clips(&shown, 0).is_empty(),
+        "Top is not named"
+    );
     assert_eq!(shown.lights.len(), 1, "only the light that is on");
     assert_eq!(shown.lights[0].location, [0.0, 0.0, 5.0]);
 }

@@ -62,20 +62,24 @@ fn same_light(a: &Light, b: &Light) {
 
 fn made() -> (Document, Id, Id, Id) {
     let mut doc = Document::new().unwrap();
+    let doc_layer = doc.current_layer();
     let mut t = doc.begin("ClippingPlane");
-    let c = t.add_clipping_plane(&plane()).unwrap();
+    let c = t.add_clipping_plane(&plane(), doc_layer).unwrap();
     assert!(t.commit());
     let mut t = doc.begin("Spotlight");
-    let s = t.add_light(&spot()).unwrap();
+    let s = t.add_light(&spot(), doc_layer).unwrap();
     assert!(t.commit());
     let mut t = doc.begin("PointLight");
     let p = t
-        .add_light(&Light {
-            style: LIGHT_POINT,
-            on: false,
-            location: [-3.0, 0.0, 4.0],
-            ..spot()
-        })
+        .add_light(
+            &Light {
+                style: LIGHT_POINT,
+                on: false,
+                location: [-3.0, 0.0, 4.0],
+                ..spot()
+            },
+            doc_layer,
+        )
         .unwrap();
     assert!(t.commit());
     (doc, c, s, p)
@@ -87,7 +91,10 @@ fn made_objects_read_back_exactly() {
         return;
     }
     let (doc, c, s, p) = made();
-    assert_eq!(doc.object(c).unwrap().geometry.class, "ON_ClippingPlaneSurface");
+    assert_eq!(
+        doc.object(c).unwrap().geometry.class,
+        "ON_ClippingPlaneSurface"
+    );
     assert_eq!(doc.object(s).unwrap().geometry.class, "ON_Light");
     same_plane(&doc.clipping_plane(c).unwrap(), &plane());
     same_light(&doc.light(s).unwrap(), &spot());
@@ -163,7 +170,10 @@ fn edits_moves_and_undo() {
     t.replace_object(moved).unwrap();
     t.replace_object(ml).unwrap();
     assert!(t.commit());
-    assert!(close(&doc.clipping_plane(c).unwrap().plane[0], &[11.0, 2.0, 3.0]));
+    assert!(close(
+        &doc.clipping_plane(c).unwrap().plane[0],
+        &[11.0, 2.0, 3.0]
+    ));
     assert!(close(&doc.light(s).unwrap().location, &[11.0, 2.0, 10.0]));
     doc.undo().unwrap();
     assert!(close(&doc.light(s).unwrap().location, &[1.0, 2.0, 10.0]));
@@ -173,7 +183,10 @@ fn edits_moves_and_undo() {
     doc.undo().unwrap();
     assert!(doc.clipping_planes().is_empty() && doc.lights().is_empty());
     assert!(matches!(
-        narwhal_host_document::display::decode(&narwhal_host_document::display::light_archive(&spot(), None).unwrap()).unwrap(),
+        narwhal_host_document::display::decode(
+            &narwhal_host_document::display::light_archive(&spot(), None).unwrap()
+        )
+        .unwrap(),
         DisplayGeometry::Light(_)
     ));
 }

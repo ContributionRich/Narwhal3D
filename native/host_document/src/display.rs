@@ -145,7 +145,9 @@ impl ClippingPlane {
     /// The plane equation `(n, d)` with `n . p + d > 0` on the clipped side.
     pub fn equation(&self) -> [f64; 4] {
         let [o, _, _, z] = self.plane;
-        let l = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt().max(f64::MIN_POSITIVE);
+        let l = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2])
+            .sqrt()
+            .max(f64::MIN_POSITIVE);
         let n = [z[0] / l, z[1] / l, z[2] / l];
         [n[0], n[1], n[2], -(n[0] * o[0] + n[1] * o[1] + n[2] * o[2])]
     }

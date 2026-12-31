@@ -76,6 +76,47 @@ fn describe(o: &hd::Object) -> &'static str {
     }
 }
 
+/// A clipping plane's or a light's rows (what it is, whether it is on, where it is).
+fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<(String, String)>> {
+    let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+    let p3 = |p: [f64; 3]| {
+        p.map(|c| narwhal_command_core::text::format_num((c * 1e6).round() / 1e6))
+            .join(",")
+    };
+    let mut rows = vec![("Type".to_string(), w.type_name.to_string())];
+    if let Some(c) = d.clipping_plane(id) {
+        rows.push(("Enabled".into(), yes(c.enabled)));
+        rows.push(("Origin".into(), p3(c.plane[0])));
+        rows.push(("Normal".into(), p3(c.plane[3])));
+        let [x0, x1, y0, y1] = c.extents;
+        rows.push((
+            "Size".into(),
+            format!(
+                "{} x {}",
+                narwhal_command_core::text::format_num(x1 - x0),
+                narwhal_command_core::text::format_num(y1 - y0)
+            ),
+        ));
+        rows.push(("Viewports".into(), c.viewports.len().to_string()));
+        return Some(rows);
+    }
+    let l = d.light(id)?;
+    rows.push(("On".into(), yes(l.on)));
+    rows.push(("Location".into(), p3(l.location)));
+    rows.push(("Direction".into(), p3(l.direction)));
+    if l.style == hd::display::LIGHT_SPOT {
+        rows.push((
+            "Spot angle".into(),
+            narwhal_command_core::text::format_num(l.spot_angle.to_degrees()),
+        ));
+    }
+    rows.push((
+        "Intensity".into(),
+        narwhal_command_core::text::format_num(l.intensity),
+    ));
+    Some(rows)
+}
+
 /// Today's bridge.object_details(measure=False) rows for one object, from the exact
 /// kernel (the master, else the recipe's or the brep's exact shape; never the display
 /// mesh). Curves and points: not implemented yet beyond the What facts.
@@ -95,6 +136,9 @@ fn geometry_rows(
         "ON_InstanceRef" => "InstanceReference".to_string(),
         c => c.strip_prefix("ON_").unwrap_or(c).to_string(),
     };
+    if let Some(rows) = special_rows(d, id, w) {
+        return rows;
+    }
     match f.kind {
         1 => {
             let Some(c) = &f.curve else {

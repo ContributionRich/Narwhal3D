@@ -2387,7 +2387,12 @@ impl Renderer {
                 kind,
             ];
             let d = l.direction;
-            u.ldir[k] = [d[0] as f32, d[1] as f32, d[2] as f32, l.spot_angle.cos() as f32];
+            u.ldir[k] = [
+                d[0] as f32,
+                d[1] as f32,
+                d[2] as f32,
+                l.spot_angle.cos() as f32,
+            ];
             u.lcol[k] = [l.color[0], l.color[1], l.color[2], 1.0];
         }
         u.counts[1] = e.1.len().min(MAX_LIGHTS) as f32;
