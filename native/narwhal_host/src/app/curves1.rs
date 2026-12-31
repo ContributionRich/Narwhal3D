@@ -104,6 +104,9 @@ mod gcon;
 #[path = "show_ends.rs"]
 mod show_ends;
 // RemoveMultiKnot (#91): a child module, so it shares this module's running-tool state.
+#[path = "remove_line.rs"]
+mod remove_line;
+
 #[path = "remove_multi_knot.rs"]
 mod remove_multi_knot;
 // PlanarMesh (#1566): a child module, so it shares this module's running-tool state.
@@ -533,6 +536,8 @@ pub(super) struct Running {
     stretch_copy: bool,
     /// InsertControlPoint's options (#1436).
     moved: insert_moved::Session,
+    /// RemoveKnot's direction on a surface.
+    remove_line: remove_line::Session,
     /// PointsFromUV's surface, options and points.
     points_uv: points_uv::Session,
     /// InterpCrvOnSrf's surface and points.
@@ -852,6 +857,18 @@ pub(super) fn under_cursor(
     x: f64,
     y: f64,
 ) -> Option<f64> {
+    let (t, away) = nearest_drawn(cam, c, x, y)?;
+    (away <= crate::pick::CURVE_PICK_PX).then_some(t)
+}
+
+/// The parameter where the curve is drawn nearest to pixel (`x`, `y`), and how many pixels
+/// away that is.
+fn nearest_drawn(
+    cam: &crate::camera::Camera,
+    c: &NurbsCurve,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
     /// Samples per knot span to find the nearest stretch of the curve.
     const PER_SPAN: usize = 32;
     let n = nurbs(c)?;
@@ -877,10 +894,10 @@ pub(super) fn under_cursor(
             lo = a;
         }
     }
-    let t = [ts[k], (lo + hi) / 2.0]
+    [ts[k], (lo + hi) / 2.0]
         .into_iter()
-        .min_by(|a, b| away(*a).total_cmp(&away(*b)))?;
-    (away(t) <= crate::pick::CURVE_PICK_PX).then_some(t)
+        .map(|t| (t, away(t)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// Python `_direction_samples`: open curves 33 points start to end, closed 64 as a loop.
@@ -1110,6 +1127,7 @@ impl Kind {
                 out
             }
             Kind::InsertControlPoint => r.moved.options(),
+            Kind::RemoveKnot => r.remove_line.options(),
             Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
@@ -1192,10 +1210,13 @@ impl Kind {
             }
             Kind::InsertEditPoint => "Select curve for edit point insertion:",
             // NEW (OURS prompts, #1208).
+            Kind::RemoveKnot if r.remove_line.surface => {
+                "Point on surface near the knot line to remove. Press Enter when done:"
+            }
             Kind::RemoveKnot if r.first.is_some() => {
                 "Point on curve near the knot to remove. Press Enter when done:"
             }
-            Kind::RemoveKnot => "Select curve for knot removal:",
+            Kind::RemoveKnot => "Select curve or surface for knot removal:",
             Kind::RemoveMultiKnot => "Select curves to simplify by their repeated knots:",
             // NEW (OURS prompts, #1291).
             Kind::RemoveControlPoint if r.first.is_some() => {
@@ -1645,6 +1666,7 @@ impl App {
             offsets: Default::default(),
             stretch_copy: false,
             moved: Default::default(),
+            remove_line: Default::default(),
             points_uv: Default::default(),
             interp_srf: Default::default(),
             ecos: Default::default(),
@@ -1843,7 +1865,10 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.remove_point_begin(ids[0]));
             }
-            k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
+            k if k.picks_on_curve() && !ids.is_empty() => {
+                r.first = Some(ids[0]);
+                r.remove_line.surface = kind == Kind::RemoveKnot && self.removes_lines(ids[0]);
+            }
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
                 if !ids.is_empty() =>
             {
@@ -2145,6 +2170,11 @@ impl App {
             let Some(cam) = self.view_camera(x, y).copied() else {
                 return Changed::default();
             };
+            if r.remove_line.surface {
+                return self.remove_line_near(id, |c| {
+                    nearest_drawn(&cam, c, x, y).map_or(f64::INFINITY, |(_, away)| away)
+                });
+            }
             // The knot drawn nearest to the cursor, wherever the curve lies.
             return self.remove_knot_near(id, |p| {
                 crate::snap::project(&cam, p)
@@ -2329,6 +2359,13 @@ impl App {
             }
             Kind::RemoveKnot => {
                 let id = r.first.expect("curve chosen");
+                if r.remove_line.surface {
+                    return self.remove_line_near(id, |c| {
+                        nurbs(c).map_or(f64::INFINITY, |n| {
+                            narwhal_pure_core::nearest::search(&n, q, is_closed(c)).distance
+                        })
+                    });
+                }
                 self.remove_knot_near(id, |p| dist(p, q))
             }
             Kind::RemoveControlPoint => {
@@ -2547,11 +2584,18 @@ impl App {
                 quiet()
             }
             Kind::RemoveControlPoint => self.remove_point_begin(ids[0]),
+            Kind::RemoveKnot => {
+                let surface = self.removes_lines(ids[0]);
+                let r = self.crv_tool.as_mut().expect("running");
+                (r.first, r.remove_line.surface) = (Some(ids[0]), surface);
+                self.scene.selected.clear();
+                self.ask_curve_tool();
+                quiet()
+            }
             Kind::InsertKnot
             | Kind::InsertControlPoint
             | Kind::InsertKink
-            | Kind::InsertEditPoint
-            | Kind::RemoveKnot => {
+            | Kind::InsertEditPoint => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
                 if r.midpoints {
@@ -3152,6 +3196,13 @@ impl App {
             }
             (Kind::Taper, _) => {
                 if let Err(e) = r.taper.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::RemoveKnot, _) => {
+                if let Err(e) = r.remove_line.set(value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
@@ -5158,7 +5209,7 @@ mod tests {
         let twice = curve(&a, 0);
         assert_eq!(held(&twice), 2, "{:?}", a.hud.cmd.transcript());
         typed(&mut a, "RemoveKnot\n");
-        assert!(said(&a, "Select curve for knot removal:"));
+        assert!(said(&a, "Select curve or surface for knot removal:"));
         typed(&mut a, &format!("{id}\n"));
         assert!(said(
             &a,

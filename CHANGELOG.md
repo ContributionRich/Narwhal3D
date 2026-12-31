@@ -84,6 +84,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
 - **ShrinkTrimmedSrfToEdge (native host):** the surfaces under the trimmed faces of the selected surfaces and polysurfaces are cut back exactly to the bounds of their trims, in U, in V or in both (`Direction`). Trims, edges and face types stay as they are, and it is one Undo step. A surface that ends at its trims already is reported as having nothing to shrink.
 - **MakeNonPeriodic (native host):** also takes untrimmed surfaces: every direction a surface is periodic in gets clamped end knots, with exactly the same shape. Trimmed surfaces and polysurfaces are refused by name; `DeleteInput` works as for curves and one run is one Undo step (#1207).
+- **RemoveKnot on surfaces:** pick an untrimmed surface, `Direction=U` or `Direction=V` for the way the knot line runs, and a point near it. The knot line goes once when the surface stays within the document tolerance, each as one Undo step; otherwise it stays and the message says how far the surface could have moved.
 
 ## 0.5.1
 

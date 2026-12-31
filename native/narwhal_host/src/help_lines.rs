@@ -343,6 +343,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ReduceMesh", "Reduce the polygon count of meshes by a percent, keeping their shape and outline."),
     ("RefreshShade", "Rebuild the display meshes of the selected objects from their exact geometry."),
     ("RemapCPlane", "Move objects from the current CPlane to another CPlane, keeping their CPlane coordinates."),
+    ("RemoveKnot", "Remove a knot of a curve, or a knot line of a surface, near a picked point when the shape stays within the document tolerance; Enter when done."),
     ("RemoveControlPoint", "Remove control points from curves so that the curves change as little as possible."),
     ("RemoveFromGroup", "Remove selected objects from one existing group."),
     ("RemoveMultiKnot", "Take repeated knots out of curves where the shape does not need them."),

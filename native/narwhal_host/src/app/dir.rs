@@ -119,7 +119,7 @@ fn cross(a: P3, b: P3) -> P3 {
 
 /// The surface curve through `(u, v)` along direction `dir` (0 = u): the exact rational
 /// curve of homogeneous CVs evaluated across the other direction.
-fn iso(s: &NurbsSurface, dir: usize, at: f64) -> Option<Vec<f64>> {
+pub(super) fn iso(s: &NurbsSurface, dir: usize, at: f64) -> Option<Vec<f64>> {
     let [nu, nv] = s.count;
     let (n_along, n_across) = if dir == 0 { (nu, nv) } else { (nv, nu) };
     let other = 1 - dir;
