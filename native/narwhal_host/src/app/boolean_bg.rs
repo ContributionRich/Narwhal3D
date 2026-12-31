@@ -71,6 +71,7 @@ pub(super) enum HostCmd {
     DirFlip,
     FilletSrf,
     FilletSrfToRail,
+    FilletSrfCrv,
     ChamferSrf,
     NetworkSrf,
     Patch,
@@ -98,6 +99,7 @@ impl HostCmd {
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::FilletSrfToRail => "FilletSrfToRail",
+            HostCmd::FilletSrfCrv => "FilletSrfCrv",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::NetworkSrf => "NetworkSrf",
             HostCmd::Patch => "Patch",
@@ -627,6 +629,7 @@ impl App {
             | HostCmd::ArrayHolePolar
             | HostCmd::FilletSrf
             | HostCmd::FilletSrfToRail
+            | HostCmd::FilletSrfCrv
             | HostCmd::ChamferSrf
             | HostCmd::NetworkSrf
             | HostCmd::Patch
@@ -662,6 +665,7 @@ impl App {
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::FilletSrfToRail
+                | HostCmd::FilletSrfCrv
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
                 | HostCmd::Patch
@@ -678,6 +682,7 @@ impl App {
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::FilletSrfToRail
+                | HostCmd::FilletSrfCrv
                 | HostCmd::ChamferSrf
                 | HostCmd::NetworkSrf
                 | HostCmd::Patch

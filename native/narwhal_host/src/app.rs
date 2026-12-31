@@ -80,6 +80,7 @@ mod face_edges;
 // FilletEdge FromTwoPoints (#1704).
 mod face_split_merge;
 mod facecmds;
+mod fillet_srf_crv;
 mod fillet_to_rail;
 mod fillet_two_points;
 mod fillholes;
@@ -1235,6 +1236,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "FilletSrf",
     // FilletSrfToRail (#1639): `step_cmds`, `fillet_to_rail`.
     "FilletSrfToRail",
+    // FilletSrfCrv (#1695): `step_cmds`, `fillet_srf_crv`.
+    "FilletSrfCrv",
     "ChamferSrf",
     "NetworkSrf",
     "Patch",
@@ -1714,6 +1717,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "filletsrf",
     // FilletSrfToRail (#1639): `step_cmds`, `fillet_to_rail`.
     "filletsrftorail",
+    // FilletSrfCrv (#1695): `step_cmds`, `fillet_srf_crv`.
+    "filletsrfcrv",
     "chamfersrf",
     "networksrf",
     "extrudecrvalongcrv",

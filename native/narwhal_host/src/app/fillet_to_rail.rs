@@ -34,19 +34,19 @@ use serde_json::{json, Value};
 
 pub(super) const CMD: &str = "FilletSrfToRail";
 
-fn sub(a: P3, b: P3) -> P3 {
+pub(super) fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: P3, b: P3) -> f64 {
+pub(super) fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn len(a: P3) -> f64 {
+pub(super) fn len(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
 fn along(p: P3, d: P3, s: f64) -> P3 {
     [p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s]
 }
-fn unit(a: P3) -> Option<P3> {
+pub(super) fn unit(a: P3) -> Option<P3> {
     let l = len(a);
     (l > 1e-12).then(|| a.map(|v| v / l))
 }
@@ -207,7 +207,7 @@ fn planar(
 }
 
 /// How far a contact curve may be from its surface, and the fit from the arcs.
-fn fit_tolerance(document: f64) -> f64 {
+pub(super) fn fit_tolerance(document: f64) -> f64 {
     // OURS: a tenth of the document's, so that joined edges stay within it.
     (0.1 * document).min(1e-4)
 }
@@ -215,7 +215,7 @@ fn fit_tolerance(document: f64) -> f64 {
 /// One face through `rows` of homogeneous control points (`rows[i]` along the rail), degree
 /// `rows.len() - 1` across and `degree` along, as `brep_data`. Where the
 /// first and the last section are one, the kernel sews them to a seam.
-fn face(degree: usize, knots: &[f64], rows: &[Vec<[f64; 4]>]) -> Value {
+pub(super) fn face(degree: usize, knots: &[f64], rows: &[Vec<[f64; 4]>]) -> Value {
     let across = rows.len() - 1;
     let flat: Vec<f64> = [vec![0.0; across], vec![1.0; across]].concat();
     let point = |h: &[f64; 4]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
@@ -244,7 +244,13 @@ fn face(degree: usize, knots: &[f64], rows: &[Vec<[f64; 4]>]) -> Value {
 /// across the surface through that curve towards the centres of the balls, `wide` to either
 /// side. An open curve's strips go on straight by `beyond` at both ends, so that one that
 /// ends on the surface's edge crosses it.
-fn cutters(f: &rail::Fillet, row: usize, closed: bool, wide: f64, beyond: f64) -> Vec<Value> {
+pub(super) fn cutters(
+    f: &rail::Fillet,
+    row: usize,
+    closed: bool,
+    wide: f64,
+    beyond: f64,
+) -> Vec<Value> {
     // The weights of both contact rows are 1: `Arc` has them so.
     let side = |s: f64| -> Vec<[f64; 4]> {
         f.rows[row]
@@ -286,7 +292,12 @@ fn cutters(f: &rail::Fillet, row: usize, closed: bool, wide: f64, beyond: f64) -
 
 /// The surface `bytes` without the part at the corner: cut by `tools`, the piece at `drop`
 /// left out.
-fn trimmed(bytes: &[u8], tools: Vec<Value>, drop: P3, which: &str) -> Result<Vec<u8>, String> {
+pub(super) fn trimmed(
+    bytes: &[u8],
+    tools: Vec<Value>,
+    drop: P3,
+    which: &str,
+) -> Result<Vec<u8>, String> {
     let tools: Vec<Vec<u8>> = tools
         .into_iter()
         .map(|t| crate::exact::brep_bytes(&Source::Recipe(t.to_string())))
@@ -616,7 +627,7 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "exact"))]
-mod app_tests {
+pub(super) mod app_tests {
     use super::super::tests::{app, solid, typed};
     use super::*;
 
@@ -625,37 +636,37 @@ mod app_tests {
     /// A floor from -10 to 10.
     const WIDE: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-10,-10,0],[10,-10,0],[10,10,0],[-10,10,0],[-10,-10,0]]}]]}"#;
 
-    fn setup(a: &str, b: &str) -> (App, [String; 2]) {
+    pub fn setup(a: &str, b: &str) -> (App, [String; 2]) {
         let mut app = app();
         app.ensure_authority().unwrap();
         let names = [solid(&mut app, a), solid(&mut app, b)];
         (app, names)
     }
-    fn undos(a: &App) -> usize {
+    pub fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
     }
-    fn count(a: &App) -> usize {
+    pub fn count(a: &App) -> usize {
         a.scene.doc.objects.len()
     }
     /// Draws the curve that `words` make and gives its name.
-    fn drawn(a: &mut App, words: &str) -> String {
+    pub fn drawn(a: &mut App, words: &str) -> String {
         typed(a, words);
         a.scene.doc.objects.last().unwrap().id_string()
     }
-    fn said(a: &App, text: &str) -> bool {
+    pub fn said(a: &App, text: &str) -> bool {
         a.hud.cmd.transcript().iter().any(|l| l.contains(text))
     }
     fn bytes(g: &Geometry) -> Vec<u8> {
         let Geometry::Solid(s) = g else { panic!() };
         crate::exact::brep_bytes(s).unwrap()
     }
-    fn kinds(g: &Geometry) -> [u64; 11] {
+    pub fn kinds(g: &Geometry) -> [u64; 11] {
         crate::exact::inspect_brep(&bytes(g)).unwrap().kinds
     }
-    fn edges(g: &Geometry) -> u64 {
+    pub fn edges(g: &Geometry) -> u64 {
         crate::exact::inspect_brep(&bytes(g)).unwrap().edge_count
     }
-    fn area(g: &Geometry) -> f64 {
+    pub fn area(g: &Geometry) -> f64 {
         extern "C" {
             fn narwhal_geometry_core_mass_properties_v1(
                 input: *const u8,
@@ -680,7 +691,7 @@ mod app_tests {
         (foot, unit(n).unwrap())
     }
     /// The surfaces touch at `p` and have the same tangent plane there.
-    fn tangent(a: &Geometry, b: &Geometry, p: P3, tolerance: f64) {
+    pub fn tangent(a: &Geometry, b: &Geometry, p: P3, tolerance: f64) {
         let ((p1, n1), (p2, n2)) = (at(a, p), at(b, p));
         assert!(
             len(sub(p1, p)) < tolerance && len(sub(p2, p)) < tolerance,
