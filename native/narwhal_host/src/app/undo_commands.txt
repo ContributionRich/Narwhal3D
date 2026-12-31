@@ -80,6 +80,7 @@ edit Line;0.5,11,0;2.5,11,0 >> +Point1;ArrayCrvOnSrf;3,3,0;4,3,0;#*;#Sheet1;3
 edit +Line1;Mirror;0,0,0;0,1,0
 edit +Line1;ScaleNU;0,0,0;2;3;1
 edit +Line1 Box1;ScalePositions;0,0,0;2
+edit +Line1;ScaleByPlane;0,0,0;2;3;1
 edit +Line1;Shear;0,0,0;1,0,0;30
 edit +Point1;Flow;@-7,-9,0;@-5,-7,0
 edit +Line1 Line2 Curve1;Align;Bottom;0,0,0
@@ -158,6 +159,7 @@ edit +Circle1;AreaCentroid
 edit +Line1 Line2;Intersect
 edit +Circle1;Hatch;
 edit +Circle1;Hatch; >> +*;HatchScale;2
+edit Text;1,1,0;abc >> +*;ScaleTextHeight;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc
 edit Leader;0,0,0;1,1,0;2,1,0;;note
@@ -508,6 +510,7 @@ edit Ribbon;#Line1;Distance=1;-7,-8,0
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.5,-1.5,3;90
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3;;0.5,-2,3;2;
 view SetActiveViewport Top
+view NextViewport
 view SetMaximizedViewport Right
 exact SplitFace;@0,-2,3;0.5,-1.5,3
 view 4View >> SwapView;Top
@@ -539,6 +542,7 @@ view +Line1;MoveTargetToObjects
 view Shade
 view Turntable Revolutions=1
 view SelBox;-100,-100,0;100,100,0;50
+edit PointGrid;XPointCount=2;YPointCount=2;0,0,0;1,1,0
 view SelVolumeSphere;0,0,0;50
 exact-view +Box1;SelVolumeObject
 view Properties

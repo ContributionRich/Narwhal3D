@@ -1,4 +1,8 @@
-//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU, Shear
+//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU,
+//! ScaleByPlane (#1292: ScaleNU's steps in the axes of a chosen plane -- MEASURED help:
+//! Copy and Plane options, ActiveCPlane/WorldTop/WorldRight/WorldFront; 3Point, Object and
+//! FromView are not implemented yet and say so; OURS: a factor along the plane normal is
+//! asked last, Enter keeping 1), Shear
 //! ArrayCrv (rigid exact copies at equal arc-length stations along a path curve), Flow
 //! (`flow`) and Reparameterize (`reparam`).
 //!
@@ -119,7 +123,21 @@ pub(super) struct Session {
     /// ArrayCrvOnSrf: the reference point and the surface.
     reference: Option<P3>,
     surface: Option<hd::Id>,
+    /// ScaleByPlane: the Plane option (index into [`PLANES`]).
+    plane: usize,
 }
+
+/// ScaleByPlane's Plane values (MEASURED names); the last three are not implemented yet.
+const PLANES: [&str; 7] = [
+    "ActiveCPlane",
+    "WorldTop",
+    "WorldRight",
+    "WorldFront",
+    "3Point",
+    "Object",
+    "FromView",
+];
+const PLANES_DONE: usize = 4;
 
 impl Session {
     pub(super) fn new(kind: Kind) -> Self {
@@ -147,6 +165,8 @@ impl Session {
             flip: false,
             reference: None,
             surface: None,
+            // MEASURED: ActiveCPlane is listed first; OURS: the default.
+            plane: 0,
         }
     }
 
@@ -249,6 +269,14 @@ impl Session {
         if kind == Kind::ScaleNU {
             v.push(format!("WorldCoordinates={}", yn(self.world)));
         }
+        if kind == Kind::ScaleByPlane {
+            v.retain(|o| o.starts_with("Copy"));
+            if matches!(self.step, Step::Objects) {
+                return Vec::new();
+            }
+            v.push(format!("Plane={}", PLANES[self.plane]));
+            return v;
+        }
         v.push("SubCrv".into());
         if matches!(self.step, Step::Objects) {
             v.retain(|o| o == "SubCrv");
@@ -320,8 +348,19 @@ impl App {
             .expect("an affine command is running")
     }
 
-    /// The running command's frame axes: World, or the active CPlane's.
+    /// The running command's frame axes: World, or the active CPlane's (ScaleByPlane:
+    /// its Plane option's).
     fn xf_axes(&self, world: bool) -> [P3; 3] {
+        let s = self.crv_tool.as_ref().and_then(|r| r.xf.as_deref());
+        if let Some(s) = s.filter(|s| s.kind == Kind::ScaleByPlane) {
+            let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+            match s.plane {
+                1 => return [x, y, z],
+                2 => return [y, z, x],
+                3 => return [x, z, [0.0, -1.0, 0.0]],
+                _ => {}
+            }
+        }
         if world {
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         } else {
@@ -627,6 +666,31 @@ impl App {
         if opt == "SubCrv" {
             return self.curve_tool_say(format!("{name} SubCrv is not implemented yet"), false);
         }
+        if opt == "Plane" {
+            let s = self.xf();
+            let next = match value.as_deref() {
+                None => Some((s.plane + 1) % PLANES_DONE),
+                Some(v) => PLANES.iter().position(|p| p.eq_ignore_ascii_case(v)),
+            };
+            return match next {
+                Some(k) if k >= PLANES_DONE => self.curve_tool_say(
+                    format!("{name} Plane={} is not implemented yet", PLANES[k]),
+                    false,
+                ),
+                Some(k) => {
+                    s.plane = k;
+                    self.sync();
+                    quiet()
+                }
+                None => {
+                    let v = value.unwrap_or_default();
+                    self.curve_tool_say(
+                        format!("Plane: answer {}, not \"{v}\"", PLANES.join(", ")),
+                        false,
+                    )
+                }
+            };
+        }
         let s = self.xf();
         let slot = match opt {
             "Copy" => &mut s.copy,
@@ -650,15 +714,16 @@ impl App {
     fn xf_scale_nu(&mut self) -> Changed {
         let s = self.xf();
         let (origin, factors, world) = (s.origin, s.factors, s.world);
+        let name = s.kind.name();
         let axes = self.xf_axes(world);
         let Some(m) = xa::scale_nu(origin, axes, factors) else {
-            return self.curve_tool_end("ScaleNU: the scale is not valid".into(), false);
+            return self.curve_tool_end(format!("{name}: the scale is not valid"), false);
         };
         if factors == [1.0; 3] {
             return self
-                .curve_tool_end("ScaleNU: every factor is 1; nothing changed".into(), false);
+                .curve_tool_end(format!("{name}: every factor is 1; nothing changed"), false);
         }
-        self.xf_apply("ScaleNU", "Scaled", m)
+        self.xf_apply(name, "Scaled", m)
     }
 
     /// Shear by `angle` (radians) toward `normal x u`, `u` the reference direction.
@@ -944,6 +1009,86 @@ mod tests {
             .unwrap();
         a.scene.rebuild();
         a.sync();
+    }
+
+    /// ScaleByPlane (#1292): a unit box scaled 2, 3, 4 in the axes of world Front (x, z,
+    /// -y) has those bounds (and, exact, volume 24); one Undo restores it; Copy=Yes keeps
+    /// the input; the unimplemented planes are refused by name.
+    #[test]
+    fn scale_by_plane_box_in_the_plane_axes_one_undo_and_copy() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+        let o = ids(&a);
+        let n = undos(&a);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ScaleByPlane\n");
+        assert!(
+            said(&a, "Origin point ( Copy=No  Plane=ActiveCPlane ):"),
+            "{:?}",
+            a.prompts_seen
+        );
+        typed(&mut a, "Plane=3Point\n");
+        assert!(said(&a, "ScaleByPlane Plane=3Point is not implemented yet"));
+        typed(&mut a, "Plane=WorldFront\n0,0,0\n2\n3\n4\n");
+        assert!(
+            said(&a, "Scaled 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let b = bounds(&a, o[0]);
+        let want = [0.0, 0.0, 0.0, 2.0, 4.0, 3.0];
+        assert!(b.iter().zip(want).all(|(p, q)| near(*p, q)), "{b:?}");
+        #[cfg(feature = "exact")]
+        {
+            let v = summary(&a, o[0])["volume"].as_f64().unwrap();
+            assert!(near(v, 24.0), "volume {v}");
+        }
+        typed(&mut a, "Undo\n");
+        let b = bounds(&a, o[0]);
+        assert!(
+            near(b[3], 1.0) && near(b[4], 1.0) && near(b[5], 1.0),
+            "{b:?}"
+        );
+        // Copy=Yes: the input stays, a scaled copy is added.
+        typed(
+            &mut a,
+            "SelAll\nScaleByPlane\nCopy=Yes\nPlane=WorldTop\n0,0,0\n2\n2\n2\n",
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let b = bounds(&a, o[0]);
+        assert!(near(b[3], 1.0), "the input stays: {b:?}");
+        let copy = ids(&a)[1];
+        assert!(near(bounds(&a, copy)[5], 2.0));
+    }
+
+    /// ScaleByPlane: a unit circle scaled 2 along world Right's x (world y) and 3 along its
+    /// normal (world x) is an exact rational NURBS ellipse, semi-axes 3 and 2.
+    #[test]
+    fn scale_by_plane_circle_becomes_an_exact_ellipse() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let o = ids(&a);
+        typed(
+            &mut a,
+            "SelAll\nScaleByPlane\nPlane=WorldRight\n0,0,0\n2\n\n3\n",
+        );
+        assert!(
+            said(&a, "Scaled 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Curve(c) => {
+                assert!(c.rational, "an exact ellipse stays rational");
+                assert!(c.cvs.len() > 4, "not a polyline");
+            }
+            g => panic!("{g:?}"),
+        }
+        let b = bounds(&a, o[0]);
+        assert!(near(b[0], -3.0) && near(b[3], 3.0), "{b:?}");
+        assert!(near(b[1], -2.0) && near(b[4], 2.0), "{b:?}");
     }
 
     /// A box scaled 2, 3, 4 about the origin: exact bounds; one Undo record restores it.

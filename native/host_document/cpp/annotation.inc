@@ -235,6 +235,25 @@ uint8_t* nhd_dim_text_state(const uint8_t* bytes, size_t nb, size_t* size, char*
     return r;
 }
 
+// ScaleTextHeight (#1226): a text, leader or dimension with its own text height `height`
+// (> 0; the style's height clears nothing, it is set as the annotation's own). The
+// annotation plane, its points and text stay as they are.
+uint8_t* nhd_set_text_height_v1(const uint8_t* bytes, size_t nb, double text_height, double arrow_size, double height,
+                                size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (!(height > 0.0) || !std::isfinite(height)) throw std::runtime_error("a text height must be positive");
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        ON_Annotation* a = ON_Annotation::Cast(o.get());
+        if (!a) throw std::runtime_error("only a text, leader or dimension has a text height");
+        const ON_UUID sid = a->DimensionStyleId();
+        const ON_DimStyle style = nhd_parent_style(reinterpret_cast<const uint8_t*>(&sid), text_height, arrow_size);
+        a->SetTextHeight(&style, height);
+        r = nhd_give_annotation(*a, size);
+    });
+    return r;
+}
+
 // A hatch of closed, coplanar boundary curves (outer first) kept as exact 2D curves in
 // the hatch plane. plan: u32 count, then [u32 length, curve archive] each.
 uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const uint8_t* pattern16, double rotation,

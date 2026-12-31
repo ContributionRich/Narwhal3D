@@ -162,9 +162,15 @@ mod mesh_extract_cmds;
 // SelBox and SelVolumeSphere (#95): a child module, for the same reason.
 #[path = "select_volume.rs"]
 mod select_volume;
+// PointGrid (#1295): a child module, for the same reason.
+#[path = "point_grid.rs"]
+mod point_grid;
 // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): the same.
 #[path = "select_region.rs"]
 mod select_region;
+// ScaleTextHeight (#1226): the same.
+#[path = "scale_text_height.rs"]
+mod scale_text_height;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
@@ -230,6 +236,7 @@ pub(super) enum Kind {
     ScaleNU,
     /// ScalePositions (NEW, #94; `scale_positions`).
     ScalePositions,
+    ScaleByPlane,
     Shear,
     ArrayCrv,
     ArrayCrvOnSrf,
@@ -277,12 +284,14 @@ pub(super) enum Kind {
     MeshOutline,
     MeshTorus,
     SelBox,
+    PointGrid,
     SelVolumeSphere,
     SelRectangular,
     SelCircular,
     SelFence,
     Lasso,
     HatchScale,
+    ScaleTextHeight,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -363,6 +372,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Dir", Kind::Dir),
     ("ScaleNU", Kind::ScaleNU),
     ("ScalePositions", Kind::ScalePositions),
+    ("ScaleByPlane", Kind::ScaleByPlane),
     ("Shear", Kind::Shear),
     ("ArrayCrv", Kind::ArrayCrv),
     ("ArrayCrvOnSrf", Kind::ArrayCrvOnSrf),
@@ -413,12 +423,14 @@ const NAMES: &[(&str, Kind)] = &[
     ("MeshOutline", Kind::MeshOutline),
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
+    ("PointGrid", Kind::PointGrid),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
     ("SelRectangular", Kind::SelRectangular),
     ("SelCircular", Kind::SelCircular),
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
     ("HatchScale", Kind::HatchScale),
+    ("ScaleTextHeight", Kind::ScaleTextHeight),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -599,6 +611,8 @@ pub(super) struct Running {
     divide_creases: divide_creases::Session,
     /// The answers and options of SelBox and SelVolumeSphere.
     select_volume: select_volume::Session,
+    /// PointGrid's counts and rectangle.
+    point_grid: point_grid::Session,
     /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
     select_region: select_region::Session,
     chain: super::sel_chain::Options,
@@ -1137,6 +1151,7 @@ impl Kind {
             )],
             Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
+            Kind::PointGrid => r.point_grid.options(),
             k if k.is_region() => r.select_region.options(k),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
@@ -1329,9 +1344,12 @@ impl Kind {
             // NEW (OURS prompt, #1393).
             Kind::SelChain => "Select a curve of the chain:",
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
+            Kind::PointGrid => r.point_grid.prompt(),
             Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso => {
                 r.select_region.prompt(self)
             }
+            Kind::ScaleTextHeight if r.set.is_empty() => "Select text to scale:",
+            Kind::ScaleTextHeight => "Scale factor:",
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             // NEW (OURS prompts, #1213).
@@ -1447,6 +1465,7 @@ impl Kind {
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
             Kind::ScaleNU
+            | Kind::ScaleByPlane
             | Kind::Shear
             | Kind::ArrayCrv
             | Kind::ArrayCrvOnSrf
@@ -1555,6 +1574,7 @@ impl Kind {
         matches!(
             self,
             Kind::ScaleNU
+                | Kind::ScaleByPlane
                 | Kind::Shear
                 | Kind::ArrayCrv
                 | Kind::ArrayCrvOnSrf
@@ -1597,6 +1617,7 @@ impl Kind {
                 | Kind::RevCloud
                 | Kind::Face3D
                 | Kind::SelBox
+                | Kind::PointGrid
                 | Kind::SelVolumeSphere
         ) || self.is_region()
             || ((self.picks_on_curve()
@@ -1757,6 +1778,7 @@ impl App {
             mesh_torus: Default::default(),
             divide_creases: Default::default(),
             select_volume: select_volume::Session::new(kind),
+            point_grid: Default::default(),
             select_region: Default::default(),
             dev_loft: Default::default(),
             ribbon: Default::default(),
@@ -1881,6 +1903,10 @@ impl App {
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
             Kind::AddNgonsToMesh if !ids.is_empty() => return Some(self.mesh_ngons(&ids, true)),
             Kind::DeleteMeshNgons if !ids.is_empty() => return Some(self.mesh_ngons(&ids, false)),
+            Kind::ScaleTextHeight if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.scale_text_height_objects(ids));
+            }
             // No options: a preselection answers at once. The filters with values show
             // them first; Enter then takes the selection.
             Kind::ExtractDuplicateMeshFaces if !ids.is_empty() => {
@@ -2064,6 +2090,9 @@ impl App {
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
+            }
+            Some(r) if r.kind == Kind::PointGrid => {
+                r.point_grid.wires(cursor, self.select_volume_axes())
             }
             Some(r) if matches!(r.kind, Kind::SelBox | Kind::SelVolumeSphere) => {
                 r.select_volume.wires(cursor, self.select_volume_axes())
@@ -2415,6 +2444,7 @@ impl App {
                 self.points_recommit()
             }
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
+            Kind::PointGrid => self.point_grid_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
@@ -2618,6 +2648,7 @@ impl App {
             Kind::HatchScale => quiet(),
             Kind::AddNgonsToMesh => self.mesh_ngons(&ids, true),
             Kind::DeleteMeshNgons => self.mesh_ngons(&ids, false),
+            Kind::ScaleTextHeight => self.scale_text_height_objects(ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
@@ -2851,8 +2882,14 @@ impl App {
         if kind == Kind::DivideAlongCreases && r.first.is_some() {
             return self.divide_creases_input(&text);
         }
+        if kind == Kind::PointGrid {
+            return self.point_grid_input(&text);
+        }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
+        }
+        if kind == Kind::ScaleTextHeight && !r.set.is_empty() {
+            return self.scale_text_height_input(&text);
         }
         if kind == Kind::HatchScale {
             return self.hatch_scale_input(&text);
@@ -3058,6 +3095,10 @@ impl App {
                 self.points_recommit()
             }
             (Kind::SelBox | Kind::SelVolumeSphere, _) => self.select_volume_option(opt, value),
+            (Kind::PointGrid, _) => {
+                let opt = opt.to_string();
+                self.point_grid_option(&opt, value)
+            }
             (k, _) if k.is_region() => self.select_region_option(opt, value),
             (Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
