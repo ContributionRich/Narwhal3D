@@ -169,6 +169,7 @@ mod symmetry;
 mod tangent;
 mod tracecmd;
 mod var_srf;
+mod selection_filter;
 mod view_session;
 mod view_tools;
 mod viewcmds;
@@ -527,6 +528,8 @@ pub struct App {
     /// NEW (not in the Blender app): which sub-object kinds Ctrl+Shift may pick, as
     /// [vertex, edge, face] (`SubObjectFilter`). All on by default.
     pub part_kinds: [bool; 3],
+    /// SelectionFilter (#1741): the object types picks may select (`None`: all).
+    pub(crate) sel_type_filter: Option<u16>,
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
     /// Exact edge curves picked during a curve command, by synthetic name
@@ -1440,6 +1443,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // #1577-#1579 (`view_session`).
     "MoveTargetToObjects",
     "Turntable",
+    // #1741 (`selection_filter`).
+    "SelectionFilter",
     "Shade",
     "Lines",
     "EvaluatePt",
@@ -2000,6 +2005,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
+    "selectionfilter",
     "shade",
     "pointsoff",
     "pointson",
@@ -2706,6 +2712,7 @@ impl App {
             sel_rect_cmd: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
+            sel_type_filter: None,
             last_created: Vec::new(),
             gum_carry: None,
             prev_selection: Vec::new(),
@@ -6022,6 +6029,9 @@ impl App {
         if let Some(c) = self.view_session_command(line) {
             return c;
         }
+        if let Some(c) = self.selection_filter_command(line) {
+            return c;
+        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
@@ -7010,7 +7020,7 @@ impl App {
         } else {
             return None;
         };
-        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
         let facts = crate::select::facts(&self.scene.doc, &locked);
         let before = self.selection_names();
         let history = if command == sel::SELECT_LAST {
@@ -7082,7 +7092,7 @@ impl App {
                 .message("Color to select (R,G,B or R,G,B,A or #RRGGBB):");
             return changed;
         }
-        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
         let mut facts = crate::select::facts(&self.scene.doc, &locked);
         crate::select::add_color_facts(&mut facts, &self.scene.doc, &authority.doc);
         let before = self.selection_names();
@@ -7234,6 +7244,7 @@ impl App {
     fn select_names(&mut self, names: &[String]) {
         let mut v: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
             .filter(|&k| names.contains(&self.scene.doc.objects[k as usize].id_string()))
+            .filter(|&k| self.pick_admits(k as usize))
             .collect();
         v.sort_unstable();
         self.scene.selected = v;
@@ -7306,7 +7317,7 @@ impl App {
             return None;
         }
         let command = crate::select::command(&name)?;
-        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
         let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
             self.brep_airtight(id)
         });
@@ -7322,7 +7333,7 @@ impl App {
         hits: &[u128],
     ) -> Changed {
         use narwhal_command_core::selection as sel;
-        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
         let mut facts = crate::select::facts(&self.scene.doc, &locked);
         let mut caught = vec![false; facts.len()];
         for &hit in hits {
@@ -8474,6 +8485,7 @@ impl App {
             .objects
             .iter()
             .enumerate()
+            .filter(|&(k, _)| self.pick_admits(k))
             .filter(|(_, o)| !self.scene.doc.locked.contains(&o.id))
             .filter_map(|(k, o)| {
                 // A point object, or the nearest point of a point cloud.
@@ -8503,6 +8515,7 @@ impl App {
             self.scene.pick(x, y)
         };
         hit.map(|p| p.object).filter(|&k| {
+            self.pick_admits(k as usize) &&
             !self
                 .scene
                 .doc
@@ -8972,6 +8985,7 @@ impl App {
         let on = self.part_kinds;
         for o in &mut sc.objects {
             o.parts.retain(|p| on[p.kind as usize]);
+            o.locked |= !self.pick_admits(o.id as usize);
         }
         sc
     }
