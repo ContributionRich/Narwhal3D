@@ -2,6 +2,11 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **Patch:** picking curves or surface edges that lie exactly on each other no longer ends the program; each counts once.
+- **Conic SubCrv (native host, #38):** after `Tangent` or `Perpendicular`, `SubCrv` picks a curve and the start and end of a part of it; the conic then follows only that part, also where other curves cross it. The curve itself is only read and the conic stays one exact rational quadratic.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
@@ -63,7 +68,6 @@ Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 
 - **DirectionalLight:** asks for the target first, then the light's location.
 - **Make2D (native host):** the visible lines of surfaces, solids and polysurfaces as a flat drawing on the world XY plane, seen from the active parallel view or along the construction plane; hidden lines and tangent edges on request, the hidden ones on a layer of their own. Every edge keeps its exact projection; outlines of free-form surfaces are fitted and reported as approximate.
 - **TextObject:** makes a line of text into exact curves, planar surfaces or solids, from the built-in Ubuntu Light or a font file (#1751).
-- **Conic SubCrv (native host, #38):** after `Tangent` or `Perpendicular`, `SubCrv` picks a curve and the start and end of a part of it; the conic then follows only that part, also where other curves cross it. The curve itself is only read and the conic stays one exact rational quadratic.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).
