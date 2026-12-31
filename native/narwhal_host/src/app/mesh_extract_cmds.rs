@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! ExtractConnectedMeshFaces (#1665), ExtractDuplicateMeshFaces (#1666) and
+//! ExtractMeshFacesByArea / AspectRatio / DraftAngle / EdgeLength (#1667-#1670): which
+//! faces is `narwhal_pure_core::mesh_extract`'s; they become a new mesh as ExtractMeshFaces
+//! makes one (`take_mesh_faces`), ONE Undo step for every mesh.
+//!
+//! OURS: the defaults, the prompts, the option names' spelling and the messages. A value
+//! is typed as `Name=value`; values are kept until the program closes.
+use super::*;
+use narwhal_pure_core::coords_message::py_format_g;
+use narwhal_pure_core::mesh_extract;
+
+/// ExtractConnectedMeshFaces' options.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct Connected {
+    /// Degrees; 0 is any angle.
+    angle: f64,
+    delete_input: bool,
+}
+
+impl Default for Connected {
+    fn default() -> Self {
+        Self {
+            angle: 0.0,
+            delete_input: true,
+        }
+    }
+}
+
+impl Connected {
+    pub(super) fn options(&self) -> Vec<String> {
+        vec![
+            format!("AngleTolerance={}", py_format_g(self.angle)),
+            format!(
+                "DeleteInput={}",
+                if self.delete_input { "Yes" } else { "No" }
+            ),
+        ]
+    }
+
+    pub(super) fn set(&mut self, opt: &str, value: Option<String>) -> Result<(), String> {
+        const NAME: &str = "ExtractConnectedMeshFaces";
+        if opt == "DeleteInput" {
+            self.delete_input = yes(value, self.delete_input)
+                .ok_or_else(|| format!("{NAME}: DeleteInput must be Yes or No"))?;
+        } else {
+            self.angle = number(NAME, opt, value, 0.0, 180.0)?;
+        }
+        Ok(())
+    }
+}
+
+/// The values of the face commands, on the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct Options {
+    pub(super) connected: Connected,
+    min_area: f64,
+    max_area: f64,
+    aspect: f64,
+    /// `None`: the construction plane's Z.
+    pull: Option<P3>,
+    min_angle: f64,
+    max_angle: f64,
+    length: f64,
+    longer: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            connected: Connected::default(),
+            min_area: 0.0,
+            max_area: 1.0,
+            aspect: 10.0,
+            pull: None,
+            min_angle: -5.0,
+            max_angle: 5.0,
+            length: 1.0,
+            longer: false,
+        }
+    }
+}
+
+/// A number from `low` to `high` given as `opt=value`.
+fn number(
+    name: &str,
+    opt: &str,
+    value: Option<String>,
+    low: f64,
+    high: f64,
+) -> Result<f64, String> {
+    let Some(v) = value else {
+        return Err(format!("{name}: type {opt}=<number>"));
+    };
+    match v.parse::<f64>() {
+        Ok(x) if x.is_finite() && (low..=high).contains(&x) => Ok(x),
+        _ if high == f64::MAX => Err(format!("{name}: {opt} must be {low} or more")),
+        _ => Err(format!("{name}: {opt} must be {low} to {high}")),
+    }
+}
+
+/// A running face filter.
+pub(super) struct Session {
+    o: Options,
+    /// DraftAngle: the objects picked, while it asks for the pull direction.
+    pub(super) ids: Vec<hd::Id>,
+}
+
+impl Session {
+    pub(super) fn new(o: Options) -> Self {
+        Self { o, ids: Vec::new() }
+    }
+
+    pub(super) fn options(&self, kind: Kind) -> Vec<String> {
+        let o = &self.o;
+        let g = py_format_g;
+        match kind {
+            Kind::ExtractMeshFacesByArea => vec![
+                format!("MinimumArea={}", g(o.min_area)),
+                format!("MaximumArea={}", g(o.max_area)),
+            ],
+            Kind::ExtractMeshFacesByAspectRatio => vec![format!("AspectRatio={}", g(o.aspect))],
+            Kind::ExtractMeshFacesByDraftAngle => {
+                let mut v = vec![
+                    format!("MinAngle={}", g(o.min_angle)),
+                    format!("MaxAngle={}", g(o.max_angle)),
+                ];
+                if o.pull.is_some() {
+                    v.push("CPlaneZ".into());
+                }
+                v
+            }
+            Kind::ExtractMeshFacesByEdgeLength => vec![
+                format!("EdgeLength={}", g(o.length)),
+                format!("Mode={}", if o.longer { "Longer" } else { "Shorter" }),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn prompt(&self, kind: Kind, points: usize) -> &'static str {
+        match kind {
+            Kind::ExtractDuplicateMeshFaces => "Select meshes to extract duplicate faces from:",
+            Kind::ExtractMeshFacesByDraftAngle if !self.ids.is_empty() => {
+                match (points, self.o.pull) {
+                    (0, None) => "Start of pull direction. Press Enter for CPlane Z:",
+                    (0, Some(_)) => "Start of pull direction. Press Enter for the last one:",
+                    _ => "End of pull direction:",
+                }
+            }
+            _ => "Select meshes to extract faces from:",
+        }
+    }
+
+    fn set(&mut self, name: &str, opt: &str, value: Option<String>) -> Result<(), String> {
+        let o = &mut self.o;
+        match opt {
+            "MinimumArea" => o.min_area = number(name, opt, value, 0.0, f64::MAX)?,
+            "MaximumArea" => o.max_area = number(name, opt, value, 0.0, f64::MAX)?,
+            "AspectRatio" => o.aspect = number(name, opt, value, 1.0, f64::MAX)?,
+            "MinAngle" => o.min_angle = number(name, opt, value, -90.0, 90.0)?,
+            "MaxAngle" => o.max_angle = number(name, opt, value, -90.0, 90.0)?,
+            "CPlaneZ" => o.pull = None,
+            "EdgeLength" => o.length = number(name, opt, value, 0.0, f64::MAX)?,
+            _ => {
+                o.longer = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None => !o.longer,
+                    Some("shorter") => false,
+                    Some("longer") => true,
+                    _ => return Err(format!("{name}: Mode must be Shorter or Longer")),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl App {
+    pub(super) fn mesh_filter_option(&mut self, opt: &str, value: Option<String>) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let name = r.kind.name();
+        if let Err(e) = r.mx.set(name, opt, value) {
+            return self.curve_tool_say(e, false);
+        }
+        // Kept for the next run; Connected's are its own command's.
+        let connected = self.mesh_extract.connected;
+        self.mesh_extract = Options {
+            connected,
+            ..r.mx.o
+        };
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// The meshes are picked: DraftAngle asks for the direction, the others run.
+    pub(super) fn mesh_filter_objects(&mut self, ids: Vec<hd::Id>) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let draft = r.kind == Kind::ExtractMeshFacesByDraftAngle;
+        r.mx.ids = ids;
+        if draft && self.pickable_meshes().iter().any(|m| self.mx_picked(m.0)) {
+            self.ask_curve_tool();
+            return quiet();
+        }
+        self.extract_filtered_faces()
+    }
+
+    fn mx_picked(&self, id: hd::Id) -> bool {
+        self.crv_tool
+            .as_ref()
+            .is_some_and(|r| r.mx.ids.contains(&id))
+    }
+
+    /// DraftAngle: the pull direction from two points.
+    pub(super) fn draft_point(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let Some(&a) = r.points.first() else {
+            r.points.push(q);
+            self.ask_curve_tool();
+            return quiet();
+        };
+        let d = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+        if d == [0.0; 3] {
+            return self.curve_tool_say(
+                "ExtractMeshFacesByDraftAngle: the direction has no length".into(),
+                false,
+            );
+        }
+        r.mx.o.pull = Some(d);
+        self.mesh_extract.pull = Some(d);
+        self.extract_filtered_faces()
+    }
+
+    pub(super) fn extract_filtered_faces(&mut self) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let (kind, o, ids) = (r.kind, r.mx.o, r.mx.ids.clone());
+        let name = kind.name();
+        let tolerance = self.model_tolerance();
+        let [_, _, _, z] = self.scene.camera().cplane;
+        let pull = o.pull.unwrap_or(z);
+        let meshes: Vec<_> = self
+            .pickable_meshes()
+            .into_iter()
+            .filter(|(id, _, _)| ids.contains(id))
+            .collect();
+        let others = ids.len() - meshes.len();
+        let mut notes = Vec::new();
+        if others > 0 {
+            notes.push(format!(
+                "{name}: {others} object{} that {} not a mesh ignored",
+                if others == 1 { "" } else { "s" },
+                if others == 1 { "is" } else { "are" }
+            ));
+        }
+        if meshes.is_empty() {
+            notes.insert(0, format!("{name}: no mesh objects"));
+            return self.curve_tool_end(notes.join("\n"), false);
+        }
+        let picked: Vec<(hd::Id, Vec<usize>)> = meshes
+            .iter()
+            .map(|(id, v, f)| {
+                let take = match kind {
+                    Kind::ExtractDuplicateMeshFaces => mesh_extract::duplicates(v, f, tolerance),
+                    Kind::ExtractMeshFacesByArea => {
+                        mesh_extract::by_area(v, f, o.min_area, o.max_area)
+                    }
+                    Kind::ExtractMeshFacesByAspectRatio => {
+                        mesh_extract::by_aspect_ratio(v, f, o.aspect)
+                    }
+                    Kind::ExtractMeshFacesByDraftAngle => {
+                        mesh_extract::by_draft_angle(v, f, pull, o.min_angle, o.max_angle)
+                    }
+                    _ => mesh_extract::by_edge_length(v, f, o.length, o.longer),
+                };
+                (*id, take)
+            })
+            .filter(|(_, take)| !take.is_empty())
+            .collect();
+        if picked.is_empty() {
+            let none = if kind == Kind::ExtractDuplicateMeshFaces {
+                "no duplicate faces"
+            } else {
+                "no faces match"
+            };
+            notes.insert(0, format!("{name}: {none}"));
+            return self.curve_tool_end(notes.join("\n"), false);
+        }
+        self.take_mesh_faces(name, &picked, false, notes)
+    }
+
+    /// ExtractConnectedMeshFaces: the face clicked and all it connects to.
+    pub(super) fn extract_connected_faces(&mut self, id: hd::Id, face: usize) -> Changed {
+        let o = self.mesh_session().connected;
+        let Some((_, v, f)) = self.pickable_meshes().into_iter().find(|m| m.0 == id) else {
+            return quiet();
+        };
+        let take = mesh_extract::connected(&v, &f, face, o.angle);
+        self.take_mesh_faces(
+            "ExtractConnectedMeshFaces",
+            &[(id, take)],
+            !o.delete_input,
+            Vec::new(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "mesh_extract_tests.rs"]
+mod tests;

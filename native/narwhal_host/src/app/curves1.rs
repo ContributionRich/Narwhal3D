@@ -130,6 +130,9 @@ mod extract_mesh_edges;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
+// ExtractConnectedMeshFaces and ExtractMeshFacesBy... (#1665-#1670): the same.
+#[path = "mesh_extract_cmds.rs"]
+mod mesh_extract_cmds;
 // SelBox and SelVolumeSphere (#95): a child module, for the same reason.
 #[path = "select_volume.rs"]
 mod select_volume;
@@ -153,6 +156,7 @@ mod mesh_on_split;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
+pub(super) use mesh_extract_cmds::Options as MeshExtractOptions;
 use narwhal_host_document as hd;
 use narwhal_pure_core::nearest::Nurbs;
 
@@ -255,6 +259,13 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
     PolylineOnMesh,
     MeshSplit,
+    ExtractConnectedMeshFaces,
+    DeleteMeshFaces,
+    ExtractDuplicateMeshFaces,
+    ExtractMeshFacesByArea,
+    ExtractMeshFacesByAspectRatio,
+    ExtractMeshFacesByDraftAngle,
+    ExtractMeshFacesByEdgeLength,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -355,6 +366,22 @@ const NAMES: &[(&str, Kind)] = &[
     ("ExtendCrvOnSrf", Kind::ExtendCrvOnSrf),
     ("PolylineOnMesh", Kind::PolylineOnMesh),
     ("MeshSplit", Kind::MeshSplit),
+    ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
+    ("DeleteMeshFaces", Kind::DeleteMeshFaces),
+    ("ExtractDuplicateMeshFaces", Kind::ExtractDuplicateMeshFaces),
+    ("ExtractMeshFacesByArea", Kind::ExtractMeshFacesByArea),
+    (
+        "ExtractMeshFacesByAspectRatio",
+        Kind::ExtractMeshFacesByAspectRatio,
+    ),
+    (
+        "ExtractMeshFacesByDraftAngle",
+        Kind::ExtractMeshFacesByDraftAngle,
+    ),
+    (
+        "ExtractMeshFacesByEdgeLength",
+        Kind::ExtractMeshFacesByEdgeLength,
+    ),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -423,6 +450,8 @@ pub(super) struct Running {
     align_world: bool,
     /// The mesh-part commands' session (`meshpick`).
     mesh: Option<Box<meshpick::Session>>,
+    /// The face filters' options and picked meshes.
+    mx: mesh_extract_cmds::Session,
     /// MoveUVN's direction.
     uvn: move_uvn::Session,
     /// SetPt's options and control points.
@@ -974,6 +1003,7 @@ impl Kind {
             Kind::TiltView => tilt_view::options(r),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
+            k if k.is_face_filter() => r.mx.options(k),
             Kind::ShowEnds => r.show_ends.options(),
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::MeshFromPoints => r.mesh_from_points.options(),
@@ -1157,6 +1187,12 @@ impl Kind {
                 "Distance to adjust. Press Enter to align the vertices:"
             }
             Kind::AlignVertices => "Select meshes to align vertices of:",
+            // OURS prompts (#1666-#1670).
+            Kind::ExtractDuplicateMeshFaces
+            | Kind::ExtractMeshFacesByArea
+            | Kind::ExtractMeshFacesByAspectRatio
+            | Kind::ExtractMeshFacesByDraftAngle
+            | Kind::ExtractMeshFacesByEdgeLength => r.mx.prompt(r.kind, r.points.len()),
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
             // OURS prompts (#1457).
@@ -1238,6 +1274,8 @@ impl Kind {
             | Kind::FillMeshHole
             | Kind::SplitMeshEdge
             | Kind::DeleteFaces
+            | Kind::DeleteMeshFaces
+            | Kind::ExtractConnectedMeshFaces
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
@@ -1276,8 +1314,21 @@ impl Kind {
                 | Kind::FillMeshHole
                 | Kind::SplitMeshEdge
                 | Kind::DeleteFaces
+                | Kind::DeleteMeshFaces
+                | Kind::ExtractConnectedMeshFaces
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
+        )
+    }
+    /// The commands that take faces of whole meshes (`mesh_extract_cmds`).
+    fn is_face_filter(self) -> bool {
+        matches!(
+            self,
+            Kind::ExtractDuplicateMeshFaces
+                | Kind::ExtractMeshFacesByArea
+                | Kind::ExtractMeshFacesByAspectRatio
+                | Kind::ExtractMeshFacesByDraftAngle
+                | Kind::ExtractMeshFacesByEdgeLength
         )
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
@@ -1352,6 +1403,7 @@ impl Kind {
             || (self == Kind::OffsetMultiple && r.offsets.wants_side())
             || (matches!(self, Kind::Bend | Kind::Taper | Kind::Stretch) && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
+            || (self == Kind::ExtractMeshFacesByDraftAngle && !r.mx.ids.is_empty())
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
@@ -1460,9 +1512,12 @@ impl App {
                 .then(|| Box::new(xform_cmds::Session::new(kind))),
             align_mode: None,
             align_world: false,
-            mesh: kind
-                .is_mesh_pick()
-                .then(|| Box::new(meshpick::Session::new(kind))),
+            mesh: kind.is_mesh_pick().then(|| {
+                let mut s = meshpick::Session::new(kind);
+                s.connected = self.mesh_extract.connected;
+                Box::new(s)
+            }),
+            mx: mesh_extract_cmds::Session::new(self.mesh_extract),
             grid: Default::default(),
             uvn: Default::default(),
             set_pt: Default::default(),
@@ -1585,6 +1640,12 @@ impl App {
                 return Some(self.extend_srf_object(&ids));
             }
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
+            // No options: a preselection answers at once. The filters with values show
+            // them first; Enter then takes the selection.
+            Kind::ExtractDuplicateMeshFaces if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.mesh_filter_objects(ids));
+            }
             Kind::ExtractMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_mesh_edges(&ids))
             }
@@ -2220,6 +2281,7 @@ impl App {
             Kind::Taper => self.taper_point(q),
             Kind::OffsetMultiple => self.offsets_side(q),
             Kind::Stretch => self.stretch_point(q),
+            Kind::ExtractMeshFacesByDraftAngle => self.draft_point(q),
             _ => quiet(),
         }
     }
@@ -2247,6 +2309,7 @@ impl App {
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
+            k if k.is_face_filter() => self.mesh_filter_objects(ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
             Kind::MeshPolyline => self.mesh_polylines(&ids),
             Kind::MeshFromPoints => {
@@ -2513,6 +2576,7 @@ impl App {
                     let z = self.scene.camera().cplane[3];
                     self.curve_tool_point([o[0] + z[0], o[1] + z[1], o[2] + z[2]])
                 }
+                Kind::ExtractMeshFacesByDraftAngle => self.extract_filtered_faces(),
                 Kind::SrfPtGrid | Kind::SrfControlPtGrid => {
                     let missing =
                         format!("{}: the grid is not complete (Esc cancels)", kind.name());
@@ -2613,6 +2677,7 @@ impl App {
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
+            (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::DivideAlongCreases, _) => self.divide_creases_option(opt, value),
             (Kind::Points, "Undo") => {
