@@ -73,3 +73,51 @@ fn a_place_per_vertex_is_needed_and_must_be_a_number() {
     to[1][2] = f64::NAN;
     assert!(doc.mesh_archive_with_vertices(id, &to).is_err());
 }
+
+/// Far from the origin a float cannot hold a typed place (floats are 1/16 apart near 1e6):
+/// the stored mesh keeps double-precision vertices (ON_Mesh::m_dV, RhinoCommon's
+/// MeshVertexList.UseDoublePrecisionVertices) through a move, save and reopen.
+#[test]
+fn far_vertices_keep_double_precision_through_a_move_save_and_reopen() {
+    if !require_opennurbs() {
+        return;
+    }
+    let far: Vec<[f64; 3]> = POINTS
+        .iter()
+        .map(|p| [1e6 + 0.1 + p[0], -2e6 + 0.3 + p[1], 1e6 + 0.7])
+        .collect();
+    assert!(far.iter().flatten().any(|&c| f64::from(c as f32) != c));
+    let (doc, id) = with(build::mesh(&far, &FACES).unwrap());
+    assert_eq!(doc.mesh_faces(id).unwrap(), (far.clone(), FACES.to_vec()));
+
+    // A move of 0.25 in x, as openNURBS transforms a mesh.
+    let mut m = [0.0; 16];
+    (m[0], m[5], m[10], m[15], m[3]) = (1.0, 1.0, 1.0, 1.0, 0.25);
+    let (mut doc, id) = with(build::transformed(&doc.geometry_archive(id).unwrap(), &m).unwrap());
+    let moved: Vec<[f64; 3]> = far.iter().map(|p| [p[0] + 0.25, p[1], p[2]]).collect();
+    let (got, _) = doc.mesh_faces(id).unwrap();
+    for (g, w) in got.iter().zip(&moved) {
+        for k in 0..3 {
+            assert!((g[k] - w[k]).abs() <= 1e-9, "{g:?} {w:?}");
+        }
+    }
+
+    let dir = common::Scratch::new("mesh-dv");
+    for name in ["far.3dm", "far.narwhal"] {
+        let path = dir.file(name);
+        let back = if name.ends_with("3dm") {
+            doc.save_3dm(&path).unwrap();
+            Document::open_3dm(&path).unwrap()
+        } else {
+            doc.save_narwhal(&path).unwrap();
+            Document::open_narwhal(&path).unwrap()
+        };
+        let ids: Vec<Id> = back.object_ids().to_vec();
+        assert_eq!(ids.len(), 1, "{name}");
+        assert_eq!(
+            back.mesh_faces(ids[0]).unwrap(),
+            (got.clone(), FACES.to_vec()),
+            "{name}"
+        );
+    }
+}

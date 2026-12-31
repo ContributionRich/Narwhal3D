@@ -165,8 +165,7 @@ mod tests {
         // No vertex inside the hole; the ones near it lie on the circle.
         for p in v {
             let r = ((p[0] - 5.0).powi(2) + (p[1] - 5.0).powi(2)).sqrt();
-            // Single-precision vertices, as the document stores them.
-            assert!(r > 3.0 - 1e-6, "{p:?} is in the hole");
+            assert!(r > 3.0 - 1e-9, "{p:?} is in the hole");
         }
         let on_circle = v
             .iter()
