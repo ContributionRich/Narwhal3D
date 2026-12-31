@@ -16,6 +16,7 @@
 //! RebuildUV and SetSurfaceTangent; the deviation RebuildUV reports is measured at the same
 //! (u, v) on both surfaces on a 41 x 41 grid (an upper bound of the distance between them).
 use crate::nearest::Nurbs;
+use narwhal_detmath::DetMath;
 
 /// A NURBS surface as the host stores it.
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +130,8 @@ pub fn same_parameter_deviation(a: &Srf, b: &Srf) -> Option<f64> {
         for j in 0..=40 {
             let v = v0 + (v1 - v0) * f64::from(j) / 40.0;
             let (p, q) = (a.point(u, v)?, b.point(u, v)?);
-            let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+            let d =
+                ((p[0] - q[0]).dpowi(2) + (p[1] - q[1]).dpowi(2) + (p[2] - q[2]).dpowi(2)).sqrt();
             worst = worst.max(d);
         }
     }
@@ -344,7 +346,7 @@ pub fn set_edge_tangent(s: &Srf, edge: Edge, direction: P3) -> Result<Srf, Strin
                 .into(),
         );
     }
-    let len = (direction[0].powi(2) + direction[1].powi(2) + direction[2].powi(2)).sqrt();
+    let len = (direction[0].dpowi(2) + direction[1].dpowi(2) + direction[2].dpowi(2)).sqrt();
     if !(len.is_finite() && len > 1e-12) {
         return Err("the direction has no length".into());
     }
@@ -373,7 +375,7 @@ pub fn set_edge_tangent(s: &Srf, edge: Edge, direction: P3) -> Result<Srf, Strin
         let pe = s.cv(e.0, e.1);
         let ps = s.cv(second.0, second.1);
         let l =
-            ((ps[0] - pe[0]).powi(2) + (ps[1] - pe[1]).powi(2) + (ps[2] - pe[2]).powi(2)).sqrt();
+            ((ps[0] - pe[0]).dpowi(2) + (ps[1] - pe[1]).dpowi(2) + (ps[2] - pe[2]).dpowi(2)).sqrt();
         if l <= 1e-12 {
             return Err("has a collapsed control row at that edge -- not implemented yet".into());
         }
@@ -488,7 +490,7 @@ mod tests {
     fn fit_bumpy_within_tolerance_with_fewer_points() {
         let s = grid(10, 10, |i, j| {
             let (x, y) = (i as f64 / 9.0, j as f64 / 9.0);
-            (3.0 * x).sin() * (2.0 * y).cos()
+            (3.0 * x).dsin() * (2.0 * y).dcos()
         });
         let f = fit_surface(&s, 0.01, [None, None]).unwrap();
         assert!(f.deviation <= 0.01, "{}", f.deviation);
@@ -511,7 +513,7 @@ mod tests {
         ];
         (c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
             .sqrt()
-            .atan2(d)
+            .datan2(d)
             .to_degrees()
     }
 
