@@ -55,6 +55,9 @@ pub(super) const NAMES: &[&str] = &[
     "ExtrudeCrvAlongCrv",
     "FilletSrf",
     "ChamferSrf",
+    "VariableFilletSrf",
+    "VariableChamferSrf",
+    "VariableOffsetSrf",
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
@@ -107,7 +110,7 @@ fn picks_then_runs(name: &str) -> bool {
 
 /// FilletSrf / ChamferSrf (`srf_fillet`): pick two surfaces with their side points.
 fn srf_cmd(name: &str) -> bool {
-    matches!(name, "FilletSrf" | "ChamferSrf")
+    matches!(name, "FilletSrf" | "ChamferSrf") || super::var_srf::is_var(name)
 }
 
 /// A coincidence / collinearity tolerance (model units, and for unit vectors).
@@ -2713,6 +2716,9 @@ impl App {
             "ArrayHolePolar" => HostCmd::ArrayHolePolar,
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
+            "VariableFilletSrf" => HostCmd::VariableFilletSrf,
+            "VariableChamferSrf" => HostCmd::VariableChamferSrf,
+            "VariableOffsetSrf" => HostCmd::VariableOffsetSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,
             "Patch" => HostCmd::Patch,
             "ExtrudeCrvAlongCrv" => HostCmd::ExtrudeCrvAlongCrv,

@@ -71,6 +71,9 @@ pub(super) enum HostCmd {
     DirFlip,
     FilletSrf,
     ChamferSrf,
+    VariableFilletSrf,
+    VariableChamferSrf,
+    VariableOffsetSrf,
     NetworkSrf,
     Patch,
     /// DupFaceBorder, UntrimAll, UntrimHoles, MergeAllCoplanarFaces (`facecmds`).
@@ -97,6 +100,9 @@ impl HostCmd {
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::ChamferSrf => "ChamferSrf",
+            HostCmd::VariableFilletSrf => "VariableFilletSrf",
+            HostCmd::VariableChamferSrf => "VariableChamferSrf",
+            HostCmd::VariableOffsetSrf => "VariableOffsetSrf",
             HostCmd::NetworkSrf => "NetworkSrf",
             HostCmd::Patch => "Patch",
             HostCmd::FaceEdit(k) => k.name(),
@@ -625,6 +631,9 @@ impl App {
             | HostCmd::ArrayHolePolar
             | HostCmd::FilletSrf
             | HostCmd::ChamferSrf
+            | HostCmd::VariableFilletSrf
+            | HostCmd::VariableChamferSrf
+            | HostCmd::VariableOffsetSrf
             | HostCmd::NetworkSrf
             | HostCmd::Patch
             | HostCmd::ExtrudeCrvAlongCrv => self.shapec_finish(msg),
@@ -659,6 +668,9 @@ impl App {
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::ChamferSrf
+                | HostCmd::VariableFilletSrf
+                | HostCmd::VariableChamferSrf
+                | HostCmd::VariableOffsetSrf
                 | HostCmd::NetworkSrf
                 | HostCmd::Patch
                 | HostCmd::ExtrudeCrvAlongCrv,
@@ -674,6 +686,9 @@ impl App {
                 | HostCmd::ArrayHolePolar
                 | HostCmd::FilletSrf
                 | HostCmd::ChamferSrf
+                | HostCmd::VariableFilletSrf
+                | HostCmd::VariableChamferSrf
+                | HostCmd::VariableOffsetSrf
                 | HostCmd::NetworkSrf
                 | HostCmd::Patch
                 | HostCmd::ExtrudeCrvAlongCrv,

@@ -1923,6 +1923,142 @@ pub fn surface_fillet(
     }
     Ok(parts)
 }
+/// VariableFilletSrf (#1716): as [`surface_fillet`] with an EVOLVING radius -- `radii`
+/// (2 or more) evenly spaced along the one shared edge, the first at the end nearer the
+/// first pick (geometry_core `surface_fillet_variable_v1`). Like FilletSrf (#1588) between two one-face surfaces of any kind (geometry_core
+/// `surface_fillet_v1`: OCCT General Fuse + rolling-ball `BRepFilletAPI_MakeFillet`), each
+/// kept on the side of its pick. The parts as BinTools: Join `[polysurface]`, Trim
+/// `[first trimmed, second trimmed, fillet]`, else `[fillet]`. Refusals are named.
+#[cfg(feature = "exact")]
+pub fn surface_fillet_variable(
+    a: &[u8],
+    b: &[u8],
+    picks: [P3; 2],
+    radii: &[f64],
+    trim: bool,
+    join: bool,
+) -> Result<Vec<Vec<u8>>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_surface_fillet_variable_v1(
+            a: *const u8,
+            a_length: usize,
+            b: *const u8,
+            b_length: usize,
+            picks: *const f64,
+            radii: *const f64,
+            count: usize,
+            flags: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            reason: *mut i32,
+        ) -> i64;
+        fn narwhal_geometry_core_compound_part_v1(
+            input: *const u8,
+            length: usize,
+            index: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+    let p = [
+        picks[0][0],
+        picks[0][1],
+        picks[0][2],
+        picks[1][0],
+        picks[1][1],
+        picks[1][2],
+    ];
+    let flags = u32::from(trim) | (u32::from(join) << 1);
+    // geometry_core's current BinTools format (host_document `DEFAULT_BINTOOLS_FORMAT`).
+    let format = 4;
+    let mut reason = 0i32;
+    let call = |o: *mut u8, c: usize, reason: &mut i32| unsafe {
+        narwhal_geometry_core_surface_fillet_variable_v1(
+            a.as_ptr(),
+            a.len(),
+            b.as_ptr(),
+            b.len(),
+            p.as_ptr(),
+            radii.as_ptr(),
+            radii.len(),
+            flags,
+            format,
+            o,
+            c,
+            reason,
+        )
+    };
+    let refused = |status: i64, reason: i32| -> String {
+        match (status, reason) {
+            (-7, 11) => "the first pick is not a single surface (polysurfaces are not \
+                         implemented yet)"
+                .into(),
+            (-7, 12) => "the second pick is not a single surface (polysurfaces are not \
+                         implemented yet)"
+                .into(),
+            (-7, 3) => "the surfaces do not meet (filleting surfaces that do not \
+                        intersect is not implemented yet)"
+                .into(),
+            (-7, 13) => "Extend on this kind of surface is not implemented yet".into(),
+            (-7, 14) => "the extended fillet could not cut the shorter surface back".into(),
+            (-7, 5 | 7 | 8) => {
+                "OCCT could not build a valid exact fillet for these surfaces".into()
+            }
+            (-7, 15) => "the surfaces meet along more than one edge (a variable fillet \
+                         over several edges is not implemented yet)"
+                .into(),
+            (-7, 16) => "Extend with a variable radius is not implemented yet".into(),
+            (-7, _) => "a radius is too large for the corner, or the surfaces are tangent".into(),
+            (-1, _) => "every radius must be a positive number".into(),
+            (s, _) => format!("the exact fillet failed ({s})"),
+        }
+    };
+    let n = call(std::ptr::null_mut(), 0, &mut reason);
+    if n < 0 {
+        return Err(refused(n, reason));
+    }
+    let mut out = vec![0u8; n as usize];
+    let m = call(out.as_mut_ptr(), out.len(), &mut reason);
+    if m < 0 {
+        return Err(refused(m, reason));
+    }
+    out.truncate(m as usize);
+    let mut parts = Vec::new();
+    for index in 0u32.. {
+        let part = |o: *mut u8, c: usize| unsafe {
+            narwhal_geometry_core_compound_part_v1(out.as_ptr(), out.len(), index, format, o, c)
+        };
+        let n = part(std::ptr::null_mut(), 0);
+        if n == -7 {
+            break;
+        }
+        if n < 0 {
+            return Err(format!("the exact fillet's part {index} failed ({n})"));
+        }
+        let mut bytes = vec![0u8; n as usize];
+        let m = part(bytes.as_mut_ptr(), bytes.len());
+        if m < 0 {
+            return Err(format!("the exact fillet's part {index} failed ({m})"));
+        }
+        bytes.truncate(m as usize);
+        parts.push(bytes);
+    }
+    Ok(parts)
+}
+#[cfg(not(feature = "exact"))]
+pub fn surface_fillet_variable(
+    _: &[u8],
+    _: &[u8],
+    _: [P3; 2],
+    _: &[f64],
+    _: bool,
+    _: bool,
+) -> Result<Vec<Vec<u8>>, String> {
+    Err("VariableFilletSrf needs the exact (OCCT) build of the native host".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn surface_fillet(
     _: &[u8],

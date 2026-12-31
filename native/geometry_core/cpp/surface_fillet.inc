@@ -85,8 +85,14 @@ struct FilletRun {
   std::vector<TopoDS_Edge> spine;  // the shared (intersection) edges the ball rolled along
 };
 
+// `radii` (count >= 1): one value is a constant-radius fillet; two or more are the radii
+// of an EVOLVING fillet (VariableFilletSrf, #1716) at evenly spaced points along the one
+// shared edge, the first at the end nearer the first pick (ChFi3d's radius law; the blend
+// stays exact to OCCT tolerance, never facets). A variable fillet over more than one
+// shared edge is refused (15).
 FilletRun fillet_run(const TopoDS_Face& fa, const TopoDS_Face& fb, const double* picks,
-                     const double radius) {
+                     const double* radii, const std::size_t count) {
+  const double radius = radii[0];
   BRepAlgoAPI_BuilderAlgo fuse;
   TopTools_ListOfShape arguments;
   arguments.Append(fa);
@@ -109,7 +115,33 @@ FilletRun fillet_run(const TopoDS_Face& fa, const TopoDS_Face& fb, const double*
   builder.Add(shell, ka);
   builder.Add(shell, kb);
   BRepFilletAPI_MakeFillet fillet(shell);
-  for (const auto& edge : shared) fillet.Add(radius, edge);
+  if (count == 1) {
+    for (const auto& edge : shared) fillet.Add(radius, edge);
+  } else {
+    if (shared.size() != 1) throw SurfaceFilletRefusal{15};
+    const TopoDS_Edge& edge = shared[0];
+    fillet.Add(edge);
+    // The spine runs along the edge's own parameter; the first radius goes at the end
+    // nearer the first pick.
+    BRepAdaptor_Curve along(edge);
+    const gp_Pnt pick(picks[0], picks[1], picks[2]);
+    const bool reversed = along.Value(along.LastParameter()).Distance(pick) <
+                          along.Value(along.FirstParameter()).Distance(pick);
+    const bool flipped = reversed;
+    TColgp_Array1OfPnt2d law(1, static_cast<int>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+      const double u = static_cast<double>(i) / static_cast<double>(count - 1);
+      law(static_cast<int>(i) + 1) = gp_Pnt2d(flipped ? 1.0 - u : u, radii[i]);
+    }
+    if (flipped) {  // the law's parameters must increase
+      for (int i = 1, j = static_cast<int>(count); i < j; ++i, --j) {
+        const gp_Pnt2d t = law(i);
+        law(i) = law(j);
+        law(j) = t;
+      }
+    }
+    fillet.SetRadius(law, 1, 1);
+  }
   fillet.Build();
   if (!fillet.IsDone()) throw SurfaceFilletRefusal{6};
   FilletRun run;
@@ -335,15 +367,24 @@ std::vector<TopoDS_Face> fillet_clip(const std::vector<TopoDS_Face>& made,
 }
 }  // namespace
 
-extern "C" std::int32_t narwhal_occt_adapter_surface_fillet(
+namespace {
+std::int32_t surface_fillet_run(
     const std::uint8_t* a, std::size_t a_length, const std::uint8_t* b, std::size_t b_length,
-    const double* picks, double radius, std::uint32_t flags, std::uint32_t format,
-    std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    const double* picks, const double* radii, std::size_t count, std::uint32_t flags,
+    std::uint32_t format, std::uint8_t* output, std::size_t capacity, std::size_t* required,
     std::int32_t* reason) noexcept {
   if (a == nullptr || a_length == 0 || b == nullptr || b_length == 0 || picks == nullptr ||
-      required == nullptr || reason == nullptr || !(radius > 0.0) ||
+      required == nullptr || reason == nullptr || radii == nullptr || count == 0 ||
       (capacity != 0 && output == nullptr))
     return kInvalidArgument;
+  for (std::size_t i = 0; i < count; ++i)
+    if (!(radii[i] > 0.0)) return kInvalidArgument;
+  // A variable fillet with Extend is not implemented yet (16).
+  if (count > 1 && (flags & 4u) != 0) {
+    *reason = 16;
+    return kPolicyRefused;
+  }
+  const double radius = *std::max_element(radii, radii + count);
   *required = 0;
   *reason = 0;
   const bool trim = (flags & 1u) != 0, join = (flags & 2u) != 0, extend = (flags & 4u) != 0;
@@ -355,7 +396,7 @@ extern "C" std::int32_t narwhal_occt_adapter_surface_fillet(
     FilletRun run;
     bool sew = false;
     if (!extend) {
-      run = fillet_run(fa, fb, picks, radius);
+      run = fillet_run(fa, fb, picks, radii, count);
     } else {
       // Both inputs enlarged within their own surfaces, so each crosses the other fully
       // and the ball rolls past both ends; the blend is then cut to the span of the
@@ -382,7 +423,7 @@ extern "C" std::int32_t narwhal_occt_adapter_surface_fillet(
         if (faces.Extent() != 1) throw SurfaceFilletRefusal{13};
         return TopoDS::Face(faces(1));
       };
-      run = fillet_run(clipped(fa), clipped(fb), picks, radius);
+      run = fillet_run(clipped(fa), clipped(fb), picks, radii, count);
       std::vector<Coverage> ca, cb;
       double la = 0.0, lb = 0.0;
       for (const auto& e : run.spine) {
@@ -433,4 +474,25 @@ extern "C" std::int32_t narwhal_occt_adapter_surface_fillet(
   } catch (const std::invalid_argument&) { return kMalformedBrep;
   } catch (const Standard_Failure&) { *reason = 4; return kPolicyRefused;
   } catch (...) { return kUnexpectedFailure; }
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_surface_fillet(
+    const std::uint8_t* a, std::size_t a_length, const std::uint8_t* b, std::size_t b_length,
+    const double* picks, double radius, std::uint32_t flags, std::uint32_t format,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    std::int32_t* reason) noexcept {
+  return surface_fillet_run(a, a_length, b, b_length, picks, &radius, 1, flags, format,
+                            output, capacity, required, reason);
+}
+
+// VariableFilletSrf (#1716): `radii` (count >= 2) along the one shared edge, see fillet_run.
+extern "C" std::int32_t narwhal_occt_adapter_surface_fillet_variable(
+    const std::uint8_t* a, std::size_t a_length, const std::uint8_t* b, std::size_t b_length,
+    const double* picks, const double* radii, std::size_t count, std::uint32_t flags,
+    std::uint32_t format, std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    std::int32_t* reason) noexcept {
+  if (count < 2) return kInvalidArgument;
+  return surface_fillet_run(a, a_length, b, b_length, picks, radii, count, flags, format,
+                            output, capacity, required, reason);
 }

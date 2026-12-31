@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **VariableFilletSrf:** an exact rolling-ball fillet between two surfaces whose radius varies along the edge (`Radii=r1,r2,...`), with TrimAndJoin to trim the surfaces or join them with the fillet into one polysurface (#1716).
+- **VariableChamferSrf:** an exact ruled chamfer between two planar surfaces whose distance from the edge varies from one end to the other, trimming both surfaces (#1717).
+- **VariableOffsetSrf:** offset a four-cornered planar surface by a different distance at each corner into one exact NURBS surface; the corner offsets are measured and reported (#1718).
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).

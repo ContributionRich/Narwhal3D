@@ -158,6 +158,7 @@ mod step_geom;
 mod symmetry;
 mod tangent;
 mod tracecmd;
+mod var_srf;
 mod view_session;
 mod view_tools;
 mod viewcmds;
@@ -1233,6 +1234,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowDir",
     "FilletSrf",
     "ChamferSrf",
+    // VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf (#1716-#1718): `var_srf`.
+    "VariableFilletSrf",
+    "VariableChamferSrf",
+    "VariableOffsetSrf",
     "NetworkSrf",
     "Patch",
     "ExtrudeCrvAlongCrv",
@@ -1711,6 +1716,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "movehole",
     "filletsrf",
     "chamfersrf",
+    "variablefilletsrf",
+    "variablechamfersrf",
+    "variableoffsetsrf",
     "networksrf",
     "extrudecrvalongcrv",
     "copyhole",
