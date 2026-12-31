@@ -57,7 +57,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **ApplyCrv (native host):** curves and points of the world XY plane are put onto an untrimmed surface: the rectangle that CreateUVCrv drew, or else the rectangle around the selection, stands for the whole surface. The curves on the surface are exact where their degree stays at 9 or below, else fitted within the tolerance and called approximate; the largest deviation is measured either way. What lies outside the surface is cut off. The inputs stay, and one run is one Undo step.
 - **New commands:** OffsetCrvOnSrf offsets curves that lie on a surface, exactly where the surface allows and otherwise as a named approximation with its deviation (#1638); ArrayHolePolar copies a hole round a centre on its face, each copy exact (#1647).
 - **New commands:** PolylineOnMesh draws a polyline that follows a mesh (#1648), and MeshSplit splits a mesh with another mesh (#1654).
-- **New command MergeFaces:** connected mesh faces that lie in one plane become fewer faces of the same shape, for whole meshes or for the faces you click (#1790).
+- **New command MergeFaces:** connected mesh faces that lie in one plane become fewer faces of the same shape, for whole meshes or for the faces you click, under Mesh > Mesh Edit (#1790).
 - **New commands:** ArrayCrvOnSrf arrays objects along a curve on a surface, following the surface (#1646), and MeshFromPoints makes a mesh through points (#1653).
 - **EndBulge:** adjusts the bulge at the end of a curve exactly, dragging the handle with a live preview, and now also at a picked edge of a surface (#1645).
 - **Gumball:** with Object Snap on, a scale handle dragged onto the gumball origin snaps to it and flattens the object.

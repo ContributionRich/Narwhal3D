@@ -4,6 +4,7 @@ use crate::app::tests::{app, typed};
 use crate::app::App;
 use crate::document::Geometry;
 use crate::snap;
+use narwhal_host_chrome::content::MenuRow;
 use narwhal_host_document as hd;
 use narwhal_pure_core::mesh_edit::Face;
 use narwhal_pure_core::mesh_extract::{face_area, is_open};
@@ -182,4 +183,30 @@ fn merge_faces_refuses_by_name() {
         said(&a)
     );
     assert_eq!(steps(&a), before);
+}
+
+/// The row Mesh > Mesh Edit > Merge Faces exists once, is enabled and runs the command.
+#[test]
+fn merge_faces_is_on_the_mesh_edit_menu() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    let menus = a.hud.chrome.as_ref().expect("chrome on").menus();
+    let (_, mesh) = menus.iter().find(|(m, _)| m == "Mesh").expect("Mesh");
+    let edit = (mesh.iter())
+        .find_map(|r| match r {
+            MenuRow::Submenu { label, rows, .. } if label == "Mesh Edit" => Some(rows),
+            _ => None,
+        })
+        .expect("Mesh Edit");
+    let found: Vec<_> = (edit.iter())
+        .filter_map(|r| match r {
+            MenuRow::Item {
+                label,
+                command: Some(c),
+                enabled,
+            } if c == "mergefaces" => Some((label.as_str(), *enabled)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found, [("Merge Faces", true)]);
 }
