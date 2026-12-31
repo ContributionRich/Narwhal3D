@@ -1466,6 +1466,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AddNgonsToMesh",
     "DeleteMeshNgons",
     "TiltView",
+    "LayerBook",
     "ShowEnds",
     "MeshPolyline",
     "PlanarMesh",
@@ -2028,6 +2029,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "addngonstomesh",
     "deletemeshngons",
     "tiltview",
+    // LayerBook (#1546): `layer_book`.
+    "layerbook",
     "showends",
     "meshpolyline",
     // MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509).
@@ -7775,6 +7778,9 @@ impl App {
                     .unwrap_or_default(),
                 None => Changed::default(),
             };
+        }
+        if let Some(c) = self.layer_book_key(key, mods) {
+            return c;
         }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();

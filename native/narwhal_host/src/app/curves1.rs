@@ -101,6 +101,9 @@ mod mesh_ngons;
 // TiltView (#1464): a child module, so it shares this module's running-tool state.
 #[path = "tilt_view.rs"]
 mod tilt_view;
+// LayerBook (#1546): a child module, so it shares this module's running-tool state.
+#[path = "layer_book.rs"]
+mod layer_book;
 // GCon (#1485): a child module, so it shares this module's running-tool state.
 #[path = "gcon.rs"]
 mod gcon;
@@ -274,6 +277,7 @@ pub(super) enum Kind {
     AlignVertices,
     MatchMeshEdge,
     TiltView,
+    LayerBook,
     ShowEnds,
     MeshPolyline,
     MeshFromPoints,
@@ -413,6 +417,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("AlignVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TiltView", Kind::TiltView),
+    ("LayerBook", Kind::LayerBook),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshFromPoints", Kind::MeshFromPoints),
@@ -1158,6 +1163,7 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
+            Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
@@ -1395,6 +1401,8 @@ impl Kind {
             | Kind::Unweld) => mesh_collapse::prompt(k, r.first.is_some()),
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
+            // OURS prompt (#1546).
+            Kind::LayerBook => layer_book::PROMPT,
             // OURS prompts (#1457).
             Kind::ShowEnds => r.show_ends.prompt(),
             // OURS prompt (#1455).
@@ -1818,6 +1826,10 @@ impl App {
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::Weight => return Some(self.weight_begin(r)),
             Kind::MoveUVN => return Some(self.move_uvn_begin(r)),
+            Kind::LayerBook => {
+                self.crv_tool = Some(r);
+                return Some(self.layer_book_turn("First"));
+            }
             Kind::DeleteFaces => {
                 self.crv_tool = Some(r);
                 if let Some(done) = self.delete_faces_start() {
@@ -2183,6 +2195,7 @@ impl App {
 
     pub(super) fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
         self.crv_tool = None;
+        let paged = self.layer_book_close();
         if !msg.is_empty() {
             self.hud.cmd.message(msg);
         }
@@ -2190,7 +2203,10 @@ impl App {
         if changed {
             edited()
         } else {
-            quiet()
+            Changed {
+                upload: paged,
+                ..quiet()
+            }
         }
     }
 
@@ -2316,7 +2332,7 @@ impl App {
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
         }
-        if r.kind == Kind::TiltView {
+        if matches!(r.kind, Kind::TiltView | Kind::LayerBook) {
             return quiet();
         }
         if r.kind == Kind::ShowEnds && !r.show_ends.picks() {
@@ -2796,6 +2812,9 @@ impl App {
         }
         if kind == Kind::TiltView {
             return self.tilt_view_input(&text);
+        }
+        if kind == Kind::LayerBook {
+            return self.layer_book_input(&text);
         }
         if kind.is_mesh_pick() {
             return self.mesh_pick_input(&text);

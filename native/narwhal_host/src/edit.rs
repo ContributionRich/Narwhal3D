@@ -98,7 +98,7 @@ impl History {
         let solid = |o: &Object| matches!(o.geometry, Geometry::Solid(_));
         if record.removed.iter().chain(&record.added).any(solid) {
             // Solids display from what the document now holds (the composed recipe).
-            crate::authority::refresh_changed(&mut a.doc, doc)
+            crate::authority::refresh_changed(&mut a.doc, doc, a.page)
         } else {
             // The display already has these objects.
             let _ = a.doc.take_changed();
@@ -110,7 +110,7 @@ impl History {
     /// Updates the display cache from the authority: only what it reports changed.
     pub fn refresh(&mut self, doc: &mut Document) -> Result<(), String> {
         match self.authority.as_mut() {
-            Some(a) => crate::authority::refresh_changed(&mut a.doc, doc),
+            Some(a) => crate::authority::refresh_changed(&mut a.doc, doc, a.page),
             None => Ok(()),
         }
     }
@@ -121,7 +121,7 @@ impl History {
             return Ok(());
         };
         let _ = a.doc.take_changed();
-        *doc = crate::authority::display_cache(&a.doc)?;
+        *doc = crate::authority::display_cache_of(&a.doc, a.page)?;
         Ok(())
     }
 

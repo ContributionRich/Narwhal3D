@@ -70,6 +70,8 @@ pub struct Authority {
     pub prepared_moves: Vec<([u8; 16], [f64; 16], hd::Object)>,
     /// The Undo name of plain edits (the running command's; empty: "Edit").
     pub edit_label: String,
+    /// LayerBook (#1546): only the objects on this layer are displayed, whatever is on.
+    pub page: Option<hd::Id>,
 }
 
 fn err(e: hd::Error) -> String {
@@ -161,6 +163,7 @@ impl Authority {
             prepared_solids: Vec::new(),
             prepared_moves: Vec::new(),
             edit_label: String::new(),
+            page: None,
             suggested: None,
         })
     }
@@ -256,6 +259,7 @@ impl Authority {
                 prepared_solids: Vec::new(),
                 prepared_moves: Vec::new(),
                 edit_label: String::new(),
+                page: None,
                 suggested: (!is_narwhal(path)).then(|| path.with_extension("narwhal")),
             },
             shown,
@@ -278,6 +282,7 @@ impl Authority {
             prepared_solids: Vec::new(),
             prepared_moves: Vec::new(),
             edit_label: String::new(),
+            page: None,
             suggested: None,
         }
     }
@@ -2087,10 +2092,18 @@ fn rebuilds_seen(recipe: &str, m: &hd::Master, known: Option<bool>) -> bool {
 
 /// The display cache for a whole authority document, in document order.
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
+    display_cache_of(doc, None)
+}
+
+/// [`display_cache`], with only the objects on `page` ([`Authority::page`]).
+pub fn display_cache_of(
+    doc: &hd::Document,
+    page: Option<hd::Id>,
+) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
     let mut masters = std::collections::HashMap::new();
     for &id in doc.object_ids() {
-        let Some(shown) = display_object(doc, id)? else {
+        let Some(shown) = display_object_of(doc, id, page)? else {
             continue;
         };
         // `display_of` gives the recipe of an object with a master only when the recipe
@@ -2240,6 +2253,16 @@ pub fn undrawn_message(counts: &[(String, Vec<String>)]) -> Option<String> {
 
 /// One object as displayed: `None` when hidden (itself or its layers) or not drawable.
 pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, String> {
+    display_object_of(doc, id, None)
+}
+
+/// [`display_object`]; with a `page` ([`Authority::page`]) an object is displayed when it is
+/// on that layer, and not by what is on or off.
+fn display_object_of(
+    doc: &hd::Document,
+    id: hd::Id,
+    page: Option<hd::Id>,
+) -> Result<Option<Object>, String> {
     let Some(o) = doc.object(id) else {
         return Ok(None);
     };
@@ -2250,7 +2273,7 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     if !a.visible
         || a.mode == hd::MODE_HIDDEN
         || a.mode == hd::MODE_BLOCK_MEMBER
-        || !layer_shown(doc, a.layer)
+        || !page.map_or_else(|| layer_shown(doc, a.layer), |p| p == a.layer)
     {
         return Ok(None);
     }
@@ -2288,6 +2311,7 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
 pub fn refresh_changed(
     doc: &mut hd::Document,
     shown: &mut crate::document::Document,
+    page: Option<hd::Id>,
 ) -> Result<(), String> {
     let changed: std::collections::HashSet<[u8; 16]> =
         doc.take_changed().into_iter().map(|id| id.0).collect();
@@ -2298,7 +2322,7 @@ pub fn refresh_changed(
         match by.remove(&id.0) {
             Some(o) if !changed.contains(&id.0) => out.push(o),
             _ if !changed.contains(&id.0) => {}
-            _ => out.extend(display_object(doc, id)?),
+            _ => out.extend(display_object_of(doc, id, page)?),
         }
     }
     shown.objects = out;
