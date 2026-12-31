@@ -66,6 +66,9 @@ pub(super) enum Kind {
     MergeCoplanarFace,
     SplitFace,
     CutVolume,
+    // FoldFace, RefitTrim (#1726, #1713): `poly_edits`.
+    FoldFace,
+    RefitTrim,
     RemoveEdge,
     UnjoinEdge,
     MergeAllEdges,
@@ -97,6 +100,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
     ("SplitFace", Kind::SplitFace),
     ("CutVolume", Kind::CutVolume),
+    // FoldFace, RefitTrim (#1726, #1713): `poly_edits`.
+    ("FoldFace", Kind::FoldFace),
+    ("RefitTrim", Kind::RefitTrim),
     // RemoveEdge, MergeAllEdges, ExtractPipedCurve, ConnectSrf (#1701, #1702, #1696,
     // #1694): `srf_edges`.
     ("RemoveEdge", Kind::RemoveEdge),
@@ -147,6 +153,11 @@ impl Kind {
         )
     }
 
+    /// FoldFace and RefitTrim (`poly_edits`).
+    pub(super) fn is_poly_edit(self) -> bool {
+        matches!(self, Kind::FoldFace | Kind::RefitTrim)
+    }
+
     /// The face commands that take whole objects only (never picked faces).
     pub(super) fn objects_only(self) -> bool {
         matches!(
@@ -178,6 +189,10 @@ pub(super) enum Step {
     SecEnd(P3),
     /// SplitFace: the point on the picked face (object, 0-based face) its isocurves pass.
     SplitPoint(hd::Id, u32),
+    /// FoldFace: the axis edge of the picked face (object, 0-based face), then the angle
+    /// (object, face, 0-based edge).
+    FoldEdge(hd::Id, u32),
+    FoldAngle(hd::Id, u32, u32),
     /// CutVolume: the closed object, then the cutting box.
     CutObject,
     CutBox(hd::Id),
@@ -294,7 +309,7 @@ pub(super) struct Running {
     extend: bool,
     /// Section: AssignProperties, Output and GroupObjectsBySectionPlane.
     sec: SectionOpts,
-    copy: bool,
+    pub(super) copy: bool,
     pub(super) output_input: bool,
     /// UntrimAll: also keep the removed trims as curves.
     pub(super) keep_trims: bool,
@@ -492,6 +507,8 @@ impl App {
             Kind::MergeCoplanarFace | Kind::SplitFace => return Some(self.face_pick_start(r)),
             // NEW (#1505): a closed object, then a box.
             Kind::CutVolume => return Some(self.cut_volume_start(r)),
+            // NEW (#1726, #1713): a picked face; preselected faces answer the pick.
+            Kind::FoldFace | Kind::RefitTrim => return Some(self.poly_edits_start(r)),
             // NEW (#1439): one trim edge picked; KeepTrimObjects as UntrimAll.
             Kind::Untrim => r.step = Step::Edges,
             // NEW (#1635): one outer boundary edge; a preselected one runs at once.
@@ -530,6 +547,10 @@ impl App {
         Some(match r.step {
             Step::Faces if r.kind.is_face_edit() => self.face_edit_prompt(r),
             Step::SplitPoint(..) => self.split_face_point_prompt(r),
+            Step::Faces | Step::FoldEdge(..) | Step::FoldAngle(..) if r.kind.is_poly_edit() => {
+                self.poly_edits_prompt(r)
+            }
+            Step::FoldEdge(..) | Step::FoldAngle(..) => String::new(),
             Step::CutObject => "Select a closed surface or polysurface ( InfinitePlane ):".into(),
             Step::CutBox(_) => "Select cutting box:".into(),
             // `solid_edits` answers its own steps above.
@@ -610,6 +631,8 @@ impl App {
             | Step::CutBox(_)
             | Step::Tolerance
             | Step::InsetDistance(..)
+            | Step::FoldEdge(..)
+            | Step::FoldAngle(..)
             | Step::ReplaceCurve(..) => None,
         }
     }
@@ -740,6 +763,10 @@ impl App {
                         self.sync();
                         quiet()
                     }
+                    // RefitTrim also takes a trimmed surface object.
+                    None if self.exc.as_ref().is_some_and(|r| r.kind == Kind::RefitTrim) => {
+                        self.poly_edits_click(x, y)
+                    }
                     None => {
                         let name = self.exc.as_ref().map_or("ExtractSrf", |r| r.kind.name());
                         self.exc_say(format!(
@@ -749,6 +776,7 @@ impl App {
                 }
             }
             Step::SplitPoint(..) => self.split_face_click(x, y),
+            Step::FoldEdge(..) | Step::FoldAngle(..) => self.poly_edits_click(x, y),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
             // Typed only.
             Step::Tolerance => quiet(),
@@ -865,6 +893,10 @@ impl App {
                 ))
             }
             Step::Faces if r.kind.is_face_edit() => self.face_edit_input(text),
+            Step::Faces | Step::FoldEdge(..) | Step::FoldAngle(..) if r.kind.is_poly_edit() => {
+                self.poly_edits_input(text)
+            }
+            Step::FoldEdge(..) | Step::FoldAngle(..) => quiet(),
             Step::SplitPoint(..) => self.split_face_input(text),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_input(text),
             Step::Faces => {

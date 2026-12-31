@@ -584,6 +584,11 @@ int64_t narwhal_geometry_core_make_box_brep(
     double dx, double dy, double dz, uint8_t *output, size_t capacity);
 int32_t narwhal_geometry_core_inspect_brep(
     const uint8_t *input, size_t input_length, NarwhalBrepInspectionV1 *output);
+/* Polyhedron edits (OURS): op 0 describe, 1 rebuild at new vertex points (planes only), 2 the same with
+ * bilinear four-sided faces, 3 RefitTrim face index within params[0], 4 FoldFace face index about edge
+ * params[0] by params[1] degrees. report[4], BinTools at format 1..4 (0 bytes: nothing changed); refusals -7
+ * with *reason (see src/polyhedron_edit.rs). */
+int64_t narwhal_geometry_core_polyhedron_edit_v1(const uint8_t*, size_t, uint32_t, uint32_t, const double*, size_t, uint32_t, uint8_t*, size_t, double*, int32_t*);
 int64_t narwhal_geometry_core_move_component_brep(
     const uint8_t *input, size_t input_length, uint32_t component_kind,
     uint64_t component_index, double dx, double dy, double dz,
