@@ -163,7 +163,10 @@ mod tests {
         for l in top {
             assert_eq!(l["degree"], 2, "{l}");
             let p = poles(l);
-            let on = |q: [f64; 3]| (q[0] / 3.0).powi(2) + ((q[1] - 5.0 * h) / (3.0 * h)).powi(2);
+            let on = |q: [f64; 3]| {
+                let (x, y) = (q[0] / 3.0, (q[1] - 5.0 * h) / (3.0 * h));
+                x * x + y * y
+            };
             assert!((on(p[0]) - 1.0).abs() < 1e-9 && (on(p[p.len() - 1]) - 1.0).abs() < 1e-9);
         }
         // The two sides are outlines, straight and exact; nothing is fitted.
