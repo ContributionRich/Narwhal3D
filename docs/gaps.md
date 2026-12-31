@@ -142,7 +142,7 @@ Missing:
 | Diagnostic display (Diffuse, Chrome, Zebra, Curvature, Min Radius) | Missing | Modes and shader parameters are registered but not drawn; curvature display would be approximate, never a measurement |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |
-| View capture | Partial | PNG to file at a typed size and copy to the clipboard; other formats, scale, transparency and grid/axes options remain |
+| View capture | Partial | PNG to file at a typed size and scale, with or without the background, and copy to the clipboard; other formats and the grid/axes options remain |
 
 ## Viewports and navigation
 

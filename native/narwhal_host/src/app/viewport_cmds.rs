@@ -57,6 +57,8 @@ pub(super) enum Running {
     /// SetView typed bare (B28.1): the coordinate system (None), then the view of the
     /// World (`Some(true)`) or of the CPlane (`Some(false)`).
     SetView(Option<bool>),
+    /// ViewCaptureToFile (`view_capture`): the value it is asking for.
+    Capture(super::view_capture::Ask),
 }
 
 /// A camera's target and rotation (RotateCamera's start, for Esc).
@@ -180,6 +182,7 @@ impl Running {
             Running::Pan(..) => "Pan",
             Running::Orient(_) => "OrientCameraToSrf",
             Running::SetView(_) => "SetView",
+            Running::Capture(_) => "ViewCaptureToFile",
         }
     }
 }
@@ -187,6 +190,7 @@ impl Running {
 pub(super) fn names() -> [&'static str; 11] {
     [
         "NextViewport",
+        "ViewCaptureToFile",
         "OrientCameraToSrf",
         "RotateView",
         "Pan",
@@ -216,6 +220,9 @@ impl App {
         self.hud.cmd.set_last(name);
         if name == "NextViewport" {
             return Some(self.next_viewport());
+        }
+        if name == "ViewCaptureToFile" {
+            return Some(self.view_capture(rest));
         }
         let run = match name {
             "SetActiveViewport" => Running::Active,
@@ -327,6 +334,7 @@ impl App {
                 "Rotate the camera ( Down Left Right Up ). Press Enter when done:".to_string()
             }
             Some(Running::Orient(o)) => self.orient_prompt(o),
+            Some(Running::Capture(ask)) => self.capture_prompt(ask),
             // MEASURED live (LIVE-20261229 Session 3): the two SetView prompts.
             Some(Running::SetView(None)) => {
                 "Choose coordinate system ( CPlane  World ):".to_string()
@@ -403,6 +411,9 @@ impl App {
         }
         if let Running::Orient(o) = run {
             return self.orient_input(o, text);
+        }
+        if let Running::Capture(ask) = run {
+            return self.capture_input(ask, text);
         }
         if let Running::SetView(system) = run {
             return self.vpc_set_view(system, text);
