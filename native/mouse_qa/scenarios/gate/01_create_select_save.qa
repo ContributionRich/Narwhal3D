@@ -3,10 +3,10 @@
 expectlog 60000 first presentation released (ui-ready)
 resize 1280 800
 settle 8000
-# Chrome: menu bar, the selected Standard toolbar tab, the command area, a Top viewport cell.
+# Chrome: menu bar, the selected Standard toolbar tab, the command area (compact layout default), a Top viewport cell.
 expectpixel 200 12 505d6c 10
 expectpixel 30 50 266ce2 10
-expectpixel 60 100 f7f9fc 6
+expectpixel 60 80 f7f9fc 6
 expectpixel 300 300 aab5c1 10
 snap 00-ready
 move 337 300
