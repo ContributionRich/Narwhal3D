@@ -198,6 +198,8 @@ mod save_bg;
 #[cfg(test)]
 mod select_visible_tests;
 mod shrink_srf;
+// FoldFace, RefitTrim, SolidPtOn (#1726, #1713, #1723).
+mod poly_edits;
 mod triangulate;
 mod units_typed;
 mod unsaved;
@@ -497,6 +499,12 @@ pub struct App {
     view_hist: viewhist::ViewHistory,
     /// Objects whose control points are on (PointsOn), by id.
     pub points_on: Vec<[u8; 16]>,
+    /// SolidPtOn: the solids in `points_on` whose grips are their vertices, and their
+    /// grips cached by the source's fingerprint (`poly_edits`).
+    solid_points: Vec<[u8; 16]>,
+    solid_grip_cache: std::sync::Mutex<Vec<([u8; 16], u64, poly_edits::SolidGrips)>>,
+    /// FoldFace: the last angle (degrees).
+    fold_angle: f64,
     /// Selected sub-objects (Ctrl+Shift picks): object index, kind, part index.
     /// Picked sub-objects: (the object's stable id as a u128, kind, OCCT index). Ids,
     /// not positions, so a pick survives edits that re-list objects and display
@@ -1301,6 +1309,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DupMeshHoleBoundary",
     "ShrinkTrimmedSrf",
     "ShrinkTrimmedSrfToEdge",
+    // FoldFace, RefitTrim, SolidPtOn (#1726, #1713, #1723): `poly_edits`.
+    "FoldFace",
+    "RefitTrim",
+    "SolidPtOn",
     "Group",
     "Ungroup",
     "Explode",
@@ -2016,6 +2028,10 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "splitdisjointmesh",
     "shrinktrimmedsrf",
     "shrinktrimmedsrftoedge",
+    // FoldFace, RefitTrim, SolidPtOn (#1726, #1713, #1723).
+    "foldface",
+    "refittrim",
+    "solidpton",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -2585,6 +2601,10 @@ impl App {
             isolate_locked: Vec::new(),
             view_hist: Default::default(),
             points_on: Vec::new(),
+            solid_points: Vec::new(),
+            solid_grip_cache: Default::default(),
+            // OURS: FoldFace's first angle.
+            fold_angle: 10.0,
             sel_points: Vec::new(),
             picked_edge_curves: Default::default(),
             hidden_points: Vec::new(),
@@ -6099,6 +6119,9 @@ impl App {
         if let Some(c) = self.points_command(word) {
             return c;
         }
+        if let Some(c) = self.solid_pt_command(word) {
+            return c;
+        }
         if let Some(c) = self.hidden_points_command(word) {
             return c;
         }
@@ -9587,6 +9610,10 @@ impl App {
         if let Some((p, _)) = self.trimmed_surface(id) {
             return p;
         }
+        // SolidPtOn: a solid's vertices.
+        if let Some(g) = self.solid_grips(id) {
+            return g.points;
+        }
         match self
             .scene
             .doc
@@ -9618,6 +9645,10 @@ impl App {
     /// The control polygon as the numbers of its `n` control points: a curve's one
     /// polyline; a surface's rows and columns.
     fn polygon_rows(&self, id: &[u8; 16], n: usize) -> Vec<Vec<usize>> {
+        // SolidPtOn: the solid's edges between its vertex grips.
+        if let Some(g) = self.solid_grips(id) {
+            return g.edges.iter().map(|e| e.to_vec()).collect();
+        }
         let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
             self.scene
                 .doc
@@ -9779,11 +9810,13 @@ impl App {
                 .filter_map(|&k| self.scene.doc.objects.get(k as usize).map(|o| o.id))
                 .collect();
             self.points_on.retain(|id| !ids.contains(id));
+            self.solid_points_follow();
             self.sel_points.retain(|(id, _)| !ids.contains(id));
             self.hidden_points.retain(|(id, _, _)| !ids.contains(id));
             self.suppress_auto_points();
         } else {
             self.points_on.clear();
+            self.solid_points_follow();
             self.sel_points.clear();
             self.hidden_points.clear();
             self.auto_points_off = Default::default();
@@ -9882,6 +9915,9 @@ impl App {
         }
         // A closed curve's wrap CVs move with their grip, so it stays closed (bug #1).
         let picked = self.picked_with_twins();
+        if picked.iter().any(|(id, _)| self.solid_points.contains(id)) {
+            return self.move_solid_points(&picked, m);
+        }
         let trimmed: Vec<[u8; 16]> = {
             let mut v: Vec<[u8; 16]> = picked
                 .iter()

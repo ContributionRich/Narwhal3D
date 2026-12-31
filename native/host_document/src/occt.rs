@@ -245,6 +245,19 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_polyhedron_edit_v1(
+            input: *const u8,
+            length: usize,
+            op: u32,
+            index: u32,
+            params: *const f64,
+            param_count: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            reason: *mut i32,
+        ) -> i64;
         pub fn narwhal_geometry_core_connect_srf_v1(
             a: *const u8,
             a_length: usize,
@@ -892,6 +905,94 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
 }
 #[cfg(not(has_geometry_core))]
 pub fn face_edit(_: &[u8], _: u32, _: &[u32], _: f64, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// A polyhedron edit's result (see `Document::polyhedron_edited`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PolyhedronEdit {
+    /// The edited shape as BinTools (op 0: the description); None when nothing changed.
+    pub bytes: Option<Vec<u8>>,
+    /// geometry_core `polyhedron_edit_v1`'s report: rebuilds and folds [faces changed,
+    /// bilinear faces, volume]; RefitTrim [trims refit, largest distance, face area].
+    pub report: [f64; 4],
+}
+
+/// Polyhedron edit `op` of BinTools `bytes` (geometry_core `polyhedron_edit_v1`: 0 describe,
+/// 1/2 new vertex points, 3 RefitTrim, 4 FoldFace) at face `index` with `params`. Refusals
+/// name their reason. Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn polyhedron_edit(
+    bytes: &[u8],
+    op: u32,
+    index: u32,
+    params: &[f64],
+    format: u32,
+) -> Result<PolyhedronEdit> {
+    count_measure();
+    let (mut reason, mut report) = (0i32, [0.0f64; 4]);
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_polyhedron_edit_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            op,
+            index,
+            if params.is_empty() {
+                std::ptr::null()
+            } else {
+                params.as_ptr()
+            },
+            params.len(),
+            format,
+            out,
+            capacity,
+            report.as_mut_ptr(),
+            &mut reason,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match reason {
+            1 => "not implemented yet: curved faces (only planar faces can be edited this way)"
+                .to_string(),
+            2 => "not implemented yet: curved edges (only straight edges can be edited this way)"
+                .into(),
+            3 => "a face would not stay planar and has more than four sides".into(),
+            5 => "not implemented yet: only one closed solid can be edited this way".into(),
+            6 => "there is no such face".into(),
+            7 => "nothing to refit: the face is not trimmed".into(),
+            8 => format!(
+                "a trim cannot be refit within the tolerance (it is {} from its edge)",
+                report[1]
+            ),
+            9 => "the number of points does not match the vertices".into(),
+            10 => "that edge is not an edge of the face".into(),
+            11 => "the turned face does not meet the planes of its neighbours at one point".into(),
+            12 => "a face would turn inside out".into(),
+            _ => "the result would not be a valid shape".into(),
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    if n == 0 {
+        return Ok(PolyhedronEdit {
+            bytes: None,
+            report,
+        });
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(PolyhedronEdit {
+        bytes: Some(out),
+        report,
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn polyhedron_edit(_: &[u8], _: u32, _: u32, _: &[f64], _: u32) -> Result<PolyhedronEdit> {
     Err(Error::new(NOT_BUILT))
 }
 

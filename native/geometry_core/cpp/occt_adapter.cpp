@@ -4826,6 +4826,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "part_transform.inc"
 #include "face_points.inc"
 #include "surface_split.inc"
+#include "polyhedron_edit.inc"
 #include "surface_fillet.inc"
 #include "make_volume.inc"
 #include "surface_quality.inc"

@@ -18,6 +18,7 @@ pub mod document_master;
 pub mod face_edit;
 pub mod join_edges;
 pub mod merge_edges;
+pub mod polyhedron_edit;
 pub mod rebuild_edges;
 // Test-only exports (the host suites' fixtures and oracles); never in a release library.
 #[cfg(any(test, feature = "test-fixtures"))]

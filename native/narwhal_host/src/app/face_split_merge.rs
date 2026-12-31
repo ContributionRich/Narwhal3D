@@ -110,6 +110,7 @@ impl App {
                 self.sync();
                 Some(quiet())
             }
+            Kind::FoldFace | Kind::RefitTrim => self.poly_face_picked(),
             _ => None,
         }
     }

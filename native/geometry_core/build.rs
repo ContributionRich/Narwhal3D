@@ -1019,6 +1019,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/part_transform.inc");
     println!("cargo:rerun-if-changed=cpp/face_points.inc");
     println!("cargo:rerun-if-changed=cpp/surface_split.inc");
+    println!("cargo:rerun-if-changed=cpp/polyhedron_edit.inc");
     println!("cargo:rerun-if-changed=cpp/surface_fillet.inc");
     println!("cargo:rerun-if-changed=cpp/make_volume.inc");
     println!("cargo:rerun-if-changed=cpp/split_isocurve_witness.inc");

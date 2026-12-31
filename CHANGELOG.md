@@ -66,6 +66,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
 - **ShrinkTrimmedSrfToEdge (native host):** the surfaces under the trimmed faces of the selected surfaces and polysurfaces are cut back exactly to the bounds of their trims, in U, in V or in both (`Direction`). Trims, edges and face types stay as they are, and it is one Undo step. A surface that ends at its trims already is reported as having nothing to shrink.
+- **FoldFace, SolidPtOn and RefitTrim (native host):** FoldFace turns a planar face of a solid exactly about one of its edges by an angle (`Copy=Yes` keeps the original), its neighbouring faces extended or trimmed so the solid stays closed; SolidPtOn shows the corners of a solid with planar faces as grips, and dragging them rebuilds the faces at those corners exactly (a four-sided face that cannot stay flat becomes an exact bilinear surface); RefitTrim replaces the trims of a trimmed face with exact projections of its edges within `Tolerance`, the surface unchanged. Curved faces are refused (not implemented yet); each change is one Undo step (#1726, #1723, #1713).
 
 ## 0.5.1
 

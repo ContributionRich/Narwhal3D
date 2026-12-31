@@ -160,6 +160,8 @@ pub const UNITS_METERS: u32 = 4;
 pub const UNITS_INCHES: u32 = 8;
 pub const UNITS_FEET: u32 = 9;
 pub use narwhal::{NarwhalContract, NarwhalSnapshot};
+// FoldFace, SolidPtOn, RefitTrim (#1726, #1723, #1713).
+pub use occt::PolyhedronEdit;
 pub use occt::{EdgeBorder, DEFAULT_BINTOOLS_FORMAT};
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
@@ -2059,6 +2061,18 @@ impl Document {
     /// `delete_faces_v1`), for a worker: [`Self::object_without_faces`] without a document.
     pub fn faces_removed(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<u8>> {
         occt::delete_faces(bytes, faces, format)
+    }
+
+    /// FoldFace, SolidPtOn and RefitTrim's exact work (a WORKER may run it): see
+    /// `occt::polyhedron_edit`.
+    pub fn polyhedron_edited(
+        bytes: &[u8],
+        op: u32,
+        index: u32,
+        params: &[f64],
+        format: u32,
+    ) -> Result<PolyhedronEdit> {
+        occt::polyhedron_edit(bytes, op, index, params, format)
     }
 
     /// ConnectSrf's exact work (a WORKER runs it): see `occt::connect_srf`.
