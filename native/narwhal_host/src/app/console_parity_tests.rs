@@ -202,6 +202,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "What" => "named \"Line1\"",
             "SetObjectName" => "New object name ( AppendCounter=No ):",
             "EditText" => "not a text, leader or dimension",
+            "DimRecenterText" => "1 object(s) that are not dimensions skipped",
             "ChangeLayer" => "Layer name or path",
             "SetLinetype" => "Linetype name ( ByLayer  ByParent  Continuous ):",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",

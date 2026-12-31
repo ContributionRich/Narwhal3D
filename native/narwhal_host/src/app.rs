@@ -73,6 +73,7 @@ mod crv_along;
 mod crv_match;
 mod curv_graph;
 mod cut_plane;
+mod display_cmds;
 mod draft_angle;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
@@ -393,6 +394,10 @@ pub struct App {
     show_edges: show_edges::ShowEdges,
     /// DraftAngleAnalysis' objects and options.
     draft_angle: draft_angle::DraftAngle,
+    /// ShowOsnap hid the Osnap panel (#1797).
+    osnap_panel_hidden: bool,
+    /// NoEcho's state (#1798).
+    noecho: display_cmds::NoEcho,
     /// CurvatureGraph's persistent combs (#1443).
     curv_graph: curv_graph::CurvGraph,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
@@ -1286,6 +1291,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowDirOff",
     "ShowEdges",
     "ShowEdgesOff",
+    "ShowOsnap",
+    "NoEcho",
+    "DimRecenterText",
+    "DollyZoom",
     "ZoomNaked",
     "ZoomNonManifold",
     "CopyCPlaneToAll",
@@ -1823,6 +1832,10 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "showdiroff",
     "showedges",
     "showedgesoff",
+    "showosnap",
+    "noecho",
+    "dimrecentertext",
+    "dollyzoom",
     "zoomnaked",
     "zoomnonmanifold",
     "copycplanetoall",
@@ -2639,6 +2652,8 @@ impl App {
             showdir: Default::default(),
             show_edges: Default::default(),
             draft_angle: Default::default(),
+            osnap_panel_hidden: false,
+            noecho: Default::default(),
             curv_graph: Default::default(),
             selc: None,
             setc: None,
@@ -3854,7 +3869,7 @@ impl App {
         if let Some(msg) = msg {
             self.hud.cmd.message(msg);
         }
-        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
+        self.hud.chrome_state.osnap = self.osnap_panel_state();
     }
 
     /// Layers-panel Match Properties: layer row `row` takes layer row `from`'s colour,
@@ -4646,7 +4661,7 @@ impl App {
         self.sync_history_cplanes();
         self.sync_grips();
         self.note_object_alignment_fallback();
-        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
+        self.hud.chrome_state.osnap = self.osnap_panel_state();
         self.sync_history_grids();
         if let Some(notice) = self
             .history
@@ -4723,6 +4738,7 @@ impl App {
             || self.selecting
             || self.pick_for.is_some()
             || self.cagec.is_some();
+        self.noecho_settle();
         self.one_shot_expire();
         if !self.hud.cmd.active {
             self.ask_prompt = None;
@@ -5974,6 +5990,14 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // NoEcho (#1798): the command started here runs with its echo muted.
+        let armed = self.noecho_before();
+        let c = self.run_name_inner(line);
+        self.noecho_after(armed);
+        c
+    }
+
+    fn run_name_inner(&mut self, line: &str) -> Changed {
         // A command ends a running Turntable or Shade (#1578, #1579).
         let _ = self.view_session_end();
         // A command starts: the view change before it is one UndoView entry.
@@ -6041,6 +6065,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.selection_filter_command(line) {
+            return c;
+        }
+        if let Some(c) = self.display_cmds_command(line) {
             return c;
         }
         if let Some(result) = self.subobject_filter_command(line) {

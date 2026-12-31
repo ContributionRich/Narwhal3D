@@ -42,6 +42,10 @@ pub struct Camera {
     pub lens: f64,
 }
 
+/// DollyZoom's lens range in mm (OURS).
+pub const LENS_MIN_MM: f64 = 1.0;
+pub const LENS_MAX_MM: f64 = 10000.0;
+
 /// The world Top construction plane.
 pub const CPLANE_TOP: [P3; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 /// The world Front construction plane (XZ, normal -Y).
@@ -376,6 +380,15 @@ impl Camera {
         (self.half_tan() * self.short_over_long())
             .atan()
             .to_degrees()
+    }
+
+    /// DollyZoom (#1800): the lens becomes `lens` (clamped to [`LENS_MIN_MM`],
+    /// [`LENS_MAX_MM`]) and the eye moves along the view direction by the same ratio,
+    /// so the plane through the target keeps its size on screen; the target stays.
+    pub fn dolly_zoom(&mut self, lens: f64) {
+        let lens = lens.clamp(LENS_MIN_MM, LENS_MAX_MM);
+        self.distance *= lens / self.lens;
+        self.lens = lens;
     }
 
     /// Sets the lens so half the angle of view across the shorter side is `degrees`
