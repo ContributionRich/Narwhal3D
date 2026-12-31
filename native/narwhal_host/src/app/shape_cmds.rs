@@ -41,6 +41,7 @@ pub(super) const NAMES: &[&str] = &[
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
+    "RevolvedHole",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -1054,13 +1055,18 @@ impl App {
     }
 
     /// ArraySrf / Bounce / ApplyCrv (objects first, a preselection taken) or ContinueCurve /
-    /// MoveCrv (their curve step first) (`step_cmds`).
+    /// MoveCrv / RevolvedHole (their curve step first) (`step_cmds`).
     fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
         let takes_objects = super::step_cmds::takes_objects(name);
         let stage = if takes_objects && picked.is_empty() {
             Stage::Objects
         } else {
             Stage::Step
+        };
+        // RevolvedHole takes ONE preselected curve as its profile.
+        let profile = match &picked[..] {
+            [one] if name == "RevolvedHole" => Some(one.clone()),
+            _ => None,
         };
         let mut step = super::step_cmds::State::default();
         step.ask = super::step_cmds::first_ask(name);
@@ -1085,6 +1091,9 @@ impl App {
         let surface = super::step_cmds::first_ask(name) == super::step_cmds::Ask::Surface;
         if !takes_objects || surface {
             self.scene.selected.clear();
+        }
+        if let Some(id) = profile {
+            return self.step_input(&id);
         }
         self.shapec_ask();
         quiet()

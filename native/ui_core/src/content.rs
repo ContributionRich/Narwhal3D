@@ -715,6 +715,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Surface Edit Tools", "rebuilduv", "Rebuild UV"),
     ("Surface", "Surface Edit Tools", "fitsrf", "Fit Surface"),
     ("Surface", "Surface Edit Tools", "setsurfacetangent", "Set Surface Tangent"),
+    ("Solid", "Create and Edit", "revolvedhole", "Revolved Hole"),
     ("Solid", "Create and Edit", "copyhole", "Copy Hole"),
     ("Solid", "Create and Edit", "mirrorhole", "Mirror Hole"),
     ("Solid", "Create and Edit", "mergeedge", "Merge Edge"),

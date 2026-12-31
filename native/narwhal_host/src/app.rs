@@ -137,6 +137,7 @@ mod project;
 mod ref_snap;
 mod repeat_info;
 mod revert;
+mod revolved_hole;
 mod round_hole;
 mod sel_boundary;
 mod sel_chain;
@@ -1240,6 +1241,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
+    // RevolvedHole (#1640): `step_cmds`, `revolved_hole`.
+    "RevolvedHole",
     "RoundHole",
     "Boss",
     "Fin",
@@ -1748,6 +1751,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "filletcorners",
     "remapcplane",
     "makehole",
+    // RevolvedHole (#1640): `step_cmds`, `revolved_hole`.
+    "revolvedhole",
     // BooleanSplit, started by name (catalog::HOST_ONLY).
     "booleansplit",
     // CreateSolid, started by name (catalog::HOST_ONLY).
