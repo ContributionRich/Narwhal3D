@@ -79,6 +79,7 @@ mod draft_angle;
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+mod show_knots;
 // FilletEdge FromTwoPoints (#1704).
 mod face_split_merge;
 mod facecmds;
@@ -406,6 +407,8 @@ pub struct App {
     noecho: display_cmds::NoEcho,
     /// CurvatureGraph's persistent combs (#1443).
     curv_graph: curv_graph::CurvGraph,
+    /// ShowKnots' persistent knot markers (#1850).
+    show_knots: show_knots::ShowKnots,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -1277,6 +1280,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ApplyMeshUVN",
     "IntersectSelf",
     "MatchProperties",
+    // MatchAnnotation (#1862): `shape_cmds` / `match_props`.
+    "MatchAnnotation",
     "SimplifyCrv",
     "MoveHole",
     "CopyHole",
@@ -1317,6 +1322,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LineThroughPt",
     "CurvatureGraph",
     "CurvatureGraphOff",
+    // ShowKnots (#1850): `show_knots`.
+    "ShowKnots",
     "ExtractCurvatureGraph",
     "CreateUVCrv",
     "CutPlane",
@@ -1455,6 +1462,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "OneView",
     "SwapView",
     "PerspectiveAngle",
+    // CameraLens (#1825): `viewport_cmds`.
+    "CameraLens",
     "Isometric",
     "SynchronizeCPlanes",
     "RotateCamera",
@@ -1533,6 +1542,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "PlanarUnion",
     "MergeCrv",
     "Radius",
+    // CurvatureCircle (#1849): `curves1`, with Radius.
+    "CurvatureCircle",
     "Diameter",
     "Distribute",
     "Dir",
@@ -1875,6 +1886,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "draftangleanalysisoff",
     "curvaturegraph",
     "curvaturegraphoff",
+    "showknots",
+    "matchannotation",
     "fitcrv",
     // RebuildCrvNonUniform (#1633): `rebuild_nonuniform`.
     "rebuildcrvnonuniform",
@@ -2040,6 +2053,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "setmaximizedviewport",
     "swapview",
     "perspectiveangle",
+    "cameralens",
     // Isometric (#1515), SynchronizeCPlanes (#1516), RotateCamera (#1519): `viewport_cmds`.
     "isometric",
     "synchronizecplanes",
@@ -2072,6 +2086,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "pointson",
     "project",
     "radius",
+    "curvaturecircle",
     "rebuild",
     "reducepolyline",
     "removefromgroup",
@@ -2696,6 +2711,7 @@ impl App {
             osnap_panel_hidden: false,
             noecho: Default::default(),
             curv_graph: Default::default(),
+            show_knots: Default::default(),
             selc: None,
             setc: None,
             ortho_angle: 90.0,
@@ -4694,6 +4710,7 @@ impl App {
         self.show_edges_refresh();
         self.draft_angle_refresh();
         self.curv_graph_refresh();
+        self.show_knots_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
             (None, Some(_)) => self.popup_still = None,
@@ -4911,6 +4928,18 @@ impl App {
                         };
                         marks.points.push((s, c, st as u32));
                     }
+                }
+            }
+        }
+        // ShowKnots' markers (#1850), in every view, drawn as control points are.
+        for cam in &cams {
+            for q in &self.show_knots.marks {
+                if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
+                    marks.points.push((
+                        s,
+                        crate::ui::token("CONTROL_POINT"),
+                        pd::Style::ControlPoint as u32,
+                    ));
                 }
             }
         }

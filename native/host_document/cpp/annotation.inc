@@ -197,6 +197,26 @@ uint8_t* nhd_edit_text(const uint8_t* bytes, size_t nb, double text_height, doub
     return r;
 }
 
+// MatchAnnotation (#1862): the annotation takes the dimension style `style16` (the
+// document's style as host_document knows it: its text height and arrow size) and its
+// own text height becomes `height` (0: none, the style's). Positions, text and every
+// other property stay. A text dot or hatch is no annotation and is refused.
+uint8_t* nhd_match_annotation(const uint8_t* bytes, size_t nb, const uint8_t* style16, double text_height,
+                              double arrow_size, double height, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        ON_Annotation* a = ON_Annotation::Cast(o.get());
+        if (!a) throw std::runtime_error("not an annotation");
+        const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
+        a->ClearOverrideDimensionStyle();
+        a->SetDimensionStyleId(style.Id());
+        nhd_height(*a, style, height);
+        r = nhd_give_annotation(*a, size);
+    });
+    return r;
+}
+
 // A dimension's text position (DimRecenterText): mode 0 puts the text back at its
 // default point (SetUseDefaultTextPoint), mode 1 moves it to the plane point (x, y) as a
 // dragged text is. Nothing else of the dimension changes.

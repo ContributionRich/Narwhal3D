@@ -225,6 +225,8 @@ pub(super) enum Kind {
     MergeCrv,
     Radius,
     Diameter,
+    /// CurvatureCircle (#1849): Radius's exact curvature, MarkCurvature.
+    CurvatureCircle,
     Distribute,
     Dir,
     ScaleNU,
@@ -359,6 +361,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeCrv", Kind::MergeCrv),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
+    ("CurvatureCircle", Kind::CurvatureCircle),
     ("Distribute", Kind::Distribute),
     ("Dir", Kind::Dir),
     ("ScaleNU", Kind::ScaleNU),
@@ -1199,6 +1202,8 @@ impl Kind {
                 format!("Midpoints={}", yn(r.midpoints)),
                 format!("Symmetrical={}", yn(r.symmetrical)),
             ],
+            // MEASURED commands/curvature.htm: the one option MarkCurvature.
+            Kind::CurvatureCircle => vec![format!("MarkCurvature={}", yn(r.mark))],
             Kind::Radius | Kind::Diameter => vec![
                 "SelectCurve".into(),
                 format!("Mark{}={}", self.name(), yn(r.mark)),
@@ -1400,6 +1405,11 @@ impl Kind {
             Kind::Smash => "Select surfaces to smash. Press Enter when done:",
             Kind::GCon => r.gcon.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
+            // OURS: the prompt wording (MEASURED steps: select a curve, then pick).
+            Kind::CurvatureCircle if r.limit.is_none() => "Select curve for curvature evaluation:",
+            Kind::CurvatureCircle => {
+                "Pick to mark the curvature with a circle. Press Enter when done:"
+            }
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
                 "Select point on curve for diameter measurement. Press Enter when done:"
@@ -1620,6 +1630,7 @@ impl Kind {
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
+            || (self == Kind::CurvatureCircle && r.limit.is_some())
     }
 }
 
@@ -1990,6 +2001,8 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.dir_enter(&ids));
             }
+            // MEASURED steps: a preselected curve is the curve.
+            Kind::CurvatureCircle if ids.len() == 1 => r.limit = Some(ids[0]),
             Kind::Radius | Kind::Diameter if ids.len() == 1 => {
                 if let Some(msg) = self.preselected_circle(ids[0]) {
                     self.hud.cmd.message(msg);
@@ -2518,7 +2531,7 @@ impl App {
                     Err(e) => self.curve_tool_end(e, false),
                 }
             }
-            Kind::Radius | Kind::Diameter => self.radius_at(q),
+            Kind::Radius | Kind::Diameter | Kind::CurvatureCircle => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
             Kind::SrfSeam => self.srf_seam_at(q),
             Kind::RailRevolve => {
@@ -2585,6 +2598,9 @@ impl App {
 
     /// The object step answered (a click, Enter on the selection, or typed names).
     fn curve_tool_objects(&mut self, ids: Vec<hd::Id>) -> Changed {
+        let not_curve = ids
+            .first()
+            .is_some_and(|id| !matches!(self.geometry_of(*id), Some(Geometry::Curve(_))));
         let r = self.crv_tool.as_mut().expect("running");
         match r.kind {
             Kind::CloseCrv => {
@@ -2676,7 +2692,12 @@ impl App {
                 self.crv_tool = None;
                 self.match_curve_direction(reference, &ids)
             }
-            Kind::Radius | Kind::Diameter => {
+            Kind::CurvatureCircle if not_curve => {
+                let m = "CurvatureCircle: surface curvature circles are not implemented yet; \
+                         select a curve";
+                self.curve_tool_say(m.into(), false)
+            }
+            Kind::Radius | Kind::Diameter | Kind::CurvatureCircle => {
                 r.limit = Some(ids[0]);
                 self.ask_curve_tool();
                 quiet()
@@ -2905,7 +2926,9 @@ impl App {
                 Kind::PolylineOnMesh => self.polyline_on_mesh_finish(),
                 Kind::EndBulge => self.end_bulge_finish(),
                 // "Press Enter when done": after a report Enter finishes.
-                Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
+                Kind::EvaluatePt | Kind::Radius | Kind::Diameter | Kind::CurvatureCircle
+                    if r.reported > 0 =>
+                {
                     self.curve_tool_end(String::new(), false)
                 }
                 Kind::InsertEditPoint => self.edit_points_commit(),
@@ -3222,7 +3245,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
-            (Kind::Radius | Kind::Diameter, o) if o.starts_with("Mark") => {
+            (Kind::Radius | Kind::Diameter | Kind::CurvatureCircle, o) if o.starts_with("Mark") => {
                 match yes(value, r.mark) {
                     Some(b) => r.mark = b,
                     None => return self.curve_tool_say(format!("{o} must be Yes or No"), false),
@@ -4595,6 +4618,18 @@ impl App {
             );
         };
         if radius.is_infinite() {
+            // MEASURED commands/curvature.htm: MarkCurvature gives permanent feedback
+            // where the radius is infinite -- the point alone (no circle exists).
+            if kind == Kind::CurvatureCircle && mark {
+                let layer = self.layer_id_of(id);
+                if let Err(e) = self.add_named(cmd, vec![Geometry::Point(m.foot)], vec![layer]) {
+                    return self.curve_tool_say(format!("{cmd}: {e}"), false);
+                }
+                return self.curve_tool_say(
+                    "Radius of curvature is infinite. (point marked)".into(),
+                    true,
+                );
+            }
             return self.curve_tool_say("Radius of curvature is infinite.".into(), false);
         }
         let (factor, unit) = match super::measure::AREA_UNIT_CHOICES
@@ -4612,7 +4647,10 @@ impl App {
             format!("Radius = {}{unit}", num(v)),
             format!("Diameter = {}{unit}", num(2.0 * v)),
         );
-        let mut msg = if kind == Kind::Radius {
+        let mut msg = if kind == Kind::CurvatureCircle {
+            // OURS: the report wording.
+            format!("Curvature radius = {}{unit}", num(v))
+        } else if kind == Kind::Radius {
             format!("{rad}    {dia}")
         } else {
             format!("{dia}    {rad}")
@@ -6175,6 +6213,61 @@ mod tests {
         ));
         typed(&mut a, "\n");
         assert!(a.crv_tool.is_none(), "Enter after a report finishes");
+    }
+
+    /// CurvatureCircle (#1849): a circle of radius 7 reports 7; MarkCurvature adds the
+    /// point and the exact circle (one Undo step); a line reports an infinite radius and
+    /// adds nothing without MarkCurvature; a surface is refused by name.
+    #[test]
+    fn curvature_circle_reports_and_marks_the_exact_circle() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n7\n");
+        typed(&mut a, "CurvatureCircle\n");
+        assert!(said(
+            &a,
+            "Select curve for curvature evaluation ( MarkCurvature=No ):"
+        ));
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("{id}\n"));
+        typed(&mut a, "0,7,0\n");
+        assert!(
+            said(&a, "Curvature radius = 7"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "nothing marked");
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "MarkCurvature=Yes\n-7,0,0\n");
+        assert!(said(&a, "Curvature radius = 7 (marked)"));
+        assert_eq!(a.scene.doc.objects.len(), 3, "a point and a circle");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            undos + 1
+        );
+        let c = curve(&a, 2);
+        assert!(c.rational, "an exact (rational) circle");
+        let (r, ctr) = curvature_radius(&c, 0.0);
+        assert!((r - 7.0).abs() < 1e-12 && dist(ctr.unwrap(), [0.0; 3]) < 1e-12);
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+
+        typed(&mut a, "Line\n10,0,0\n20,0,0\n");
+        let n = a.scene.doc.objects.len();
+        a.scene.selected = vec![(n - 1) as u32];
+        a.sync();
+        typed(&mut a, "CurvatureCircle\nMarkCurvature=No\n15,0,0\n\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        assert_eq!(a.scene.doc.objects.len(), n, "a line adds nothing");
+
+        typed(&mut a, "Plane\n30,0,0\n32,2,0\n");
+        let plane = a.scene.doc.objects.last().unwrap().id_string();
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, &format!("CurvatureCircle\n{plane}\n"));
+        assert!(said(
+            &a,
+            "CurvatureCircle: surface curvature circles are not implemented yet; select a curve"
+        ));
     }
 
     #[test]

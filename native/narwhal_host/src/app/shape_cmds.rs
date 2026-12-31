@@ -55,6 +55,8 @@ pub(super) const NAMES: &[&str] = &[
     "ExtractCurvatureGraph",
     "CreateUVCrv",
     "CurvatureGraphOff",
+    // ShowKnots (#1850): `show_knots`.
+    "ShowKnots",
     "ExtrudeCrvAlongCrv",
     "FilletSrf",
     "ChamferSrf",
@@ -87,6 +89,8 @@ pub(super) const NAMES: &[&str] = &[
     "OffsetCrvOnSrf",
     "IntersectSelf",
     "MatchProperties",
+    // MatchAnnotation (#1862): `match_props`.
+    "MatchAnnotation",
     "LineThroughPt",
     "ApplyMeshUVN",
 ];
@@ -755,6 +759,10 @@ impl App {
             return Some(self.curv_graph_off());
         }
         let picked = self.selection_names();
+        if name == "ShowKnots" && !picked.is_empty() {
+            let msg = self.show_knots_add(&picked);
+            return Some(self.shapec_end(msg, false));
+        }
         if name == "CurvatureGraph" && !picked.is_empty() {
             let msg = self.curv_graph_add(&picked);
             return Some(self.shapec_end(msg, false));
@@ -875,6 +883,10 @@ impl App {
             ("Patch", Stage::Objects) => {
                 super::patch::prompt(&self.shapec_sticky.patch, r.picked.is_empty())
             }
+            // OURS: the prompt wording.
+            ("ShowKnots", Stage::Objects) => {
+                "Select curves to show knots ( Off ). Press Enter when done".to_string()
+            }
             ("CurvatureGraph", Stage::Objects) => format!(
                 "Select curves for the curvature graph {}. Press Enter when done",
                 self.curv_graph_options()
@@ -956,6 +968,11 @@ impl App {
                 "Select the target surface {}",
                 super::apply_mesh_uvn::options(&self.shapec_sticky.uvn)
             ),
+            // MEASURED commands/matchannotation.htm: the two steps; OURS: the wording.
+            ("MatchAnnotation", Stage::Objects) => {
+                "Select annotations to change. Press Enter when done".to_string()
+            }
+            ("MatchAnnotation", Stage::Solid) => "Select the annotation to match".to_string(),
             ("MatchProperties", Stage::Solid) => format!(
                 "Select the object to match {}",
                 super::match_props::options(&self.shapec_sticky.matchp)
@@ -1302,6 +1319,10 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if name == "ShowKnots" && word.eq_ignore_ascii_case("Off") {
+                    let msg = self.show_knots_off();
+                    return self.shapec_end(msg, false);
+                }
                 if !word.is_empty() && name == "CurvatureGraph" {
                     if let Err(e) = self.curv_graph_option(word) {
                         self.hud.cmd.message(e);
@@ -1410,6 +1431,11 @@ impl App {
                 if name == "IntersectSelf" {
                     let picked = r.picked.clone();
                     return self.intersect_self_run(picked);
+                }
+                if name == "ShowKnots" {
+                    let picked = r.picked.clone();
+                    let msg = self.show_knots_add(&picked);
+                    return self.shapec_end(msg, false);
                 }
                 if name == "CurvatureGraph" {
                     let picked = r.picked.clone();
@@ -1613,6 +1639,20 @@ impl App {
                 self.fin_act(flow, act)
             }
             Stage::Solid if name == "Patch" => self.patch_start_typed(word),
+            // OURS: the annotation to match may be typed by its id.
+            Stage::Solid
+                if name == "MatchAnnotation"
+                    && self.scene.doc.objects.iter().any(|o| o.id_string() == word) =>
+            {
+                self.shapec_solid_picked(word.to_string())
+            }
+            Stage::Solid if name == "MatchAnnotation" => {
+                self.hud
+                    .cmd
+                    .message("MatchAnnotation: pick the annotation to match");
+                self.shapec_ask();
+                quiet()
+            }
             Stage::Solid => {
                 self.hud.cmd.message(format!("{name}: pick the solid"));
                 self.shapec_ask();
@@ -1730,7 +1770,12 @@ impl App {
                     }
                     if matches!(
                         r.name,
-                        "Boss" | "Fin" | "OffsetCrvOnSrf" | "MatchProperties" | "ApplyMeshUVN"
+                        "Boss"
+                            | "Fin"
+                            | "OffsetCrvOnSrf"
+                            | "MatchProperties"
+                            | "MatchAnnotation"
+                            | "ApplyMeshUVN"
                     ) {
                         return self.shapec_solid_picked(id);
                     }
@@ -2175,6 +2220,12 @@ impl App {
                 r.stage = Stage::Height;
                 self.shapec_ask();
                 quiet()
+            }
+            "MatchAnnotation" => {
+                let targets = r.picked.clone();
+                let done = self.match_annotation_apply(&targets, &id);
+                self.shapec = None;
+                self.after_layer_edit(Ok(done.unwrap_or_else(|e| format!("MatchAnnotation: {e}"))))
             }
             _ => {
                 let (targets, on) = (r.picked.clone(), self.shapec_sticky.matchp);

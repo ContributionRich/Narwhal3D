@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Viewport commands the host runs itself: SetActiveViewport (#1491),
-//! SetMaximizedViewport (#1492), SwapView (#1493) and PerspectiveAngle (#1494).
+//! SetMaximizedViewport (#1492), SwapView (#1493), PerspectiveAngle (#1494) and
+//! CameraLens (#1825).
 //! View-only: the document is never touched and nothing is an Undo step.
 //!
 //! * `SetActiveViewport` -- type a viewport name (on the same line or at the prompt);
@@ -14,6 +15,10 @@
 //! * `PerspectiveAngle` -- half the angle of view across the active perspective
 //!   viewport's shorter side, in degrees (0 < angle < 90); eye and target stay and
 //!   `UndoView` takes it back. A parallel view is refused by name.
+//! * `CameraLens` (#1825) -- the active perspective viewport's lens length in mm on the
+//!   36 mm sensor the views use (the angle of view follows); eye and target stay and
+//!   `UndoView` takes it back. A parallel view is refused by name. OURS: camera only,
+//!   so no document Undo step (as PerspectiveAngle); lengths from 1 to 10000 mm.
 //!
 //! * `Isometric` (#1515) -- the active viewport becomes a parallel view looking from
 //!   the NE (+X+Y+Z), NW, SE or SW (-X-Y+Z) quadrant toward the origin, world Z up on
@@ -41,6 +46,8 @@ pub(super) enum Running {
     /// SwapView: the viewport whose view is exchanged.
     Swap(usize),
     Angle,
+    /// CameraLens (#1825).
+    Lens,
     /// Isometric: whether ZoomExtents runs afterwards.
     Iso(bool),
     /// SynchronizeCPlanes: whether SetView turns the cameras.
@@ -173,6 +180,7 @@ impl Running {
             Running::Maximize => "SetMaximizedViewport",
             Running::Swap(_) => "SwapView",
             Running::Angle => "PerspectiveAngle",
+            Running::Lens => "CameraLens",
             Running::Iso(_) => "Isometric",
             Running::SyncCp(_) => "SynchronizeCPlanes",
             Running::RotCam(..) => "RotateCamera",
@@ -184,8 +192,9 @@ impl Running {
     }
 }
 
-pub(super) fn names() -> [&'static str; 10] {
+pub(super) fn names() -> [&'static str; 11] {
     [
+        "CameraLens",
         "OrientCameraToSrf",
         "RotateView",
         "Pan",
@@ -251,6 +260,16 @@ impl App {
                 }
                 Running::Angle
             }
+            "CameraLens" => {
+                if self.scene.camera().parallel {
+                    let msg = "CameraLens: the active view is a parallel view; \
+                               the lens length applies to perspective views only";
+                    self.hud.cmd.message(msg);
+                    self.sync();
+                    return Some(view_changed());
+                }
+                Running::Lens
+            }
             _ => {
                 let s = &self.scene;
                 if s.maximized || s.views.len() < 2 {
@@ -314,6 +333,11 @@ impl App {
             Some(Running::SetView(Some(true))) => "Choose world view ( Top  Bottom  Left  Right  \
                  Front  Back  Perspective  TwoPointPerspective ):"
                 .to_string(),
+            // OURS: the prompt wording.
+            Some(Running::Lens) => format!(
+                "Lens length in mm <{}>:",
+                format_num(round6(self.scene.camera().lens))
+            ),
             Some(Running::Angle) => format!(
                 "Perspective angle in degrees <{}>:",
                 format_num(round6(self.scene.camera().half_angle_deg()))
@@ -364,6 +388,9 @@ impl App {
         let text = line.trim();
         if run == Running::Angle {
             return self.vpc_angle(text);
+        }
+        if run == Running::Lens {
+            return self.vpc_lens(text);
         }
         if let Running::RotView(k, start, turned, asking) = run {
             return self.vpc_rotate_view(k, start, turned, asking, text);
@@ -876,6 +903,40 @@ impl App {
         c
     }
 
+    /// CameraLens: the active perspective view's lens becomes `text` mm.
+    fn vpc_lens(&mut self, text: &str) -> Changed {
+        use crate::camera::{LENS_MAX_MM, LENS_MIN_MM};
+        let now = self.scene.camera().lens;
+        let lens = match text.parse::<f64>() {
+            _ if text.is_empty() => now,
+            Ok(l) if l.is_finite() && (LENS_MIN_MM..=LENS_MAX_MM).contains(&l) => l,
+            _ => {
+                self.hud.cmd.message(format!(
+                    "CameraLens: type a lens length from {} to {} mm",
+                    format_num(LENS_MIN_MM),
+                    format_num(LENS_MAX_MM)
+                ));
+                self.vpc_ask();
+                return view_changed();
+            }
+        };
+        self.vpc = None;
+        if lens == now {
+            self.hud.cmd.message("CameraLens: lens length unchanged");
+            self.sync();
+            return view_changed();
+        }
+        self.scene.camera_mut().lens = lens;
+        self.scene.refresh_wires();
+        self.hud
+            .cmd
+            .message(format!("CameraLens: {} mm", format_num(round6(lens))));
+        self.sync();
+        let mut c = view_changed();
+        c.upload = true;
+        c
+    }
+
     fn vpc_angle(&mut self, text: &str) -> Changed {
         if text.is_empty() {
             self.vpc = None;
@@ -1167,6 +1228,61 @@ mod tests {
         typed(&mut a, "PerspectiveAngle 20\n");
         assert!(last(&a).starts_with("PerspectiveAngle: the active view is a parallel view"));
         assert!(a.vpc.is_none());
+    }
+
+    /// CameraLens (#1825): 35 mm gives a 35 mm lens's angle of view on the 36 mm sensor
+    /// (the views' zoom factor 2 included); eye and target stay; UndoView takes it back;
+    /// a parallel view and bad lengths are refused and change nothing.
+    #[test]
+    fn camera_lens_sets_the_lens_length() {
+        use crate::camera::{SENSOR_MM, VIEWPORT_ZOOM};
+        let mut a = four_views();
+        let p = pane(&a, "Perspective");
+        a.scene.active = p;
+        let before = a.scene.views[p].camera;
+        let doc = doc_state(&a);
+        typed(&mut a, "CameraLens\n");
+        assert_eq!(
+            last(&a),
+            format!("Lens length in mm <{}>:", format_num(round6(before.lens)))
+        );
+        typed(&mut a, "35\n");
+        assert_eq!(last(&a), "CameraLens: 35 mm");
+        let c = a.scene.views[p].camera;
+        assert_eq!(c.lens, 35.0);
+        // The projection really changed: the longer side spans
+        // zoom * sensor / (2 * lens) at unit depth.
+        let (w, h) = c.region_size();
+        let half_long = c.units_per_pixel_at(1.0) * w.max(h) / 2.0;
+        let want = VIEWPORT_ZOOM * SENSOR_MM / (2.0 * 35.0);
+        assert!((half_long - want).abs() < 1e-9, "{half_long} vs {want}");
+        assert_eq!(
+            (c.target, c.rotation, c.distance),
+            (before.target, before.rotation, before.distance)
+        );
+        assert_eq!(doc_state(&a), doc);
+        typed(&mut a, "UndoView\n");
+        assert_eq!(a.scene.views[p].camera.lens, before.lens);
+        for bad in ["0", "-5", "20000", "abc"] {
+            typed(&mut a, &format!("CameraLens {bad}\n"));
+            assert!(a
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .rev()
+                .nth(1)
+                .unwrap()
+                .starts_with("CameraLens: type a lens length from 1 to 10000 mm"));
+            assert_eq!(a.scene.views[p].camera.lens, before.lens);
+            a.vpc_cancel();
+        }
+        a.scene.active = pane(&a, "Top");
+        let top = a.scene.views[a.scene.active].camera;
+        typed(&mut a, "CameraLens 50\n");
+        assert!(last(&a).starts_with("CameraLens: the active view is a parallel view"));
+        assert!(a.vpc.is_none());
+        assert_eq!(a.scene.views[a.scene.active].camera, top);
     }
 
     fn close(a: P3, b: P3) -> bool {

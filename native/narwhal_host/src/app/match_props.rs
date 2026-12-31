@@ -8,6 +8,14 @@
 //! PrintColor, PrintWidth, Material and UserText (the matched object's keys are set on
 //! each target; the target's other keys stay). Section style, hyperlink, custom render
 //! mesh, shadows and isocurve density are not implemented yet: naming one says so.
+//!
+//! MatchAnnotation (#1862), in the same session: the annotations to change, then the
+//! annotation to match (MEASURED commands/matchannotation.htm: those two steps, no
+//! options). Each text, leader and dimension takes the matched one's annotation style
+//! and own text height (its arrows and other sizes come with the style); points and text
+//! stay. ONE Undo step; nothing to change records none. OURS: other objects among the
+//! changed ones are skipped and counted; a source that is no text, leader or dimension
+//! is refused by name.
 use super::App;
 use narwhal_host_document as hd;
 
@@ -143,6 +151,76 @@ impl App {
     }
 }
 
+impl App {
+    /// MatchAnnotation: every annotation of `targets` takes the style and own text height
+    /// of `source`, as ONE Undo step.
+    pub(super) fn match_annotation_apply(
+        &mut self,
+        targets: &[String],
+        source: &str,
+    ) -> Result<String, String> {
+        let id_of = |a: &App, n: &str| {
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == n)
+                .map(|o| hd::Id(o.id))
+        };
+        let src = id_of(self, source).ok_or("the annotation to match is gone")?;
+        let ids: Vec<hd::Id> = targets
+            .iter()
+            .filter_map(|n| id_of(self, n))
+            .filter(|id| *id != src)
+            .collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or_else(|| "no document".to_string())?;
+        let is_annotation = |id: hd::Id| {
+            a.doc
+                .object(id)
+                .is_some_and(|o| o.geometry.class != "ON_TextDot")
+                && a.doc
+                    .annotation_info(id)
+                    .is_ok_and(|i| i.kind != hd::annotation::AnnotationKind::Hatch)
+        };
+        if !is_annotation(src) {
+            return Err("the object to match is not a text, leader or dimension".into());
+        }
+        let (annotations, skipped): (Vec<hd::Id>, Vec<hd::Id>) =
+            ids.into_iter().partition(|id| is_annotation(*id));
+        let mut changed = 0;
+        if !annotations.is_empty() {
+            let mut tx = a.doc.begin("MatchAnnotation");
+            for &id in &annotations {
+                match tx.match_annotation(id, src) {
+                    Ok(true) => changed += 1,
+                    Ok(false) => {}
+                    Err(e) => return Err(e.message().to_string()),
+                }
+            }
+            if changed > 0 {
+                tx.commit();
+            }
+        }
+        let mut msg = match changed {
+            0 => "MatchAnnotation: nothing to change".to_string(),
+            1 => "MatchAnnotation: 1 annotation matched".to_string(),
+            k => format!("MatchAnnotation: {k} annotations matched"),
+        };
+        if !skipped.is_empty() {
+            let k = skipped.len();
+            msg.push_str(&format!(
+                "; {k} object{} skipped (not an annotation)",
+                if k == 1 { "" } else { "s" }
+            ));
+        }
+        Ok(msg)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, typed};
@@ -273,5 +351,117 @@ mod tests {
         assert_eq!(option("Material=No", &mut s), Ok(true));
         assert!(!s[6]);
         assert_eq!(option("Banana", &mut s), Ok(false));
+    }
+
+    /// MatchAnnotation (#1862): on the structures fixture (styles Mech, current, and
+    /// Arch) a Mech dimension matched to an Arch one takes Arch and its text height,
+    /// its points and text unchanged, in ONE Undo step that Undo takes back; a text takes
+    /// another text's own height; a curve among the targets is skipped and counted; a
+    /// curve as the source is refused by name and changes nothing.
+    #[test]
+    fn match_annotation_takes_style_and_height_and_keeps_points() {
+        use super::super::annot::info;
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let dir = std::env::temp_dir().join(format!("nw-matchann-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("styles.3dm");
+        hd::testing::write_structures_fixture(&path).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", path.display()));
+        std::fs::remove_dir_all(&dir).ok();
+        let newest = |a: &App| hd::Id(a.scene.doc.objects.last().unwrap().id);
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let style = |a: &App, n: &str| a.annotation_style_named(n).unwrap();
+        typed(&mut a, "DimAligned\n0,100,0\n3,104,0\n0,105,0\n");
+        let d1 = newest(&a);
+        typed(&mut a, "SetCurrentAnnotationStyle\nArch\n");
+        typed(&mut a, "DimAligned\n0,120,0\n6,120,0\n0,122,0\n");
+        let d2 = newest(&a);
+        typed(&mut a, "Line\n50,0,0\n60,0,0\n");
+        let line = newest(&a);
+        let before = info(&a, d1);
+        assert_eq!(before.dim_style, style(&a, "Mech"));
+        let want = info(&a, d2);
+        assert_eq!(want.dim_style, style(&a, "Arch"));
+        assert_ne!(
+            before.text_height, want.text_height,
+            "the styles differ in height"
+        );
+        let pos = |a: &App, id: hd::Id| {
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| o.id == id.0)
+                .unwrap() as u32
+        };
+        let n = undos(&a);
+        a.scene.selected = vec![pos(&a, d1), pos(&a, line)];
+        a.sync();
+        typed(&mut a, "MatchAnnotation\n");
+        a.shapec_pick_solid_for_test(pos(&a, d2));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains(
+                "MatchAnnotation: 1 annotation matched; 1 object skipped (not an annotation)"
+            ),
+            "{t}"
+        );
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        let after = info(&a, d1);
+        assert_eq!(after.dim_style, want.dim_style);
+        assert_eq!(after.text_height, want.text_height);
+        assert_eq!(after.points, before.points, "the points stay");
+        assert_eq!(after.text, before.text);
+        typed(&mut a, "Undo\n");
+        let back = info(&a, d1);
+        assert_eq!(
+            (back.dim_style, back.text_height),
+            (before.dim_style, before.text_height)
+        );
+
+        // A text's own height comes along.
+        typed(&mut a, "Text\nHeight=2.5\n0,140,0\nAb\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let t1 = newest(&a);
+        typed(&mut a, "Text\nHeight=0.75\n0,150,0\nCd\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let t2 = newest(&a);
+        a.scene.selected = vec![pos(&a, t2)];
+        a.sync();
+        typed(&mut a, "MatchAnnotation\n");
+        a.shapec_pick_solid_for_test(pos(&a, t1));
+        assert_eq!(info(&a, t2).text_height_override, Some(2.5));
+        assert_eq!(info(&a, t2).text, "Cd");
+        // Again: already matched, nothing to change, no Undo step.
+        let n = undos(&a);
+        a.scene.selected = vec![pos(&a, t2)];
+        a.sync();
+        typed(&mut a, "MatchAnnotation\n");
+        a.shapec_pick_solid_for_test(pos(&a, t1));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("nothing to change"));
+        assert_eq!(undos(&a), n);
+
+        // A curve as the source: refused by name, nothing changes.
+        let was = info(&a, d1);
+        a.scene.selected = vec![pos(&a, d1)];
+        a.sync();
+        typed(&mut a, "MatchAnnotation\n");
+        a.shapec_pick_solid_for_test(pos(&a, line));
+        assert!(
+            a.hud.cmd.transcript().last().unwrap().contains(
+                "MatchAnnotation: the object to match is not a text, leader or dimension"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript().last()
+        );
+        assert_eq!(info(&a, d1), was);
+        assert_eq!(undos(&a), n);
     }
 }

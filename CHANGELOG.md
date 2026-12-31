@@ -114,6 +114,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SelAnnotationStyle, SetCurrentAnnotationStyle, AddNgonsToMesh and DeleteMeshNgons (native host):** select the texts, dimensions and leaders of a named annotation style; choose the style new annotations use; group the connected coplanar faces of meshes into n-gons, or remove the n-gons, with faces and vertices unchanged.
 - **SelDim, SelDot and SelHatch (native host):** select every visible, unlocked dimension, text dot or hatch; what was selected stays selected (#1733, #1734, #1735).
 - **SelVolumeObject (native host):** selects the objects completely inside a closed surface or polysurface. Every object is decided on its exact geometry; what touches the boundary from inside counts as inside, and objects without an exact form are left out by name.
+- **CurvatureCircle and ShowKnots:** CurvatureCircle reports the radius of curvature at a picked point on a curve, from the exact curve; `MarkCurvature=Yes` adds the point and the exact curvature circle as one Undo step, and where the radius is infinite (a straight part) it reports that and marks only the point. ShowKnots shows a marker at every knot of the selected curves, re-made whenever they change; `Off` hides them. Both are under Analyze > Inspect; surfaces are not implemented yet and say so (#1849, #1850).
+- **MatchAnnotation:** gives the selected texts, leaders and dimensions the annotation style and text height of another annotation, in one Undo step; their points and text stay, and other objects are skipped and counted. Under Drafting (#1862).
+- **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 
 ## 0.5.1
 
