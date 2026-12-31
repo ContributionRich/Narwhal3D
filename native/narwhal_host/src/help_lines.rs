@@ -182,6 +182,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Import", "Import objects from a .narwhal, .3dm, .step, .dxf, .svg, .cdr, .pdf, .ai, .obj or .stl file into the current model."),
     ("IncrementalSave", "Save a sequentially-numbered copy without changing the current model."),
     ("SaveACopy", "Save a copy named with the current date and time, without changing the current model."),
+    ("InsertEditPoint", "Add edit points to a curve at picked places without changing its shape; Enter when done."),
     ("InsertKnot", "Insert knots into a curve at picked points; Enter when done."),
     ("InsertControlPoint", "Add a control point to a curve at a picked point on it; Enter when done."),
     ("InterpCrv", "Draw a curve through points. Empty input finishes. StartTangent / EndTangent set the end directions exactly from a direction point."),

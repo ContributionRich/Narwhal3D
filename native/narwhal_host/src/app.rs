@@ -1380,6 +1380,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "InsertKnot",
     "InsertControlPoint",
     "InsertKink",
+    "InsertEditPoint",
     "ExtractSubCrv",
     "RemoveKnot",
     "RemoveMultiKnot",
@@ -1800,6 +1801,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "igesexport",
     "insertcontrolpoint",
     "dupmeshholeboundary",
+    // InsertEditPoint (#1632): `insert_edit_point`.
+    "inserteditpoint",
     "insertkink",
     "insertknot",
     "interpcrv",
