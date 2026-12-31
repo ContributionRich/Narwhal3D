@@ -3393,6 +3393,12 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::RemoveKnot, "Undo") => self.remove_knot_undo(),
+            (Kind::RemoveKnot, "Toggle") => {
+                r.remove_line.toggle();
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::RemoveKnot, _) => {
                 if let Err(e) = r.remove_line.set(value.as_deref()) {
                     return self.curve_tool_say(e, false);
@@ -4076,6 +4082,9 @@ impl App {
         self.scene.rebuild();
         if let Err(e) = r {
             return self.curve_tool_end(format!("RemoveKnot: {e}"), false);
+        }
+        if let Some(r) = self.crv_tool.as_mut() {
+            r.remove_line.removed += 1;
         }
         self.curve_tool_say(
             format!(

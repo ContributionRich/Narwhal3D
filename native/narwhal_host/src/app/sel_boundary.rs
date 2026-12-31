@@ -11,7 +11,10 @@
 //! * a mesh: its vertices and straight edges, exactly.
 //!
 //! `SelectionMode=Window` (default) takes objects wholly inside; `Crossing` also takes
-//! those the boundary crosses. Surfaces, solids, annotations and blocks are not tested yet
+//! those the boundary crosses; `InvertWindow` those completely outside, `InvertCrossing`
+//! those not wholly inside (B38.5, MEASURED). `Precise=Yes` tests the exact boundary;
+//! `Precise=No` (OURS default) adds about half a pixel of fuzz, at least `Tolerance`
+//! (OURS option). Surfaces, solids, annotations and blocks are not tested yet
 //! and are counted as such ("not implemented yet"). OURS: the found objects replace the
 //! selection (the boundary is deselected); locked objects are left out; `Tolerance`
 //! defaults to the document's absolute tolerance. A selection is not an Undo step.
@@ -129,6 +132,61 @@ pub struct Boundary {
     tol: f64,
 }
 
+/// SelectionMode (MEASURED selection_commands.htm#SelBoundary): Window, Crossing,
+/// InvertWindow ("completely outside") and InvertCrossing ("completely or partially
+/// outside").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Window,
+    Crossing,
+    InvertWindow,
+    InvertCrossing,
+}
+
+impl Mode {
+    fn named(w: &str) -> Option<Self> {
+        let all = [
+            ("Window", Mode::Window),
+            ("Crossing", Mode::Crossing),
+            ("InvertWindow", Mode::InvertWindow),
+            ("InvertCrossing", Mode::InvertCrossing),
+        ];
+        let w = w.to_ascii_lowercase();
+        if w.is_empty() {
+            return None;
+        }
+        // A whole name, else the one name it starts (W, C; InvertW, InvertC).
+        all.iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&w))
+            .or_else(|| {
+                let mut hits = all
+                    .iter()
+                    .filter(|(n, _)| n.to_ascii_lowercase().starts_with(&w));
+                let first = hits.next();
+                if hits.next().is_some() {
+                    None
+                } else {
+                    first
+                }
+            })
+            .map(|(_, m)| *m)
+    }
+}
+
+impl Boundary {
+    /// The object in `mode`: Window and Crossing as [`Self::takes`]; InvertWindow takes
+    /// what lies completely outside (nothing inside, not crossed), InvertCrossing what is
+    /// not wholly inside.
+    pub fn takes_mode(&self, points: &[P2], segments: &[[P2; 2]], mode: Mode) -> bool {
+        match mode {
+            Mode::Window => self.takes(points, segments, false),
+            Mode::Crossing => self.takes(points, segments, true),
+            Mode::InvertWindow => !points.is_empty() && !self.takes(points, segments, true),
+            Mode::InvertCrossing => !points.is_empty() && !self.takes(points, segments, false),
+        }
+    }
+}
+
 /// How an object's points and segments lie: (some inside, all inside, crosses).
 impl Boundary {
     pub fn new(poly: Vec<P2>, tol: f64) -> Self {
@@ -214,14 +272,17 @@ impl App {
             .map(|a| a.doc.units().1)
             .filter(|t| *t > 0.0)
             .unwrap_or(0.001);
-        let (mut crossing, mut tol) = (false, doc_tol);
+        let (mut mode, mut tol, mut precise) = (Mode::Window, doc_tol, false);
         let mut bad = None;
         for (k, v) in options(line) {
-            let mode = if v.is_empty() { k.as_str() } else { v.as_str() };
-            if (v.is_empty() || is_key(&k, "SelectionMode")) && is_key(mode, "Window") {
-                crossing = false;
-            } else if (v.is_empty() || is_key(&k, "SelectionMode")) && is_key(mode, "Crossing") {
-                crossing = true;
+            let word = if v.is_empty() { k.as_str() } else { v.as_str() };
+            let named = (v.is_empty() || is_key(&k, "SelectionMode"))
+                .then(|| Mode::named(word))
+                .flatten();
+            if let Some(m) = named {
+                mode = m;
+            } else if is_key(&k, "Precise") && super::mesh_extrude::yes_no(&v).is_some() {
+                precise = super::mesh_extrude::yes_no(&v).unwrap_or(false);
             } else if is_key(&k, "Tolerance") && v.parse::<f64>().is_ok_and(|t| t >= 0.0) {
                 tol = v.parse().unwrap_or(doc_tol);
             } else {
@@ -230,10 +291,10 @@ impl App {
         }
         let msg = match bad {
             Some(w) => format!(
-                "{NAME}: unknown option '{w}' (SelectionMode=Window|Crossing, Tolerance=<number>)"
+                "{NAME}: unknown option '{w}' (SelectionMode=Window|Crossing|InvertWindow|InvertCrossing, Precise=Yes|No, Tolerance=<number>)"
             ),
             None => self
-                .sel_boundary(crossing, tol)
+                .sel_boundary(mode, tol, precise)
                 .unwrap_or_else(|e| format!("{NAME}: {e}")),
         };
         self.hud.cmd.message(msg);
@@ -244,7 +305,7 @@ impl App {
         })
     }
 
-    fn sel_boundary(&mut self, crossing: bool, tol: f64) -> Result<String, String> {
+    fn sel_boundary(&mut self, mode: Mode, tol: f64, precise: bool) -> Result<String, String> {
         let sel = self.scene.selected.clone();
         let [k] = sel[..] else {
             return Err("select one closed planar curve as the boundary".into());
@@ -272,7 +333,23 @@ impl App {
         let step = (tol / 4.0).max(1e-9);
         let pts = follow(c, step).ok_or("the boundary curve cannot be read")?;
         let poly: Vec<P2> = pts[..pts.len() - 1].iter().map(|p| flat(*p)).collect();
-        let b = Boundary::new(poly, tol);
+        // Precise=Yes: the exact boundary; nothing slightly outside counts. Precise=No:
+        // about half a pixel of fuzz round it, like the reference's selection mask
+        // (MEASURED "an average of half a pixel wide fuzz zone"), never under Tolerance.
+        let fuzz = if precise {
+            0.0
+        } else {
+            let px = |p: P3| crate::snap::project(&cam, p).map(|(x, y)| [x, y]);
+            let o = pts[0];
+            let half_pixel = match (px(o), px([o[0] + u[0], o[1] + u[1], o[2] + u[2]])) {
+                (Some(a), Some(b)) if (a[0] - b[0]).hypot(a[1] - b[1]) > 0.0 => {
+                    0.5 / (a[0] - b[0]).hypot(a[1] - b[1])
+                }
+                _ => 0.0,
+            };
+            tol.max(half_pixel)
+        };
+        let b = Boundary::new(poly, fuzz);
         let (mut found, mut untested) = (Vec::new(), 0);
         for (i, o) in self.scene.doc.objects.iter().enumerate() {
             if i == k || self.scene.doc.locked.contains(&o.id) {
@@ -306,7 +383,7 @@ impl App {
                     continue;
                 }
             };
-            if b.takes(&points, &segments, crossing) {
+            if b.takes_mode(&points, &segments, mode) {
                 found.push(i as u32);
             }
         }
@@ -373,6 +450,32 @@ mod tests {
         let t = a.hud.cmd.transcript().join("\n");
         assert!(t.contains("3 object(s) selected"), "{t}");
         assert_eq!(a.scene.selected, vec![1, 2, 3]);
+        // B38.5: the inverted modes (MEASURED "completely outside" / "completely or
+        // partially outside") with a line crossing the circle (object 5).
+        typed(&mut a, "Line\n4,0,0\n8,0,0\n");
+        for (mode, want) in [
+            ("Window", vec![1, 2, 3]),
+            ("Crossing", vec![1, 2, 3, 5]),
+            ("InvertWindow", vec![4]),
+            ("InvertCrossing", vec![4, 5]),
+        ] {
+            a.scene.selected = vec![0];
+            typed(&mut a, &format!("SelBoundary SelectionMode={mode}\n"));
+            assert_eq!(a.scene.selected, want, "{mode}");
+        }
+        // Precise=Yes: a point just outside the exact circle is out; Precise=No keeps the
+        // fuzz round the boundary.
+        typed(&mut a, "Point\n5.0005,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "SelBoundary Precise=No\n");
+        assert!(a.scene.selected.contains(&6), "{:?}", a.scene.selected);
+        a.scene.selected = vec![0];
+        typed(&mut a, "SelBoundary Precise=Yes\n");
+        assert!(!a.scene.selected.contains(&6), "{:?}", a.scene.selected);
+        while a.scene.doc.objects.len() > 5 {
+            a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+            typed(&mut a, "Delete\n");
+        }
         // An open curve is refused, and nothing is selected for it.
         typed(&mut a, "Line\n10,0,0\n12,0,0\n");
         a.scene.selected = vec![5];
