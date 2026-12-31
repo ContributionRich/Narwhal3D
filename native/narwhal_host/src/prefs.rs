@@ -175,6 +175,20 @@ pub fn view_gizmo(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// OURS (#1815): the saved layout preset -- `(compact_layout, toolbar_labels)`;
+/// standard layout with labels when absent.
+pub fn layout_preset(path: &Path) -> (bool, bool) {
+    let d = read(path);
+    let flag = |k: &str, def: bool| d.get(k).and_then(Value::as_bool).unwrap_or(def);
+    // A preview build (NARWHAL3D_LAYOUT_PREVIEW set at compile time) starts compact
+    // with hover-only labels when nothing is saved; release builds never set it.
+    let preview = option_env!("NARWHAL3D_LAYOUT_PREVIEW").is_some_and(|v| !v.is_empty());
+    (
+        flag("compact_layout", preview),
+        flag("toolbar_labels", !preview),
+    )
+}
+
 /// Writes one shared View preference (`theme`, `interface_scale`, `show_unavailable`,
 /// the keys today's app writes) into `path`, keeping every other key.
 pub fn save_key(path: &Path, key: &str, value: Value) -> Result<(), String> {

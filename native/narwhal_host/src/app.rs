@@ -4406,6 +4406,9 @@ impl App {
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
         self.hud.view_gizmo_enabled = crate::prefs::view_gizmo(&path);
+        let (compact, labels) = crate::prefs::layout_preset(&path);
+        self.hud.chrome_state.compact = compact;
+        self.hud.chrome_state.toolbar_labels = labels;
         self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),
@@ -4467,11 +4470,12 @@ impl App {
     /// at the viewports' top right, the docked panel's size, 80% of its height).
     pub(crate) fn undock_panel(&mut self) {
         let s = self.hud.chrome_state.scale;
-        let r = narwhal_host_chrome::Chrome::regions_panel(
+        let r = narwhal_host_chrome::Chrome::regions_layout(
             self.width,
             self.height,
             s,
             self.hud.chrome_state.dock_width,
+            self.hud.chrome_state.compact,
         );
         let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
         let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);

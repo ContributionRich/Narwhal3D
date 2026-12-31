@@ -299,6 +299,13 @@ pub struct ChromeState {
     /// The docked panel's width at scale 1 (its left edge drags it, as the dock area's
     /// edge does in today's app). Default `metrics::RIGHT_PANEL_W`.
     pub dock_width: f64,
+    /// The compact layout preset (OURS, #1815): a shorter category strip with icon-only
+    /// buttons, the names shown on hover. Saved as the `compact_layout` preference.
+    pub compact: bool,
+    /// Category names under the toolbar icons (OURS, #1815; default on). Off, or in the
+    /// compact layout, a name shows only as a tooltip on hover. Saved as the
+    /// `toolbar_labels` preference.
+    pub toolbar_labels: bool,
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
@@ -472,6 +479,11 @@ impl ChromeState {
     pub fn docked_open(&self) -> bool {
         self.dock_open && self.dock_float.is_none()
     }
+
+    /// The category names are drawn under their icons (else only on hover).
+    pub fn category_labels_shown(&self) -> bool {
+        self.toolbar_labels && !self.compact
+    }
 }
 
 impl Default for ChromeState {
@@ -485,6 +497,8 @@ impl Default for ChromeState {
             dock_open: true,
             dock_float: None,
             dock_width: m::RIGHT_PANEL_W,
+            compact: false,
+            toolbar_labels: true,
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
@@ -1512,19 +1526,31 @@ impl Chrome {
         } else {
             0.0
         };
-        Self::regions_panel(width, height, state.scale, panel_w)
+        Self::regions_layout(width, height, state.scale, panel_w, state.compact)
     }
 
     /// The regions with a docked panel `panel_w` wide (scale 1; 0 = closed).
     pub fn regions_panel(width: u32, height: u32, scale: f64, panel_w: f64) -> Regions {
+        Self::regions_layout(width, height, scale, panel_w, false)
+    }
+
+    /// [`Self::regions_panel`] in the standard or the compact layout preset (#1815: a
+    /// shorter category strip; the viewports take the height it frees).
+    pub fn regions_layout(
+        width: u32,
+        height: u32,
+        scale: f64,
+        panel_w: f64,
+        compact: bool,
+    ) -> Regions {
         let (w, h, s) = (width as f64, height as f64, scale);
         let menubar = [0.0, (h - m::MENUBAR_H * bar_scale(s)).max(0.0), w, h];
-        let category = [
-            0.0,
-            (menubar[1] - m::CATEGORY_H * s).max(0.0),
-            w,
-            menubar[1],
-        ];
+        let strip_h = if compact {
+            m::COMPACT_CATEGORY_H
+        } else {
+            m::CATEGORY_H
+        };
+        let category = [0.0, (menubar[1] - strip_h * s).max(0.0), w, menubar[1]];
         let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
         let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
         let status_top = (m::STATUS_H * bar_scale(s) - m::STATUS_TRIM)
@@ -1586,6 +1612,7 @@ impl Chrome {
         }
         self.draw_flyout(l, width, height, &regions, t, s, &mut hits)?;
         self.draw_tooltip(l, width, height, t, s, measure, &hits)?;
+        self.draw_category_tip(l, width, state, measure, &hits)?;
         if self.open.is_some() {
             self.draw_dropdowns(
                 l,
@@ -1714,7 +1741,11 @@ impl Chrome {
             self.tabs.len(),
             strip,
             self.category_scroll,
-            m::CATEGORY_BUTTON_W * s,
+            if state.compact {
+                m::COMPACT_CATEGORY_BUTTON_W * s
+            } else {
+                m::CATEGORY_BUTTON_W * s
+            },
             m::CATEGORY_GAP * s,
             m::CATEGORY_PAD_X * s,
         ) else {
@@ -1757,7 +1788,11 @@ impl Chrome {
                 )?;
             }
             let cx = (x0 + x1) / 2.0;
-            let icon_top = y1 - m::CATEGORY_ICON_TOP * s;
+            let icon_top = if state.compact {
+                ((y0 + y1) / 2.0 + icon_px / 2.0).round()
+            } else {
+                y1 - m::CATEGORY_ICON_TOP * s
+            };
             if let Some(icon) = toolbar::category_icon(name) {
                 self.icon(
                     l,
@@ -1772,20 +1807,22 @@ impl Chrome {
                     true,
                 )?;
             }
-            let tw = measure(name, label_px);
-            let colour = if is_active {
-                "BAR_TEXT_STRONG"
-            } else {
-                "BAR_TEXT"
-            };
-            l.text(
-                cx - tw / 2.0,
-                y0 + m::CATEGORY_LABEL_BASE * s,
-                label_px,
-                0,
-                rgba(t, colour),
-                name.as_bytes(),
-            )?;
+            if state.category_labels_shown() {
+                let tw = measure(name, label_px);
+                let colour = if is_active {
+                    "BAR_TEXT_STRONG"
+                } else {
+                    "BAR_TEXT"
+                };
+                l.text(
+                    cx - tw / 2.0,
+                    y0 + m::CATEGORY_LABEL_BASE * s,
+                    label_px,
+                    0,
+                    rgba(t, colour),
+                    name.as_bytes(),
+                )?;
+            }
             hits.push((cell.hit_rect, Target::Category(name.clone())));
         }
         Ok(())
@@ -2646,6 +2683,55 @@ impl Chrome {
             }
             hits.push((c.rect, Target::FlyoutItem(i)));
         }
+        Ok(())
+    }
+
+    /// #1815: with the category names hidden (the setting off, or the compact layout),
+    /// the hovered category button's name in a tooltip just under the button.
+    fn draw_category_tip(
+        &self,
+        l: &mut DrawList,
+        width: u32,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &[(Rect, Target)],
+    ) -> Result<(), DrawListError> {
+        if state.category_labels_shown() || self.open.is_some() {
+            return Ok(());
+        }
+        let Some(Target::Category(name)) = &self.hover else {
+            return Ok(());
+        };
+        let Some(cell) = hits
+            .iter()
+            .find(|(_, h)| matches!(h, Target::Category(n) if n == name))
+            .map(|(r, _)| *r)
+        else {
+            return Ok(());
+        };
+        let (t, s) = (state.theme, state.scale);
+        let font = m::TIP_FONT * s;
+        let w = measure(name, font) + 2.0 * m::TIP_TEXT_X * s;
+        let h = font + 2.0 * m::TIP_TEXT_TOP * s + 2.0 * s;
+        let cx = (cell[0] + cell[2]) / 2.0;
+        let x0 = (cx - w / 2.0)
+            .clamp(0.0, (width as f64 - w).max(0.0))
+            .round();
+        let y1 = (cell[1] - m::CATEGORY_TIP_GAP * s).round();
+        let box_ = [x0, (y1 - h).max(0.0), x0 + w.round(), y1];
+        l.rect(box_, rgba(t, "BORDER_STRONG"))?;
+        l.rect(
+            [box_[0] + 1.0, box_[1] + 1.0, box_[2] - 1.0, box_[3] - 1.0],
+            rgba(t, "MENU_BG"),
+        )?;
+        l.text(
+            box_[0] + m::TIP_TEXT_X * s,
+            box_[1] + m::TIP_TEXT_TOP * s + 2.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            name.as_bytes(),
+        )?;
         Ok(())
     }
 
