@@ -32,7 +32,9 @@ use super::{intersect_self, App, Changed};
 use crate::document::Geometry;
 use narwhal_command_core::find_text::{FindStep, FindText};
 use narwhal_command_core::protocol::{Context, Descriptor, Next, Protocol, StepKind};
-use narwhal_command_core::selection::{self as sel, ObjectFacts, Threshold, ThresholdStep};
+use narwhal_command_core::selection::{
+    self as sel, ObjectFacts, OptionPrompt, OptionStep, Threshold, ThresholdStep,
+};
 use narwhal_host_document as hd;
 use narwhal_host_document::annotation::{AnnotationKind as A, DimensionKind as D};
 use std::sync::Arc;
@@ -46,6 +48,8 @@ pub(super) struct Running {
     threshold: Threshold,
     /// FindText's options.
     find: FindText,
+    /// SelEllipse, SelPeriodic, SelRational and SelDegree's options.
+    opts: Option<OptionPrompt>,
 }
 
 const COMMANDS: &[(&str, u32, &[&str])] = &[
@@ -89,6 +93,11 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
         sel::SELECT_ANNOTATION_STYLE,
         &["Annotation style name:"],
     ),
+    ("SelEllipse", sel::SELECT_ELLIPSES, &[]),
+    ("SelPeriodic", sel::SELECT_PERIODIC, &[]),
+    ("SelRational", sel::SELECT_RATIONAL, &[]),
+    ("SelSingleSpan", sel::SELECT_SINGLE_SPAN, &[]),
+    ("SelDegree", sel::SELECT_DEGREE, &[]),
 ];
 
 #[cfg(test)]
@@ -222,6 +231,267 @@ fn fingerprint(g: &Geometry) -> Option<String> {
         Geometry::Brep { faces, .. } => format!("Brep {faces:?}"),
         _ => return None,
     })
+}
+
+/// openNURBS `ON_PointsAreCoincident` for homogeneous CVs (relative `ON_SQRT_EPSILON`).
+fn cvs_coincide(a: &[f64], b: &[f64]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| (x - y).abs() <= (x.abs() + y.abs()) * 1.490116119384766e-8 + 1e-300)
+}
+
+/// openNURBS `ON_IsKnotVectorPeriodic` (degree 1 is never periodic).
+fn knots_periodic(order: usize, n: usize, knot: &[f64]) -> bool {
+    if order < 3 || knot.len() != n + order - 2 {
+        return false;
+    }
+    if (order <= 4 && n < order + 2) || (order > 4 && n < 2 * order - 2) {
+        return false;
+    }
+    let tol = ((knot[order - 1] - knot[order - 3]).abs() * 1.490116119384766e-8)
+        .max((knot[n - 1] - knot[order - 2]).abs() * 1.490116119384766e-8);
+    let k1 = n - order + 1;
+    (0..2 * (order - 2))
+        .all(|i| (knot[i + 1] - knot[i] + knot[k1 + i] - knot[k1 + i + 1]).abs() <= tol)
+}
+
+/// openNURBS `ON_NurbsCurve::IsPeriodic`: periodic knots and the last `degree` CVs are
+/// the first ones again. `cv(i)` is the i-th homogeneous CV.
+fn periodic<'a>(order: usize, n: usize, knots: &[f64], cv: impl Fn(usize) -> &'a [f64]) -> bool {
+    knots_periodic(order, n, knots)
+        && (0..order - 1).all(|i| cvs_coincide(cv(i), cv(n - order + 1 + i)))
+}
+
+/// Weights not all equal (SelRational's rule; a rational flag with equal weights is not).
+fn unequal_weights(rational: bool, cvs: &[f64]) -> bool {
+    let w: Vec<f64> = cvs.chunks_exact(4).map(|h| h[3]).collect();
+    rational && w.iter().any(|x| (x - w[0]).abs() > w[0].abs() * 1e-12)
+}
+
+/// Exactly one span: no distinct knot inside the domain.
+fn single_span(c: &crate::document::NurbsCurve) -> bool {
+    let n = c.cvs.len() / 4;
+    if c.order < 2 || n < c.order || c.knots.len() != n + c.order - 2 {
+        return false;
+    }
+    let (a, b) = (c.knots[c.order - 2], c.knots[n - 1]);
+    a < b && c.knots[c.order - 2..n].iter().all(|&k| k == a || k == b)
+}
+
+/// The exact ellipse test of SelEllipse: a closed, rational, planar curve whose points
+/// all lie on one ellipse within `tol`. OURS method: least-squares conic through 24
+/// exact points per span, then every point at the half-steps (not used by the fit)
+/// checked by its first-order geometric distance to that conic. Non-rational curves are
+/// never exact ellipses.
+fn exact_ellipse(c: &crate::document::NurbsCurve, tol: f64) -> bool {
+    use narwhal_pure_core::nearest::Nurbs;
+    if !c.rational || c.order < 3 {
+        return false;
+    }
+    let Some(curve) = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational) else {
+        return false;
+    };
+    let (t0, t1) = curve.domain();
+    let p0 = curve.point(t0);
+    let d = |a: [f64; 3], b: [f64; 3]| narwhal_command_core::text::dist(a, b);
+    if d(p0, curve.point(t1)) > tol {
+        return false;
+    }
+    let mut breaks: Vec<f64> = c
+        .knots
+        .iter()
+        .copied()
+        .filter(|&k| k >= t0 && k <= t1)
+        .collect();
+    breaks.dedup();
+    let sample = |offset: f64| -> Vec<[f64; 3]> {
+        let mut out = Vec::new();
+        for w in breaks.windows(2) {
+            for i in 0..24 {
+                out.push(curve.point(w[0] + (w[1] - w[0]) * (i as f64 + offset) / 24.0));
+            }
+        }
+        out
+    };
+    let (fit, check) = (sample(0.0), sample(0.5));
+    let m = fit.len() as f64;
+    let mut o = [0.0; 3];
+    for p in &fit {
+        for k in 0..3 {
+            o[k] += p[k] / m;
+        }
+    }
+    // Plane normal by Newell's method over the closed sample polygon.
+    let mut nrm = [0.0; 3];
+    for (i, p) in fit.iter().enumerate() {
+        let q = fit[(i + 1) % fit.len()];
+        nrm[0] += (p[1] - q[1]) * (p[2] + q[2]);
+        nrm[1] += (p[2] - q[2]) * (p[0] + q[0]);
+        nrm[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    }
+    let len = d(nrm, [0.0; 3]);
+    if len == 0.0 {
+        return false;
+    }
+    let nrm = nrm.map(|v| v / len);
+    let sub = |p: [f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let far = fit
+        .iter()
+        .map(|&p| sub(p))
+        .fold([0.0; 3], |a, p| if dot(p, p) > dot(a, a) { p } else { a });
+    let s = dot(far, far).sqrt();
+    if s == 0.0 {
+        return false;
+    }
+    let ax = far.map(|v| v / s);
+    let ay = [
+        nrm[1] * ax[2] - nrm[2] * ax[1],
+        nrm[2] * ax[0] - nrm[0] * ax[2],
+        nrm[0] * ax[1] - nrm[1] * ax[0],
+    ];
+    let flat = |p: [f64; 3]| {
+        let v = sub(p);
+        (dot(v, ax) / s, dot(v, ay) / s, dot(v, nrm))
+    };
+    if fit.iter().chain(&check).any(|&p| flat(p).2.abs() > tol) {
+        return false;
+    }
+    let row = |x: f64, y: f64| [x * x, x * y, y * y, x, y, 1.0];
+    let mut mm = [[0.0f64; 6]; 6];
+    for &p in &fit {
+        let (x, y, _) = flat(p);
+        let r = row(x, y);
+        for i in 0..6 {
+            for j in 0..6 {
+                mm[i][j] += r[i] * r[j];
+            }
+        }
+    }
+    let Some(q) = smallest_eigenvector(mm) else {
+        return false;
+    };
+    let (a, b, cc) = (q[0], q[1], q[2]);
+    if b * b - 4.0 * a * cc >= 0.0 {
+        return false;
+    }
+    check.iter().chain(&fit).all(|&p| {
+        let (x, y, _) = flat(p);
+        let value: f64 = row(x, y).iter().zip(&q).map(|(r, k)| r * k).sum();
+        let gx = 2.0 * a * x + b * y + q[3];
+        let gy = b * x + 2.0 * cc * y + q[4];
+        let g = (gx * gx + gy * gy).sqrt();
+        g > 0.0 && value.abs() / g * s <= tol
+    })
+}
+
+/// The unit eigenvector of the smallest eigenvalue of a symmetric positive
+/// semi-definite 6x6 matrix, by shifted inverse iteration.
+fn smallest_eigenvector(mut m: [[f64; 6]; 6]) -> Option<[f64; 6]> {
+    let trace: f64 = (0..6).map(|i| m[i][i]).sum();
+    if trace.is_nan() || trace <= 0.0 {
+        return None;
+    }
+    for (i, r) in m.iter_mut().enumerate() {
+        r[i] += trace * 1e-15;
+    }
+    let mut v = [1.0, 0.3, 0.7, -0.2, 0.5, -0.9];
+    for _ in 0..60 {
+        let mut a = m;
+        let mut x = v;
+        for k in 0..6 {
+            let p = (k..6).max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))?;
+            a.swap(k, p);
+            x.swap(k, p);
+            if a[k][k] == 0.0 {
+                return None;
+            }
+            for i in k + 1..6 {
+                let f = a[i][k] / a[k][k];
+                let pivot = a[k];
+                for (y, p) in a[i][k..].iter_mut().zip(&pivot[k..]) {
+                    *y -= f * p;
+                }
+                x[i] -= f * x[k];
+            }
+        }
+        for k in (0..6).rev() {
+            let s: f64 = (k + 1..6).map(|j| a[k][j] * x[j]).sum();
+            x[k] = (x[k] - s) / a[k][k];
+        }
+        let n = x.iter().map(|t| t * t).sum::<f64>().sqrt();
+        if !(n > 0.0 && n.is_finite()) {
+            return None;
+        }
+        v = x.map(|t| t / n);
+    }
+    Some(v)
+}
+
+/// SelEllipse, SelPeriodic, SelRational, SelSingleSpan and SelDegree's per-object rule.
+/// `args` are SelDegree's degree first, then `Name=true|false` toggles. Surfaces are
+/// single-face breps (their one NURBS surface, either direction); solids kept only as an
+/// exact OCCT shape are never taken.
+fn class_match(command: u32, g: &Geometry, args: &[String], tol: f64) -> bool {
+    let on = |n: &str| args.iter().any(|a| *a == format!("{n}=true"));
+    let degree: usize = match command {
+        sel::SELECT_DEGREE => match args.first().and_then(|a| a.parse().ok()) {
+            Some(d) => d,
+            None => return false,
+        },
+        _ => 0,
+    };
+    match g {
+        Geometry::Curve(c) => {
+            let n = c.cvs.len() / 4;
+            match command {
+                sel::SELECT_ELLIPSES => {
+                    exact_ellipse(c, tol)
+                        && (on("IncludeCircles")
+                            || !narwhal_pure_core::dim_diameter::recognize_nurbs_circle(
+                                c.order, &c.knots, &c.cvs, c.rational,
+                            )
+                            .is_ok_and(|r| r.is_full_circle))
+                }
+                sel::SELECT_PERIODIC => {
+                    on("Curves") && periodic(c.order, n, &c.knots, |i| &c.cvs[i * 4..i * 4 + 4])
+                }
+                sel::SELECT_RATIONAL => on("Curves") && unequal_weights(c.rational, &c.cvs),
+                sel::SELECT_SINGLE_SPAN => single_span(c),
+                sel::SELECT_DEGREE => on("Curves") && c.order == degree + 1,
+                _ => false,
+            }
+        }
+        Geometry::Brep { faces, .. } if faces.len() == 1 => {
+            let s = &faces[0].surface;
+            let cv = |i: usize, j: usize| {
+                let k = (i * s.count[1] + j) * 4;
+                &s.cvs[k..k + 4]
+            };
+            let periodic_in = |dir: usize| {
+                let (n, m) = (s.count[dir], s.count[1 - dir]);
+                knots_periodic(s.order[dir], n, &s.knots[dir])
+                    && (0..m).all(|row| {
+                        periodic(s.order[dir], n, &s.knots[dir], |i| {
+                            if dir == 0 {
+                                cv(i, row)
+                            } else {
+                                cv(row, i)
+                            }
+                        })
+                    })
+            };
+            on("Surfaces")
+                && s.cvs.len() == s.count[0] * s.count[1] * 4
+                && match command {
+                    sel::SELECT_PERIODIC => periodic_in(0) || periodic_in(1),
+                    sel::SELECT_RATIONAL => unequal_weights(s.rational, &s.cvs),
+                    sel::SELECT_DEGREE => s.order.contains(&(degree + 1)),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 impl App {
@@ -367,8 +637,9 @@ impl App {
             proto,
             threshold,
             find: FindText::default(),
+            opts: OptionPrompt::new(command),
         };
-        let asks = sel::is_threshold(command) || command == sel::SELECT_TEXT;
+        let asks = sel::is_threshold(command) || command == sel::SELECT_TEXT || run.opts.is_some();
         if run.proto.is_none() && !asks {
             return Some(self.selc_apply(command, &[]));
         }
@@ -390,6 +661,11 @@ impl App {
         let Some(r) = &self.selc else { return };
         let text = match &r.proto {
             Some(p) => p.prompt(),
+            None if r.opts.is_some() => r
+                .opts
+                .as_ref()
+                .map(OptionPrompt::prompt)
+                .unwrap_or_default(),
             None if r.command == sel::SELECT_TEXT => r.find.prompt(),
             None => sel::threshold_prompt(r.command, r.threshold).unwrap_or_default(),
         };
@@ -425,6 +701,25 @@ impl App {
                 FindStep::Find(wanted) => {
                     self.selc = None;
                     self.find_text(options, &wanted)
+                }
+            };
+        }
+        if let Some(o) = r.opts.as_mut() {
+            return match o.step(line) {
+                OptionStep::Prompt(m) => {
+                    if let Some(m) = m {
+                        self.hud.cmd.message(m);
+                    }
+                    self.selc_ask();
+                    quiet()
+                }
+                OptionStep::Cancel => self.selc_cancel(),
+                OptionStep::Done(degree) => {
+                    // Args: SelDegree's degree first, then each toggle as `Name=bool`.
+                    let mut args: Vec<String> = degree.iter().map(u32::to_string).collect();
+                    args.extend(o.toggles.iter().map(|(n, v)| format!("{n}={v}")));
+                    self.selc = None;
+                    self.selc_apply(command, &args)
                 }
             };
         }
@@ -622,6 +917,9 @@ impl App {
                 }
                 // A text dot has no annotation facts, and is none of the kinds below.
                 (_, Geometry::Annotation { .. }) if class_of(id) == Some("ON_TextDot") => false,
+                (sel::SELECT_ELLIPSES..=sel::SELECT_DEGREE, g) => {
+                    class_match(command, g, args, tolerance)
+                }
                 (_, Geometry::Annotation { .. }) => match doc.map(|d| d.annotation_info(id)) {
                     Some(Ok(a)) => matches!(
                         (command, a.kind),
@@ -1302,6 +1600,168 @@ mod tests {
 
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    /// SelEllipse, SelPeriodic, SelRational, SelSingleSpan, SelDegree (#1836, #1852,
+    /// #1853, #1854, #1837).
+    #[test]
+    fn curve_class_commands_select_by_exact_nurbs_form() {
+        let mut a = app();
+        for line in [
+            "Circle\n0,0,0\n2\n",                                        // 0 rational circle
+            "Ellipse\n10,0,0\n15,0,0\n10,2,0\n",                         // 1 rational ellipse
+            "Curve\n20,0,0\n24,0,0\n24,4,0\nClose\n",                    // 2 periodic, degree 3
+            "Curve\n30,0,0\n34,0,0\n34,4,0\nSharp\n",                    // 3 clamped closed, 4 CVs
+            "Curve\n40,0,0\n41,2,0\n42,0,0\n43,2,0\n44,0,0\n45,2,0\n\n", // 4 six CVs
+            "Polyline\n0,10,0\n4,10,0\n4,14,0\n\n",                      // 5 degree 1
+            "InterpCrv\n50,2,0\n52,0,0\n50,-2,0\n\n",                    // 6 not rational
+            "Plane\n0,20,0\n4,24,0\n",                                   // 7 degree-1 surface
+            "Arc\n60,0,0\n62,0,0\n90\n",                                 // 8 open rational arc
+        ] {
+            typed(&mut a, line);
+        }
+        assert_eq!(a.scene.doc.objects.len(), 9, "{:?}", a.hud.cmd.transcript());
+        let before = undos(&a);
+        let t = |a: &App| format!("{:?}", a.hud.cmd.transcript());
+        assert_eq!(run(&mut a, "SelEllipse\n\n"), vec![1], "{}", t(&a));
+        assert_eq!(
+            run(&mut a, "SelEllipse\nIncludeCircles=Yes\n\n"),
+            vec![0, 1]
+        );
+        assert_eq!(run(&mut a, "SelPeriodic\n\n"), vec![2], "{}", t(&a));
+        assert_eq!(run(&mut a, "SelPeriodic\nCurves=No\n\n"), Vec::<u32>::new());
+        assert_eq!(run(&mut a, "SelRational\n\n"), vec![0, 1, 8], "{}", t(&a));
+        // The 3-point InterpCrv and the 90-degree arc are one span too.
+        assert_eq!(run(&mut a, "SelSingleSpan\n"), vec![3, 6, 8], "{}", t(&a));
+        assert_eq!(run(&mut a, "SelDegree\n1\n"), vec![5, 7], "{}", t(&a));
+        assert_eq!(run(&mut a, "SelDegree\nSurfaces=No\n1\n"), vec![5]);
+        // The 3-point InterpCrv is degree 2 (points - 1).
+        assert_eq!(run(&mut a, "SelDegree\n3\n"), vec![2, 3, 4]);
+        assert_eq!(run(&mut a, "SelDegree\n2\n"), vec![0, 1, 6, 8]);
+        assert_eq!(run(&mut a, "SelDegree\n0\n"), Vec::<u32>::new());
+        assert!(
+            t(&a).contains("1 or more"),
+            "degree 0 is refused: {}",
+            t(&a)
+        );
+        assert!(a.selc.is_some(), "and asked again");
+        typed(&mut a, "\n");
+        assert!(a.selc.is_none(), "Enter without a degree cancels");
+        // Hidden objects are not selected.
+        let (ellipse, arc) = (a.scene.doc.objects[1].id, a.scene.doc.objects[8].id);
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.set_modes(&[id], 1, Some(0), "Hide").unwrap();
+        a.refreshed();
+        let got = run(&mut a, "SelRational\n\n");
+        let ids: Vec<[u8; 16]> = got
+            .iter()
+            .map(|&k| a.scene.doc.objects[k as usize].id)
+            .collect();
+        assert_eq!(ids, vec![ellipse, arc], "{}", t(&a));
+        assert_eq!(
+            undos(&a),
+            before + 1,
+            "selection adds no Undo step (one for Hide)"
+        );
+    }
+
+    /// A surface whose U direction is a periodic curve (a closed tube), and the same
+    /// surface weighted: SelPeriodic and SelRational read either direction.
+    #[test]
+    fn surface_periodic_and_rational_rules() {
+        use crate::document::{Face, NurbsSurface};
+        // Degree-3 periodic in U over 7 CVs (the first 3 wrap), degree 1 in V.
+        let ring = [[0., 0.], [4., 0.], [4., 4.], [0., 4.]];
+        let mut cvs = Vec::new();
+        for i in 0..7 {
+            let p = ring[i % 4];
+            for z in [0.0, 5.0] {
+                cvs.extend([p[0], p[1], z, 1.0]);
+            }
+        }
+        let surface = NurbsSurface {
+            order: [4, 2],
+            count: [7, 2],
+            knots: [(0..9).map(f64::from).collect(), vec![0.0, 1.0]],
+            cvs,
+            rational: false,
+        };
+        let brep = |surface: NurbsSurface| Geometry::Brep {
+            faces: vec![Face {
+                surface,
+                planar: false,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        };
+        let all = ["Curves=true".to_string(), "Surfaces=true".to_string()];
+        // Degree 1 is never periodic, even a closed polyline with wrapping knots.
+        let square = Geometry::Curve(crate::document::NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            cvs: [[0., 0.], [4., 0.], [4., 4.], [0., 4.], [0., 0.]]
+                .iter()
+                .flat_map(|p| [p[0], p[1], 0.0, 1.0])
+                .collect(),
+            rational: false,
+        });
+        assert!(!class_match(sel::SELECT_PERIODIC, &square, &all, 0.001));
+        let g = brep(surface.clone());
+        assert!(class_match(sel::SELECT_PERIODIC, &g, &all, 0.001));
+        assert!(
+            !class_match(sel::SELECT_PERIODIC, &g, &all[..1], 0.001),
+            "Surfaces=No"
+        );
+        assert!(!class_match(sel::SELECT_RATIONAL, &g, &all, 0.001));
+        // A closed, planar, rational curve that is no conic is not an ellipse.
+        let blob = Geometry::Curve(crate::document::NurbsCurve {
+            order: 4,
+            knots: (0..9).map(f64::from).collect(),
+            cvs: (0..7)
+                .flat_map(|i| {
+                    let p = ring[i % 4];
+                    let w = if i % 4 == 1 { 2.0 } else { 1.0 };
+                    [p[0] * w, p[1] * w, 0.0, w]
+                })
+                .collect(),
+            rational: true,
+        });
+        let circles = ["IncludeCircles=true".to_string()];
+        assert!(class_match(sel::SELECT_RATIONAL, &blob, &all, 0.001));
+        assert!(!class_match(sel::SELECT_ELLIPSES, &blob, &circles, 0.001));
+        // Uniform knots but the last CVs do not repeat the first: not periodic.
+        let mut unwrapped = surface.clone();
+        unwrapped.cvs[6 * 8] += 1.0;
+        assert!(!class_match(
+            sel::SELECT_PERIODIC,
+            &brep(unwrapped),
+            &all,
+            0.001
+        ));
+        let mut clamped = surface.clone();
+        clamped.knots[0] = vec![0., 0., 0., 1., 2., 3., 4., 4., 4.];
+        assert!(!class_match(
+            sel::SELECT_PERIODIC,
+            &brep(clamped),
+            &all,
+            0.001
+        ));
+        let mut weighted = surface;
+        weighted.rational = true;
+        assert!(
+            !class_match(sel::SELECT_RATIONAL, &brep(weighted.clone()), &all, 0.001),
+            "a rational flag with equal weights is not rational"
+        );
+        weighted.cvs[3] = 2.0;
+        assert!(class_match(
+            sel::SELECT_RATIONAL,
+            &brep(weighted),
+            &all,
+            0.001
+        ));
     }
 
     fn newest(a: &App) -> u32 {

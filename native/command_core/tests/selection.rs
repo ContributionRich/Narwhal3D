@@ -2549,3 +2549,66 @@ fn selcircle_and_selarc_take_the_host_matched_curves_only() {
         assert!(select(command, &shapes(), &[]).unwrap().0.is_empty());
     }
 }
+
+#[test]
+fn seldegree_option_prompt_takes_a_degree_of_one_or_more() {
+    let mut p = OptionPrompt::new(SELECT_DEGREE).unwrap();
+    assert_eq!(
+        p.prompt(),
+        "Degree of curves and surfaces to select ( Curves=Yes Surfaces=Yes ):"
+    );
+    for bad in ["0", "-2", "2.5"] {
+        assert_eq!(
+            p.step(bad),
+            OptionStep::Prompt(Some(
+                "The degree must be a whole number of 1 or more.".into()
+            )),
+            "{bad} is refused"
+        );
+    }
+    assert_eq!(p.step(""), OptionStep::Cancel);
+    assert_eq!(p.step("s"), OptionStep::Prompt(None));
+    assert!(!p.value("Surfaces") && p.value("Curves"));
+    assert_eq!(p.step("Curves=No"), OptionStep::Prompt(None));
+    assert!(
+        matches!(p.step("3"), OptionStep::Prompt(Some(_))),
+        "both No refuses"
+    );
+    assert_eq!(p.step("Surfaces=yes"), OptionStep::Prompt(None));
+    assert_eq!(p.step("3"), OptionStep::Done(Some(3)));
+    assert!(matches!(p.step("Bogus"), OptionStep::Prompt(Some(_))));
+}
+
+#[test]
+fn selellipse_option_prompt_toggles_include_circles() {
+    let mut p = OptionPrompt::new(SELECT_ELLIPSES).unwrap();
+    assert_eq!(p.prompt(), "Press Enter to select ( IncludeCircles=No ):");
+    assert!(!p.value("IncludeCircles"));
+    assert_eq!(p.step("inc"), OptionStep::Prompt(None));
+    assert!(p.value("IncludeCircles"));
+    assert_eq!(p.step(""), OptionStep::Done(None));
+    assert!(OptionPrompt::new(SELECT_SINGLE_SPAN).is_none());
+}
+
+#[test]
+fn new_curve_class_filters_take_the_host_matched_objects_only() {
+    for command in [
+        SELECT_ELLIPSES,
+        SELECT_PERIODIC,
+        SELECT_RATIONAL,
+        SELECT_SINGLE_SPAN,
+        SELECT_DEGREE,
+    ] {
+        let mut f = shapes();
+        for o in f.iter_mut() {
+            if matches!(o.name.as_str(), "circle" | "sphere" | "lockbox" | "hidsrf") {
+                o.flags |= OBJECT_MATCHED;
+            }
+        }
+        let (rows, apply) = select(command, &f, &[]).unwrap();
+        let got: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+        assert_eq!(got, ["sphere", "circle"], "matched, visible and unlocked");
+        assert_eq!(apply, APPLY_ADD);
+        assert!(select(command, &shapes(), &[]).unwrap().0.is_empty());
+    }
+}

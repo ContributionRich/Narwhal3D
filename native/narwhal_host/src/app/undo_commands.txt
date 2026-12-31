@@ -238,6 +238,11 @@ view SelSelfIntersectingCrv
 view SelCircle
 view SelArc
 view SelNonPlanarCrv
+view SelEllipse;
+view SelPeriodic;
+view SelRational;
+view SelSingleSpan
+view SelDegree;3
 view SelLinetype;Continuous
 view Import $DIR/two.obj >> +*;SelNakedMeshEdgePt
 view Import $DIR/two.obj >> SelConnectedMeshFaces;@0.5,0.5,0
