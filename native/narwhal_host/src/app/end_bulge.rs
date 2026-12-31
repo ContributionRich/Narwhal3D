@@ -36,6 +36,9 @@ use crate::document::NurbsSurface;
 use narwhal_pure_core::coords_message::py_format_g;
 
 const CONTINUITY: [&str; 3] = ["Position", "Tangency", "Curvature"];
+/// PreserveOtherEnd (MEASURED endbulge.htm: "Maintains the specified continuity at the
+/// other end"; None, Position, Tangency, Curvature): control points kept at the other end.
+const PRESERVE: [&str; 4] = ["None", "Position", "Tangency", "Curvature"];
 
 /// The option, the edited curve so far and the pick in progress.
 pub(super) struct Session {
@@ -43,6 +46,9 @@ pub(super) struct Session {
     /// `Continuity1` at the curve's start (a surface's start edge in either direction),
     /// `Continuity2` at its end (MEASURED, help EndBulge: "the continuity for each end").
     continuity: [usize; 2],
+    /// PreserveOtherEnd as an index into [`PRESERVE`] (OURS default Position, what the
+    /// edit always kept before the option).
+    preserve: usize,
     /// The curve after this session's edits (none until the first edit).
     work: Option<NurbsCurve>,
     /// The picked place's parameter on `work`, once picked.
@@ -63,6 +69,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             continuity: [2, 2],
+            preserve: 1,
             work: None,
             at: None,
             edits: 0,
@@ -79,6 +86,7 @@ impl Session {
         vec![
             format!("Continuity1={}", CONTINUITY[self.continuity[0]]),
             format!("Continuity2={}", CONTINUITY[self.continuity[1]]),
+            format!("PreserveOtherEnd={}", PRESERVE[self.preserve]),
         ]
     }
 
@@ -94,6 +102,18 @@ impl Session {
 
     /// `Continuity1` / `Continuity2`; a typed `Continuity` sets both (OURS, flagged).
     pub(super) fn set(&mut self, opt: &str, value: Option<String>) -> Result<(), String> {
+        if opt.eq_ignore_ascii_case("PreserveOtherEnd") {
+            self.preserve = match &value {
+                None => (self.preserve + 1) % PRESERVE.len(),
+                Some(v) => PRESERVE
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(v))
+                    .ok_or(format!(
+                        "{opt}: answer None, Position, Tangency or Curvature"
+                    ))?,
+            };
+            return Ok(());
+        }
         let ends: &[usize] = match opt.to_ascii_lowercase().as_str() {
             "continuity1" => &[0],
             "continuity2" => &[1],
@@ -120,7 +140,7 @@ impl Session {
         cursor: Option<P3>,
     ) -> Option<NurbsCurve> {
         if let (Some(t), Some(q), Some(c)) = (self.at, cursor, base.as_ref()) {
-            if let Ok(e) = end_bulged(c, t, q, self.keep(at_end(c, t))) {
+            if let Ok(e) = end_bulged(c, t, q, self.keep(at_end(c, t)), self.preserve) {
                 return Some(e);
             }
         }
@@ -183,6 +203,7 @@ pub(super) fn end_bulged(
     t: f64,
     target: P3,
     keep: usize,
+    other: usize,
 ) -> Result<NurbsCurve, String> {
     if is_closed(c) {
         return Err("is closed; EndBulge needs an open curve".into());
@@ -191,7 +212,8 @@ pub(super) fn end_bulged(
     let (a, b) = n0.domain();
     let at_start = t - a <= b - t;
     let mut c = c.clone();
-    while c.cvs.len() / 4 < keep + 2 {
+    // The moved point must not be one the other end keeps (`other` of them).
+    while c.cvs.len() / 4 < keep + 1 + other {
         c = elevated(&c).ok_or(
             "has too few control points to keep its end like this, and raising the degree \
              of a curve of several spans is not implemented yet",
@@ -265,10 +287,11 @@ pub(super) fn srf_end_bulged(
     uv: [f64; 2],
     target: P3,
     keep: usize,
+    other: usize,
 ) -> Result<NurbsSurface, String> {
     let (dir, end) = srf_edge(s, uv);
     let n = s.count[dir];
-    if n < keep + 2 {
+    if n < keep + 1 + other {
         return Err(format!(
             "has {n} control-point rows across that edge, too few to keep it like this \
              (raising the degree of a surface is not implemented yet)"
@@ -380,7 +403,9 @@ impl App {
             return s.wires(self.end_bulge_base(), cursor);
         }
         if let (Some(uv), Some(q), Some((_, base))) = (s.uv, cursor, self.end_bulge_surface()) {
-            if let Ok(e) = srf_end_bulged(&base, uv, q, s.keep(srf_edge(&base, uv).1 == 1)) {
+            if let Ok(e) =
+                srf_end_bulged(&base, uv, q, s.keep(srf_edge(&base, uv).1 == 1), s.preserve)
+            {
                 return srf_wires(&e, Some(uv));
             }
         }
@@ -428,11 +453,12 @@ impl App {
             return quiet();
         };
         let keep = r.end_bulge.keep(srf_edge(&srf, uv).1 == 1);
+        let other = r.end_bulge.preserve;
         let from = srf_point(&srf, uv[0], uv[1]).unwrap_or(q);
         let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
         s.uv = None;
         s.press = None;
-        match srf_end_bulged(&srf, uv, q, keep) {
+        match srf_end_bulged(&srf, uv, q, keep, other) {
             Ok(e) => {
                 s.srf_work = Some(e);
                 s.edits += 1;
@@ -569,11 +595,12 @@ impl App {
             return quiet();
         };
         let keep = r.end_bulge.keep(at_end(&c, t));
+        let other = r.end_bulge.preserve;
         let from = n.point(t);
         let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
         s.at = None;
         s.press = None;
-        match end_bulged(&c, t, q, keep) {
+        match end_bulged(&c, t, q, keep, other) {
             Ok(e) => {
                 s.work = Some(e);
                 s.edits += 1;
@@ -684,7 +711,7 @@ mod tests {
     fn tangency_keeps_the_end_and_hits_the_target() {
         let c = cubic();
         let (t, target) = (1.2, [2.0, 3.0, 0.5]);
-        let e = end_bulged(&c, t, target, 2).unwrap();
+        let e = end_bulged(&c, t, target, 2, 1).unwrap();
         let (d0, d1) = (ends(&c, 0.0), ends(&e, 0.0));
         assert!(dist(d0[0], d1[0]) < 1e-12 && dist(d0[1], d1[1]) < 1e-12);
         assert!(dist(nurbs(&e).unwrap().point(t), target) < 1e-12);
@@ -697,20 +724,52 @@ mod tests {
         assert_eq!(moved, vec![2]);
     }
 
+    /// B38.27 (MEASURED endbulge.htm PreserveOtherEnd "Maintains the specified continuity
+    /// at the other end"): on one cubic Bezier span, Curvature at both ends raises the degree
+    /// exactly until the moved point is free of both; None lets the other end move.
+    #[test]
+    fn preserve_other_end_keeps_the_far_end_curvature() {
+        let c = NurbsCurve {
+            order: 4,
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            cvs: [[0., 0., 0.], [1., 2., 0.], [3., 2., 0.], [4., 0., 0.]]
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect(),
+            rational: false,
+        };
+        let (t, target) = (0.2, [0.9, 1.4, 0.3]);
+        let e = end_bulged(&c, t, target, 3, 3).unwrap();
+        assert_eq!(e.cvs.len() / 4, 7, "degree raised so seven points");
+        assert!(dist(nurbs(&e).unwrap().point(t), target) < 1e-12);
+        let (d0, d1) = (ends(&c, 1.0), ends(&e, 1.0));
+        assert!(dist(d0[0], d1[0]) < 1e-12 && dist(d0[1], d1[1]) < 1e-9);
+        assert!((curvature(d0) - curvature(d1)).abs() < 1e-9);
+        let (s0, s1) = (ends(&c, 0.0), ends(&e, 0.0));
+        assert!(
+            (curvature(s0) - curvature(s1)).abs() < 1e-9,
+            "the edited end too"
+        );
+        // None: no raise, and the far end itself is the point that moves.
+        let n = end_bulged(&c, t, target, 3, 0).unwrap();
+        assert_eq!(n.cvs.len() / 4, 4);
+        assert!(dist(ends(&n, 1.0)[0], d0[0]) > 1e-6);
+    }
+
     /// Acceptance: Curvature keeps end curvature within 1e-9 (here at the far end:
     /// the place picked nearer the end at parameter 6).
     #[test]
     fn curvature_keeps_the_end_curvature() {
         let c = cubic();
         let (t, target) = (5.0, [10.0, 0.0, 0.0]);
-        let e = end_bulged(&c, t, target, 3).unwrap();
+        let e = end_bulged(&c, t, target, 3, 1).unwrap();
         let (d0, d1) = (ends(&c, 6.0), ends(&e, 6.0));
         assert!(dist(d0[0], d1[0]) < 1e-12 && dist(d0[1], d1[1]) < 1e-12);
         assert!((curvature(d0) - curvature(d1)).abs() < 1e-9);
         assert!(dist(nurbs(&e).unwrap().point(t), target) < 1e-12);
         assert_eq!(&e.cvs[0..4], &c.cvs[0..4], "the other end stays");
         // Position alone lets the tangent change
-        let p = end_bulged(&c, t, target, 1).unwrap();
+        let p = end_bulged(&c, t, target, 1, 1).unwrap();
         assert!(dist(ends(&p, 6.0)[1], d0[1]) > 1e-3);
         assert!(dist(ends(&p, 6.0)[0], d0[0]) < 1e-12);
     }
@@ -730,7 +789,7 @@ mod tests {
             let u = f64::from(i) / 2.0;
             assert!(dist(nurbs(&up).unwrap().point(u), [u, 0., 0.]) < 1e-14);
         }
-        let e = end_bulged(&line, 1.0, [1.0, 1.0, 0.0], 2).unwrap();
+        let e = end_bulged(&line, 1.0, [1.0, 1.0, 0.0], 2, 1).unwrap();
         assert_eq!(e.order, 4);
         assert!(dist(nurbs(&e).unwrap().point(1.0), [1.0, 1.0, 0.0]) < 1e-12);
         assert!(dist(ends(&e, 0.0)[1], ends(&up, 0.0)[1]) < 1e-12);
@@ -912,7 +971,7 @@ mod tests {
         let uv = [0.4, 1.1];
         let target = [1.0, 2.0, 5.0];
         for keep in 1..=3 {
-            let e = srf_end_bulged(&s, uv, target, keep).unwrap();
+            let e = srf_end_bulged(&s, uv, target, keep, 1).unwrap();
             assert!(dist(srf_point(&e, uv[0], uv[1]).unwrap(), target) < 1e-9);
             assert_eq!((&e.knots, e.order, e.count), (&s.knots, s.order, s.count));
             for k in 0..30 {
@@ -928,7 +987,7 @@ mod tests {
             );
         }
         // The v-end edge: rows across v.
-        let e = srf_end_bulged(&s, [1.5, 1.9], target, 2).unwrap();
+        let e = srf_end_bulged(&s, [1.5, 1.9], target, 2, 1).unwrap();
         assert!(dist(srf_point(&e, 1.5, 1.9).unwrap(), target) < 1e-9);
         for i in 0..6 {
             for j in 3..5 {
@@ -937,8 +996,12 @@ mod tests {
             }
         }
         // Too few rows across the edge is refused by name.
-        let e = srf_end_bulged(&s, [1.5, 1.9], target, 4).unwrap_err();
+        let e = srf_end_bulged(&s, [1.5, 1.9], target, 4, 1).unwrap_err();
         assert!(e.contains("too few"), "{e}");
+        // B38.27: 5 rows across v; Tangency here and Curvature kept at the other edge
+        // need 3 + 3, too many; with PreserveOtherEnd=Tangency (2) it fits.
+        assert!(srf_end_bulged(&s, [1.5, 1.9], target, 2, 3).is_err());
+        assert!(srf_end_bulged(&s, [1.5, 1.9], target, 2, 2).is_ok());
     }
 
     fn app_with_surface(g: Geometry) -> (App, String) {
