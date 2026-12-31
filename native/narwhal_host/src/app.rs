@@ -57,6 +57,7 @@ mod gumball_menu;
 mod gumball_object_frame;
 mod hatch_regions;
 mod input;
+mod one_view;
 mod paraboloid;
 mod planar_bool;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
@@ -384,6 +385,8 @@ pub struct App {
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
+    /// OneView (#1755): the mode and its options.
+    one_view: one_view::OneView,
     /// PlaneThroughPt / ProjectToCPlane / TweenCurves / BlendCrv (`objcmds`).
     objc: Option<narwhal_command_core::object_cmds::Session>,
     objc_sticky: narwhal_command_core::object_cmds::Sticky,
@@ -2684,6 +2687,7 @@ impl App {
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
+            one_view: Default::default(),
             objc: None,
             objc_sticky: Default::default(),
             shapec: None,
@@ -3263,9 +3267,12 @@ impl App {
             self.set_view_gizmo(on);
             return Some(Ok(()));
         }
-        // OneView (#1755): the active viewport alone, the second run brings the others
-        // back with their views unchanged -- the same toggle as MaxViewport (OURS).
-        if name.eq_ignore_ascii_case("MaxViewport") || name.eq_ignore_ascii_case("OneView") {
+        // OneView (#1755): the CPlane follows the view (`one_view`).
+        if name.eq_ignore_ascii_case("OneView") {
+            let args: Vec<&str> = words.collect();
+            return Some(self.one_view_command(&args));
+        }
+        if name.eq_ignore_ascii_case("MaxViewport") {
             s.maximize(!s.maximized);
             return Some(Ok(()));
         }
@@ -12281,15 +12288,16 @@ pub(crate) mod tests {
         assert_eq!(a.hud.marks.views.len(), 1);
         a.toggle_maximize();
         assert!(!a.scene.maximized);
-        // OneView (#1755): the same toggle; the cameras come back unchanged.
-        let before: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        // OneView (#1755): the Perspective view maximized; Enabled=No brings the others
+        // back with the views unchanged (the CPlane snapping is tested in `one_view`).
+        let before: Vec<_> = a.scene.views.iter().map(|v| v.camera.rotation).collect();
         typed(&mut a, "OneView\n");
         assert!(a.scene.maximized);
-        assert_eq!(a.scene.visible_views(), vec![0]);
-        typed(&mut a, "OneView\n");
+        assert_eq!(a.scene.visible_views(), vec![1], "the Perspective view");
+        typed(&mut a, "OneView Enabled=No\n");
         assert!(!a.scene.maximized);
         assert_eq!(a.scene.visible_views().len(), 4);
-        let after: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        let after: Vec<_> = a.scene.views.iter().map(|v| v.camera.rotation).collect();
         assert_eq!(before, after);
         // SetView changes direction and projection, keeps the CPlane, renames the view.
         let front = a.scene.views[2].camera;
