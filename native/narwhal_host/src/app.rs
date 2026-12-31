@@ -183,6 +183,7 @@ mod ai_settings;
 mod history_cplanes;
 mod lifecycle;
 pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
+mod display_toggles;
 #[cfg(test)]
 mod gpu_bounded_tests;
 mod iges_export;
@@ -387,6 +388,8 @@ pub struct App {
     showdir: showdir::ShowDir,
     /// ShowEdges' persistent edge display.
     show_edges: show_edges::ShowEdges,
+    /// What the wire styles were last resolved from (`display_toggles`).
+    wire_styles_key: Option<(u64, u64, bool, bool, u64)>,
     /// DraftAngleAnalysis' objects and options.
     draft_angle: draft_angle::DraftAngle,
     /// CurvatureGraph's persistent combs (#1443).
@@ -1182,6 +1185,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDimRadial",
     "SelSelfIntersectingCrv",
     "SelLinetype",
+    // LinetypeDisplay, PrintDisplay (#1787, #1788): `display_toggles`.
+    "LinetypeDisplay",
+    "PrintDisplay",
     "SelNakedMeshEdgePt",
     "SelConnectedMeshFaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
@@ -1669,6 +1675,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seldimradial",
     "selselfintersectingcrv",
     "sellinetype",
+    "linetypedisplay",
+    "printdisplay",
     "selnakedmeshedgept",
     "selconnectedmeshfaces",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
@@ -2592,6 +2600,7 @@ impl App {
             roundh_sticky: Default::default(),
             showdir: Default::default(),
             show_edges: Default::default(),
+            wire_styles_key: None,
             draft_angle: Default::default(),
             curv_graph: Default::default(),
             selc: None,
@@ -4597,6 +4606,7 @@ impl App {
         self.note_object_alignment_fallback();
         self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
         self.sync_history_grids();
+        self.sync_wire_styles();
         if let Some(notice) = self
             .history
             .authority
@@ -6185,6 +6195,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.surface_dir_command(line) {
+            return c;
+        }
+        if let Some(c) = self.display_toggle_command(line) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

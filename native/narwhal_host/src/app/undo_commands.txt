@@ -176,6 +176,8 @@ view Zoom
 view Plan
 view +Curve1;PointsOn
 view PointsOff
+view LinetypeDisplay
+view PrintDisplay State=On Thickness=2
 view SelAll
 view SystemInfo
 view About

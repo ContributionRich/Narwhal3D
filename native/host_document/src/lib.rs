@@ -32,10 +32,12 @@ pub mod dxf_import;
 mod ffi;
 mod fragment;
 pub use fragment::FragmentTables;
+mod display_toggles;
 mod history;
 mod history_memory;
 mod viewport_cplanes;
 mod viewport_grids;
+pub use display_toggles::DisplayToggles;
 /// A mesh's vertices and its faces (a triangle repeats its last index).
 pub type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);
 
@@ -1162,7 +1164,9 @@ impl Document {
         self.tolerance = t.tolerance;
         self.angle_tolerance_radians = t.angle_tolerance_radians;
         self.relative_tolerance = t.relative_tolerance;
+        let toggles = self.display_toggles_text();
         self.document_text = t.document_text.clone();
+        self.keep_display_toggles(toggles);
         self.cplanes = t.cplanes.clone();
         self.views = t.views.clone();
         self.materials = t.materials.clone();

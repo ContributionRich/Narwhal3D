@@ -31,6 +31,7 @@ pub mod help_lines;
 mod import_fuzz_tests;
 pub mod keys;
 pub mod layout;
+pub mod linetype;
 pub mod load_open;
 pub mod mouse;
 pub mod packaged;
@@ -124,6 +125,9 @@ pub struct Scene {
     pub shaded_generation: u64,
     /// A full re-upload is needed (the drag-hidden set changed).
     pub upload_dirty: bool,
+    /// Per object: its wires' linetype and print width (set by the app from the
+    /// document; LinetypeDisplay, PrintDisplay).
+    pub wire_styles: std::sync::Arc<linetype::WireStyles>,
     /// Objects a Gumball move drag shows only at their moved position (MEASURED
     /// today's `_gumball_defer`: the object's own display follows the drag, so the
     /// original is not drawn where it was).
@@ -337,6 +341,7 @@ impl Scene {
             preview_matrix_dirty: false,
             shaded_generation: 0,
             upload_dirty: false,
+            wire_styles: Default::default(),
             drag_hidden: Vec::new(),
             preview_colored: false,
             rects: layout::four(),
@@ -1283,6 +1288,7 @@ impl Scene {
                 .iter()
                 .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
                 .collect(),
+            wire_styles: self.wire_styles.clone(),
             panes: self
                 .visible_views()
                 .into_iter()

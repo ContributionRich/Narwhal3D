@@ -4,6 +4,7 @@
 //! scene centre so binary32 keeps precision far from the origin.
 
 use crate::camera::{mul, Camera, M4};
+use crate::linetype::WireStyles;
 use crate::tess::{Shaded, Wires, P3};
 use bytemuck::{Pod, Zeroable};
 use narwhal_ui_core::grid_render::GridSettings;
@@ -329,6 +330,8 @@ struct Uniforms {
     /// (column-major), and its normal matrix (the linear part's cofactors).
     model: [f32; 16],
     normal_model: [f32; 16],
+    /// Dash patterns ([`crate::linetype::WireStyles::table`]), screen px.
+    dash: [[f32; 4]; 64],
 }
 
 /// MEASURED: today's Shaded is Blender's Workbench in SOLID / STUDIO light with
@@ -350,6 +353,10 @@ struct LineVertex {
     other: [f32; 3],
     side: f32,
     color: [f32; 4],
+    /// Linetype / print width ([`crate::linetype`]): this end's arc length from the wire's
+    /// start (world units), its dash pattern (0 continuous, else 1 + the table index)
+    /// and half its width in px (0: the view's width).
+    style: [f32; 3],
 }
 
 /// MEASURED ui.py: `CURVE_WIRE_WIDTH` = `CURVE_SELECTED_WIDTH` = 1.0 px, drawn with the
@@ -366,23 +373,50 @@ const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, dash: array<vec4<f32>, 64> };
 @group(0) @binding(0) var<uniform> u: U;
 // Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
 // quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
 // the centre line.
-struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32> };
-@vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
-  return line(p, q, side, c);
+struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32>, @location(2) s: f32, @location(3) @interpolate(flat) pattern: u32, @location(4) @interpolate(flat) halfw: f32 };
+@vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>, @location(4) st: vec3<f32>) -> L {
+  return styled(line_w(p, q, side, c, st.z), side, st);
+}
+// Linetypes (crate::linetype): the screen arc length at this end, `u.vp.w` px per world
+// unit; the quad reaches half a width past each end, and so does its arc length.
+fn styled(l: L, side: f32, st: vec3<f32>) -> L {
+  var o = l;
+  let past = select(-o.halfw, o.halfw, abs(side) > 1.5);
+  o.s = st.x * u.vp.w + past;
+  o.pattern = u32(st.y + 0.5);
+  return o;
+}
+// crate::linetype::dash_on, line for line.
+fn dash_on(pattern: u32, s: f32) -> bool {
+  if (pattern == 0u || pattern > 16u) { return true; }
+  let base = 4u * (pattern - 1u);
+  var total = 0.0;
+  for (var i = 0u; i < 16u; i++) { total += u.dash[base + i / 4u][i % 4u]; }
+  if (total <= 0.0) { return true; }
+  var m = s - floor(s / total) * total;
+  for (var i = 0u; i < 16u; i++) {
+    let len = u.dash[base + i / 4u][i % 4u];
+    if (m < len) { return i % 2u == 0u; }
+    m -= len;
+  }
+  return true;
 }
 // A Gumball move drag's moved wires: the unmoved wire quads under `u.model`.
 @vertex fn vs_line_model(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
-  return line((u.model * vec4<f32>(p, 1.0)).xyz, (u.model * vec4<f32>(q, 1.0)).xyz, side, c);
+  return line_w((u.model * vec4<f32>(p, 1.0)).xyz, (u.model * vec4<f32>(q, 1.0)).xyz, side, c, 0.0);
 }
-fn line(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>) -> L {
+fn line_w(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>, w: f32) -> L {
   var o: L;
   o.color = c;
-  let halfw = u.vp.z;
+  let halfw = select(u.vp.z, w, w > 0.0);
+  o.halfw = halfw;
+  o.s = 0.0;
+  o.pattern = 0u;
   var a = u.view_proj * vec4<f32>(p, 1.0);
   var b = u.view_proj * vec4<f32>(q, 1.0);
   let perp = select(-1.0, 1.0, side > 0.0);
@@ -406,7 +440,8 @@ fn line(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>) -> L {
   return o;
 }
 @fragment fn fs_line(v: L) -> @location(0) vec4<f32> {
-  var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
+  if (!dash_on(v.pattern, v.s)) { discard; }
+  var cov = clamp(v.halfw + 0.5 - abs(v.d), 0.0, 1.0);
   if (cov <= 0.0) { discard; }
   // An sRGB target blends in linear light: this alpha blends a dark line as in sRGB.
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
@@ -439,7 +474,8 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
 }
 // The hidden-selected-edge mark: alpha 1 - coverage (min-blended into the target).
 @fragment fn fs_line_mark(v: L) -> @location(0) vec4<f32> {
-  var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
+  if (!dash_on(v.pattern, v.s)) { discard; }
+  var cov = clamp(v.halfw + 0.5 - abs(v.d), 0.0, 1.0);
   if (cov <= 0.0) { discard; }
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
   return vec4<f32>(0.0, 0.0, 0.0, 1.0 - v.color.a * cov);
@@ -1040,6 +1076,8 @@ pub struct Renderer {
     pub(crate) draw_moved_wires: bool,
     /// Per wire buffer, the vertex runs of unselected owners (drawn while `moving`).
     wire_runs: WireRuns,
+    /// The last upload's dash patterns (written into every view's uniforms).
+    dash_table: [[f32; 4]; 64],
     /// The shadow hulls are on the display worker ([`Renderer::take_build`]).
     caches_away: bool,
     /// Builds begun (each upload's sequence number).
@@ -1339,8 +1377,7 @@ impl Renderer {
             true,
         );
         // Wires: anti-aliased screen-space quads (blended), depth-tested unless X-Ray.
-        let line_attrs =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
+        let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4, 4 => Float32x3];
         let aa_lines_with = |vs: &str,
                              depth: bool,
                              compare: wgpu::CompareFunction,
@@ -1735,6 +1772,7 @@ impl Renderer {
             moving: None,
             draw_moved_wires: true,
             wire_runs: Default::default(),
+            dash_table: [[0.0; 4]; 64],
             caches_away: false,
             build_seq: 0,
             end_moving_at: None,
@@ -2174,6 +2212,7 @@ impl Renderer {
             self.origin,
             &self.selected_owner,
             &[],
+            &WireStyles::default(),
         );
         self.commit_wires(gpu, p);
     }
@@ -2204,7 +2243,14 @@ impl Renderer {
         keep: &[bool],
     ) {
         let _t = crate::perf::span("up:rwires");
-        let (v, runs) = rendered_part(wires, colors, self.origin, keep, &self.selected_owner);
+        let (v, runs) = rendered_part(
+            wires,
+            colors,
+            self.origin,
+            keep,
+            &self.selected_owner,
+            &WireStyles::default(),
+        );
         self.wires_rendered = Self::upload(gpu, &v);
         self.wire_runs.rendered = runs;
     }
@@ -2345,7 +2391,7 @@ impl Renderer {
                 cam.width as f32,
                 cam.height as f32,
                 0.5 * WIRE_WIDTH_PX,
-                0.0,
+                cam.pixels_per_unit() as f32,
             ],
             vx: {
                 let [x, _, _] = cam.view_axes();
@@ -2372,6 +2418,7 @@ impl Renderer {
             ],
             model: IDENTITY_COLS,
             normal_model: IDENTITY_COLS,
+            dash: self.dash_table,
         };
         // The view's uniforms, and the moved preview's (the same view under its model matrix).
         let moved = match (&self.preview_model, &self.preview) {
@@ -3524,6 +3571,7 @@ fn silhouettes_into(
                 other,
                 side,
                 color,
+                style: [0.0; 3],
             });
         }
     })
@@ -3814,8 +3862,9 @@ fn owner_color(colors: &[[f32; 4]], o: u32) -> [f32; 4] {
 
 /// Anti-aliased quad vertices for `wires` (six per segment, [`AA_LINE_CORNERS`]), each
 /// coloured by its owner (`colors`).
+#[cfg(test)]
 fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineVertex> {
-    aa_wire_vertices_where(wires, colors, origin, |_| true)
+    aa_wire_vertices_where(wires, colors, origin, &WireStyles::default(), |_| true)
 }
 
 /// [`aa_wire_vertices`] of the polylines whose owner `keep` accepts.
@@ -3823,6 +3872,7 @@ fn aa_wire_vertices_where(
     wires: &Wires,
     colors: &[[f32; 4]],
     origin: P3,
+    styles: &WireStyles,
     keep: impl Fn(u32) -> bool,
 ) -> Vec<LineVertex> {
     let mut v = Vec::new();
@@ -3832,18 +3882,31 @@ fn aa_wire_vertices_where(
         }
         let color = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
         let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        let st = styles.of(wires.owner[k]);
+        // The arc length from the wire's start (only a dashed wire needs it).
+        let arc = if st.pattern > 0 {
+            crate::linetype::arc_lengths(&wires.points[a..b])
+        } else {
+            Vec::new()
+        };
+        let at = |i: usize| arc.get(i - a).copied().unwrap_or(0.0) as f32;
         for s in a..b.saturating_sub(1) {
             let (p, q) = (
                 f32v(wires.points[s], origin),
                 f32v(wires.points[s + 1], origin),
             );
             for side in AA_LINE_CORNERS {
-                let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                let (pos, other, i) = if side.abs() > 1.5 {
+                    (q, p, s + 1)
+                } else {
+                    (p, q, s)
+                };
                 v.push(LineVertex {
                     pos,
                     other,
                     side,
                     color,
+                    style: [at(i), st.pattern as f32, st.half_width_px],
                 });
             }
         }
@@ -3913,6 +3976,8 @@ pub struct UploadInput {
     pub wire_wireframe: Vec<[f32; 4]>,
     /// Per object: a curve (Rendered views draw only curve wires).
     pub curves: Vec<bool>,
+    /// Per object: its wires' linetype and print width ([`crate::linetype`]).
+    pub wire_styles: std::sync::Arc<WireStyles>,
     /// The visible panes (camera, display mode): their silhouettes are built with the
     /// upload ([`pane_silhouettes`]).
     pub panes: Vec<(Camera, Mode)>,
@@ -3946,6 +4011,7 @@ pub struct SceneBuild {
     rendered_bands: Option<Bands>,
     silhouettes: Vec<PaneSilhouette>,
     seq: u64,
+    dash: [[f32; 4]; 64],
 }
 
 /// The CPU half of an upload (no GPU): what [`Renderer::upload_now`] did on the event
@@ -3996,6 +4062,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         i.origin,
         &selected_owner,
         &i.ranks,
+        &i.wire_styles,
     );
     let rendered = rendered_part(
         &i.wires,
@@ -4003,6 +4070,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         i.origin,
         &i.curves,
         &selected_owner,
+        &i.wire_styles,
     );
     let mut scene = scene;
     let mut wires = wires;
@@ -4038,6 +4106,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
         rendered_bands,
         silhouettes,
         seq,
+        dash: i.wire_styles.table(),
     }
 }
 
@@ -4072,6 +4141,7 @@ impl Renderer {
         self.caches_away = false;
         self.selected_owner = b.selected_owner;
         self.uploaded_selection = b.selected;
+        self.dash_table = b.dash;
         drop_later(std::mem::replace(&mut self.outline_cache, b.outline));
         self.hull_cache = b.hull;
         self.commit_scene(dev, b.scene);
@@ -4510,13 +4580,14 @@ fn wires_part(
     origin: P3,
     selected_owner: &[bool],
     ranks: &[u32],
+    styles: &WireStyles,
 ) -> WiresPart {
     let is_selected = |o: u32| selected_owner.get(o as usize) == Some(&true);
     // The shaded-colour quads are built once: dimmed below for the hidden selected
     // edges, then faded for the shaded views (the same values the separate builds had).
-    let v = aa_wire_vertices(wires, shaded, origin);
+    let v = aa_wire_vertices_where(wires, shaded, origin, styles, |_| true);
     let ink = wire_vertices(wires, shaded, origin);
-    let wireframe = aa_wire_vertices(wires, wireframe, origin);
+    let wireframe = aa_wire_vertices_where(wires, wireframe, origin, styles, |_| true);
     // The selected objects' wires again, dimmed, for where others hide them.
     let (mut k, mut hidden_selected) = (0, Vec::new());
     for (i, &o) in wires.owner.iter().enumerate() {
@@ -4569,6 +4640,7 @@ fn moved_wire_vertices(
                     other,
                     side,
                     color: SELECTED,
+                    style: [0.0; 3],
                 });
             }
         }
@@ -4582,11 +4654,12 @@ fn rendered_part(
     origin: P3,
     keep: &[bool],
     selected_owner: &[bool],
+    styles: &WireStyles,
 ) -> (Vec<LineVertex>, Vec<std::ops::Range<u32>>) {
     let kept = |o: u32| keep.get(o as usize).copied().unwrap_or(false);
     // Only the kept owners' quads are built (the same values as building all).
     (
-        aa_wire_vertices_where(wires, colors, origin, kept),
+        aa_wire_vertices_where(wires, colors, origin, styles, kept),
         unselected_runs(wires, selected_owner, kept),
     )
 }
@@ -5264,3 +5337,7 @@ mod analysis_colour_tests {
         assert_eq!(v[2].color, [0.0, 0.0, 1.0, 1.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "render_linetype_tests.rs"]
+mod linetype_tests;
