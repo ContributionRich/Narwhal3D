@@ -200,7 +200,7 @@ fn fingerprint(g: &Geometry) -> Option<String> {
 impl App {
     /// The fact rows (aligned with `scene.doc.objects`), each named by its document name.
     fn selc_facts(&self, command: u32) -> (Vec<ObjectFacts>, Vec<String>, Vec<String>) {
-        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
         let mut facts = crate::select::facts(&self.scene.doc, &locked);
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let layers: Vec<hd::Id> =
@@ -450,7 +450,7 @@ impl App {
     /// leader or a dimension as it is shown, or a block instance by the values attached to
     /// it. Without a match the selection stays.
     fn find_text(&mut self, options: FindText, wanted: &str) -> Changed {
-        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
         let facts = crate::select::facts(&self.scene.doc, &locked);
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let found: Vec<u32> = self

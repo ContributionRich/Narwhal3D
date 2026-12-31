@@ -359,6 +359,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SelClosedSrf", "Select all closed surfaces."),
     ("SelControls", "Select the control cages made by CageEdit."),
     ("SelCrv", "Select all curves."),
+    ("SelectionFilter", "Limit what picking can select by object type. Options Points, Curves, Surfaces, Polysurfaces, Meshes, Annotations, Lights, Blocks, Disable."),
     ("SelDup", "Select objects geometrically identical with another object in the same location."),
     ("SelDupAll", "Select every object of each group of geometrically identical objects."),
     ("SelExtrusion", "Select all extrusion objects."),
