@@ -94,6 +94,10 @@ mod insert_moved;
 // PolygonCount (#1456): a child module, so it shares this module's running-tool state.
 #[path = "polygon_count.rs"]
 mod polygon_count;
+// AddNgonsToMesh, DeleteMeshNgons (#1793, #1794): a child module, so it shares this
+// module's running-tool state.
+#[path = "mesh_ngons.rs"]
+mod mesh_ngons;
 // TiltView (#1464): a child module, so it shares this module's running-tool state.
 #[path = "tilt_view.rs"]
 mod tilt_view;
@@ -237,6 +241,8 @@ pub(super) enum Kind {
     ExtendSrf,
     CenterMark,
     PolygonCount,
+    AddNgonsToMesh,
+    DeleteMeshNgons,
     ExtractMeshEdges,
     ExtractNonManifoldMeshEdges,
     AlignVertices,
@@ -362,6 +368,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
     ("PolygonCount", Kind::PolygonCount),
+    ("AddNgonsToMesh", Kind::AddNgonsToMesh),
+    ("DeleteMeshNgons", Kind::DeleteMeshNgons),
     ("ExtractMeshEdges", Kind::ExtractMeshEdges),
     (
         "ExtractNonManifoldMeshEdges",
@@ -1282,6 +1290,9 @@ impl Kind {
             Kind::CenterMark => "Select circles or arcs for center marks:",
             // OURS prompt (#1456).
             Kind::PolygonCount => "Select objects to count polygons of:",
+            // NEW (OURS prompts, #1793, #1794).
+            Kind::AddNgonsToMesh => "Select meshes to add n-gons to:",
+            Kind::DeleteMeshNgons => "Select meshes to remove n-gons from:",
             Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
             // OURS prompt (#1687).
             Kind::SelNakedMeshEdgePt => "Select meshes:",
@@ -1791,6 +1802,8 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.hatch_scale_objects(ids));
             }
+            Kind::AddNgonsToMesh if !ids.is_empty() => return Some(self.mesh_ngons(&ids, true)),
+            Kind::DeleteMeshNgons if !ids.is_empty() => return Some(self.mesh_ngons(&ids, false)),
             // No options: a preselection answers at once. The filters with values show
             // them first; Enter then takes the selection.
             Kind::ExtractDuplicateMeshFaces if !ids.is_empty() => {
@@ -2498,6 +2511,8 @@ impl App {
             }
             Kind::PolygonCount => self.polygon_count(&ids),
             Kind::HatchScale => self.hatch_scale_objects(ids),
+            Kind::AddNgonsToMesh => self.mesh_ngons(&ids, true),
+            Kind::DeleteMeshNgons => self.mesh_ngons(&ids, false),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),

@@ -33,6 +33,8 @@ pub(super) struct Running {
 
 const OP_GET_USER_TEXT: u32 = 100;
 const OP_GET_DOCUMENT_USER_TEXT: u32 = 101;
+/// SetCurrentAnnotationStyle (#1786).
+const OP_SET_ANNOTATION_STYLE: u32 = 102;
 
 const NEW_NAME: &str = "Name of the new layer (Enter for the next free name):";
 /// -Layer: Enter ends it, creating nothing (the Layers panel is the plain Layer).
@@ -49,6 +51,7 @@ pub(super) fn names() -> Vec<&'static str> {
         "DupLayer",
         "GetUserText",
         "GetDocumentUserText",
+        "SetCurrentAnnotationStyle",
     ]
 }
 
@@ -173,6 +176,18 @@ fn start(word: &str) -> Option<Running> {
             protocol(
                 "GetDocumentUserText",
                 &[("Document text key <All document keys>:", Text)],
+                Vec::new(),
+                0,
+            ),
+        )
+    } else if word.eq_ignore_ascii_case("SetCurrentAnnotationStyle") {
+        (
+            "SetCurrentAnnotationStyle",
+            OP_SET_ANNOTATION_STYLE,
+            // NEW (OURS prompt, #1786).
+            protocol(
+                "SetCurrentAnnotationStyle",
+                &[("Annotation style name:", Text)],
                 Vec::new(),
                 0,
             ),
@@ -418,6 +433,11 @@ impl App {
         if op == 0 {
             let typed = Self::arg_text(&r.proto, 0);
             let msg = self.layer_new(typed.trim());
+            return self.layc_finish(msg);
+        }
+        if op == OP_SET_ANNOTATION_STYLE {
+            let typed = Self::arg_text(&r.proto, 0);
+            let msg = self.set_current_annotation_style(typed.trim());
             return self.layc_finish(msg);
         }
         if op == OP_GET_USER_TEXT || op == OP_GET_DOCUMENT_USER_TEXT {
@@ -750,6 +770,37 @@ impl App {
         match a.edit_layer(layer) {
             Ok(()) => format!("Renamed layer {} to {}", repr(&was), repr(new)),
             Err(e) => format!("Layer: {e}"),
+        }
+    }
+
+    /// SetCurrentAnnotationStyle: the style new texts, dimensions and leaders use, as ONE
+    /// Undo step; the style already current changes nothing and records none. Existing
+    /// annotations keep their style.
+    fn set_current_annotation_style(&mut self, name: &str) -> String {
+        let Some(id) = self.annotation_style_named(name) else {
+            let names = self.annotation_style_names().join(", ");
+            return format!(
+                "SetCurrentAnnotationStyle: there is no annotation style named {} (styles: {names})",
+                repr(name)
+            );
+        };
+        let Some(a) = self.history.authority.as_mut() else {
+            return "SetCurrentAnnotationStyle: no document".into();
+        };
+        let shown = a
+            .doc
+            .dim_styles()
+            .iter()
+            .find(|s| s.id == id)
+            .map_or_else(String::new, |s| s.name.clone());
+        if a.doc.current_dim_style() == id {
+            return format!(
+                "SetCurrentAnnotationStyle: {shown} is already the current annotation style"
+            );
+        }
+        match a.step("SetCurrentAnnotationStyle", |t| t.set_current_dim_style(id)) {
+            Ok(()) => format!("SetCurrentAnnotationStyle: {shown} is the current annotation style"),
+            Err(e) => format!("SetCurrentAnnotationStyle: {e}"),
         }
     }
 

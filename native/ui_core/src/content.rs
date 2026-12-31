@@ -611,6 +611,7 @@ impl Content {
 #[rustfmt::skip]
 const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("File", "", "igesexport", "Export IGES..."),
+    ("Dimension", "", "setcurrentannotationstyle", "Set Current Annotation Style"),
     ("Edit", "", "repeat", "Repeat Last Command"),
     ("Edit", "", "setlinetype", "Set Linetype"),
     ("Edit", "Select", "seldupall", "Select All Duplicates"),
@@ -620,6 +621,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "seldimangular", "Select Angular Dimensions"),
     ("Edit", "Select", "seldimradial", "Select Radial Dimensions"),
     ("Edit", "Select", "sellinetype", "Select Objects by Linetype"),
+    ("Edit", "Select", "selannotationstyle", "Select by Annotation Style"),
     (
         "Edit",
         "Select",
@@ -746,6 +748,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "extractnonmanifoldmeshedges", "Extract Non-Manifold Mesh Edges"),
     ("Mesh", "Mesh Edit", "extractmeshpart", "Extract Mesh Part"),
     ("Mesh", "Mesh Edit", "fillmeshholes", "Fill Mesh Holes"),
+    ("Mesh", "Mesh Edit", "addngonstomesh", "Add N-gons to Mesh"),
+    ("Mesh", "Mesh Edit", "deletemeshngons", "Delete Mesh N-gons"),
     ("Mesh", "Mesh Edit", "weldvertices", "Weld Vertices"),
     ("Mesh", "Mesh Edit", "polylineonmesh", "Polyline on Mesh"),
     ("Mesh", "Mesh Edit", "meshsplit", "Mesh Split"),

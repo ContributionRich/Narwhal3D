@@ -75,11 +75,23 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelDimRadial", sel::SELECT_RADIAL_DIMENSIONS, &[]),
     ("SelSelfIntersectingCrv", sel::SELECT_SELF_INTERSECTING, &[]),
     ("SelLinetype", sel::SELECT_LINETYPE, &["Linetype name:"]),
+    // NEW (OURS prompt, #1776).
+    (
+        "SelAnnotationStyle",
+        sel::SELECT_ANNOTATION_STYLE,
+        &["Annotation style name:"],
+    ),
 ];
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
     COMMANDS.iter().map(|c| c.0).collect()
+}
+
+/// The filters whose rows the host flags itself (`selc_match`).
+fn host_matched(command: u32) -> bool {
+    (sel::SELECT_LEADERS..=sel::SELECT_LINETYPE).contains(&command)
+        || command == sel::SELECT_ANNOTATION_STYLE
 }
 
 fn quiet() -> Changed {
@@ -345,6 +357,11 @@ impl App {
         if command == sel::SELECT_LINETYPE {
             let names = self.linetype_names().join(", ");
             self.hud.cmd.message(format!("{name}: linetypes: {names}"));
+        } else if command == sel::SELECT_ANNOTATION_STYLE {
+            let names = self.annotation_style_names().join(", ");
+            self.hud
+                .cmd
+                .message(format!("{name}: annotation styles: {names}"));
         }
         self.selc_ask();
         Some(quiet())
@@ -484,6 +501,24 @@ impl App {
         quiet()
     }
 
+    /// The document's annotation style names, in table order.
+    pub(super) fn annotation_style_names(&self) -> Vec<String> {
+        self.history.authority.as_ref().map_or_else(Vec::new, |a| {
+            a.doc.dim_styles().iter().map(|s| s.name.clone()).collect()
+        })
+    }
+
+    /// The annotation style named `typed` (any case).
+    pub(super) fn annotation_style_named(&self, typed: &str) -> Option<hd::Id> {
+        let a = self.history.authority.as_ref()?;
+        let typed = typed.trim();
+        a.doc
+            .dim_styles()
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(typed))
+            .map(|s| s.id)
+    }
+
     /// The document's linetype names, `Continuous` first.
     fn linetype_names(&self) -> Vec<String> {
         let mut names = vec![CONTINUOUS.to_string()];
@@ -520,6 +555,18 @@ impl App {
         {
             return Err(format!("SelLinetype: there is no linetype named '{typed}'"));
         }
+        let style = if command == sel::SELECT_ANNOTATION_STYLE {
+            match self.annotation_style_named(typed) {
+                Some(id) => Some(id),
+                None => {
+                    return Err(format!(
+                        "SelAnnotationStyle: there is no annotation style named '{typed}'"
+                    ))
+                }
+            }
+        } else {
+            None
+        };
         let tolerance = self.model_tolerance();
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let mut unread = 0;
@@ -545,6 +592,10 @@ impl App {
                         name.to_lowercase() == typed.to_lowercase()
                     }),
                 (sel::SELECT_SELF_INTERSECTING, _) => false,
+                (sel::SELECT_ANNOTATION_STYLE, Geometry::Annotation { .. }) => doc
+                    .and_then(|d| d.annotation_info(id).ok())
+                    .is_some_and(|a| Some(a.dim_style) == style),
+                (sel::SELECT_ANNOTATION_STYLE, _) => false,
                 (_, Geometry::Annotation { .. }) => match doc.map(|d| d.annotation_info(id)) {
                     Some(Ok(a)) => matches!(
                         (command, a.kind),
@@ -581,7 +632,7 @@ impl App {
     /// Runs the policy over the fact rows and applies its rows.
     pub(super) fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
         let (mut facts, table, before) = self.selc_facts(command);
-        if (sel::SELECT_LEADERS..=sel::SELECT_LINETYPE).contains(&command) {
+        if host_matched(command) {
             if let Err(e) = self.selc_match(command, args, &mut facts) {
                 self.hud.cmd.message(e);
                 self.sync();
@@ -1122,6 +1173,80 @@ mod tests {
         a.scene.selected.clear();
         typed(a, line);
         a.scene.selected.clone()
+    }
+
+    /// SelAnnotationStyle (#1776) and SetCurrentAnnotationStyle (#1786): the structures
+    /// fixture has the styles Mech (current) and Arch. A dimension made while Mech is current
+    /// keeps Mech; the texts made after Arch is made current use Arch.
+    #[test]
+    fn annotation_styles_are_made_current_and_selected_by() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let dir = std::env::temp_dir().join(format!("nw-annstyle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("styles.3dm");
+        hd::testing::write_structures_fixture(&path).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", path.display()));
+        let doc = |a: &App| {
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .current_dim_style()
+        };
+        let style = |a: &App, name: &str| a.annotation_style_named(name).unwrap();
+        assert_eq!(doc(&a), style(&a, "Mech"));
+        typed(&mut a, "DimAligned\n0,100,0\n3,104,0\n0,105,0\n");
+        let dim = newest(&a);
+        let n = undos(&a);
+        typed(&mut a, "SetCurrentAnnotationStyle\narch\n");
+        assert_eq!(doc(&a), style(&a, "Arch"), "{}", last(&a));
+        assert!(
+            last(&a).contains("SetCurrentAnnotationStyle: Arch is the current annotation style")
+        );
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        // Already current, or not a style: nothing changes, nothing recorded.
+        typed(&mut a, "SetCurrentAnnotationStyle\nArch\n");
+        assert!(last(&a).contains("Arch is already the current annotation style"));
+        typed(&mut a, "SetCurrentAnnotationStyle\nNope\n");
+        assert!(
+            last(&a).contains("there is no annotation style named"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!((undos(&a), doc(&a)), (n + 1, style(&a, "Arch")));
+        typed(&mut a, "Text\n0,120,0\nOne\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let one = newest(&a);
+        typed(&mut a, "Text\n0,130,0\nTwo\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let two = newest(&a);
+        let before = undos(&a);
+        assert_eq!(
+            run(&mut a, "SelAnnotationStyle\nArch\n"),
+            vec![one, two],
+            "{}",
+            last(&a)
+        );
+        assert_eq!(
+            run(&mut a, "SelAnnotationStyle\nmech\n"),
+            vec![dim],
+            "{}",
+            last(&a)
+        );
+        // A locked one is left out; an unknown style is refused and selects nothing.
+        let id = a.scene.doc.objects[two as usize].id;
+        a.scene.doc.locked.insert(id);
+        assert_eq!(run(&mut a, "SelAnnotationStyle\nArch\n"), vec![one]);
+        assert_eq!(run(&mut a, "SelAnnotationStyle\nNope\n"), Vec::<u32>::new());
+        assert!(
+            last(&a).contains("there is no annotation style named 'Nope'"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(undos(&a), before, "selecting records nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
