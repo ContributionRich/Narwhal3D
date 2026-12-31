@@ -133,6 +133,9 @@ mod extract_mesh_edges;
 // CollapseMeshFace(s), Unweld(Edge), WeldEdge (#1673-#1683): a child module.
 #[path = "mesh_collapse.rs"]
 pub(in crate::app) mod mesh_collapse;
+// MergeFaces (#1790): a child module.
+#[path = "mesh_merge_faces.rs"]
+mod mesh_merge_faces;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -268,6 +271,7 @@ pub(super) enum Kind {
     CollapseMeshVertex,
     CollapseMeshEdge,
     CollapseMeshFace,
+    MergeFaces,
     UnweldEdge,
     WeldEdge,
     CollapseMeshFacesByArea,
@@ -390,6 +394,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("CollapseMeshVertex", Kind::CollapseMeshVertex),
     ("CollapseMeshEdge", Kind::CollapseMeshEdge),
     ("CollapseMeshFace", Kind::CollapseMeshFace),
+    ("MergeFaces", Kind::MergeFaces),
     ("UnweldEdge", Kind::UnweldEdge),
     ("WeldEdge", Kind::WeldEdge),
     ("CollapseMeshFacesByArea", Kind::CollapseMeshFacesByArea),
@@ -1343,6 +1348,7 @@ impl Kind {
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge
             | Kind::CollapseMeshFace
+            | Kind::MergeFaces
             | Kind::UnweldEdge
             | Kind::WeldEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
@@ -1388,6 +1394,7 @@ impl Kind {
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
                 | Kind::CollapseMeshFace
+                | Kind::MergeFaces
                 | Kind::UnweldEdge
                 | Kind::WeldEdge
         )
@@ -1655,6 +1662,14 @@ impl App {
             Kind::DeleteFaces => {
                 self.crv_tool = Some(r);
                 if let Some(done) = self.delete_faces_start() {
+                    return Some(done);
+                }
+                self.ask_curve_tool();
+                return Some(quiet());
+            }
+            Kind::MergeFaces => {
+                self.crv_tool = Some(r);
+                if let Some(done) = self.merge_faces_start(&ids) {
                     return Some(done);
                 }
                 self.ask_curve_tool();

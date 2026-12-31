@@ -167,6 +167,7 @@
       "text_annotation_exact",
       "export_with_origin_exact",
       "offset_smooth_corner",
+      "mesh_merge",
       "mesh_path_split",
       "mesh_cut_self"
     ]
@@ -557,6 +558,7 @@
       "native/pure_core/tests/text_annotation_exact.rs",
       "native/pure_core/tests/export_with_origin_exact.rs",
       "native/pure_core/tests/offset_smooth_corner.rs",
+      "native/pure_core/tests/mesh_merge.rs",
       "native/pure_core/tests/mesh_path_split.rs",
       "native/pure_core/tests/mesh_cut_self.rs"
     ]
