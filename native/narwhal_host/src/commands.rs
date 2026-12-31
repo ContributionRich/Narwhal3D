@@ -475,6 +475,15 @@ impl Runner {
         protocol.consumed_names()
     }
 
+    /// Object names earlier selection steps of the running command took, at any later
+    /// step: what draws highlighted until the command ends (`Scene::picked`).
+    pub fn picked_this_command(&self) -> Vec<String> {
+        self.active
+            .as_ref()
+            .map(|a| a.session.protocol().consumed_names())
+            .unwrap_or_default()
+    }
+
     /// The kind of input the running command is prompting for.
     pub fn step_kind(&self) -> Option<StepKind> {
         self.active
