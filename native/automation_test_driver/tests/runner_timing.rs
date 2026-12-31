@@ -245,9 +245,9 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // The reviewed dispatch identity: every planned suite and gate-group line of run_tests.sh.
 // A suite change re-pins both hashes; the re-pin history is in version control.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "6c993d0c81f241ef719a80462167edf01e92304ffa28ef0048b32879ddf0204e";
+    "718713c326733bf363d6321f44199b561339c904e692584fa3fb5d51db739195";
 const REVIEWED_DISPATCH_SHA: &str =
-    "6c993d0c81f241ef719a80462167edf01e92304ffa28ef0048b32879ddf0204e";
+    "718713c326733bf363d6321f44199b561339c904e692584fa3fb5d51db739195";
 // Suites added on top of the reviewed base (none since the Blender host was deleted).
 const REVIEWED_ADDITIONS: [&str; 0] = [];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

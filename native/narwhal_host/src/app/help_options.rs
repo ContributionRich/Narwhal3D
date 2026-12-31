@@ -295,7 +295,6 @@ mod tests {
     fn the_default_layout_is_compact_with_hover_labels() {
         let dir = std::env::temp_dir().join(format!("nw-layout-default-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let prefs = dir.join("prefs.json");
         let layout = |a: &crate::app::App| {
             (
                 a.hud.chrome_state.compact,
@@ -303,7 +302,7 @@ mod tests {
             )
         };
         assert_eq!(layout(&app()), (true, false), "no preferences path");
-        for (saved, want) in [
+        for (i, (saved, want)) in [
             (None, (true, false)),
             (Some(r#"{"theme":"dark"}"#), (true, false)),
             (Some(r#"{"compact_layout":false}"#), (false, false)),
@@ -312,7 +311,13 @@ mod tests {
                 Some(r#"{"compact_layout":false,"toolbar_labels":true}"#),
                 (false, true),
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // One file per case: a dropped App flushes its preferences on a writer
+            // thread, which could overwrite a shared file after the next case wrote it.
+            let prefs = dir.join(format!("prefs-{i}.json"));
             let _ = std::fs::remove_file(&prefs);
             if let Some(text) = saved {
                 std::fs::write(&prefs, text).unwrap();

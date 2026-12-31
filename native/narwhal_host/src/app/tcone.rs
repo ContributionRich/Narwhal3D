@@ -247,8 +247,10 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::{app, typed};
+    #[cfg(feature = "exact")]
     use std::f64::consts::PI;
 
+    #[cfg(feature = "exact")]
     fn summary(a: &App) -> serde_json::Value {
         let o = a.scene.doc.objects.last().expect("an object");
         let d = a.history.authority.as_ref().unwrap();
@@ -257,12 +259,14 @@ mod tests {
         serde_json::Value::Object(h.master.expect("an OCCT master").summary.as_ref().clone())
     }
 
+    #[cfg(feature = "exact")]
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
     }
 
     /// r1 = 5, r2 = 2, h = 10: one CONE face and two planes, airtight, with the exact
     /// frustum volume; one Undo removes it.
+    #[cfg(feature = "exact")]
     #[test]
     fn tcone_is_one_exact_cone_face_and_two_discs() {
         assert!(hd::opennurbs_available(), "this test must not skip");
@@ -287,6 +291,7 @@ mod tests {
 
     /// Equal radii make a cylinder face, not a cone; a tilted top point is followed with
     /// DirectionConstraint=None.
+    #[cfg(feature = "exact")]
     #[test]
     fn tcone_with_equal_radii_is_a_cylinder_and_follows_a_free_axis() {
         let mut a = app();

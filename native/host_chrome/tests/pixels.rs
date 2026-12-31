@@ -331,17 +331,17 @@ fn dark_theme_chrome_pixels_differ_from_light() {
 /// compact strip is 44 px of ribbon with the body starting under it.
 #[test]
 fn layout_preset_pixels() {
-    let gpu = OffscreenGpu::new().expect("offscreen adapter");
-    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let gfx = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gfx.painter(FontSet::bundled().unwrap());
     let registry: BTreeSet<String> = BTreeSet::new();
     let mut chrome = Chrome::new(&registry).unwrap();
-    chrome.register_icons(&mut painter, &gpu.device, &gpu.queue, &icons_dir());
+    chrome.register_icons(&mut painter, &gfx.device, &gfx.queue, &icons_dir());
     let mut render = |chrome: &mut Chrome, state: &ChromeState| {
         let list = {
             let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
             chrome.paint_list(W, H, state, &mut m).unwrap()
         };
-        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
+        gfx.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
             .unwrap()
             .0
     };
