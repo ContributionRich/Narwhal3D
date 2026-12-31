@@ -229,6 +229,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_remove_face_colors_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_add_edge_vertex_v1(
             bytes: *const u8,
             n: usize,
@@ -364,6 +370,27 @@ mod sys {
             corners: u32,
             faces: *const u32,
             count: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_set_face_colors(
+            bytes: *const u8,
+            n: usize,
+            colors: *const u32,
+            count: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_subd(
+            bytes: *const u8,
+            n: usize,
+            red: c_int,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_face_colors(
+            bytes: *const u8,
+            n: usize,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -854,6 +881,9 @@ mod imp {
     pub fn mesh_rebuild_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_normals_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn remove_face_colors(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_remove_face_colors_v1(bytes.as_ptr(), bytes.len()))
+    }
     pub fn mesh_rebuild(bytes: &[u8], keep: u32) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_v1(bytes.as_ptr(), bytes.len(), keep))
     }
@@ -1072,6 +1102,20 @@ mod imp {
             faces.len() as u32
         ))
     }
+    pub fn testing_set_face_colors(bytes: &[u8], colors: &[u32]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_set_face_colors(
+            bytes.as_ptr(),
+            bytes.len(),
+            colors.as_ptr(),
+            colors.len() as u32
+        ))
+    }
+    pub fn testing_subd(mesh: &[u8], red: bool) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_subd(mesh.as_ptr(), mesh.len(), red.into()))
+    }
+    pub fn testing_face_colors(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_face_colors(bytes.as_ptr(), bytes.len()))
+    }
     pub fn testing_mesh_painted(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_mesh_painted(bytes.as_ptr(), bytes.len()))
     }
@@ -1271,6 +1315,9 @@ mod imp {
     pub fn mesh_rebuild_normals(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
+    pub fn remove_face_colors(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn mesh_rebuild(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {
         no()
     }
@@ -1407,6 +1454,15 @@ mod imp {
         no()
     }
     pub fn testing_mesh_with_normals(_: &[u8], _: &[u32], _: &[u32]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_set_face_colors(_: &[u8], _: &[u32]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_subd(_: &[u8], _: bool) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_face_colors(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_mesh_painted(_: &[u8]) -> Result<Vec<u8>, Error> {

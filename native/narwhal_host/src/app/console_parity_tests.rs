@@ -218,6 +218,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ShrinkTrimmedSrf" | "ShrinkTrimmedSrfToEdge" => {
                 "'Line1' is not a surface or polysurface; not changed"
             }
+            "RemovePerFaceColors" => "'Line1' has no face colors; not changed",
             "RefreshShade" => "Refreshed the shading of 1 object",
             "MoveTargetToObjects" => "View target moved to 2.5,0,0",
             "Group" => "Grouped 1 objects as Group01",
