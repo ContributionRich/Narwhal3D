@@ -200,6 +200,7 @@ mod iges_export;
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
+mod make2d;
 #[cfg(test)]
 mod menu_reach_tests;
 #[cfg(test)]
@@ -1273,6 +1274,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SolidRepair",
     "ReplaceEdge",
     "ModelBasePoint",
+    "Make2D",
     // MergeCoplanarFace, SplitFace, CutVolume (#1503-#1505): `face_split_merge`.
     "MergeCoplanarFace",
     "SplitFace",
@@ -1860,6 +1862,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "replaceedge",
     "modelbasepoint",
     "silhouette",
+    "make2d",
     "connect",
     "gcon",
     "deletefaces",

@@ -57,6 +57,8 @@ pub(super) struct FaceEditMade {
     delete: Vec<hd::Id>,
     add: Vec<(hd::Id, hd::PreparedObject)>,
     curves: Vec<(hd::Id, Arc<[u8]>)>,
+    /// Make2D: its curves, each with the path of its layer.
+    drawing: Vec<(&'static str, Arc<[u8]>)>,
     pub(super) report: String,
     /// RebuildEdges: objects that stay as they are, but belong to the Undo step.
     pub(super) rewrite: Vec<hd::Id>,
@@ -106,6 +108,15 @@ impl FaceEditMade {
     pub(super) fn found(found: super::sel_volume_object::Found) -> Self {
         Self {
             found: Some(found),
+            ..Self::default()
+        }
+    }
+
+    /// Curves added on layers of their own (Make2D).
+    pub(super) fn drawn(drawing: Vec<(&'static str, Arc<[u8]>)>, report: String) -> Self {
+        Self {
+            drawing,
+            report,
             ..Self::default()
         }
     }
@@ -408,6 +419,7 @@ impl App {
             && m.delete.is_empty()
             && m.add.is_empty()
             && m.curves.is_empty()
+            && m.drawing.is_empty()
         {
             return self.exc_end(m.report, false);
         }
@@ -434,8 +446,19 @@ impl App {
                 };
                 add.push(a.doc.new_object(g, layer).map_err(err)?);
             }
+            let mut drawing = Vec::new();
+            for (path, g) in m.drawing {
+                drawing.push((path, a.doc.new_object(g, current).map_err(err)?));
+            }
             let mut tx = a.doc.begin(name);
             let done = (|| {
+                for (path, mut o) in drawing {
+                    o.attributes.layer = match tx.document().layer_by_path(path) {
+                        Some(id) => id,
+                        None => tx.add_layer_path(path, &super::make2d::layer_settings(path))?,
+                    };
+                    tx.add_object(o)?;
+                }
                 for o in replace {
                     tx.replace_object(o)?;
                 }

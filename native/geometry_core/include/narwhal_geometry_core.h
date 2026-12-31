@@ -290,6 +290,7 @@ int64_t narwhal_geometry_core_edge_borders_v1(const uint8_t*, size_t, uint32_t, 
 /* Silhouette (OURS): exact outline edges of a master for a parallel view along direction[3]; BinTools at
  * format 1..4; -7 nothing to outline, -8 a face whose outline is no analytic curve. */
 int64_t narwhal_geometry_core_silhouette_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_view_lines_v1(const uint8_t*, size_t, const double*, uint8_t*, size_t);
 /* SplitFace (OURS): face (0-based) of the master split in place along its own isocurve(s) through the
  * point nearest point[3] (direction 0 U, 1 V, 2 both); BinTools at format 1..4; -7 refused. */
 int64_t narwhal_geometry_core_face_split_v1(const uint8_t*, size_t, uint32_t, const double*, uint32_t, uint32_t, uint8_t*, size_t);

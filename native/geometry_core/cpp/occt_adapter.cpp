@@ -4840,6 +4840,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "local_move_oracle.inc"
 #include "moments.inc"
 #include "sub_objects.inc"
+#include "view_lines.inc"
 
 // Test probe for boolean_cleanup.inc on caller-owned BinTools bytes: out[0] the INTERNAL edge
 // uses of its faces, out[1] the edges a face uses once while storing two p-curves on it (both

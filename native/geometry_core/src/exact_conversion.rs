@@ -1009,7 +1009,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_brep_description_v1(
 
 /// Two-pass edge-curve records from `adapter(out, capacity, required)`, written as
 /// `edge_curves_json`.
-unsafe fn edge_records_json(
+pub(crate) unsafe fn edge_records_json(
     data: *const u8,
     length: usize,
     output: *mut u8,

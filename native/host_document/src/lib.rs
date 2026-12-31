@@ -2185,6 +2185,14 @@ impl Document {
         occt::edge_borders(bytes, edge)
     }
 
+    /// Make2D (OURS): which lines of `shapes`, hidden together, a parallel view shows and
+    /// hides, each the exact projection of its own curve: the JSON records of geometry_core
+    /// `view_lines_v1` in the view's plane. `axes`: toward the eye, right and up. Needs no
+    /// document, so a WORKER runs it.
+    pub fn view_lines(shapes: &[Arc<[u8]>], axes: [[f64; 3]; 3]) -> Result<Vec<u8>> {
+        occt::view_lines(shapes, axes)
+    }
+
     /// Silhouette (OURS): the exact outline edges of a master for a parallel view along
     /// `direction` (camera to target), one BinTools compound (geometry_core
     /// `silhouette_v1`; needs no document, so a WORKER runs it).

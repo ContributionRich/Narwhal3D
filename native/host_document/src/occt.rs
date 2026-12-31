@@ -5,6 +5,7 @@
 #![allow(unsafe_code)]
 use crate::{Error, Result};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 #[cfg_attr(has_geometry_core, allow(dead_code))]
 const NOT_BUILT: &str = "geometry_core not linked (set NARWHAL_GEOMETRY_CORE_DIR)";
@@ -302,6 +303,13 @@ mod sys {
             length: usize,
             edge: u32,
             output: *mut u32,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_view_lines_v1(
+            data: *const u8,
+            length: usize,
+            frame: *const f64,
+            output: *mut u8,
             capacity: usize,
         ) -> i64;
         pub fn narwhal_geometry_core_silhouette_v1(
@@ -1322,6 +1330,42 @@ pub fn silhouette(bytes: &[u8], direction: [f64; 3], format: u32) -> Result<Vec<
 }
 #[cfg(not(has_geometry_core))]
 pub fn silhouette(_: &[u8], _: [f64; 3], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The visible and hidden lines of `shapes`, hidden together, for a parallel view with the
+/// orthonormal `axes` toward the eye, right and up (geometry_core `view_lines_v1`, see
+/// `Document::view_lines`). Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn view_lines(shapes: &[Arc<[u8]>], axes: [[f64; 3]; 3]) -> Result<Vec<u8>> {
+    count_measure();
+    let mut packed = Vec::new();
+    for s in shapes {
+        packed.extend((s.len() as u64).to_le_bytes());
+        packed.extend_from_slice(s);
+    }
+    let compound = refusable_two_pass(
+        |out, capacity| unsafe {
+            sys::narwhal_geometry_core_compound_v1(packed.as_ptr(), packed.len(), out, capacity)
+        },
+        "the objects have no exact shape",
+    )?;
+    let frame = axes.concat();
+    refusable_two_pass(
+        |out, capacity| unsafe {
+            sys::narwhal_geometry_core_view_lines_v1(
+                compound.as_ptr(),
+                compound.len(),
+                frame.as_ptr(),
+                out,
+                capacity,
+            )
+        },
+        "the objects have no lines from this view",
+    )
+}
+#[cfg(not(has_geometry_core))]
+pub fn view_lines(_: &[Arc<[u8]>], _: [[f64; 3]; 3]) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

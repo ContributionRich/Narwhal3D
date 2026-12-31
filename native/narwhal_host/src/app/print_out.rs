@@ -197,8 +197,7 @@ fn curve_points(c: &hd::display::NurbsCurve) -> Option<(u32, Vec<f64>, bool)> {
 
 /// `edge_curves_v1` JSON records (euclidean poles, weights, clamped knots minus ends)
 /// as openNURBS curves.
-#[cfg_attr(not(feature = "exact"), allow(dead_code))]
-fn edge_records(json: &serde_json::Value) -> Vec<(usize, hd::display::NurbsCurve)> {
+pub(super) fn edge_records(json: &serde_json::Value) -> Vec<(usize, hd::display::NurbsCurve)> {
     let mut out = Vec::new();
     for r in json.as_array().into_iter().flatten() {
         let f = |k: &str| -> Option<Vec<f64>> {

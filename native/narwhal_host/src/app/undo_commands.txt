@@ -444,6 +444,7 @@ view Open;Cancel
 view Exit;Cancel
 edit +Curve1;SetPt;SetX=No;SetY=No;1,1,2
 exact +Circle1;ExtrudeCrv;Solid=No;3 >> =Front;+*;Silhouette
+exact +Box1;Make2D;Layout=CPlane;
 same +Sheet1;RebuildEdges
 edit +Sheet1 Sheet2;MergeSrf
 edit +Sheet1 Sheet3;TweenSurfaces;

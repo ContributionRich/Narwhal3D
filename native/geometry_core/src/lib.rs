@@ -52,6 +52,7 @@ pub mod sub_objects;
 pub mod surface_fillet;
 pub mod surface_split;
 pub mod surfacing;
+pub mod view_lines;
 
 pub const ABI_VERSION: u32 = 4;
 pub const CERTIFICATE_VERSION: u32 = 3;

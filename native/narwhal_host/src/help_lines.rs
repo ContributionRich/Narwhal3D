@@ -245,6 +245,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("LockSwap", "Lock the unlocked objects and unlock the locked ones."),
     ("LockViewport", "Lock or unlock the active viewport against view changes."),
     ("Loft", "Loft a surface through curves (optionally closed or tapered to a point)."),
+    ("Make2D", "Draw the visible and hidden lines of surfaces and polysurfaces flat on the world XY plane, seen from the active parallel view or the construction plane."),
     ("MakeHole", "Cut holes in a solid from closed planar curves, through or to a depth."),
     ("MatchCrvDir", "Change the direction of curves to duplicate the direction of a specified curve."),
     ("MatchMeshEdge", "Close the gaps between naked mesh edges by moving their vertices together."),

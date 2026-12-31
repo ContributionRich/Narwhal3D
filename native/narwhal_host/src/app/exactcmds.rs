@@ -62,6 +62,7 @@ pub(super) enum Kind {
     Untrim,
     UntrimBorder,
     Silhouette,
+    Make2D,
     UnrollSrf,
     MergeCoplanarFace,
     SplitFace,
@@ -97,6 +98,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("Untrim", Kind::Untrim),
     ("UntrimBorder", Kind::UntrimBorder),
     ("Silhouette", Kind::Silhouette),
+    // Make2D (#1750): `make2d`.
+    ("Make2D", Kind::Make2D),
     ("UnrollSrf", Kind::UnrollSrf),
     ("MergeCoplanarFace", Kind::MergeCoplanarFace),
     ("SplitFace", Kind::SplitFace),
@@ -306,6 +309,8 @@ pub(super) struct Running {
     pub(super) edges: Vec<(hd::Id, u32)>,
     /// JoinEdge: what the picks refer to and the join waiting for an answer.
     pub(super) join: super::join_edge::Session,
+    /// Make2D: its options.
+    pub(super) make2d: super::make2d::Session,
     /// Contour: the objects.
     pub(super) set: Vec<hd::Id>,
     /// Section: the picked lines (start, end, unit plane normal).
@@ -467,6 +472,7 @@ impl App {
             faces: Vec::new(),
             edges: Vec::new(),
             join: Default::default(),
+            make2d: Default::default(),
             set: Vec::new(),
             lines: Vec::new(),
             // OURS: ExtendSection=Yes.
@@ -522,6 +528,8 @@ impl App {
             Kind::UntrimBorder => return Some(self.untrim_border_start(r)),
             // NEW (#1433): preselected objects run at once.
             Kind::Silhouette => return Some(self.silhouette_start(r)),
+            // NEW (#1750): selected objects stay selected, Enter draws.
+            Kind::Make2D => return Some(self.make2d_start(r)),
             // NEW (#1557): preselected objects run at once.
             Kind::RebuildEdges => return Some(self.rebuild_edges_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
@@ -591,6 +599,7 @@ impl App {
                 "Select outer boundary edge to untrim ( KeepTrimObjects={} ):",
                 yn(r.keep_trims)
             ),
+            Step::Objects if r.kind == Kind::Make2D => self.make2d_prompt(r),
             Step::Objects if r.kind == Kind::Silhouette => {
                 "Select surfaces or polysurfaces for silhouette. Press Enter when done \
                  ( InternalEdges=No ):"
@@ -946,6 +955,9 @@ impl App {
                 }
                 if r.kind.objects_only() {
                     return self.face_edit_input(text);
+                }
+                if r.kind == Kind::Make2D {
+                    return self.make2d_input(text);
                 }
                 if r.kind == Kind::Silhouette {
                     return self.silhouette_input(text);
