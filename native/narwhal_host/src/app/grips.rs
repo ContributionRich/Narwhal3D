@@ -224,11 +224,49 @@ impl App {
             .then(|| [0, 1, 2].map(|i| g.now[i] - g.start[i]))
     }
 
-    /// The dragged curves as they would be after the release (display only).
+    /// The running Gumball drag's matrix when it moves the selected GRIPS (not their
+    /// objects); None otherwise. Display only -- the release moves the points through
+    /// `perform` exactly as before.
+    pub(super) fn gumball_points_transform(&self) -> Option<[f64; 16]> {
+        let g = self.gum.as_ref()?;
+        (g.moved
+            && g.extrude.is_none()
+            && !g.copy
+            && !self.gum_menu.relocating
+            && !self.sel_points.is_empty())
+        .then_some(g.total)
+    }
+
+    /// Where the grip `(id, k)` at `p` is drawn while a direct grip drag or a Gumball
+    /// drag of grips runs; None when it is not being moved (display only).
+    pub(super) fn live_grip(&self, id: &[u8; 16], k: usize, p: P3) -> Option<P3> {
+        if let Some(d) = self.grip_offset(id, k) {
+            return Some([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+        }
+        let m = self.gumball_points_transform()?;
+        self.sel_points.contains(&(*id, k)).then(|| {
+            [0, 1, 2]
+                .map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
+        })
+    }
+
+    /// The dragged curves and surfaces as they would be after the release (display
+    /// only): a direct grip drag, or a Gumball drag of picked grips (owner bug
+    /// 2026-12-30 -- the curve must deform live, not slide or stay put).
     pub(super) fn grip_ghost_wires(&self) -> Vec<Vec<P3>> {
-        if self.grip_drag.as_ref().is_none_or(|g| !g.moved) {
+        if self.grip_drag.as_ref().is_none_or(|g| !g.moved)
+            && self.gumball_points_transform().is_none()
+        {
             return Vec::new();
         }
+        let moved = |id: &[u8; 16], k: usize, h: &mut [f64], w: f64| {
+            let p = [h[0] / w, h[1] / w, h[2] / w];
+            if let Some(q) = self.live_grip(id, k, p) {
+                for i in 0..3 {
+                    h[i] = q[i] * w;
+                }
+            }
+        };
         let mut out = Vec::new();
         for o in &self.scene.doc.objects {
             let Geometry::Curve(c) = &o.geometry else {
@@ -239,11 +277,8 @@ impl App {
             }
             let mut c = c.clone();
             for (k, h) in c.cvs.chunks_exact_mut(4).enumerate() {
-                if let Some(d) = self.grip_offset(&o.id, k) {
-                    for i in 0..3 {
-                        h[i] += d[i] * h[3];
-                    }
-                }
+                let w = h[3];
+                moved(&o.id, k, h, w);
             }
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
@@ -262,12 +297,8 @@ impl App {
             }
             let mut srf = f.surface.clone();
             for (k, h) in srf.cvs.chunks_exact_mut(4).enumerate() {
-                if let Some(d) = self.grip_offset(&o.id, k) {
-                    let w = if srf.rational { h[3] } else { 1.0 };
-                    for i in 0..3 {
-                        h[i] += d[i] * w;
-                    }
-                }
+                let w = if srf.rational { h[3] } else { 1.0 };
+                moved(&o.id, k, h, w);
             }
             out.extend(surface_ghost(&srf));
         }
@@ -492,6 +523,15 @@ mod tests {
         }
         let live = a.control_points(&id);
         assert!(live[0][0] > 1e-6, "the selected point moves live: {live:?}");
+        // The deformed line is ghosted live: from the moved point to the fixed end.
+        let ghost = a.grip_ghost_wires();
+        assert_eq!(ghost.len(), 1, "one ghosted curve");
+        let (g0, g1) = (ghost[0][0], *ghost[0].last().unwrap());
+        assert!(
+            (g0[0] - live[0][0]).abs() < 1e-6 && (g1[0] - 40.0).abs() < 1e-6,
+            "{g0:?} {g1:?}"
+        );
+        assert!(!a.hud.marks.preview.is_empty(), "the ghost is drawn");
         assert_eq!(
             live[1],
             [40.0, 0.0, 0.0],
