@@ -57,7 +57,7 @@ pub(super) const ROWS: &[Row] = &[
     Row::Display("Raytraced"),
     Row::Separator,
     Row::Todo("Print Preview"),
-    Row::Todo("Flat Shade"),
+    Row::Command("Flat Shade", "FlatShade"),
     Row::Todo("SubD Display Toggle"),
     Row::Todo("Shade Selected Objects Only"),
     Row::Todo("Locked"),

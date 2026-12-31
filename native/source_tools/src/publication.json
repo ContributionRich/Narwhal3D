@@ -2711,6 +2711,7 @@
       "native/host_select/README.md",
       "native/host_select/rust-toolchain.toml",
       "native/host_select/src/lib.rs",
+      "native/host_select/src/region.rs",
       "native/host_select/tests/golden.rs",
       "native/host_snaps/.gitignore",
       "native/host_snaps/Cargo.lock",

@@ -146,6 +146,12 @@ mod mesh_extract_cmds;
 // SelBox and SelVolumeSphere (#95): a child module, for the same reason.
 #[path = "select_volume.rs"]
 mod select_volume;
+// SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): the same.
+#[path = "select_region.rs"]
+mod select_region;
+// HatchScale (#1752): the same.
+#[path = "hatch_scale.rs"]
+mod hatch_scale;
 // Ribbon (#1459): a child module, so it shares this module's running-tool state.
 #[path = "ribbon.rs"]
 mod ribbon;
@@ -239,6 +245,11 @@ pub(super) enum Kind {
     MeshTorus,
     SelBox,
     SelVolumeSphere,
+    SelRectangular,
+    SelCircular,
+    SelFence,
+    Lasso,
+    HatchScale,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -361,6 +372,11 @@ const NAMES: &[(&str, Kind)] = &[
     ("MeshTorus", Kind::MeshTorus),
     ("SelBox", Kind::SelBox),
     ("SelVolumeSphere", Kind::SelVolumeSphere),
+    ("SelRectangular", Kind::SelRectangular),
+    ("SelCircular", Kind::SelCircular),
+    ("SelFence", Kind::SelFence),
+    ("Lasso", Kind::Lasso),
+    ("HatchScale", Kind::HatchScale),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -533,6 +549,8 @@ pub(super) struct Running {
     divide_creases: divide_creases::Session,
     /// The answers and options of SelBox and SelVolumeSphere.
     select_volume: select_volume::Session,
+    /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
+    select_region: select_region::Session,
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
@@ -1041,6 +1059,7 @@ impl Kind {
             Kind::MeshTorus => r.mesh_torus.options(),
             Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
+            k if k.is_region() => r.select_region.options(k),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -1225,6 +1244,11 @@ impl Kind {
             // NEW (OURS prompt, #1393).
             Kind::SelChain => "Select a curve of the chain:",
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
+            Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso => {
+                r.select_region.prompt(self)
+            }
+            Kind::HatchScale if r.set.is_empty() => "Select hatches to change:",
+            Kind::HatchScale => "Pattern scale:",
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             // NEW (OURS prompts, #1213).
@@ -1414,6 +1438,13 @@ impl Kind {
         )
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
+    fn is_region(self) -> bool {
+        matches!(
+            self,
+            Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso
+        )
+    }
+
     fn is_grid(self) -> bool {
         matches!(self, Kind::SrfPtGrid | Kind::SrfControlPtGrid)
     }
@@ -1464,11 +1495,12 @@ impl Kind {
                 | Kind::Face3D
                 | Kind::SelBox
                 | Kind::SelVolumeSphere
-        ) || ((self.picks_on_curve()
-            || self == Kind::ExtractSubCrv
-            || self == Kind::DeleteSubCrv
-            || self == Kind::InsertLineIntoCrv)
-            && r.first.is_some())
+        ) || self.is_region()
+            || ((self.picks_on_curve()
+                || self == Kind::ExtractSubCrv
+                || self == Kind::DeleteSubCrv
+                || self == Kind::InsertLineIntoCrv)
+                && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
             || (self == Kind::Symmetry && r.first.is_some())
@@ -1619,6 +1651,7 @@ impl App {
             mesh_torus: Default::default(),
             divide_creases: Default::default(),
             select_volume: select_volume::Session::new(kind),
+            select_region: Default::default(),
             ribbon: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
@@ -1725,6 +1758,10 @@ impl App {
                 return Some(self.extend_srf_object(&ids));
             }
             Kind::PolygonCount if !ids.is_empty() => return Some(self.polygon_count(&ids)),
+            Kind::HatchScale if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.hatch_scale_objects(ids));
+            }
             // No options: a preselection answers at once. The filters with values show
             // them first; Enter then takes the selection.
             Kind::ExtractDuplicateMeshFaces if !ids.is_empty() => {
@@ -1897,6 +1934,7 @@ impl App {
             Some(r) if matches!(r.kind, Kind::SelBox | Kind::SelVolumeSphere) => {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
+            Some(r) if r.kind.is_region() => r.select_region.wires(r.kind, cursor),
             Some(r) if r.kind == Kind::ExtendSrf => r.first.map_or_else(Vec::new, |id| {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
@@ -2217,6 +2255,7 @@ impl App {
                 self.points_recommit()
             }
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
+            k if k.is_region() => self.select_region_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -2408,6 +2447,7 @@ impl App {
                 self.merge_curves(&ids, delete_input)
             }
             Kind::PolygonCount => self.polygon_count(&ids),
+            Kind::HatchScale => self.hatch_scale_objects(ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
@@ -2619,6 +2659,12 @@ impl App {
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
         }
+        if kind == Kind::HatchScale && !r.set.is_empty() {
+            return self.hatch_scale_input(&text);
+        }
+        if kind.is_region() {
+            return self.select_region_input(&text);
+        }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
             let session = r.extend_srf;
             return self.extend_srf_length(id, session, &text);
@@ -2806,6 +2852,7 @@ impl App {
                 self.points_recommit()
             }
             (Kind::SelBox | Kind::SelVolumeSphere, _) => self.select_volume_option(opt, value),
+            (k, _) if k.is_region() => self.select_region_option(opt, value),
             (Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

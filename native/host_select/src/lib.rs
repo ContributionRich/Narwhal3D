@@ -20,6 +20,9 @@ use std::collections::{HashMap, HashSet};
 
 pub type P3 = [f64; 3];
 
+mod region;
+pub use region::{Region, FENCE_POINT_PX};
+
 /// MEASURED from the app: object click aperture (`ui.CURVE_PICK_PX`).
 pub const OBJECT_PICK_PX: f64 = 6.0;
 /// The app's sub-object aperture (`ui.SUBOBJECT_PICK_PX`).

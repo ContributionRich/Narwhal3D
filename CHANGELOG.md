@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
+- **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.
+- **FlatShade:** toggle faceted lighting in the active viewport, from the View menu or the viewport menu (display only).
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Mesh precision:** document meshes keep double-precision vertices through moves, saves and reopening.
 - **Mesh face commands:** ExtractConnectedMeshFaces, ExtractDuplicateMeshFaces, ExtractMeshFacesByArea, ExtractMeshFacesByAspectRatio, ExtractMeshFacesByDraftAngle, ExtractMeshFacesByEdgeLength and DeleteMeshFaces.

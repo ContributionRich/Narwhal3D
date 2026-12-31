@@ -171,6 +171,8 @@ pub struct View {
     pub grid: narwhal_ui_core::grid_settings::GridSettings,
     /// LockViewport (#1527): view manipulations are refused in this pane.
     pub locked: bool,
+    /// FlatShade (#1756): this pane lights each render-mesh triangle flat (display only).
+    pub flat: bool,
 }
 
 impl View {
@@ -308,6 +310,7 @@ impl Scene {
                 mode: Mode::Shaded,
                 grid: Default::default(),
                 locked: false,
+                flat: false,
             })
             .collect();
         let mut scene = Self {
@@ -591,6 +594,7 @@ impl Scene {
                     mode: v.mode.unwrap_or(current),
                     grid: Default::default(),
                     locked: false,
+                    flat: false,
                 }
             })
             .collect();
@@ -625,6 +629,7 @@ impl Scene {
                 mode,
                 grid: Default::default(),
                 locked: false,
+                flat: false,
             })
             .collect();
         self.rects = rects;
@@ -663,6 +668,7 @@ impl Scene {
                     mode,
                     grid: Default::default(),
                     locked: false,
+                    flat: false,
                 }
             })
             .collect();
@@ -1019,6 +1025,7 @@ impl Scene {
         renderer.prepare_silhouettes(dev, &panes);
         for (i, k) in self.visible_views().into_iter().enumerate() {
             let v = &self.views[k];
+            renderer.flat_shade.set(v.flat);
             renderer.draw_view_grid(
                 dev,
                 &v.camera,
@@ -1054,6 +1061,7 @@ impl Scene {
         renderer.prepare_silhouettes(dev, &cams);
         for k in ks {
             let v = &self.views[k];
+            renderer.flat_shade.set(v.flat);
             renderer.redraw_view_grid(dev, &v.camera, v.mode, v.grid_render(), target, depth);
         }
     }
@@ -1131,6 +1139,7 @@ impl Scene {
         let mut renderer = Renderer::new(graphics, render::viewport_format(graphics));
         renderer.mode = v.mode;
         self.upload(graphics, &mut renderer);
+        renderer.flat_shade.set(v.flat);
         let t = render::Offscreen::new(graphics, width, height);
         renderer.draw_view_grid(
             graphics,
@@ -1169,6 +1178,7 @@ impl Scene {
         let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = v.mode;
         self.upload(gpu, &mut renderer);
+        renderer.flat_shade.set(v.flat);
         let t = render::Offscreen::new(gpu, w, h);
         renderer.draw_view_grid(
             gpu,

@@ -479,9 +479,16 @@ fn studio(base: vec3<f32>, n: vec3<f32>, i: vec3<f32>) -> vec3<f32> {
   let e = dot(sc, vec3<f32>(1.0 / 3.0));
   return diff * base * (1.0 - e) + spec * sc;
 }
+// FlatShade: the triangle's own plane (from the screen derivatives of the position)
+// when the pane asks for it (vx.w), else the interpolated normal.
+fn shade_normal(v: V) -> vec3<f32> {
+  let f = cross(dpdx(v.world), dpdy(v.world));
+  if (u.vx.w > 0.5 && dot(f, f) > 0.0) { return normalize(f); }
+  return normalize(v.normal);
+}
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> { return lit(v); }
 fn lit(v: V) -> vec4<f32> {
-  var n = normalize(v.normal);
+  var n = shade_normal(v);
   if (dot(n, u.light.xyz) < 0.0) { n = -n; }
   let nv = normalize(vec3<f32>(dot(u.vx.xyz, n), dot(u.vy.xyz, n), dot(u.vz.xyz, n)));
   var i = vec3<f32>(0.0, 0.0, 1.0);
@@ -495,7 +502,7 @@ fn lit(v: V) -> vec4<f32> {
 // by layer / object / material), lit by the headlight. OURS (owner bug report): the
 // old single-white Rendered ignored the object's colour.
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
-  let l = abs(dot(normalize(v.normal), u.light.xyz));
+  let l = abs(dot(shade_normal(v), u.light.xyz));
   return out(to_linear(v.render.rgb) * (0.35 + 0.65 * l), v.color.a);
 }
 // A moved object's faces in a Ghosted / X-Ray pane: lit, at most that mode's alpha.
@@ -1074,6 +1081,8 @@ pub struct Renderer {
     /// multisampled targets, so a cached picture that redraws only some panes checks
     /// no other draw used them in between; also a per-frame work counter).
     views_drawn: std::cell::Cell<u64>,
+    /// FlatShade (#1756): the next pane drawn lights each triangle by its own plane.
+    pub flat_shade: std::cell::Cell<bool>,
 }
 
 const IDENTITY_COLS: [f32; 16] = [
@@ -1742,6 +1751,7 @@ impl Renderer {
             format,
             msaa: Default::default(),
             views_drawn: Default::default(),
+            flat_shade: Default::default(),
         }
     }
 
@@ -2339,7 +2349,12 @@ impl Renderer {
             ],
             vx: {
                 let [x, _, _] = cam.view_axes();
-                [x[0] as f32, x[1] as f32, x[2] as f32, 0.0]
+                [
+                    x[0] as f32,
+                    x[1] as f32,
+                    x[2] as f32,
+                    if self.flat_shade.get() { 1.0 } else { 0.0 },
+                ]
             },
             vy: {
                 let [_, y, _] = cam.view_axes();
