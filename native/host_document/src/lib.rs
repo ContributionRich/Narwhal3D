@@ -2191,7 +2191,40 @@ impl Document {
             plan.extend_from_slice(&(archive.len() as u32).to_le_bytes());
             plan.extend_from_slice(&archive);
         }
-        let mut bytes: Arc<[u8]> = ffi::build_surface_grid(&plan)?.into();
+        self.with_new_shape(source, ffi::build_surface_grid(&plan)?.into())
+    }
+
+    /// Object `id`, a single untrimmed surface, with a NURBS surface of another shape or
+    /// knots (`RemoveKnot`) in its place, stored as given. The object keeps its id and
+    /// attributes, a brep stays a brep on the same side, a master is measured again from the
+    /// new form, and the recipe is dropped: it would rebuild the old surface. Commit with
+    /// `Transaction::replace_object` for one Undo.
+    pub fn object_with_changed_surface(
+        &self,
+        id: Id,
+        surface: &display::NurbsSurface,
+    ) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        self.surface_snapshot(id)?;
+        let mut bytes = surface_archive(surface)?;
+        if source.geometry.class == "ON_Brep" {
+            bytes = build::brep_from_surface(&bytes)?;
+            if matches!(
+                self.display(id)?,
+                display::DisplayGeometry::Brep { faces, .. } if faces.iter().any(|f| f.reversed)
+            ) {
+                bytes = ffi::flip(&bytes)?.into();
+            }
+        }
+        self.with_new_shape(source, bytes)
+    }
+
+    /// `source` holding the geometry `bytes`, with its user strings but no recipe, and with
+    /// its master measured again when it has one.
+    fn with_new_shape(&self, source: &Object, mut bytes: Arc<[u8]>) -> Result<Object> {
         for (key, value) in &source.geometry.user_strings {
             if ![RECIPE_KEY, MASTER_KEY].contains(&key.as_str()) {
                 bytes = build::with_user_string(&bytes, key, Some(value))?;

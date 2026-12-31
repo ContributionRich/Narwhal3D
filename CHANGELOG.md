@@ -45,6 +45,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Options:** ExtrudeCrvAlongCrv SubCurve, ToBoundary and SplitAtTangents; ChamferSrf Extend and Split; ArraySrf Mode=Isocurve with a preview step; ChangeLayer picks from the layer list.
 - **Toolbars:** toolbar buttons whose labels did not match the command they run are relabelled (Mesh from points no longer runs ExtractMeshFaces).
 - **Menus:** Edit > Draw Order, and menu rows for ApplyCrv, MeshOutline, PolylineOnMesh and ArrayCrvOnSrf.
+- **RemoveKnot on surfaces:** pick an untrimmed surface, `Direction=U` or `Direction=V` for the way the knot line runs, and a point near it. The knot line goes once when the surface stays within the document tolerance, each as one Undo step; otherwise it stays and the message says how far the surface could have moved.
 
 ## 0.5.1
 

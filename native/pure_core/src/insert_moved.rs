@@ -67,7 +67,7 @@ impl Net {
     }
 
     /// The weights are checked with the insertion, which every line goes through.
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let axis = |d: usize| {
             let (order, count, knots) = (self.order[d], self.count[d], &self.knots[d]);
             order >= 2 && count >= order && knots.len() == order + count - 2
@@ -80,7 +80,7 @@ impl Net {
     }
 
     /// The control points along direction `d`, one line for each index of the other.
-    fn lines(&self, d: usize) -> Vec<Vec<f64>> {
+    pub(crate) fn lines(&self, d: usize) -> Vec<Vec<f64>> {
         (0..self.count[1 - d])
             .map(|k| {
                 (0..self.count[d])

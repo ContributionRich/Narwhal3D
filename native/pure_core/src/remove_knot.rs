@@ -1,7 +1,8 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! One knot taken out of a NURBS curve when the shape allows it (`RemoveKnot`, #1208), or
-//! the repeats of all of them ([`remove_repeats`], `RemoveMultiKnot`, #91).
+//! One knot taken out of a NURBS curve, or one knot line of a surface ([`remove_line`]), when
+//! the shape allows it (`RemoveKnot`, #1208), or the repeats of all knots of a curve
+//! ([`remove_repeats`], `RemoveMultiKnot`, #91).
 //!
 //! Removal is the inverse of Boehm insertion. With `p` the degree and `s` the multiplicity
 //! left at the knot, insertion makes `p - s` control points
@@ -17,10 +18,16 @@
 //! `Q[i]` moves by `|r| / sum(|n[i]|)`. Both curves have the moved and unmoved `Q` as
 //! control points on the same knots, which bounds how far apart they are.
 //!
+//! A surface is the same removal in every line of control points across the knot line. A point
+//! of it is a combination of those lines with weights that are never negative and sum to one,
+//! so the largest move of any line bounds the move of the surface.
+//!
 //! OURS: the closed-form split of the error and the bound (derived here; nothing sampled).
 //!
 //! Knots are openNURBS's (`order + cv_count - 2` values) and control points are homogeneous
 //! `(x*w, y*w, z*w, w)`.
+
+use crate::insert_moved::Net;
 
 /// A curve with one knot less.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +37,27 @@ pub struct RemovedKnot {
     /// No point of the new curve is farther than this from the old one at the same
     /// parameter.
     pub deviation: f64,
+}
+
+/// A surface with one knot less in one direction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemovedLine {
+    pub net: Net,
+    /// No point of the new surface is farther than this from the old one at the same
+    /// parameters.
+    pub deviation: f64,
+}
+
+/// One line of control points without the knot, and what the bound on its move needs.
+struct Taken {
+    knots: Vec<f64>,
+    cvs: Vec<f64>,
+    /// The control points before, those of the new curve on the old knots from `first` on,
+    /// and how far each of these is from the one before, up to its sign.
+    before: Vec<[f64; 4]>,
+    moved: Vec<[f64; 4]>,
+    first: usize,
+    move_by: [f64; 4],
 }
 
 /// The distinct knots strictly inside the domain, ascending, or `None` for a malformed
@@ -60,6 +88,50 @@ pub fn remove_knot(
     rational: bool,
     t: f64,
 ) -> Option<RemovedKnot> {
+    let taken = take_out(order, knots, cvs, rational, t)?;
+    Some(RemovedKnot {
+        deviation: deviation(std::slice::from_ref(&taken))?,
+        knots: taken.knots,
+        cvs: taken.cvs,
+    })
+}
+
+/// [`interior_knots`] of a surface in direction `d` (0 = U): one for each of its knot lines
+/// across `d`.
+pub fn interior_lines(net: &Net, d: usize) -> Option<Vec<f64>> {
+    if d > 1 || net.order[1] < 2 || !net.valid() {
+        return None;
+    }
+    let lines = net.lines(d);
+    interior_knots(net.order[d], &net.knots[d], lines.first()?, net.rational)
+}
+
+/// Takes the knot line at `t` (one of [`interior_lines`]) out once: the knot vector of
+/// direction `d` is one shorter, and so is every line of control points along `d`. `None` as
+/// for [`remove_knot`]. The caller compares `deviation` with its tolerance.
+pub fn remove_line(net: &Net, d: usize, t: f64) -> Option<RemovedLine> {
+    if !interior_lines(net, d)?.contains(&t) {
+        return None;
+    }
+    let taken: Vec<Taken> = (net.lines(d).iter())
+        .map(|line| take_out(net.order[d], &net.knots[d], line, net.rational, t))
+        .collect::<Option<_>>()?;
+    let mut out = net.clone();
+    out.count[d] -= 1;
+    out.knots[d].clone_from(&taken.first()?.knots);
+    out.cvs = (0..out.count[0] * out.count[1])
+        .flat_map(|x| {
+            let ij = [x / out.count[1], x % out.count[1]];
+            taken[ij[1 - d]].cvs[4 * ij[d]..][..4].to_vec()
+        })
+        .collect();
+    Some(RemovedLine {
+        deviation: deviation(&taken)?,
+        net: out,
+    })
+}
+
+fn take_out(order: usize, knots: &[f64], cvs: &[f64], rational: bool, t: f64) -> Option<Taken> {
     let p = order.checked_sub(1)?;
     if !interior_knots(order, knots, cvs, rational)?.contains(&t) {
         return None;
@@ -135,10 +207,13 @@ pub fn remove_knot(
     if points.iter().flatten().any(|v| !v.is_finite()) || points.iter().any(|p| p[3] <= 0.0) {
         return None;
     }
-    Some(RemovedKnot {
-        deviation: deviation(&q, &moved, first, move_by)?,
+    Some(Taken {
         knots: out,
         cvs: points.concat(),
+        before: q,
+        moved,
+        first,
+        move_by,
     })
 }
 
@@ -195,28 +270,33 @@ pub fn remove_repeats(
     Some(out)
 }
 
-/// Bounds the distance of the curves with control points `q` and `q` with `moved` in place
-/// from `first` on, on equal knots, where each moved point differs by `move_by` or its
-/// negative. With `C'` the moved curve, `C - C' = (dA - dw * C') / w`, and every term is
-/// bounded by the control points. Coordinates are taken from a point of the curve, so the
-/// place of the curve does not weaken the bound.
-fn deviation(q: &[[f64; 4]], moved: &[[f64; 4]], first: usize, move_by: [f64; 4]) -> Option<f64> {
-    let base = q[first];
+/// Bounds the distance of the curves, or surfaces, before and after, on equal knots, where
+/// each moved point differs by its line's `move_by` or its negative. With `C'` the new one,
+/// `C - C' = (dA - dw * C') / w`, and every term is bounded by the control points of all
+/// lines. Coordinates are taken from a control point, so the place of the object does not
+/// weaken the bound.
+fn deviation(lines: &[Taken]) -> Option<f64> {
+    let start = lines.first()?;
+    let base = start.before[start.first];
     let centre: [f64; 3] = std::array::from_fn(|c| base[c] / base[3]);
-    let dw = move_by[3].abs();
     let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let da = length(std::array::from_fn(|c| move_by[c] - centre[c] * move_by[3]));
+    let (mut da, mut dw) = (0.0f64, 0.0f64);
     let (mut least, mut reach) = (f64::INFINITY, 0.0f64);
-    for (i, old) in q.iter().enumerate() {
-        let new = i
-            .checked_sub(first)
-            .and_then(|j| moved.get(j))
-            .unwrap_or(old);
-        if old[3] <= 0.0 || new[3] <= 0.0 {
-            return None;
+    for line in lines {
+        let by = line.move_by;
+        dw = dw.max(by[3].abs());
+        da = da.max(length(std::array::from_fn(|c| by[c] - centre[c] * by[3])));
+        for (i, old) in line.before.iter().enumerate() {
+            let new = i
+                .checked_sub(line.first)
+                .and_then(|j| line.moved.get(j))
+                .unwrap_or(old);
+            if old[3] <= 0.0 || new[3] <= 0.0 {
+                return None;
+            }
+            least = least.min(old[3]);
+            reach = reach.max(length(std::array::from_fn(|c| new[c] / new[3] - centre[c])));
         }
-        least = least.min(old[3]);
-        reach = reach.max(length(std::array::from_fn(|c| new[c] / new[3] - centre[c])));
     }
     let bound = (da + dw * reach) / least;
     bound.is_finite().then_some(bound)
@@ -469,5 +549,184 @@ mod tests {
         }
         assert_eq!(remove_knot(4, &KNOTS[1..], &cvs, false, 1.0), None);
         assert_eq!(interior_knots(4, &KNOTS[1..], &cvs, false), None);
+    }
+
+    /// A bent 6 by 4 net, degrees 3 and 2, uneven knots, far from the origin: no two lines
+    /// are alike in either direction.
+    fn net(rational: bool) -> Net {
+        let mut cvs = Vec::new();
+        for (i, p) in POINTS.iter().enumerate() {
+            for j in 0..4 {
+                let (a, b) = (i as f64, f64::from(j));
+                let w = if rational {
+                    2.0 + 0.3 * a * b - 0.05 * a * a
+                } else {
+                    1.0
+                };
+                let q = [
+                    p[0] + 0.4 * b * a,
+                    p[1] + 5.0 * b,
+                    p[2] + b * b - 0.7 * a * b,
+                ];
+                cvs.extend([q[0] * w, q[1] * w, q[2] * w, w]);
+            }
+        }
+        Net {
+            order: [4, 3],
+            count: [6, 4],
+            knots: [KNOTS.to_vec(), vec![0., 0., 2., 5., 5.]],
+            cvs,
+            rational,
+        }
+    }
+
+    /// The same surface with one more knot line, by insertion into every line.
+    fn with_line(net: &Net, d: usize, t: f64) -> Net {
+        let mut out = net.clone();
+        let made: Vec<_> = (net.lines(d).iter())
+            .map(|line| {
+                let one = crate::nurbs_kinks::insert_control_point(
+                    net.order[d],
+                    &net.knots[d],
+                    line,
+                    net.rational,
+                    t,
+                );
+                let Some(InsertedKink::Inserted { knots, cvs, .. }) = one else {
+                    panic!("nothing inserted at {t}")
+                };
+                (knots, cvs)
+            })
+            .collect();
+        out.count[d] += 1;
+        out.knots[d] = made[0].0.clone();
+        out.cvs = (0..out.count[0])
+            .flat_map(|i| (0..out.count[1]).map(move |j| [i, j]))
+            .flat_map(|ij| made[ij[1 - d]].1[4 * ij[d]..][..4].to_vec())
+            .collect();
+        out
+    }
+
+    /// The point at (`u`, `v`): every line along U at `u`, then the curve through these.
+    fn at(net: &Net, u: f64, v: f64) -> [f64; 3] {
+        let channel = |order: usize, knots: &[f64], line: &[f64], c: usize, t: f64| {
+            let one: Vec<f64> = line
+                .chunks_exact(4)
+                .flat_map(|h| [h[c], 0.0, 0.0, 1.0])
+                .collect();
+            Nurbs::new(order, knots, &one, false).unwrap().point(t)[0]
+        };
+        let across: Vec<f64> = (net.lines(0).iter())
+            .flat_map(|line| [0, 1, 2, 3].map(|c| channel(net.order[0], &net.knots[0], line, c, u)))
+            .collect();
+        let h = [0, 1, 2, 3].map(|c| channel(net.order[1], &net.knots[1], &across, c, v));
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    }
+
+    /// The largest distance on a grid of 41 by 41 parameters.
+    fn surfaces_apart(a: &Net, b: &Net) -> f64 {
+        let mut most = 0.0f64;
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let (u, v) = (4.0 * f64::from(i) / 40.0, 5.0 * f64::from(j) / 40.0);
+                let (p, q) = (at(a, u, v), at(b, u, v));
+                let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+                most = most.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+            }
+        }
+        most
+    }
+
+    /// An inserted knot line comes out again in either direction, at a new knot and at one
+    /// that was there, and gives back the original control points.
+    #[test]
+    fn inserted_knot_lines_come_out_exactly() {
+        for rational in [false, true] {
+            let first = net(rational);
+            for (d, places) in [(0, [0.3, 1.0, 2.2, 3.0]), (1, [0.7, 2.0, 3.1, 4.9])] {
+                for t in places {
+                    let more = with_line(&first, d, t);
+                    assert!(surfaces_apart(&first, &more) < 1e-11);
+                    let held = |n: &Net| n.knots[d].iter().filter(|k| **k == t).count();
+                    let r = remove_line(&more, d, t).unwrap();
+                    assert!(r.deviation < 1e-10, "{d} {t}: {}", r.deviation);
+                    assert_eq!(held(&r.net), held(&more) - 1);
+                    assert_eq!((r.net.count, &r.net.knots), (first.count, &first.knots));
+                    let same = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-9;
+                    assert!(r.net.cvs.iter().zip(&first.cvs).all(same), "{d} {t}");
+                }
+            }
+        }
+    }
+
+    /// A knot line the surface needs: the reported deviation is never below the real one,
+    /// and for a plain surface not far above it. One line of control points that needs the
+    /// knot is enough, wherever it is.
+    #[test]
+    fn a_needed_knot_line_reports_how_far_the_surface_moves() {
+        for rational in [false, true] {
+            for (d, t) in [(0, 1.0), (0, 3.0), (1, 2.0)] {
+                let first = net(rational);
+                let r = remove_line(&first, d, t).unwrap();
+                let real = surfaces_apart(&first, &r.net);
+                assert!(real > 0.05, "{d} {t}: {real}");
+                assert!(r.deviation >= real, "{d} {t}: {} < {real}", r.deviation);
+                assert!(rational || r.deviation < 5.0 * real, "{d} {t}: {real}");
+                // A dent beside a line that is not needed, in one line only.
+                let more = with_line(&first, d, t + 0.5);
+                for k in [0, more.count[1 - d] - 1] {
+                    let mut dent = more.clone();
+                    let i = dent.count[d] / 2;
+                    let x = if d == 0 { [i, k] } else { [k, i] };
+                    dent.cvs[4 * (x[0] * dent.count[1] + x[1]) + 2] += 5.0;
+                    let r = remove_line(&dent, d, t + 0.5).unwrap();
+                    let real = surfaces_apart(&dent, &r.net);
+                    assert!(real > 0.01 && r.deviation >= real, "{d} {t} {k}: {real}");
+                }
+            }
+        }
+    }
+
+    /// A knot line that is needed for its weight alone: the middle control points are where
+    /// the new surface has a point too, but the parameters slide along it. By hand, a quarter
+    /// of the way along, x is -20/3 before and -5 after.
+    #[test]
+    fn a_weight_alone_can_need_the_knot_line() {
+        let cvs = [[-10.0, 2.0], [0.0, 1.0], [10.0, 2.0]]
+            .iter()
+            .flat_map(|[x, w]| [0.0, 1.0].map(|y| [x * w, y * w, 0.0, *w]).concat())
+            .collect();
+        let n = Net {
+            order: [2, 2],
+            count: [3, 2],
+            knots: [vec![0., 2., 4.], vec![0., 5.]],
+            cvs,
+            rational: true,
+        };
+        let r = remove_line(&n, 0, 2.0).unwrap();
+        assert!((at(&n, 1.0, 0.0)[0] + 20.0 / 3.0).abs() < 1e-12);
+        assert!((at(&r.net, 1.0, 0.0)[0] + 5.0).abs() < 1e-12);
+        assert!(r.deviation >= 5.0 / 3.0, "{}", r.deviation);
+    }
+
+    #[test]
+    fn only_interior_knot_lines_come_out() {
+        let n = net(false);
+        assert_eq!(interior_lines(&n, 0), Some(vec![1., 3.]));
+        assert_eq!(interior_lines(&n, 1), Some(vec![2.]));
+        assert_eq!(interior_lines(&n, 2), None);
+        for (d, t) in [(0, 0.), (0, 2.), (1, 1.), (1, 5.), (1, f64::NAN), (2, 1.)] {
+            assert_eq!(remove_line(&n, d, t), None, "{d} {t}");
+        }
+        let mut short = n.clone();
+        short.knots[1].pop();
+        let mut one = n.clone();
+        (one.order[1], one.count[1]) = (1, 1);
+        one.knots[1].clear();
+        one.cvs.truncate(24);
+        for bad in [short, one] {
+            assert_eq!(interior_lines(&bad, 0), None);
+            assert_eq!(remove_line(&bad, 0, 1.0), None);
+        }
     }
 }
