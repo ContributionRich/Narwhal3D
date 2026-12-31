@@ -21,6 +21,7 @@ edit Ellipse;0,0,0;3,0,0;0,2,0
 edit Polygon;0,0,0;2,0,0
 edit Arc;0,0,0;2,0,0;90
 edit Conic;0,0,0;4,0,0;2,3,0;0.5
+edit Conic;Tangent;SubCrv;#Line1;-9,-9,0;-6,-9,0;-7,-9,0;-4,-4,0;-5,-7,0;0.5
 edit Parabola;0,1,0;0,0,0;3,3,0
 edit Hyperbola;0,0,0;2,0,0;4,2,0
 edit Helix;0,0,0;0,0,5;2,0,0

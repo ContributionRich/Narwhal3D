@@ -3375,6 +3375,8 @@ impl Session {
                 crate::polyline::prompt(&self.protocol)
             } else if self.command == Some(CommandId::Curve) {
                 curve_cmds::curve_prompt(&self.protocol)
+            } else if self.command == Some(CommandId::Conic) {
+                curve_cmds::conic_prompt(&self.curves, &self.protocol)
             } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
                 let base = self.prims.prompt(c, &self.protocol);
                 self.protocol.prompt_with_base_and_options(

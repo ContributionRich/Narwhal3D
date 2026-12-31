@@ -96,6 +96,30 @@ fn catenary_error(reason: u32, mode: bool) -> &'static str {
     }
 }
 
+/// The distance, closest point and tangent of `c` at `pick`, when within the pick
+/// tolerance that `nearest_curve_at` describes.
+fn nearest_on(c: &NurbsCurve, pick: P3) -> Option<(f64, P3, P3)> {
+    use narwhal_pure_core::nearest;
+    let n = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for h in c.cvs.chunks_exact(4) {
+        let w = if h[3] == 0.0 { 1.0 } else { h[3] };
+        for i in 0..3 {
+            let v = h[i] / w;
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    let diag = (0..3)
+        .map(|i| hi[i] - lo[i])
+        .fold(0.0, |a, b| a + b * b)
+        .sqrt();
+    let cl = nearest::search(&n, pick, false);
+    (cl.distance <= (0.05 * diag).max(TOLERANCE))
+        .then(|| (cl.distance, cl.point, n.point_and_tangent(cl.t)[1]))
+}
+
 /// MEASURED `native_conic_modes` status messages.
 fn conic_error(e: narwhal_pure_core::conic_modes::ConicNetError) -> &'static str {
     use narwhal_pure_core::conic_modes::ConicNetError as E;
@@ -614,13 +638,19 @@ impl App {
         } else {
             (r.points[1], r.points[0])
         };
-        let (curve_point, curve_tangent) = self.nearest_curve_at(curve_pick).ok_or_else(|| {
-            format!(
-                "Conic: no visible curve within pick tolerance -- select a visible \
+        let near = match r.conic_part {
+            Some(part) => nearest_on(&self.conic_part(r, part)?, curve_pick)
+                .map(|(_, point, tangent)| (point, tangent))
+                .ok_or("Conic: the point is not on the chosen part of the curve")?,
+            None => self.nearest_curve_at(curve_pick).ok_or_else(|| {
+                format!(
+                    "Conic: no visible curve within pick tolerance -- select a visible \
                      curve for the {} constraint",
-                r.conic_constraint
-            )
-        })?;
+                    r.conic_constraint
+                )
+            })?,
+        };
+        let (curve_point, curve_tangent) = near;
         let (shape_mode, rho_in, through_point) = if r.value.is_nan() {
             (cm::SHAPE_THROUGH_POINT, 0.0, Some(r.points[3]))
         } else {
@@ -657,6 +687,22 @@ impl App {
         ))
     }
 
+    /// Conic `SubCrv` (#38): the exact part of the chosen curve, cut as every SubCrv picker
+    /// cuts it. The curve itself is only read.
+    fn conic_part(&self, r: &CurveRequest, [start, end]: [P3; 2]) -> Result<NurbsCurve, String> {
+        let name = r
+            .names
+            .first()
+            .ok_or("Conic: select one curve for SubCrv")?;
+        let id = self.object_id(name);
+        let label = id.map_or(name.clone(), |id| self.label_of(id));
+        let Some(Geometry::Curve(c)) = id.and_then(|id| self.geometry_of(id)) else {
+            return Err(format!("Conic: '{label}' is not a curve"));
+        };
+        super::intersect::subcrv_span(&c, start, end)
+            .map_err(|e| format!("Conic: the part of '{label}' could not be cut ({e})"))
+    }
+
     /// Python `ConicCmd._curve_near` + `_resolve_curve_constraint`: the nearest document
     /// curve within pick distance of `pick`, as its closest point and curve tangent.
     /// OURS: the pick tolerance is `max(0.05 * control-point bbox diagonal, doc tol)` --
@@ -665,33 +711,15 @@ impl App {
     /// native document has no closed flag; and every `Geometry::Curve` is a candidate
     /// because the native document has no hidden-object state (Python skips invisible).
     fn nearest_curve_at(&self, pick: P3) -> Option<([f64; 3], [f64; 3])> {
-        use narwhal_pure_core::nearest;
         let mut best: Option<(f64, [f64; 3], [f64; 3])> = None;
         for o in &self.scene.doc.objects {
             let Geometry::Curve(c) = &o.geometry else {
                 continue;
             };
-            let Some(n) = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational) else {
-                continue;
-            };
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for h in c.cvs.chunks_exact(4) {
-                let w = if h[3] == 0.0 { 1.0 } else { h[3] };
-                for i in 0..3 {
-                    let v = h[i] / w;
-                    lo[i] = lo[i].min(v);
-                    hi[i] = hi[i].max(v);
+            if let Some(near) = nearest_on(c, pick) {
+                if best.as_ref().is_none_or(|b| near.0 < b.0) {
+                    best = Some(near);
                 }
-            }
-            let diag = (0..3)
-                .map(|i| hi[i] - lo[i])
-                .fold(0.0, |a, b| a + b * b)
-                .sqrt();
-            let tol = (0.05 * diag).max(TOLERANCE);
-            let cl = nearest::search(&n, pick, false);
-            if cl.distance <= tol && best.as_ref().is_none_or(|(d, _, _)| cl.distance < *d) {
-                best = Some((cl.distance, cl.point, n.point_and_tangent(cl.t)[1]));
             }
         }
         best.map(|(_, point, tangent)| (point, tangent))
@@ -1463,6 +1491,153 @@ mod tests {
         );
         let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
         assert!(near(n.point(0.5), [2.25, 0.5, 0.0]), "{:?}", n.point(0.5));
+    }
+
+    fn ends(c: &NurbsCurve) -> [(P3, P3); 2] {
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .expect("valid");
+        let (t0, t1) = n.domain();
+        [t0, t1].map(|t| (n.point(t), n.point_and_tangent(t)[1]))
+    }
+
+    fn close(p: P3, q: P3) -> bool {
+        (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// Conic SubCrv (#38). Two lines cross at (5,0,0): the pick there is on both, and the
+    /// newer or the older one would be taken by chance. The part 0..8 of the first decides.
+    /// Hand arithmetic as in `conic_tangent_like_python`: start (5,0,0) along x, the guide
+    /// from (10,5,0) to (9,2,0) meets y = 0 at x = 25/3, and rho 0.5 gives the weight 1.
+    #[test]
+    fn conic_subcrv_follows_the_chosen_part() {
+        for lines in [
+            ["0,0,0\n10,0,0", "5,-5,0\n5,5,0"],
+            ["5,-5,0\n5,5,0", "0,0,0\n10,0,0"],
+        ] {
+            let mut a = app();
+            for l in lines {
+                typed(&mut a, &format!("Line\n{l}\n"));
+            }
+            let k = lines.iter().position(|l| l.starts_with("0,0,0")).unwrap();
+            let line = a.scene.doc.objects[k].id_string();
+            let before = a.scene.doc.objects[k].geometry.clone();
+            typed(&mut a, "Conic\n");
+            assert!(!a.prompt().contains("SubCrv"), "{}", a.prompt());
+            typed(&mut a, "Tangent\n");
+            assert!(a.prompt().contains("SubCrv"), "{}", a.prompt());
+            typed(&mut a, "SubCrv\n");
+            assert_eq!(a.prompt(), "Select curve to temporarily shorten:");
+            typed(&mut a, &format!("{line}\n"));
+            assert_eq!(a.prompt(), "Start of curve:");
+            typed(&mut a, "0,0,0\n");
+            assert_eq!(a.prompt(), "End of curve:");
+            typed(&mut a, "8,0,0\n");
+            assert!(said(
+                &a,
+                "Conic: pick start on that part of the curve (Tangent)"
+            ));
+            assert!(
+                a.prompt().starts_with("Start of conic (Tangent to curve)"),
+                "{}",
+                a.prompt()
+            );
+            typed(&mut a, "5,0,0\n10,5,0\n9,2,0\n\n");
+            assert!(
+                said(
+                    &a,
+                    "Created Conic1 (rho 0.5, exact rational quadratic, Tangent)"
+                ),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            let c = last_curve(&a);
+            assert_eq!((c.order, c.rational), (3, true));
+            assert!((c.cvs[7] - 1.0).abs() < 1e-12);
+            assert!(
+                (c.cvs[4] - 25.0 / 3.0).abs() < 1e-9 && c.cvs[5].abs() < 1e-9,
+                "{c:?}"
+            );
+            let [(p, t), (q, _)] = ends(&c);
+            assert!(close(p, [5., 0., 0.]) && close(q, [10., 5., 0.]), "{c:?}");
+            assert!(t[1].abs() < 1e-9 && t[2].abs() < 1e-9, "{t:?}");
+            // The curve is only read, and one Undo takes the conic away.
+            assert_eq!(a.scene.doc.objects.len(), 3);
+            assert_eq!(a.scene.doc.objects[k].geometry, before);
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 2);
+        }
+    }
+
+    /// Conic SubCrv at the end: the start point stays, a part picked backwards is the same
+    /// part, and a pick a little beyond it (0.1 of 4, within the pick tolerance of 5 %) is
+    /// its end. Perpendicular at (6,0,0): the guide from (0,0,0) to (3,3,0) meets x = 6 at
+    /// (6,6,0).
+    #[test]
+    fn conic_subcrv_at_the_end_stops_where_the_part_does() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let line = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("Conic\n0,0,0\nPerpendicular\nSubCrv\n{line}\n6,0,0\n2,0,0\n"),
+        );
+        assert!(said(
+            &a,
+            "Conic: pick end on that part of the curve (Perpendicular)"
+        ));
+        typed(&mut a, "6.1,0,0\n3,3,0\n\n");
+        let c = last_curve(&a);
+        let [(p, _), (q, t)] = ends(&c);
+        assert!(close(p, [0.; 3]) && close(q, [6., 0., 0.]), "{c:?}");
+        assert!(
+            (c.cvs[4] - 6.0).abs() < 1e-9 && (c.cvs[5] - 6.0).abs() < 1e-9,
+            "{c:?}"
+        );
+        assert!(t[0].abs() < 1e-9 && t[1] < 0.0, "{t:?}");
+    }
+
+    /// What SubCrv cannot take is refused by name, and nothing is made.
+    #[test]
+    fn conic_subcrv_refusals() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\nPoint\n0,9,0\n");
+        let [line, point] = [0, 1].map(|k: usize| a.scene.doc.objects[k].id_string());
+        a.scene.selected.clear();
+        let fails = |a: &mut App, keys: &str, why: &str| {
+            let from = a.hud.cmd.transcript().len();
+            typed(a, keys);
+            let new = a.hud.cmd.transcript()[from..].join("\n");
+            assert!(new.contains(why), "{keys:?}: {new}");
+            typed(a, "\u{1b}");
+            assert_eq!(a.scene.doc.objects.len(), 2, "{keys:?}");
+        };
+        let first = "Conic: SubCrv takes a part of the curve for Tangent or Perpendicular; \
+                     choose one of these first";
+        fails(&mut a, "Conic\nSubCrv\n", first);
+        let late = "Conic: SubCrv must be chosen before the point on the curve is placed";
+        fails(&mut a, "Conic\nTangent\n1,0,0\nSubCrv\n", late);
+        // The end is asked for again.
+        let same = "the part starts and ends at the same point; pick another end";
+        let keys = format!("Conic\nTangent\nSubCrv\n{line}\n1,0,0\n1,0,0\n");
+        fails(&mut a, &keys, same);
+        let rest = "1,0,0\n4,0,0\n";
+        let on = |id: &str, pick: &str| {
+            format!("Conic\nTangent\nSubCrv\n{id}\n{rest}{pick}\n5,5,0\n7,2,0\n\n")
+        };
+        fails(
+            &mut a,
+            &on(&line, "9,0,0"),
+            "Conic: the point is not on the chosen part",
+        );
+        fails(&mut a, &on(&point, "2,0,0"), "is not a curve");
+        // The same picks on the part itself make the conic; SubCrv twice starts anew.
+        typed(
+            &mut a,
+            &format!(
+                "Conic\nTangent\nSubCrv\n{point}\nSubCrv\n{line}\n{rest}2,0,0\n5,5,0\n7,2,0\n\n"
+            ),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
     }
 
     /// CurveThroughSrfControlPt (Python twin): the control row through the CV nearest the
