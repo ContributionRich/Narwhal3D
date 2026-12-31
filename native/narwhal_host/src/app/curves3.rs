@@ -136,6 +136,12 @@ pub(super) struct Running {
     vertex: bool,
     /// Hyperbola's construction (`HyperbolaCmd._mode`), a pure_core mode code.
     hyperbola: u32,
+    /// InterpCrv StartTangent / EndTangent (#1703): the set directions.
+    tangents: [Option<P3>; 2],
+    /// InterpCrv: the direction point being asked for (0 start, 1 end).
+    asking_tangent: Option<usize>,
+    /// InterpCrv: StartTangent chosen before the start point; asked right after it.
+    start_tangent_next: bool,
 }
 
 fn quiet() -> Changed {
@@ -365,17 +371,31 @@ fn rational_quadratic(p: [P3; 3], w: f64) -> NurbsCurve {
 const KNOTS: [&str; 3] = ["Uniform", "Chord", "SqrtChrd"];
 
 fn interp_options(close: bool) -> Vec<OptionSpec> {
-    let mut v = interp_start_options();
+    let mut v = vec![number("Degree", 3.0), enumerated("Knots", &KNOTS, "Chord")];
     if close {
         v.push(mode("Close"));
     }
+    // OURS (#1703): EndTangent on the next-point prompts.
+    v.push(mode("EndTangent"));
     v.push(mode("Undo"));
     v
 }
 
-/// MEASURED (reference): the "Start of curve" prompt offers no Undo (there is no point yet).
+/// Every InterpCrv option, so any of them parses whichever prompt shows.
+fn interp_all_options() -> Vec<OptionSpec> {
+    let mut v = interp_options(true);
+    v.push(mode("StartTangent"));
+    v
+}
+
+/// MEASURED (reference): the "Start of curve" prompt offers no Undo (there is no point
+/// yet) and does offer StartTangent.
 fn interp_start_options() -> Vec<OptionSpec> {
-    vec![number("Degree", 3.0), enumerated("Knots", &KNOTS, "Chord")]
+    vec![
+        number("Degree", 3.0),
+        enumerated("Knots", &KNOTS, "Chord"),
+        mode("StartTangent"),
+    ]
 }
 
 /// The running InterpCrv's (Degree, Knots style).
@@ -402,7 +422,7 @@ fn new_protocol(kind: Kind) -> Protocol {
             "InterpCrv",
             &[("Start of curve:", StepKind::Point)],
             true,
-            interp_options(true),
+            interp_all_options(),
         ),
         Kind::Helix => descriptor("Helix", &HELIX_STEPS, false, coil_options(false)),
         Kind::Spiral => descriptor("Spiral", &SPIRAL_STEPS, false, coil_options(true)),
@@ -546,6 +566,38 @@ fn degree_refusal(degree: i64, closed: bool) -> Option<String> {
     None
 }
 
+/// InterpCrv with StartTangent / EndTangent (#1703): the exact open interpolant whose end
+/// derivatives point along `tangents` (`interpolate::solve_open_tangents`). A closed curve
+/// or a degree under 3 with a tangent is refused by name.
+fn tangent_interpolated(
+    points: &[P3],
+    closed: bool,
+    degree: i64,
+    style: u8,
+    tangents: [Option<P3>; 2],
+) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::interpolate as ip;
+    if let Some(e) = degree_refusal(degree, closed) {
+        return Err(e);
+    }
+    if closed {
+        return Err(
+            "InterpCrv: a closed curve with StartTangent or EndTangent is not \
+                    implemented yet"
+                .into(),
+        );
+    }
+    if degree < 3 {
+        return Err(format!(
+            "InterpCrv: StartTangent and EndTangent need Degree 3 or more (got {degree})"
+        ));
+    }
+    let (ctrl, knots, p) =
+        ip::solve_open_tangents(points, degree as usize, style, tangents[0], tangents[1])
+            .map_err(|c| interp_error(points, c, false))?;
+    Ok(curve(p + 1, knots[1..knots.len() - 1].to_vec(), &ctrl))
+}
+
 /// InterpCrv's Degree and Knots (0 Uniform, 1 Chord, 2 SqrtChrd). Even degrees and closed
 /// curves at a degree other than 3 are refused by name: the exact solver does not build them.
 fn interpolated_with(
@@ -669,6 +721,12 @@ impl Running {
                 if self.proto.has_pending_option() {
                     return self.proto.prompt();
                 }
+                // OURS prompts (#1703).
+                match self.asking_tangent {
+                    Some(0) => return "Start direction:".into(),
+                    Some(_) => return "End direction:".into(),
+                    None => {}
+                }
                 // MEASURED `_curve_point_prompt` / `_close_gated_prompt`.
                 let n = self.proto.args.len() + 1;
                 let base = match n {
@@ -676,13 +734,10 @@ impl Running {
                     2 => "Next point:",
                     _ => "Next point. Press Enter when done:",
                 };
-                if n > 3 {
-                    return self.proto.prompt_with_base(Some(base));
-                }
                 let options = if n == 1 {
                     interp_start_options()
                 } else {
-                    interp_options(false)
+                    interp_options(n > 3)
                 };
                 let mut p = Protocol::new(descriptor(
                     "InterpCrv",
@@ -1072,6 +1127,9 @@ impl App {
             },
             vertex: false,
             hyperbola: cm_center(),
+            tangents: [None; 2],
+            asking_tangent: None,
+            start_tangent_next: false,
         };
         if kind == Kind::InterpCrv {
             let (degree, style) = self.crv3_sticky.interp;
@@ -1266,6 +1324,35 @@ impl App {
     /// `Command.on_point`: at least three other points, within the tolerance).
     fn curve3_after_interp_point(&mut self) -> Changed {
         let r = self.crv3.as_mut().expect("running");
+        if let Some(which) = r.asking_tangent.take() {
+            // The point just given is the direction point, not a curve point.
+            let Some(Arg::Point(q)) = r.proto.args.pop() else {
+                return self.curve3_say(None);
+            };
+            let pts = points(&r.proto);
+            let anchor = if which == 0 {
+                pts[0]
+            } else {
+                pts[pts.len() - 1]
+            };
+            let d = sub(q, anchor);
+            if dot(d, d) == 0.0 {
+                r.asking_tangent = Some(which);
+                return self.curve3_say(Some(
+                    "InterpCrv: the direction point is on the curve point; pick another".into(),
+                ));
+            }
+            r.tangents[which] = Some(d);
+            if which == 1 {
+                return self.curve3_interp(pts, false);
+            }
+            return self.curve3_say(None);
+        }
+        if r.start_tangent_next && r.proto.args.len() == 1 {
+            r.start_tangent_next = false;
+            r.asking_tangent = Some(0);
+            return self.curve3_say(None);
+        }
         let pts = points(&r.proto);
         if pts.len() >= 4 && text::dist(pts[pts.len() - 1], pts[0]) <= TOLERANCE {
             let mut unique = pts.clone();
@@ -1280,8 +1367,15 @@ impl App {
         if pts.len() < 2 {
             return self.curve3_end(Some("Need at least 2 points".into()), false);
         }
-        let (degree, style) = interp_settings(&self.crv3.as_ref().expect("running").proto);
-        match interpolated_with(&pts, closed, degree, style) {
+        let r = self.crv3.as_ref().expect("running");
+        let (degree, style) = interp_settings(&r.proto);
+        let tangents = r.tangents;
+        let built = if tangents == [None; 2] {
+            interpolated_with(&pts, closed, degree, style)
+        } else {
+            tangent_interpolated(&pts, closed, degree, style, tangents)
+        };
+        match built {
             Err(e) => self.curve3_end(Some(e), false),
             Ok(c) => match self.curve3_add(vec![("InterpCrv", Geometry::Curve(c))]) {
                 Ok(n) => self.curve3_end(Some(format!("Created {}", n[0])), true),
@@ -1758,6 +1852,27 @@ impl App {
                             )
                         };
                         self.curve3_say(Some(msg))
+                    }
+                    Some(OptionEvent::Mode(m)) if m == "StartTangent" => {
+                        if r.proto.args.is_empty() {
+                            r.start_tangent_next = true;
+                        } else {
+                            r.asking_tangent = Some(0);
+                        }
+                        self.curve3_say(None)
+                    }
+                    Some(OptionEvent::Mode(m)) if m == "EndTangent" => {
+                        if r.proto.args.is_empty() {
+                            return self.curve3_say(Some(
+                                "InterpCrv: EndTangent needs a point first".into(),
+                            ));
+                        }
+                        r.asking_tangent = Some(1);
+                        self.curve3_say(None)
+                    }
+                    _ if r.asking_tangent.is_some() && raw.is_empty() => {
+                        r.asking_tangent = None;
+                        self.curve3_say(Some("InterpCrv: no direction given; not set".into()))
                     }
                     Some(OptionEvent::Mode(m)) if m == "Close" => {
                         let pts = points(&r.proto);
@@ -2362,16 +2477,19 @@ mod tests {
     fn interpcrv_passes_through_its_points_open_and_closed() {
         let mut a = four_views();
         typed(&mut a, "InterpCrv\n");
-        assert_eq!(last(&a), "Start of curve ( Degree=3  Knots=Chord ):");
+        assert_eq!(
+            last(&a),
+            "Start of curve ( Degree=3  Knots=Chord  StartTangent ):"
+        );
         typed(&mut a, "0,0,0\n4,3,0\n");
         assert_eq!(
             last(&a),
-            "Next point. Press Enter when done ( Degree=3  Knots=Chord  Undo ):"
+            "Next point. Press Enter when done ( Degree=3  Knots=Chord  EndTangent  Undo ):"
         );
         typed(&mut a, "8,-1,0\n");
         assert_eq!(
             last(&a),
-            "Next point. Press Enter when done ( Degree=3  Knots=Chord  Close  Undo ):"
+            "Next point. Press Enter when done ( Degree=3  Knots=Chord  Close  EndTangent  Undo ):"
         );
         typed(&mut a, "Undo\n");
         assert!(said(&a, "InterpCrv: removed the last point (2 left)"));
@@ -2406,11 +2524,67 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
+    /// #1703: StartTangent at the start prompt, then the start point and a direction
+    /// point: the derivative at t=0 is parallel to +Y and the curve still passes through
+    /// every point; EndTangent ends the curve along its direction. One Undo each.
+    #[test]
+    fn interpcrv_start_and_end_tangent_set_the_end_directions() {
+        let mut a = four_views();
+        typed(&mut a, "InterpCrv\nStartTangent\n0,0,0\n");
+        assert_eq!(last(&a), "Start direction:");
+        typed(&mut a, "0,5,0\n");
+        assert_eq!(
+            last(&a),
+            "Next point ( Degree=3  Knots=Chord  EndTangent  Undo ):"
+        );
+        typed(&mut a, "5,0,0\n10,0,0\n\n");
+        assert_eq!(last(&a), "Created InterpCrv1");
+        let c = curve_at(&a, 0);
+        // A clamped curve's derivative at t=0 lies along its first control leg.
+        let d = [
+            c.cvs[4] - c.cvs[0],
+            c.cvs[5] - c.cvs[1],
+            c.cvs[6] - c.cvs[2],
+        ];
+        assert!(
+            d[1] > 0.0 && d[0].abs() < 1e-9 && d[2].abs() < 1e-9,
+            "{d:?}"
+        );
+        for p in [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]] {
+            assert!(on_curve(&c, p) < 1e-2, "{p:?}");
+        }
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+        // EndTangent: the last control leg points down -Y; the curve is made at once.
+        typed(&mut a, "InterpCrv\n0,0,0\n4,3,0\n8,-1,0\nEndTangent\n");
+        assert_eq!(last(&a), "End direction:");
+        typed(&mut a, "8,-5,0\n");
+        assert!(last(&a).starts_with("Created InterpCrv"), "{}", last(&a));
+        let c = curve_at(&a, 0);
+        let k = c.cvs.len() / 4;
+        let (u, w) = (&c.cvs[4 * (k - 2)..4 * (k - 1)], &c.cvs[4 * (k - 1)..]);
+        assert!((w[0] / w[3] - u[0] / u[3]).abs() < 1e-9 && w[1] / w[3] < u[1] / u[3]);
+        assert!(on_curve(&c, [4.0, 3.0, 0.0]) < 1e-2);
+        // Degree 1 with a tangent is refused by name; nothing is added.
+        typed(
+            &mut a,
+            "InterpCrv\nDegree\n1\nStartTangent\n0,0,0\n0,1,0\n2,0,0\n\n",
+        );
+        assert_eq!(
+            last(&a),
+            "InterpCrv: StartTangent and EndTangent need Degree 3 or more (got 1)"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
     #[test]
     fn interpcrv_degree_and_knots_are_remembered_and_built_exactly() {
         let mut a = four_views();
         typed(&mut a, "InterpCrv\nDegree\n1\nKnots\nUniform\n");
-        assert_eq!(last(&a), "Start of curve ( Degree=1  Knots=Uniform ):");
+        assert_eq!(
+            last(&a),
+            "Start of curve ( Degree=1  Knots=Uniform  StartTangent ):"
+        );
         typed(&mut a, "0,0,0\n4,3,0\n8,-1,0\n\n");
         let c = curve_at(&a, 0);
         // Degree 1 through three points: the polyline itself, uniform knots.
@@ -2418,7 +2592,10 @@ mod tests {
         assert_eq!(c.knots, vec![0.0, 0.5, 1.0]);
         // Remembered on the next run; the preview follows the degree (straight segments).
         typed(&mut a, "InterpCrv\n");
-        assert_eq!(last(&a), "Start of curve ( Degree=1  Knots=Uniform ):");
+        assert_eq!(
+            last(&a),
+            "Start of curve ( Degree=1  Knots=Uniform  StartTangent ):"
+        );
         typed(&mut a, "0,0,0\n4,3,0\n");
         let rows = a.curve3_preview([8.0, -1.0, 0.0]).unwrap();
         let pts: Vec<P3> = rows.into_iter().flatten().collect();
@@ -2436,7 +2613,7 @@ mod tests {
         ));
         assert_eq!(
             last(&a),
-            "Next point. Press Enter when done ( Degree=1  Knots=Uniform  Undo ):"
+            "Next point. Press Enter when done ( Degree=1  Knots=Uniform  EndTangent  Undo ):"
         );
         typed(&mut a, "\u{1b}");
         // Degree 3 with SqrtChrd knots: the cubic through its points. Spans 1, 4, 9, 16 give

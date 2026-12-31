@@ -7831,7 +7831,7 @@ fn fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied() {
     assert_eq!(first.transition, 1);
     assert_eq!(
         first.prompt,
-        "Select edges to fillet. Press Enter when done ( ShowRadius=Yes  NextRadius=1  ChainEdges  FaceEdges  PreviousEdgeSelection  Preview=No  Edit ):"
+        "Select edges to fillet. Press Enter when done ( ShowRadius=Yes  NextRadius=1  FromTwoPoints  ChainEdges  FaceEdges  PreviousEdgeSelection  Preview=No  Edit ):"
     );
 
     // Enter with no edges selected stays in SELECT_EDGES.

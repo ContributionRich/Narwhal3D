@@ -181,6 +181,68 @@ pub fn edges(faces: &[Face]) -> BTreeMap<[u32; 2], Vec<usize>> {
     out
 }
 
+/// The edges three or more faces share (ExtractNonManifoldMeshEdges, #1672), one
+/// `[low, high]` per place, in edge order. Edges compare by their end positions exactly,
+/// so an unwelded mesh's coincident edges count as one; with no face used twice.
+pub fn non_manifold_edges(v: &[P3], faces: &[Face]) -> Vec<[u32; 2]> {
+    let key = |e: &[u32; 2]| {
+        let (a, b) = (
+            v[e[0] as usize].map(f64::to_bits),
+            v[e[1] as usize].map(f64::to_bits),
+        );
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    };
+    let all = edges(faces);
+    let mut at: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for (e, f) in &all {
+        at.entry(key(e)).or_default().extend(f.iter().copied());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    all.keys()
+        .filter(|e| {
+            let k = key(e);
+            let mut f = at[&k].clone();
+            f.sort_unstable();
+            f.dedup();
+            f.len() >= 3 && seen.insert(k)
+        })
+        .copied()
+        .collect()
+}
+
+/// The faces of the disjoint piece holding face `start` (ExtractMeshPart, #1671), sorted:
+/// faces join when they share a vertex, compared by index or by exact position.
+pub fn connected_piece(v: &[P3], faces: &[Face], start: usize) -> Vec<usize> {
+    if start >= faces.len() {
+        return Vec::new();
+    }
+    let place = |k: u32| v[k as usize].map(f64::to_bits);
+    let mut by_place: BTreeMap<[u64; 3], Vec<usize>> = BTreeMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        for &k in corners(f) {
+            by_place.entry(place(k)).or_default().push(i);
+        }
+    }
+    let mut done = vec![false; faces.len()];
+    let mut todo = vec![start];
+    done[start] = true;
+    while let Some(i) = todo.pop() {
+        for &k in corners(&faces[i]) {
+            for &j in &by_place[&place(k)] {
+                if !done[j] {
+                    done[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    (0..faces.len()).filter(|&i| done[i]).collect()
+}
+
 /// The edges one face uses: the naked edges and the unwelded ones (DupMeshEdge `All`).
 pub fn naked_edges(faces: &[Face]) -> Vec<[u32; 2]> {
     edges(faces)

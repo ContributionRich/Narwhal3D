@@ -431,6 +431,9 @@ impl CommandId {
                                     ]),
                                     Some(Value::Text("RollingBall".into())),
                                 ),
+                                // FromTwoPoints (#1704): the host picks the two points and
+                                // feeds their distance as NextRadius.
+                                mode("FromTwoPoints"),
                             ]
                         })
                         .into_iter()
@@ -450,7 +453,11 @@ impl CommandId {
                 // Steps 2-4: ChainEdges adds its options; FaceEdges keeps the sizes and Preview;
                 // Edit takes only an object.
                 step_options: vec![
-                    vec![0, 1, 2, 8, 9, 10, 11],
+                    if handle_options {
+                        vec![0, 1, 20, 2, 8, 9, 10, 11]
+                    } else {
+                        vec![0, 1, 2, 8, 9, 10, 11]
+                    },
                     if handle_options {
                         vec![0, 15, 16, 17, 18, 19, 14, 12, 10]
                     } else {
@@ -6752,6 +6759,14 @@ impl Session {
         if option == BEVEL_OPT_HISTORY {
             return Ok(format!("{cmd_name}: History is not implemented yet"));
         }
+        // The host takes FromTwoPoints' points itself; a session without a host that does
+        // says so rather than doing something else.
+        if option == BEVEL_OPT_FROM_TWO_POINTS {
+            return Ok(format!(
+                "{cmd_name}: FromTwoPoints needs the host to pick the two points; type \
+                 NextRadius=<distance> instead"
+            ));
+        }
         // Variable-radius handles are not built: refused by name, nothing changes.
         if option == BEVEL_OPT_ADD_HANDLE || option == BEVEL_OPT_COPY_HANDLE {
             let word = if option == BEVEL_OPT_ADD_HANDLE {
@@ -9955,6 +9970,7 @@ const BEVEL_OPT_COPY_HANDLE: usize = 16;
 const BEVEL_OPT_SET_ALL: usize = 17;
 const BEVEL_OPT_LINK_HANDLES: usize = 18;
 const BEVEL_OPT_RAIL_TYPE: usize = 19;
+const BEVEL_OPT_FROM_TWO_POINTS: usize = 20;
 const BEVEL_CONTINUITIES: [&str; 3] = ["Position", "Tangency", "Curvature"];
 const BEVEL_DIRECTIONS: [&str; 3] = ["Forward", "Backward", "Both"];
 

@@ -176,6 +176,58 @@ impl App {
     }
 }
 
+impl App {
+    /// ExtractNonManifoldMeshEdges (#1672): every edge three or more faces of a selected
+    /// mesh share, as an exact line between its two stored vertices; the meshes are not
+    /// changed. ONE Undo step; none found records nothing.
+    pub(super) fn extract_non_manifold_edges(&mut self, ids: &[hd::Id]) -> Changed {
+        const NM: &str = "ExtractNonManifoldMeshEdges";
+        let meshes: Vec<_> = self
+            .pickable_meshes()
+            .into_iter()
+            .filter(|(id, _, _)| ids.contains(id))
+            .collect();
+        let others = ids.len() - meshes.len();
+        let tail = if others > 0 {
+            format!(
+                "\n{NM}: {others} object{} that {} not a mesh ignored",
+                if others == 1 { "" } else { "s" },
+                if others == 1 { "is" } else { "are" }
+            )
+        } else {
+            String::new()
+        };
+        if meshes.is_empty() {
+            return self.curve_tool_end(format!("{NM}: no mesh objects{tail}"), false);
+        }
+        let curves: Vec<Geometry> = meshes
+            .iter()
+            .flat_map(|(_, v, f)| {
+                mesh_edit::non_manifold_edges(v, f)
+                    .into_iter()
+                    .map(|e| {
+                        Geometry::Curve(crate::geom::polyline(&[
+                            v[e[0] as usize],
+                            v[e[1] as usize],
+                        ]))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let n = curves.len();
+        if n == 0 {
+            return self.curve_tool_end(format!("{NM}: no non-manifold edges{tail}"), false);
+        }
+        if let Err(e) = self.add_named("Line", curves, vec![None; n]) {
+            return self.curve_tool_end(format!("{NM}: {e}"), false);
+        }
+        self.curve_tool_end(
+            format!("{NM}: {n} line{}{tail}", if n == 1 { "" } else { "s" }),
+            true,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +349,45 @@ mod tests {
         run(&mut a, "ExtractMeshEdges\nMinAngle=80\nJoin=No\n");
         assert_eq!(last(&a), "ExtractMeshEdges: 12 edges as 12 lines");
         assert!(curves(&a).iter().all(|l| l.len() == 2));
+    }
+
+    /// #1672: three triangles on one edge give exactly that edge as one line, one Undo;
+    /// a closed cube gives none and records nothing.
+    #[test]
+    fn extract_non_manifold_mesh_edges_finds_the_shared_edge_only() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let v = [
+            [0., 0., 0.],
+            [0., 0., 2.],
+            [1., 0., 0.],
+            [-1., 1., 0.],
+            [-1., -1., 0.],
+        ];
+        add(&mut a, &v, &[[0, 1, 2, 2], [0, 1, 3, 3], [0, 1, 4, 4]]);
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtractNonManifoldMeshEdges\n");
+        assert_eq!(last(&a), "ExtractNonManifoldMeshEdges: 1 line");
+        assert_eq!(curves(&a), vec![vec![[0., 0., 0.], [0., 0., 2.]]]);
+        assert_eq!(a.scene.doc.objects.len(), 2, "the mesh stays");
+        typed(&mut a, "Undo\n");
+        assert!(curves(&a).is_empty());
+
+        let mut c = app();
+        add(&mut c, &CUBE_V, &CUBE_F);
+        let undo = c.history.authority.as_ref().unwrap().doc.undo_count();
+        c.scene.selected = vec![0];
+        typed(&mut c, "ExtractNonManifoldMeshEdges\n");
+        assert_eq!(
+            last(&c),
+            "ExtractNonManifoldMeshEdges: no non-manifold edges"
+        );
+        assert_eq!(
+            c.history.authority.as_ref().unwrap().doc.undo_count(),
+            undo,
+            "nothing recorded"
+        );
+        assert_eq!(c.scene.doc.objects.len(), 1);
     }
 
     #[test]

@@ -79,6 +79,8 @@ impl Session {
             // OURS prompt (#1686).
             Kind::ExtractConnectedMeshFaces | Kind::SelConnectedMeshFaces => "Select a mesh face:",
             Kind::DeleteMeshFaces => "Select mesh faces to delete. Press Enter when done:",
+            // OURS prompt (#1671).
+            Kind::ExtractMeshPart => "Select a mesh face of the part to extract:",
             // OURS prompt (#1484).
             Kind::DeleteFaces => "Select faces to delete. Press Enter when done:",
             // DERIVED (help steps), OURS wording.
@@ -108,6 +110,7 @@ impl Session {
                 format!("Output={}", if self.lines { "Lines" } else { "Polylines" }),
             ],
             Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
+            Kind::ExtractMeshPart => vec![format!("DeleteInput={}", yn(!self.make_copy))],
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
             Kind::ExtractConnectedMeshFaces => self.connected.options(),
             // The angle only: selecting deletes nothing.
@@ -235,6 +238,19 @@ impl App {
                 None => quiet(),
             };
         }
+        if kind == Kind::ExtractMeshPart {
+            let Some((id, k)) = self.mesh_face_at(x, y) else {
+                return quiet();
+            };
+            let piece = self
+                .pickable_meshes()
+                .into_iter()
+                .find(|m| m.0 == id)
+                .map(|(_, v, f)| mesh_edit::connected_piece(&v, &f, k))
+                .unwrap_or_default();
+            self.mesh_session().faces = piece.into_iter().map(|i| (id, i)).collect();
+            return self.extract_mesh_faces();
+        }
         if matches!(kind, Kind::ExtractMeshFaces | Kind::CollapseMeshFace) {
             let Some(hit) = self.mesh_face_at(x, y) else {
                 return quiet();
@@ -281,6 +297,7 @@ impl App {
         let name = match s.kind {
             Kind::DupMeshEdge => "DupMeshEdge",
             Kind::ExtractMeshFaces => "ExtractMeshFaces",
+            Kind::ExtractMeshPart => "ExtractMeshPart",
             Kind::DeleteFaces => "DeleteFaces",
             Kind::DeleteMeshFaces => "DeleteMeshFaces",
             Kind::ExtractConnectedMeshFaces => "ExtractConnectedMeshFaces",
@@ -381,6 +398,15 @@ impl App {
                 }
                 None => self.curve_tool_say(format!("{name}: JoinMesh must be Yes or No"), false),
             },
+            "DeleteInput" => match yes(value, !s.make_copy) {
+                Some(b) => {
+                    s.make_copy = !b;
+                    self.mesh_ask()
+                }
+                None => {
+                    self.curve_tool_say(format!("{name}: DeleteInput must be Yes or No"), false)
+                }
+            },
             "MakeCopy" => match yes(value, s.make_copy) {
                 Some(b) => {
                     s.make_copy = b;
@@ -479,9 +505,14 @@ impl App {
     fn extract_mesh_faces(&mut self) -> Changed {
         let s = self.mesh_session();
         let copy = s.make_copy;
+        let cmd = if s.kind == Kind::ExtractMeshPart {
+            "ExtractMeshPart"
+        } else {
+            "ExtractMeshFaces"
+        };
         let picked: Vec<(hd::Id, Vec<usize>)> =
             s.faces.iter().map(|&(id, i)| (id, vec![i])).collect();
-        self.take_mesh_faces("ExtractMeshFaces", &picked, copy, Vec::new())
+        self.take_mesh_faces(cmd, &picked, copy, Vec::new())
     }
 
     /// The faces `picked` of each mesh as a new mesh on its source's layer; the source loses
@@ -516,6 +547,12 @@ impl App {
                 .filter(|i| take.binary_search(i).is_err())
                 .map(|i| f[i])
                 .collect();
+            if rest.is_empty() && !copy && part {
+                lines.push(format!(
+                    "'{name}' is one piece, so it is the extracted part already; not changed"
+                ));
+                continue;
+            }
             if rest.is_empty() && !copy {
                 lines.push(format!(
                     "every face of '{name}' is picked, so it is the extracted mesh already; \
@@ -1203,6 +1240,80 @@ mod tests {
             assert_eq!(a.scene.doc.objects.len(), 2);
             assert_eq!(stored(&a, id).1, FACES.to_vec());
         }
+    }
+
+    /// #1671: a mesh of two separate boxes, 12 triangles each: one pick on the first box
+    /// leaves two meshes of 12 triangles, the extracted one on the exact corners; one Undo
+    /// restores the single mesh. DeleteInput=No copies the part; a one-piece mesh is refused.
+    #[test]
+    fn extract_mesh_part_separates_the_picked_piece() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let quads = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        let tris = |o: u32| -> Vec<Face> {
+            quads
+                .iter()
+                .flat_map(|q: &[u32; 4]| {
+                    [
+                        [q[0] + o, q[1] + o, q[2] + o, q[2] + o],
+                        [q[0] + o, q[2] + o, q[3] + o, q[3] + o],
+                    ]
+                })
+                .collect()
+        };
+        let mut v = CORNERS.to_vec();
+        v.extend(CORNERS.iter().map(|p| [p[0] + 10.0, p[1], p[2]]));
+        let mut f = tris(0);
+        f.extend(tris(8));
+        for delete in [true, false] {
+            let mut a = app();
+            let id = add(&mut a, &v, &f);
+            a.scene.selected.clear();
+            typed(&mut a, "ExtractMeshPart\n");
+            assert_eq!(
+                a.prompt(),
+                "Select a mesh face of the part to extract ( DeleteInput=Yes ):"
+            );
+            if !delete {
+                typed(&mut a, "DeleteInput=No\n");
+            }
+            click_at(&mut a, [1.0, 1.5, 4.0]);
+            assert!(last(&a).starts_with("ExtractMeshPart: "), "{}", last(&a));
+            assert_eq!(a.scene.doc.objects.len(), 2);
+            let new = hd::Id(a.scene.doc.objects[1].id);
+            let (nv, nf) = stored(&a, new);
+            assert_eq!(nf.len(), 12);
+            assert!(nv.iter().all(|p| CORNERS.contains(p)), "{nv:?}");
+            let kept = stored(&a, id);
+            if delete {
+                assert_eq!(kept.1.len(), 12);
+                assert!(kept
+                    .1
+                    .iter()
+                    .all(|q| q.iter().all(|&k| kept.0[k as usize][0] >= 10.0)));
+            } else {
+                assert_eq!(kept.1, f);
+            }
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 1);
+            assert_eq!(stored(&a, id).1, f);
+        }
+        let mut b = app();
+        add(&mut b, &CORNERS, &FACES);
+        typed(&mut b, "ExtractMeshPart\n");
+        click_at(&mut b, [1.0, 1.5, 4.0]);
+        assert!(
+            last(&b).ends_with("is one piece, so it is the extracted part already; not changed"),
+            "{}",
+            last(&b)
+        );
+        assert_eq!(b.scene.doc.objects.len(), 1);
     }
 
     /// #1392: the diagonal of a square's two triangles flips; area and facing stay; a
