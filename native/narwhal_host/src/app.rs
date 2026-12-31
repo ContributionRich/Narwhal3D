@@ -1211,6 +1211,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDimAngular",
     "SelDimRadial",
     "SelSelfIntersectingCrv",
+    // SelCircle, SelArc, SelNonPlanarCrv (#1834, #1835, #1851): `selcmds`.
+    "SelCircle",
+    "SelArc",
+    "SelNonPlanarCrv",
     "SelLinetype",
     // SelAnnotationStyle (#1776): `selcmds`.
     "SelAnnotationStyle",
@@ -1491,6 +1495,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MatchMeshEdge",
     "LockViewport",
     "FlatShade",
+    "ShadeSelected",
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
@@ -1757,6 +1762,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seldimangular",
     "seldimradial",
     "selselfintersectingcrv",
+    "selcircle",
+    "selarc",
+    "selnonplanarcrv",
     "sellinetype",
     "selannotationstyle",
     "linetypedisplay",
@@ -2093,6 +2101,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "refreshshade",
     "clearallmeshes",
     "flatshade",
+    "shadeselected",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",

@@ -117,6 +117,12 @@ pub const SELECT_HATCHES: u32 = 52;
 pub const SELECT_ANNOTATION_STYLE: u32 = 53;
 /// SelPtCloud (#1738): point cloud objects. Only the native host runs it.
 pub const SELECT_POINT_CLOUDS: u32 = 54;
+/// SelCircle (#1834): closed curves that are exact circles. Host-matched.
+pub const SELECT_CIRCLES: u32 = 66;
+/// SelArc (#1835): open curves that are exact circular arcs. Host-matched.
+pub const SELECT_ARCS: u32 = 67;
+/// SelNonPlanarCrv (#1851): curves whose control points do not lie in one plane.
+pub const SELECT_NON_PLANAR_CURVES: u32 = 68;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -145,6 +151,9 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_HATCHES,
     SELECT_ANNOTATION_STYLE,
     SELECT_POINT_CLOUDS,
+    SELECT_CIRCLES,
+    SELECT_ARCS,
+    SELECT_NON_PLANAR_CURVES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -324,6 +333,8 @@ impl ObjectFacts {
                     && self.shape(OBJECT_LINEAR) == Some(false)
             }
             SELECT_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(true),
+            SELECT_NON_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(false),
+            SELECT_CIRCLES | SELECT_ARCS => self.curve() && self.flags & OBJECT_MATCHED != 0,
             SELECT_PLANAR_SURFACES => self.surface() && self.shape(OBJECT_PLANAR) == Some(true),
             SELECT_TRIMMED_SURFACES => self.surface() && self.shape(OBJECT_TRIMMED) == Some(true),
             SELECT_UNTRIMMED_SURFACES => {
@@ -485,6 +496,7 @@ pub fn is_host_matched(command: u32) -> bool {
     (SELECT_LEADERS..=SELECT_LINETYPE).contains(&command)
         || (SELECT_DIMENSIONS..=SELECT_HATCHES).contains(&command)
         || command == SELECT_ANNOTATION_STYLE
+        || matches!(command, SELECT_CIRCLES | SELECT_ARCS)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the

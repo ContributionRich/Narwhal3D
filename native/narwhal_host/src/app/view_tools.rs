@@ -17,6 +17,8 @@
 //!   again from their exact geometry (on the background exact worker in a live session).
 //! * `FlatShade` (#1756) -- toggles faceted lighting in the active pane: each triangle of
 //!   the render mesh is lit by its own plane. Display only. OURS: per pane, not saved.
+//! * `ShadeSelected` (#1796) -- toggles, in the active pane, shading of the selected
+//!   objects while the pane is Wireframe. Display only. OURS: per pane, not saved.
 //! * `ClearAllMeshes` -- every exact display tessellation is dropped and every pane not
 //!   in Wireframe switches to Wireframe (MEASURED); a shaded mode tessellates again.
 use super::{App, Changed};
@@ -24,13 +26,14 @@ use crate::camera::Camera;
 use crate::render::Mode;
 use crate::tess::P3;
 
-pub(super) fn names() -> [&'static str; 5] {
+pub(super) fn names() -> [&'static str; 6] {
     [
         "LockViewport",
         "DragMode",
         "RefreshShade",
         "ClearAllMeshes",
         "FlatShade",
+        "ShadeSelected",
     ]
 }
 
@@ -157,6 +160,7 @@ impl App {
             }
             "RefreshShade" => self.refresh_shade(),
             "FlatShade" => self.flat_shade(),
+            "ShadeSelected" => self.shade_selected(),
             _ => self.clear_all_meshes(),
         })
     }
@@ -171,6 +175,23 @@ impl App {
             "Viewport {}: flat shading {}",
             v.name,
             if v.flat { "on" } else { "off" }
+        );
+        self.hud.cmd.message(msg);
+        self.sync();
+        redraw()
+    }
+
+    /// ShadeSelected (#1796): a Wireframe active pane draws the selected objects shaded
+    /// and the rest as wires, or all as wires again. Display only. OURS: a per-pane
+    /// toggle, not saved; in a shaded mode it is kept and shows once the pane is Wireframe.
+    fn shade_selected(&mut self) -> Changed {
+        let k = self.scene.active;
+        let v = &mut self.scene.views[k];
+        v.shade_selected = !v.shade_selected;
+        let msg = format!(
+            "Viewport {}: shade selected objects {}",
+            v.name,
+            if v.shade_selected { "on" } else { "off" }
         );
         self.hud.cmd.message(msg);
         self.sync();
@@ -641,6 +662,83 @@ mod flat_shade_tests {
         assert!(
             flat <= 3 && smooth > 2 * flat,
             "colours on the dome's front: flat {flat}, smooth {smooth}"
+        );
+    }
+
+    #[test]
+    fn shade_selected_toggles_the_active_pane_only() {
+        let mut a = app();
+        let k = a.scene.active;
+        let doc = a.scene.doc.clone();
+        typed(&mut a, "ShadeSelected\n");
+        assert!(a.scene.views[k].shade_selected);
+        let others = a.scene.views.iter().enumerate().filter(|(i, _)| *i != k);
+        assert!(
+            others.clone().all(|(_, v)| !v.shade_selected),
+            "only the active pane"
+        );
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .ends_with("shade selected objects on"));
+        typed(&mut a, "ShadeSelected\n");
+        assert!(a.scene.views.iter().all(|v| !v.shade_selected));
+        assert_eq!(a.scene.doc, doc, "the document is untouched");
+    }
+
+    /// In a Wireframe pane only a selected object draws shaded: the dome's front shows a
+    /// gradient of lit colours when selected, and the few wire/grid colours otherwise.
+    #[test]
+    fn shade_selected_shades_only_the_selection_in_wireframe() {
+        let Ok(dev) = Gpu::new(None, Gpu::instance()) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let mut a = app();
+        a.history.add(&mut a.scene.doc, dome()).unwrap();
+        a.scene.rebuild();
+        let k = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap();
+        a.scene.active = k;
+        typed(&mut a, "Zoom\nExtents\n");
+        a.scene.views[k].mode = Mode::Wireframe;
+        let colours = |a: &super::App| {
+            let (w, h, px) = a.scene.capture(&dev, k).unwrap();
+            let (w, h) = (w as usize, h as usize);
+            let at = |x: usize, y: usize| &px[4 * (y * w + x)..4 * (y * w + x) + 4];
+            // The share of pixels unlike the pane's background (its corner).
+            let bg = at(2, 2).to_vec();
+            let (mut unlike, mut all) = (0usize, 0usize);
+            for y in h * 40 / 100..h * 60 / 100 {
+                for x in w * 42 / 100..w * 58 / 100 {
+                    let p = at(x, y);
+                    let far = (0..3).any(|i| (i32::from(p[i]) - i32::from(bg[i])).abs() > 24);
+                    unlike += usize::from(far);
+                    all += 1;
+                }
+            }
+            unlike as f64 / all as f64
+        };
+        typed(&mut a, "ShadeSelected\n");
+        a.scene.selected.clear();
+        a.scene.upload_dirty = true;
+        let unselected = colours(&a);
+        a.scene.selected = vec![0];
+        a.scene.upload_dirty = true;
+        let shaded = colours(&a);
+        typed(&mut a, "ShadeSelected\n");
+        a.scene.upload_dirty = true;
+        let off = colours(&a);
+        assert!(
+            shaded > 0.9 && unselected.max(off) < 0.5,
+            "colours: selected+on {shaded}, unselected+on {unselected}, selected+off {off}"
         );
     }
 }

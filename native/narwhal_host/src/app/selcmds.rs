@@ -76,6 +76,9 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelDimAngular", sel::SELECT_ANGULAR_DIMENSIONS, &[]),
     ("SelDimRadial", sel::SELECT_RADIAL_DIMENSIONS, &[]),
     ("SelSelfIntersectingCrv", sel::SELECT_SELF_INTERSECTING, &[]),
+    ("SelCircle", sel::SELECT_CIRCLES, &[]),
+    ("SelArc", sel::SELECT_ARCS, &[]),
+    ("SelNonPlanarCrv", sel::SELECT_NON_PLANAR_CURVES, &[]),
     ("SelLinetype", sel::SELECT_LINETYPE, &["Linetype name:"]),
     ("SelDim", sel::SELECT_DIMENSIONS, &[]),
     ("SelDot", sel::SELECT_TEXT_DOTS, &[]),
@@ -554,6 +557,7 @@ impl App {
     ///   diameter ones. Ordinate dimensions are none of the four.
     /// * SelSelfIntersectingCrv: a curve that crosses, touches or runs back over itself
     ///   within the model tolerance (IntersectSelf's exact test, with its limits).
+    /// * SelCircle / SelArc: a curve the exact circle recogniser takes, whole / open.
     /// * SelLinetype: the linetype the object draws with -- its own, or its layer's when
     ///   it is By Layer; no linetype is `Continuous`.
     fn selc_match(
@@ -1466,6 +1470,44 @@ mod tests {
             a.hud.cmd.transcript()
         );
         assert_eq!(undos(&a), before);
+    }
+
+    /// SelCircle, SelArc, SelNonPlanarCrv (#1834, #1835, #1851).
+    #[test]
+    fn circles_arcs_and_non_planar_curves_are_selected() {
+        let mut a = app();
+        for line in [
+            "Circle\n0,0,0\n2\n",
+            "Ellipse\n10,0,0\n15,0,0\n10,5.1,0\n",
+            "Arc\n20,0,0\n22,0,0\n90\n",
+            "Line\n0,10,0\n4,10,0\n",
+            "Helix\n30,0,0\n30,0,5\n2,0,0\n",
+            // A degree-3 curve through points of a circle is not exactly one.
+            "InterpCrv\n40,2,0\n42,0,0\n40,-2,0\n\n",
+        ] {
+            typed(&mut a, line);
+        }
+        assert_eq!(a.scene.doc.objects.len(), 6, "{:?}", a.hud.cmd.transcript());
+        let before = undos(&a);
+        assert_eq!(
+            run(&mut a, "SelCircle\n"),
+            vec![0],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(
+            run(&mut a, "SelArc\n"),
+            vec![2],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(
+            run(&mut a, "SelNonPlanarCrv\n"),
+            vec![4],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), before, "selection only");
     }
 
     #[test]
