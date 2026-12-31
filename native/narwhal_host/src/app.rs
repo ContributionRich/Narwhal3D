@@ -168,13 +168,13 @@ mod srf_fillet;
 mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
+mod selection_filter;
 mod solid_edits;
 mod step_geom;
 mod symmetry;
 mod tangent;
 mod tracecmd;
 mod var_srf;
-mod selection_filter;
 mod view_session;
 mod view_tools;
 mod viewcmds;
@@ -8594,12 +8594,12 @@ impl App {
             self.scene.pick(x, y)
         };
         hit.map(|p| p.object).filter(|&k| {
-            self.pick_admits(k as usize) &&
-            !self
-                .scene
-                .doc
-                .locked
-                .contains(&self.scene.doc.objects[k as usize].id)
+            self.pick_admits(k as usize)
+                && !self
+                    .scene
+                    .doc
+                    .locked
+                    .contains(&self.scene.doc.objects[k as usize].id)
         })
     }
 

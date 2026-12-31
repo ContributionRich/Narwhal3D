@@ -52,9 +52,10 @@ fn parse(rest: &str) -> Result<Option<u16>, String> {
         if w.eq_ignore_ascii_case("disable") || w.eq_ignore_ascii_case("all") {
             return Ok(None);
         }
-        let Some((_, bit)) = TYPES.iter().find(|(n, _)| {
-            n.eq_ignore_ascii_case(w) || n[..n.len() - 1].eq_ignore_ascii_case(w)
-        }) else {
+        let Some((_, bit)) = TYPES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(w) || n[..n.len() - 1].eq_ignore_ascii_case(w))
+        else {
             return Err(format!(
                 "{NAME}: unknown option '{w}'; type Points, Curves, Surfaces, Polysurfaces, \
                  Meshes, Annotations, Lights, Blocks or Disable"
@@ -102,7 +103,10 @@ impl App {
     /// `SelectionFilter [types... | Disable]` typed with its options on one line.
     pub(super) fn selection_filter_command(&mut self, line: &str) -> Option<Changed> {
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
-        if !word.trim_start_matches(['_', '-', '!', '\'']).eq_ignore_ascii_case(NAME) {
+        if !word
+            .trim_start_matches(['_', '-', '!', '\''])
+            .eq_ignore_ascii_case(NAME)
+        {
             return None;
         }
         self.hud.cmd.set_last(NAME);

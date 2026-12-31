@@ -307,7 +307,10 @@ fn one_selected_curve(a: &mut App) -> usize {
     assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
     a.scene.selected = vec![0];
     a.sync();
-    a.history.authority.as_ref().map_or(0, |h| h.doc.undo_count())
+    a.history
+        .authority
+        .as_ref()
+        .map_or(0, |h| h.doc.undo_count())
 }
 
 #[test]
@@ -316,7 +319,11 @@ fn backspace_deletes_the_selection_as_one_undo_step() {
     for mut a in [crate::keys::tests::chrome_app(), f.with(&[])] {
         let n = one_selected_curve(&mut a);
         backspace(&mut a);
-        assert!(a.scene.doc.objects.is_empty(), "{:?}", a.hud.cmd.transcript());
+        assert!(
+            a.scene.doc.objects.is_empty(),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         let h = a.history.authority.as_ref().expect("an undo authority");
         assert_eq!(h.doc.undo_count(), n + 1, "one Undo step");
         typed(&mut a, "Undo\n");
