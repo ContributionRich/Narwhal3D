@@ -11,13 +11,16 @@
 use super::*;
 use narwhal_host_select as hs;
 
-const MODES: [&str; 2] = ["Window", "Crossing"];
+/// Help MEASURED (selection_commands): InvertWindow "Selects objects completely outside",
+/// InvertCrossing "completely or partially outside" the region.
+const MODES: [&str; 4] = ["Window", "Crossing", "InvertWindow", "InvertCrossing"];
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Session {
     /// The points given so far, in model space.
     points: Vec<P3>,
-    crossing: bool,
+    /// An index into [`MODES`].
+    mode: usize,
 }
 
 impl Session {
@@ -25,10 +28,7 @@ impl Session {
         if kind == Kind::SelFence {
             return Vec::new();
         }
-        vec![format!(
-            "SelectionMode={}",
-            MODES[usize::from(self.crossing)]
-        )]
+        vec![format!("SelectionMode={}", MODES[self.mode])]
     }
 
     pub(super) fn prompt(&self, kind: Kind) -> &'static str {
@@ -98,9 +98,9 @@ impl App {
     pub(super) fn select_region_option(&mut self, opt: &str, value: Option<String>) -> Changed {
         let (_, s) = self.region_session();
         match value {
-            None => s.crossing = !s.crossing,
+            None => s.mode = (s.mode + 1) % MODES.len(),
             Some(v) => match MODES.iter().position(|m| m.eq_ignore_ascii_case(&v)) {
-                Some(k) => s.crossing = k == 1,
+                Some(k) => s.mode = k,
                 None => {
                     let all = MODES.join(", ");
                     return self.curve_tool_say(format!("{opt} must be one of {all}"), false);
@@ -114,7 +114,11 @@ impl App {
     /// The region is complete (`radius`: a typed circle radius in model units).
     fn select_region_run(&mut self, radius: Option<f64>) -> Changed {
         let (kind, s) = self.region_session();
-        let (points, crossing) = (s.points.clone(), s.crossing);
+        let (points, mode) = (s.points.clone(), s.mode);
+        // An inverted mode is the complement of the other plain mode: outside completely =
+        // not touching; outside partly or completely = not wholly inside.
+        let invert = mode >= 2;
+        let crossing = matches!(mode, 1 | 2);
         let name = kind.name();
         let cam = self.scene.views[self.scene.active].camera;
         let px: Vec<[f64; 2]> = points
@@ -183,6 +187,16 @@ impl App {
                 }
                 scene.region(&view, &hs::Region::Polygon(px), !crossing)
             }
+        };
+        let hits: Vec<u128> = if invert && kind != Kind::SelFence {
+            scene
+                .objects
+                .iter()
+                .filter(|o| !o.hidden && !o.locked && !hits.contains(&o.id))
+                .map(|o| o.id)
+                .collect()
+        } else {
+            hits
         };
         let before = self.scene.selected.len();
         for h in hits {

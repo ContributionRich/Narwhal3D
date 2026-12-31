@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ConvertDots (#1754): the selected text dots become points or text objects.
 //!
-//! Options typed on the line: `Output=Points|Text` (OURS default Points) and
+//! Options typed on the line: `Output=Point|Text` (help MEASURED "Point"; OURS default Point; Points still typed) and
 //! `DeleteInput=Yes|No` (OURS default No). A point is exactly at the dot's location; a text
 //! object keeps the dot's string, at the dot's location, in the world XY plane and the
 //! current dimension style. Each new object takes the dot's attributes (layer, colour,
@@ -42,7 +42,7 @@ impl App {
         let (mut text, mut delete) = (false, false);
         let mut bad = None;
         for (k, v) in options(line) {
-            if is_key(&k, "Output") && is_key(&v, "Points") {
+            if is_key(&k, "Output") && (is_key(&v, "Point") || is_key(&v, "Points")) {
                 text = false;
             } else if is_key(&k, "Output") && is_key(&v, "Text") {
                 text = true;
@@ -54,7 +54,7 @@ impl App {
         }
         let result = match bad {
             Some(w) => Err(format!(
-                "unknown option '{w}' (Output=Points|Text, DeleteInput=Yes|No)"
+                "unknown option '{w}' (Output=Point|Text, DeleteInput=Yes|No)"
             )),
             None => self.convert_dots(text, delete),
         };
@@ -162,7 +162,7 @@ mod tests {
         add_dot(&mut a, [1.0, 2.0, 3.0], "A");
         a.scene.selected = vec![0];
         let steps = undo(&a);
-        typed(&mut a, "ConvertDots DeleteInput=Yes\n");
+        typed(&mut a, "ConvertDots Output=Point DeleteInput=Yes\n");
         let t = a.hud.cmd.transcript().join("\n");
         assert!(t.contains("1 text dot(s) converted to points"), "{t}");
         assert_eq!(undo(&a), steps + 1);
@@ -201,6 +201,10 @@ mod tests {
         typed(&mut a, "ConvertDots\n");
         let t = a.hud.cmd.transcript().join("\n");
         assert!(t.contains("select text dots; nothing changed"), "{t}");
+        // Help MEASURED: the output choice is named "Point", not "Points".
+        typed(&mut a, "ConvertDots Output=Mesh\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("(Output=Point|Text, DeleteInput=Yes|No)"), "{t}");
         assert_eq!(undo(&a), steps);
     }
 }

@@ -112,8 +112,10 @@ fn parse(name: &str, words: &[&str]) -> Result<Opts, String> {
             }
             (_, "retrim") => o.retrim = yes_no(v).map_err(|e| format!("ReTrim {e}"))?,
             (_, "tolerance") => match v.parse::<f64>() {
+                // Help MEASURED: "Type 0 (zero) to use the current absolute tolerance."
+                Ok(0.0) => o.tolerance = None,
                 Ok(t) if t.is_finite() && t > 0.0 => o.tolerance = Some(t),
-                _ => return Err("Tolerance must be a positive number".into()),
+                _ => return Err("Tolerance must be 0 (document tolerance) or positive".into()),
             },
             (_, "edge") => {
                 o.edge = Some(
@@ -520,7 +522,8 @@ mod tests {
     }
 
     /// FitSrf at 0.01 of a bumpy 10 x 10: fewer control points, the deviation reported;
-    /// Tolerance=0 refused with nothing changed.
+    /// Tolerance=-1 refused with nothing changed; Tolerance=0 is the document tolerance
+    /// (help MEASURED: "Type 0 (zero) to use the current absolute tolerance").
     #[test]
     fn fit_srf_reduces_points_within_tolerance() {
         let mut a = with(grid(10, 10, |i, j| {
@@ -529,9 +532,9 @@ mod tests {
         }));
         let n = undos(&a);
         a.scene.selected = vec![0];
-        typed(&mut a, "FitSrf Tolerance=0\n");
+        typed(&mut a, "FitSrf Tolerance=-1\n");
         assert!(
-            said(&a, "Tolerance must be a positive number"),
+            said(&a, "Tolerance must be 0 (document tolerance) or positive"),
             "{}",
             log(&a)
         );
@@ -540,6 +543,20 @@ mod tests {
         typed(&mut a, "FitSrf Tolerance=0.01\n");
         let s = surface(&a, 0);
         assert!(s.count[0] * s.count[1] < 100, "{}", log(&a));
+        assert!(said(&a, "approximate: largest deviation"), "{}", log(&a));
+        assert_eq!(undos(&a), n + 1);
+    }
+
+    /// FitSrf Tolerance=0 fits at the document tolerance instead of refusing.
+    #[test]
+    fn fit_srf_tolerance_zero_is_the_document_tolerance() {
+        let mut a = with(grid(10, 10, |i, j| {
+            let (x, y) = (i as f64 / 9.0, j as f64 / 9.0);
+            (3.0 * x).sin() * (2.0 * y).cos()
+        }));
+        let n = undos(&a);
+        a.scene.selected = vec![0];
+        typed(&mut a, "FitSrf Tolerance=0\n");
         assert!(said(&a, "approximate: largest deviation"), "{}", log(&a));
         assert_eq!(undos(&a), n + 1);
     }
