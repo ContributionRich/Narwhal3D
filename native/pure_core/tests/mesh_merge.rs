@@ -198,6 +198,22 @@ fn faces_that_touch_at_a_corner_stay_apart() {
     assert_eq!(area(&v, &m.faces, UP), 4.0);
 }
 
+/// The tip of a triangle on a straight side of its own region: the corner there stays.
+#[test]
+fn a_tip_on_a_straight_side_stays() {
+    let (v, f) = sheet(3, 3, flat);
+    let mut part = vec![f[0], f[1], f[2], [5, 9, 8, 8], [5, 10, 9, 9], f[5]];
+    part.extend(&f[6..]);
+    for _ in 0..2 {
+        let m = merge(&v, &part, None).unwrap();
+        assert_eq!((m.before, m.regions), (9, 1));
+        assert_eq!(area(&v, &m.faces, UP), 8.0);
+        assert!(m.faces.iter().filter(|q| q.contains(&5)).count() >= 3);
+        assert!((open_length(&v, &m.faces) - open_length(&v, &part)).abs() < 1e-12);
+        part.reverse();
+    }
+}
+
 /// Faces that run the other way round, and three faces at one edge, are not joined.
 #[test]
 fn turned_faces_and_shared_edges_are_borders() {
