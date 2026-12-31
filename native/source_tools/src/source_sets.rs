@@ -620,6 +620,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/fit_patch.rs",
             "native/pure_core/tests/offset_smooth_corner.rs",
             "native/pure_core/tests/mesh_path_split.rs",
+            "native/pure_core/tests/mesh_cut_self.rs",
             "native/pure_core/src/preview_compute_curve.rs",
             "native/pure_core/src/preview_compute_interpcrv.rs",
             "native/pure_core/tests/preview_compute_interpcrv.rs",

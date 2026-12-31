@@ -683,8 +683,8 @@ extern "C" uint8_t* nhd_build_mesh_proxy(const double* verts, uint32_t nv, const
     return r;
 }
 
-// A document MESH object: double-precision vertices (ON_Mesh::m_dV, as RhinoCommon's
-// MeshVertexList.UseDoublePrecisionVertices keeps them) with the single-precision ones
+// A document MESH object: double-precision vertices (ON_Mesh::m_dV)
+// with the single-precision ones
 // (m_V) in sync for readers that know only those, and faces with 3 or 4 indices (`faces`
 // holds 4 per face; d == c marks a triangle).
 extern "C" uint8_t* nhd_build_mesh(const double* verts, uint32_t nv, const uint32_t* faces, uint32_t nf,

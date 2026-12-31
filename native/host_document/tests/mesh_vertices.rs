@@ -75,8 +75,8 @@ fn a_place_per_vertex_is_needed_and_must_be_a_number() {
 }
 
 /// Far from the origin a float cannot hold a typed place (floats are 1/16 apart near 1e6):
-/// the stored mesh keeps double-precision vertices (ON_Mesh::m_dV, RhinoCommon's
-/// MeshVertexList.UseDoublePrecisionVertices) through a move, save and reopen.
+/// the stored mesh keeps double-precision vertices (ON_Mesh::m_dV, as the
+/// document stores them) through a move, save and reopen.
 #[test]
 fn far_vertices_keep_double_precision_through_a_move_save_and_reopen() {
     if !require_opennurbs() {

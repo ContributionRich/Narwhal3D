@@ -1492,6 +1492,7 @@
       "native/pure_core/src/offset_corners.rs",
       "native/pure_core/tests/offset_smooth_corner.rs",
       "native/pure_core/tests/mesh_path_split.rs",
+      "native/pure_core/tests/mesh_cut_self.rs",
       "native/pure_core/src/solid_constraints.rs",
       "native/pure_core/src/edgepick.rs",
       "native/pure_core/src/bevel_options.rs",
