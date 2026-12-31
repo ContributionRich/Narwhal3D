@@ -1541,6 +1541,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Shear",
     "ArrayCrv",
     "Flow",
+    "FlowAlongSrf",
     "Reparameterize",
     "MakeUniformUV",
     "MeshPlane",
@@ -1892,8 +1893,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "shear",
     // Transform > Array > Along curve (#94).
     "arraycrv",
-    // Transform > Flow along curve (#1438).
+    // Transform > Flow along curve (#1438), along surface (#94).
     "flow",
+    "flowalongsrf",
     // Transform > Align (#94).
     "align",
     // Surface > Adjust closed surface seam (#1372).

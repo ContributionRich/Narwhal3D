@@ -696,6 +696,7 @@
       "native/pure_core/tests/audit_3dm_cases.rs",
       "native/pure_core/src/bevel_options.rs",
       "native/pure_core/src/bend.rs",
+      "native/pure_core/src/flow_surface.rs",
       "native/pure_core/src/blend_crv.rs",
       "native/pure_core/src/divide_chord.rs",
       "native/pure_core/src/bounding_box.rs",

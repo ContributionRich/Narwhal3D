@@ -778,6 +778,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Transform", "Scale", "scalenu", "Non-Uniform Scale"),
     ("Transform", "Scale", "scalepositions", "Scale Positions"),
     ("Transform", "Deform", "stretch", "Stretch"),
+    ("Transform", "Deform", "flowalongsrf", "Flow Along Surface"),
     ("Analyze", "Measure", "evaluateuvpt", "Evaluate UV Point"),
     ("Analyze", "Inspect", "gcon", "Geometric Continuity"),
     ("Analyze", "Inspect", "intersectself", "Self Intersection"),
