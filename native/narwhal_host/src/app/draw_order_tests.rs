@@ -246,13 +246,75 @@ fn refusals_and_the_selection_prompt() {
     typed(&mut a, "Box\n8,8,0\n9,9,0\n1\n");
     let solid = a.scene.doc.objects.last().unwrap().id;
     let n = n + 1;
-    for c in ["BringToFront", "SendToBack", "BringForward", "SendBackward"] {
-        run(&mut a, &[ids[0], solid], c);
-        let said = a.hud.cmd.transcript().join("\n");
-        assert!(said.contains(&format!("{c}: select only curves")), "{said}");
-    }
+    // A solid alone: nothing to order, nothing changes.
+    run(&mut a, &[solid], "BringToFront");
+    let said = a.hud.cmd.transcript().join("\n");
+    assert!(
+        said.contains("BringToFront: select curves, hatches"),
+        "{said}"
+    );
     assert_eq!(steps(&a), n);
-    assert!(a.scene.doc.draw_order.is_empty());
+    // MEASURED (help): a mixed selection orders what takes a draw order and ignores
+    // the solid.
+    run(&mut a, &[ids[0], solid], "BringToFront");
+    let said = a.hud.cmd.transcript().join("\n");
+    assert!(
+        said.contains("1 object(s) changed; 1 object(s) that take no draw order ignored"),
+        "{said}"
+    );
+    assert_eq!(steps(&a), n + 1);
+    assert_eq!(a.scene.doc.draw_order.len(), 1);
+    assert!(a.scene.doc.draw_order.contains_key(&ids[0]));
+    // The selection prompt does not pick the solid.
+    let k = a
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == solid)
+        .unwrap() as u32;
+    assert!(a.draw_order_pick_filtered("BringToFront", k));
+    let h = a
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == ids[1])
+        .unwrap() as u32;
+    assert!(!a.draw_order_pick_filtered("SendToBack", h));
+    assert!(!a.draw_order_pick_filtered("Move", k));
+    select(&mut a, &[]);
+    typed(&mut a, "BringToFront\n");
+    let cam = *a.scene.camera();
+    let (x, y) = snap::project(&cam, [8.5, 8.0, 1.0]).unwrap();
+    assert_eq!(a.pick_object(x, y), Some(k), "the click lands on the solid");
+    a.pick_for_click(x, y);
+    assert!(a.scene.selected.is_empty(), "the solid is not picked");
+    let (x, y) = snap::project(&cam, [0.0, 2.0, 0.0]).unwrap();
+    a.pick_for_click(x, y);
+    assert_eq!(a.scene.selected.len(), 1, "a hatch is picked");
+    a.key(crate::app::Key::Esc, 0, "");
+}
+
+#[test]
+fn points_take_a_draw_order() {
+    let mut a = app();
+    typed(&mut a, "Point\n1,1,0\n");
+    typed(&mut a, "Point\n2,2,0\n");
+    let ids: Vec<[u8; 16]> = a.scene.doc.objects.iter().map(|o| o.id).collect();
+    assert_eq!(ids.len(), 2, "{:?}", a.hud.cmd.transcript());
+    let n = steps(&a);
+    run(&mut a, &[ids[0]], "BringToFront");
+    assert_eq!(steps(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+    assert!(a.scene.doc.draw_order_of(&ids[0]) > 0);
+    let k = a
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == ids[0])
+        .unwrap() as u32;
+    assert!(!a.draw_order_pick_filtered("BringToFront", k));
 }
 
 #[test]

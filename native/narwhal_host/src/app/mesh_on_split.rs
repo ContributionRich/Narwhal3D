@@ -12,7 +12,10 @@
 //! nothing and record nothing.
 //!
 //! Both are mesh commands: surfaces, polysurfaces and solids are refused by name (mesh them
-//! first). OURS: curve cutters (projected along the view) are not implemented yet and say so.
+//! first). Line and polyline cutters are extruded along the active CPlane's Z (MEASURED,
+//! help MeshSplit) into the exact planar walls their segments sweep, so the cut follows
+//! them exactly. OURS: curved cutting curves are not implemented yet and say so (their
+//! wall would have to be approximated); IP and the options are not implemented yet.
 use super::*;
 use narwhal_pure_core::mesh_path::{polyline_on_mesh, PathRefused};
 use narwhal_pure_core::mesh_split::split;
@@ -240,15 +243,8 @@ impl App {
                 if let Err(e) = self.mesh_of(id) {
                     return self.curve_tool_say(format!("{SPLIT}: {e}"), false);
                 }
-            } else {
-                let name = self.label_of(id);
-                return self.curve_tool_say(
-                    format!(
-                        "{SPLIT}: '{name}': cutting with curves (projected along the view) \
-                         is not implemented yet"
-                    ),
-                    false,
-                );
+            } else if let Err(e) = self.cutting_polyline(id) {
+                return self.curve_tool_say(format!("{SPLIT}: {e}"), false);
             }
         }
         self.scene.selected.clear();
@@ -260,13 +256,65 @@ impl App {
         self.mesh_split_run(ids)
     }
 
+    /// A cutting curve's points: a line or polyline (degree 1, not rational).
+    fn cutting_polyline(&self, id: hd::Id) -> Result<Vec<P3>, String> {
+        let name = self.label_of(id);
+        let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
+            return Err(format!("'{name}' is gone"));
+        };
+        let flat = c.order == 2 && c.cvs.chunks_exact(4).all(|h| h[3] == 1.0);
+        if !flat {
+            return Err(format!(
+                "'{name}': cutting with curved curves is not implemented yet (lines and \
+                 polylines cut)"
+            ));
+        }
+        Ok(c.cvs.chunks_exact(4).map(|h| [h[0], h[1], h[2]]).collect())
+    }
+
     fn mesh_split_run(&mut self, cutter_ids: &[hd::Id]) -> Changed {
         let targets = self.crv_tool.as_ref().expect("running").set.clone();
         let mut cutters = Vec::new();
+        let mut curves = Vec::new();
         for &id in cutter_ids {
+            if matches!(self.geometry_of(id), Some(Geometry::Curve(_))) {
+                match self.cutting_polyline(id) {
+                    Ok(p) => curves.push((id, p)),
+                    Err(e) => return self.curve_tool_end(format!("{SPLIT}: {e}"), false),
+                }
+                continue;
+            }
             match self.mesh_of(id) {
                 Ok(m) => cutters.push((id, m)),
                 Err(e) => return self.curve_tool_end(format!("{SPLIT}: {e}"), false),
+            }
+        }
+        if !curves.is_empty() {
+            // Walls reaching past every target vertex from every curve point.
+            let mut reach = 1.0f64;
+            for &id in &targets {
+                if let Ok((v, _)) = self.mesh_of(id) {
+                    for q in &v {
+                        for (_, ps) in &curves {
+                            for p in ps {
+                                reach = reach.max(2.0 * dist(*p, *q));
+                            }
+                        }
+                    }
+                }
+            }
+            let dir = self.scene.camera().cplane[3];
+            for (id, ps) in curves {
+                match narwhal_pure_core::mesh_split::curtain(&ps, dir, reach) {
+                    Some(m) => cutters.push((id, m)),
+                    None => {
+                        let name = self.label_of(id);
+                        return self.curve_tool_end(
+                            format!("{SPLIT}: '{name}' runs along the CPlane Z; nothing changed"),
+                            false,
+                        );
+                    }
+                }
             }
         }
         let mut remove = Vec::new();
@@ -440,9 +488,47 @@ mod tests {
         );
     }
 
+    /// A polyline cutter is extruded along the CPlane Z: an L-shaped polyline above a
+    /// 3x3 mesh plane cuts off its corner exactly (the corner piece is 1 x 1.5); a curved
+    /// cutter is refused by name and changes nothing.
+    #[test]
+    fn mesh_split_by_a_polyline_along_the_cplane_z() {
+        let mut a = app();
+        typed(&mut a, "MeshPlane\nXCount=3\nYCount=3\n0,0,0\n3,3,0\n");
+        typed(&mut a, "Polyline\n-1,1.5,7\n1,1.5,7\n1,-1,7\n\n");
+        typed(&mut a, "Circle\n1.5,1.5,4\n1\n");
+        let (n, before) = (a.scene.doc.objects.len(), undos(&a));
+        assert_eq!(n, 3, "{}", said(&a));
+        let area0 = {
+            let m = meshes(&a);
+            narwhal_pure_core::mesh_split::area(&m[0].0, &m[0].1)
+        };
+        a.scene.selected = vec![0];
+        typed(&mut a, "MeshSplit\n");
+        a.scene.selected = vec![2];
+        typed(&mut a, "\n");
+        assert!(
+            said(&a).contains("cutting with curved curves is not implemented yet"),
+            "{}",
+            said(&a)
+        );
+        assert_eq!((a.scene.doc.objects.len(), undos(&a)), (n, before));
+        a.scene.selected = vec![1];
+        typed(&mut a, "\n");
+        assert!(said(&a).contains("split into 2 pieces"), "{}", said(&a));
+        assert_eq!((a.scene.doc.objects.len(), undos(&a)), (n + 1, before + 1));
+        let mut areas: Vec<f64> = meshes(&a)
+            .iter()
+            .map(|(v, t)| narwhal_pure_core::mesh_split::area(v, t))
+            .collect();
+        areas.sort_by(f64::total_cmp);
+        assert!((areas[0] - 1.5).abs() < 1e-9, "{areas:?}");
+        assert!((areas[0] + areas[1] - area0).abs() < 1e-9, "{areas:?}");
+    }
+
     /// A mesh plane split by a thin mesh box standing across it (two cutting walls):
     /// three pieces, areas summing to the original, ONE Undo step that restores it; a
-    /// cutter that misses changes nothing and records nothing; a curve cutter is refused.
+    /// cutter that misses changes nothing and records nothing.
     #[test]
     fn mesh_split_plane_by_box() {
         let mut a = app();
@@ -457,10 +543,6 @@ mod tests {
         a.scene.selected = vec![0];
         typed(&mut a, "MeshSplit\n");
         assert_eq!(a.prompt(), "Select cutting objects. Press Enter when done:");
-        a.scene.selected = vec![3];
-        typed(&mut a, "\n");
-        assert!(said(&a)
-            .contains("cutting with curves (projected along the view) is not implemented yet"));
         // Misses: no change, no Undo record.
         a.scene.selected = vec![2];
         typed(&mut a, "\n");

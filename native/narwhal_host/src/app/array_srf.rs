@@ -58,8 +58,9 @@ impl App {
         quiet()
     }
 
-    /// The curve on the surface, then the surface.
-    pub(super) fn array_srf_pick(&mut self, id: hd::Id) -> Changed {
+    /// The curve on the surface (`reversed`: picked nearer its end, so the copies start
+    /// there), then the surface.
+    pub(super) fn array_srf_pick(&mut self, id: hd::Id, reversed: bool) -> Changed {
         let g = self.geometry_of(id);
         let s = self.xf();
         if s.step == Step::SrfCurve {
@@ -68,7 +69,7 @@ impl App {
                 _ => return self.curve_tool_say(format!("{NAME}: pick a curve"), false),
             }
             s.set.retain(|k| *k != id);
-            s.path = Some((id, false));
+            s.path = Some((id, reversed));
             s.step = Step::SrfSurface;
         } else {
             match g {
@@ -108,7 +109,7 @@ impl App {
         let s = self.xf();
         let (ids, path, surface, base, reference) =
             (s.set.clone(), s.path, s.surface, s.base, s.reference);
-        let (Some((path, _)), Some(surface), Some(base), Some(reference)) =
+        let (Some((path, reversed)), Some(surface), Some(base), Some(reference)) =
             (path, surface, base, reference)
         else {
             return quiet();
@@ -133,8 +134,9 @@ impl App {
             return end(self, "the curve has no length".into());
         };
         let from = acs::source_frame(base, reference, z).expect("checked at the pick");
-        // The face nearest the curve's start.
-        let start = curve.point(curve.domain().0);
+        // The face nearest the curve's start (its end when reversed).
+        let (t0, t1) = curve.domain();
+        let start = curve.point(if reversed { t1 } else { t0 });
         let distance_to = |f: &crate::document::Face| {
             let n = &f.surface;
             narwhal_pure_core::nearest::closest_on_nurbs_surface(
@@ -161,7 +163,7 @@ impl App {
             knots: [&n.knots[0], &n.knots[1]],
             cvs: &n.cvs,
         };
-        let ms = match acs::placements(&curve, &lengths, &srf, from, tol) {
+        let ms = match acs::placements(&curve, &lengths, reversed, &srf, from, tol) {
             Ok((_, ms)) => ms,
             Err(acs::Refused::OffSurface { at, distance }) => {
                 let at = at.map(shown).join(",");
@@ -323,6 +325,41 @@ mod tests {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    /// A path clicked nearer its end starts there: the copies run from x = 7 back.
+    #[test]
+    fn a_path_clicked_near_its_end_starts_there() {
+        for (pick, want) in [
+            (6.5, [7.0, 5.5, 4.0, 2.5, 1.0]),
+            (1.5, [1.0, 2.5, 4.0, 5.5, 7.0]),
+        ] {
+            let mut a = app();
+            typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+            typed(&mut a, "Line\n1,1,0\n7,1,0\n");
+            typed(&mut a, "Point\n0,0,0\n");
+            let srf = a.scene.doc.objects[0].id_string();
+            a.scene.selected = vec![2];
+            a.sync();
+            typed(&mut a, "ArrayCrvOnSrf\n0,0,0\n1,0,0\n");
+            let (x, y) = crate::snap::project(a.scene.camera(), [pick, 1.0, 0.0]).unwrap();
+            a.xf_path_click(1, x, y);
+            typed(&mut a, &format!("{srf}\nDistance\n1.5\n"));
+            assert!(
+                said(&a).ends_with("5 copies along the curve on the surface"),
+                "{}",
+                said(&a)
+            );
+            let xs: Vec<f64> = (3..8)
+                .map(|k| match a.scene.doc.objects[k].geometry {
+                    Geometry::Point(p) => p[0],
+                    ref g => panic!("{g:?}"),
+                })
+                .collect();
+            for (x, w) in xs.iter().zip(want) {
+                assert!((x - w).abs() < 1e-12, "{pick}: {xs:?}");
+            }
+        }
     }
 
     /// Acceptance 2 and 3: Distance on a line on a plane spaces the copies exactly; a

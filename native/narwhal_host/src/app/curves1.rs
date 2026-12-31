@@ -3046,7 +3046,7 @@ impl App {
                 self.curve_tool_say("AlignProfiles: SubCrv is not implemented yet".into(), false)
             }
             (Kind::EndBulge, _) => {
-                if let Err(e) = r.end_bulge.set(value) {
+                if let Err(e) = r.end_bulge.set(opt, value) {
                     return self.curve_tool_say(format!("EndBulge: {e}"), false);
                 }
                 self.ask_curve_tool();

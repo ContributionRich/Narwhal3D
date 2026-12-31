@@ -75,10 +75,12 @@ pub fn source_frame(base: P3, reference: P3, z: P3) -> Option<Frame> {
 }
 
 /// The station frames (absolute) on `curve` at arc `lengths`, and the matrices carrying
-/// `from` to each.
+/// `from` to each. `reversed` measures the lengths from the curve's end and runs the
+/// copies toward its start (the path was picked nearer its end).
 pub fn placements(
     curve: &Nurbs<'_>,
     lengths: &[f64],
+    reversed: bool,
     surface: &Surface<'_>,
     from: Frame,
     tol: f64,
@@ -97,6 +99,7 @@ pub fn placements(
     .ok_or(Refused::BadSurface)?;
     let mut frames = Vec::with_capacity(lengths.len());
     for &s in lengths {
+        let s = if reversed { total - s } else { s };
         let t = if s <= 0.0 {
             t0
         } else if s >= total {
@@ -105,6 +108,7 @@ pub fn placements(
             table.param_at(curve, s, ltol).ok_or(Refused::NoLength)?
         };
         let [p, d] = curve.point_and_tangent(t);
+        let d = if reversed { [-d[0], -d[1], -d[2]] } else { d };
         let tangent = unit(d).ok_or(Refused::NoTangent)?;
         let near = crate::nearest::closest_on_nurbs_surface(
             surface.order,
@@ -190,7 +194,7 @@ mod tests {
         assert!((total - 4.0 * std::f64::consts::PI).abs() < 1e-9);
         let lengths = station_lengths(total, true, Some(4), None).unwrap();
         let from = source_frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-        let (frames, ms) = placements(&curve, &lengths, &srf, from, 1e-6).unwrap();
+        let (frames, ms) = placements(&curve, &lengths, false, &srf, from, 1e-6).unwrap();
         assert_eq!(frames.len(), 4);
         for (k, f) in frames.iter().enumerate() {
             let a = std::f64::consts::FRAC_PI_2 * k as f64;
@@ -235,7 +239,7 @@ mod tests {
             .total();
         let lengths = station_lengths(total, true, Some(3), None).unwrap();
         let from = source_frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-        let (frames, _) = placements(&curve, &lengths, &srf, from, 1e-6).unwrap();
+        let (frames, _) = placements(&curve, &lengths, false, &srf, from, 1e-6).unwrap();
         for (k, f) in frames.iter().enumerate() {
             let a = 2.0 * std::f64::consts::PI / 3.0 * k as f64;
             assert!(
@@ -244,6 +248,33 @@ mod tests {
                 f[0]
             );
         }
+    }
+
+    /// Picked nearer its end, the path runs from the end: the first copy is at the end
+    /// and its X points back along the curve.
+    #[test]
+    fn reversed_starts_at_the_end_and_runs_back() {
+        let cvs: Vec<f64> = [[0., 0.], [0., 10.], [10., 0.], [10., 10.]]
+            .iter()
+            .flat_map(|[x, y]| [*x, *y, 0.0, 1.0])
+            .collect();
+        let k = [0.0, 1.0];
+        let srf = Surface {
+            order: [2, 2],
+            count: [2, 2],
+            knots: [&k, &k],
+            cvs: &cvs,
+        };
+        let line = [1.0, 1.0, 0.0, 1.0, 7.0, 1.0, 0.0, 1.0];
+        let curve = Nurbs::new(2, &k, &line, true).unwrap();
+        let lengths = station_lengths(6.0, false, None, Some(2.0)).unwrap();
+        let from = source_frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        let (f, _) = placements(&curve, &lengths, true, &srf, from, 1e-6).unwrap();
+        let xs: Vec<f64> = f.iter().map(|fr| fr[0][0]).collect();
+        for (x, w) in xs.iter().zip([7.0, 5.0, 3.0, 1.0]) {
+            assert!((x - w).abs() < 1e-12, "{xs:?}");
+        }
+        assert!(f.iter().all(|fr| (fr[1][0] + 1.0).abs() < 1e-12), "{f:?}");
     }
 
     /// Acceptance 2: Distance mode on a line on a plane spaces copies exactly d.
@@ -265,7 +296,7 @@ mod tests {
         let curve = Nurbs::new(2, &lk, &line, true).unwrap();
         let lengths = station_lengths(65f64.sqrt(), false, None, Some(1.5)).unwrap();
         let from = source_frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-        let (f, _) = placements(&curve, &lengths, &srf, from, 1e-6).unwrap();
+        let (f, _) = placements(&curve, &lengths, false, &srf, from, 1e-6).unwrap();
         assert_eq!(f.len(), 6);
         for w in f.windows(2) {
             let d =
@@ -287,7 +318,7 @@ mod tests {
         let c = circle(2.5, 1.0);
         let curve = Nurbs::new(3, &CK, &c, true).unwrap();
         let from = source_frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-        match placements(&curve, &[0.0, 1.0], &srf, from, 1e-6) {
+        match placements(&curve, &[0.0, 1.0], false, &srf, from, 1e-6) {
             Err(Refused::OffSurface { distance, .. }) => assert!((distance - 0.5).abs() < 1e-9),
             r => panic!("{r:?}"),
         }

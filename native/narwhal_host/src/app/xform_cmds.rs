@@ -494,7 +494,7 @@ impl App {
                 return self.curve_tool_cancel();
             }
             return match self.object_named(text) {
-                Some((_, id)) => self.array_srf_pick(id),
+                Some((_, id)) => self.array_srf_pick(id, false),
                 None => self.curve_tool_say(format!("No object named '{text}'"), false),
             };
         }
@@ -675,15 +675,23 @@ impl App {
         if s.step == Step::OrientCurve {
             return self.orient_curve(id);
         }
-        if matches!(s.step, Step::SrfCurve | Step::SrfSurface) {
-            return self.array_srf_pick(id);
+        let surface_step = s.step == Step::SrfSurface;
+        let curve_step = s.step == Step::SrfCurve;
+        if surface_step {
+            return self.array_srf_pick(id, false);
         }
         let (flow, name) = (s.kind == Kind::Flow, s.kind.name());
         let not_curve = format!("{name}: pick a curve");
         let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
+            if curve_step {
+                return self.array_srf_pick(id, false);
+            }
             return self.curve_tool_say(not_curve, false);
         };
         let Some(n) = super::nurbs(&c) else {
+            if curve_step {
+                return self.array_srf_pick(id, false);
+            }
             return self.curve_tool_say(not_curve, false);
         };
         let (t0, t1) = n.domain();
@@ -697,6 +705,9 @@ impl App {
             }
             None => false,
         };
+        if curve_step {
+            return self.array_srf_pick(id, reversed);
+        }
         if flow {
             return self.flow_curve(id, reversed);
         }

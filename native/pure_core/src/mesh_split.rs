@@ -157,6 +157,44 @@ fn find(parent: &mut [usize], i: usize) -> usize {
     r
 }
 
+/// A polyline cutter projected along `dir`: the exact planar wall swept by each segment
+/// through `half` either side of the polyline (two triangles a segment), so a mesh within
+/// that reach is cut exactly along the polyline's projection. None: `dir` has no length,
+/// or a segment runs along it (its wall has no width).
+pub fn curtain(points: &[P3], dir: P3, half: f64) -> Option<(Vec<P3>, Vec<Tri>)> {
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if len.is_nan() || len <= 0.0 || points.len() < 2 {
+        return None;
+    }
+    let d = [
+        dir[0] / len * half,
+        dir[1] / len * half,
+        dir[2] / len * half,
+    ];
+    let mut v = Vec::with_capacity(2 * points.len());
+    for p in points {
+        v.push([p[0] - d[0], p[1] - d[1], p[2] - d[2]]);
+        v.push([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+    }
+    let mut t = Vec::with_capacity(2 * points.len());
+    for (i, w) in points.windows(2).enumerate() {
+        let e = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
+        let c = [
+            e[1] * d[2] - e[2] * d[1],
+            e[2] * d[0] - e[0] * d[2],
+            e[0] * d[1] - e[1] * d[0],
+        ];
+        let el = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
+        if (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() <= 1e-12 * el * half {
+            return None;
+        }
+        let k = 2 * i as u32;
+        t.push([k, k + 2, k + 3]);
+        t.push([k, k + 3, k + 1]);
+    }
+    Some((v, t))
+}
+
 /// The pieces of mesh (`v`, `tris`) cut by the cutter meshes, or None when they do not
 /// separate it (the cutters miss, or only nick it).
 pub fn split(v: &[P3], tris: &[Tri], cutters: &[(Vec<P3>, Vec<Tri>)]) -> Option<Vec<Piece>> {
