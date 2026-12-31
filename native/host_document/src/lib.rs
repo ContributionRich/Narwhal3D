@@ -31,6 +31,7 @@ pub mod dxf;
 pub mod dxf_import;
 mod ffi;
 mod fragment;
+mod special;
 pub use fragment::FragmentTables;
 mod history;
 mod history_memory;

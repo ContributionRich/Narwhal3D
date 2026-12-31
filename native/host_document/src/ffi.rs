@@ -438,6 +438,15 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_special_make(
+            kind: u32,
+            base: *const u8,
+            nb: usize,
+            rec: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_polycurve_leaves(
             bytes: *const u8,
             n: usize,
@@ -1037,6 +1046,15 @@ mod imp {
     pub fn display(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_display(bytes.as_ptr(), bytes.len()))
     }
+    pub fn special_make(kind: u32, base: &[u8], rec: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_special_make(
+            kind,
+            base.as_ptr(),
+            base.len(),
+            rec.as_ptr(),
+            rec.len()
+        ))
+    }
     pub fn polycurve_leaves(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_polycurve_leaves(bytes.as_ptr(), bytes.len()))
     }
@@ -1438,6 +1456,9 @@ mod imp {
         no()
     }
     pub fn display(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn special_make(_: u32, _: &[u8], _: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn polycurve_leaves(_: &[u8]) -> Result<Vec<u8>, Error> {

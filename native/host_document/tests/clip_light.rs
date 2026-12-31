@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Clipping planes and lights: added as one Undo record, edited, moved, saved and
+//! reopened in .3dm and .narwhal with every field kept.
+mod common;
+use common::{require_opennurbs, Scratch};
+use narwhal_host_document::display::{
+    ClippingPlane, DisplayGeometry, Light, LIGHT_POINT, LIGHT_SPOT,
+};
+use narwhal_host_document::{Document, Id};
+
+fn plane() -> ClippingPlane {
+    ClippingPlane {
+        plane: [
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0],
+        ],
+        extents: [-4.0, 5.0, -2.0, 3.0],
+        enabled: true,
+        viewports: vec![Id([7; 16]), Id([9; 16])],
+    }
+}
+
+fn spot() -> Light {
+    Light {
+        style: LIGHT_SPOT,
+        on: true,
+        location: [1.0, 2.0, 10.0],
+        direction: [0.0, 0.0, -10.0],
+        length: [0.0; 3],
+        width: [0.0; 3],
+        spot_angle: 0.5,
+        color: [255, 200, 100, 255],
+        intensity: 0.75,
+        name: String::new(),
+    }
+}
+
+fn close(a: &[f64], b: &[f64]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+}
+
+fn same_plane(a: &ClippingPlane, b: &ClippingPlane) {
+    for k in 0..4 {
+        assert!(close(&a.plane[k], &b.plane[k]), "{a:?} vs {b:?}");
+    }
+    assert!(close(&a.extents, &b.extents), "{a:?} vs {b:?}");
+    assert_eq!(a.enabled, b.enabled);
+    assert_eq!(a.viewports, b.viewports);
+}
+
+fn same_light(a: &Light, b: &Light) {
+    assert_eq!(a.style, b.style);
+    assert_eq!(a.on, b.on);
+    assert!(close(&a.location, &b.location), "{a:?} vs {b:?}");
+    assert!(close(&a.direction, &b.direction), "{a:?} vs {b:?}");
+    assert!((a.spot_angle - b.spot_angle).abs() < 1e-9);
+    assert_eq!(a.color, b.color);
+    assert!((a.intensity - b.intensity).abs() < 1e-9);
+}
+
+fn made() -> (Document, Id, Id, Id) {
+    let mut doc = Document::new().unwrap();
+    let doc_layer = doc.current_layer();
+    let mut t = doc.begin("ClippingPlane");
+    let c = t.add_clipping_plane(&plane(), doc_layer).unwrap();
+    assert!(t.commit());
+    let mut t = doc.begin("Spotlight");
+    let s = t.add_light(&spot(), doc_layer).unwrap();
+    assert!(t.commit());
+    let mut t = doc.begin("PointLight");
+    let p = t
+        .add_light(
+            &Light {
+                style: LIGHT_POINT,
+                on: false,
+                location: [-3.0, 0.0, 4.0],
+                ..spot()
+            },
+            doc_layer,
+        )
+        .unwrap();
+    assert!(t.commit());
+    (doc, c, s, p)
+}
+
+#[test]
+fn made_objects_read_back_exactly() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (doc, c, s, p) = made();
+    assert_eq!(
+        doc.object(c).unwrap().geometry.class,
+        "ON_ClippingPlaneSurface"
+    );
+    assert_eq!(doc.object(s).unwrap().geometry.class, "ON_Light");
+    same_plane(&doc.clipping_plane(c).unwrap(), &plane());
+    same_light(&doc.light(s).unwrap(), &spot());
+    assert!(!doc.light(p).unwrap().on);
+    assert_eq!(doc.light(p).unwrap().style, LIGHT_POINT);
+    assert!(doc.light(c).is_none() && doc.clipping_plane(s).is_none());
+    // The visible side is opposite the normal (openNURBS ON_ClippingPlaneInfo).
+    let cp = doc.clipping_plane(c).unwrap();
+    assert!(cp.clips([0.0, 0.0, 0.0])); // y = 0 < 2: the normal (-y) side
+    assert!(!cp.clips([0.0, 5.0, 0.0]));
+}
+
+#[test]
+fn round_trip_3dm_and_narwhal() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (mut doc, c, s, p) = made();
+    let dir = Scratch::new("cliplight");
+    for name in ["a.3dm", "a.narwhal"] {
+        let path = dir.file(name);
+        if name.ends_with("3dm") {
+            doc.save_3dm(&path).unwrap();
+        } else {
+            doc.save_narwhal(&path).unwrap();
+        }
+        let back = if name.ends_with("3dm") {
+            Document::open_3dm(&path).unwrap()
+        } else {
+            Document::open_narwhal(&path).unwrap()
+        };
+        same_plane(&back.clipping_plane(c).expect(name), &plane());
+        same_light(&back.light(s).expect(name), &spot());
+        assert!(!back.light(p).expect(name).on, "{name}");
+        assert_eq!(back.clipping_planes().len(), 1, "{name}");
+        assert_eq!(back.lights().len(), 2, "{name}");
+        // Saved again unchanged (kept objects), the light table still holds them.
+        let again = dir.file(&format!("again-{name}"));
+        let mut back = back;
+        if name.ends_with("3dm") {
+            back.save_3dm(&again).unwrap();
+            assert_eq!(Document::open_3dm(&again).unwrap().lights().len(), 2);
+        } else {
+            back.save_narwhal(&again).unwrap();
+            assert_eq!(Document::open_narwhal(&again).unwrap().lights().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn edits_moves_and_undo() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (mut doc, c, s, _) = made();
+    // Disable: one Undo record.
+    let mut off = doc.clipping_plane(c).unwrap();
+    off.enabled = false;
+    let o = doc.object_with_clipping_plane(c, &off).unwrap();
+    let mut t = doc.begin("DisableClippingPlane");
+    t.replace_object(o).unwrap();
+    assert!(t.commit());
+    assert!(!doc.clipping_plane(c).unwrap().enabled);
+    doc.undo().unwrap();
+    assert!(doc.clipping_plane(c).unwrap().enabled);
+    // A move carries the plane and the light.
+    let m = [
+        1.0, 0.0, 0.0, 10.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let moved = doc.transformed_object(c, &m).unwrap();
+    let ml = doc.transformed_object(s, &m).unwrap();
+    let mut t = doc.begin("Move");
+    t.replace_object(moved).unwrap();
+    t.replace_object(ml).unwrap();
+    assert!(t.commit());
+    assert!(close(
+        &doc.clipping_plane(c).unwrap().plane[0],
+        &[11.0, 2.0, 3.0]
+    ));
+    assert!(close(&doc.light(s).unwrap().location, &[11.0, 2.0, 10.0]));
+    doc.undo().unwrap();
+    assert!(close(&doc.light(s).unwrap().location, &[1.0, 2.0, 10.0]));
+    // Undo of the add removes it.
+    doc.undo().unwrap();
+    doc.undo().unwrap();
+    doc.undo().unwrap();
+    assert!(doc.clipping_planes().is_empty() && doc.lights().is_empty());
+    assert!(matches!(
+        narwhal_host_document::display::decode(
+            &narwhal_host_document::display::light_archive(&spot(), None).unwrap()
+        )
+        .unwrap(),
+        DisplayGeometry::Light(_)
+    ));
+}
+
+#[test]
+fn what_names_them() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (doc, c, s, p) = made();
+    assert_eq!(doc.what(c).unwrap().type_name, "clipping plane");
+    assert_eq!(doc.what(s).unwrap().type_name, "spot light");
+    assert_eq!(doc.what(p).unwrap().type_name, "point light");
+}

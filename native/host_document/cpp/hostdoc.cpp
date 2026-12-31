@@ -372,7 +372,11 @@ void take_layer(In& in, ON_Layer& l) {
 
 const ON_ModelGeometryComponent* geometry_component(const ONX_Model& m, const ON_UUID& id) {
     const ON_ModelGeometryComponent& c = m.ModelGeometryComponentFromId(id);
-    return c.IsEmpty() || c.Geometry(nullptr) == nullptr ? nullptr : &c;
+    if (!c.IsEmpty() && c.Geometry(nullptr) != nullptr) return &c;
+    // Lights are geometry components of the light table (ON_ModelComponent::Type::RenderLight).
+    const auto* l = ON_ModelGeometryComponent::Cast(
+        m.ComponentFromId(ON_ModelComponent::Type::RenderLight, id).ModelComponent());
+    return l == nullptr || l->Geometry(nullptr) == nullptr ? nullptr : l;
 }
 
 // The document as the host sees it: NHD1 | units | layers | objects.
@@ -389,18 +393,21 @@ Bytes export_model(const ONX_Model& m) {
         if (const ON_Layer* l = ON_Layer::Cast(c)) { put_layer(layers, *l); ++nl; }
     o.u32(nl); o.bytes(layers.b.data(), layers.b.size());
     Out objects; uint32_t no = 0;
-    ONX_ModelComponentIterator gi(m, ON_ModelComponent::Type::ModelGeometry);
-    for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) {
-        const auto* g = ON_ModelGeometryComponent::Cast(c);
-        const ON_Geometry* geom = g ? g->Geometry(nullptr) : nullptr;
-        const ON_3dmObjectAttributes* a = g ? g->Attributes(nullptr) : nullptr;
-        if (!geom || !a) continue;
-        objects.id(a->m_uuid);
-        objects.str(ON_wString(geom->ClassId()->ClassName()));
-        put_attributes(objects, *a, m);
-        put_strings(objects, *geom);
-        put_instance(objects, *geom);
-        ++no;
+    // Model geometry, then the light table (lights are objects of the document too).
+    for (const ON_ModelComponent::Type table : {ON_ModelComponent::Type::ModelGeometry, ON_ModelComponent::Type::RenderLight}) {
+        ONX_ModelComponentIterator gi(m, table);
+        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) {
+            const auto* g = ON_ModelGeometryComponent::Cast(c);
+            const ON_Geometry* geom = g ? g->Geometry(nullptr) : nullptr;
+            const ON_3dmObjectAttributes* a = g ? g->Attributes(nullptr) : nullptr;
+            if (!geom || !a) continue;
+            objects.id(a->m_uuid);
+            objects.str(ON_wString(geom->ClassId()->ClassName()));
+            put_attributes(objects, *a, m);
+            put_strings(objects, *geom);
+            put_instance(objects, *geom);
+            ++no;
+        }
     }
     o.u32(no); o.bytes(objects.b.data(), objects.b.size());
     // the file's current layer (nil when the file names none)
@@ -2060,12 +2067,14 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
         // Every object is re-added in the plan's (the document's) order: an edited object
         // keeps its place. Kept objects are the very source objects (not copies), borrowed.
         auto key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };
-        std::vector<ON_UUID> all;
-        ONX_ModelComponentIterator gi(fresh, ON_ModelComponent::Type::ModelGeometry);
-        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) all.push_back(c->Id());
-        for (const auto& id : all) {
-            ON_ModelComponentReference ref = fresh.RemoveModelComponent(ON_ModelComponent::Type::ModelGeometry, id);
-            if (kept.count(id)) held.emplace(key(id), ref);
+        for (const ON_ModelComponent::Type table : {ON_ModelComponent::Type::ModelGeometry, ON_ModelComponent::Type::RenderLight}) {
+            std::vector<ON_UUID> all;
+            ONX_ModelComponentIterator gi(fresh, table);
+            for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) all.push_back(c->Id());
+            for (const auto& id : all) {
+                ON_ModelComponentReference ref = fresh.RemoveModelComponent(table, id);
+                if (kept.count(id)) held.emplace(key(id), ref);
+            }
         }
         for (auto& a : adds) {
             ON_ModelComponentReference ref;

@@ -34,12 +34,15 @@ pub(super) const NAMES: &[&str] = &[
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
 pub(super) fn is_step(name: &str) -> bool {
-    NAMES.contains(&name)
+    NAMES.contains(&name) || super::cliplight::STEPPED.contains(&name)
 }
 
 /// Objects come first, a preselection too.
 pub(super) fn takes_objects(name: &str) -> bool {
-    matches!(name, "ArraySrf" | "Bounce" | "ApplyCrv")
+    matches!(
+        name,
+        "ArraySrf" | "Bounce" | "ApplyCrv" | "DisableClippingPlane"
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +74,9 @@ pub(super) enum Ask {
     /// RevolvedHole: the face of a solid, then points on it.
     Face,
     Hole,
+    /// `cliplight`: its point steps, numbered, and a spotlight pick.
+    Special(u8),
+    Light,
 }
 
 #[derive(Clone, Debug)]
@@ -84,7 +90,7 @@ pub(super) struct State {
     start: P3,
     curve: Option<(String, NurbsCurve)>,
     at_start: bool,
-    points: Vec<P3>,
+    pub(super) points: Vec<P3>,
     from: P3,
     edge: Option<super::crv_match::Edge>,
     /// RevolvedHole: the profile, and the solid with the picked face.
@@ -128,8 +134,13 @@ enum Close {
 }
 
 /// Sticky options between runs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Sticky {
+    /// ClippingPlane Viewports=; SetSpotlightToView NewSpotlight (`cliplight`).
+    pub(super) clip_views: super::cliplight::Views,
+    /// ClippingPlane 3Point, EdgeMidpoint, Vertical or Center (one run).
+    pub(super) clip_mode: super::cliplight::ClipMode,
+    pub(super) new_spot: bool,
     count_u: usize,
     count_v: usize,
     /// ArraySrf Mode=Isocurve (else UV) and the Preview step.
@@ -177,6 +188,9 @@ impl Default for Sticky {
             delete_profile: false,
             rail: Default::default(),
             ball: Default::default(),
+            clip_views: Default::default(),
+            clip_mode: Default::default(),
+            new_spot: false,
         }
     }
 }
@@ -203,6 +217,9 @@ fn py_g(v: f64) -> String {
 
 /// The first step after the objects (`takes_objects`) or at the start (the others).
 pub(super) fn first_ask(name: &str) -> Ask {
+    if super::cliplight::STEPPED.contains(&name) {
+        return super::cliplight::first_ask(name);
+    }
     match name {
         "ArraySrf" => Ask::Base,
         "Bounce" => Ask::Start,
@@ -213,6 +230,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
 
 pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
     match name {
+        "DisableClippingPlane" => super::cliplight::objects_prompt(),
         "ArraySrf" => "Select objects to array on the surface. Press Enter when done".into(),
         "ApplyCrv" => {
             "Select curves and points on the world XY plane to apply. Press Enter when done".into()
@@ -227,6 +245,9 @@ pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
 }
 
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
+    if super::cliplight::STEPPED.contains(&name) {
+        return super::cliplight::prompt(name, st, s);
+    }
     let move_opts = || format!("( End={}  Copy={} )", yes(s.end_only), yes(s.copy));
     match st.ask {
         Ask::Base => format!(
@@ -330,12 +351,15 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         ),
         Ask::From => format!("Point to move from {}", move_opts()),
         Ask::To => format!("Point to move to {}", move_opts()),
+        Ask::Special(_) | Ask::Light => String::new(),
     }
 }
 
 pub(super) fn kind(ask: &Ask) -> StepKind {
     match ask {
-        Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face => StepKind::Objects,
+        Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face | Ask::Light => {
+            StepKind::Objects
+        }
         Ask::CountU | Ask::CountV => StepKind::Number,
         Ask::Preview => StepKind::Name,
         _ => StepKind::Point,
@@ -352,6 +376,9 @@ fn split_option(word: &str) -> (&str, Option<&str>) {
 
 /// An option word of `name`'s current step: `Ok(true)` handled, `Ok(false)` not an option.
 pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Result<bool, String> {
+    if super::cliplight::STEPPED.contains(&name) {
+        return super::cliplight::option(name, ask, word, s);
+    }
     let (key, value) = split_option(word);
     let is = |k: &str| key.eq_ignore_ascii_case(k);
     let not_yet = |k: &str| Err(format!("{name}: {k} is not implemented yet"));
@@ -519,6 +546,16 @@ impl App {
             return Changed::default();
         };
         let ask = st.ask.clone();
+        if super::cliplight::STEPPED.contains(&name) {
+            let hook = if word.is_empty() {
+                self.cliplight_enter()
+            } else {
+                self.cliplight_input(word)
+            };
+            if let Some(c) = hook {
+                return c;
+            }
+        }
         if !word.is_empty() {
             match option(name, &ask, word, &mut self.shapec_sticky.step) {
                 Ok(true) => return self.step_say(String::new()),
@@ -605,7 +642,7 @@ impl App {
                     None => format!("{name}: no point to undo"),
                 })
             }
-            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face => {
+            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face | Ask::Light => {
                 if word.is_empty() {
                     return self.shapec_end(format!("{name} cancelled"), false);
                 }
@@ -656,7 +693,7 @@ impl App {
             return Changed::default();
         };
         match ask {
-            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf => {
+            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Light => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
                 };
@@ -704,6 +741,9 @@ impl App {
     fn step_object(&mut self, id: String, near: Option<P3>) -> Changed {
         let (name, st) = self.step_state().expect("running");
         let ask = st.ask.clone();
+        if ask == Ask::Light {
+            return self.cliplight_light(id);
+        }
         if ask == Ask::EdgeSrf {
             return self.orient_edge_surface(id, near);
         }
@@ -912,6 +952,7 @@ impl App {
                 }
             }
             Ask::To => return self.move_crv_run(p),
+            Ask::Special(_) => return self.cliplight_point(p),
             Ask::EdgePt => {
                 st.points.push(p);
                 if !self.shapec_sticky.step.orient_copy {
@@ -1089,7 +1130,7 @@ impl App {
         for n in &names {
             faces.extend(self.step_faces(CMD, n)?);
         }
-        let s = self.shapec_sticky.step;
+        let s = self.shapec_sticky.step.clone();
         let d = [
             toward[0] - start[0],
             toward[1] - start[1],
@@ -1160,7 +1201,7 @@ impl App {
         const CMD: &str = "MoveCrv";
         let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
         let (id, c) = st.curve.clone().ok_or("no curve")?;
-        let s = self.shapec_sticky.step;
+        let s = self.shapec_sticky.step.clone();
         let delta = [to[0] - st.from[0], to[1] - st.from[1], to[2] - st.from[2]];
         let out =
             sg::move_segment(&c, st.from, delta, s.end_only).map_err(|e| format!("{CMD}: {e}"))?;
@@ -1236,7 +1277,7 @@ impl App {
             return Err(format!("{CMD}: no point on the edge was picked"));
         }
         let face = self.step_faces(CMD, &sid)?.remove(0);
-        let s = self.shapec_sticky.step;
+        let s = self.shapec_sticky.step.clone();
         let cplane = self.scene.camera().cplane;
         let maps = super::crv_match::orient_to_edge(
             &c,

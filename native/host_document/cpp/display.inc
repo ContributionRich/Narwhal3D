@@ -5,7 +5,7 @@
 // the renderer samples these for display only.
 namespace {
 
-enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7, D_HATCH = 8 };
+enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7, D_HATCH = 8, D_CLIPPING_PLANE = 9, D_LIGHT = 10 };
 // Annotation kinds in a D_ANNOTATION record.
 enum AnnotationKind : uint8_t { A_TEXT = 1, A_LEADER = 2, A_LINEAR_DIMENSION = 3, A_OTHER_DIMENSION = 4, A_TEXT_DOT = 5 };
 
@@ -81,10 +81,108 @@ void put_annotation(Out& o, uint8_t kind, const ON_wString& text, const ON_Plane
     for (int i = 0; i < points.Count(); ++i) { o.f64(points[i].x); o.f64(points[i].y); o.f64(points[i].z); }
 }
 
+// A clipping plane (ON_ClippingPlaneSurface): its plane (origin, x, y, z = normal), its
+// extents along x and y, whether it is enabled and the viewport ids it clips. openNURBS
+// (ON_ClippingPlaneInfo): a point is visible where the plane equation is <= 0, so the
+// side the normal points to is clipped away.
+
+void put_clipping_plane(Out& o, const ON_ClippingPlaneSurface& s) {
+    const ON_Plane& pl = s.m_clipping_plane.m_plane;
+    put_p3(o, pl.origin); put_p3(o, ON_3dPoint(pl.xaxis)); put_p3(o, ON_3dPoint(pl.yaxis)); put_p3(o, ON_3dPoint(pl.zaxis));
+    const ON_Interval u = s.Extents(0), v = s.Extents(1);
+    o.f64(u[0]); o.f64(u[1]); o.f64(v[0]); o.f64(v[1]);
+    o.u8(s.m_clipping_plane.m_bEnabled ? 1 : 0);
+    const ON_UuidList& ids = s.m_clipping_plane.m_viewport_ids;
+    o.u32(static_cast<uint32_t>(ids.Count()));
+    for (int i = 0; i < ids.Count(); ++i) o.id(ids.Array()[i]);
+}
+
+// A light: its style (ON::light_style), on/off, location, direction, length and width
+// (rectangular lights), spot angle (radians), diffuse colour, intensity and name.
+void put_light(Out& o, const ON_Light& l) {
+    o.u32(static_cast<uint32_t>(l.Style()));
+    o.u8(l.IsEnabled() ? 1 : 0);
+    put_p3(o, l.Location()); put_p3(o, ON_3dPoint(l.Direction()));
+    put_p3(o, ON_3dPoint(l.Length())); put_p3(o, ON_3dPoint(l.Width()));
+    o.f64(l.SpotAngleRadians());
+    o.color(l.Diffuse());
+    o.f64(l.Intensity());
+    o.str(l.LightName());
+}
+
+}  // namespace
+
+// A clipping plane or light archive from its display record (the D_CLIPPING_PLANE /
+// D_LIGHT payload, without the kind), applied onto `base` (an archive of the same class)
+// when one is given so fields the record does not carry are kept.
+extern "C" uint8_t* nhd_special_make(uint32_t kind, const uint8_t* base, size_t nb,
+                                     const uint8_t* rec, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{rec, n};
+        if (kind == D_CLIPPING_PLANE) {
+            std::unique_ptr<ON_ClippingPlaneSurface> s = nb
+                ? typed_from<ON_ClippingPlaneSurface>(Bytes(base, base + nb), "clipping plane")
+                : std::make_unique<ON_ClippingPlaneSurface>();
+            const ON_3dPoint origin = take_p3(in);
+            const ON_3dVector x(take_p3(in)), y(take_p3(in));
+            take_p3(in);  // the normal: x cross y
+            ON_Plane pl(origin, x, y);
+            if (!pl.IsValid()) throw std::runtime_error("the clipping plane is not a valid plane");
+            const double u0 = in.f64(), u1 = in.f64(), v0 = in.f64(), v1 = in.f64();
+            if (!(u1 > u0) || !(v1 > v0)) throw std::runtime_error("the clipping plane has no size");
+            s->m_plane = pl;
+            s->SetExtents(0, ON_Interval(u0, u1), true);
+            s->SetExtents(1, ON_Interval(v0, v1), true);
+            s->SetDomain(0, u0, u1); s->SetDomain(1, v0, v1);
+            s->m_clipping_plane.m_plane = pl;
+            s->m_clipping_plane.m_bEnabled = in.u8() != 0;
+            s->m_clipping_plane.m_viewport_ids.Empty();
+            const uint32_t k = in.u32();
+            for (uint32_t i = 0; i < k; ++i) s->m_clipping_plane.m_viewport_ids.AddUuid(in.id(), true);
+            if (in.at != n) throw std::runtime_error("clipping plane record has trailing bytes");
+            if (!s->IsValid()) throw std::runtime_error("the clipping plane is not valid");
+            r = give(archive_of(*s), size);
+        } else if (kind == D_LIGHT) {
+            std::unique_ptr<ON_Light> l = nb ? typed_from<ON_Light>(Bytes(base, base + nb), "light")
+                                             : std::make_unique<ON_Light>();
+            const uint32_t style = in.u32();
+            if (style != ON::world_directional_light && style != ON::world_point_light
+                && style != ON::world_spot_light && style != ON::world_rectangular_light
+                && style != ON::world_linear_light)
+                throw std::runtime_error("not implemented yet: a light of this style");
+            l->SetStyle(ON::LightStyle(style));
+            l->Enable(in.u8() != 0);
+            l->SetLocation(take_p3(in));
+            l->SetDirection(ON_3dVector(take_p3(in)));
+            l->SetLength(ON_3dVector(take_p3(in)));
+            l->SetWidth(ON_3dVector(take_p3(in)));
+            l->SetSpotAngleRadians(in.f64());
+            l->SetDiffuse(in.color());
+            l->SetIntensity(in.f64());
+            l->SetLightName(static_cast<const wchar_t*>(in.str()));
+            if (in.at != n) throw std::runtime_error("light record has trailing bytes");
+            if (!l->IsValid()) throw std::runtime_error("the light is not valid");
+            r = give(archive_of(*l), size);
+        } else {
+            throw std::runtime_error("unknown special object kind");
+        }
+    });
+    return r;
+}
+
+namespace {
+
 Bytes display_of(const ON_Geometry& g) {
     Out o;
     o.bytes("NHG1", 4);
-    if (const ON_Curve* c = ON_Curve::Cast(&g)) {
+    if (const ON_ClippingPlaneSurface* cp = ON_ClippingPlaneSurface::Cast(&g)) {
+        o.u32(D_CLIPPING_PLANE);
+        put_clipping_plane(o, *cp);
+    } else if (const ON_Light* light = ON_Light::Cast(&g)) {
+        o.u32(D_LIGHT);
+        put_light(o, *light);
+    } else if (const ON_Curve* c = ON_Curve::Cast(&g)) {
         o.u32(D_CURVE);
         if (!put_nurbs_curve(o, c, false)) throw std::runtime_error("the curve has no NURBS form");
     } else if (const ON_Brep* b = ON_Brep::Cast(&g)) {

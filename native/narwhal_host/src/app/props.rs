@@ -76,6 +76,47 @@ fn describe(o: &hd::Object) -> &'static str {
     }
 }
 
+/// A clipping plane's or a light's rows (what it is, whether it is on, where it is).
+fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<(String, String)>> {
+    let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+    let p3 = |p: [f64; 3]| {
+        p.map(|c| narwhal_command_core::text::format_num((c * 1e6).round() / 1e6))
+            .join(",")
+    };
+    let mut rows = vec![("Type".to_string(), w.type_name.to_string())];
+    if let Some(c) = d.clipping_plane(id) {
+        rows.push(("Enabled".into(), yes(c.enabled)));
+        rows.push(("Origin".into(), p3(c.plane[0])));
+        rows.push(("Normal".into(), p3(c.plane[3])));
+        let [x0, x1, y0, y1] = c.extents;
+        rows.push((
+            "Size".into(),
+            format!(
+                "{} x {}",
+                narwhal_command_core::text::format_num(x1 - x0),
+                narwhal_command_core::text::format_num(y1 - y0)
+            ),
+        ));
+        rows.push(("Viewports".into(), c.viewports.len().to_string()));
+        return Some(rows);
+    }
+    let l = d.light(id)?;
+    rows.push(("On".into(), yes(l.on)));
+    rows.push(("Location".into(), p3(l.location)));
+    rows.push(("Direction".into(), p3(l.direction)));
+    if l.style == hd::display::LIGHT_SPOT {
+        rows.push((
+            "Spot angle".into(),
+            narwhal_command_core::text::format_num(l.spot_angle.to_degrees()),
+        ));
+    }
+    rows.push((
+        "Intensity".into(),
+        narwhal_command_core::text::format_num(l.intensity),
+    ));
+    Some(rows)
+}
+
 /// Today's bridge.object_details(measure=False) rows for one object, from the exact
 /// kernel (the master, else the recipe's or the brep's exact shape; never the display
 /// mesh). Curves and points: not implemented yet beyond the What facts.
@@ -95,6 +136,9 @@ fn geometry_rows(
         "ON_InstanceRef" => "InstanceReference".to_string(),
         c => c.strip_prefix("ON_").unwrap_or(c).to_string(),
     };
+    if let Some(rows) = special_rows(d, id, w) {
+        return rows;
+    }
     match f.kind {
         1 => {
             let Some(c) = &f.curve else {
@@ -520,6 +564,7 @@ impl App {
         match field {
             PropField::Name => return self.property_command("SetObjectName").unwrap_or(quiet),
             PropField::Layer => return self.property_command("ChangeLayer").unwrap_or(quiet),
+            PropField::LightOn => return self.toggle_selected_lights(),
             _ => {}
         }
         let Some(a) = self.history.authority.as_ref() else {
@@ -730,6 +775,52 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert_eq!(attrs(&a).name, old);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A selected light's On row is clickable: each click turns it off or on, ONE Undo
+    /// step, and Rendered's lights follow; Undo puts it back.
+    #[test]
+    fn the_light_on_row_toggles_the_light() {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, "PointLight\n1,2,3\n");
+        typed(&mut a, "SelLight\n");
+        a.hud.chrome_state.dock_tab = DockTab::Properties;
+        a.sync();
+        let on = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            d.lights()[0].1.on
+        };
+        let undo = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let click_on = |a: &mut App| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&Target::Property(PropField::LightOn))
+                .expect("the light's On row");
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        assert_eq!(a.scene.selected.len(), 1, "SelLight selects it");
+        assert!(on(&a));
+        let u0 = undo(&a);
+        click_on(&mut a);
+        assert!(!on(&a), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(undo(&a), u0 + 1);
+        assert!(a.scene.doc.lights.is_empty(), "Rendered no longer uses it");
+        assert_eq!(a.scene.selected.len(), 1, "the light stays selected");
+        click_on(&mut a);
+        assert!(on(&a));
+        assert_eq!(undo(&a), u0 + 2);
+        assert_eq!(a.scene.doc.lights.len(), 1);
+        typed(&mut a, "Undo\n");
+        assert!(!on(&a));
     }
 
     /// The Display panel's controls change the panes: a mode button sets the active

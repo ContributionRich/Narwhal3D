@@ -440,3 +440,26 @@ fn panel_controls_light_up_under_the_pointer() {
     }
     assert!(seen >= 6, "{seen} controls checked");
 }
+
+/// A light's On geometry row is the one editable geometry row (the light on/off toggle);
+/// the others stay plain.
+#[test]
+fn a_lights_on_row_is_editable() {
+    let mut light = boxy();
+    light.geometry = vec![
+        ("Type".into(), "point light".into()),
+        ("On".into(), "yes".into()),
+        ("Location".into(), "1,2,3".into()),
+    ];
+    let rows = property_rows(&[light], &[]);
+    let field = |k: &str| {
+        rows.iter()
+            .find_map(|r| match r {
+                PropRow::Text { label, field, .. } if label == k => Some(*field),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(field("On"), Some(PropField::LightOn));
+    assert_eq!(field("Location"), None);
+}

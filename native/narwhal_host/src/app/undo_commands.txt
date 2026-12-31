@@ -375,6 +375,15 @@ exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf
 edit +Disc1;ShrinkTrimmedSrf
 edit +Disc1;ShrinkTrimmedSrfToEdge
 exact +Disc1;RefitTrim
+edit ClippingPlane;0,0,0;4,4,0
+edit ClippingPlane;0,0,0;4,4,0 >> +*;DisableClippingPlane
+view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlane
+edit PointLight;1,2,3
+edit DirectionalLight;0,0,10;0,0,0
+edit Spotlight;0,0,0;3;0,0,4
+view PointLight;1,2,3 >> SelLight
+view Spotlight;0,0,0;3;0,0,4 >> +*;SetViewToSpotlight
+edit Spotlight;0,0,0;3;0,0,4 >> +*;SetSpotlightToView
 exact ExtractSrf;@0,-2,3;
 exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1

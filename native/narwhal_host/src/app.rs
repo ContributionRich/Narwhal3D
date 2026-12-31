@@ -80,6 +80,7 @@ mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
 // FilletEdge FromTwoPoints (#1704).
+mod cliplight;
 mod face_split_merge;
 mod facecmds;
 mod fillet_srf_crv;
@@ -1380,6 +1381,16 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "FoldFace",
     "RefitTrim",
     "SolidPtOn",
+    // Clipping planes and lights (#1772-#1774, #1777, #1803-#1807): `cliplight`.
+    "ClippingPlane",
+    "DisableClippingPlane",
+    "SelClippingPlane",
+    "SelLight",
+    "PointLight",
+    "DirectionalLight",
+    "Spotlight",
+    "SetViewToSpotlight",
+    "SetSpotlightToView",
     "Group",
     "Ungroup",
     "Explode",
@@ -2191,6 +2202,15 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "foldface",
     "refittrim",
     "solidpton",
+    "clippingplane",
+    "disableclippingplane",
+    "selclippingplane",
+    "sellight",
+    "pointlight",
+    "directionallight",
+    "spotlight",
+    "setviewtospotlight",
+    "setspotlighttoview",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
