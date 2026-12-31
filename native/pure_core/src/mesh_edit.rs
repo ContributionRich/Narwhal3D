@@ -243,6 +243,38 @@ pub fn connected_piece(v: &[P3], faces: &[Face], start: usize) -> Vec<usize> {
     (0..faces.len()).filter(|&i| done[i]).collect()
 }
 
+/// ExtractMeshPart with `ExtractWholeDisjointParts=No` (MEASURED help: "extracts all mesh faces
+/// radiating out from the selected face to unwelded, non-manifold, or naked edges"): the faces
+/// reached from `start` across WELDED edges (both faces use the same two vertex indices).
+/// With `stop_non_manifold` (`ExtractToNonManifoldEdges=Yes`) an edge three or more faces
+/// share is not crossed either. Ascending face indices.
+pub fn welded_part(faces: &[Face], start: usize, stop_non_manifold: bool) -> Vec<usize> {
+    if start >= faces.len() {
+        return Vec::new();
+    }
+    let by_edge = edges(faces);
+    let mut done = vec![false; faces.len()];
+    let mut todo = vec![start];
+    done[start] = true;
+    while let Some(i) = todo.pop() {
+        let c = corners(&faces[i]);
+        for j in 0..c.len() {
+            let (a, b) = (c[j], c[(j + 1) % c.len()]);
+            let users = &by_edge[&[a.min(b), a.max(b)]];
+            if stop_non_manifold && users.len() > 2 {
+                continue;
+            }
+            for &k in users {
+                if !done[k] {
+                    done[k] = true;
+                    todo.push(k);
+                }
+            }
+        }
+    }
+    (0..faces.len()).filter(|&i| done[i]).collect()
+}
+
 /// The edges one face uses: the naked edges and the unwelded ones (DupMeshEdge `All`).
 pub fn naked_edges(faces: &[Face]) -> Vec<[u32; 2]> {
     edges(faces)
@@ -907,5 +939,28 @@ mod tests {
         assert_eq!(nearest_neighbour(&v, &f, 0), Some(2));
         assert_eq!(nearest_neighbour(&v, &f, 1), Some(3));
         assert_eq!(nearest_neighbour(&v, &[], 1), None);
+    }
+
+    #[test]
+    fn a_welded_part_stops_at_unwelded_and_optionally_non_manifold_edges() {
+        // 0 and 1 welded on [1, 2]; 2 touches 1 along an unwelded copy of [2, 3].
+        let v = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [2., 1., 0.],
+            [1., 1., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+        ];
+        let f: Vec<Face> = vec![[0, 1, 2, 2], [1, 3, 2, 2], [4, 5, 6, 6]];
+        assert_eq!(welded_part(&f, 0, false), [0, 1]);
+        assert_eq!(connected_piece(&v, &f, 0), [0, 1, 2]);
+        assert_eq!(welded_part(&f, 2, false), [2]);
+        // Three faces on edge [0, 1].
+        let f: Vec<Face> = vec![[0, 1, 2, 2], [1, 0, 3, 3], [0, 1, 4, 4]];
+        assert_eq!(welded_part(&f, 0, false), [0, 1, 2]);
+        assert_eq!(welded_part(&f, 0, true), [0]);
+        assert!(welded_part(&f, 9, false).is_empty());
     }
 }

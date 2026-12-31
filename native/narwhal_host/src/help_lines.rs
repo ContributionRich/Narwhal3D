@@ -124,7 +124,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ExtractMeshFacesByDraftAngle", "Separate mesh faces whose draft angle to a pull direction is in a range."),
     ("ExtractMeshFacesByEdgeLength", "Separate mesh faces with an edge shorter or longer than a length into a new mesh."),
     ("ExtractMeshFaces", "Separate picked mesh faces into a new mesh, or copy them (MakeCopy)."),
-    ("ExtractMeshPart", "Separate the disjoint piece of a mesh holding the picked face into its own mesh (DeleteInput=No keeps it in the source too)."),
+    ("ExtractMeshPart", "Separate the faces reached from the picked face up to unwelded edges (or the whole touching piece) into a new mesh; MakeCopy keeps them, BorderOnly makes lines of the outline."),
     ("ExtractNonManifoldMeshEdges", "Copy the mesh edges three or more faces share out as exact lines; the mesh is not changed."),
     ("ExtractPt", "Create a point object per control point of the selected curves, surfaces or meshes."),
     ("ExtractWireframe", "Create curves from the edges of selected surfaces or polysurfaces."),

@@ -13,6 +13,13 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SelBoundary:** select the objects inside a closed planar curve as seen in the active viewport (points, curves and meshes).
 - **ConvertDots:** turn text dots into points or text objects.
 - **Backspace deletes:** the Backspace key (the Mac "delete" key) deletes the selected objects like the Delete key when the command line is empty and no text field has focus; with text on the line it still edits the text (fixes #1764).
+- **Connected mesh faces:** ExtractConnectedMeshFaces and SelConnectedMeshFaces with AngleTolerance=0 take only the faces coplanar with the picked one (180 takes every connected face).
+- **Extract mesh faces as a copy:** ExtractDuplicateMeshFaces and ExtractMeshFacesByArea/AspectRatio/DraftAngle/EdgeLength gain MakeCopy; ExtractMeshPart and ExtractConnectedMeshFaces show MakeCopy (DeleteInput=No still works).
+- **Mesh face outlines:** ExtractMeshFacesByArea/AspectRatio/DraftAngle/EdgeLength and ExtractConnectedMeshFaces gain BorderOnly (polylines around the chosen faces; the mesh is kept), and ExtractMeshPart gains BorderOnly (line segments).
+- **ExtractMeshFacesByDraftAngle:** the angle is measured from the viewport camera direction (Enter at the direction prompt), not the CPlane Z; ViewDirection returns to it after two picked points.
+- **Extract mesh faces by picking:** ExtractConnectedMeshFaces gains Mode=LessThan/GreaterThan and MeasureAngle (two picked faces set the angle); ExtractMeshFacesByArea gains SelectSmallestFace, SelectLargestFace and RangeFromFace (the picked face's area plus or minus 10%).
+- **ExtractMeshPart:** stops at unwelded edges by default; ExtractWholeDisjointParts=Yes takes the whole touching piece, and ExtractToNonManifoldEdges=Yes also stops at non-manifold edges.
+- **InsertEditPoint SubCrv:** pick two places on the curve to limit the new edit points to that part.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).
