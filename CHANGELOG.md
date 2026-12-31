@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **LayerBook:** page through the layers that hold objects, one layer shown at a time (Next, Previous, First, Last); Enter or Esc shows everything again. Display only: layer settings, saves and Undo are untouched. Under Tools > Layers.
+- **ShadeSelected:** in a wireframe viewport, draw the selected objects shaded while the rest stays wireframe; run again to turn it off. Under View > Camera and Viewports and the viewport View menu.
+- **SelCircle, SelArc and SelNonPlanarCrv:** select exact circles, exact open circular arcs, or curves that do not lie in one plane, under Edit > Select.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.

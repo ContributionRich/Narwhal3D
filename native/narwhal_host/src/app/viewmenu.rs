@@ -59,7 +59,7 @@ pub(super) const ROWS: &[Row] = &[
     Row::Todo("Print Preview"),
     Row::Command("Flat Shade", "FlatShade"),
     Row::Todo("SubD Display Toggle"),
-    Row::Todo("Shade Selected Objects Only"),
+    Row::Command("Shade Selected Objects Only", "ShadeSelected"),
     Row::Todo("Locked"),
     Row::Separator,
     Row::PanZoomRotate,

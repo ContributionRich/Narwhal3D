@@ -223,6 +223,9 @@ view SelDimLinear
 view SelDimAngular
 view SelDimRadial
 view SelSelfIntersectingCrv
+view SelCircle
+view SelArc
+view SelNonPlanarCrv
 view SelLinetype;Continuous
 view Import $DIR/two.obj >> +*;SelNakedMeshEdgePt
 view Import $DIR/two.obj >> SelConnectedMeshFaces;@0.5,0.5,0
@@ -491,8 +494,10 @@ edit Match;#Curve1;#Arc1
 edit OrientCrvToEdge;#Curve1;@1.5,10.05,0;1,10,0;2,10,0;
 exact Circle;30,0,0;3;=Front;Circle;30,0,0;3;=Top >> Crv2View;#Circle2;#Circle3
 view Layer
+view +Line1;LayerBook;Next;
 view LockViewport
 view FlatShade
+view ShadeSelected
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;

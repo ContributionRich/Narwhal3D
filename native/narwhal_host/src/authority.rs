@@ -2081,10 +2081,26 @@ fn rebuilds_seen(recipe: &str, m: &hd::Master, known: Option<bool>) -> bool {
 
 /// The display cache for a whole authority document, in document order.
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
+    display_cache_where(doc, None)
+}
+
+/// LayerBook (#1546): the display of only the objects on `layer` (shown whether or not
+/// the layer or its parents are on). The document itself is not changed.
+pub fn display_cache_on_layer(
+    doc: &hd::Document,
+    layer: hd::Id,
+) -> Result<crate::document::Document, String> {
+    display_cache_where(doc, Some(layer))
+}
+
+fn display_cache_where(
+    doc: &hd::Document,
+    only: Option<hd::Id>,
+) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
     let mut masters = std::collections::HashMap::new();
     for &id in doc.object_ids() {
-        let Some(shown) = display_object(doc, id)? else {
+        let Some(shown) = display_object_where(doc, id, only)? else {
             continue;
         };
         // `display_of` gives the recipe of an object with a master only when the recipe
@@ -2233,6 +2249,16 @@ pub fn undrawn_message(counts: &[(String, Vec<String>)]) -> Option<String> {
 
 /// One object as displayed: `None` when hidden (itself or its layers) or not drawable.
 pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, String> {
+    display_object_where(doc, id, None)
+}
+
+/// [`display_object`], or with `only` the objects on that one layer (its visibility and
+/// its parents' ignored).
+fn display_object_where(
+    doc: &hd::Document,
+    id: hd::Id,
+    only: Option<hd::Id>,
+) -> Result<Option<Object>, String> {
     let Some(o) = doc.object(id) else {
         return Ok(None);
     };
@@ -2243,7 +2269,10 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     if !a.visible
         || a.mode == hd::MODE_HIDDEN
         || a.mode == hd::MODE_BLOCK_MEMBER
-        || !layer_shown(doc, a.layer)
+        || match only {
+            Some(layer) => a.layer != layer,
+            None => !layer_shown(doc, a.layer),
+        }
     {
         return Ok(None);
     }

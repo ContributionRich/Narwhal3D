@@ -178,6 +178,8 @@ pub struct View {
     pub locked: bool,
     /// FlatShade (#1756): this pane lights each render-mesh triangle flat (display only).
     pub flat: bool,
+    /// ShadeSelected (#1796): a Wireframe pane draws the selected objects shaded.
+    pub shade_selected: bool,
 }
 
 impl View {
@@ -316,6 +318,7 @@ impl Scene {
                 grid: Default::default(),
                 locked: false,
                 flat: false,
+                shade_selected: false,
             })
             .collect();
         let mut scene = Self {
@@ -601,6 +604,7 @@ impl Scene {
                     grid: Default::default(),
                     locked: false,
                     flat: false,
+                    shade_selected: false,
                 }
             })
             .collect();
@@ -636,6 +640,7 @@ impl Scene {
                 grid: Default::default(),
                 locked: false,
                 flat: false,
+                shade_selected: false,
             })
             .collect();
         self.rects = rects;
@@ -675,6 +680,7 @@ impl Scene {
                     grid: Default::default(),
                     locked: false,
                     flat: false,
+                    shade_selected: false,
                 }
             })
             .collect();
@@ -1056,6 +1062,7 @@ impl Scene {
         for (i, k) in self.visible_views().into_iter().enumerate() {
             let v = &self.views[k];
             renderer.flat_shade.set(v.flat);
+            renderer.shade_selected.set(v.shade_selected);
             renderer.draw_view_grid(
                 dev,
                 &v.camera,
@@ -1092,6 +1099,7 @@ impl Scene {
         for k in ks {
             let v = &self.views[k];
             renderer.flat_shade.set(v.flat);
+            renderer.shade_selected.set(v.shade_selected);
             renderer.redraw_view_grid(dev, &v.camera, v.mode, v.grid_render(), target, depth);
         }
     }
@@ -1170,6 +1178,7 @@ impl Scene {
         renderer.mode = v.mode;
         self.upload(graphics, &mut renderer);
         renderer.flat_shade.set(v.flat);
+        renderer.shade_selected.set(v.shade_selected);
         let t = render::Offscreen::new(graphics, width, height);
         renderer.draw_view_grid(
             graphics,
@@ -1209,6 +1218,7 @@ impl Scene {
         renderer.mode = v.mode;
         self.upload(gpu, &mut renderer);
         renderer.flat_shade.set(v.flat);
+        renderer.shade_selected.set(v.shade_selected);
         let t = render::Offscreen::new(gpu, w, h);
         renderer.draw_view_grid(
             gpu,

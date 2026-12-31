@@ -73,6 +73,9 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelDimAngular", sel::SELECT_ANGULAR_DIMENSIONS, &[]),
     ("SelDimRadial", sel::SELECT_RADIAL_DIMENSIONS, &[]),
     ("SelSelfIntersectingCrv", sel::SELECT_SELF_INTERSECTING, &[]),
+    ("SelCircle", sel::SELECT_CIRCLES, &[]),
+    ("SelArc", sel::SELECT_ARCS, &[]),
+    ("SelNonPlanarCrv", sel::SELECT_NON_PLANAR_CURVES, &[]),
     ("SelLinetype", sel::SELECT_LINETYPE, &["Linetype name:"]),
 ];
 
@@ -502,6 +505,7 @@ impl App {
     ///   diameter ones. Ordinate dimensions are none of the four.
     /// * SelSelfIntersectingCrv: a curve that crosses, touches or runs back over itself
     ///   within the model tolerance (IntersectSelf's exact test, with its limits).
+    /// * SelCircle / SelArc: a curve the exact circle recogniser takes, whole / open.
     /// * SelLinetype: the linetype the object draws with -- its own, or its layer's when
     ///   it is By Layer; no linetype is `Continuous`.
     fn selc_match(
@@ -544,6 +548,15 @@ impl App {
                         name.to_lowercase() == typed.to_lowercase()
                     }),
                 (sel::SELECT_SELF_INTERSECTING, _) => false,
+                // SelCircle / SelArc (#1834, #1835): the exact circle recogniser (rational
+                // NURBS only; within its relative tolerance), closed = a whole circle.
+                (sel::SELECT_CIRCLES | sel::SELECT_ARCS, Geometry::Curve(c)) => {
+                    narwhal_pure_core::dim_diameter::recognize_nurbs_circle(
+                        c.order, &c.knots, &c.cvs, c.rational,
+                    )
+                    .is_ok_and(|r| r.is_full_circle == (command == sel::SELECT_CIRCLES))
+                }
+                (sel::SELECT_CIRCLES | sel::SELECT_ARCS, _) => false,
                 (_, Geometry::Annotation { .. }) => match doc.map(|d| d.annotation_info(id)) {
                     Some(Ok(a)) => matches!(
                         (command, a.kind),
@@ -580,7 +593,9 @@ impl App {
     /// Runs the policy over the fact rows and applies its rows.
     pub(super) fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
         let (mut facts, table, before) = self.selc_facts(command);
-        if (sel::SELECT_LEADERS..=sel::SELECT_LINETYPE).contains(&command) {
+        if (sel::SELECT_LEADERS..=sel::SELECT_LINETYPE).contains(&command)
+            || matches!(command, sel::SELECT_CIRCLES | sel::SELECT_ARCS)
+        {
             if let Err(e) = self.selc_match(command, args, &mut facts) {
                 self.hud.cmd.message(e);
                 self.sync();
@@ -1205,6 +1220,44 @@ mod tests {
             a.hud.cmd.transcript()
         );
         assert_eq!(undos(&a), before);
+    }
+
+    /// SelCircle, SelArc, SelNonPlanarCrv (#1834, #1835, #1851).
+    #[test]
+    fn circles_arcs_and_non_planar_curves_are_selected() {
+        let mut a = app();
+        for line in [
+            "Circle\n0,0,0\n2\n",
+            "Ellipse\n10,0,0\n15,0,0\n10,5.1,0\n",
+            "Arc\n20,0,0\n22,0,0\n90\n",
+            "Line\n0,10,0\n4,10,0\n",
+            "Helix\n30,0,0\n30,0,5\n2,0,0\n",
+            // A degree-3 curve through points of a circle is not exactly one.
+            "InterpCrv\n40,2,0\n42,0,0\n40,-2,0\n\n",
+        ] {
+            typed(&mut a, line);
+        }
+        assert_eq!(a.scene.doc.objects.len(), 6, "{:?}", a.hud.cmd.transcript());
+        let before = undos(&a);
+        assert_eq!(
+            run(&mut a, "SelCircle\n"),
+            vec![0],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(
+            run(&mut a, "SelArc\n"),
+            vec![2],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(
+            run(&mut a, "SelNonPlanarCrv\n"),
+            vec![4],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), before, "selection only");
     }
 
     #[test]

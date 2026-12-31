@@ -108,6 +108,12 @@ pub const SELECT_LINETYPE: u32 = 47;
 pub const SELECT_OPEN_MESHES: u32 = 48;
 /// SelClosedMesh (#1685): meshes whose every edge has exactly two faces.
 pub const SELECT_CLOSED_MESHES: u32 = 49;
+/// SelCircle (#1834): closed curves that are exact circles. Host-matched.
+pub const SELECT_CIRCLES: u32 = 66;
+/// SelArc (#1835): open curves that are exact circular arcs. Host-matched.
+pub const SELECT_ARCS: u32 = 67;
+/// SelNonPlanarCrv (#1851): curves whose control points do not lie in one plane.
+pub const SELECT_NON_PLANAR_CURVES: u32 = 68;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -131,6 +137,9 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_LINETYPE,
     SELECT_OPEN_MESHES,
     SELECT_CLOSED_MESHES,
+    SELECT_CIRCLES,
+    SELECT_ARCS,
+    SELECT_NON_PLANAR_CURVES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -307,6 +316,8 @@ impl ObjectFacts {
                     && self.shape(OBJECT_LINEAR) == Some(false)
             }
             SELECT_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(true),
+            SELECT_NON_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(false),
+            SELECT_CIRCLES | SELECT_ARCS => self.curve() && self.flags & OBJECT_MATCHED != 0,
             SELECT_PLANAR_SURFACES => self.surface() && self.shape(OBJECT_PLANAR) == Some(true),
             SELECT_TRIMMED_SURFACES => self.surface() && self.shape(OBJECT_TRIMMED) == Some(true),
             SELECT_UNTRIMMED_SURFACES => {

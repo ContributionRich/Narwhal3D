@@ -619,6 +619,9 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "seldimangular", "Select Angular Dimensions"),
     ("Edit", "Select", "seldimradial", "Select Radial Dimensions"),
     ("Edit", "Select", "sellinetype", "Select Objects by Linetype"),
+    ("Edit", "Select", "selcircle", "Select Circles"),
+    ("Edit", "Select", "selarc", "Select Arcs"),
+    ("Edit", "Select", "selnonplanarcrv", "Select Non-Planar Curves"),
     (
         "Edit",
         "Select",
@@ -645,6 +648,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "lasso", "Select with Lasso"),
     ("Dimension", "", "hatchscale", "Hatch Scale"),
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),
+    ("View", "Camera and Viewports", "shadeselected", "Shade Selected Objects Only"),
     ("Edit", "Select", "selboundary", "Select with Boundary Curve"),
     ("Dimension", "", "convertdots", "Convert Dots"),
     ("Edit", "Visibility and Access", "unisolatelock", "Unisolate Lock"),
@@ -824,6 +828,7 @@ const LAYER_COMMAND_ROWS: &[(&str, &str)] = &[
     ("onelayeron", "Show Only One Layer"),
     ("copytolayer", "Copy Objects to Layer"),
     ("duplayer", "Duplicate Layer"),
+    ("layerbook", "Layer Book"),
 ];
 /// Append `items` to the children of the first top-level popup labelled `label`.
 fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {

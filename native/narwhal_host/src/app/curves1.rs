@@ -155,6 +155,9 @@ mod select_region;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
+// LayerBook (#1546): the same.
+#[path = "layer_book.rs"]
+mod layer_book;
 // Ribbon (#1459): a child module, so it shares this module's running-tool state.
 #[path = "ribbon.rs"]
 mod ribbon;
@@ -253,6 +256,7 @@ pub(super) enum Kind {
     SelFence,
     Lasso,
     HatchScale,
+    LayerBook,
     MergeSrf,
     RailRevolve,
     CurveBoolean,
@@ -380,6 +384,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
     ("HatchScale", Kind::HatchScale),
+    ("LayerBook", Kind::LayerBook),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
@@ -556,6 +561,8 @@ pub(super) struct Running {
     select_volume: select_volume::Session,
     /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
     select_region: select_region::Session,
+    /// LayerBook's pages and the one shown.
+    layer_book: layer_book::Session,
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
@@ -1077,6 +1084,7 @@ impl Kind {
             Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             k if k.is_region() => r.select_region.options(k),
+            Kind::LayerBook => layer_book::OPTIONS.iter().map(|o| o.to_string()).collect(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -1270,6 +1278,7 @@ impl Kind {
             }
             Kind::HatchScale if r.set.is_empty() => "Select hatches to change:",
             Kind::HatchScale => "Pattern scale:",
+            Kind::LayerBook => "Page through the layers (Enter to finish):",
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             // NEW (OURS prompts, #1213).
@@ -1674,6 +1683,7 @@ impl App {
             divide_creases: Default::default(),
             select_volume: select_volume::Session::new(kind),
             select_region: Default::default(),
+            layer_book: Default::default(),
             ribbon: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
@@ -1783,6 +1793,10 @@ impl App {
             Kind::HatchScale if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.hatch_scale_objects(ids));
+            }
+            Kind::LayerBook => {
+                self.crv_tool = Some(r);
+                return Some(self.layer_book_start());
             }
             // No options: a preselection answers at once. The filters with values show
             // them first; Enter then takes the selection.
@@ -2040,7 +2054,14 @@ impl App {
     }
 
     pub(super) fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
-        self.crv_tool = None;
+        // LayerBook shows one layer until it ends, however it ends.
+        if self
+            .crv_tool
+            .take()
+            .is_some_and(|r| r.kind == Kind::LayerBook && !r.layer_book.pages.is_empty())
+        {
+            self.layer_book_restore();
+        }
         if !msg.is_empty() {
             self.hud.cmd.message(msg);
         }
@@ -2624,6 +2645,9 @@ impl App {
         if kind == Kind::TiltView {
             return self.tilt_view_input(&text);
         }
+        if kind == Kind::LayerBook {
+            return self.layer_book_input(&text);
+        }
         if kind.is_mesh_pick() {
             return self.mesh_pick_input(&text);
         }
@@ -2818,6 +2842,10 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         let name = r.kind.name();
         match (r.kind, opt) {
+            (Kind::LayerBook, _) => {
+                let opt = opt.to_string();
+                self.layer_book_option(&opt)
+            }
             (Kind::SrfPtGrid | Kind::SrfControlPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (k, _) if mesh_prims::is_mesh_prim(k) => self.mesh_prim_option(opt, value),
             (Kind::InterpCrvOnSrf, _) => {

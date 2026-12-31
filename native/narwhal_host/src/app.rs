@@ -1181,6 +1181,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDimAngular",
     "SelDimRadial",
     "SelSelfIntersectingCrv",
+    // SelCircle, SelArc, SelNonPlanarCrv (#1834, #1835, #1851): `selcmds`.
+    "SelCircle",
+    "SelArc",
+    "SelNonPlanarCrv",
     "SelLinetype",
     "SelNakedMeshEdgePt",
     "SelConnectedMeshFaces",
@@ -1354,6 +1358,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelFence",
     "Lasso",
     "HatchScale",
+    "LayerBook",
     "SelLast",
     "SelPrev",
     "SelColor",
@@ -1417,6 +1422,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AlignVertices",
     "LockViewport",
     "FlatShade",
+    "ShadeSelected",
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
@@ -1668,6 +1674,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seldimangular",
     "seldimradial",
     "selselfintersectingcrv",
+    "selcircle",
+    "selarc",
+    "selnonplanarcrv",
     "sellinetype",
     "selnakedmeshedgept",
     "selconnectedmeshfaces",
@@ -1706,6 +1715,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "lasso",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
+    // LayerBook (#1546): `layer_book`.
+    "layerbook",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
     "symmetry",
@@ -1972,6 +1983,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "refreshshade",
     "clearallmeshes",
     "flatshade",
+    "shadeselected",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",

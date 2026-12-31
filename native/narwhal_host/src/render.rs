@@ -1083,6 +1083,8 @@ pub struct Renderer {
     views_drawn: std::cell::Cell<u64>,
     /// FlatShade (#1756): the next pane drawn lights each triangle by its own plane.
     pub flat_shade: std::cell::Cell<bool>,
+    /// ShadeSelected (#1796): the next Wireframe pane drawn shades the selected objects.
+    pub shade_selected: std::cell::Cell<bool>,
 }
 
 const IDENTITY_COLS: [f32; 16] = [
@@ -1752,6 +1754,7 @@ impl Renderer {
             msaa: Default::default(),
             views_drawn: Default::default(),
             flat_shade: Default::default(),
+            shade_selected: Default::default(),
         }
     }
 
@@ -2718,6 +2721,16 @@ impl Renderer {
                         }
                         draw_ordered(&mut pass, view, s, split..s.count);
                     }
+                }
+                // ShadeSelected (#1796): only the selection's faces (the buffer after the
+                // split), lit; the rest stays wireframe.
+                (Mode::Wireframe, Some(s))
+                    if self.shade_selected.get() && self.moving.is_none() =>
+                {
+                    let split = self.shaded_split.min(s.count);
+                    pass.set_pipeline(&self.lit);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    draw_ordered(&mut pass, view, s, split..s.count);
                 }
                 (Mode::Rendered, Some(s)) => {
                     pass.set_pipeline(&self.white);

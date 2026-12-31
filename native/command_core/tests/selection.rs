@@ -2494,3 +2494,34 @@ fn selcontrols_adds_visible_unlocked_cages_only() {
         Some("No objects added to selection.")
     );
 }
+
+#[test]
+fn selnonplanarcrv_filter_takes_only_non_planar_curves() {
+    let (got, apply, fresh, again) = run_filter(SELECT_NON_PLANAR_CURVES);
+    assert_eq!(
+        got,
+        ["helix"],
+        "unknown shapes and planar curves are left out"
+    );
+    assert_eq!(apply, APPLY_ADD);
+    assert_eq!(fresh, "1 curve added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_NON_PLANAR_CURVES).2, fresh);
+}
+
+#[test]
+fn selcircle_and_selarc_take_the_host_matched_curves_only() {
+    for command in [SELECT_CIRCLES, SELECT_ARCS] {
+        let mut f = shapes();
+        for o in f.iter_mut() {
+            if o.name == "circle" || o.name == "lockline" || o.name == "mesh" {
+                o.flags |= OBJECT_MATCHED;
+            }
+        }
+        let (rows, apply) = select(command, &f, &[]).unwrap();
+        let got: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+        assert_eq!(got, ["circle"], "curves the host matched, unlocked");
+        assert_eq!(apply, APPLY_ADD);
+        assert!(select(command, &shapes(), &[]).unwrap().0.is_empty());
+    }
+}
