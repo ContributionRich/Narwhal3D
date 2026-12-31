@@ -1509,6 +1509,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AlignVertices",
     "MatchMeshEdge",
     "TextObject",
+    "RepairMesh",
     "LockViewport",
     "FlatShade",
     "ShadeSelected",
@@ -2124,6 +2125,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "matchmeshedge",
     // TextObject (#1751): `curves1::text_object`.
     "textobject",
+    // RepairMesh (#1792): `curves1::repair_mesh`.
+    "repairmesh",
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",

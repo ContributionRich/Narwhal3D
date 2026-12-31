@@ -606,3 +606,7 @@ edit Import $DIR/pair.obj >> UnweldEdge;@0.5,0.5,0;
 edit Import $DIR/seam.obj >> WeldEdge;@0.5,0.5,0;
 edit +MeshBox1;OffsetMesh;0.5;
 edit +MeshBox1;OffsetMesh;Solid=Yes;BothSides=Yes;DeleteInput=Yes;
+edit Import $DIR/twice.obj >> +*;RepairMesh;
+edit Import $DIR/flat.obj >> +*;RepairMesh;Yes
+view Import $DIR/twice.obj >> +*;RepairMesh;No
+view +MeshBox1;RepairMesh

@@ -149,6 +149,9 @@ pub(in crate::app) mod mesh_collapse;
 // OffsetMesh (#1742): a child module, for the same reason.
 #[path = "offset_mesh.rs"]
 pub(in crate::app) mod offset_mesh;
+// RepairMesh (#1792): a child module, for the same reason.
+#[path = "repair_mesh.rs"]
+mod repair_mesh;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -292,6 +295,7 @@ pub(super) enum Kind {
     AlignVertices,
     MatchMeshEdge,
     TextObject,
+    RepairMesh,
     TiltView,
     LayerBook,
     ShowEnds,
@@ -437,6 +441,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("AlignVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TextObject", Kind::TextObject),
+    ("RepairMesh", Kind::RepairMesh),
     ("TiltView", Kind::TiltView),
     ("LayerBook", Kind::LayerBook),
     ("ShowEnds", Kind::ShowEnds),
@@ -652,6 +657,8 @@ pub(super) struct Running {
     extend_srf: super::extend_srf::Session,
     /// ExtractMeshEdges' options.
     mesh_edges: extract_mesh_edges::Session,
+    /// RepairMesh: the mesh and what is asked about it.
+    repair_mesh: Option<repair_mesh::Session>,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
     /// MatchMeshEdge's options.
@@ -1201,6 +1208,11 @@ impl Kind {
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
             Kind::TextObject => r.text_object.options(),
+            Kind::RepairMesh => r
+                .repair_mesh
+                .as_ref()
+                .map(|s| s.options())
+                .unwrap_or_default(),
             k if k.is_face_filter() => r.mx.options(k),
             k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
@@ -1429,6 +1441,8 @@ impl Kind {
             Kind::MatchMeshEdge => "Select meshes to match the edges of:",
             // OURS prompts (#1751).
             Kind::TextObject => r.text_object.prompt(),
+            // OURS prompt (#1792).
+            Kind::RepairMesh => "Select mesh to repair:",
             // OURS prompts (#1666-#1670).
             Kind::ExtractDuplicateMeshFaces
             | Kind::ExtractMeshFacesByArea
@@ -1844,6 +1858,7 @@ impl App {
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
             text_object: Default::default(),
+            repair_mesh: None,
             mesh_collapse: self.mesh_collapse,
             offset_mesh: self.offset_mesh,
             show_ends: Default::default(),
@@ -1983,6 +1998,10 @@ impl App {
             Kind::OffsetMesh if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.offset_mesh_begin(&ids));
+            }
+            Kind::RepairMesh if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.repair_mesh_begin(&ids));
             }
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2189,6 +2208,9 @@ impl App {
         if let Some(s) = &r.mesh {
             return Some(s.prompt());
         }
+        if let Some(s) = &r.repair_mesh {
+            return Some(prompt(&s.prompt(), &s.options()));
+        }
         if r.kind == Kind::Weight {
             return Some(self.weight_prompt());
         }
@@ -2374,6 +2396,7 @@ impl App {
                 | Kind::AlignVertices
                 | Kind::MatchMeshEdge
                 | Kind::OffsetMesh
+                | Kind::RepairMesh
                 | Kind::DivideAlongCreases
         ) && r.first.is_some()
             || r.kind.is_mesh_reduce() && r.first.is_some()
@@ -2477,6 +2500,7 @@ impl App {
             || r.kind == Kind::Ribbon
             || r.kind == Kind::OffsetMesh
             || r.kind == Kind::DevLoft
+            || r.kind == Kind::RepairMesh
             || r.kind == Kind::RailRevolve
             || r.kind == Kind::AlignProfiles
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
@@ -2730,6 +2754,7 @@ impl App {
             Kind::AlignVertices => self.align_vertices(&ids),
             Kind::MatchMeshEdge => self.match_mesh_edge(&ids),
             Kind::OffsetMesh => self.offset_mesh_begin(&ids),
+            Kind::RepairMesh => self.repair_mesh_begin(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
             k if k.is_mesh_reduce() => self.mesh_reduce(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
@@ -2948,6 +2973,9 @@ impl App {
         }
         if kind == Kind::OffsetMesh && r.first.is_some() {
             return self.offset_mesh_input(&text);
+        }
+        if kind == Kind::RepairMesh && r.first.is_some() {
+            return self.repair_mesh_input(&text);
         }
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
@@ -3175,6 +3203,7 @@ impl App {
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
             (Kind::TextObject, _) => self.text_object_option(opt, value),
+            (Kind::RepairMesh, _) => self.repair_mesh_input(opt),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),

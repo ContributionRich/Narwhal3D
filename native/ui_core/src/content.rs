@@ -427,6 +427,16 @@ impl Content {
             for row in &mut rows {
                 strip_registered_suffix(row, registered, suffix);
             }
+            if menu == "Mesh" && registered.contains("repairmesh") {
+                // The frozen row stands for the whole mesh editing group ("Edit, Repair,
+                // Reduce, and Boolean Meshes"), not for the command it would run. Mesh Edit
+                // has a row of its own for RepairMesh.
+                rows.retain(|r| {
+                    !tuple(r).is_ok_and(|p| {
+                        p.len() == 4 && p[0] == "item" && p[3].as_str() == Some("repairmesh")
+                    })
+                });
+            }
             if menu == "Transform" && registered.contains("arraylinear") {
                 // The frozen "Linear Array" row runs the rectangular Array (as the toolbar's
                 // "Rectangular array" button does). Once ArrayLinear is built, name that row
@@ -801,6 +811,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "extrudemesh", "Extrude Mesh"),
     ("Mesh", "Mesh Edit", "meshintersect", "Mesh Intersect"),
     ("Mesh", "Mesh Edit", "meshrepair", "Mesh Repair"),
+    ("Mesh", "Mesh Edit", "repairmesh", "Repair Mesh"),
     ("Transform", "Mirror and Array", "arraycrv", "Array Along Curve"),
     ("Transform", "Mirror and Array", "arraysrf", "Array on Surface"),
     ("Transform", "Mirror and Array", "arraycrvonsrf", "Array Along Curve on Surface"),
