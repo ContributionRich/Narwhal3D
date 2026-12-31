@@ -19,7 +19,19 @@ const UNION: &str = "MeshBooleanUnion";
 const DIFFERENCE: &str = "MeshBooleanDifference";
 const INTERSECTION: &str = "MeshBooleanIntersection";
 const WELD: &str = "WeldVertices";
-pub(super) const NAMES: [&str; 4] = [UNION, DIFFERENCE, INTERSECTION, WELD];
+// #1678-#1680: the geometry and storing are `mesh_cut`.
+const SPLIT: &str = "MeshBooleanSplit";
+const CRV_SPLIT: &str = "SplitMeshWithCurve";
+const SELF_X: &str = "MeshSelfIntersect";
+pub(super) const NAMES: [&str; 7] = [
+    UNION,
+    DIFFERENCE,
+    INTERSECTION,
+    WELD,
+    SPLIT,
+    CRV_SPLIT,
+    SELF_X,
+];
 /// The internal token carrying the first set (a control character: never typed).
 const FIRST: &str = "\u{1}first=";
 
@@ -35,6 +47,9 @@ fn prompts(name: &str) -> (&'static str, &'static str) {
             "Select first set of meshes to intersect:",
             "Select second set of meshes to intersect:",
         ),
+        SPLIT => ("Select meshes to split:", "Select cutting meshes:"),
+        CRV_SPLIT => ("Select meshes to split:", "Select cutting curves:"),
+        SELF_X => ("Select meshes to intersect with themselves:", ""),
         _ => ("Select meshes to weld:", ""),
     }
 }
@@ -71,6 +86,7 @@ impl App {
         self.hud.cmd.set_last(name);
         let mut delete = true;
         let mut tolerance = None;
+        let mut direction: Option<[f64; 3]> = None;
         let mut first: Option<Vec<hd::Id>> = None;
         let mut options = Vec::new();
         for w in words {
@@ -92,6 +108,31 @@ impl App {
                         Ok(())
                     }
                     _ => Err(bad()),
+                }
+            } else if name == SELF_X {
+                Err(bad())
+            } else if name == CRV_SPLIT && key.eq_ignore_ascii_case("Direction") {
+                // OURS spelling: View (the default, the view direction) or an axis.
+                match value.to_ascii_lowercase().as_str() {
+                    "view" => {
+                        direction = None;
+                        Ok(())
+                    }
+                    "x" => {
+                        direction = Some([1.0, 0.0, 0.0]);
+                        Ok(())
+                    }
+                    "y" => {
+                        direction = Some([0.0, 1.0, 0.0]);
+                        Ok(())
+                    }
+                    "z" => {
+                        direction = Some([0.0, 0.0, 1.0]);
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "{name}: Direction must be View, X, Y or Z; nothing changed"
+                    )),
                 }
             } else if key.eq_ignore_ascii_case("DeleteInput") {
                 match value.to_ascii_lowercase().as_str() {
@@ -118,7 +159,7 @@ impl App {
         }
         let selected = self.scene.selected_ids();
         let (p1, p2) = prompts(name);
-        let two_sets = name == DIFFERENCE || name == INTERSECTION;
+        let two_sets = matches!(name, DIFFERENCE | INTERSECTION | SPLIT | CRV_SPLIT);
         let rest = options.join(" ");
         let vertex_picks = name == WELD && !self.sel_parts.is_empty();
         if first.is_none() && selected.is_empty() && !vertex_picks {
@@ -141,6 +182,15 @@ impl App {
         let picked: Vec<hd::Id> = selected.into_iter().map(hd::Id).collect();
         let result = match name {
             WELD => self.weld_selected(&picked, tolerance),
+            SELF_X => self.mesh_self_intersect(name, &picked),
+            SPLIT => self.mesh_boolean_split(name, &first.unwrap_or_default(), &picked, delete),
+            CRV_SPLIT => self.split_mesh_with_curve(
+                name,
+                &first.unwrap_or_default(),
+                &picked,
+                direction,
+                delete,
+            ),
             UNION => self.mesh_boolean(name, Op::Union, &picked, &[], delete),
             DIFFERENCE => self.mesh_boolean(
                 name,

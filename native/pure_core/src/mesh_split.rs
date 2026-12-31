@@ -298,3 +298,48 @@ pub fn area(v: &[P3], tris: &[Tri]) -> f64 {
         })
         .sum()
 }
+
+/// SplitMeshWithCurve (#1678): the pieces of mesh (`v`, `tris`) cut by the polyline `pts`
+/// projected along `dir`, or None when the projected polyline does not separate it.
+///
+/// The cutter is the ribbon the polyline sweeps along `dir`, far past the mesh both ways:
+/// one plane per polyline segment holding the segment and `dir`, so every cut point lies
+/// on the projected polyline (to rounding) and nothing else is re-meshed. Only polylines
+/// are taken: a curved cutter would be approximated, so the caller refuses it by name.
+pub fn split_with_polyline(v: &[P3], tris: &[Tri], pts: &[P3], dir: P3) -> Option<Vec<Piece>> {
+    let l = dot(dir, dir).sqrt();
+    if pts.len() < 2 || l.is_nan() || l <= 0.0 {
+        return None;
+    }
+    let d = dir.map(|x| x / l);
+    let (lo, hi) = v.iter().chain(pts).fold(
+        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+        |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])],
+                [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])],
+            )
+        },
+    );
+    let reach = 2.0 * dist(lo, hi) + 1.0;
+    let mut cv = Vec::with_capacity(2 * pts.len());
+    for p in pts {
+        cv.push([
+            p[0] - reach * d[0],
+            p[1] - reach * d[1],
+            p[2] - reach * d[2],
+        ]);
+        cv.push([
+            p[0] + reach * d[0],
+            p[1] + reach * d[1],
+            p[2] + reach * d[2],
+        ]);
+    }
+    let mut ct = Vec::new();
+    for k in 0..pts.len() as u32 - 1 {
+        let (a, b, c, e) = (2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+        ct.push([a, c, e]);
+        ct.push([a, e, b]);
+    }
+    split(v, tris, &[(cv, ct)])
+}

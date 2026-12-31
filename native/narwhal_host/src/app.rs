@@ -105,6 +105,7 @@ mod measure;
 mod merge_srf;
 mod mesh_bool;
 mod mesh_boundary;
+mod mesh_cut;
 mod mesh_split;
 mod meshcmds;
 mod moments;
@@ -1517,6 +1518,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshBooleanDifference",
     "MeshBooleanIntersection",
     "WeldVertices",
+    // #1678-#1680 (`mesh_bool`, `mesh_cut`).
+    "MeshBooleanSplit",
+    "SplitMeshWithCurve",
+    "MeshSelfIntersect",
     "Revert",
 ];
 
