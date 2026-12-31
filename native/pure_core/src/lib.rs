@@ -66,6 +66,7 @@ pub mod crease_split;
 pub mod crv_seam;
 pub mod cull_control_polygon;
 pub mod cv_weights;
+pub mod dev_loft;
 pub mod dim_aligned;
 pub mod dim_angle;
 pub mod dim_area;

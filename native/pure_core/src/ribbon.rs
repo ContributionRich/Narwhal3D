@@ -507,11 +507,11 @@ impl Shell {
     }
 }
 
-type Rows = [Vec<[f64; 4]>; 2];
+pub(crate) type Rows = [Vec<[f64; 4]>; 2];
 
 /// `a` and `b` with one degree and one set of knots, on the domain of `a`: the degree, the
 /// openNURBS knots and the control points of each. Neither changes its shape.
-fn same_knots(a: &Nc, b: &Nc) -> Result<(usize, Vec<f64>, Rows), String> {
+pub(crate) fn same_knots(a: &Nc, b: &Nc) -> Result<(usize, Vec<f64>, Rows), String> {
     let (t0, t1) = a.domain();
     let degree = a.degree.max(b.degree);
     let ready = |c: &Nc| -> Result<(Vec<f64>, Vec<[f64; 4]>), String> {

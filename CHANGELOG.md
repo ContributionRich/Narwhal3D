@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **DevLoft (native host):** a developable surface between two open rails: exact between lines in one plane, equal or scaled arcs and other rails of one shape; elsewhere the second edge is fitted along the rulings within the tolerance and the distance is reported. The rulings are shown before Enter makes the surface, and rails that no developable surface joins are refused by reason.
 - **Sweep1 and other multi-step picks:** a later pick step no longer takes an object already picked in an earlier step (the rail could be picked again as a cross section).
 - **Earlier picks stay highlighted:** objects picked at an earlier prompt of a multi-step command stay drawn highlighted until the command ends.
 - **Control-point drag preview:** dragging picked control points with the Gumball moves only the selected points and ghosts the deformed curve or surface while dragging (fixes #1589, thanks to the contributor of #1616).
