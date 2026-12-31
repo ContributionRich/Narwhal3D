@@ -474,10 +474,13 @@ extern "C" {
 #define NC_EFFECT_CREATE_SWEEP2 67u
 #define NC_EFFECT_CREATE_ARC_BLEND 68u
 #define NC_EFFECT_CONVERT_TO_SINGLE_SPANS 89u
-/* MakeNonPeriodic (#1207): select periodic curves (DeleteInput option, default No); the host
- * feeds each one with nc_session_feed_curve. nc_session_effect_names = the converted curves,
- * nc_session_effect_curve = the clamped curve for each, point[] = {converted, unchanged,
- * delete input}. APPLIED: revision > effect_revision, text = how many curves were added. */
+/* MakeNonPeriodic (#1207): select periodic curves or surfaces (DeleteInput option, default
+ * No); the host feeds each one with nc_session_feed_curve (a surface without data, flagged
+ * NC_CURVE_SINGLE_SURFACE). nc_session_effect_names = the converted curves, then the selected
+ * surfaces, which the host clamps; nc_session_effect_curve = the clamped curve for each
+ * converted curve; point[] = {converted curves, unchanged curves, delete input}. APPLIED:
+ * revision > effect_revision, text = how many objects were added (a surface that is not
+ * periodic is not). */
 #define NC_COMMAND_MAKE_NON_PERIODIC 95u
 #define NC_COMMAND_MESH_BOX 97u /* #1222: quad mesh box from a base rectangle, height and X/Y/Z face counts */
 #define NC_EFFECT_MAKE_NON_PERIODIC 91u

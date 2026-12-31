@@ -1649,9 +1649,9 @@ impl App {
         Ok((shown.unwrap_or_default(), true))
     }
 
-    /// MakeNonPeriodic (#1207): each clamped curve is added on its input's layer in its
-    /// input's colour, and the inputs are deleted when asked, in one record. APPLIED text:
-    /// how many curves were added.
+    /// MakeNonPeriodic (#1207): each clamped curve or surface is added on its input's layer
+    /// in its input's colour, and the inputs are deleted when asked, in one record. A surface
+    /// that is not periodic is left alone. APPLIED text: how many objects were added.
     fn make_nonperiodic(
         &mut self,
         r: narwhal_command_core::make_nonperiodic::MakeNonPeriodicRequest,
@@ -1661,25 +1661,59 @@ impl App {
             .authority
             .as_ref()
             .ok_or("no document: edits need the native document")?;
+        let mut converted: Vec<(&String, std::sync::Arc<[u8]>)> = Vec::new();
+        for (name, curve) in r.curve_names().iter().zip(&r.curves) {
+            let Geometry::Curve(c) = curve_of(curve)? else {
+                return Err("MakeNonPeriodic: the output is not a curve".into());
+            };
+            converted.push((name, nurbs(&c)?.archive));
+        }
+        for name in r.surfaces() {
+            let id = self.id_named(name)?;
+            let g = self
+                .geometry_of(id)
+                .ok_or_else(|| format!("no object {name}"))?;
+            let clamped = nonperiodic_surface(&g).map_err(|why| {
+                format!(
+                    "MakeNonPeriodic: '{}' {why}; nothing changed",
+                    self.label_of(id)
+                )
+            })?;
+            if let Some(g) = clamped {
+                converted.push((name, crate::authority::encode(&g)?));
+            }
+        }
+        if converted.is_empty() {
+            let n = r.unchanged + r.surfaces().len();
+            let what = if r.unchanged > 0 {
+                "object(s)"
+            } else {
+                "surface(s)"
+            };
+            return Err(format!(
+                "MakeNonPeriodic: {n} {what} already non-periodic; nothing changed"
+            ));
+        }
         let mut made = Vec::new();
-        for (name, curve) in r.names.iter().zip(&r.curves) {
+        for (name, archive) in &converted {
             let input = a
                 .doc
                 .object(self.id_named(name)?)
                 .ok_or_else(|| format!("no object {name}"))?;
-            let Geometry::Curve(c) = curve_of(curve)? else {
-                return Err("MakeNonPeriodic: the output is not a curve".into());
-            };
             let mut object = a
                 .doc
-                .new_object(nurbs(&c)?.archive, input.attributes.layer)
+                .new_object(archive.clone(), input.attributes.layer)
                 .map_err(|e| e.message().to_string())?;
             object.attributes.color_source = input.attributes.color_source;
             object.attributes.color = input.attributes.color;
             made.push(object);
         }
-        let remove: &[String] = if r.delete_input { &r.names } else { &[] };
-        let added = self.commit_exact("MakeNonPeriodic", remove, Vec::new(), None, made)?;
+        let remove: Vec<String> = if r.delete_input {
+            converted.iter().map(|(name, _)| (*name).clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let added = self.commit_exact("MakeNonPeriodic", &remove, Vec::new(), None, made)?;
         Ok((added.len().to_string(), true))
     }
 
@@ -1934,6 +1968,32 @@ fn face_curvature_target(
     .ok()
 }
 
+/// The surface clamped in every direction it is periodic in (MakeNonPeriodic); `Ok(None)`
+/// when it is periodic in neither, or why it is refused.
+fn nonperiodic_surface(g: &Geometry) -> Result<Option<Geometry>, String> {
+    let (face, edges) = match g {
+        Geometry::Brep { faces, edges } if faces.len() == 1 => (&faces[0], edges),
+        _ => return Err("is not a single surface".into()),
+    };
+    let s = &face.surface;
+    let made = narwhal_pure_core::make_nonperiodic::make_nonperiodic_surface(
+        s.order, s.count, &s.knots, &s.cvs, s.rational,
+    )
+    .map_err(|_| "has invalid surface data".to_string())?;
+    let Some(made) = made else { return Ok(None) };
+    // OURS: a trimmed face needs its trims kept, which this command does not do yet.
+    if !crate::authority::surface_object(std::slice::from_ref(face), edges) {
+        return Err("is trimmed -- trimmed periodic surfaces are not implemented yet".into());
+    }
+    let mut face = face.clone();
+    face.surface.knots = made.knots;
+    face.surface.cvs = made.cvs;
+    Ok(Some(Geometry::Brep {
+        faces: vec![face],
+        edges: Vec::new(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, last, typed};
@@ -2153,6 +2213,250 @@ mod tests {
         assert_eq!(names(&a), name, "one Undo brings the input back");
         assert_eq!(stored(&a, 0).cvs, before.cvs);
         assert_eq!(stored(&a, 0).knots, before.knots);
+    }
+
+    /// The document's surface `k` as stored.
+    fn stored_surface(a: &super::App, k: usize) -> crate::document::NurbsSurface {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Brep { faces, .. } if faces.len() == 1 => faces[0].surface.clone(),
+            other => panic!("not one surface: {other:?}"),
+        }
+    }
+
+    /// A surface: uniform periodic cubic in U round an uneven quadrilateral that grows with
+    /// V, clamped quadratic in V. Not symmetric, so a mixed-up row or direction shows.
+    fn periodic_surface() -> crate::document::NurbsSurface {
+        let ring = [[0.0, 0.0], [6.0, 1.0], [7.0, 8.0], [-1.0, 5.0]];
+        crate::document::NurbsSurface {
+            order: [4, 3],
+            count: [7, 3],
+            knots: [
+                (0..9).map(|i| f64::from(i) - 2.0).collect(),
+                vec![0.0, 0.0, 2.0, 2.0],
+            ],
+            cvs: (0..7)
+                .flat_map(|i| {
+                    let p: [f64; 2] = ring[i % 4];
+                    (0..3).flat_map(move |j| {
+                        let v = j as f64;
+                        [p[0] * (1.0 + v) + v, p[1] + v * v, 4.0 * v, 1.0]
+                    })
+                })
+                .collect(),
+            rational: false,
+        }
+    }
+
+    fn surface_object(surface: crate::document::NurbsSurface) -> Geometry {
+        Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface,
+                planar: false,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        }
+    }
+
+    fn undos(a: &super::App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    /// MakeNonPeriodic on a surface (#1207): the periodic direction gets clamped end knots,
+    /// the shape stays, the copy keeps the input's layer and colour, a surface that is
+    /// already non-periodic is reported, DeleteInput works and each run is one Undo.
+    #[test]
+    fn make_nonperiodic_clamps_a_periodic_surface_and_one_undo_restores_it() {
+        let mut a = app();
+        let before = periodic_surface();
+        a.history
+            .add(&mut a.scene.doc, surface_object(before.clone()))
+            .unwrap();
+        a.scene.rebuild();
+        assert_eq!(stored_surface(&a, 0), before, "stored periodic");
+        let name = names(&a);
+        // The input gets its own colour, and another layer becomes the current one.
+        let attributes = |a: &super::App, k: usize| {
+            let auth = a.history.authority.as_ref().unwrap();
+            let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
+            auth.doc.object(id).unwrap().attributes.clone()
+        };
+        let input = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let settings = auth.doc.layers()[0].clone();
+        let mut object = auth.doc.object(input).unwrap().clone();
+        object.attributes.color_source = 1;
+        object.attributes.color = [200, 30, 40, 255];
+        let mut tx = auth.doc.begin("Set up");
+        tx.replace_object(object).unwrap();
+        let other = tx.add_layer_path("Other", &settings).unwrap();
+        tx.commit();
+        auth.set_current_layer(other).unwrap();
+
+        let n = undos(&a);
+        typed(&mut a, &format!("MakeNonPeriodic\n{}\n\n", name[0]));
+        assert!(
+            last(&a).contains("Made 1 surface(s) non-periodic; input kept"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(undos(&a), n + 1);
+        assert_eq!((names(&a).len(), &names(&a)[0]), (2, &name[0]));
+        let (source, copy) = (attributes(&a, 0), attributes(&a, 1));
+        assert_eq!(copy.layer, source.layer);
+        assert_ne!(copy.layer, other, "not the current layer");
+        assert_eq!((copy.color_source, copy.color), (1, [200, 30, 40, 255]));
+        let after = stored_surface(&a, 1);
+        assert_eq!(
+            after.knots[0],
+            [0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0]
+        );
+        assert_eq!(after.knots[1], before.knots[1], "V is not touched");
+        assert_eq!((after.order, after.count), (before.order, before.count));
+        // openNURBS itself reads the input as periodic in U and the new surface as periodic in
+        // neither direction, and a saved file gives the new surface back unchanged.
+        let id = |a: &super::App, k: usize| narwhal_host_document::Id(a.scene.doc.objects[k].id);
+        let (old, new) = (id(&a, 0), id(&a, 1));
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        assert_eq!(doc.what(old).unwrap().facts.periodic, [true, false]);
+        assert_eq!(doc.what(new).unwrap().facts.periodic, [false, false]);
+        let dir = std::env::temp_dir().join(format!("nh-nonperiodic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.3dm");
+        doc.save_3dm(&path).unwrap();
+        let again = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        assert_eq!(
+            again.geometry_archive(new).unwrap(),
+            doc.geometry_archive(new).unwrap()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        // By hand: the row at V = 0 starts at (P0 + 4 P1 + P2) / 6 = (31, 12) / 6.
+        assert!(near(
+            [after.cvs[0], after.cvs[1], after.cvs[2]],
+            [31.0 / 6.0, 2.0, 0.0]
+        ));
+        // The point of a surface with unit weights: the curve along V through the points at
+        // `u` of its control-point rows along U.
+        let at = |s: &crate::document::NurbsSurface, (u, v): (f64, f64)| {
+            let point = |order, knots: &[f64], cvs: &[f64], t| {
+                narwhal_pure_core::nearest::Nurbs::new(order, knots, cvs, false)
+                    .unwrap()
+                    .point(t)
+            };
+            let across: Vec<f64> = (0..s.count[1])
+                .flat_map(|j| {
+                    let row: Vec<f64> = (0..s.count[0])
+                        .flat_map(|i| s.cvs[(i * s.count[1] + j) * 4..][..4].to_vec())
+                        .collect();
+                    let [x, y, z] = point(s.order[0], &s.knots[0], &row, u);
+                    [x, y, z, 1.0]
+                })
+                .collect();
+            point(s.order[1], &s.knots[1], &across, v)
+        };
+        for i in 0..=20 {
+            for j in 0..=10 {
+                let uv = (f64::from(i) / 5.0, f64::from(j) / 5.0);
+                let (p, q) = (at(&before, uv), at(&after, uv));
+                assert!(
+                    (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9),
+                    "{uv:?}: {p:?} {q:?}"
+                );
+            }
+        }
+
+        // The new surface is already non-periodic: reported, and nothing changes.
+        let made = names(&a)[1].clone();
+        typed(&mut a, &format!("MakeNonPeriodic\n{made}\n\n"));
+        assert!(
+            last(&a).contains("1 surface(s) already non-periodic; nothing changed"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!((names(&a).len(), undos(&a)), (2, n + 1));
+
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), name, "one Undo removes the new surface");
+
+        typed(
+            &mut a,
+            &format!("MakeNonPeriodic\nDeleteInput\n{}\n\n", name[0]),
+        );
+        assert!(last(&a).contains("input deleted"), "{}", last(&a));
+        assert_eq!(names(&a).len(), 1);
+        assert_ne!(names(&a), name);
+        assert_eq!(stored_surface(&a, 0), after);
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), name, "one Undo brings the input back");
+        assert_eq!(stored_surface(&a, 0), before);
+    }
+
+    /// Curves and surfaces go in one run and one Undo record; DeleteInput deletes only what
+    /// was converted, and what was not periodic is counted.
+    #[test]
+    fn make_nonperiodic_takes_curves_and_surfaces_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n6,0,0\n6,6,0\n0,6,0\nClose\n");
+        a.history
+            .add(&mut a.scene.doc, surface_object(periodic_surface()))
+            .unwrap();
+        a.scene.rebuild();
+        typed(&mut a, "Plane\n20,0,0\n24,3,0\n");
+        let (before, n) = (names(&a), undos(&a));
+        assert_eq!(before.len(), 3, "{}", last(&a));
+        let plane = before[2].clone();
+        typed(
+            &mut a,
+            &format!("MakeNonPeriodic\nDeleteInput\n{}\n\n", before.join("\n")),
+        );
+        assert!(
+            last(&a).contains(
+                "Made 1 curve(s) and 1 surface(s) non-periodic; input deleted; \
+                 1 already non-periodic"
+            ),
+            "{}",
+            last(&a)
+        );
+        let now = names(&a);
+        assert_eq!((now.len(), undos(&a)), (3, n + 1));
+        assert!(now.contains(&plane), "the plane was not converted");
+        assert!(!now.contains(&before[0]) && !now.contains(&before[1]));
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), before);
+    }
+
+    /// A trimmed periodic surface is refused by name (a trimmed one that is not periodic is
+    /// only counted, see the plane above), and a mesh stops the whole run.
+    #[test]
+    fn make_nonperiodic_refuses_trimmed_periodic_surfaces_and_meshes() {
+        let Geometry::Brep { mut faces, edges } = surface_object(periodic_surface()) else {
+            unreachable!()
+        };
+        faces[0].uv_loops = vec![Vec::new()];
+        assert_eq!(
+            super::nonperiodic_surface(&Geometry::Brep { faces, edges }).unwrap_err(),
+            "is trimmed -- trimmed periodic surfaces are not implemented yet"
+        );
+        let mut a = app();
+        a.history
+            .add(&mut a.scene.doc, surface_object(periodic_surface()))
+            .unwrap();
+        a.scene.rebuild();
+        typed(&mut a, "MeshPlane\nXCount=2\nYCount=2\n20,0,0\n24,4,0\n");
+        let (before, n) = (names(&a), undos(&a));
+        assert_eq!(before.len(), 2, "{}", last(&a));
+        typed(
+            &mut a,
+            &format!("MakeNonPeriodic\n{}\n{}\n\n", before[0], before[1]),
+        );
+        assert!(
+            last(&a).contains("is not a curve or a single surface; nothing changed"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!((names(&a), undos(&a)), (before, n));
     }
 
     /// MakeUniform (#91): InterpCrv through unevenly spaced points has uneven knots; the
