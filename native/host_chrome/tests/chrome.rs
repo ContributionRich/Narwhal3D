@@ -60,6 +60,15 @@ fn state() -> ChromeState {
     }
 }
 
+/// [`state`] in the standard layout with labels (the default is compact, #1815).
+fn standard() -> ChromeState {
+    ChromeState {
+        compact: false,
+        toolbar_labels: true,
+        ..state()
+    }
+}
+
 fn lay(c: &mut Chrome, s: &ChromeState) -> Vec<PaintOp> {
     let mut l = DrawList::new(W, H, 1).unwrap();
     c.layout(W, H, s, &mut measure, &mut l).unwrap();
@@ -235,7 +244,7 @@ fn menus_come_from_ui_core_content() {
 #[test]
 fn golden_boxes() {
     let mut c = Chrome::new(&registry()).unwrap();
-    lay(&mut c, &state());
+    lay(&mut c, &standard());
     let f = c.frame();
     // Menubar titles: 4 px start, 7.5 px pad either side (MEASURED today's topbar),
     // measured 11 px text.
@@ -847,11 +856,11 @@ fn icons_are_drawn_only_once_registered() {
             .filter(|o| matches!(o, PaintOp::Image { .. }))
             .count()
     };
-    assert_eq!(images(&lay(&mut c, &state())), 0);
+    assert_eq!(images(&lay(&mut c, &standard())), 0);
     assert!(c.icon_ids().contains_key("narwhal-cancel.png"));
     assert!(c.icon_ids().contains_key("generated-panel-layers.png"));
     c.mark_icon_ready("narwhal-cancel.png");
-    let ops = lay(&mut c, &state());
+    let ops = lay(&mut c, &standard());
     let id = c.icon_ids()["narwhal-cancel.png"];
     let drawn: Vec<_> = ops
         .iter()
@@ -1658,15 +1667,12 @@ fn a_press_hides_the_toolbar_tooltip_until_another_button() {
 #[test]
 fn toolbar_labels_off_show_the_category_name_only_on_hover() {
     let mut c = Chrome::new(&registry()).unwrap();
-    let on = state();
+    let on = standard();
     let t = texts(&lay(&mut c, &on));
-    assert!(
-        t.iter().any(|x| x == "CPlanes"),
-        "labels on by default: {t:?}"
-    );
+    assert!(t.iter().any(|x| x == "CPlanes"), "labels on: {t:?}");
     let off = ChromeState {
         toolbar_labels: false,
-        ..state()
+        ..standard()
     };
     let t = texts(&lay(&mut c, &off));
     // ("Standard" is also the tool panel's header.)
@@ -1703,7 +1709,7 @@ fn the_compact_layout_frees_viewport_height() {
     for s in [1.0, 1.3] {
         let std = ChromeState {
             scale: s,
-            ..state()
+            ..standard()
         };
         let compact = ChromeState {
             compact: true,

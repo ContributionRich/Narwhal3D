@@ -4,7 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
-- **Layout options (#1815, off by default):** Options > Appearance has "Compact layout (smaller toolbars)", a shorter category strip of icon-only buttons that gives the viewports the freed height, and "Show toolbar labels"; with labels off (or compact) a category name shows as a tooltip on hover. Both are remembered between sessions.
+- **Compact layout by default (#1815):** the category strip is shorter with icon-only buttons, a category name shows as a tooltip on hover, and the viewports get the freed height. Change it under Options > Appearance ("Compact layout (smaller toolbars)", "Show toolbar labels"); both are remembered between sessions.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.
 - **HatchScale:** change the pattern scale of selected hatches; the boundaries stay exact and unchanged.

@@ -12641,6 +12641,9 @@ pub(crate) mod tests {
             let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
             a.width = w;
             a.hud.chrome_state.scale = s;
+            // Today's app has the standard layout (ours is compact by default, #1815).
+            a.hud.chrome_state.compact = false;
+            a.hud.chrome_state.toolbar_labels = true;
             a.enable_chrome().unwrap();
             a.resize(w, h);
             a.hud.encode(w, h, &mut mono).unwrap();
@@ -12669,6 +12672,9 @@ pub(crate) mod tests {
             let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
             a.width = w;
             a.hud.chrome_state.scale = s;
+            // Today's app has the standard layout (ours is compact by default, #1815).
+            a.hud.chrome_state.compact = false;
+            a.hud.chrome_state.toolbar_labels = true;
             a.enable_chrome().unwrap();
             a.resize(w, h);
             a.hud.encode(w, h, &mut mono).unwrap();
@@ -12721,7 +12727,7 @@ pub(crate) mod tests {
         a.enable_chrome().unwrap();
         a.resize(w, h);
         a.hud.encode(w, h, &mut mono).unwrap();
-        let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
+        let r = narwhal_host_chrome::Chrome::regions_state(w, h, &a.hud.chrome_state);
         // MEASURED: the dark band is 35 px of design.STATUS_H 37 (Blender's area edge).
         assert_eq!(r.status[3] - r.status[1], 35.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
@@ -21236,6 +21242,10 @@ mod view_preferences {
             let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
             a.width = w;
             a.hud.follow_interface_scale = true;
+            // The standard layout puts a Theme row over the command box; the compact
+            // default (#1815) moves the box clear of the Theme rows.
+            a.hud.chrome_state.compact = false;
+            a.hud.chrome_state.toolbar_labels = true;
             a.enable_chrome().unwrap();
             a.resize(w, h);
             assert!(

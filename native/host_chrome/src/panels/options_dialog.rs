@@ -57,8 +57,8 @@ impl OptionsDialog {
             error: String::new(),
             note: note.into(),
             gizmo: true,
-            compact: false,
-            labels: true,
+            compact: true,
+            labels: false,
             hover: None,
             hits: Vec::new(),
         }

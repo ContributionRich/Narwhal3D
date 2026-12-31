@@ -176,16 +176,14 @@ pub fn view_gizmo(path: &Path) -> bool {
 }
 
 /// OURS (#1815): the saved layout preset -- `(compact_layout, toolbar_labels)`;
-/// standard layout with labels when absent.
+/// the chrome's own default (compact, names on hover) for each key that is absent.
 pub fn layout_preset(path: &Path) -> (bool, bool) {
     let d = read(path);
     let flag = |k: &str, def: bool| d.get(k).and_then(Value::as_bool).unwrap_or(def);
-    // A preview build (NARWHAL3D_LAYOUT_PREVIEW set at compile time) starts compact
-    // with hover-only labels when nothing is saved; release builds never set it.
-    let preview = option_env!("NARWHAL3D_LAYOUT_PREVIEW").is_some_and(|v| !v.is_empty());
+    let def = narwhal_host_chrome::ChromeState::default();
     (
-        flag("compact_layout", preview),
-        flag("toolbar_labels", !preview),
+        flag("compact_layout", def.compact),
+        flag("toolbar_labels", def.toolbar_labels),
     )
 }
 

@@ -299,10 +299,10 @@ pub struct ChromeState {
     /// The docked panel's width at scale 1 (its left edge drags it, as the dock area's
     /// edge does in today's app). Default `metrics::RIGHT_PANEL_W`.
     pub dock_width: f64,
-    /// The compact layout preset (OURS, #1815): a shorter category strip with icon-only
-    /// buttons, the names shown on hover. Saved as the `compact_layout` preference.
+    /// The compact layout preset (OURS, #1815; default on): a shorter category strip
+    /// with icon-only buttons, the names shown on hover. Saved as the `compact_layout` preference.
     pub compact: bool,
-    /// Category names under the toolbar icons (OURS, #1815; default on). Off, or in the
+    /// Category names under the toolbar icons (OURS, #1815; default off). Off, or in the
     /// compact layout, a name shows only as a tooltip on hover. Saved as the
     /// `toolbar_labels` preference.
     pub toolbar_labels: bool,
@@ -497,8 +497,8 @@ impl Default for ChromeState {
             dock_open: true,
             dock_float: None,
             dock_width: m::RIGHT_PANEL_W,
-            compact: false,
-            toolbar_labels: true,
+            compact: true,
+            toolbar_labels: false,
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),

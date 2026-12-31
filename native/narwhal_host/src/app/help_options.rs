@@ -288,9 +288,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #1815: the Options window's Appearance check boxes -- the compact layout preset
-    /// gives the viewports the strip's freed height, labels off hides the category
-    /// names -- are saved (other keys kept) and a restart restores both.
+    /// #1815: with nothing saved the layout is compact with names on hover, both with
+    /// no preferences file and with one that has other keys; each saved key wins on
+    /// its own.
+    #[test]
+    fn the_default_layout_is_compact_with_hover_labels() {
+        let dir = std::env::temp_dir().join(format!("nw-layout-default-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dir.join("prefs.json");
+        let layout = |a: &crate::app::App| {
+            (
+                a.hud.chrome_state.compact,
+                a.hud.chrome_state.toolbar_labels,
+            )
+        };
+        assert_eq!(layout(&app()), (true, false), "no preferences path");
+        for (saved, want) in [
+            (None, (true, false)),
+            (Some(r#"{"theme":"dark"}"#), (true, false)),
+            (Some(r#"{"compact_layout":false}"#), (false, false)),
+            (Some(r#"{"toolbar_labels":true}"#), (true, true)),
+            (
+                Some(r#"{"compact_layout":false,"toolbar_labels":true}"#),
+                (false, true),
+            ),
+        ] {
+            let _ = std::fs::remove_file(&prefs);
+            if let Some(text) = saved {
+                std::fs::write(&prefs, text).unwrap();
+            }
+            assert_eq!(crate::prefs::layout_preset(&prefs), want, "{saved:?}");
+            let mut a = app();
+            a.load_prefs(prefs.clone());
+            assert_eq!(layout(&a), want, "{saved:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1815: the Options window's Appearance check boxes switch back to the standard
+    /// layout with labels (the viewports give the strip its height again); both are
+    /// saved (other keys kept) and a restart restores them.
     #[test]
     fn the_layout_preset_is_chosen_in_options_and_remembered() {
         use narwhal_host_chrome::panels::options_dialog::OptionsHit;
@@ -301,7 +338,7 @@ mod tests {
         std::fs::write(&prefs, r#"{"theme":"dark"}"#).unwrap();
         let mut a = app();
         a.load_prefs(prefs.clone());
-        assert!(!a.hud.chrome_state.compact && a.hud.chrome_state.toolbar_labels);
+        assert!(a.hud.chrome_state.compact && !a.hud.chrome_state.toolbar_labels);
         a.enable_chrome().unwrap();
         a.resize(1280, 800);
         let before = narwhal_host_chrome::Chrome::regions_state(1280, 800, &a.hud.chrome_state);
@@ -313,27 +350,27 @@ mod tests {
             };
             a.click((bx[0] + bx[2]) / 2.0, h - (bx[1] + bx[3]) / 2.0);
         }
-        assert!(matches!(&a.hud.dialog, Some(Dialog::Options(o)) if o.compact && !o.labels));
+        assert!(matches!(&a.hud.dialog, Some(Dialog::Options(o)) if !o.compact && o.labels));
         typed(&mut a, "\n");
         assert!(a.hud.dialog.is_none());
-        assert!(a.hud.chrome_state.compact && !a.hud.chrome_state.toolbar_labels);
+        assert!(!a.hud.chrome_state.compact && a.hud.chrome_state.toolbar_labels);
         let after = narwhal_host_chrome::Chrome::regions_state(1280, 800, &a.hud.chrome_state);
         assert!(
-            after.viewport[3] > before.viewport[3] + 30.0,
+            after.viewport[3] < before.viewport[3] - 30.0,
             "{before:?} {after:?}"
         );
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
-        assert_eq!(v["compact_layout"], true);
-        assert_eq!(v["toolbar_labels"], false);
+        assert_eq!(v["compact_layout"], false);
+        assert_eq!(v["toolbar_labels"], true);
         assert_eq!(v["theme"], "dark", "other keys kept");
         let mut b = app();
         b.load_prefs(prefs.clone());
-        assert!(b.hud.chrome_state.compact && !b.hud.chrome_state.toolbar_labels);
+        assert!(!b.hud.chrome_state.compact && b.hud.chrome_state.toolbar_labels);
         b.enable_chrome().unwrap();
         typed(&mut b, "Options\n");
         assert!(
-            matches!(&b.hud.dialog, Some(Dialog::Options(o)) if o.compact && !o.labels),
+            matches!(&b.hud.dialog, Some(Dialog::Options(o)) if !o.compact && o.labels),
             "the window shows the saved preset"
         );
         let _ = std::fs::remove_dir_all(&dir);
