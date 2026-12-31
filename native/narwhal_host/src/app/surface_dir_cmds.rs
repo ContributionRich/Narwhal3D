@@ -6,7 +6,7 @@
 //!
 //! OURS (intended, reported): the options are typed on the command line after the command
 //! name (`RebuildUV Direction=V PointCount=8`) and a nothing-selected run first asks for the
-//! surfaces. Defaults: RebuildUV Direction=U, PointCount and Degree the surface's own,
+//! surfaces. Defaults: RebuildUV Direction=U, PointCount the surface's own, Degree 3 (MEASURED),
 //! DeleteInput=Yes; FitSrf Tolerance = the document tolerance, degrees kept, DeleteInput=Yes,
 //! ReTrim=Yes. SetSurfaceTangent names its edge `Edge=U0|U1|V0|V1` (u or v at the start or
 //! end of its domain) and its direction `Direction=x,y,z`; typed with no options it picks the edge, the base point
@@ -57,6 +57,8 @@ struct Opts {
     retrim: bool,
     edge: Option<Edge>,
     direction: Option<[f64; 3]>,
+    /// RebuildUV CurrentLayer (MEASURED "The output will be on the current layer").
+    current_layer: bool,
 }
 
 fn yes_no(v: &str) -> Result<bool, String> {
@@ -78,6 +80,7 @@ fn parse(name: &str, words: &[&str]) -> Result<Opts, String> {
         retrim: true,
         edge: None,
         direction: None,
+        current_layer: false,
     };
     let count = |v: &str, what: &str| {
         v.parse::<usize>()
@@ -89,7 +92,13 @@ fn parse(name: &str, words: &[&str]) -> Result<Opts, String> {
         let (k, v) = w.split_once('=').unwrap_or((w, ""));
         let key = k.to_ascii_lowercase();
         let allowed: &[&str] = match name {
-            "RebuildUV" => &["direction", "pointcount", "degree", "deleteinput"],
+            "RebuildUV" => &[
+                "direction",
+                "pointcount",
+                "degree",
+                "deleteinput",
+                "currentlayer",
+            ],
             "FitSrf" => &["tolerance", "udegree", "vdegree", "deleteinput", "retrim"],
             _ => &["edge", "direction"],
         };
@@ -111,6 +120,9 @@ fn parse(name: &str, words: &[&str]) -> Result<Opts, String> {
             (_, "vdegree") => o.degrees[1] = Some(count(v, "VDegree")?),
             (_, "deleteinput") => {
                 o.delete_input = yes_no(v).map_err(|e| format!("DeleteInput {e}"))?
+            }
+            (_, "currentlayer") => {
+                o.current_layer = yes_no(v).map_err(|e| format!("CurrentLayer {e}"))?
             }
             (_, "retrim") => o.retrim = yes_no(v).map_err(|e| format!("ReTrim {e}"))?,
             (_, "tolerance") => match v.parse::<f64>() {
@@ -404,8 +416,10 @@ impl App {
                     let mut cur = s.clone();
                     let mut worst: f64 = 0.0;
                     for &d in &o.dirs {
-                        let p = o.degree.unwrap_or(cur.order[d] - 1);
                         let n = o.point_count.unwrap_or(cur.count[d]);
+                        // MEASURED (rebuild.htm#RebuildUV): "to degree 3". DERIVED: fewer
+                        // points than 4 take the highest degree they allow.
+                        let p = o.degree.unwrap_or(3.min(n.saturating_sub(1)).max(1));
                         let (r, dev) = sd::rebuild_one_direction(&cur, d, n, p).map_err(at)?;
                         worst = worst.max(dev);
                         cur = r;
@@ -482,7 +496,13 @@ impl App {
         } else {
             let layers = made
                 .iter()
-                .map(|(id, _)| self.layer_id_of(hd::Id(*id)))
+                .map(|(id, _)| {
+                    if o.current_layer {
+                        None
+                    } else {
+                        self.layer_id_of(hd::Id(*id))
+                    }
+                })
                 .collect();
             let geometry = made.into_iter().map(|(_, g)| g).collect();
             self.add_named("Surface", geometry, layers)?;
@@ -581,6 +601,43 @@ mod tests {
         assert!(said(&a, "less than Degree + 1"), "{}", log(&a));
         assert_eq!(undos(&a), n);
         assert_eq!(surface(&a, 0), before);
+    }
+
+    /// B38.16 (MEASURED rebuild.htm#RebuildUV "to degree 3"): a degree-1 surface rebuilt
+    /// with no Degree typed becomes degree 3 in that direction only; CurrentLayer=Yes with
+    /// DeleteInput=No puts the copy on the current layer.
+    #[test]
+    fn rebuild_uv_defaults_to_degree_three_and_current_layer() {
+        let mut g = grid(6, 4, |i, j| ((i + 2 * j) % 3) as f64 * 0.5);
+        if let Geometry::Brep { faces, .. } = &mut g {
+            let s = &mut faces[0].surface;
+            s.order = [2, 4];
+            s.knots[0] = knots(6, 1, 0.0, 9.0);
+        }
+        let mut a = with(g);
+        a.scene.selected = vec![0];
+        typed(&mut a, "RebuildUV Direction=U PointCount=6\n");
+        let s = surface(&a, 0);
+        assert_eq!((s.order, s.count), ([4, 4], [6, 4]), "{}", log(&a));
+        let src_layer = a.layer_id_of(hd::Id(a.scene.doc.objects[0].id));
+        let authority = a.history.authority.as_mut().unwrap();
+        let other = hd::Layer {
+            id: hd::Id::new_random(),
+            name: "Other".into(),
+            ..authority.doc.layers()[0].clone()
+        };
+        let other = authority.step("Layer", |t| t.add_layer(other)).unwrap();
+        authority.set_current_layer(other).unwrap();
+        a.scene.selected = vec![0];
+        typed(
+            &mut a,
+            "RebuildUV PointCount=7 DeleteInput=No CurrentLayer=Yes\n",
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", log(&a));
+        let copy = a.layer_id_of(hd::Id(a.scene.doc.objects[1].id));
+        let current = a.history.authority.as_ref().unwrap().doc.current_layer();
+        assert_eq!(copy, Some(current));
+        assert_ne!(copy, src_layer);
     }
 
     /// FitSrf at 0.01 of a bumpy 10 x 10: fewer control points, the deviation reported;

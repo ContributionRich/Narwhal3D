@@ -886,6 +886,25 @@ impl App {
                 let st = self.step_state().expect("running").1;
                 st.points.push(p);
             }
+            Ask::From if name == "RevolvedHole" => {
+                st.from = p;
+                st.ask = Ask::To;
+                let (_, c) = st.curve.as_ref().expect("the profile");
+                // A base point on the profile: the axis comes from the curve's ends
+                // (MEASURED); else the axis is picked (OURS).
+                if super::revolved_hole::Profile::on_curve(c, p, tolerance) {
+                    match super::revolved_hole::Profile::from_ends(c, p, tolerance) {
+                        Ok(made) => {
+                            st.profile = Some(made);
+                            st.ask = Ask::Face;
+                        }
+                        Err(e) => {
+                            st.ask = Ask::From;
+                            return self.step_say(format!("{name}: {e}"));
+                        }
+                    }
+                }
+            }
             Ask::From => {
                 st.from = p;
                 st.ask = Ask::To;
