@@ -194,7 +194,7 @@ impl App {
 
 /// Per id its alignment unit (0..): ids sharing any group are one unit, in first-seen
 /// order; an ungrouped object is its own unit.
-fn group_units(doc: &hd::Document, ids: &[hd::Id]) -> Vec<usize> {
+pub(super) fn group_units(doc: &hd::Document, ids: &[hd::Id]) -> Vec<usize> {
     let groups: Vec<Vec<hd::Id>> = ids
         .iter()
         .map(|id| {

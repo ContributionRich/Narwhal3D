@@ -773,6 +773,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Transform", "Mirror and Array", "arraysrf", "Array on Surface"),
     ("Transform", "Mirror and Array", "arraycrvonsrf", "Array Along Curve on Surface"),
     ("Transform", "Scale", "scalenu", "Non-Uniform Scale"),
+    ("Transform", "Scale", "scalepositions", "Scale Positions"),
     ("Transform", "Deform", "stretch", "Stretch"),
     ("Analyze", "Measure", "evaluateuvpt", "Evaluate UV Point"),
     ("Analyze", "Inspect", "gcon", "Geometric Continuity"),

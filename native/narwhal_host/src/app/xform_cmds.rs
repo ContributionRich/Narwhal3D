@@ -30,6 +30,9 @@ mod uniform_uv;
 // OrientOnCrv (#1458): a child module sharing the session.
 #[path = "orient_crv.rs"]
 mod orient_crv;
+// ScalePositions (#94): a child module sharing the session.
+#[path = "scale_positions.rs"]
+mod scale_positions;
 // ArrayCrvOnSrf (#1646): a child module sharing the session.
 #[path = "array_srf.rs"]
 mod array_srf;
@@ -224,6 +227,9 @@ impl Session {
             v.extend(FLOW_LATER.iter().map(|o| o.to_string()));
             return v;
         }
+        if kind == Kind::ScalePositions {
+            return Vec::new();
+        }
         if kind == Kind::ArrayCrvOnSrf {
             return array_srf::options(self);
         }
@@ -262,6 +268,9 @@ impl Session {
             Step::Objects if kind == Kind::OrientOnCrv => "Select objects to orient:".into(),
             Step::Objects if kind == Kind::MakeUniformUV => uniform_uv::SELECT.into(),
             Step::UniformDir => uniform_uv::DIRECTION.into(),
+            Step::Objects if kind == Kind::ScalePositions => scale_positions::SELECT.into(),
+            Step::Origin if kind == Kind::ScalePositions => scale_positions::BASE.into(),
+            Step::Factor(_, None) if kind == Kind::ScalePositions => scale_positions::FACTOR.into(),
             Step::FlowBase => "Select base curve near the end:".into(),
             Step::Objects if kind == Kind::ArrayCrvOnSrf => "Select objects to array:".into(),
             Step::SrfBase => "Base point for orientation:".into(),
@@ -420,10 +429,11 @@ impl App {
                 let first = d(p);
                 if first <= 1e-12 {
                     s.step = Step::Factor(k, None);
-                    return self.curve_tool_say(
-                        "ScaleNU: the first reference point is the origin; pick another".into(),
-                        false,
-                    );
+                    let m = match s.kind {
+                        Kind::ScalePositions => scale_positions::REFERENCE_AT_BASE,
+                        _ => "ScaleNU: the first reference point is the origin; pick another",
+                    };
+                    return self.curve_tool_say(m.into(), false);
                 }
                 let f = d(q) / first;
                 self.xf_factor(k, f)
@@ -433,6 +443,9 @@ impl App {
 
     fn xf_factor(&mut self, k: usize, f: f64) -> Changed {
         let s = self.xf();
+        if s.kind == Kind::ScalePositions {
+            return self.scale_positions_by(f);
+        }
         s.factors[k] = f;
         if k < 2 {
             s.step = Step::Factor(k + 1, None);
@@ -451,7 +464,7 @@ impl App {
         }
         let step = self.xf().step;
         if let Step::Factor(k, None) = step {
-            if text.is_empty() {
+            if text.is_empty() && kind != Kind::ScalePositions {
                 return self.xf_factor(k, 1.0);
             }
             if let Ok(f) = text.parse::<f64>() {
@@ -861,7 +874,14 @@ impl App {
             ];
             moves.push((*id, xa::rigid_part(m, c)));
         }
-        let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
+        self.xf_each(&moves).map(|_| ())
+    }
+
+    /// Each object by its own matrix, through the document's exact transform, all in ONE
+    /// Undo record; how many there were.
+    fn xf_each(&mut self, moves: &[(hd::Id, xa::M4)]) -> Result<usize, String> {
+        let ids = moves.iter().map(|(id, _)| id);
+        let names: Vec<String> = ids.filter_map(|id| self.display_name(*id)).collect();
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_xforms = moves.iter().map(|(id, t)| (id.0, *t)).collect();
         }
@@ -874,7 +894,7 @@ impl App {
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_xforms.clear();
         }
-        res.map(|_| ())
+        res
     }
 }
 

@@ -377,6 +377,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Scale1D", "Scale selected objects in one direction."),
     ("Scale2D", "Scale selected objects in the two CPlane directions."),
     ("ScaleNU", "Scale selected objects by separate X, Y and Z factors (exact)."),
+    ("ScalePositions", "Move objects apart or together from a base point by a factor; none changes size or turns."),
     ("SelAll", "Select all objects."),
     ("SelBox", "Select what lies in a box, or touches it."),
     ("SelChain", "Select the curves connected end to end with a picked curve."),

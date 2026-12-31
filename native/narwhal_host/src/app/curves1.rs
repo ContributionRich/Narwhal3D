@@ -219,6 +219,8 @@ pub(super) enum Kind {
     Distribute,
     Dir,
     ScaleNU,
+    /// ScalePositions (NEW, #94; `scale_positions`).
+    ScalePositions,
     Shear,
     ArrayCrv,
     ArrayCrvOnSrf,
@@ -348,6 +350,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Distribute", Kind::Distribute),
     ("Dir", Kind::Dir),
     ("ScaleNU", Kind::ScaleNU),
+    ("ScalePositions", Kind::ScalePositions),
     ("Shear", Kind::Shear),
     ("ArrayCrv", Kind::ArrayCrv),
     ("ArrayCrvOnSrf", Kind::ArrayCrvOnSrf),
@@ -1411,6 +1414,7 @@ impl Kind {
             | Kind::Flow
             | Kind::Reparameterize
             | Kind::MakeUniformUV
+            | Kind::ScalePositions
             | Kind::OrientOnCrv => "",
             Kind::DupMeshEdge
             | Kind::ExtractMeshFaces
@@ -1517,6 +1521,7 @@ impl Kind {
                 | Kind::Flow
                 | Kind::Reparameterize
                 | Kind::MakeUniformUV
+                | Kind::ScalePositions
                 | Kind::OrientOnCrv
         )
     }
