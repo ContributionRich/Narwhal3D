@@ -432,7 +432,95 @@ pub(super) fn surface_surface(a: &Value, b: &Value) -> Result<Vec<NurbsCurve>, S
         .collect()
 }
 
+/// What intersecting pairs of objects gave so far, and what could not be done.
+#[derive(Default)]
+pub(super) struct Found {
+    pub(super) points: Vec<P3>,
+    pub(super) pieces: Vec<NurbsCurve>,
+    pub(super) notes: Vec<String>,
+}
+
+impl Found {
+    pub(super) fn count(&self) -> usize {
+        self.points.len() + self.pieces.len()
+    }
+
+    /// Two named curves: their crossing points, or the part of `a` that runs along `b`.
+    pub(super) fn curves(&mut self, (na, a): (&str, &NurbsCurve), (nb, b): (&str, &NurbsCurve)) {
+        if let Some((t0, t1)) = overlap(a, b, 1e-6) {
+            let piece = (t1 > t0)
+                .then(|| {
+                    narwhal_pure_core::nurbs_trim::trimmed(
+                        a.order, a.rational, &a.knots, &a.cvs, t0, t1,
+                    )
+                })
+                .flatten();
+            match piece {
+                Some((knots, cvs)) => self.pieces.push(NurbsCurve {
+                    order: a.order,
+                    knots,
+                    cvs,
+                    rational: a.rational,
+                }),
+                None => self
+                    .notes
+                    .push(format!("an overlap of {na} and {nb} could not be cut out")),
+            }
+            return;
+        }
+        match narwhal_pure_core::curvex::curve_curve_hits(view(a), view(b), 1e-6, 40) {
+            Some(hits) => self.points.extend(hits.into_iter().map(|h| h.point)),
+            None => self.notes.push(format!(
+                "{na} x {nb}: curve/curve: the pair is not one Rust intersects"
+            )),
+        }
+    }
+
+    /// A named curve and a named exact shape: the points where the curve meets it.
+    pub(super) fn curve_surface(
+        &mut self,
+        (cname, c): (&str, &NurbsCurve),
+        (sname, shape): (&str, &Value),
+    ) {
+        match curve_shape(&super::curve_profile(c), shape) {
+            Ok((_, edges)) if edges > 0 => self.notes.push(format!(
+                "{cname} x {sname}: the curve lies in a face -- an overlap curve \
+                 there is not implemented yet"
+            )),
+            Ok((hits, _)) => self.points.extend(hits),
+            Err(e) => self.notes.push(format!("{cname} x {sname}: {e}")),
+        }
+    }
+
+    /// Two named exact shapes: their section curves.
+    pub(super) fn surfaces(&mut self, (na, a): (&str, &Value), (nb, b): (&str, &Value)) {
+        match surface_surface(a, b) {
+            Ok(c) => self.pieces.extend(c),
+            Err(e) => self.notes.push(format!("{na} x {nb}: {e}")),
+        }
+    }
+}
+
 impl App {
+    /// The points, then the curves, as new objects named `Intersect<n>` on the layer of
+    /// `like`: ONE Undo record, or none when nothing was found.
+    pub(super) fn add_found(&mut self, found: Found, like: Option<hd::Id>) -> Result<(), String> {
+        if found.count() == 0 {
+            return Ok(());
+        }
+        let geoms: Vec<Geometry> = (found.points.into_iter().map(Geometry::Point))
+            .chain(found.pieces.into_iter().map(Geometry::Curve))
+            .collect();
+        let layer = like.and_then(|f| self.layer_id_of(f));
+        let attrs = self.history.named("Intersect", vec![layer; geoms.len()]);
+        self.history.set_new_attrs(attrs, Vec::new());
+        let done = self
+            .history
+            .add_all(&mut self.scene.doc, geoms, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        done.map(|_| ())
+    }
+
     pub(super) fn master_recipe(&self, id: hd::Id) -> Result<(Value, bool), String> {
         let a = self.history.authority.as_ref().ok_or("no document")?;
         let bytes = a
@@ -530,53 +618,17 @@ impl App {
             }
             return say(self, msg);
         }
-        let mut points: Vec<P3> = Vec::new();
-        let mut pieces: Vec<NurbsCurve> = Vec::new();
-        let mut notes: Vec<String> = Vec::new();
+        let mut found = Found::default();
         for i in 0..curves.len() {
             for j in i + 1..curves.len() {
                 let (na, a) = &curves[i];
                 let (nb, b) = &curves[j];
-                if let Some((t0, t1)) = overlap(a, b, 1e-6) {
-                    let piece = (t1 > t0)
-                        .then(|| {
-                            narwhal_pure_core::nurbs_trim::trimmed(
-                                a.order, a.rational, &a.knots, &a.cvs, t0, t1,
-                            )
-                        })
-                        .flatten();
-                    match piece {
-                        Some((knots, cvs)) => pieces.push(NurbsCurve {
-                            order: a.order,
-                            knots,
-                            cvs,
-                            rational: a.rational,
-                        }),
-                        None => {
-                            notes.push(format!("an overlap of {na} and {nb} could not be cut out"))
-                        }
-                    }
-                    continue;
-                }
-                match narwhal_pure_core::curvex::curve_curve_hits(view(a), view(b), 1e-6, 40) {
-                    Some(hits) => points.extend(hits.into_iter().map(|h| h.point)),
-                    None => notes.push(format!(
-                        "{na} x {nb}: curve/curve: the pair is not one Rust intersects"
-                    )),
-                }
+                found.curves((na, a), (nb, b));
             }
         }
         for (cname, c) in &curves {
-            let profile = super::curve_profile(c);
             for (sname, shape) in &surfaces {
-                match curve_shape(&profile, shape) {
-                    Ok((_, edges)) if edges > 0 => notes.push(format!(
-                        "{cname} x {sname}: the curve lies in a face -- an overlap curve \
-                         there is not implemented yet"
-                    )),
-                    Ok((hits, _)) => points.extend(hits),
-                    Err(e) => notes.push(format!("{cname} x {sname}: {e}")),
-                }
+                found.curve_surface((cname, c), (sname, shape));
             }
         }
         if surfaces.len() > 1 {
@@ -591,7 +643,7 @@ impl App {
                 // that is the only thing that could have produced output (no
                 // curves were selected).
                 if curves.is_empty() {
-                    notes.push(
+                    found.notes.push(
                         "InfinitePlane: intersecting the infinite planes with each \
                          other is not implemented yet"
                             .into(),
@@ -599,32 +651,15 @@ impl App {
                 }
             } else {
                 for (i, j) in policy::plan_surface_pairs(surfaces.len()).unwrap_or_default() {
-                    match surface_surface(&surfaces[i].1, &surfaces[j].1) {
-                        Ok(c) => pieces.extend(c),
-                        Err(e) => notes.push(format!("{} x {}: {e}", surfaces[i].0, surfaces[j].0)),
-                    }
+                    let (a, b) = (&surfaces[i], &surfaces[j]);
+                    found.surfaces((&a.0, &a.1), (&b.0, &b.1));
                 }
             }
         }
-        let n = points.len() + pieces.len();
-        if n > 0 {
-            let geoms: Vec<Geometry> = points
-                .into_iter()
-                .map(Geometry::Point)
-                .chain(pieces.into_iter().map(Geometry::Curve))
-                .collect();
-            let layer = first_curve
-                .or(first_surface)
-                .and_then(|f| self.layer_id_of(f));
-            let attrs = self.history.named("Intersect", vec![layer; geoms.len()]);
-            self.history.set_new_attrs(attrs, Vec::new());
-            let done = self
-                .history
-                .add_all(&mut self.scene.doc, geoms, crate::edit::DEFAULT_COLOR);
-            self.scene.rebuild();
-            if let Err(e) = done {
-                return say(self, format!("Intersect: {e}"));
-            }
+        let n = found.count();
+        let mut notes = std::mem::take(&mut found.notes);
+        if let Err(e) = self.add_found(found, first_curve.or(first_surface)) {
+            return say(self, format!("Intersect: {e}"));
         }
         let mut msg = if n == 0 && surfaces.len() > 1 && curves.is_empty() && notes.is_empty() {
             "Found 0 intersections (no intersection).".to_string()

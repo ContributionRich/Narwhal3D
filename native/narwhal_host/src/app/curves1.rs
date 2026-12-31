@@ -160,6 +160,9 @@ mod mesh_from_lines;
 mod mesh_convert;
 #[path = "rev_cloud.rs"]
 mod rev_cloud;
+// IntersectTwoSets (#91): a child module sharing the running-tool state.
+#[path = "intersect_two_sets.rs"]
+mod intersect_two_sets;
 // PolylineOnMesh (#1648), MeshSplit (#1654): a child module sharing the running-tool state.
 #[path = "mesh_on_split.rs"]
 mod mesh_on_split;
@@ -279,6 +282,7 @@ pub(super) enum Kind {
     ExtendCrvOnSrf,
     PolylineOnMesh,
     MeshSplit,
+    IntersectTwoSets,
     ExtractConnectedMeshFaces,
     SelConnectedMeshFaces,
     SelNakedMeshEdgePt,
@@ -407,6 +411,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("ExtendCrvOnSrf", Kind::ExtendCrvOnSrf),
     ("PolylineOnMesh", Kind::PolylineOnMesh),
     ("MeshSplit", Kind::MeshSplit),
+    ("IntersectTwoSets", Kind::IntersectTwoSets),
     ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
     ("SelConnectedMeshFaces", Kind::SelConnectedMeshFaces),
     ("SelNakedMeshEdgePt", Kind::SelNakedMeshEdgePt),
@@ -1139,6 +1144,8 @@ impl Kind {
             Kind::PolylineOnMesh => r.on_mesh.prompt(),
             Kind::MeshSplit if r.set.is_empty() => "Select meshes to split. Press Enter when done:",
             Kind::MeshSplit => "Select cutting objects. Press Enter when done:",
+            // OURS prompts (#91).
+            Kind::IntersectTwoSets => intersect_two_sets::prompt(r.set.is_empty()),
             Kind::Points if n == 1 => "Location of point object:",
             Kind::Points => "Location of point object. Press Enter when done:",
             Kind::Lines if n == 1 => "Start of line:",
@@ -1701,10 +1708,11 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.symmetry_preselected(&ids));
             }
-            Kind::PolylineOnMesh | Kind::MeshSplit if !ids.is_empty() => {
+            Kind::PolylineOnMesh | Kind::MeshSplit | Kind::IntersectTwoSets if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(match kind {
                     Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
+                    Kind::IntersectTwoSets => self.two_sets_objects(&ids),
                     _ => self.mesh_split_objects(&ids),
                 });
             }
@@ -2446,6 +2454,7 @@ impl App {
             Kind::ExtendCrvOnSrf => self.ecos_objects(&ids),
             Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
             Kind::MeshSplit => self.mesh_split_objects(&ids),
+            Kind::IntersectTwoSets => self.two_sets_objects(&ids),
             Kind::MergeSrf => {
                 let session = r.merge_srf;
                 self.merge_surfaces(&ids, session)

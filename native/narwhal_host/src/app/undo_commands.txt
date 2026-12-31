@@ -405,6 +405,7 @@ edit MeshPlane;0,0,0;10,4,0
 edit MeshCylinder;0,0,0;3,0,0;5
 edit MeshCone;0,0,0;3;5
 edit Polyline;0,0,0;2,2,0;2,0,0;0,2,0; >> +*;IntersectSelf
+edit +Line1;IntersectTwoSets;+Line2;
 edit +Line1;MatchProperties;@-5,-7,0
 edit OrientOnCrv;#Point1;3,3,0;#Line1;-7,-9,0
 edit +Sheet1;PointsFromUV;1;1;
