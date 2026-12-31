@@ -87,7 +87,7 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
 }
 pub use history::{PreparedInsert, Record, Transaction};
 pub use occt::measures_on_this_thread;
-pub use occt::JoinedEdges;
+pub use occt::{JoinedEdges, RebuiltEdges};
 /// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
 /// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own
 /// reader glue) must call it through this, never through a second lock. Not reentrant:
@@ -1983,6 +1983,14 @@ impl Document {
     /// different edge structure.
     pub fn merged_edges(bytes: &[u8], a: u32, b: u32, format: u32) -> Result<Vec<u8>> {
         occt::merge_edges(bytes, a, b, format)
+    }
+
+    /// RebuildEdges' exact work, which needs no document (a WORKER runs it): the master `bytes`
+    /// with a new 3-D curve for every edge farther than `tolerance` from the trims of its
+    /// faces. Give a result its document form with [`Self::prepare_master_object`] and no
+    /// recipe.
+    pub fn edges_rebuilt(bytes: &[u8], tolerance: f64, format: u32) -> Result<RebuiltEdges> {
+        occt::rebuild_edges(bytes, tolerance, format)
     }
 
     /// JoinEdge's exact work, which needs no document (a WORKER runs it): naked edge `a` of

@@ -47,12 +47,17 @@ pub(super) struct FaceIn {
 
 /// A face edit's exact result, prepared on the worker: replacements (same id), deleted
 /// objects, added objects and curves (each with the object it came from), and the report.
+#[derive(Default)]
 pub(super) struct FaceEditMade {
-    replace: Vec<(hd::Id, hd::PreparedObject)>,
+    pub(super) replace: Vec<(hd::Id, hd::PreparedObject)>,
     delete: Vec<hd::Id>,
     add: Vec<(hd::Id, hd::PreparedObject)>,
     curves: Vec<(hd::Id, Arc<[u8]>)>,
-    report: String,
+    pub(super) report: String,
+    /// RebuildEdges: objects that stay as they are, but belong to the Undo step.
+    pub(super) rewrite: Vec<hd::Id>,
+    /// A line before the report.
+    pub(super) said: Option<String>,
 }
 
 impl FaceEditMade {
@@ -60,10 +65,8 @@ impl FaceEditMade {
     pub(super) fn replaced(id: hd::Id, p: hd::PreparedObject, report: String) -> Self {
         Self {
             replace: vec![(id, p)],
-            delete: Vec::new(),
-            add: Vec::new(),
-            curves: Vec::new(),
             report,
+            ..Self::default()
         }
     }
 
@@ -86,11 +89,8 @@ impl FaceEditMade {
     /// Nothing changes; only the report (CutVolume).
     pub(super) fn report_only(report: String) -> Self {
         Self {
-            replace: Vec::new(),
-            delete: Vec::new(),
-            add: Vec::new(),
-            curves: Vec::new(),
             report,
+            ..Self::default()
         }
     }
 }
@@ -372,7 +372,15 @@ impl App {
             Ok(m) => m,
             Err(e) => return self.exc_end(format!("{name}: {e}"), false),
         };
-        if m.replace.is_empty() && m.delete.is_empty() && m.add.is_empty() && m.curves.is_empty() {
+        if let Some(said) = m.said {
+            self.hud.cmd.message(said);
+        }
+        if m.replace.is_empty()
+            && m.rewrite.is_empty()
+            && m.delete.is_empty()
+            && m.add.is_empty()
+            && m.curves.is_empty()
+        {
             return self.exc_end(m.report, false);
         }
         let done = (|| -> Result<(), String> {
@@ -402,6 +410,9 @@ impl App {
             let done = (|| {
                 for o in replace {
                     tx.replace_object(o)?;
+                }
+                for id in &m.rewrite {
+                    tx.rewrite_object(*id)?;
                 }
                 for id in &m.delete {
                     tx.delete_object(*id)?;
@@ -637,10 +648,9 @@ fn untrim_made(
     };
     Ok(FaceEditMade {
         replace: vec![(id, p)],
-        delete: Vec::new(),
-        add: Vec::new(),
         curves,
         report,
+        ..Default::default()
     })
 }
 
@@ -672,11 +682,9 @@ fn silhouette_made(
         format!("Silhouette: created {} curve(s){tail}", curves.len())
     };
     Ok(FaceEditMade {
-        replace: Vec::new(),
-        delete: Vec::new(),
-        add: Vec::new(),
         curves,
         report,
+        ..Default::default()
     })
 }
 /// The picked faces' border loops of the master `bytes` as exact curve archives: each loop
@@ -727,13 +735,7 @@ fn face_edit_made(
 ) -> Result<FaceEditMade, String> {
     let name = kind.name();
     let err = |e: hd::Error| e.message().to_string();
-    let mut m = FaceEditMade {
-        replace: Vec::new(),
-        delete: Vec::new(),
-        add: Vec::new(),
-        curves: Vec::new(),
-        report: String::new(),
-    };
+    let mut m = FaceEditMade::default();
     let mut count = 0usize;
     let mut kept_trims = 0usize;
     let mut faces_before = 0u32;

@@ -496,6 +496,24 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// Records object `id` as it is, so that a command which looked at it and found it in
+    /// order still is one Undo step (RebuildEdges).
+    pub fn rewrite_object(&mut self, id: Id) -> Result<()> {
+        let at = self
+            .doc
+            .order
+            .iter()
+            .position(|x| *x == id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let object = self.doc.objects[&id].clone();
+        self.record(Change::Object {
+            id,
+            before: Some((at, Box::new(object.clone()))),
+            after: Some((at, Box::new(object))),
+        });
+        Ok(())
+    }
+
     pub fn delete_object(&mut self, id: Id) -> Result<()> {
         let at = self
             .doc

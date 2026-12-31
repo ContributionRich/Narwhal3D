@@ -192,6 +192,7 @@ mod pick_latency;
 mod popup_fit_tests;
 mod props;
 mod rail_revolve;
+mod rebuild_edges;
 mod report;
 mod save_bg;
 #[cfg(test)]
@@ -412,6 +413,8 @@ pub struct App {
     iges: narwhal_host_document::IgesOptions,
     /// ExtractSrf / Contour / MergeEdge (`exactcmds`).
     exc: Option<exactcmds::Running>,
+    /// RebuildEdges' Tolerance, kept for the session.
+    rebuild_tolerance: f64,
     /// `Select`'s open "Select objects:" prompt (`nzcmds`).
     selecting: bool,
     /// TracePicture (`tracecmd`) and its remembered options.
@@ -1188,6 +1191,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MergeAllEdges",
     "ExtractPipedCurve",
     "ConnectSrf",
+    // RebuildEdges (#1557): `rebuild_edges`.
+    "RebuildEdges",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1664,6 +1669,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "mergealledges",
     "extractpipedcurve",
     "connectsrf",
+    // RebuildEdges (#1557): `rebuild_edges`.
+    "rebuildedges",
     "dupfaceborder",
     "untrimall",
     "untrimholes",
@@ -2524,6 +2531,7 @@ impl App {
             nzc: None,
             iges: Default::default(),
             exc: None,
+            rebuild_tolerance: rebuild_edges::TOLERANCE,
             selecting: false,
             tracing: None,
             trace_sticky: Vec::new(),

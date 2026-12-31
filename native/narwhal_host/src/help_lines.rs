@@ -141,6 +141,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MergeAllEdges", "Merge every pair of edges of the selected polysurfaces that continue each other exactly."),
     ("ExtractPipedCurve", "Copy the rail curve of a pipe exactly from how it was built."),
     ("ConnectSrf", "Extend two surfaces past their picked edges and trim them where they meet (planar surfaces)."),
+    ("RebuildEdges", "Give edges that drifted from their faces new exact curves from the faces; surfaces stay as they are."),
     ("MergeAllCoplanarFaces", "Merge the adjacent faces of a polysurface that lie on one plane."),
     ("MergeCoplanarFace", "Merge two picked adjacent faces of a polysurface that lie on one plane (MergeAllCoplanar: the whole planar region)."),
     ("SendBackward", "Draw the selected curves, hatches and annotations one step lower."),
