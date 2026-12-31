@@ -9430,11 +9430,7 @@ impl App {
                 }
             } else {
                 for (k, q) in p.iter_mut().enumerate() {
-                    if self
-                        .sel_points
-                        .iter()
-                        .any(|(sid, sk)| sid == id && *sk == k)
-                    {
+                    if self.point_picked(id, k) {
                         apply(q);
                     }
                 }
@@ -9761,7 +9757,8 @@ impl App {
         if !geom::is_affine(m) {
             return Err("only affine transforms are supported".into());
         }
-        let picked = self.sel_points.clone();
+        // A closed curve's wrap CVs move with their grip, so it stays closed (bug #1).
+        let picked = self.picked_with_twins();
         let trimmed: Vec<[u8; 16]> = {
             let mut v: Vec<[u8; 16]> = picked
                 .iter()
@@ -10301,6 +10298,7 @@ impl App {
         if !copy {
             self.history.set_label(&format!("Gumball {}", g.label));
         }
+        let points = self.sel_points.len();
         let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
         let o = self.gum_menu.offset;
         let start = g.widget.frame.origin;
@@ -10334,13 +10332,8 @@ impl App {
             };
             if let Some(kind) = kind {
                 let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
-                self.hud
-                    .cmd
-                    .message(narwhal_ui_core::gumball_policy::drag_label(
-                        kind,
-                        axis,
-                        g.drag.total,
-                    ));
+                let label = narwhal_ui_core::gumball_policy::drag_label(kind, axis, g.drag.total);
+                self.hud.cmd.message(points_label(label, points));
             }
         }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
@@ -10747,6 +10740,9 @@ impl App {
                 .gum
                 .as_ref()
                 .filter(|g| g.moved && !(self.scene.drawn_moving && g.extrude.is_none() && !g.copy))
+                // Picked grips: only they move; their curves are ghosted deformed
+                // (`grip_ghost_wires`), never drawn moved whole (bug report #1).
+                .filter(|_| self.sel_points.is_empty())
             {
                 // (A move the renderer draws: its wires are drawn moved on the GPU.)
                 let moving = g.extrude.is_none() && !g.copy;
@@ -10780,6 +10776,23 @@ impl App {
             }
         }
     }
+}
+
+/// A Gumball readout for a drag of `points` picked control points names them, so it
+/// never reads as if the object moved (bug report #1): "Gumball: moved 1 control point
+/// 8.2 along z". OURS wording; `points == 0` keeps the object readout.
+pub(crate) fn points_label(label: String, points: usize) -> String {
+    if points == 0 {
+        return label;
+    }
+    let Some((verb, rest)) = label
+        .strip_prefix("Gumball: ")
+        .and_then(|r| r.split_once(' '))
+    else {
+        return label;
+    };
+    let s = if points == 1 { "" } else { "s" };
+    format!("Gumball: {verb} {points} control point{s} {rest}")
 }
 
 /// MEASURED (reference): the BooleanUnion result is selected after the command; the
