@@ -265,6 +265,8 @@ pub(super) enum Kind {
     SwapMeshEdge,
     FillMeshHole,
     SplitMeshEdge,
+    InsertPoint,
+    PatchSingleFace,
     DupMeshHoleBoundary,
     SrfPtGrid,
     SrfControlPtGrid,
@@ -407,6 +409,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("SwapMeshEdge", Kind::SwapMeshEdge),
     ("FillMeshHole", Kind::FillMeshHole),
     ("SplitMeshEdge", Kind::SplitMeshEdge),
+    // InsertPoint (#1789) and PatchSingleFace (#1791): `meshpick::one_face`.
+    ("InsertPoint", Kind::InsertPoint),
+    ("PatchSingleFace", Kind::PatchSingleFace),
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
@@ -1528,6 +1533,8 @@ impl Kind {
             | Kind::SwapMeshEdge
             | Kind::FillMeshHole
             | Kind::SplitMeshEdge
+            | Kind::InsertPoint
+            | Kind::PatchSingleFace
             | Kind::DeleteFaces
             | Kind::DeleteMeshFaces
             | Kind::ExtractConnectedMeshFaces
@@ -1574,6 +1581,8 @@ impl Kind {
                 | Kind::SwapMeshEdge
                 | Kind::FillMeshHole
                 | Kind::SplitMeshEdge
+                | Kind::InsertPoint
+                | Kind::PatchSingleFace
                 | Kind::DeleteFaces
                 | Kind::DeleteMeshFaces
                 | Kind::ExtractConnectedMeshFaces

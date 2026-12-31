@@ -3033,7 +3033,26 @@ impl Document {
         t: f64,
         faces: &[[u32; 4]],
     ) -> Result<Arc<[u8]>> {
-        let more = ffi::mesh_add_edge_vertex(&self.geometry_archive(id)?, edge[0], edge[1], t)?;
+        let ends = [(edge[0], 1.0 - t), (edge[1], t)];
+        let more = ffi::mesh_add_vertex(&self.geometry_archive(id)?, &ends)?;
+        Ok(ffi::mesh_set_faces(&more, faces)?.into())
+    }
+
+    /// The same with the vertex at `weights` of the vertices `corners` of a face (a weight of 0
+    /// leaves its corner out). Additive (narwhal_host InsertPoint, #1789).
+    pub fn mesh_archive_with_vertex(
+        &self,
+        id: Id,
+        corners: [u32; 3],
+        weights: [f64; 3],
+        faces: &[[u32; 4]],
+    ) -> Result<Arc<[u8]>> {
+        let at: Vec<(u32, f64)> = corners
+            .into_iter()
+            .zip(weights)
+            .filter(|(_, w)| *w != 0.0)
+            .collect();
+        let more = ffi::mesh_add_vertex(&self.geometry_archive(id)?, &at)?;
         Ok(ffi::mesh_set_faces(&more, faces)?.into())
     }
 

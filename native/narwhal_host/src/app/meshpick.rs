@@ -21,6 +21,9 @@ use narwhal_pure_core::mesh_holes::Open;
 // DeleteFaces (#1484): a child module, so it shares the mesh-part session.
 #[path = "delete_faces.rs"]
 mod delete_faces;
+// InsertPoint (#1789) and PatchSingleFace (#1791): the same.
+#[path = "one_face.rs"]
+mod one_face;
 
 /// OURS default (the reference documents no number): 20 degrees.
 const BREAK_ANGLE: f64 = 20.0;
@@ -108,6 +111,9 @@ impl Session {
             // MEASURED steps (help SplitMeshEdge), OURS words.
             Kind::SplitMeshEdge if self.split.is_some() => "Location of the split on the edge:",
             Kind::SplitMeshEdge => "Select mesh edge to split. Press Enter when done:",
+            // OURS prompts (#1789, #1791).
+            Kind::InsertPoint => "Point on a mesh face:",
+            Kind::PatchSingleFace => "Select a naked edge of the hole:",
             // DERIVED (help steps), OURS words (#1594, #1595).
             Kind::CollapseMeshVertex => "Select mesh vertex to collapse:",
             Kind::CollapseMeshEdge => "Select mesh edge to collapse:",
@@ -235,6 +241,9 @@ impl App {
             };
             return self.split_mesh_edge_at(id, e, SplitAt::Ray(ray.0, ray.1));
         }
+        if kind == Kind::InsertPoint {
+            return self.insert_point_click(x, y);
+        }
         if kind == Kind::DeleteFaces {
             return self.delete_faces_click(x, y);
         }
@@ -318,6 +327,9 @@ impl App {
         if kind == Kind::SwapMeshEdge {
             return self.swap_mesh_edge(hit.0, hit.1);
         }
+        if kind == Kind::PatchSingleFace {
+            return self.patch_single_face(hit.0, hit.1);
+        }
         if kind == Kind::FillMeshHole {
             return self.fill_mesh_hole(hit.0, hit.1);
         }
@@ -351,6 +363,8 @@ impl App {
             Kind::SelConnectedMeshFaces => "SelConnectedMeshFaces",
             Kind::FillMeshHole => "FillMeshHole",
             Kind::SplitMeshEdge => "SplitMeshEdge",
+            Kind::InsertPoint => "InsertPoint",
+            Kind::PatchSingleFace => "PatchSingleFace",
             Kind::CollapseMeshVertex => "CollapseMeshVertex",
             Kind::CollapseMeshEdge => "CollapseMeshEdge",
             Kind::CollapseMeshFace => "CollapseMeshFace",
@@ -361,6 +375,11 @@ impl App {
         if let (Kind::SplitMeshEdge, Some((id, e))) = (s.kind, s.split) {
             if let Some(p) = super::typed_point(text) {
                 return self.split_mesh_edge_at(id, e, SplitAt::Point(p));
+            }
+        }
+        if s.kind == Kind::InsertPoint {
+            if let Some(p) = super::typed_point(text) {
+                return self.insert_point_typed(p);
             }
         }
         if s.asking_angle {
@@ -1199,7 +1218,7 @@ mod tests {
     use narwhal_host_document as hd;
     use narwhal_pure_core::mesh_edit::{edges, Face};
 
-    const CORNERS: [[f64; 3]; 8] = [
+    pub(super) const CORNERS: [[f64; 3]; 8] = [
         [0., 0., 0.],
         [2., 0., 0.],
         [2., 3., 0.],
@@ -1210,7 +1229,7 @@ mod tests {
         [0., 3., 4.],
     ];
     /// A box with its normals outward; face 1 is the top quad.
-    const FACES: [Face; 8] = [
+    pub(super) const FACES: [Face; 8] = [
         [0, 3, 2, 1],
         [4, 5, 6, 7],
         [0, 1, 5, 4],
@@ -1221,7 +1240,7 @@ mod tests {
         [3, 4, 7, 7],
     ];
 
-    fn add(a: &mut App, vertices: &[[f64; 3]], faces: &[Face]) -> hd::Id {
+    pub(super) fn add(a: &mut App, vertices: &[[f64; 3]], faces: &[Face]) -> hd::Id {
         a.ensure_authority().unwrap();
         a.history.authority.as_mut().unwrap().pending_archive =
             Some(hd::build::mesh(vertices, faces).unwrap());
@@ -1234,7 +1253,7 @@ mod tests {
         hd::Id(a.scene.doc.objects.last().unwrap().id)
     }
 
-    fn stored(a: &App, id: hd::Id) -> (Vec<[f64; 3]>, Vec<Face>) {
+    pub(super) fn stored(a: &App, id: hd::Id) -> (Vec<[f64; 3]>, Vec<Face>) {
         a.history
             .authority
             .as_ref()
@@ -1244,11 +1263,11 @@ mod tests {
             .unwrap()
     }
 
-    fn last(a: &App) -> String {
+    pub(super) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
-    fn click_at(a: &mut App, p: [f64; 3]) {
+    pub(super) fn click_at(a: &mut App, p: [f64; 3]) {
         let (x, y) = snap::project(a.scene.camera(), p).unwrap();
         a.click(x, y);
     }

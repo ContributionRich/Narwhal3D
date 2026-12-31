@@ -81,3 +81,25 @@ fn an_edge_vertex_is_interpolated_and_the_new_faces_use_it() {
         .mesh_archive_with_edge_vertex(id, [0, 9], 0.5, &faces)
         .is_err());
 }
+
+#[test]
+fn a_face_vertex_is_mixed_from_three_corners() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (doc, id) = with(painted());
+    let faces = [[0, 1, 4, 4], [1, 2, 4, 4], [2, 0, 4, 4], [0, 2, 3, 3]];
+    let add = |w| doc.mesh_archive_with_vertex(id, [0, 1, 2], w, &faces);
+    let bytes = add([0.25, 0.25, 0.5]).unwrap();
+    let (reds, texture) = testing::mesh_paint(&bytes).unwrap();
+    assert_eq!(reds, [0, 1, 2, 3, 1]);
+    assert_eq!(texture[..8], [0, 0, 1, 2, 2, 4, 3, 6]);
+    assert_eq!(testing::mesh_normals(&bytes).unwrap().vertices.len(), 5);
+    let (doc2, id2) = with(bytes);
+    let (v, f) = doc2.mesh_faces(id2).unwrap();
+    let want = [0, 1, 2].map(|k| 0.25 * v[0][k] + 0.25 * v[1][k] + 0.5 * v[2][k]);
+    assert_eq!((v[4], f), (want, faces.to_vec()));
+    assert!(add([0.0, 0.5, 0.5]).is_ok(), "on a side");
+    assert!(add([0.0, 0.0, 1.0]).is_err(), "at a corner");
+    assert!(add([0.5, 0.5, 0.5]).is_err(), "off the face");
+}
