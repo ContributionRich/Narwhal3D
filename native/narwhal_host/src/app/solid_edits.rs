@@ -16,6 +16,11 @@
 //! * ModelBasePoint: the document's base point, stored exactly with the document (saved
 //!   and reopened). OURS: nothing reads it yet besides this command.
 //!
+//!   `KeepTrimObjects` (MEASURED trim.htm#ReplaceEdge "whether or not the original
+//!   trimming objects are retained"): with No the picked curve is deleted in the same
+//!   Undo step. OURS: Yes first (the curve stays, as before); a ReplaceWithLine line is
+//!   made by the command and never was an object.
+//!
 //! OURS: prompt wording; Inset's distance default 1; SolidRepair and ReplaceEdge take the
 //! document tolerance. Every change is ONE Undo record; Esc changes nothing.
 use super::exactcmds::{quiet, Kind, Running, Step};
@@ -30,6 +35,14 @@ const OP_SOLID_REPAIR: u32 = 2;
 const OP_REPLACE_EDGE: u32 = 3;
 /// ReplaceEdge Mode (MEASURED trim.htm#ReplaceEdge); OURS default SelectCurve.
 const REPLACE_MODES: [&str; 3] = ["SelectCurve", "ReplaceWithLine", "ExtendSideEdges"];
+
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "Yes"
+    } else {
+        "No"
+    }
+}
 
 fn typed_point(text: &str) -> Option<P3> {
     let v: Vec<f64> = text
@@ -112,13 +125,16 @@ impl App {
             ),
             // MEASURED (trim.htm#ReplaceEdge): the step text and Mode.
             (Kind::ReplaceEdge, Step::Edges) => format!(
-                "Select surface edges to delete ( Mode={}  Tolerance={} ):",
+                "Select surface edges to delete ( KeepTrimObjects={}  Mode={}  Tolerance={} ):",
+                yes_no(!r.keep_trims),
                 REPLACE_MODES[r.direction as usize % 3],
                 g(r.limit)
             ),
-            (Kind::ReplaceEdge, _) => {
-                format!("Select replacement curve ( Tolerance={} ):", g(r.limit))
-            }
+            (Kind::ReplaceEdge, _) => format!(
+                "Select replacement curve ( KeepTrimObjects={}  Tolerance={} ):",
+                yes_no(!r.keep_trims),
+                g(r.limit)
+            ),
             _ => {
                 let p = self
                     .history
@@ -189,6 +205,20 @@ impl App {
                     },
                 };
                 r.direction = k as u32;
+                self.sync();
+                quiet()
+            }
+            // ReplaceEdge keeps its curve unless KeepTrimObjects=No: `keep_trims` here is
+            // set when the curve is to be DELETED (the field starts false).
+            (Kind::ReplaceEdge, _) if opt == "keeptrimobjects" => {
+                r.keep_trims = match val.map(str::to_ascii_lowercase).as_deref() {
+                    None => !r.keep_trims,
+                    Some("yes") => false,
+                    Some("no") => true,
+                    Some(_) => {
+                        return self.exc_say(format!("{name}: KeepTrimObjects is Yes or No"))
+                    }
+                };
                 self.sync();
                 quiet()
             }
@@ -459,13 +489,17 @@ impl App {
             Ok(i) => i,
             Err(e) => return self.exc_say(format!("ReplaceEdge: that curve: {}", e.message())),
         };
+        let drop = self.exc.as_ref().is_some_and(|r| r.keep_trims);
+        if let Some(r) = self.exc.as_mut() {
+            r.set = if drop { vec![curve] } else { Vec::new() };
+        }
         self.replace_edge_with(input)
     }
 
     /// The picked edge becomes the exact curve `input` (it must lie on the edge's faces).
     fn replace_edge_with(&mut self, input: hd::ShapeInput) -> Changed {
-        let Some((Step::ReplaceCurve(id, edge), tolerance)) =
-            self.exc.as_ref().map(|r| (r.step, r.limit))
+        let Some((Step::ReplaceCurve(id, edge), tolerance, drop)) =
+            self.exc.as_ref().map(|r| (r.step, r.limit, r.set.clone()))
         else {
             return Changed::default();
         };
@@ -500,7 +534,8 @@ impl App {
                     py_format_g(r.report[0]),
                     py_format_g(r.report[1])
                 ),
-            ))
+            )
+            .deleting(drop))
         })
     }
 }
@@ -660,7 +695,10 @@ mod tests {
                     let line = hd::Id(a.scene.doc.objects.last().unwrap().id);
                     typed(&mut a, "ReplaceEdge\n");
                     a.replace_edge_pick(id, e);
-                    assert_eq!(a.prompt(), "Select replacement curve ( Tolerance=0.01 ):");
+                    assert_eq!(
+                        a.prompt(),
+                        "Select replacement curve ( KeepTrimObjects=Yes  Tolerance=0.01 ):"
+                    );
                     a.replace_edge_curve(line);
                     last(&a)
                 })
@@ -680,6 +718,47 @@ mod tests {
         );
     }
 
+    /// B38.9 KeepTrimObjects (MEASURED trim.htm#ReplaceEdge "whether or not the original
+    /// trimming objects are retained"): Yes keeps the picked curve; No deletes it in the
+    /// same Undo step, and Undo brings it back.
+    #[test]
+    fn replace_edge_keep_trim_objects() {
+        let curves = |a: &App| {
+            let is = |o: &&crate::document::Object| matches!(o.geometry, Geometry::Curve(_));
+            a.scene.doc.objects.iter().filter(is).count()
+        };
+        for (keep, left) in [("Yes", 1), ("No", 0)] {
+            let edge = (0..4)
+                .find(|&e| {
+                    let (mut a, id) = with(2);
+                    typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+                    let line = hd::Id(a.scene.doc.objects.last().unwrap().id);
+                    typed(&mut a, "ReplaceEdge\n");
+                    a.replace_edge_pick(id, e);
+                    a.replace_edge_curve(line);
+                    last(&a).contains("edge length 2)")
+                })
+                .unwrap();
+            let (mut a, id) = with(2);
+            typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+            let line = hd::Id(a.scene.doc.objects.last().unwrap().id);
+            let undos = doc(&a).undo_count();
+            typed(&mut a, &format!("ReplaceEdge\nKeepTrimObjects={keep}\n"));
+            assert!(
+                a.prompt().contains(&format!("KeepTrimObjects={keep}")),
+                "{}",
+                a.prompt()
+            );
+            a.replace_edge_pick(id, edge);
+            a.replace_edge_curve(line);
+            assert!(last(&a).contains("edge length 2)"), "{}", last(&a));
+            assert_eq!(curves(&a), left, "KeepTrimObjects={keep}");
+            assert_eq!(doc(&a).undo_count(), undos + 1);
+            typed(&mut a, "Undo\n");
+            assert_eq!(curves(&a), 1);
+        }
+    }
+
     /// B38.9 (MEASURED trim.htm#ReplaceEdge): the step is "Select surface edges to delete"
     /// with Mode; ReplaceWithLine replaces the picked edge with the exact line between its
     /// end points at once; ExtendSideEdges is refused by name.
@@ -689,7 +768,7 @@ mod tests {
         typed(&mut a, "ReplaceEdge\n");
         assert_eq!(
             a.prompt(),
-            "Select surface edges to delete ( Mode=SelectCurve  Tolerance=0.01 ):"
+            "Select surface edges to delete ( KeepTrimObjects=Yes  Mode=SelectCurve  Tolerance=0.01 ):"
         );
         typed(&mut a, "Mode=ExtendSideEdges\n");
         a.replace_edge_pick(id, 0);

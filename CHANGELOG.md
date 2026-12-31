@@ -4,6 +4,12 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **RevolvedHole:** `Flip` turns the hole the other way along its axis, so the other side of the profile goes into the solid.
+- **SelRectangular:** `SelectThroughObjects=No` leaves out objects hidden behind others in a shaded view.
+- **ReplaceEdge:** `KeepTrimObjects=No` deletes the picked replacement curve in the same Undo step.
+- **RebuildUV:** takes `Type=Normal` (other types say they are not available yet) and `ReTrim=No`, which rebuilds a trimmed surface whole without its trims.
+- **ExtrudeMesh:** `Basis=WCS|UVN` with `Direction=Free|X|Y|Z|V|N` (N moves each vertex along its normal), `SetBasePoint`, and a distance picked in the viewport or typed as a point.
+- **Heightfield:** `Output=Mesh` makes a quad mesh with its vertices at the samples; a surface takes at most 10000 samples and reports its sample count.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).
 - **FitSrf:** `Tolerance=0` now fits at the document tolerance instead of being refused.
 - **RebuildCrvNonUniform:** the tolerance option is now called `RequestedTolerance` (the old name still works when typed).

@@ -13,8 +13,9 @@
 //! the profile stays on one side of the axis, starts at the height of the base point or
 //! above it (a hole is open at its face) and ends below it. A base point picked ON the
 //! profile takes the reference's form (B38.24, MEASURED): no axis is asked, the axis is
-//! the line through the curve's ends, and the closed turn is a solid by itself. Flip and
-//! InfinitePlane are not implemented yet. Closed profiles, curved faces, surfaces and
+//! the line through the curve's ends, and the closed turn is a solid by itself. Flip
+//! (MEASURED "Reverses the direction") turns the axis about the base point.
+//! InfinitePlane is not implemented yet. Closed profiles, curved faces, surfaces and
 //! meshes are refused by name. DeleteInput starts as No and is about the profile only.
 use super::boolean_bg::{Build, Built, HostCmd};
 use super::exactcmds::quiet;
@@ -66,6 +67,9 @@ pub(super) struct Profile {
     radial: P3,
     /// Both ends on the axis: the full turn is closed by itself.
     closed: bool,
+    /// The base point and the source curve, for Flip.
+    base: P3,
+    source: NurbsCurve,
 }
 
 /// The planar face the holes start on: a point of it and its outward normal.
@@ -148,7 +152,21 @@ impl Profile {
             axis,
             radial,
             closed,
+            base,
+            source: c.clone(),
         })
+    }
+
+    /// Flip (MEASURED makehole.htm#RevolvedHole "Reverses the direction"): the axis turned
+    /// the other way about the same base point, so the other side of the profile goes into
+    /// the solid. Refused by name where that side gives no hole.
+    pub fn flipped(&self, tolerance: f64) -> Result<Profile, String> {
+        Profile::new(
+            &self.source,
+            self.base,
+            sub(self.base, self.axis),
+            tolerance,
+        )
     }
 
     /// The reference's form (B38.24, MEASURED makehole.htm#RevolvedHole "The revolve axis
@@ -616,6 +634,41 @@ mod tests {
             assert_eq!((f.valid, f.airtight), (1, 1));
             assert_eq!(f.kinds[..3], [7, 1, 1], "{:?}", f.kinds);
             near(f.volume, 1000.0 - HOLE);
+        }
+
+        /// B38.24 Flip (MEASURED "Reverses the direction"): a profile on both sides of its
+        /// base point. As picked, the countersink below goes in; flipped, the radius 2 piece
+        /// above goes in instead, 3 deep: exactly 12 pi.
+        #[test]
+        fn flip_turns_the_hole_the_other_way() {
+            let both = polyline(&[[22., 0., 3.], [22., 0., 0.], [21., 0., -1.], [21., 0., -4.]]);
+            let (mut a, b, c) = setup(BOX, both.clone());
+            typed(&mut a, &format!("RevolvedHole\n{c}\n20,0,0\n20,0,1\n"));
+            assert!(a.prompt().contains("Flip"), "{}", a.prompt());
+            typed(&mut a, &format!("{b} 5,5,10\n5,5,10\n\n"));
+            near(facts(&a).volume, 1000.0 - HOLE);
+            let (mut a, b, c) = setup(BOX, both);
+            typed(
+                &mut a,
+                &format!("RevolvedHole\n{c}\n20,0,0\n20,0,1\nFlip\n{b} 5,5,10\n"),
+            );
+            assert!(a.prompt().contains("Flip"), "{}", a.prompt());
+            typed(&mut a, "5,5,10\n\n");
+            assert!(last(&a).contains("1 hole cut"), "{}", last(&a));
+            let f = facts(&a);
+            assert_eq!((f.valid, f.airtight), (1, 1));
+            near(f.volume, 1000.0 - 12.0 * PI);
+            // A profile wholly below its base point has no side to flip to.
+            let (mut a, _, c) = setup(BOX, countersink());
+            typed(
+                &mut a,
+                &format!("RevolvedHole\n{c}\n20,0,0\n20,0,1\nFlip\n"),
+            );
+            assert!(
+                heard(&a, "Flip: the profile"),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
         }
 
         #[test]

@@ -10,7 +10,8 @@
 //! outlines of the shared regions and `Meshes` the regions as one mesh (B38.11, MEASURED
 //! meshintersect.htm; each region is a triangle clipped by the other, exactly).
 //! `Tolerance=Auto|Literal` (MEASURED options; Auto is OURS: a thousandth of the document
-//! tolerance). MeshSelfIntersect is not implemented yet. OURS: the curves go on the current layer, are selected, and are ONE Undo step.
+//! tolerance). Self-crossings of one mesh are the separate MeshSelfIntersect command
+//! (MEASURED "See also"; `mesh_cut`). OURS: the curves go on the current layer, are selected, and are ONE Undo step.
 use super::{App, Changed};
 use crate::document::Geometry;
 use narwhal_host_document as hd;

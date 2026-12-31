@@ -203,3 +203,52 @@ fn sel_fence_curve_uses_a_picked_curve() {
     assert_eq!(a.scene.selected, vec![0, 1, 2], "{}", last(&a));
     assert_eq!(last(&a), "3 objects added to selection.");
 }
+
+/// B38.7 SelectThroughObjects (MEASURED selection_commands.htm#SelRectangular): with No,
+/// in a shaded view, a point under an opaque mesh is not taken; one beside it is; Yes
+/// takes both, as before.
+#[test]
+fn sel_rectangular_select_through_objects() {
+    let cover = Geometry::Mesh {
+        vertices: vec![[0., 0., 5.], [10., 0., 5.], [10., 10., 5.], [0., 10., 5.]],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+    };
+    let mut a = top(vec![
+        cover,
+        Geometry::Point([5.0, 5.0, 0.0]),
+        Geometry::Point([15.0, 5.0, 0.0]),
+    ]);
+    a.set_mode(crate::render::Mode::Shaded);
+    a.scene.rebuild();
+    let rect = "4,4\n16,6";
+    assert_eq!(
+        picks(
+            &mut a,
+            &format!("SelRectangular\nSelectionMode=Crossing\n{rect}")
+        ),
+        vec![0, 1, 2]
+    );
+    typed(&mut a, "SelRectangular\n");
+    assert!(
+        a.prompt().contains("SelectThroughObjects=Yes"),
+        "{}",
+        a.prompt()
+    );
+    typed(&mut a, "\n");
+    assert_eq!(
+        picks(
+            &mut a,
+            &format!("SelRectangular\nSelectionMode=Crossing\nSelectThroughObjects=No\n{rect}")
+        ),
+        vec![0, 2]
+    );
+    // A wireframe view hides nothing.
+    a.set_mode(crate::render::Mode::Wireframe);
+    assert_eq!(
+        picks(
+            &mut a,
+            &format!("SelRectangular\nSelectionMode=Crossing\nSelectThroughObjects=No\n{rect}")
+        ),
+        vec![0, 1, 2]
+    );
+}

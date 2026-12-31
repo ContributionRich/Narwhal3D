@@ -7,12 +7,14 @@
 //! OURS (intended, reported): the options are typed on the command line after the command
 //! name (`RebuildUV Direction=V PointCount=8`) and a nothing-selected run first asks for the
 //! surfaces. Defaults: RebuildUV Direction=U, PointCount the surface's own, Degree 3 (MEASURED),
+//! Type=Normal (the others refused by name), ReTrim=Yes (trimmed refused; No drops the trims),
 //! DeleteInput=Yes; FitSrf Tolerance = the document tolerance, degrees kept, DeleteInput=Yes,
 //! ReTrim=Yes. SetSurfaceTangent names its edge `Edge=U0|U1|V0|V1` (u or v at the start or
 //! end of its domain) and its direction `Direction=x,y,z`; typed with no options it picks the edge, the base point
 //! and the direction point instead (B38.14, MEASURED). Heightfield with no typed corner
-//! chooses the image and picks the two corners on the CPlane (B38.15, MEASURED); its Mesh
-//! output, Interpolate, texture and vertex colours are not implemented yet. Trimmed surfaces, polysurfaces, solids, curves and meshes refuse the
+//! chooses the image and picks the two corners on the CPlane (B38.15, MEASURED); Output=Mesh
+//! makes a quad mesh with its vertices at the samples, and a surface takes at most 10000
+//! samples (MEASURED); Interpolate, texture and vertex colours are not implemented yet. Trimmed surfaces, polysurfaces, solids, curves and meshes refuse the
 //! whole run by name and nothing changes.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsSurface};
@@ -98,6 +100,8 @@ fn parse(name: &str, words: &[&str]) -> Result<Opts, String> {
                 "degree",
                 "deleteinput",
                 "currentlayer",
+                "type",
+                "retrim",
             ],
             "FitSrf" => &["tolerance", "udegree", "vdegree", "deleteinput", "retrim"],
             _ => &["edge", "direction"],
@@ -114,6 +118,16 @@ fn parse(name: &str, words: &[&str]) -> Result<Opts, String> {
                     _ => return Err("Direction is U, V or Both".into()),
                 }
             }
+            // MEASURED (rebuild.htm#RebuildUV): Type=Loose|Normal|Straight|Tight|Uniform.
+            // OURS: the least-squares rebuild here is offered as Normal; the others are
+            // refused by name.
+            ("RebuildUV", "type") => match v.to_ascii_lowercase().as_str() {
+                "normal" => {}
+                "loose" | "straight" | "tight" | "uniform" => {
+                    return Err(format!("Type={v} is not implemented yet (Type=Normal is)"))
+                }
+                _ => return Err("Type is Loose, Normal, Straight, Tight or Uniform".into()),
+            },
             (_, "pointcount") => o.point_count = Some(count(v, "PointCount")?),
             (_, "degree") => o.degree = Some(count(v, "Degree")?),
             (_, "udegree") => o.degrees[0] = Some(count(v, "UDegree")?),
@@ -167,6 +181,8 @@ pub(super) struct HeightOpts {
     samples: [usize; 2],
     height: f64,
     points: bool,
+    /// Output=Mesh (MEASURED "Mesh with vertexes at sample locations").
+    mesh: bool,
     /// A corner was typed: the surface is made at once, with no picks.
     typed_corner: bool,
 }
@@ -184,6 +200,9 @@ fn triple(v: &str, what: &str) -> Result<[f64; 3], String> {
     }
 }
 
+/// MEASURED (heightfield.htm): a surface samples at most 10000 points.
+const SURFACE_SAMPLES: usize = 10_000;
+
 fn parse_height(words: &[&str]) -> Result<HeightOpts, String> {
     let mut o = HeightOpts {
         path: String::new(),
@@ -192,6 +211,7 @@ fn parse_height(words: &[&str]) -> Result<HeightOpts, String> {
         samples: [10, 10],
         height: 1.0,
         points: false,
+        mesh: false,
         typed_corner: false,
     };
     let mut path = Vec::new();
@@ -224,15 +244,23 @@ fn parse_height(words: &[&str]) -> Result<HeightOpts, String> {
                 }
             }
             "output" => match v.to_ascii_lowercase().as_str() {
-                "controlpoints" => o.points = false,
-                "points" => o.points = true,
-                "mesh" => return Err("Heightfield Output=Mesh is not implemented yet".into()),
+                "controlpoints" => (o.points, o.mesh) = (false, false),
+                "points" => (o.points, o.mesh) = (true, false),
+                "mesh" => (o.points, o.mesh) = (false, true),
                 _ => return Err("Output is ControlPoints, Points or Mesh".into()),
             },
             _ => return Err(format!("\"{w}\" is not an option")),
         }
     }
     o.path = path.join(" ").trim_matches('"').to_string();
+    // MEASURED (heightfield.htm): "Sample count is ___ of 10000 (surface only)".
+    let count = o.samples[0] * o.samples[1];
+    if !o.mesh && !o.points && count > SURFACE_SAMPLES {
+        return Err(format!(
+            "SamplePoints gives a sample count of {count}; a surface takes at most \
+             {SURFACE_SAMPLES} (Output=Mesh takes more)"
+        ));
+    }
     if o.path.is_empty() && o.typed_corner {
         return Err(
             "type the image file: Heightfield <file.png> Corner2=x,y SamplePoints=U,V Height=h"
@@ -305,6 +333,33 @@ impl App {
                 nu * nv
             ));
         }
+        if o.mesh {
+            // One quad per sample cell, its vertices exactly the samples.
+            let at = |i: usize, j: usize| (i * nv + j) as u32;
+            let faces = (0..nu - 1)
+                .flat_map(|i| {
+                    (0..nv - 1)
+                        .map(move |j| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)])
+                })
+                .collect();
+            let (archive, shown) = super::curves1::mesh_prims::Mesh {
+                vertices: pts,
+                faces,
+            }
+            .stored()?;
+            if let Some(a) = self.history.authority.as_mut() {
+                a.pending_archives = vec![archive].into();
+            }
+            let made = self.add_named("Mesh", vec![shown], Vec::new());
+            if let Some(a) = self.history.authority.as_mut() {
+                a.pending_archives.clear();
+            }
+            made?;
+            self.scene.selected.clear();
+            return Ok(format!(
+                "Heightfield: a {nu} x {nv} vertex mesh from a {w} x {h} image"
+            ));
+        }
         let (pu, pv) = ((nu - 1).min(3), (nv - 1).min(3));
         let surface = NurbsSurface {
             order: [pu + 1, pv + 1],
@@ -327,7 +382,9 @@ impl App {
         self.add_named("Surface", vec![g], Vec::new())?;
         self.scene.selected.clear();
         Ok(format!(
-            "Heightfield: a {nu} x {nv} control point surface from a {w} x {h} image"
+            "Heightfield: a {nu} x {nv} control point surface from a {w} x {h} image (sample \
+             count {} of {SURFACE_SAMPLES})",
+            nu * nv
         ))
     }
 
@@ -399,7 +456,21 @@ impl App {
             let Some(Geometry::Brep { faces, edges }) = &geometry else {
                 return Err(format!("'{label}' is not a surface"));
             };
-            if !crate::authority::surface_object(faces, edges) {
+            // RebuildUV ReTrim (MEASURED "Trims the rebuilt surface with the original
+            // trimming curves"): with No a trimmed single surface is rebuilt whole, its
+            // trims dropped. OURS: Yes first.
+            let untrim = name == "RebuildUV" && !o.retrim && faces.len() == 1;
+            if untrim {
+                // The underlying surface is rebuilt below; its trims are dropped.
+            } else if name == "RebuildUV"
+                && faces.len() == 1
+                && !crate::authority::surface_object(faces, edges)
+            {
+                return Err(format!(
+                    "'{label}' is trimmed -- RebuildUV ReTrim=Yes of trimmed surfaces is not \
+                     implemented yet (ReTrim=No rebuilds the whole surface without its trims)"
+                ));
+            } else if !crate::authority::surface_object(faces, edges) {
                 return Err(if name == "FitSrf" && o.retrim {
                     format!("'{label}' is trimmed or a polysurface -- FitSrf ReTrim=Yes of trimmed surfaces is not implemented yet")
                 } else if name == "FitSrf" {
@@ -410,6 +481,11 @@ impl App {
             }
             let s = to_srf(&faces[0].surface);
             let mut face = faces[0].clone();
+            if untrim {
+                face.outer_loop.clear();
+                face.inner_loops.clear();
+                face.uv_loops.clear();
+            }
             let at = |e: String| format!("'{label}' {e}");
             let new = match name {
                 "RebuildUV" => {
@@ -432,7 +508,7 @@ impl App {
                         cur.order[1] - 1,
                         g(worst)
                     ));
-                    if cur == s {
+                    if cur == s && !untrim {
                         continue;
                     }
                     cur
@@ -516,7 +592,7 @@ impl App {
 mod tests {
     use super::super::tests::{app, typed};
     use super::*;
-    use crate::document::Face;
+    use crate::document::{Face, NurbsCurve};
 
     fn knots(n: usize, p: usize, a: f64, b: f64) -> Vec<f64> {
         let spans = n - p;
@@ -601,6 +677,52 @@ mod tests {
         assert!(said(&a, "less than Degree + 1"), "{}", log(&a));
         assert_eq!(undos(&a), n);
         assert_eq!(surface(&a, 0), before);
+    }
+
+    /// B38.16 Type and ReTrim (MEASURED rebuild.htm#RebuildUV): Type=Normal is the rebuild,
+    /// the other types are refused by name; a trimmed surface is refused with ReTrim=Yes
+    /// and with ReTrim=No is rebuilt whole, its trims dropped, in one Undo record.
+    #[test]
+    fn rebuild_uv_type_and_retrim() {
+        let src = grid(4, 4, |i, j| ((i * 3 + j * 5) % 4) as f64 * 0.7);
+        let mut a = with(src);
+        a.scene.selected = vec![0];
+        let n = undos(&a);
+        typed(&mut a, "RebuildUV Type=Tight PointCount=6\n");
+        assert!(said(&a, "Type=Tight is not implemented yet"), "{}", log(&a));
+        assert_eq!(undos(&a), n);
+        typed(&mut a, "RebuildUV Type=Normal PointCount=6\n");
+        assert_eq!(surface(&a, 0).count, [6, 4], "{}", log(&a));
+        // The surface as a decoded trimmed face: a square trim inside its domain.
+        let square = |a: [f64; 3], b: [f64; 3]| NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+            rational: false,
+        };
+        if let Geometry::Brep { faces, .. } = &mut a.scene.doc.objects[0].geometry {
+            faces[0].outer_loop = vec![square([1., 1., 0.], [8., 1., 0.])];
+            faces[0].uv_loops = vec![vec![square([1., 1., 0.], [8., 1., 0.])]];
+        }
+        let n = undos(&a);
+        a.scene.selected = vec![0];
+        typed(&mut a, "RebuildUV PointCount=5\n");
+        assert!(
+            said(&a, "ReTrim=Yes of trimmed surfaces is not implemented yet"),
+            "{}",
+            log(&a)
+        );
+        assert_eq!(undos(&a), n);
+        a.scene.selected = vec![0];
+        typed(&mut a, "RebuildUV PointCount=5 ReTrim=No\n");
+        assert_eq!(undos(&a), n + 1, "{}", log(&a));
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Brep { faces, .. } => {
+                assert_eq!(faces[0].surface.count, [5, 4]);
+                assert!(faces[0].uv_loops.is_empty() && faces[0].outer_loop.is_empty());
+            }
+            g => panic!("{g:?}"),
+        }
     }
 
     /// B38.16 (MEASURED rebuild.htm#RebuildUV "to degree 3"): a degree-1 surface rebuilt
@@ -740,12 +862,44 @@ mod tests {
         let zs: Vec<f64> = s.cvs.chunks_exact(4).map(|c| c[2]).collect();
         assert!(zs.iter().all(|z| *z == 0.0 || *z == 2.5), "{zs:?}");
         assert_eq!(zs.iter().filter(|z| **z == 2.5).count(), 8);
+        assert!(said(&a, "(sample count 16 of 10000)"), "{}", log(&a));
+        // B38.15 (MEASURED "Mesh with vertexes at sample locations"): the same samples as
+        // the vertices of a 3 x 3 quad mesh, exactly; one Undo record.
         typed(
             &mut a,
-            &format!("Heightfield {} Output=Mesh\n", file.display()),
+            &format!(
+                "Heightfield {} SamplePoints=4,4 Height=2.5 Corner2=3,3 Output=Mesh\n",
+                file.display()
+            ),
         );
-        assert!(said(&a, "Output=Mesh is not implemented yet"));
-        assert_eq!(undos(&a), n + 1);
+        assert_eq!(undos(&a), n + 2, "{}", log(&a));
+        let k = a.scene.doc.objects.len() - 1;
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Mesh {
+                vertices,
+                triangles,
+            } => {
+                assert_eq!((vertices.len(), triangles.len()), (16, 18));
+                let want: Vec<[f64; 3]> =
+                    s.cvs.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect();
+                assert_eq!(vertices, &want);
+            }
+            g => panic!("not a mesh: {g:?}"),
+        }
+        // MEASURED "Sample count is ___ of 10000 (surface only)".
+        typed(
+            &mut a,
+            &format!(
+                "Heightfield {} SamplePoints=101,100 Corner2=3,3\n",
+                file.display()
+            ),
+        );
+        assert!(
+            said(&a, "a sample count of 10100; a surface takes at most 10000"),
+            "{}",
+            log(&a)
+        );
+        assert_eq!(undos(&a), n + 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 

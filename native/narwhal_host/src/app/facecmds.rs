@@ -102,6 +102,12 @@ impl FaceEditMade {
         }
     }
 
+    /// These objects deleted in the same Undo step (ReplaceEdge KeepTrimObjects=No).
+    pub(super) fn deleting(mut self, ids: Vec<hd::Id>) -> Self {
+        self.delete = ids;
+        self
+    }
+
     /// Nothing changes; what was found is selected (SelVolumeObject).
     pub(super) fn found(found: super::sel_volume_object::Found) -> Self {
         Self {

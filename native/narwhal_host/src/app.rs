@@ -9605,6 +9605,9 @@ impl App {
                 }
             }
             Click::Viewport if self.pick_for.is_some() => self.pick_for_click(x, y),
+            Click::Viewport if self.extrude_mesh_wants_point() => {
+                self.extrude_mesh_distance_click(x, y)
+            }
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
                 self.sync();

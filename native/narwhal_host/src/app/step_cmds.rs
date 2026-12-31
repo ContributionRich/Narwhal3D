@@ -307,11 +307,11 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
             yes(s.delete_profile)
         ),
         Ask::Face => format!(
-            "Select a planar face of a solid ( DeleteInput={} )",
+            "Select a planar face of a solid ( DeleteInput={}  Flip )",
             yes(s.delete_profile)
         ),
         Ask::Hole => format!(
-            "Point on the face for hole {} ( DeleteInput={}{} ){}",
+            "Point on the face for hole {} ( DeleteInput={}  Flip{} ){}",
             st.points.len() + 1,
             yes(s.delete_profile),
             if st.points.is_empty() { "" } else { "  Undo" },
@@ -598,6 +598,20 @@ impl App {
             }
             Ask::EdgePt if word.is_empty() => self.orient_edge_finish(),
             Ask::Hole if word.is_empty() => self.revolved_hole_finish(),
+            Ask::Face | Ask::Hole
+                if name == "RevolvedHole" && word.eq_ignore_ascii_case("Flip") =>
+            {
+                let tolerance = self.model_tolerance();
+                let st = self.step_state().expect("running").1;
+                let flipped = st.profile.as_ref().expect("the profile").flipped(tolerance);
+                match flipped {
+                    Ok(p) => {
+                        st.profile = Some(p);
+                        self.step_say(String::new())
+                    }
+                    Err(e) => self.step_say(format!("{name}: Flip: {e}")),
+                }
+            }
             Ask::Hole if word.eq_ignore_ascii_case("Undo") => {
                 let undone = self.step_state().expect("running").1.points.pop();
                 self.step_say(match undone {
