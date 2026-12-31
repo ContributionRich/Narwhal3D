@@ -19,6 +19,7 @@ pollster = "=0.4.0"
 png = "=0.18.1"
 serde_json = "=1.0.154"
 wgpu = "=30.0.1"
+ttf-parser = "=0.25.1"
 wuff = "=0.2.10"
 
 [dev-dependencies]

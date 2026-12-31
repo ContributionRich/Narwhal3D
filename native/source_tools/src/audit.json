@@ -2232,6 +2232,7 @@
       "native/ui_paint_wgpu/src/lib.rs",
       "native/ui_paint_wgpu/src/offscreen.rs",
       "native/ui_paint_wgpu/src/ops.rs",
+      "native/ui_paint_wgpu/src/outlines.rs",
       "native/ui_paint_wgpu/src/painter.rs",
       "native/ui_paint_wgpu/src/shader.wgsl",
       "native/ui_paint_wgpu/tests/golden.rs",

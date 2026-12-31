@@ -530,6 +530,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SynchronizeViews", "Match the target and scale of the other parallel views to the active view."),
     ("Symmetry", "Join a curve end or surface edge to its mirror image across a plane."),
     ("Taper", "Make objects evenly thinner or thicker along an axis."),
+    ("TextObject", "Make a line of text into exact curves, planar surfaces or solids."),
     ("TiltView", "Turn the active view about its viewing direction."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
     ("TracePicture", "Trace closed cut curves around the artwork in a placed picture."),

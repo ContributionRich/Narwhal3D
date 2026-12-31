@@ -155,6 +155,9 @@ mod align_vertices;
 // MatchMeshEdge (#1747): the same.
 #[path = "match_mesh_edge.rs"]
 mod match_mesh_edge;
+// TextObject (#1751): the same.
+#[path = "text_object.rs"]
+mod text_object;
 // SelNakedMeshEdgePt and SelConnectedMeshFaces (#1686, #1687): the same.
 #[path = "sel_mesh.rs"]
 pub(super) mod sel_mesh;
@@ -276,6 +279,7 @@ pub(super) enum Kind {
     ExtractNonManifoldMeshEdges,
     AlignVertices,
     MatchMeshEdge,
+    TextObject,
     TiltView,
     LayerBook,
     ShowEnds,
@@ -416,6 +420,7 @@ const NAMES: &[(&str, Kind)] = &[
     ),
     ("AlignVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
+    ("TextObject", Kind::TextObject),
     ("TiltView", Kind::TiltView),
     ("LayerBook", Kind::LayerBook),
     ("ShowEnds", Kind::ShowEnds),
@@ -629,6 +634,8 @@ pub(super) struct Running {
     align_vertices: align_vertices::Session,
     /// MatchMeshEdge's options.
     match_mesh_edge: match_mesh_edge::Session,
+    /// TextObject's answers and options.
+    text_object: text_object::Session,
     mesh_collapse: mesh_collapse::Options,
     /// OffsetMesh's options.
     offset_mesh: offset_mesh::Options,
@@ -1168,6 +1175,7 @@ impl Kind {
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
+            Kind::TextObject => r.text_object.options(),
             k if k.is_face_filter() => r.mx.options(k),
             k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
@@ -1389,6 +1397,8 @@ impl Kind {
                 "Distance to adjust. Press Enter to match the mesh edges:"
             }
             Kind::MatchMeshEdge => "Select meshes to match the edges of:",
+            // OURS prompts (#1751).
+            Kind::TextObject => r.text_object.prompt(),
             // OURS prompts (#1666-#1670).
             Kind::ExtractDuplicateMeshFaces
             | Kind::ExtractMeshFacesByArea
@@ -1635,6 +1645,7 @@ impl Kind {
                 && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
+            || (self == Kind::TextObject && r.text_object.wants_point())
             || (self == Kind::Symmetry && r.first.is_some())
             || (self == Kind::SoftEditCrv && r.first.is_some())
             || (self == Kind::EndBulge && r.first.is_some())
@@ -1798,6 +1809,7 @@ impl App {
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
+            text_object: Default::default(),
             mesh_collapse: self.mesh_collapse,
             offset_mesh: self.offset_mesh,
             show_ends: Default::default(),
@@ -2329,6 +2341,9 @@ impl App {
         if r.kind == Kind::OffsetMultiple && r.offsets.wants_distance() {
             return quiet();
         }
+        if r.kind == Kind::TextObject && !r.text_object.wants_point() {
+            return quiet();
+        }
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
         }
@@ -2447,6 +2462,7 @@ impl App {
             }
             Kind::InterpCrvOnSrf => self.interp_srf_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
+            Kind::TextObject => self.text_object_point(q),
             Kind::PolylineOnMesh => self.polyline_on_mesh_point(q),
             Kind::MeshTrim => self.mesh_trim_point(q),
             Kind::SoftEditCrv => self.soft_edit_point(q),
@@ -2825,6 +2841,13 @@ impl App {
         if mesh_prims::is_mesh_prim(kind) {
             return self.mesh_prim_input(&text);
         }
+        if kind == Kind::TextObject {
+            // Before the options: the text may be any words.
+            if let Some(c) = self.text_object_input(&text) {
+                return c;
+            }
+        }
+        let r = self.crv_tool.as_mut().expect("running");
         if matches!(kind, Kind::Radius | Kind::Diameter) && r.units_ask {
             r.units_ask = false;
             if text.is_empty() {
@@ -3096,6 +3119,7 @@ impl App {
             (Kind::OffsetMesh, _) => self.offset_mesh_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
+            (Kind::TextObject, _) => self.text_object_option(opt, value),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),

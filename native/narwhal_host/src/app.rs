@@ -1503,6 +1503,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExtractNonManifoldMeshEdges",
     "AlignVertices",
     "MatchMeshEdge",
+    "TextObject",
     "LockViewport",
     "FlatShade",
     "ShadeSelected",
@@ -2113,6 +2114,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "alignvertices",
     // MatchMeshEdge (#1747): `curves1::match_mesh_edge`.
     "matchmeshedge",
+    // TextObject (#1751): `curves1::text_object`.
+    "textobject",
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",

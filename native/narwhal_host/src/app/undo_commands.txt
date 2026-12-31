@@ -570,6 +570,8 @@ edit +Sheet1;Mesh;
 edit +MeshBox1;ReduceMesh;
 edit +MeshBox1;AlignVertices;2.5;
 edit Import $DIR/seam.obj >> +*;MatchMeshEdge;0.02;
+edit TextObject;Ab 8;Height=2;0,0,0
+exact TextObject;B;Output=Solids;0,0,0
 edit +MeshBox1;MeshToNURB
 edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1 *;MeshBooleanUnion
 edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1;MeshBooleanDifference;+*;

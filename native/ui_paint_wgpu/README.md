@@ -120,6 +120,11 @@ Fonts come only from `FontSet::register` (WOFF2 decoded by `wuff`); no system fo
 is ever called (fontdb's fontconfig parser is compiled in by glyphon's default features
 but unused). Inter: `scripts/ui_bundle/fonts/Inter.woff2`, OFL-1.1 (notice beside it).
 
+`outlines::outlines` gives the exact outlines of a line of text (lines and Bezier curves in
+font units) for `TextObject`, from font data the caller passes in. Its built-in font is
+Ubuntu Light: `scripts/ui_bundle/fonts/Ubuntu-Light.ttf`, Ubuntu Font Licence 1.0 (notice
+beside it); it is not used for painting.
+
 All crates are vendored by Cargo.lock and build offline. Licences of the 125 locked
 crates for Linux (normal + build dependencies, `cargo metadata`), all GPL-3.0-compatible;
 where a crate offers a choice the permissive option applies (self_cell: Apache-2.0):
@@ -127,7 +132,8 @@ where a crate offers a choice the permissive option applies (self_cell: Apache-2
 Key crates: wgpu 30.0.1 (MIT OR Apache-2.0), glyphon 0.12.0 (MIT OR Apache-2.0 OR Zlib),
 cosmic-text 0.19.0 (MIT OR Apache-2.0), swash 0.2.11 (Apache-2.0 OR MIT), skrifa /
 read-fonts (MIT OR Apache-2.0), harfrust 0.5.2 (MIT), fontdb 0.23.0 (MIT), etagere 0.3.1
-(MIT OR Apache-2.0), wuff 0.2.10 (MIT), brotli-decompressor 6.4.2 (BSD-3-Clause/MIT),
+(MIT OR Apache-2.0), wuff 0.2.10 (MIT), ttf-parser 0.25.1 (MIT OR
+Apache-2.0), brotli-decompressor 6.4.2 (BSD-3-Clause/MIT),
 png 0.18.1 (MIT OR Apache-2.0). Dev only: ab_glyph 0.2.32 (Apache-2.0), for the spike.
 
 <details><summary>All locked crates</summary>

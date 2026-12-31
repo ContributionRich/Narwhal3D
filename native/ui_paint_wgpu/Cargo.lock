@@ -666,6 +666,7 @@ dependencies = [
  "png",
  "pollster",
  "serde_json",
+ "ttf-parser",
  "wgpu",
  "wuff",
 ]
