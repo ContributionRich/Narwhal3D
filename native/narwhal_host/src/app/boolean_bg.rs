@@ -73,6 +73,7 @@ pub(super) enum HostCmd {
     FilletSrf,
     FilletSrfToRail,
     FilletSrfCrv,
+    ExtrudeSrfToBoundary,
     ChamferSrf,
     VariableFilletSrf,
     VariableChamferSrf,
@@ -105,6 +106,7 @@ impl HostCmd {
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::FilletSrfToRail => "FilletSrfToRail",
             HostCmd::FilletSrfCrv => "FilletSrfCrv",
+            HostCmd::ExtrudeSrfToBoundary => "ExtrudeSrfToBoundary",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::VariableFilletSrf => "VariableFilletSrf",
             HostCmd::VariableChamferSrf => "VariableChamferSrf",
@@ -639,6 +641,7 @@ impl App {
             | HostCmd::FilletSrf
             | HostCmd::FilletSrfToRail
             | HostCmd::FilletSrfCrv
+            | HostCmd::ExtrudeSrfToBoundary
             | HostCmd::ChamferSrf
             | HostCmd::VariableFilletSrf
             | HostCmd::VariableChamferSrf
@@ -679,6 +682,7 @@ impl App {
                 | HostCmd::FilletSrf
                 | HostCmd::FilletSrfToRail
                 | HostCmd::FilletSrfCrv
+                | HostCmd::ExtrudeSrfToBoundary
                 | HostCmd::ChamferSrf
                 | HostCmd::VariableFilletSrf
                 | HostCmd::VariableChamferSrf
@@ -700,6 +704,7 @@ impl App {
                 | HostCmd::FilletSrf
                 | HostCmd::FilletSrfToRail
                 | HostCmd::FilletSrfCrv
+                | HostCmd::ExtrudeSrfToBoundary
                 | HostCmd::ChamferSrf
                 | HostCmd::VariableFilletSrf
                 | HostCmd::VariableChamferSrf
