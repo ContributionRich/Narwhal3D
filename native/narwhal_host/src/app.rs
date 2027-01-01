@@ -5877,6 +5877,7 @@ impl App {
         for m in step.messages {
             self.hud.cmd.message(m);
         }
+        self.check_offset_part();
         self.drop_consumed_picks();
         self.sync_pick_highlight();
         if let Some((what, radius)) = self.runner.take_tangent() {

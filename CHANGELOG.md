@@ -2,6 +2,10 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **Offset:** `SubCrv` works. Pick a curve, then the start and end of the part you want, and only that part is offset, exactly; the curve itself does not change. At the side prompt `SubCrv` asks for the part of the curve you already chose.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

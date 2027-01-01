@@ -613,6 +613,38 @@ impl Runner {
         }
     }
 
+    /// `Offset SubCrv`'s newest answer, for the app to check (`Session::offset_part_wanted`).
+    pub fn offset_part_wanted(&self) -> Option<narwhal_command_core::offset::PartWanted> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.offset_part_wanted()
+    }
+
+    /// Answers [`Self::offset_part_wanted`]: `None` accepts, a refusal asks again.
+    pub fn answer_offset_part(&mut self, refusal: Option<String>) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_mut() else {
+            return step;
+        };
+        self.request += 1;
+        match a
+            .session
+            .answer_offset_part(self.request, self.revision, refusal)
+        {
+            Ok((session, reply)) => {
+                a.session = session;
+                self.apply(reply, &mut step);
+            }
+            Err(e) => step.messages.push(error_text(e, "SubCrv")),
+        }
+        step
+    }
+
     /// Offset's live request at the side prompt (`Session::offset_preview_request`).
     pub fn offset_preview_request(
         &self,
