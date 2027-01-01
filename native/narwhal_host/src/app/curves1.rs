@@ -3164,10 +3164,30 @@ impl App {
                 self.crv_tool = None;
                 self.match_curve_direction(reference, &ids)
             }
+            // A surface runs the surface curvature tool (MEASURED curvature help: "Select
+            // a surface... two half-circles display... Maximum and Minimum principal
+            // curvature, Gaussian curvature, Mean curvature"), MarkCurvature carried.
             Kind::CurvatureCircle if not_curve => {
-                let m = "CurvatureCircle: surface curvature circles are not implemented yet; \
-                         select a curve";
-                self.curve_tool_say(m.into(), false)
+                let mark = r.mark;
+                self.crv_tool = None;
+                let id = ids[0];
+                self.scene.selected = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .position(|o| o.id == id.0)
+                    .map(|k| vec![k as u32])
+                    .unwrap_or_default();
+                self.sync();
+                let mut c = self.run_name("Curvature");
+                if mark {
+                    let o = self.prompt_option_clicked("MarkCurvature=Yes");
+                    c.redraw |= o.redraw;
+                    c.geometry |= o.geometry;
+                    c.upload |= o.upload;
+                }
+                c
             }
             Kind::Radius | Kind::Diameter | Kind::CurvatureCircle => {
                 r.limit = Some(ids[0]);
@@ -6873,7 +6893,7 @@ mod tests {
 
     /// CurvatureCircle (#1849): a circle of radius 7 reports 7; MarkCurvature adds the
     /// point and the exact circle (one Undo step); a line reports an infinite radius and
-    /// adds nothing without MarkCurvature; a surface is refused by name.
+    /// adds nothing without MarkCurvature; a surface runs the surface curvature tool and marks.
     #[test]
     fn curvature_circle_reports_and_marks_the_exact_circle() {
         let mut a = app();
@@ -6919,11 +6939,16 @@ mod tests {
         let plane = a.scene.doc.objects.last().unwrap().id_string();
         a.scene.selected.clear();
         a.sync();
-        typed(&mut a, &format!("CurvatureCircle\n{plane}\n"));
-        assert!(said(
-            &a,
-            "CurvatureCircle: surface curvature circles are not implemented yet; select a curve"
-        ));
+        let n = a.scene.doc.objects.len();
+        typed(
+            &mut a,
+            &format!("CurvatureCircle\nMarkCurvature=Yes\n{plane}\n"),
+        );
+        assert!(a.crv_tool.is_none(), "the surface tool takes over");
+        typed(&mut a, "31,1,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Gaussian") && t.contains("Mean"), "{t}");
+        assert!(a.scene.doc.objects.len() > n, "marked: {t}");
     }
 
     #[test]
