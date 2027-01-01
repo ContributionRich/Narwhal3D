@@ -30,6 +30,8 @@ edit MeshSphere;0,0,0;2;8;8
 exact Sphere;0,0,0;2
 exact Cylinder;0,0,0;2;4
 exact Cone;0,0,0;2;4
+exact Cylinder;DirectionConstraint=None;0,0,0;2;3,0,4
+exact Cone;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Torus;0,0,0;3;1
 exact Ellipsoid;0,0,0;3,0,0;0,2,0;0,0,1
 exact TruncatedCone;0,0,0;2;3;1

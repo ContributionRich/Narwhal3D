@@ -6162,7 +6162,9 @@ fn cylinder(revision: u64) -> SessionHandle {
     let (s, first) = create_command(15, revision, ptr::null());
     assert_eq!(first.transition, 1);
     assert!(
-        first.prompt.starts_with("Base of cylinder ( Solid=Yes "),
+        first
+            .prompt
+            .starts_with("Base of cylinder ( DirectionConstraint=Vertical  Solid=Yes "),
         "{}",
         first.prompt
     );
