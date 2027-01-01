@@ -70,6 +70,27 @@ pub(super) struct Srf {
 }
 
 impl Srf {
+    /// The same surface as an untrimmed face.
+    pub(super) fn untrimmed(&self) -> crate::document::Face {
+        let own = |t: &[f64]| t[1..t.len() - 1].to_vec();
+        crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: self.deg.map(|d| d + 1),
+                count: self.n,
+                knots: [own(&self.knots[0]), own(&self.knots[1])],
+                cvs: self
+                    .p
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                    .collect(),
+                rational: false,
+            },
+            planar: false,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        }
+    }
     fn at(&self, i: usize, j: usize) -> P3 {
         self.p[i * self.n[1] + j]
     }

@@ -103,7 +103,7 @@ impl Session {
 }
 
 /// Is `(u, v)` inside the trims of the face? A face without any is all inside.
-pub(super) fn inside(face: &crate::document::Face, at: [f64; 2]) -> bool {
+pub(in crate::app) fn inside(face: &crate::document::Face, at: [f64; 2]) -> bool {
     let mut crossings = 0;
     for ring in &face.uv_loops {
         let mut line: Vec<P3> = Vec::new();

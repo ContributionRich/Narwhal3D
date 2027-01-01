@@ -58,6 +58,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **MatchAnnotation:** gives the selected texts, leaders and dimensions the annotation style and text height of another annotation, in one Undo step; their points and text stay, and other objects are skipped and counted. Under Drafting (#1862).
 - **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 - **EdgeContinuity (native host):** how two faces meet along an edge they share, or along two naked edges beside each other: the largest distance, angle and difference in curvature, measured on the exact surfaces, and the class reached (G0, G1, G2) with the tolerances used. The command line tells them and a marker shows the worst place of each edge, until Enter or Esc. Nothing in the document changes (#1560).
+- **BlendCrv:** blends now also start at surface edges and at parts of curves (#44). `Edges` picks a surface edge: the blend leaves it square to the edge and follows the surface in tangent and curvature; typing it again goes back to curves. `SubCrv` picks a curve and the start and end of a part of it, and the blend goes on from that end; the curve is not changed. `ShowCurvature` turns the curvature graph of the result on. An edge shared by two faces, a seam, and G3 or G4 at an edge are refused by name.
 
 ## 0.5.2
 

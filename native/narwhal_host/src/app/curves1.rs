@@ -39,7 +39,7 @@ mod srf_pt_grid;
 pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
-mod points_uv;
+pub(super) mod points_uv;
 // InterpCrvOnSrf (#1558): a child module, so it shares this module's running-tool state.
 #[path = "interp_on_srf.rs"]
 mod interp_on_srf;

@@ -21,7 +21,9 @@
 //! * BlendCrv: BlendStart=CurveEnd / PickPoint (pure_core `plan_pick` keeps the side
 //!   facing the other pick; Trim=Yes cuts the inputs exactly) and Point mode, the exact
 //!   Bezier of the lowest degree carrying the continuity; Join=Yes joins the (trimmed)
-//!   inputs and the blend into ONE exact curve, all in one Undo step.
+//!   inputs and the blend into ONE exact curve, all in one Undo step. Edges=Yes and
+//!   SubCrv start it at a surface edge or a part of a curve (`blend_ends`);
+//!   ShowCurvature=Yes turns the curvature graph of the result on.
 //!
 //! OURS: these commands draw no live preview in the native host yet (display only; the
 //! result is unaffected).
@@ -57,7 +59,7 @@ pub(super) fn names() -> Vec<&'static str> {
     oc::NAMES.iter().map(|(n, _)| *n).collect()
 }
 
-fn to_core(c: &NurbsCurve) -> oc::Curve {
+pub(super) fn to_core(c: &NurbsCurve) -> oc::Curve {
     oc::Curve {
         order: c.order,
         knots: c.knots.clone(),
@@ -66,7 +68,7 @@ fn to_core(c: &NurbsCurve) -> oc::Curve {
     }
 }
 
-fn from_core(c: oc::Curve) -> NurbsCurve {
+pub(super) fn from_core(c: oc::Curve) -> NurbsCurve {
     NurbsCurve {
         order: c.order,
         knots: c.knots,
@@ -221,12 +223,41 @@ impl App {
                 c.upload = true;
                 c
             }
-            Some(StepKind::Point) => match self.snapped(x, y) {
+            Some(StepKind::Point) => match self.objc_edge_point(x, y).or(self.snapped(x, y)) {
                 Some(p) => self.objc_point(p.point),
                 None => Changed::default(),
             },
             _ => Changed::default(),
         }
+    }
+
+    /// BlendCrv waits for a surface edge.
+    pub(super) fn objc_wants_edge(&self) -> bool {
+        self.objc.as_ref().is_some_and(oc::Session::wants_edge)
+    }
+
+    /// The point under the cursor on the surface edge there, unless a snap marks one.
+    fn objc_edge_point(&self, x: f64, y: f64) -> Option<crate::snap::Snapped> {
+        if !self.objc_wants_edge() || self.snapped(x, y).is_some_and(|s| s.kind.is_some()) {
+            return None;
+        }
+        let (oi, k) = self.edge_hit_at(x, y)?;
+        let line = self.edge_display_line(oi, k)?;
+        let cam = self.view_camera(x, y)?;
+        let on = |w: &[P3]| {
+            let (a, b) = (
+                crate::snap::project(cam, w[0])?,
+                crate::snap::project(cam, w[1])?,
+            );
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = (dx * dx + dy * dy).max(1e-12);
+            let t = (((x - a.0) * dx + (y - a.1) * dy) / l2).clamp(0.0, 1.0);
+            let d = (a.0 + t * dx - x).hypot(a.1 + t * dy - y);
+            Some((d, [0, 1, 2].map(|i| w[0][i] + t * (w[1][i] - w[0][i]))))
+        };
+        let near = line.windows(2).filter_map(on);
+        let (_, point) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(crate::snap::Snapped { point, kind: None })
     }
 
     pub(super) fn objc_point(&mut self, p: P3) -> Changed {
@@ -272,7 +303,16 @@ impl App {
             } => self.objc_project(names, *delete_input),
             Request::TweenCurves { .. } => self.objc_tween(&request),
             Request::TweenSurfaces { .. } => self.objc_tween_surfaces(&request),
-            Request::BlendCrv { .. } => self.objc_blend(&request),
+            Request::BlendCrv { show_curvature, .. } => {
+                let made = self.objc_blend(&request);
+                made.map(|m| {
+                    if *show_curvature {
+                        self.objc_graph(m)
+                    } else {
+                        m
+                    }
+                })
+            }
         };
         match result {
             Ok(msg) => {
@@ -299,6 +339,15 @@ impl App {
         }
     }
 
+    /// BlendCrv's ShowCurvature: the curvature graph of the blend just made, the newest
+    /// object, is turned on. Display only.
+    fn objc_graph(&mut self, made: String) -> String {
+        if let Some(o) = self.scene.doc.objects.last() {
+            self.curv_graph_add(&[o.id_string()]);
+        }
+        format!("{made}; its curvature graph is on (CurvatureGraphOff turns it off)")
+    }
+
     fn objc_object(&self, name: &str) -> Option<&crate::document::Object> {
         self.scene
             .doc
@@ -307,13 +356,13 @@ impl App {
             .find(|o| o.id_string() == name)
     }
 
-    fn objc_layer(&self, name: &str) -> Option<hd::Id> {
+    pub(super) fn objc_layer(&self, name: &str) -> Option<hd::Id> {
         let o = self.objc_object(name)?;
         self.layer_id_of(hd::Id(o.id))
     }
 
     /// Adds `items` (base name, layer, geometry) and removes `remove` as ONE record.
-    fn objc_publish(
+    pub(super) fn objc_publish(
         &mut self,
         items: Vec<(&str, Option<hd::Id>, Geometry)>,
         remove: &[String],
@@ -695,7 +744,7 @@ impl App {
 
     /// The exact closest parameter of `c` to `p` and the point and first derivative
     /// there (`nearest.closest_point_on_curve` + `DerivativeAt(t, 1)`).
-    fn objc_closest(c: &NurbsCurve, p: P3) -> Result<(f64, P3, P3), String> {
+    pub(super) fn objc_closest(c: &NurbsCurve, p: P3) -> Result<(f64, P3, P3), String> {
         let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
             .ok_or("BlendCrv: the curve cannot be evaluated")?;
         let s = crate::tess::sample_curve(c, 0.0);
@@ -706,13 +755,13 @@ impl App {
         Ok((t, d[0], d[1]))
     }
 
-    fn objc_locked(&self, name: &str) -> bool {
+    pub(super) fn objc_locked(&self, name: &str) -> bool {
         self.objc_object(name)
             .is_some_and(|o| self.scene.doc.locked.contains(&o.id))
     }
 
     /// Publishes ONE joined curve (its exact archive) replacing `remove`.
-    fn objc_publish_joined(
+    pub(super) fn objc_publish_joined(
         &mut self,
         joined: (Geometry, std::sync::Arc<[u8]>),
         layer: Option<hd::Id>,
@@ -737,10 +786,14 @@ impl App {
             trim,
             join,
             blend_start,
+            ..
         } = r
         else {
             unreachable!()
         };
+        if picks.from != [oc::BlendFrom::Curve; 2] {
+            return self.blend_from_ends(r);
+        }
         let err = |e: String| format!("BlendCrv: {e}");
         let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
         let conts = [cont[0].as_str(), cont[1].as_str()];
