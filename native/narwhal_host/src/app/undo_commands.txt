@@ -576,6 +576,7 @@ view Isometric SE
 edit Curve;40,0,0;40,6,0;46,6,0;46,0,0;;InsertKnot;#*;43,4.5,0;43,4.5,0; >> +*;RemoveMultiKnot
 view RotateCamera;Left;
 view SynchronizeCPlanes;Esc
+edit +Point1;Maelstrom;0,0,0;40;80;90
 edit +Curve1;Taper;-9,0,0;-3,0,0;2;1
 view Workspace List
 edit +Curve1 Point1;ApplyCrv;#Sheet1

@@ -562,6 +562,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/ground_shadow.rs",
             "native/pure_core/src/bend.rs",
             "native/pure_core/src/flow_surface.rs",
+            "native/pure_core/src/flow_surface.rs",
+            "native/pure_core/src/maelstrom.rs",
             "native/pure_core/src/blend_crv.rs",
             "native/pure_core/src/gumball_frame.rs",
             "native/pure_core/src/handlecurve.rs",
