@@ -137,6 +137,12 @@ mod mesh_from_points;
 // PointCloud (#1738 family): a child module, so it shares this module's running-tool state.
 #[path = "point_cloud.rs"]
 mod point_cloud;
+// ReducePointCloud (#1886): a child module, so it shares this module's running-tool state.
+#[path = "reduce_point_cloud.rs"]
+mod reduce_point_cloud;
+// ZoomTarget (#1822): a child module, so it shares this module's running-tool state.
+#[path = "zoom_target.rs"]
+mod zoom_target;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
@@ -296,10 +302,12 @@ pub(super) enum Kind {
     TextObject,
     TiltView,
     LayerBook,
+    ZoomTarget,
     ShowEnds,
     MeshPolyline,
     MeshFromPoints,
     PointCloud,
+    ReducePointCloud,
     PlanarMesh,
     DivideAlongCreases,
     PlanarUnion,
@@ -446,10 +454,12 @@ const NAMES: &[(&str, Kind)] = &[
     ("TextObject", Kind::TextObject),
     ("TiltView", Kind::TiltView),
     ("LayerBook", Kind::LayerBook),
+    ("ZoomTarget", Kind::ZoomTarget),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshFromPoints", Kind::MeshFromPoints),
     ("PointCloud", Kind::PointCloud),
+    ("ReducePointCloud", Kind::ReducePointCloud),
     ("PlanarMesh", Kind::PlanarMesh),
     ("DivideAlongCreases", Kind::DivideAlongCreases),
     ("PlanarUnion", Kind::PlanarUnion),
@@ -646,6 +656,8 @@ pub(super) struct Running {
     mesh_torus: mesh_torus::Session,
     /// DivideAlongCreases' options.
     divide_creases: divide_creases::Session,
+    /// ReducePointCloud's answer kind and the picked cloud's size.
+    reduce_cloud: reduce_point_cloud::Session,
     /// The answers and options of SelBox and SelVolumeSphere.
     select_volume: select_volume::Session,
     /// PointGrid's counts and rectangle.
@@ -1220,6 +1232,7 @@ impl Kind {
             Kind::MeshFromLines => r.mesh_from_lines.options(),
             Kind::MeshFromPoints => r.mesh_from_points.options(),
             Kind::PointCloud => r.point_cloud.options(),
+            Kind::ReducePointCloud => r.reduce_cloud.options(r.first.is_some()),
             Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB => mesh_convert::options(r),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
             Kind::Face3D => r.face3d.options(),
@@ -1404,6 +1417,7 @@ impl Kind {
             Kind::SelChain => "Select a curve of the chain:",
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
             Kind::PointGrid => r.point_grid.prompt(),
+            Kind::ZoomTarget => zoom_target::prompt(r),
             Kind::SelRectangular
             | Kind::SelCircular
             | Kind::SelFence
@@ -1467,6 +1481,8 @@ impl Kind {
             Kind::MeshFromPoints => "Select points to mesh:",
             // OURS prompt.
             Kind::PointCloud => r.point_cloud.prompt(),
+            // OURS prompt (MEASURED step: select a point cloud).
+            Kind::ReducePointCloud => "Select point cloud to reduce:",
             // DERIVED (help steps), OURS wording.
             Kind::PlanarMesh => "Select closed planar curves to mesh:",
             // OURS prompts (#1582).
@@ -1697,6 +1713,7 @@ impl Kind {
                 | Kind::PointGrid
                 | Kind::SelVolumeSphere
                 | Kind::TCone
+                | Kind::ZoomTarget
         ) || self.is_region()
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
@@ -1861,6 +1878,7 @@ impl App {
             ecos: Default::default(),
             mesh_torus: Default::default(),
             divide_creases: Default::default(),
+            reduce_cloud: Default::default(),
             select_volume: select_volume::Session::new(kind),
             point_grid: Default::default(),
             select_region: Default::default(),
@@ -2048,6 +2066,10 @@ impl App {
                         return Some(quiet());
                     }
                 }
+            }
+            Kind::ReducePointCloud if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.reduce_cloud_begin(ids));
             }
             Kind::PlanarMesh if !ids.is_empty() => return Some(self.planar_mesh(&ids)),
             Kind::DivideAlongCreases if !ids.is_empty() => {
@@ -2254,6 +2276,9 @@ impl App {
         if r.kind == Kind::ModifyRadius && r.first.is_some() {
             return Some(prompt(&self.modify_radius_prompt(), &r.kind.options(r)));
         }
+        if r.kind == Kind::ReducePointCloud && r.first.is_some() {
+            return Some(prompt(&self.reduce_cloud_prompt(), &r.kind.options(r)));
+        }
         if let Some(p) = self.mesh_convert_prompt() {
             return Some(p);
         }
@@ -2431,6 +2456,7 @@ impl App {
                 | Kind::MatchMeshEdge
                 | Kind::OffsetMesh
                 | Kind::DivideAlongCreases
+                | Kind::ReducePointCloud
         ) && r.first.is_some()
             || r.kind.is_mesh_reduce() && r.first.is_some()
         {
@@ -2577,6 +2603,7 @@ impl App {
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
             Kind::PointGrid => self.point_grid_point(q),
             Kind::TCone => self.tcone_point(q),
+            Kind::ZoomTarget => self.zoom_target_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
@@ -2804,6 +2831,7 @@ impl App {
             }
             Kind::PlanarMesh => self.planar_mesh(&ids),
             Kind::DivideAlongCreases => self.divide_creases(&ids),
+            Kind::ReducePointCloud => self.reduce_cloud_begin(ids),
             Kind::MeshOutline => self.mesh_outline(&ids),
             Kind::MeshFromLines => {
                 let s = r.mesh_from_lines;
@@ -3047,6 +3075,12 @@ impl App {
         if kind == Kind::TCone && !text.contains('=') {
             return self.tcone_input(&text);
         }
+        if kind == Kind::ReducePointCloud && r.first.is_some() {
+            return self.reduce_cloud_input(&text);
+        }
+        if kind == Kind::ZoomTarget {
+            return self.zoom_target_input(&text);
+        }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
         }
@@ -3251,6 +3285,7 @@ impl App {
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
             (Kind::HatchScale, _) => self.hatch_scale_option(value),
             (Kind::DivideAlongCreases, _) => self.divide_creases_option(opt, value),
+            (Kind::ReducePointCloud, _) => self.reduce_cloud_option(opt, value),
             (Kind::Points, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

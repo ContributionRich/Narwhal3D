@@ -1498,6 +1498,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DeleteMeshNgons",
     "TiltView",
     "LayerBook",
+    // ZoomTarget (#1822, `curves1::zoom_target`).
+    "ZoomTarget",
     "ShowEnds",
     "MeshPolyline",
     "PlanarMesh",
@@ -1706,6 +1708,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // Point clouds: PointCloud (`point_cloud`), SelPtCloud (#1738, `selcmds`).
     "PointCloud",
     "SelPtCloud",
+    // ReducePointCloud (#1886, `curves1::reduce_point_cloud`).
+    "ReducePointCloud",
     "CollapseMeshVertex",
     "CollapseMeshEdge",
     "CollapseMeshFace",
@@ -2083,6 +2087,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "tiltview",
     // LayerBook (#1546): `layer_book`.
     "layerbook",
+    "zoomtarget",
     "showends",
     "meshpolyline",
     // MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509).
@@ -2098,6 +2103,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "meshfrompoints",
     "pointcloud",
     "selptcloud",
+    "reducepointcloud",
     "collapsemeshvertex",
     "collapsemeshedge",
     "collapsemeshface",
