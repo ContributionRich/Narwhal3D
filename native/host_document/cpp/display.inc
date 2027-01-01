@@ -95,6 +95,9 @@ void put_clipping_plane(Out& o, const ON_ClippingPlaneSurface& s) {
     const ON_UuidList& ids = s.m_clipping_plane.m_viewport_ids;
     o.u32(static_cast<uint32_t>(ids.Count()));
     for (int i = 0; i < ids.Count(); ++i) o.id(ids.Array()[i]);
+    // Custom depth (ON_ClippingPlane DepthEnabled / Depth): the visible thickness.
+    o.u8(s.m_clipping_plane.DepthEnabled() ? 1 : 0);
+    o.f64(s.m_clipping_plane.Depth());
 }
 
 // A light: its style (ON::light_style), on/off, location, direction, length and width
@@ -140,6 +143,8 @@ extern "C" uint8_t* nhd_special_make(uint32_t kind, const uint8_t* base, size_t 
             s->m_clipping_plane.m_viewport_ids.Empty();
             const uint32_t k = in.u32();
             for (uint32_t i = 0; i < k; ++i) s->m_clipping_plane.m_viewport_ids.AddUuid(in.id(), true);
+            s->m_clipping_plane.SetDepthEnabled(in.u8() != 0);
+            s->m_clipping_plane.SetDepth(in.f64());
             if (in.at != n) throw std::runtime_error("clipping plane record has trailing bytes");
             if (!s->IsValid()) throw std::runtime_error("the clipping plane is not valid");
             r = give(archive_of(*s), size);

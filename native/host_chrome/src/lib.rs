@@ -255,7 +255,14 @@ pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)])
             if !matches!(k.as_str(), "Type" | "Name" | "Layer") {
                 // A light's On row toggles it (help: commands/lights "Selected light(s)
                 // on/off").
-                let field = (k == "On").then_some(F::LightOn);
+                // A clipping plane's Flip Direction and Custom Depth rows edit it (help:
+                // commands/clippingplane, Clipping Plane properties).
+                let field = match k.as_str() {
+                    "On" => Some(F::LightOn),
+                    "Flip Direction" => Some(F::ClipFlip),
+                    "Custom Depth" => Some(F::ClipDepth),
+                    _ => None,
+                };
                 rows.push(text(k, v.clone(), field));
             }
         }
@@ -281,6 +288,10 @@ pub enum PropField {
     PrintWidth,
     /// A light's On row: a click turns the selected light(s) on or off.
     LightOn,
+    /// A clipping plane's Flip Direction row: a click swaps the clipped side.
+    ClipFlip,
+    /// A clipping plane's Custom Depth row: a click turns custom depth on or off.
+    ClipDepth,
 }
 
 /// Everything the chrome shows that the host owns.

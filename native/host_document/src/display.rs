@@ -139,6 +139,11 @@ pub struct ClippingPlane {
     pub enabled: bool,
     /// The viewports it clips (their openNURBS viewport ids).
     pub viewports: Vec<crate::Id>,
+    /// Custom depth (openNURBS ON_ClippingPlane DepthEnabled / Depth). MEASURED (help:
+    /// commands/clippingplane): "Clips objects beyond the depth point"; Depth is "the
+    /// thickness of the visible portion of a clipped object".
+    pub depth_enabled: bool,
+    pub depth: f64,
 }
 
 impl ClippingPlane {
@@ -155,6 +160,16 @@ impl ClippingPlane {
     pub fn clips(&self, p: [f64; 3]) -> bool {
         let e = self.equation();
         e[0] * p[0] + e[1] * p[1] + e[2] * p[2] + e[3] > 0.0
+    }
+    /// The equations clipping a view: the plane, and with custom depth the opposite
+    /// half-space beyond `depth` behind it (so only a slab `depth` thick stays visible).
+    pub fn equations(&self) -> Vec<[f64; 4]> {
+        let e = self.equation();
+        let mut out = vec![e];
+        if self.depth_enabled {
+            out.push([-e[0], -e[1], -e[2], -e[3] - self.depth.max(0.0)]);
+        }
+        out
     }
     /// The four corners of its rectangle, counter-clockwise about the normal.
     pub fn corners(&self) -> [[f64; 3]; 4] {
@@ -229,6 +244,8 @@ pub fn clipping_plane_archive(c: &ClippingPlane, base: Option<&[u8]>) -> Result<
     for id in &c.viewports {
         o.extend_from_slice(&id.0);
     }
+    o.push(c.depth_enabled as u8);
+    put_f64(&mut o, c.depth);
     ffi::special_make(9, base.unwrap_or(&[]), &o)
 }
 
@@ -381,11 +398,15 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
             let viewports = (0..n)
                 .map(|_| Ok(crate::Id(r.take(16)?.try_into().unwrap())))
                 .collect::<Result<Vec<_>>>()?;
+            let depth_enabled = r.u8()? != 0;
+            let depth = r.f64()?;
             DisplayGeometry::ClippingPlane(ClippingPlane {
                 plane,
                 extents,
                 enabled,
                 viewports,
+                depth_enabled,
+                depth,
             })
         }
         10 => {

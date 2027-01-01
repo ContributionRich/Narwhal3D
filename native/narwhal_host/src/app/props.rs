@@ -86,6 +86,15 @@ fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<
     let mut rows = vec![("Type".to_string(), w.type_name.to_string())];
     if let Some(c) = d.clipping_plane(id) {
         rows.push(("Enabled".into(), yes(c.enabled)));
+        // help: commands/clippingplane, Clipping Plane properties.
+        rows.push(("Custom Depth".into(), yes(c.depth_enabled)));
+        if c.depth_enabled {
+            rows.push((
+                "Depth".into(),
+                narwhal_command_core::text::format_num(c.depth),
+            ));
+        }
+        rows.push(("Flip Direction".into(), "click to flip".into()));
         rows.push(("Origin".into(), p3(c.plane[0])));
         rows.push(("Normal".into(), p3(c.plane[3])));
         let [x0, x1, y0, y1] = c.extents;
@@ -565,6 +574,8 @@ impl App {
             PropField::Name => return self.property_command("SetObjectName").unwrap_or(quiet),
             PropField::Layer => return self.property_command("ChangeLayer").unwrap_or(quiet),
             PropField::LightOn => return self.toggle_selected_lights(),
+            PropField::ClipFlip => return self.edit_selected_clips("Flip Direction"),
+            PropField::ClipDepth => return self.edit_selected_clips("Custom Depth"),
             _ => {}
         }
         let Some(a) = self.history.authority.as_ref() else {
@@ -823,6 +834,64 @@ mod tests {
         assert!(!on(&a));
     }
 
+    /// A clipping plane's Flip Direction row swaps its clipped side and its Custom Depth
+    /// row turns custom depth on and off, each one Undo step (help: commands/clippingplane,
+    /// Clipping Plane properties).
+    #[test]
+    fn clipping_plane_rows_flip_and_toggle_custom_depth() {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, "ClippingPlane\n-5,-5,0\n5,5,0\n");
+        typed(&mut a, "SelClippingPlane\n");
+        a.hud.chrome_state.dock_tab = DockTab::Properties;
+        a.sync();
+        let clip = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            d.clipping_planes()[0].1.clone()
+        };
+        let undo = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let click = |a: &mut App, f: PropField| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&Target::Property(f))
+                .expect("the clipping plane row");
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        let before = clip(&a);
+        assert!(before.clips([0.0, 0.0, 1.0]) && !before.clips([0.0, 0.0, -1.0]));
+        let u0 = undo(&a);
+        click(&mut a, PropField::ClipFlip);
+        let flipped = clip(&a);
+        assert!(
+            !flipped.clips([0.0, 0.0, 1.0]) && flipped.clips([0.0, 0.0, -1.0]),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let same = |p: [f64; 3], q: [f64; 3]| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        for c in before.corners() {
+            assert!(
+                flipped.corners().iter().any(|d| same(*d, c)),
+                "same rectangle"
+            );
+        }
+        assert_eq!(undo(&a), u0 + 1);
+        assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
+        click(&mut a, PropField::ClipDepth);
+        assert!(clip(&a).depth_enabled);
+        assert_eq!(undo(&a), u0 + 2);
+        click(&mut a, PropField::ClipDepth);
+        assert!(!clip(&a).depth_enabled);
+        typed(&mut a, "Undo\n");
+        assert!(clip(&a).depth_enabled);
+    }
     /// The Display panel's controls change the panes: a mode button sets the active
     /// pane only, or every pane with "Apply to: All"; a viewport row activates it.
     #[test]

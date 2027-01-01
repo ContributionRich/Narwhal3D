@@ -192,11 +192,14 @@ pub fn collect(doc: &hd::Document, shown: &mut crate::document::Document) {
         let id = hd::Id(o.id);
         if let Some(c) = doc.clipping_plane(id) {
             if c.enabled {
-                shown.clips.push(Clip {
-                    id: o.id,
-                    equation: c.equation(),
-                    viewports: c.viewports.iter().map(|v| v.0).collect(),
-                });
+                // Custom depth adds the far side of the visible slab as a second plane.
+                for equation in c.equations() {
+                    shown.clips.push(Clip {
+                        id: o.id,
+                        equation,
+                        viewports: c.viewports.iter().map(|v| v.0).collect(),
+                    });
+                }
             }
         } else if let Some(l) = doc.light(id) {
             if l.on && l.style != 10 {

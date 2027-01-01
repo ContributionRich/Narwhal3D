@@ -229,6 +229,8 @@ fn display_cache_collects_planes_and_lights() {
         extents: [-1.0, 1.0, -1.0, 1.0],
         enabled,
         viewports: vec![Id(special::view_id(1))],
+        depth_enabled: false,
+        depth: 0.0,
     };
     let light = |on| Light {
         style: LIGHT_POINT,
