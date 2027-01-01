@@ -109,6 +109,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 - **EdgeContinuity (native host):** how two faces meet along an edge they share, or along two naked edges beside each other: the largest distance, angle and difference in curvature, measured on the exact surfaces, and the class reached (G0, G1, G2) with the tolerances used. The command line tells them and a marker shows the worst place of each edge, until Enter or Esc. Nothing in the document changes (#1560).
 - **New commands:** SelSubD, SelOpenSubD and SelClosedSubD select all, open or closed SubD objects; WalkAbout walks through the model with the arrow keys in a perspective viewport at a constant eye height.
+- **SelBrush, SelClippingPlaneInViewport:** SelBrush selects what a brush touches while you drag it over objects (`Width` in pixels; a click takes what lies under the brush). SelClippingPlaneInViewport selects the clipping planes that are on and clip the active viewport.
 
 ## Unreleased
 

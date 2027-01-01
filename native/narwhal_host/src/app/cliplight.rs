@@ -83,6 +83,7 @@ pub(super) const NAMES: &[&str] = &[
     "ClippingPlane",
     "DisableClippingPlane",
     "SelClippingPlane",
+    "SelClippingPlaneInViewport",
     "SelLight",
     "PointLight",
     "DirectionalLight",
@@ -427,7 +428,9 @@ impl App {
     /// Commands that run at once (the selections, DisableClippingPlane with a selection).
     pub(super) fn cliplight_begin(&mut self, name: &str, picked: &[String]) -> Option<Changed> {
         match name {
-            "SelClippingPlane" | "SelLight" => Some(self.select_specials(name)),
+            "SelClippingPlane" | "SelClippingPlaneInViewport" | "SelLight" => {
+                Some(self.select_specials(name))
+            }
             "DisableClippingPlane" if !picked.is_empty() => {
                 Some(self.disable_clipping_planes(picked.to_vec()))
             }
@@ -449,12 +452,19 @@ impl App {
         let Some(a) = self.history.authority.as_ref() else {
             return self.shapec_end(format!("{name}: no document"), false);
         };
-        let clip = name == "SelClippingPlane";
+        // SelClippingPlaneInViewport (#95): only those that are on and clip the active
+        // viewport, asked as the drawing asks.
+        let here = (name == "SelClippingPlaneInViewport")
+            .then(|| crate::special::planes_clipping(&self.scene.doc, self.scene.active));
+        let clip = here.is_some() || name == "SelClippingPlane";
         let mut added = 0;
         for (k, o) in self.scene.doc.objects.iter().enumerate() {
             let id = hd::Id(o.id);
             let hit = if clip {
-                a.doc.clipping_plane(id).is_some()
+                here.as_ref().map_or_else(
+                    || a.doc.clipping_plane(id).is_some(),
+                    |ids| ids.contains(&o.id),
+                )
             } else {
                 a.doc.light(id).is_some()
             };
@@ -468,7 +478,9 @@ impl App {
         }
         let what = if clip { "clipping plane" } else { "light" };
         let s = if added == 1 { "" } else { "s" };
-        let msg = if added == 0 {
+        let msg = if added == 0 && here.is_some() {
+            format!("{name}: no clipping planes to select in this viewport")
+        } else if added == 0 {
             format!("{name}: no {what}s to select")
         } else {
             format!("{added} {what}{s} added to selection")
@@ -1244,6 +1256,54 @@ mod tests {
         // Esc adds nothing.
         typed(&mut a, "ClippingPlane\n0,0,0\n\n");
         assert!(doc(&a).clipping_planes().is_empty());
+    }
+
+    /// #95: only the planes that are on and clip the active viewport; not those of other
+    /// viewports, turned off, locked or hidden. No Undo step.
+    #[test]
+    fn sel_clipping_plane_in_viewport_takes_those_that_clip_here() {
+        let mut a = crate::app::tests::four_views();
+        let pane = |a: &App, n: &str| a.scene.views.iter().position(|v| v.name == n).unwrap();
+        let (top, front, right) = (pane(&a, "Top"), pane(&a, "Front"), pane(&a, "Right"));
+        a.scene.active = top;
+        for views in ["Top", "Front", "All"] {
+            let text = format!("ClippingPlane\nViewports={views}\n-5,-5,0\n5,5,0\n");
+            typed(&mut a, &text);
+        }
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        assert_eq!(doc(&a).clipping_planes().len(), 3);
+        let undos = doc(&a).undo_count();
+        let run = |a: &mut App, k: usize| {
+            a.scene.active = k;
+            a.scene.selected.clear();
+            typed(a, "SelClippingPlaneInViewport\n");
+            a.scene.selected.clone()
+        };
+        assert_eq!(run(&mut a, top), vec![0, 2]);
+        assert!(said(&a, "2 clipping planes added to selection"));
+        assert_eq!(run(&mut a, front), vec![1, 2]);
+        assert_eq!(run(&mut a, right), vec![2]);
+        assert_eq!(doc(&a).undo_count(), undos);
+        // What is selected already stays; only the new ones are counted.
+        a.scene.active = top;
+        a.scene.selected = vec![0, 3];
+        typed(&mut a, "SelClippingPlaneInViewport\n");
+        assert_eq!(a.scene.selected, vec![0, 2, 3]);
+        assert!(said(&a, "1 clipping plane added to selection"));
+        // Off: the plane of Top no longer clips.
+        a.scene.selected = vec![0];
+        typed(&mut a, "DisableClippingPlane\n");
+        assert_eq!(run(&mut a, top), vec![2]);
+        // Locked: left out, and said.
+        a.scene.selected = vec![2];
+        typed(&mut a, "Lock\n");
+        assert!(run(&mut a, top).is_empty());
+        assert!(said(&a, "no clipping planes to select in this viewport"));
+        typed(&mut a, "Unlock\n");
+        assert_eq!(run(&mut a, top), vec![2]);
+        // Hidden: it clips nothing, so it is not taken.
+        typed(&mut a, "Hide\n");
+        assert!(run(&mut a, top).is_empty());
     }
 
     /// AroundCurve: the centre snaps onto the curve, the rectangle stands perpendicular to

@@ -103,6 +103,7 @@ pub(super) const NAMES: &[&str] = &[
     "ClippingPlane",
     "DisableClippingPlane",
     "SelClippingPlane",
+    "SelClippingPlaneInViewport",
     "SelLight",
     "PointLight",
     "DirectionalLight",
