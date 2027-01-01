@@ -1288,6 +1288,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LinetypeDisplay",
     "PrintDisplay",
     "SelNakedMeshEdgePt",
+    "SelMeshEdges",
+    "SelEdgeLoop",
     "SelConnectedMeshFaces",
     // SelMeshFacesBy* (#1920-#1922): `mesh_extract_cmds`, `sel_mesh`.
     "SelMeshFacesByArea",
@@ -1918,6 +1920,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "linetypedisplay",
     "printdisplay",
     "selnakedmeshedgept",
+    "selmeshedges",
+    "seledgeloop",
     "selconnectedmeshfaces",
     "selmeshfacesbyarea",
     "selmeshfacesbyaspectratio",
@@ -9495,6 +9499,11 @@ impl App {
         let groups = self.object_groups();
         let wireframe = self.mode == Mode::Wireframe;
         let mut sc = crate::mouse::scene_for(&self.scene, wireframe, &groups, gesture);
+        let click = match gesture {
+            crate::mouse::Gesture::Click(cam, at, true) => Some((cam, at)),
+            _ => None,
+        };
+        self.add_mesh_edge_parts(&mut sc, click);
         let on = self.part_kinds;
         for o in &mut sc.objects {
             o.parts.retain(|p| on[p.kind as usize]);

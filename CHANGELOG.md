@@ -91,6 +91,12 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 - **EdgeContinuity (native host):** how two faces meet along an edge they share, or along two naked edges beside each other: the largest distance, angle and difference in curvature, measured on the exact surfaces, and the class reached (G0, G1, G2) with the tolerances used. The command line tells them and a marker shows the worst place of each edge, until Enter or Esc. Nothing in the document changes (#1560).
 
+## Unreleased
+
+- **Mesh edge sub-objects:** Ctrl+Shift click or a Ctrl+Shift window picks individual mesh edges, drawn in the sub-object highlight; no Undo step.
+- **SelMeshEdges:** sub-select mesh edges by break angle (`GreaterThan`, `LessThan`), unwelded seams or naked edges, under Edit > Select.
+- **SelEdgeLoop:** pick mesh edges to sub-select the loop each runs in, straight through vertices with four edges and stopping at naked or non-manifold edges; Enter accepts. No Undo step.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

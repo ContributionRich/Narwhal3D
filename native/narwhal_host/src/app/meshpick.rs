@@ -111,6 +111,8 @@ impl Session {
             // OURS prompt (#1686).
             Kind::ExtractConnectedMeshFaces | Kind::SelConnectedMeshFaces => "Select a mesh face:",
             Kind::DeleteMeshFaces => "Select mesh faces to delete. Press Enter when done:",
+            // DERIVED (help steps: pick an edge; Enter accepts), OURS words (#1911).
+            Kind::SelEdgeLoop => "Select mesh edges of loops. Press Enter when done:",
             // OURS prompt (#1671).
             Kind::ExtractMeshPart => "Select a mesh face of the part to extract:",
             // OURS prompt (#1484).
@@ -360,6 +362,9 @@ impl App {
         let Some(hit) = self.mesh_edge_at(x, y) else {
             return quiet();
         };
+        if kind == Kind::SelEdgeLoop {
+            return self.sel_edge_loop_pick(hit.0, hit.1);
+        }
         if kind == Kind::SwapMeshEdge {
             return self.swap_mesh_edge(hit.0, hit.1);
         }
@@ -394,6 +399,7 @@ impl App {
             Kind::DeleteMeshFaces => "DeleteMeshFaces",
             Kind::ExtractConnectedMeshFaces => "ExtractConnectedMeshFaces",
             Kind::SelConnectedMeshFaces => "SelConnectedMeshFaces",
+            Kind::SelEdgeLoop => "SelEdgeLoop",
             Kind::FillMeshHole => "FillMeshHole",
             Kind::SplitMeshEdge => "SplitMeshEdge",
             Kind::CollapseMeshVertex => "CollapseMeshVertex",
@@ -454,6 +460,7 @@ impl App {
                 };
                 self.extrude_mesh_picked(parts)
             }
+            Kind::SelEdgeLoop => self.sel_edge_loop_done(),
             Kind::CollapseMeshFace if !s.faces.is_empty() => {
                 let faces = s.faces.clone();
                 self.collapse_picked_faces(&faces)

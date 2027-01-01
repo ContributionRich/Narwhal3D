@@ -222,7 +222,7 @@ impl App {
                 continue;
             };
             let object = &self.scene.doc.objects[k];
-            if kind != PartKind::Face
+            if kind == PartKind::Vertex
                 || !matches!(object.geometry, crate::document::Geometry::Mesh { .. })
             {
                 continue;
@@ -233,6 +233,21 @@ impl App {
             let Some((v, faces)) = mesh else {
                 continue;
             };
+            if kind == PartKind::Edge {
+                // Picked mesh edges (#1912) come from the click scene already; those set
+                // by a command (SelMeshEdges) are added here.
+                let Some(o) = scene.objects.get_mut(k) else {
+                    continue;
+                };
+                if o.parts.iter().any(|p| p.kind == kind && p.index == index) {
+                    continue;
+                }
+                let list = super::curves1::sel_mesh_edges::mesh_edge_list(faces);
+                if let Some(e) = list.get(index as usize) {
+                    o.parts.push(mesh_edge_part(v, index, *e));
+                }
+                continue;
+            }
             let Some(face) = faces.get(index as usize) else {
                 continue;
             };
@@ -255,6 +270,58 @@ impl App {
             }
         }
         scene
+    }
+
+    /// Ctrl+Shift picking of mesh edges (#1912): every mesh in `scene` that has vertex
+    /// sub-objects (it is shown, near the gesture and asked for parts) also gets an Edge
+    /// sub-object for each edge its stored faces have, numbered as
+    /// `sel_mesh_edges::mesh_edge_list` numbers them.
+    ///
+    /// OURS: a Ctrl+Shift `click` within the sub-object aperture of one of a mesh's
+    /// vertices picks the vertex at once (as before mesh edges were sub-objects) rather
+    /// than asking "Choose" between it and the edges that meet there.
+    pub(super) fn add_mesh_edge_parts(
+        &self,
+        scene: &mut narwhal_host_select::Scene,
+        click: Option<(&crate::camera::Camera, [f64; 2])>,
+    ) {
+        let Some(a) = self.history.authority.as_ref() else {
+            return;
+        };
+        for (k, o) in scene.objects.iter_mut().enumerate() {
+            let Some(object) = self.scene.doc.objects.get(k) else {
+                continue;
+            };
+            if !matches!(object.geometry, crate::document::Geometry::Mesh { .. })
+                || !o.parts.iter().any(|p| p.kind == PartKind::Vertex)
+            {
+                continue;
+            }
+            if let Some((cam, at)) = click {
+                let near = o
+                    .parts
+                    .iter()
+                    .filter(|p| p.kind == PartKind::Vertex)
+                    .any(|p| {
+                        p.display.points.iter().any(|q| {
+                            crate::snap::project(cam, *q).is_some_and(|s| {
+                                (s.0 - at[0]).hypot(s.1 - at[1])
+                                    <= narwhal_host_select::SUBOBJECT_PICK_PX
+                            })
+                        })
+                    });
+                if near {
+                    continue;
+                }
+            }
+            let Ok((v, faces)) = a.doc.mesh_faces(narwhal_host_document::Id(object.id)) else {
+                continue;
+            };
+            let list = super::curves1::sel_mesh_edges::mesh_edge_list(&faces);
+            for (i, e) in list.into_iter().enumerate() {
+                o.parts.push(mesh_edge_part(&v, i as u32, e));
+            }
+        }
     }
 
     /// The bounding-box centre of the picked parts' drawn points.
@@ -284,5 +351,17 @@ impl App {
             }
         }
         (lo[0] <= hi[0]).then(|| [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
+    }
+}
+
+/// A mesh edge sub-object: the segment between its two stored vertices.
+fn mesh_edge_part(v: &[crate::tess::P3], index: u32, e: [u32; 2]) -> narwhal_host_select::Part {
+    narwhal_host_select::Part {
+        kind: PartKind::Edge,
+        index,
+        display: narwhal_host_select::Display {
+            polylines: vec![vec![v[e[0] as usize], v[e[1] as usize]]],
+            ..Default::default()
+        },
     }
 }

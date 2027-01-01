@@ -284,6 +284,52 @@ pub fn naked_edges(faces: &[Face]) -> Vec<[u32; 2]> {
         .collect()
 }
 
+/// SelEdgeLoop (#1911): the loop of edges through `start` (`[low, high]`), in edge order.
+/// MEASURED (help): "selects a loop of mesh/SubD edges by picking an edge in the loop";
+/// the loop continues straight through a vertex with four edges -- to the edge there that
+/// shares no face with the one it came along -- and stops at a vertex with another number
+/// of edges, at a vertex on a naked or non-manifold edge, or where it closes. Edges are by
+/// vertex index (an unwelded seam stops it too). An edge the faces do not have gives none.
+pub fn edge_loop(faces: &[Face], start: [u32; 2]) -> Vec<[u32; 2]> {
+    let all = edges(faces);
+    let start = [start[0].min(start[1]), start[0].max(start[1])];
+    if !all.contains_key(&start) {
+        return Vec::new();
+    }
+    let mut at: BTreeMap<u32, Vec<[u32; 2]>> = BTreeMap::new();
+    for e in all.keys() {
+        at.entry(e[0]).or_default().push(*e);
+        at.entry(e[1]).or_default().push(*e);
+    }
+    let mut out = std::collections::BTreeSet::from([start]);
+    for first in [start[1], start[0]] {
+        let (mut e, mut p) = (start, first);
+        loop {
+            let round = &at[&p];
+            // A naked or non-manifold edge at the vertex stops the loop. The other
+            // valences need no test of their own: only at four edges is exactly one edge
+            // free of the faces `e` has.
+            if round.iter().any(|r| all[r].len() != 2) {
+                break;
+            }
+            let came = &all[&e];
+            let ahead: Vec<_> = round
+                .iter()
+                .filter(|r| **r != e && !all[*r].iter().any(|f| came.contains(f)))
+                .collect();
+            let [next] = ahead[..] else {
+                break;
+            };
+            if !out.insert(*next) {
+                break;
+            }
+            p = if next[0] == p { next[1] } else { next[0] };
+            e = *next;
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Which edges [`extract_edges`] copies out (ExtractMeshEdges, #1517).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ExtractBy {
@@ -641,6 +687,52 @@ pub fn split_edge(faces: &[Face], a: u32, b: u32, m: u32) -> Option<Vec<Face>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `n` x `n` grid of quads on (n+1)^2 vertices numbered row by row.
+    fn grid(n: u32) -> Vec<Face> {
+        (0..n * n)
+            .map(|k| {
+                let at = k / n * (n + 1) + k % n;
+                [at, at + 1, at + n + 2, at + n + 1]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edge_loop_runs_across_a_grid_and_stops_at_the_rim() {
+        // 3 x 3: vertices 0..15, rows of 4. The edge 5-6 (row 1) runs through 4 and 7,
+        // which are on the rim (3 edges), so the loop is the whole row 4-5-6-7.
+        let f = grid(3);
+        assert_eq!(edge_loop(&f, [6, 5]), [[4, 5], [5, 6], [6, 7]]);
+        // A rim edge: its ends have 3 edges and a naked one, so it is alone.
+        assert_eq!(edge_loop(&f, [0, 1]), [[0, 1]]);
+        // A column edge 5-9 runs 1-5-9-13.
+        assert_eq!(edge_loop(&f, [5, 9]), [[1, 5], [5, 9], [9, 13]]);
+        assert!(edge_loop(&f, [0, 5]).is_empty(), "not an edge");
+    }
+
+    #[test]
+    fn edge_loop_closes_around_a_tube_and_stops_at_other_valences() {
+        // A tube of 4 quads around, 2 rings high: the middle ring 4..8 is all 4-valent.
+        let ring = |r: u32, i: u32| r * 4 + i % 4;
+        let f: Vec<Face> = (0..2)
+            .flat_map(|r| {
+                (0..4).map(move |i| {
+                    [
+                        ring(r, i),
+                        ring(r, i + 1),
+                        ring(r + 1, i + 1),
+                        ring(r + 1, i),
+                    ]
+                })
+            })
+            .collect();
+        assert_eq!(edge_loop(&f, [4, 5]), [[4, 5], [4, 7], [5, 6], [6, 7]]);
+        // Six triangles around vertex 0: three edges there share no face with 0-1, so
+        // the loop does not go on (nor at the rim end, 1).
+        let fan: Vec<Face> = (1..=6).map(|i| [0, i, i % 6 + 1, i % 6 + 1]).collect();
+        assert_eq!(edge_loop(&fan, [0, 1]), [[0, 1]]);
+    }
 
     /// A 2 x 3 x 4 box with its normals outward: four quads and two sides of two triangles.
     const CORNERS: [P3; 8] = [

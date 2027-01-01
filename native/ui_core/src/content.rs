@@ -659,6 +659,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
         "selnakedmeshedgept",
         "Select Naked Mesh Edge Points",
     ),
+    ("Edit", "Select", "selmeshedges", "Select Mesh Edges"),
+    ("Edit", "Select", "seledgeloop", "Select Edge Loop"),
     (
         "Edit",
         "Select",
