@@ -353,6 +353,8 @@ pub(super) struct Running {
     pub(super) limit: f64,
     /// UnrollSrf: Explode.
     pub(super) explode: bool,
+    /// UnrollSrf: KeepProperties (the flat result takes the source's properties).
+    pub(super) keep_props: bool,
     /// MergeCoplanarFace: MergeAllCoplanar.
     pub(super) all_coplanar: bool,
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
@@ -521,6 +523,8 @@ impl App {
             limit: 0.0,
             // OURS: UnrollSrf Explode=Yes.
             explode: true,
+            // OURS: UnrollSrf KeepProperties=No (the result on the source layer only).
+            keep_props: false,
             all_coplanar: false,
             direction: 0,
             delete_input: true,

@@ -9,6 +9,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Helix / Spiral:** the coil now starts at the picked radius point instead of always on the construction plane's X axis; a typed radius keeps its size and takes the pick's direction.
 - **Purge:** per-table options typed on the line (for example `Purge Layers=No Groups=No`); empty groups are now purged too.
 - **ViewCaptureToFile:** saves BMP, JPG and TIFF files as well as PNG, chosen by the file extension.
+- **UnrollSrf:** new `KeepProperties` option; with Yes the flat result keeps the original's name, colour and other properties, not only its layer.
+- **Picture:** new `1to1` option; one picked corner places the image at its true size from the resolution (DPI) saved in the PNG or JPEG file (72 DPI when the file has none).
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.
