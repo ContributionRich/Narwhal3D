@@ -1427,6 +1427,11 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowPt",
     "InvertPt",
     "SelControls",
+    // AddNextU/V, AddPrevU/V (#1895-#1898): `grips`.
+    "AddNextU",
+    "AddNextV",
+    "AddPrevU",
+    "AddPrevV",
     // SelDim, SelDot, SelHatch (#1733-#1735): `selcmds`.
     "SelDim",
     "SelDot",
@@ -1821,6 +1826,10 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "showpt",
     "invertpt",
     "selcontrols",
+    "addnextu",
+    "addnextv",
+    "addprevu",
+    "addprevv",
     "seldim",
     "seldot",
     "selhatch",
@@ -6434,6 +6443,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.hidden_points_command(word) {
+            return c;
+        }
+        if let Some(c) = self.add_next_points_command(word) {
             return c;
         }
         if let Some(c) = self.structure_command(word) {

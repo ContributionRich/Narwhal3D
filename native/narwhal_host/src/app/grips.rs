@@ -476,6 +476,106 @@ impl App {
     }
 }
 
+/// AddNextU / AddNextV / AddPrevU / AddPrevV (#1895-#1898). MEASURED the command
+/// reference: each "adds the control point in the positive (negative) u (v) direction
+/// to the selection". Display state only: no geometry edit, no Undo record.
+/// OURS: for every selected control point the neighbour one step along the direction
+/// is added (the selection is kept); a surface's points are u-major (`i * count_v + j`),
+/// so u steps `i` and v steps `j`; a curve has only a u direction (V adds nothing); a
+/// closed curve's grips wrap round its seam, a surface's and an open curve's stop at
+/// the last row; hidden points are not added; solid vertex grips have no u/v grid and
+/// are left alone.
+impl App {
+    /// The (u, v) control-point grid of `id`: a surface's counts, a curve's `[n, 1]`.
+    /// None for anything without a u/v grid (solid vertex grips, no points).
+    pub(super) fn point_grid(&self, id: &[u8; 16]) -> Option<[usize; 2]> {
+        let n = self.document_control_points(id).len();
+        if n == 0 || self.solid_grips(id).is_some() {
+            return None;
+        }
+        if let Some((_, c)) = self.trimmed_surface(id) {
+            return Some(c);
+        }
+        match self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        {
+            Some(Geometry::Curve(_)) => Some([n, 1]),
+            Some(Geometry::Brep { faces, .. }) => {
+                let c = faces.first()?.surface.count;
+                (c[0] * c[1] == n).then_some(c)
+            }
+            _ => None,
+        }
+    }
+
+    /// The neighbour of point `k` of `id` one step along `dir` (0 = u, 1 = v) by
+    /// `step` (+1 next, -1 previous); None past an open end.
+    pub(super) fn point_neighbour(
+        &self,
+        id: &[u8; 16],
+        k: usize,
+        dir: usize,
+        step: isize,
+    ) -> Option<usize> {
+        let [nu, nv] = self.point_grid(id)?;
+        if dir == 0 && nv == 1 {
+            // A curve: wrap round a closed curve's seam.
+            if let Some(m) = self.closed_grips(id) {
+                return Some(((k % m) as isize + step).rem_euclid(m as isize) as usize);
+            }
+        }
+        let (i, j) = (k / nv, k % nv);
+        let (i, j) = if dir == 0 {
+            (i as isize + step, j as isize)
+        } else {
+            (i as isize, j as isize + step)
+        };
+        (i >= 0 && j >= 0 && (i as usize) < nu && (j as usize) < nv)
+            .then(|| i as usize * nv + j as usize)
+    }
+
+    /// Starts AddNextU, AddNextV, AddPrevU or AddPrevV by name; `None` for any other word.
+    pub(super) fn add_next_points_command(&mut self, word: &str) -> Option<Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        let (name, dir, step) = [
+            ("AddNextU", 0, 1),
+            ("AddNextV", 1, 1),
+            ("AddPrevU", 0, -1),
+            ("AddPrevV", 1, -1),
+        ]
+        .into_iter()
+        .find(|(n, ..)| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        let line = if self.sel_points.is_empty() {
+            format!("{name}: no control points are selected; select control points first")
+        } else {
+            let mut added = 0usize;
+            for (id, k) in self.sel_points.clone() {
+                let Some(q) = self.point_neighbour(&id, k, dir, step) else {
+                    continue;
+                };
+                if !self.point_hidden(&id, q) && !self.point_picked(&id, q) {
+                    self.sel_points.push((id, q));
+                    added += 1;
+                }
+            }
+            let plural = if added == 1 { "" } else { "s" };
+            format!("{name}: {added} control point{plural} added to the selection")
+        };
+        self.hud.cmd.message(line);
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            geometry: false,
+        })
+    }
+}
+
 /// Samples per ghost isocurve.
 const GHOST_SAMPLES: usize = 48;
 
@@ -1366,10 +1466,114 @@ mod tests {
             .contains("no control points are on"));
     }
 
+    /// #1895-#1898: AddNext/AddPrev U add the curve neighbour of each selected point;
+    /// V adds nothing on a curve; the ends stop; hidden points are skipped.
+    #[test]
+    fn addnext_addprev_u_grow_the_curve_point_selection() {
+        let (mut a, id) = six_point_curve();
+        let undo_before = undo_depth(&a);
+        let cvs = a.control_points(&id);
+        typed(&mut a, "AddNextU\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("no control points are selected"));
+        a.sel_points = vec![(id, 2)];
+        typed(&mut a, "AddNextU\n");
+        assert_eq!(a.sel_points, vec![(id, 2), (id, 3)]);
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("1 control point added"));
+        typed(&mut a, "AddPrevU\n");
+        assert_eq!(a.sel_points, vec![(id, 2), (id, 3), (id, 1)]);
+        typed(&mut a, "AddNextV\n");
+        typed(&mut a, "AddPrevV\n");
+        assert_eq!(a.sel_points.len(), 3, "a curve has no v direction");
+        a.sel_points = vec![(id, 5)];
+        typed(&mut a, "AddNextU\n");
+        assert_eq!(
+            a.sel_points,
+            vec![(id, 5)],
+            "an open curve stops at its end"
+        );
+        a.sel_points = vec![(id, 4)];
+        typed(&mut a, "HidePt\n");
+        a.sel_points = vec![(id, 3)];
+        typed(&mut a, "AddNextU\n");
+        assert_eq!(a.sel_points, vec![(id, 3)], "a hidden point is not added");
+        assert_eq!(a.control_points(&id), cvs);
+        assert_eq!(undo_depth(&a), undo_before, "display state only");
+    }
+
+    /// #1895-#1898 on a surface: u steps the row index, v the column (u-major grid).
+    #[test]
+    fn addnext_addprev_step_a_surface_grid() {
+        let mut a = top_surface();
+        let k = a.scene.doc.objects.len() - 1;
+        let id = a.scene.doc.objects[k].id;
+        let [nu, nv] = a.point_grid(&id).expect("a surface grid");
+        assert!(nu >= 2 && nv >= 2, "{nu}x{nv}");
+        a.scene.selected = vec![k as u32];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        a.sel_points = vec![(id, 0)];
+        typed(&mut a, "AddNextU\n");
+        assert_eq!(a.sel_points, vec![(id, 0), (id, nv)]);
+        a.sel_points = vec![(id, 0)];
+        typed(&mut a, "AddNextV\n");
+        assert_eq!(a.sel_points, vec![(id, 0), (id, 1)]);
+        a.sel_points = vec![(id, nv + 1)];
+        typed(&mut a, "AddPrevU\n");
+        typed(&mut a, "AddPrevV\n");
+        assert_eq!(a.sel_points, vec![(id, nv + 1), (id, 1), (id, nv), (id, 0)]);
+        a.sel_points = vec![(id, nv - 1)];
+        typed(&mut a, "AddNextV\n");
+        assert_eq!(
+            a.sel_points,
+            vec![(id, nv - 1)],
+            "a surface row does not wrap"
+        );
+    }
+
+    /// A closed curve's grips wrap round the seam.
+    #[test]
+    fn addnextu_wraps_a_closed_curve() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let k = a.scene.doc.objects.len() - 1;
+        let id = a.scene.doc.objects[k].id;
+        let m = a.closed_grips(&id).expect("closed grips");
+        a.scene.selected = vec![k as u32];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        a.sel_points = vec![(id, m - 1)];
+        typed(&mut a, "AddNextU\n");
+        assert_eq!(a.sel_points, vec![(id, m - 1), (id, 0)]);
+        typed(&mut a, "AddPrevU\n");
+        assert_eq!(a.sel_points, vec![(id, m - 1), (id, 0), (id, m - 2)]);
+    }
+
     /// The point commands and SelControls are host-run and dispatchable from the chrome.
     #[test]
     fn point_commands_are_wired() {
-        for n in ["HidePt", "ShowPt", "InvertPt", "SelControls"] {
+        for n in [
+            "HidePt",
+            "ShowPt",
+            "InvertPt",
+            "SelControls",
+            "AddNextU",
+            "AddNextV",
+            "AddPrevU",
+            "AddPrevV",
+        ] {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
             assert!(
                 crate::app::HOST_DISPATCH_KEYS.contains(&n.to_lowercase().as_str()),

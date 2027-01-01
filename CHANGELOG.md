@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **AddNextU, AddNextV, AddPrevU, AddPrevV:** add the neighbouring control point of each selected point, in the u or v direction, to the control point selection (Edit > Control Points).
 - **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.
 - **Fix:** the Windows (MinGW) build of the geometry kernel compiles again.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).

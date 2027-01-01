@@ -314,6 +314,10 @@ view GetDocumentUserText;
 view HidePt
 view ShowPt
 view InvertPt
+view AddNextU
+view AddNextV
+view AddPrevU
+view AddPrevV
 view Weight
 view CheckForUpdates
 view Options
