@@ -637,7 +637,14 @@ impl App {
         let Some(o) = obj else {
             return vec![format!("GetUserText: no object named {}", repr(name))];
         };
-        let rows = &o.attributes.user_strings;
+        // DOCS (reference help SetUserText: AttachTo=Object attaches the text to the
+        // object itself): GetUserText shows that text too, after the attribute text.
+        let rows: Vec<&(String, String)> = o
+            .attributes
+            .user_strings
+            .iter()
+            .chain(o.geometry.user_strings.iter())
+            .collect();
         if !key.is_empty() {
             let value = rows
                 .iter()
@@ -920,6 +927,40 @@ mod tests {
         typed(&mut a, &format!("GetUserText\n{name}\nOther\n"));
         assert_eq!(last(&a), "GetUserText: Other = None");
         assert_eq!(steps(&a), n, "queries are not Undo steps");
+    }
+
+    /// Reference help SetUserText: AttachTo=Object attaches the text to the object
+    /// itself; GetUserText shows it.
+    #[test]
+    fn get_user_text_shows_text_attached_to_the_object() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let name = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("SetUserText\nAttachTo=Object\n{name}\nPart\nA1\n"),
+        );
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap();
+        assert!(
+            o.attributes.user_strings.is_empty(),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(o.geometry.user_string("Part"), Some("A1"));
+        a.scene.selected.clear();
+        typed(&mut a, &format!("GetUserText\n{name}\nPart\n"));
+        assert_eq!(last(&a), "GetUserText: Part = A1");
+        a.scene.selected.clear();
+        typed(&mut a, &format!("GetUserText\n{name}\n\n"));
+        assert_eq!(last(&a), "Part = A1");
     }
 
     #[test]

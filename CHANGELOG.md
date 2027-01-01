@@ -23,6 +23,11 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SelLast:** now selects what Paste, Import and every other command last created, not only drawing commands; objects brought back by Undo or Open do not count.
 - **SelLayer:** accepts sublayer paths such as `Parent::Child` and `Parent::*`; a plain name still matches the layer's own name.
 - **ProjectToCPlane:** block instances are now projected: the insertion point moves onto the construction plane and the instance moves with it. Surfaces and polysurfaces are still refused by name with the reason.
+- **ShowSelected:** while it asks for objects, only the hidden objects are drawn, so they can be clicked; Esc restores the normal display.
+- **UnlockSelected:** locked objects can now be clicked at its prompt.
+- **HideSwap:** objects on layers that are turned off are no longer hidden.
+- **GetUserText:** also shows text attached with SetUserText `AttachTo=Object`.
+- **ExtrudeSrfAlongCrv:** the extrusion starts from the end of the path nearer where it was clicked.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.
