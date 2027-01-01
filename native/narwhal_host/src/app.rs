@@ -98,6 +98,8 @@ mod edge_continuity;
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+#[cfg(test)]
+mod guides_tests;
 mod place_hole;
 mod show_knots;
 // FilletEdge FromTwoPoints (#1704).
@@ -459,6 +461,8 @@ pub struct App {
     curv_graph: curv_graph::CurvGraph,
     /// ShowKnots' persistent knot markers (#1850).
     show_knots: show_knots::ShowKnots,
+    /// AddGuide's construction guides (#91).
+    guides: curves1::guides::Guides,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -1654,6 +1658,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LayerBook",
     // ZoomTarget (#1822, `curves1::zoom_target`).
     "ZoomTarget",
+    // AddGuide, RemoveGuide (#91): `curves1`, `guides`.
+    "AddGuide",
+    "RemoveGuide",
     "ShowEnds",
     "MeshPolyline",
     "PlanarMesh",
@@ -2193,6 +2200,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
+    // AddGuide, RemoveGuide (#91): `guides`.
+    "addguide",
+    "removeguide",
     "matchannotation",
     "fitcrv",
     // RebuildCrvNonUniform (#1633): `rebuild_nonuniform`.
@@ -3076,6 +3086,7 @@ impl App {
             noecho: Default::default(),
             curv_graph: Default::default(),
             show_knots: Default::default(),
+            guides: Default::default(),
             selc: None,
             setc: None,
             ortho_angle: 90.0,
@@ -4725,6 +4736,9 @@ impl App {
         if let Some(b) = self.ref_base() {
             return Some(b);
         }
+        if let Some(p) = self.guide_base() {
+            return Some(p);
+        }
         self.runner.preview_points().last().copied()
     }
 
@@ -4768,7 +4782,11 @@ impl App {
         #[cfg(test)]
         self.snap_searches.set(self.snap_searches.get() + 1);
         let mut planar_camera = *self.view_camera(x, y)?;
-        let from = self.runner.active_name().and(self.from());
+        let from = match self.guide_base() {
+            Some(_) => self.from(),
+            None => self.runner.active_name().and(self.from()),
+        };
+        self.snap_cache.borrow_mut().set_guides(&self.guides.lines);
         if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
             let [origin, _, _, normal] = planar_camera.cplane;
             let height: f64 = (0..3).map(|i| (base[i] - origin[i]) * normal[i]).sum();
@@ -5089,6 +5107,7 @@ impl App {
         self.draft_angle_refresh();
         self.curv_graph_refresh();
         self.show_knots_refresh();
+        self.guides_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
             (None, Some(_)) => self.popup_still = None,
@@ -5613,6 +5632,7 @@ impl App {
                 }
             }
         }
+        self.guide_marks(&mut marks, &cams, snapped.map(|s| s.point));
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);

@@ -727,6 +727,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "printdisplay", "Print Display"),
     ("View", "Camera and Viewports", "zoomwindow", "Zoom Window"),
     ("View", "Camera and Viewports", "tiltview", "Tilt View"),
+    ("View", "Construction Plane and Grid", "addguide", "Add Guide"),
+    ("View", "Construction Plane and Grid", "removeguide", "Remove Guide"),
     ("View", "Camera and Viewports", "zoomtarget", "Zoom Target"),
     ("View", "Camera and Viewports", "rotatecamera", "Rotate Camera"),
     ("View", "Camera and Viewports", "perspectiveangle", "Perspective Angle"),

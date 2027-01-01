@@ -2762,6 +2762,7 @@
       "native/host_snaps/README.md",
       "native/host_snaps/rust-toolchain.toml",
       "native/host_snaps/src/curve.rs",
+      "native/host_snaps/src/guide.rs",
       "native/host_snaps/src/lib.rs",
       "native/host_snaps/src/smarttrack.rs",
       "native/host_snaps/tests/golden.rs",
