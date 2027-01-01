@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **SetDisplayMode:** new mode `Monochrome`: shaded in one light grey, with the edges and curves in the theme's line colour (black in the light theme), whatever colours the objects have. The selection keeps its colour. It is in the viewport title menu, the Display panel and the toolbar; also for single objects with SetObjectDisplayMode. The Wireframe, Shaded, Ghosted and Monochrome toolbar buttons now set their mode; they set nothing before.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

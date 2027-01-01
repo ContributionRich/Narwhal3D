@@ -39,6 +39,8 @@ pub(super) struct PaneMasks {
     text: Buffer,
     /// The text as plain lines, for the line modes.
     ink: Option<Buffer>,
+    /// The text's lines in the pane's mode (Monochrome's lose their colour).
+    monochrome: bool,
     runs: Vec<Run>,
 }
 
@@ -178,6 +180,7 @@ impl Renderer {
             ink: lines
                 .then(|| upload_on(device, &wire_vertices(&wires, &colors, self.origin)))
                 .flatten(),
+            monochrome: mode == Mode::Monochrome,
             runs,
         })
     }
@@ -213,7 +216,11 @@ impl Renderer {
                     }
                 }
                 _ => {
-                    pass.set_pipeline(&self.lines);
+                    pass.set_pipeline(if masks.monochrome {
+                        &self.lines_mono
+                    } else {
+                        &self.lines
+                    });
                     pass.set_vertex_buffer(0, masks.text.buffer.slice(..));
                     pass.draw(run.text.clone(), 0..1);
                 }

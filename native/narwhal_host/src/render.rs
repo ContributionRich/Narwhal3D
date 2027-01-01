@@ -147,6 +147,10 @@ pub enum Mode {
     /// NEW (OURS): a pencil drawing: grainy cream paper, graphite lines in a doubled
     /// stroke, hidden lines removed.
     Artistic,
+    /// OURS (#65): Shaded without colours: every face one light grey under the same
+    /// light, every edge and curve in the theme's wire colour (black in the light theme).
+    /// The selection keeps its colour, and an analysis its false colours.
+    Monochrome,
 }
 
 /// How a line-drawing mode ([`Mode::Technical`], [`Mode::Pen`]) paints (OURS).
@@ -184,6 +188,7 @@ impl Mode {
             Self::Technical => "63612c72-778f-4afd-b81b-17426fdfe8a6",
             Self::Pen => "f4616fa5-a831-4620-a97e-9b807d5ec376",
             Self::Artistic => "b46ab226-05a0-4568-b454-4b1ab721c675",
+            Self::Monochrome => "e1b5c8a2-ed43-4872-9a01-814e612d5363",
         };
         narwhal_host_document::Id::parse_uuid(uuid).expect("standard display UUID")
     }
@@ -192,7 +197,7 @@ impl Mode {
 impl Mode {
     /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
     /// filtered on `implemented`, as its Display panel lists them).
-    pub const IMPLEMENTED: [Mode; 8] = [
+    pub const IMPLEMENTED: [Mode; 9] = [
         Mode::Wireframe,
         Mode::Shaded,
         Mode::Rendered,
@@ -201,6 +206,7 @@ impl Mode {
         Mode::Technical,
         Mode::Pen,
         Mode::Artistic,
+        Mode::Monochrome,
     ];
 
     /// The mode's catalog name (pure_core display_modes `_MODE_NAMES`).
@@ -214,6 +220,7 @@ impl Mode {
             Mode::Technical => "Technical",
             Mode::Pen => "Pen",
             Mode::Artistic => "Artistic",
+            Mode::Monochrome => "Monochrome",
         }
     }
 
@@ -221,7 +228,12 @@ impl Mode {
     pub fn opaque(self) -> bool {
         matches!(
             self,
-            Mode::Shaded | Mode::Rendered | Mode::Technical | Mode::Pen | Mode::Artistic
+            Mode::Shaded
+                | Mode::Rendered
+                | Mode::Technical
+                | Mode::Pen
+                | Mode::Artistic
+                | Mode::Monochrome
         )
     }
 
@@ -286,6 +298,7 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
             dm::DISPLAY_MODE_TECHNICAL => Ok(Mode::Technical),
             dm::DISPLAY_MODE_PEN => Ok(Mode::Pen),
             dm::DISPLAY_MODE_ARTISTIC => Ok(Mode::Artistic),
+            dm::DISPLAY_MODE_MONOCHROME => Ok(Mode::Monochrome),
             id => Err(format!(
                 "the {} display mode is not implemented yet",
                 MODE_NAMES.get(id as usize).unwrap_or(&"?")
@@ -323,6 +336,7 @@ pub enum DragFaces {
     White,
     Ghosted,
     XRay,
+    Monochrome,
 }
 
 pub fn drag_faces(mode: Mode) -> DragFaces {
@@ -331,9 +345,14 @@ pub fn drag_faces(mode: Mode) -> DragFaces {
         Mode::Rendered => DragFaces::White,
         Mode::Ghosted => DragFaces::Ghosted,
         Mode::XRay => DragFaces::XRay,
+        Mode::Monochrome => DragFaces::Monochrome,
         Mode::Wireframe | Mode::Technical | Mode::Pen | Mode::Artistic => DragFaces::None,
     }
 }
+
+/// OURS (#65): Monochrome's faces (sRGB): the grey Shaded gives an object without a colour
+/// of its own.
+pub const MONOCHROME_GREY: f32 = crate::SHADED_FACE_GREY;
 
 /// OURS: X-Ray's face opacity (mostly shaded; what is behind still shows).
 pub const XRAY_ALPHA: f32 = 0.7;
@@ -345,16 +364,23 @@ struct Vertex {
     normal: [f32; 3],
     color: [f32; 4],
     /// The face's Rendered colour (sRGB bytes): the object's render material colour,
-    /// else its display colour ([`crate::document::Document::render_colors`]).
+    /// else its display colour ([`crate::document::Document::render_colors`]). Its alpha
+    /// is [`OWN_COLOR`], or [`FALSE_COLOR`] where an analysis colours the face.
     render: [u8; 4],
     /// Clipping slots that do not clip this vertex's object (bit k: slot k; Objects
     /// Clipped lists, [`crate::special::exempt_masks`]).
     exempt: u32,
 }
 
+/// The alpha of [`Vertex::render`]: a colour of the object's own (Monochrome greys it),
+/// or an analysis' false colour (shown in every face mode).
+const OWN_COLOR: u8 = 255;
+const FALSE_COLOR: u8 = 0;
+
 /// `c` as the bytes of [`Vertex::render`].
 fn rgba8(c: [f32; 4]) -> [u8; 4] {
-    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    let [r, g, b, _] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    [r, g, b, OWN_COLOR]
 }
 
 #[repr(C)]
@@ -394,6 +420,8 @@ struct Uniforms {
     /// colour and the pane's height.
     grad_top: [f32; 4],
     grad_bottom: [f32; 4],
+    /// Monochrome: the colour of every wire that is not selected (sRGB, the theme's WIRE).
+    wire: [f32; 4],
 }
 
 /// Clipping planes one view clips by (more are refused by name when drawn: the first
@@ -443,7 +471,7 @@ const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, clip: array<vec4<f32>, 8>, counts: vec4<f32>, lpos: array<vec4<f32>, 8>, ldir: array<vec4<f32>, 8>, lcol: array<vec4<f32>, 8>, dash: array<vec4<f32>, 64>, grad_top: vec4<f32>, grad_bottom: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, clip: array<vec4<f32>, 8>, counts: vec4<f32>, lpos: array<vec4<f32>, 8>, ldir: array<vec4<f32>, 8>, lcol: array<vec4<f32>, 8>, dash: array<vec4<f32>, 64>, grad_top: vec4<f32>, grad_bottom: vec4<f32>, wire: vec4<f32> };
 // Clipping planes (special.rs): the signed distances of `p` to the first eight planes
 // (-1 for unused ones); a fragment with any above 0 is discarded.
 struct CD { a: vec4<f32>, b: vec4<f32> };
@@ -522,14 +550,20 @@ fn line_w(p: vec3<f32>, q: vec3<f32>, side: f32, c: vec4<f32>, w: f32, ex: u32) 
   o.pos = vec4<f32>((sa + off) / hv, a.z / a.w, 1.0);
   return o;
 }
-@fragment fn fs_line(v: L) -> @location(0) vec4<f32> {
+@fragment fn fs_line(v: L) -> @location(0) vec4<f32> { return line(v, v.color.rgb); }
+// Monochrome: every wire in one colour, but the selection in its own.
+@fragment fn fs_line_mono(v: L) -> @location(0) vec4<f32> {
+  let selected = all(abs(v.color.rgb - SELECTED_) < vec3<f32>(0.0005));
+  return line(v, select(u.wire.rgb, v.color.rgb, selected));
+}
+fn line(v: L, c: vec3<f32>) -> vec4<f32> {
   if (clipped(v.ca, v.cb)) { discard; }
   if (!dash_on(v.pattern, v.s)) { discard; }
   var cov = clamp(v.halfw + 0.5 - abs(v.d), 0.0, 1.0);
   if (cov <= 0.0) { discard; }
   // An sRGB target blends in linear light: this alpha blends a dark line as in sRGB.
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
-  return out(to_linear(v.color.rgb), v.color.a * cov);
+  return out(to_linear(c), v.color.a * cov);
 }
 struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32>, @location(3) render: vec4<f32>, @location(4) ca: vec4<f32>, @location(5) cb: vec4<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>, @location(3) rc: vec4<f32>, @location(4) ex: u32) -> V {
@@ -568,7 +602,7 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
   return vec4<f32>(0.0, 0.0, 0.0, 1.0 - v.color.a * cov);
 }
 // The selection colour (ui.py SELECT_COLOR), for `hidden_resolve`.
-@fragment fn fs_selected(v: V) -> @location(0) vec4<f32> { return out(to_linear(vec3<f32>(1.0, 0.85, 0.0)), 1.0); }
+@fragment fn fs_selected(v: V) -> @location(0) vec4<f32> { return out(to_linear(SELECTED_), 1.0); }
 // Exactly one: the pane clear multiplies it by the blend constant.
 @fragment fn fs_one(v: V) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { if (clipped(v.ca, v.cb)) { discard; } return out(to_linear(v.color.rgb), v.color.a); }
@@ -609,8 +643,13 @@ fn shade_normal(v: V) -> vec3<f32> {
   if (u.vx.w > 0.5 && dot(f, f) > 0.0) { return normalize(f); }
   return normalize(v.normal);
 }
-@fragment fn fs_lit(v: V) -> @location(0) vec4<f32> { if (clipped(v.ca, v.cb)) { discard; } return lit(v); }
-fn lit(v: V) -> vec4<f32> {
+@fragment fn fs_lit(v: V) -> @location(0) vec4<f32> { if (clipped(v.ca, v.cb)) { discard; } return lit(v, v.color.rgb); }
+// Monochrome: one grey for every face; an analysis keeps its false colours (render.a).
+@fragment fn fs_lit_mono(v: V) -> @location(0) vec4<f32> {
+  if (clipped(v.ca, v.cb)) { discard; }
+  return lit(v, select(v.color.rgb, vec3<f32>(MONO_GREY_), v.render.a > 0.5));
+}
+fn lit(v: V, c: vec3<f32>) -> vec4<f32> {
   var n = shade_normal(v);
   if (dot(n, u.light.xyz) < 0.0) { n = -n; }
   let nv = normalize(vec3<f32>(dot(u.vx.xyz, n), dot(u.vy.xyz, n), dot(u.vz.xyz, n)));
@@ -619,7 +658,7 @@ fn lit(v: V) -> vec4<f32> {
     let d = u.eye.xyz - v.world;
     i = normalize(vec3<f32>(dot(u.vx.xyz, d), dot(u.vy.xyz, d), dot(u.vz.xyz, d)));
   }
-  return out(studio(to_linear(v.color.rgb), nv, i), v.color.a);
+  return out(studio(to_linear(c), nv, i), v.color.a);
 }
 // Rendered: each object in its own colour (the face colour it carries: display colour,
 // by layer / object / material), lit by the headlight. OURS (owner bug report): the
@@ -648,12 +687,12 @@ fn lit(v: V) -> vec4<f32> {
 // A moved object's faces in a Ghosted / X-Ray pane: lit, at most that mode's alpha.
 @fragment fn fs_lit_ghosted(v: V) -> @location(0) vec4<f32> {
   if (clipped(v.ca, v.cb)) { discard; }
-  let c = lit(v);
+  let c = lit(v, v.color.rgb);
   return vec4<f32>(c.rgb, min(c.a, GHOSTED_ALPHA_));
 }
 @fragment fn fs_lit_xray(v: V) -> @location(0) vec4<f32> {
   if (clipped(v.ca, v.cb)) { discard; }
-  let c = lit(v);
+  let c = lit(v, v.color.rgb);
   return vec4<f32>(c.rgb, min(c.a, XRAY_ALPHA_));
 }
 // Line modes: faces and paper in the paint colour, with per-pixel grain.
@@ -1276,6 +1315,12 @@ pub struct Renderer {
     glass_tris: Vec<[Vertex; 3]>,
     glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
+    /// Monochrome: faces (opaque, see-through and moved by a drag) in one grey, and wires
+    /// in one colour.
+    mono: wgpu::RenderPipeline,
+    mono_glass: wgpu::RenderPipeline,
+    mono_model: wgpu::RenderPipeline,
+    lines_mono: wgpu::RenderPipeline,
     /// X-Ray: wires drawn through every face (no depth test).
     lines_through: wgpu::RenderPipeline,
     /// Shaded: selected edges behind OTHER objects' faces (depth test Greater).
@@ -1486,6 +1531,11 @@ impl Renderer {
                 SHADER
                     .replace("GHOSTED_ALPHA_", &format!("{GHOSTED_ALPHA:?}"))
                     .replace("XRAY_ALPHA_", &format!("{XRAY_ALPHA:?}"))
+                    .replace("MONO_GREY_", &format!("{MONOCHROME_GREY:?}"))
+                    .replace("SELECTED_", &{
+                        let [r, g, b, _] = SELECTED;
+                        format!("vec3<f32>({r:?}, {g:?}, {b:?})")
+                    })
                     .into(),
             ),
         });
@@ -1671,6 +1721,15 @@ impl Renderer {
             true,
             true,
         );
+        let mono_model = blended_vs(
+            "vs_model",
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit_mono",
+            2,
+            true,
+            false,
+            false,
+        );
         let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
             blended_w(topology, fragment, bias, depth, glass, false)
         };
@@ -1688,6 +1747,19 @@ impl Renderer {
         );
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
+        let mono = pipeline(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit_mono",
+            2,
+            true,
+        );
+        let mono_glass = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit_mono",
+            2,
+            true,
+            true,
+        );
         let shadow_pipeline = blended(
             wgpu::PrimitiveTopology::TriangleList,
             "fs_flat",
@@ -1764,6 +1836,14 @@ impl Renderer {
         };
         let lines = aa_lines(true, wgpu::CompareFunction::LessEqual);
         let lines_through = aa_lines(false, wgpu::CompareFunction::Always);
+        let lines_mono = aa_lines_with(
+            "vs_line",
+            true,
+            wgpu::CompareFunction::LessEqual,
+            "fs_line_mono",
+            wgpu::BlendState::ALPHA_BLENDING,
+            wgpu::ColorWrites::ALL,
+        );
         // A Gumball move drag's moved wires: the selection's own wires under `u.model`,
         // through every face (as the overlay band they replace).
         let lines_model = aa_lines_with(
@@ -2050,6 +2130,10 @@ impl Renderer {
             picture_layout,
             sampler,
             lit,
+            mono,
+            mono_glass,
+            mono_model,
+            lines_mono,
             shadow_pipeline,
             shadow: Default::default(),
             shadow_dirty: Default::default(),
@@ -2876,6 +2960,7 @@ impl Renderer {
             dash: self.dash_table,
             grad_top: [top[0], top[1], top[2], cam.y0 as f32],
             grad_bottom: [bottom[0], bottom[1], bottom[2], cam.height as f32],
+            wire: theme_f32("WIRE"),
         };
         let mut u = u;
         self.fill_extras(&mut u, o, cam);
@@ -2932,7 +3017,9 @@ impl Renderer {
         // Transparent faces back to front from this view's eye (shifted coordinates), each
         // with the part that draws it; then the see-through faces a line mode paints.
         let sees_through = |m: Mode| matches!(m, Mode::Ghosted | Mode::XRay);
-        let blends = |m: Mode| sees_through(m) || matches!(m, Mode::Shaded | Mode::Rendered);
+        let blends = |m: Mode| {
+            sees_through(m) || matches!(m, Mode::Shaded | Mode::Rendered | Mode::Monochrome)
+        };
         let glass_buffer = if parts.len() > 1 || sees_through(mode) {
             &self.ghost_buffer
         } else {
@@ -3263,6 +3350,7 @@ impl Renderer {
                 Mode::Technical | Mode::Pen | Mode::Artistic => Some(&self.paint_faces),
                 Mode::Shaded => Some(&self.lit),
                 Mode::Rendered => Some(&self.white),
+                Mode::Monochrome => Some(&self.mono),
                 Mode::Wireframe | Mode::Ghosted | Mode::XRay => None,
             };
             if let Some(s) = &self.shaded {
@@ -3286,14 +3374,17 @@ impl Renderer {
                 // others' faces first, then those edges where they are hidden (depth
                 // Greater), then the selected faces (their own back edges stay hidden).
                 faces(&mut pass, 0..split);
-                let shaded = parts.iter().find(|p| p.mode == Mode::Shaded);
+                let marks = |p: &&ModePart| matches!(p.mode, Mode::Shaded | Mode::Monochrome);
+                let marked: Vec<&ModePart> = parts.iter().filter(marks).collect();
                 if self.moving.is_none() {
-                    if let (Some(h), Some(p)) = (&self.hidden_selected, shaded) {
+                    if let (Some(h), false) = (&self.hidden_selected, marked.is_empty()) {
                         let runs = &self.owner_runs.hidden_selected;
                         pass.set_pipeline(&self.lines_hidden);
                         pass.set_vertex_buffer(0, h.buffer.slice(..));
-                        for r in self.part_ranges(runs, p, 0..h.count, 1) {
-                            pass.draw(r, 0..1);
+                        for p in marked {
+                            for r in self.part_ranges(runs, p, 0..h.count, 1) {
+                                pass.draw(r, 0..1);
+                            }
                         }
                         pass.set_pipeline(&self.hidden_resolve);
                         pass.draw(0..3, 0..1);
@@ -3373,6 +3464,8 @@ impl Renderer {
                 let mode = parts[part].mode;
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
+                } else if mode == Mode::Monochrome {
+                    &self.mono_glass
                 } else if matches!(mode, Mode::XRay | Mode::Ghosted) {
                     // MEASURED (parity display_modes/04-ghosted): today's Ghosted faces hide
                     // the grid behind them, so they write depth like X-Ray's.
@@ -3432,6 +3525,8 @@ impl Renderer {
                     if self.preview_model.is_some() {
                         pass.set_pipeline(self.model_pipeline(faces));
                         pass.set_bind_group(0, &self.preview_bind, &[]);
+                    } else if faces == DragFaces::Monochrome {
+                        pass.set_pipeline(&self.mono);
                     } else {
                         pass.set_pipeline(&self.lit);
                     }
@@ -3463,15 +3558,15 @@ impl Renderer {
             // visible ones here; its hidden ones were drawn under the faces).
             for p in &parts {
                 let wires = match p.mode {
-                    Mode::Shaded | Mode::Ghosted | Mode::XRay => &self.wires,
+                    Mode::Shaded | Mode::Ghosted | Mode::XRay | Mode::Monochrome => &self.wires,
                     Mode::Technical | Mode::Pen | Mode::Artistic => &None,
                     Mode::Wireframe => &self.wires_wireframe,
                     Mode::Rendered => &self.wires_rendered,
                 };
-                pass.set_pipeline(if p.mode == Mode::XRay {
-                    &self.lines_through
-                } else {
-                    &self.lines
+                pass.set_pipeline(match p.mode {
+                    Mode::XRay => &self.lines_through,
+                    Mode::Monochrome => &self.lines_mono,
+                    _ => &self.lines,
                 });
                 if let Some(b) = wires {
                     self.draw_wires(&mut pass, view, b, p);
@@ -3535,6 +3630,7 @@ impl Renderer {
             DragFaces::White => &self.white_model,
             DragFaces::Ghosted => &self.ghosted_model,
             DragFaces::XRay => &self.xray_model,
+            DragFaces::Monochrome => &self.mono_model,
             DragFaces::Lit | DragFaces::None => &self.lit_model,
         }
     }
@@ -5241,7 +5337,8 @@ fn scene_part(
             let (color, render) = match analysis.get(i as usize).copied().flatten() {
                 Some(a) => {
                     let a = [a[0], a[1], a[2], c[3]];
-                    (a, rgba8(a))
+                    let [r, g, b, _] = rgba8(a);
+                    (a, [r, g, b, FALSE_COLOR])
                 }
                 None => (c, rc),
             };
@@ -6145,7 +6242,8 @@ mod analysis_colour_tests {
         );
         let v = part.vertices;
         assert_eq!(v[0].color, [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(v[0].render, rgba8([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(v[0].render, [255, 0, 0, FALSE_COLOR]);
+        assert_eq!(v[1].render[3], OWN_COLOR);
         assert_eq!(v[1].color, grey);
         assert_eq!(v[2].color, [0.0, 0.0, 1.0, 1.0]);
     }

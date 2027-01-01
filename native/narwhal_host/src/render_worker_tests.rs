@@ -83,7 +83,7 @@ const IDENTITY: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-const MODES: [Mode; 7] = [
+const MODES: [Mode; 8] = [
     Mode::Shaded,
     Mode::Rendered,
     Mode::Ghosted,
@@ -91,6 +91,7 @@ const MODES: [Mode; 7] = [
     Mode::Wireframe,
     Mode::Technical,
     Mode::Pen,
+    Mode::Monochrome,
 ];
 
 /// An upload built on the display worker (vertex arrays AND GPU buffers there; the
@@ -173,7 +174,13 @@ fn the_drawn_move_shows_the_hidden_upload_s_pixels() {
     new.draw_moved_wires = false;
     new.set_moving(Some(DRAG));
     let px = cam.width as usize * cam.height as usize;
-    for mode in [Mode::Shaded, Mode::Rendered, Mode::Ghosted, Mode::XRay] {
+    for mode in [
+        Mode::Shaded,
+        Mode::Rendered,
+        Mode::Ghosted,
+        Mode::XRay,
+        Mode::Monochrome,
+    ] {
         let (p, q) = (
             draw_gridless(&dev, &old, &cam, mode),
             draw_gridless(&dev, &new, &cam, mode),
@@ -422,6 +429,7 @@ fn drag_faces_follow_the_pane_mode() {
     assert_eq!(drag_faces(Mode::Rendered), DragFaces::White);
     assert_eq!(drag_faces(Mode::Ghosted), DragFaces::Ghosted);
     assert_eq!(drag_faces(Mode::XRay), DragFaces::XRay);
+    assert_eq!(drag_faces(Mode::Monochrome), DragFaces::Monochrome);
     for m in [Mode::Wireframe, Mode::Technical, Mode::Pen, Mode::Artistic] {
         assert_eq!(drag_faces(m), DragFaces::None, "{m:?}");
     }

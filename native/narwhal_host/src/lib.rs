@@ -241,6 +241,7 @@ pub fn mode_name(m: Mode) -> &'static str {
         Mode::Technical => "technical",
         Mode::Pen => "pen",
         Mode::Artistic => "artistic",
+        Mode::Monochrome => "monochrome",
     }
 }
 
@@ -255,6 +256,7 @@ pub fn mode_named(name: &str) -> Option<Mode> {
         "technical" => Some(Mode::Technical),
         "pen" => Some(Mode::Pen),
         "artistic" => Some(Mode::Artistic),
+        "monochrome" => Some(Mode::Monochrome),
         _ => None,
     }
 }
@@ -1677,7 +1679,7 @@ impl Scene {
         let movable = |m: Mode| {
             matches!(
                 m,
-                Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay
+                Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay | Mode::Monochrome
             )
         };
         let own = self.own_modes();
@@ -2762,6 +2764,7 @@ mod pane_modes {
         assert_eq!(parse_mode("Technical"), Ok(Mode::Technical));
         assert_eq!(parse_mode("pen"), Ok(Mode::Pen));
         assert_eq!(parse_mode("Artistic"), Ok(Mode::Artistic));
+        assert_eq!(parse_mode("_Mono"), Ok(Mode::Monochrome));
         assert_eq!(
             parse_mode("Arctic"),
             Err("the Arctic display mode is not implemented yet".into())

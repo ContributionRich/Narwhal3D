@@ -5,9 +5,10 @@ use crate::app::tests::{app, typed};
 use crate::app::App;
 use crate::snap::project;
 
-const MODES: [Mode; 7] = [
+const MODES: [Mode; 8] = [
     Mode::Wireframe,
     Mode::Shaded,
+    Mode::Monochrome,
     Mode::Ghosted,
     Mode::XRay,
     Mode::Technical,
