@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Gumball, extruding a face:** with one planar face of a closed solid picked, Ctrl-drag extrudes it: a move arrow (or the extrude dot, without Ctrl) along the arrow, a Move-2D handle along the drag, a scale handle along the face's own normal. Outward adds to the solid, inward cuts it; it stays one airtight object with its name, layer and recipe, in one Undo step. Curved faces, several faces and open polysurfaces are refused by name.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

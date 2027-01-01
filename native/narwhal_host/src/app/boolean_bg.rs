@@ -48,6 +48,8 @@ pub(super) enum Commit {
     Gumball,
     /// A Gumball move of exact solids ([`App::gumball_move_in_background`]).
     GumballMove,
+    /// A Gumball extrusion of one picked face ([`App::gumball_face_extrude`]).
+    GumballFace,
     /// A host-run command (MakeHole, Contour): its own commit ends it ([`App::host_job_done`]).
     Host(HostCmd),
 }
@@ -463,7 +465,7 @@ impl App {
                 changed = self.log(step);
                 changed.redraw = true;
             }
-            Commit::Gumball => self
+            Commit::Gumball | Commit::GumballFace => self
                 .hud
                 .cmd
                 .message("Gumball extrude cancelled: nothing changed".to_string()),
@@ -499,6 +501,20 @@ impl App {
             };
             let g = job.gum.take().expect("a Gumball move job keeps its drag");
             let changed = self.gumball_move_done(*g, r);
+            return self.replay_held(job.held, changed);
+        }
+        if job.commit == Commit::GumballFace {
+            let r = if job.generation != self.generation {
+                Err("the document was replaced".to_string())
+            } else {
+                r
+            };
+            let g = job.gum.take().expect("a Gumball face job keeps its drag");
+            let made = r.and_then(|o| match o {
+                Outcome::Effect((built, prepared, display)) => Ok((built, prepared, Some(display))),
+                _ => Err("not a face extrusion".into()),
+            });
+            let changed = self.gumball_face_done(&g, made);
             return self.replay_held(job.held, changed);
         }
         if let Commit::Host(cmd) = job.commit {
@@ -578,7 +594,9 @@ impl App {
                 }
                 Err(e) => self.hud.cmd.message(format!("Gumball: {e}")),
             },
-            Commit::Host(_) | Commit::GumballMove => unreachable!("committed above"),
+            Commit::Host(_) | Commit::GumballMove | Commit::GumballFace => {
+                unreachable!("committed above")
+            }
         }
         self.sync();
         self.replay_held(job.held, changed)
