@@ -1576,7 +1576,10 @@ fn hatch_pattern_display(
     loops: &[(bool, hd::display::NurbsCurve)],
 ) -> Option<Geometry> {
     use narwhal_pure_core::hatch as ph;
-    let settings = doc.annotation_info(id).ok()?.hatch?;
+    let info = doc.annotation_info(id).ok()?;
+    let settings = info.hatch?;
+    // The pattern's base point (HatchBase), else the plane origin.
+    let base = info.points.first().copied().unwrap_or(plane[0]);
     let pattern = doc
         .hatch_patterns()
         .iter()
@@ -1602,6 +1605,7 @@ fn hatch_pattern_display(
         // the document's model space hatch scale when hatch scaling is enabled.
         settings.scale * doc.model_hatch_scale(),
         settings.rotation,
+        base,
     )
     .ok()?;
     // A pattern line that runs ALONG a boundary (a grid line on a square's edge) is
@@ -1640,14 +1644,15 @@ fn hatch_pattern_display(
     })
 }
 
-/// The pattern lines (`lines`, at `scale` and `rotation` radians about the plane's
-/// origin) clipped to the region the exact loops bound in `plane` (origin, x, y).
+/// The pattern lines (`lines`, at `scale` and `rotation` radians about the pattern base
+/// point `base`, world, on the plane) clipped to the region the exact loops bound in `plane` (origin, x, y).
 pub(crate) fn hatch_pattern_lines(
     plane: [[f64; 3]; 3],
     loops: &[NurbsCurve],
     lines: &[narwhal_pure_core::hatch::HatchLineDefinition],
     scale: f64,
     rotation: f64,
+    base: [f64; 3],
 ) -> Result<Vec<narwhal_pure_core::hatch::PatternLineSegment3d>, String> {
     use narwhal_pure_core::hatch as ph;
     let [o, x, y] = plane;
@@ -1694,7 +1699,7 @@ pub(crate) fn hatch_pattern_lines(
         fill_kind: ph::HatchFillKind::Pattern,
         pattern_scale: scale,
         pattern_rotation: rotation,
-        base_point: o,
+        base_point: base,
         show_boundary: false,
     };
     hatch

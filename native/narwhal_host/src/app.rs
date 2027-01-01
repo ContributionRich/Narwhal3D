@@ -1242,6 +1242,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
+    "ContinueInterpCrv",
     "MoveCrv",
     "ExtractSrf",
     "Contour",
@@ -1356,10 +1357,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DimAngle",
     "DimCurveLength",
     "DimArea",
+    "DimVolume",
     "DimRotated",
     "DimOrdinate",
     "Paraboloid",
     "Boolean2Objects",
+    "HatchBase",
     "Hatch",
     "LayerStateManager",
     "NamedSelections",
@@ -1693,6 +1696,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CollapseMeshFacesByAspectRatio",
     "Unweld",
     "UnweldEdge",
+    "UnweldVertex",
     "WeldEdge",
     "ExtractRenderMesh",
     // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
@@ -1803,6 +1807,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "arraysrf",
     "bounce",
     "continuecurve",
+    "continueinterpcrv",
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1833,6 +1838,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "lasso",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
+    "hatchbase",
     "scaletextheight",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
@@ -2078,6 +2084,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "collapsemeshfacesbyaspectratio",
     "unweld",
     "unweldedge",
+    "unweldvertex",
     "weldedge",
     "extractrendermesh",
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.

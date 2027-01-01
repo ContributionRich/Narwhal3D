@@ -445,6 +445,74 @@ pub(super) fn continue_curve(c: &NurbsCurve, at_start: bool, points: &[P3]) -> N
     }
 }
 
+/// ContinueInterpCrv (#1899): the curve continued past its end (or before its start)
+/// by an exact cubic interpolant through the end and `points` (pure_core
+/// `solve_open_tangents`, chord knots as InterpCrv's default), its start derivative along
+/// the curve's end tangent, joined to the curve at a full-multiplicity knot: the old part
+/// is unchanged, the joint is tangent (G1), the result one NURBS curve through every
+/// picked point. OURS: the new part's domain has the old curve's domain length.
+/// Rational curves, degrees other than 3 and unclamped ends are refused by name.
+pub(super) fn continue_interp(
+    c: &NurbsCurve,
+    at_start: bool,
+    points: &[P3],
+) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::interpolate as ip;
+    let mut base = if at_start { reversed(c) } else { c.clone() };
+    // Unit weights everywhere are a non-rational curve stored as rational.
+    if base.rational && base.cvs.chunks_exact(4).all(|h| h[3] == 1.0) {
+        base.rational = false;
+    }
+    if base.rational || base.order != 4 {
+        return Err(format!(
+            "continuing a curve that is not a non-rational degree 3 curve (as InterpCrv draws) is not implemented yet (this one: degree {}{})",
+            base.order - 1,
+            if base.rational { ", rational" } else { "" }
+        ));
+    }
+    let p = 3;
+    let k = &base.knots;
+    let (a, b) = (k[p - 1], k[k.len() - p]);
+    if k[..p].iter().any(|&t| t != k[0]) || k[k.len() - p..].iter().any(|&t| t != b) {
+        return Err(
+            "the curve's ends are not clamped; continuing it is not implemented yet".into(),
+        );
+    }
+    let cv: Vec<P3> = base
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0], h[1], h[2]])
+        .collect();
+    let (end, before) = (cv[cv.len() - 1], cv[cv.len() - 2]);
+    let t = sub(end, before);
+    if len(t) == 0.0 {
+        return Err("the curve has no tangent at that end".into());
+    }
+    let mut pts = vec![end];
+    pts.extend_from_slice(points);
+    let (ctrl, full, _) = ip::solve_open_tangents(&pts, p, 1, Some(t), None)
+        .map_err(|e| format!("the points cannot be interpolated (code {e})"))?;
+    let (s0, s1) = (full[0], full[full.len() - 1]);
+    let scale = (b - a) / (s1 - s0);
+    let mut knots = base.knots.clone();
+    knots.extend(
+        full[1..full.len() - 1][p..]
+            .iter()
+            .map(|&s| b + (s - s0) * scale),
+    );
+    let mut cvs = base.cvs.clone();
+    for q in &ctrl[1..] {
+        cvs.extend_from_slice(&[q[0], q[1], q[2], 1.0]);
+    }
+    let out = NurbsCurve {
+        order: 4,
+        knots,
+        cvs,
+        rational: false,
+    };
+    Ok(if at_start { reversed(&out) } else { out })
+}
+
 /// ContinueCurve Close: the periodic curve of `c`'s control points, same degree.
 pub(super) fn close_smoothly(c: &NurbsCurve) -> Result<NurbsCurve, String> {
     if c.rational {

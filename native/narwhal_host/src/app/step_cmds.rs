@@ -23,6 +23,7 @@ pub(super) const NAMES: &[&str] = &[
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
+    "ContinueInterpCrv",
     "MoveCrv",
     "Crv2View",
     "Match",
@@ -426,7 +427,10 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
                 return Ok(true);
             }
         }
-        "ContinueCurve" => {
+        "ContinueCurve" | "ContinueInterpCrv" => {
+            if name == "ContinueInterpCrv" && is("EndTangent") {
+                return not_yet("EndTangent");
+            }
             let flag = |cur: bool| value.map_or(!cur, |v| v.eq_ignore_ascii_case("Yes"));
             if is("AutoClose") {
                 s.auto_close = flag(s.auto_close);
@@ -675,7 +679,7 @@ impl App {
                 let msg = if st.points.pop().is_some() {
                     String::new()
                 } else {
-                    "ContinueCurve: no point to undo".to_string()
+                    format!("{name}: no point to undo")
                 };
                 self.step_say(msg)
             }
@@ -815,7 +819,11 @@ impl App {
                 _ => self.match_run(id, c),
             };
         }
-        if matches!(name, "ContinueCurve" | "Match" | "RevolvedHole") && sg::is_closed(&c) {
+        if matches!(
+            name,
+            "ContinueCurve" | "ContinueInterpCrv" | "Match" | "RevolvedHole"
+        ) && sg::is_closed(&c)
+        {
             return self.step_say(format!("{name}: '{label}' is closed; select an open curve"));
         }
         if name == "MoveCrv" && c.order != 2 {
@@ -1156,33 +1164,49 @@ impl App {
 
     fn continue_make(&mut self, close: Close) -> Result<String, String> {
         let sharp = close == Close::Sharp;
-        const CMD: &str = "ContinueCurve";
-        let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
+        let run = self.shapec.as_ref().ok_or("not running")?;
+        let interp = run.name == "ContinueInterpCrv";
+        let cmd: &str = if interp {
+            "ContinueInterpCrv"
+        } else {
+            "ContinueCurve"
+        };
+        let st = run.step.clone();
         let (id, c) = st.curve.clone().ok_or("no curve")?;
         let mut points = st.points.clone();
         if sharp {
             let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
-                .ok_or(format!("{CMD}: the curve has invalid data"))?;
+                .ok_or(format!("{cmd}: the curve has invalid data"))?;
             let (a, b) = n.domain();
             // The far end of the continued curve meets the other end with a kink.
             points.push(n.point(if st.at_start { b } else { a }));
         }
         if points.is_empty() {
-            return Err(format!("{CMD}: no point was added"));
+            return Err(format!("{cmd}: no point was added"));
         }
-        let mut out = sg::continue_curve(&c, st.at_start, &points);
+        if interp && close == Close::Smooth {
+            return Err(format!(
+                "{cmd}: Close (a periodic interpolated curve) is not implemented yet; use Sharp"
+            ));
+        }
+        let mut out = if interp {
+            sg::continue_interp(&c, st.at_start, &points).map_err(|e| format!("{cmd}: {e}"))?
+        } else {
+            sg::continue_curve(&c, st.at_start, &points)
+        };
         if close == Close::Smooth {
-            out = sg::close_smoothly(&out).map_err(|e| format!("{CMD}: {e}"))?;
+            out = sg::close_smoothly(&out).map_err(|e| format!("{cmd}: {e}"))?;
         }
         self.history
             .modify(&mut self.scene.doc, std::slice::from_ref(&id), |g| {
                 *g = Geometry::Curve(out.clone());
                 Ok(())
             })
-            .map_err(|e| format!("{CMD}: {e}"))?;
+            .map_err(|e| format!("{cmd}: {e}"))?;
         Ok(format!(
-            "{CMD}: {} control point{} added{}",
+            "{cmd}: {} {}point{} added{}",
             points.len(),
+            if interp { "" } else { "control " },
             if points.len() == 1 { "" } else { "s" },
             match close {
                 Close::Sharp => "; the curve is closed",
@@ -1626,6 +1650,83 @@ mod tests {
             "Bounce: the ray hits no selected surface; nothing changed"
         ));
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// ContinueInterpCrv (#1899): an InterpCrv through (0,0) (1,1) (2,0) (2.5,-0.5) continued
+    /// from that end through (3,1) and (4,0): still degree 3, the old control points
+    /// unchanged, the curve passes exactly through all six points and the joint is
+    /// tangent (the first new control point on the old end tangent); ONE Undo step on the
+    /// same object. A rational arc is refused by name and left unchanged.
+    #[test]
+    fn continue_interp_crv_passes_through_the_picked_points() {
+        use narwhal_pure_core::nearest::{search, Nurbs};
+        let mut a = app();
+        let old = super::super::curves3::interpolated(
+            &[[0.0; 3], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.5, -0.5, 0.0]],
+            false,
+        )
+        .unwrap();
+        let l = add(&mut a, Geometry::Curve(old.clone()));
+        let steps = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{l} 2.4,-0.5,0\n3,1,0\n4,0,0\n\n"),
+        );
+        assert!(
+            said(&a, "ContinueInterpCrv: 2 points added"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve(&a, &l);
+        assert_eq!((c.order, c.rational), (4, false));
+        let (o, n) = (cvs(&old), cvs(&c));
+        assert_eq!(&n[..o.len()], &o[..], "the old part is unchanged");
+        let n3 = |p: P3, q: P3, r: P3| {
+            let (u, v) = (
+                [q[0] - p[0], q[1] - p[1], q[2] - p[2]],
+                [r[0] - q[0], r[1] - q[1], r[2] - q[2]],
+            );
+            let x = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+        };
+        let j = o.len() - 1;
+        assert!(n3(n[j - 1], n[j], n[j + 1]) < 1e-9, "tangent joint: {n:?}");
+        let e = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        for p in [
+            [0.0; 3],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.5, -0.5, 0.0],
+            [3.0, 1.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ] {
+            let d = search(&e, p, false).distance;
+            assert!(d < 1e-9, "{p:?} is {d} off");
+        }
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            steps + 1
+        );
+        let arc = add(
+            &mut a,
+            Geometry::Curve(
+                crate::geom::arc3([1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [0.0, 1.0, 0.0]).unwrap(),
+            ),
+        );
+        let before = curve(&a, &arc);
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{arc} 0,1,0\n0,3,0\n\n"),
+        );
+        assert!(said(
+            &a,
+            "ContinueInterpCrv: continuing a curve that is not a non-rational degree 3"
+        ));
+        assert_eq!(curve(&a, &arc), before);
     }
 
     #[test]

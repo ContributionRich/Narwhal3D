@@ -31,10 +31,12 @@ pub(super) enum Kind {
     DimAngle,
     DimCurveLength,
     DimArea,
+    DimVolume,
     DimRotated,
     DimOrdinate,
     Paraboloid,
     Boolean2Objects,
+    HatchBase,
 }
 
 /// A running annotation command.
@@ -82,10 +84,12 @@ const NAMES: &[(&str, Kind)] = &[
     ("DimAngle", Kind::DimAngle),
     ("DimCurveLength", Kind::DimCurveLength),
     ("DimArea", Kind::DimArea),
+    ("DimVolume", Kind::DimVolume),
     ("DimRotated", Kind::DimRotated),
     ("DimOrdinate", Kind::DimOrdinate),
     ("Paraboloid", Kind::Paraboloid),
     ("Boolean2Objects", Kind::Boolean2Objects),
+    ("HatchBase", Kind::HatchBase),
 ];
 
 fn quiet() -> Changed {
@@ -153,7 +157,7 @@ impl App {
             text: false,
             plane,
             // MEASURED: Type=Leader is the first listed; OURS default Leader.
-            leader: kind == Kind::DimCurveLength,
+            leader: matches!(kind, Kind::DimCurveLength | Kind::DimVolume),
             value: None,
             target: None,
             angle: None,
@@ -169,10 +173,20 @@ impl App {
             height_ask: false,
         });
         // A preselected object answers DimArea's first prompt.
-        if kind == Kind::DimArea {
+        if matches!(kind, Kind::DimArea | Kind::DimVolume) {
             if let [id] = self.selected_ids()[..] {
                 self.annotating.as_mut().expect("set").target = Some(id);
             }
+        }
+        // HatchBase (#1902): preselected hatches answer its first prompt.
+        if kind == Kind::HatchBase {
+            let ids = self.hatch_ids(&self.selected_ids());
+            let p = self.annotating.as_mut().expect("set");
+            if !ids.is_empty() {
+                p.value = Some(String::new());
+            }
+            p.objects = ids;
+            self.scene.selected.clear();
         }
         // Two preselected solids answer Boolean2Objects' first prompt.
         if kind == Kind::Boolean2Objects {
@@ -342,12 +356,24 @@ impl App {
                 "Select closed planar curve, surface, polysurface or mesh for area ( Type=Text ):"
             }
             (Kind::DimArea, _) => "Text location:",
+            (Kind::DimVolume, _) if p.value.is_none() && p.leader => {
+                "Select closed surface, polysurface or solid for volume ( Type=Leader ):"
+            }
+            (Kind::DimVolume, _) if p.value.is_none() => {
+                "Select closed surface, polysurface or solid for volume ( Type=Text ):"
+            }
+            (Kind::DimVolume, _) if p.leader && n == 0 => "Start of leader (arrow end):",
+            (Kind::DimVolume, _) if p.leader => "Next point. Press Enter when done:",
+            (Kind::DimVolume, _) => "Text location:",
             (Kind::DimRotated, _) if p.angle.is_none() && p.direction.is_empty() => {
                 "Rotation angle, or pick two points for the direction <0>:"
             }
             (Kind::DimRotated, _) if p.angle.is_none() => "Second point of the direction:",
             (Kind::DimRotated, _) if n == 0 => "First dimension point:",
             (Kind::DimRotated, _) if n == 1 => "Second dimension point:",
+            // DERIVED (help: "changes the starting point of the selected hatch objects").
+            (Kind::HatchBase, _) if p.value.is_none() => "Select hatches. Press Enter when done:",
+            (Kind::HatchBase, _) => "Base point:",
             (Kind::DimOrdinate, _) if p.base_pick => "Base point:",
             (Kind::DimOrdinate, _) if n == 0 => match p.datum {
                 OrdinateDatumMode::Auto => {
@@ -367,13 +393,36 @@ impl App {
         self.hud.cmd.message(text.to_string());
     }
 
+    /// HatchBase: those of `ids` that are hatches, as id strings.
+    fn hatch_ids(&self, ids: &[narwhal_host_document::Id]) -> Vec<String> {
+        let Some(a) = self.history.authority.as_ref() else {
+            return Vec::new();
+        };
+        ids.iter()
+            .filter(|id| {
+                a.doc.annotation_info(**id).is_ok_and(|i| {
+                    i.kind == narwhal_host_document::annotation::AnnotationKind::Hatch
+                })
+            })
+            .map(|id| id.to_uuid_string())
+            .collect()
+    }
+
+    fn hatch_ids_of_names(&self, names: &[String]) -> Vec<String> {
+        let ids: Vec<_> = names
+            .iter()
+            .filter_map(|s| narwhal_host_document::Id::parse_uuid(s))
+            .collect();
+        self.hatch_ids(&ids)
+    }
+
     /// Does the running annotation command want a curve (not a point) next?
     fn wants_curve(&self) -> bool {
         self.annotating.as_ref().is_some_and(|p| match p.kind {
             Kind::DimRadius | Kind::DimDiameter => p.curves.is_empty(),
             Kind::DimAngle => p.curves.len() < 2,
             Kind::DimCurveLength => p.value.is_none(),
-            Kind::DimArea => p.value.is_none(),
+            Kind::DimArea | Kind::DimVolume => p.value.is_none(),
             _ => false,
         })
     }
@@ -406,10 +455,38 @@ impl App {
             }
             return quiet();
         }
-        let area = self
+        if self
             .annotating
             .as_ref()
-            .is_some_and(|p| p.kind == Kind::DimArea && p.value.is_none());
+            .is_some_and(|p| p.kind == Kind::HatchBase && p.value.is_none())
+        {
+            let id = self
+                .pick_object(x, y)
+                .and_then(|k| self.scene.doc.objects.get(k as usize))
+                .map(|o| o.id_string());
+            match id.filter(|s| !self.hatch_ids_of_names(std::slice::from_ref(s)).is_empty()) {
+                Some(s) => {
+                    let p = self.annotating.as_mut().expect("running");
+                    match p.objects.iter().position(|o| *o == s) {
+                        Some(k) => {
+                            p.objects.remove(k);
+                        }
+                        None => p.objects.push(s),
+                    }
+                    let n = p.objects.len();
+                    self.hud.cmd.message(format!(
+                        "{n} hatch{} picked",
+                        if n == 1 { "" } else { "es" }
+                    ));
+                    self.ask_annotation();
+                }
+                None => self.hud.cmd.message("Select a hatch".to_string()),
+            }
+            return quiet();
+        }
+        let area = self.annotating.as_ref().is_some_and(|p| {
+            matches!(p.kind, Kind::DimArea | Kind::DimVolume) && p.value.is_none()
+        });
         if area {
             let id = self
                 .pick_object(x, y)
@@ -460,7 +537,11 @@ impl App {
         let Some(p) = self.annotating.as_mut() else {
             return Changed::default();
         };
-        if p.text || wants_curve || p.kind == Kind::Boolean2Objects {
+        if p.text
+            || wants_curve
+            || p.kind == Kind::Boolean2Objects
+            || (p.kind == Kind::HatchBase && p.value.is_none())
+        {
             return quiet();
         }
         if p.kind == Kind::DimRotated && p.angle.is_none() {
@@ -527,9 +608,10 @@ impl App {
                 false
             }
             Kind::Leader => false,
-            Kind::DimCurveLength | Kind::DimArea => !p.leader,
+            Kind::DimCurveLength | Kind::DimArea | Kind::DimVolume => !p.leader,
             Kind::Dim | Kind::DimAligned | Kind::DimRotated => n == 3,
             Kind::DimOrdinate => n == 2,
+            Kind::HatchBase => true,
             _ => true,
         };
         if done {
@@ -754,7 +836,9 @@ impl App {
                 _ => {}
             }
         }
-        if p.value.is_none() && matches!(p.kind, Kind::DimCurveLength) {
+        if (p.value.is_none() && p.kind == Kind::DimCurveLength)
+            || (p.points.is_empty() && p.kind == Kind::DimVolume)
+        {
             let t = line.trim().to_ascii_lowercase().replace(' ', "");
             let t = t.strip_prefix("type=").unwrap_or(&t);
             if t == "leader" || t == "text" {
@@ -762,6 +846,14 @@ impl App {
                 self.ask_annotation();
                 return quiet();
             }
+        }
+        if p.kind == Kind::HatchBase && p.value.is_none() && line.trim().is_empty() {
+            if p.objects.is_empty() {
+                return self.annotation_cancel();
+            }
+            p.value = Some(String::new());
+            self.ask_annotation();
+            return quiet();
         }
         if line.trim().is_empty() {
             // Paraboloid has no default point: Enter ends it rather than re-asking.
@@ -771,7 +863,10 @@ impl App {
                 self.sync();
                 return quiet();
             }
-            if p.kind == Kind::DimCurveLength && p.leader && p.points.len() >= 2 {
+            if matches!(p.kind, Kind::DimCurveLength | Kind::DimVolume)
+                && p.leader
+                && p.points.len() >= 2
+            {
                 return self.annotation_finish(None);
             }
             if p.kind == Kind::Leader && p.points.len() >= 2 {
@@ -903,6 +998,23 @@ impl App {
                 }
                 Kind::Paraboloid => Err("Paraboloid builds when its end is picked".into()),
                 Kind::Boolean2Objects => Err("Boolean2Objects builds when accepted".into()),
+                Kind::HatchBase => {
+                    let ids: Vec<narwhal_host_document::Id> = p
+                        .objects
+                        .iter()
+                        .filter_map(|s| narwhal_host_document::Id::parse_uuid(s))
+                        .collect();
+                    let n = ids.len();
+                    a.step("HatchBase", |tx| {
+                        ids.iter().try_for_each(|id| tx.set_hatch_base(*id, pts[0]))
+                    })
+                    .map(|_| {
+                        format!(
+                            "HatchBase: moved the pattern base of {n} hatch{}",
+                            if n == 1 { "" } else { "es" }
+                        )
+                    })
+                }
                 Kind::DimOrdinate => {
                     // The X or Y distance of the feature from the base point in the
                     // CPlane, the axis chosen by the leader (pure_core dim_ordinate).
@@ -930,7 +1042,7 @@ impl App {
                     })
                     .map(|_| "Created dimension".into())
                 }
-                Kind::DimCurveLength | Kind::DimArea => {
+                Kind::DimCurveLength | Kind::DimArea | Kind::DimVolume => {
                     let t = p.value.clone().ok_or("nothing measured")?;
                     if p.leader {
                         a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
@@ -999,6 +1111,17 @@ impl App {
                     .measure_one(id, false)
                     .map_err(|e| format!("refused: {e}"))?;
                 (r[0], format!(" square {unit}"))
+            }
+            Kind::DimVolume => {
+                let Some(id) = p.target else {
+                    return Ok(());
+                };
+                // The Volume command's exact measurement: OCCT on the exact master,
+                // airtight solids only (open or faceted input refused by name).
+                let r = self
+                    .measure_one(id, true)
+                    .map_err(|e| format!("refused: {e}"))?;
+                (r[0], format!(" cubic {unit}"))
             }
             _ => return Ok(()),
         };
@@ -1800,6 +1923,57 @@ mod tests {
             .collect();
         assert!(texts.iter().any(|t| t.starts_with(&want)), "{texts:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// DimVolume (#1901): a preselected 2x3x4 box reads exactly 24 (OCCT on the exact
+    /// master) as a leader by default and as a text with Type=Text, ONE Undo step each;
+    /// an open planar surface is refused by name and the prompt stays.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn dim_volume() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,3,0\n4\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimVolume\n");
+        assert_eq!(
+            last(&a),
+            "Start of leader (arrow end):",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "1,1,4\n5,5,4\n\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Leader);
+        assert!(
+            i.text == "24" || i.text.starts_with("24 cubic "),
+            "{}",
+            i.text
+        );
+        a.scene.selected = vec![k];
+        typed(&mut a, "DimVolume\nType=Text\n");
+        assert_eq!(last(&a), "Text location:", "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "9,9,0\n");
+        assert_eq!(undos(&a), n + 2);
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Text);
+        assert!(
+            i.text == "24" || i.text.starts_with("24 cubic "),
+            "{}",
+            i.text
+        );
+        typed(&mut a, "Plane\n20,0,0\n23,2,0\n");
+        let p = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![p];
+        typed(&mut a, "DimVolume\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.contains("refused: not a closed solid")),
+            "{t:?}"
+        );
+        assert_eq!(undos(&a), n + 3, "the Plane, nothing more");
     }
 
     /// DimArea: a preselected 3x4 rectangle reads 12 as a text, ONE Undo step; an open

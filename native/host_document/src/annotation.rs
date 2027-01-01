@@ -119,7 +119,7 @@ pub struct AnnotationInfo {
     pub text_height: f64,
     /// The style's arrowhead size.
     pub arrow_size: f64,
-    /// Definition points in world coordinates (a hatch has none):
+    /// Definition points in world coordinates (a hatch: its pattern base point):
     /// linear/aligned: extension 1, extension 2, arrow 1, arrow 2, dimension line, text;
     /// angular: centre, ray point 1, ray point 2, arrow 1, arrow 2, dimension line, text;
     /// radius/diameter: centre, radius point, dimension line, knee;
@@ -229,6 +229,9 @@ impl crate::Document {
             });
             for _ in 0..r.u32()? {
                 loop_classes.push(r.str()?);
+            }
+            for _ in 0..r.u32()? {
+                points.push(p3(&mut r)?);
             }
         }
         Ok(AnnotationInfo {
@@ -476,6 +479,17 @@ impl Transaction<'_> {
             settings.rotation,
             settings.scale,
         )?;
+        self.replace_geometry(id, bytes)
+    }
+
+    /// HatchBase (#1902): move the hatch pattern's base point to world point `p`
+    /// (projected to the hatch plane); pattern, rotation, scale and boundaries stay.
+    pub fn set_hatch_base(&mut self, id: Id, p: [f64; 3]) -> Result<()> {
+        let doc = self.document();
+        if doc.annotation_info(id)?.kind != AnnotationKind::Hatch {
+            return Err(Error::new("not a hatch"));
+        }
+        let bytes = ffi::hatch_base(&doc.geometry_archive(id)?, p)?;
         self.replace_geometry(id, bytes)
     }
 }

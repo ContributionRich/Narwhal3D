@@ -79,6 +79,15 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_hatch_base_v1(
+            bytes: *const u8,
+            nb: usize,
+            x: f64,
+            y: f64,
+            z: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_set_text_height_v1(
             bytes: *const u8,
             nb: usize,
@@ -831,6 +840,17 @@ mod imp {
     pub fn dim_text_state(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_dim_text_state(bytes.as_ptr(), bytes.len()))
     }
+    /// A hatch archive with its pattern base point at world point `p` (projected to the
+    /// hatch plane by openNURBS `ON_Hatch::SetBasePoint`).
+    pub fn hatch_base(bytes: &[u8], p: [f64; 3]) -> Result<Vec<u8>, Error> {
+        call!(nhd_hatch_base_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            p[0],
+            p[1],
+            p[2]
+        ))
+    }
     pub fn set_text_height(bytes: &[u8], style: (f64, f64), height: f64) -> Result<Vec<u8>, Error> {
         call!(nhd_set_text_height_v1(
             bytes.as_ptr(),
@@ -1365,6 +1385,9 @@ mod imp {
         no()
     }
     pub fn set_text_height(_: &[u8], _: (f64, f64), _: f64) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn hatch_base(_: &[u8], _: [f64; 3]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> {

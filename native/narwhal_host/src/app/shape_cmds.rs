@@ -47,6 +47,7 @@ pub(super) const NAMES: &[&str] = &[
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
+    "ContinueInterpCrv",
     "MoveCrv",
     "CutPlane",
     "NetworkSrf",
