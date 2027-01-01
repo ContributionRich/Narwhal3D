@@ -214,6 +214,7 @@ mod pick_latency;
 mod popup_fit_tests;
 mod props;
 mod rail_revolve;
+mod micro_edges;
 mod rebuild_edges;
 mod report;
 mod save_bg;
@@ -1258,6 +1259,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ConnectSrf",
     // RebuildEdges (#1557): `rebuild_edges`.
     "RebuildEdges",
+    // RemoveAllNakedMicroEdges (#1913): `micro_edges`.
+    "RemoveAllNakedMicroEdges",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1471,6 +1474,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ClearUndo",
     "Points",
     "PointsFromUV",
+    // DraftAnglePoint (#1900): `draft_angle_point`.
+    "DraftAnglePoint",
     // InterpCrvOnSrf (#1558): `curves1`, `interp_on_srf`.
     "InterpCrvOnSrf",
     // ExtendCrvOnSrf (#1559): `curves1`, `extend_crv_on_srf`.
@@ -1857,6 +1862,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "connectsrf",
     // RebuildEdges (#1557): `rebuild_edges`.
     "rebuildedges",
+    // RemoveAllNakedMicroEdges (#1913): `micro_edges`.
+    "removeallnakedmicroedges",
     "dupfaceborder",
     "untrimall",
     "untrimholes",
@@ -2047,6 +2054,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "paste",
     "points",
     "pointsfromuv",
+    // DraftAnglePoint (#1900): `draft_angle_point`.
+    "draftanglepoint",
     "interpcrvonsrf",
     "extendcrvonsrf",
     "polygoncount",

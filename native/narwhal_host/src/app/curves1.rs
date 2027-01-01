@@ -40,6 +40,9 @@ pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
 mod points_uv;
+// DraftAnglePoint (#1900): a child module, as PointsFromUV.
+#[path = "draft_angle_point.rs"]
+mod draft_angle_point;
 // InterpCrvOnSrf (#1558): a child module, so it shares this module's running-tool state.
 #[path = "interp_on_srf.rs"]
 mod interp_on_srf;
@@ -278,6 +281,7 @@ pub(super) enum Kind {
     OffsetMesh,
     Stretch,
     PointsFromUV,
+    DraftAnglePoint,
     Ribbon,
     DevLoft,
     SelChain,
@@ -419,6 +423,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("OffsetMesh", Kind::OffsetMesh),
     ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
+    ("DraftAnglePoint", Kind::DraftAnglePoint),
     ("Ribbon", Kind::Ribbon),
     ("DevLoft", Kind::DevLoft),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
@@ -621,6 +626,8 @@ pub(super) struct Running {
     remove_line: remove_line::Session,
     /// PointsFromUV's surface, options and points.
     points_uv: points_uv::Session,
+    /// DraftAnglePoint's options.
+    draft_pt: draft_angle_point::Session,
     /// InterpCrvOnSrf's surface and points.
     interp_srf: interp_on_srf::Session,
     /// ExtendCrvOnSrf's option and curves.
@@ -1171,6 +1178,7 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
+            Kind::DraftAnglePoint => r.draft_pt.options(),
             Kind::DevLoft => r.dev_loft.options(),
             Kind::InterpCrvOnSrf => r.interp_srf.options(),
             Kind::ExtendCrvOnSrf => r.ecos.options(),
@@ -1544,6 +1552,7 @@ impl Kind {
             | Kind::OffsetMultiple
             | Kind::MoveUVN
             | Kind::PointsFromUV
+            | Kind::DraftAnglePoint
             | Kind::InterpCrvOnSrf
             | Kind::ExtendCrvOnSrf
             | Kind::MeshTorus
@@ -1695,6 +1704,7 @@ impl Kind {
             || (self == Kind::ExtractMeshFacesByDraftAngle && !r.mx.ids.is_empty())
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
+            || (self == Kind::DraftAnglePoint && r.first.is_some())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
             || (self == Kind::PolylineOnMesh && r.on_mesh.chosen())
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
@@ -1826,6 +1836,7 @@ impl App {
             moved: Default::default(),
             remove_line: Default::default(),
             points_uv: Default::default(),
+            draft_pt: Default::default(),
             interp_srf: Default::default(),
             ecos: Default::default(),
             mesh_torus: Default::default(),
@@ -1945,6 +1956,10 @@ impl App {
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.points_uv_objects(&ids));
+            }
+            Kind::DraftAnglePoint if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.draft_pt_objects(&ids));
             }
             Kind::InterpCrvOnSrf if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2217,6 +2232,10 @@ impl App {
             let ask = r.points_uv.prompt(r.first.is_some());
             return Some(prompt(&ask, &r.kind.options(r)));
         }
+        if r.kind == Kind::DraftAnglePoint {
+            let ask = draft_angle_point::Session::prompt(r.first.is_some());
+            return Some(prompt(ask, &r.kind.options(r)));
+        }
         if r.kind == Kind::InterpCrvOnSrf {
             return Some(prompt(r.interp_srf.base_prompt(), &r.kind.options(r)));
         }
@@ -2331,6 +2350,9 @@ impl App {
         }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
+        }
+        if r.kind == Kind::DraftAnglePoint {
+            return self.draft_pt_click(x, y);
         }
         if r.kind == Kind::InterpCrvOnSrf {
             return self.interp_srf_click(x, y);
@@ -2501,6 +2523,10 @@ impl App {
             Kind::PointsFromUV => {
                 let id = r.first.expect("polysurface chosen");
                 self.points_uv_place(id, q)
+            }
+            Kind::DraftAnglePoint => {
+                let id = r.first.expect("surface chosen");
+                self.draft_pt_solve(id, q)
             }
             Kind::InterpCrvOnSrf => self.interp_srf_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
@@ -2770,6 +2796,7 @@ impl App {
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
             Kind::PointsFromUV => self.points_uv_objects(&ids),
+            Kind::DraftAnglePoint => self.draft_pt_objects(&ids),
             Kind::InterpCrvOnSrf => self.interp_srf_objects(&ids),
             Kind::ExtendCrvOnSrf => self.ecos_objects(&ids),
             Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
@@ -3115,6 +3142,13 @@ impl App {
             }
             (Kind::PointsFromUV, _) => {
                 if let Err(e) = r.points_uv.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::DraftAnglePoint, _) => {
+                if let Err(e) = r.draft_pt.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

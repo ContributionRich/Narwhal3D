@@ -2,6 +2,11 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **DraftAnglePoint (native host):** places a point where a surface reaches a given draft angle to the pull direction (the CPlane Z axis unless `PullDirection` is typed), solved on the exact surface near the pick. `Edge=Yes` is refused as not implemented yet.
+- **RemoveAllNakedMicroEdges (native host):** removes naked edges shorter than the absolute tolerance from surfaces and polysurfaces in one Undo step; all other edges stay exactly as they are, and an object with nothing to remove is left unchanged.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
