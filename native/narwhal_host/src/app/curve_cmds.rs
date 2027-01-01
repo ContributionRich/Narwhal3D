@@ -697,18 +697,41 @@ impl App {
         best.map(|(_, point, tangent)| (point, tangent))
     }
 
-    /// MEASURED `ExtractWireframeCmd.execute` + `bridge.extract_wireframe`.
+    /// MEASURED `ExtractWireframeCmd.execute` + `bridge.extract_wireframe`, and the
+    /// reference help (extractwireframe.htm): "curves that duplicate surface, polysurface
+    /// isoparametric curves, and mesh edges displayed in the wireframe view". A solid gives
+    /// its exact edges AND its exact isocurves (the ones the display draws, clipped to each
+    /// face); a mesh gives each unique edge as a line; `GroupOutput=Yes` groups the results.
+    /// OURS: a brep from a file (no exact shape here) still gives its edges only.
     fn extract_wireframe(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
         let mut made = Vec::new();
         let mut layers = Vec::new();
         let mut sources: Vec<&str> = Vec::new();
+        let mut isocurves = 0usize;
         for n in &r.names {
             let Some(id) = self.object_id(n) else {
                 continue;
             };
             let (curves, source) = match self.geometry_of(id) {
-                Some(Geometry::Solid(src)) => (crate::exact::edge_curves(&src)?, "master"),
+                Some(Geometry::Solid(src)) => {
+                    let mut curves = crate::exact::edge_curves(&src)?;
+                    let isos = crate::exact::wireframe_isocurves(&src)?;
+                    isocurves += isos.len();
+                    curves.extend(isos);
+                    (curves, "master")
+                }
                 Some(Geometry::Brep { edges, .. }) => (edges, "brep"),
+                Some(Geometry::Mesh { .. }) => {
+                    let lines = match self.history.authority.as_ref() {
+                        Some(a) => a
+                            .doc
+                            .mesh_faces(id)
+                            .map(|(v, f)| mesh_wire_lines(&v, &f))
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                    (lines, "mesh")
+                }
                 _ => continue,
             };
             if curves.is_empty() {
@@ -726,26 +749,93 @@ impl App {
             made.extend(curves.into_iter().map(Geometry::Curve));
         }
         if made.is_empty() {
-            return Err(
-                "ExtractWireframe: nothing to extract -- select a surface or \
-                        polysurface (a curve is already a wireframe)"
-                    .into(),
-            );
+            return Err("ExtractWireframe: nothing to extract -- select a surface, \
+                        polysurface or mesh (a curve is already a wireframe)"
+                .into());
         }
         let k = made.len();
-        self.publish_curves("Wireframe", made, layers, &[])?;
+        if r.group_output {
+            self.publish_grouped("Wireframe", made, layers)?;
+        } else {
+            self.publish_curves("Wireframe", made, layers, &[])?;
+        }
         sources.sort_unstable();
         let how = sources.join("+");
-        let detail = if how == "master" {
+        let mut detail = if how == "master" {
             "the ANALYTIC edges of the kernel master".to_string()
         } else {
             format!("edges from {how}")
         };
+        if isocurves > 0 {
+            detail.push_str(&format!(" and {isocurves} exact isocurve(s)"));
+        }
+        if r.group_output {
+            detail.push_str(", grouped");
+        }
         Ok((
             format!("Extracted {k} wireframe curve(s) -- {detail}"),
             true,
         ))
     }
+
+    /// [`Self::publish_curves`] with every new object in ONE new group (the first free
+    /// `Group<n>` name), in the same Undo record.
+    fn publish_grouped(
+        &mut self,
+        base: &str,
+        made: Vec<Geometry>,
+        layers: Vec<Option<hd::Id>>,
+    ) -> Result<Vec<String>, String> {
+        let taken: Vec<String> = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| {
+                a.doc
+                    .groups()
+                    .iter()
+                    .map(|g| g.name.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let group = (1..)
+            .map(|n| format!("Group{n:02}"))
+            .find(|n| !taken.contains(&n.to_lowercase()))
+            .expect("unbounded");
+        let mut attrs = self.history.named(base, layers);
+        for a in &mut attrs {
+            a.group = Some(0);
+        }
+        let names: Vec<String> = attrs.iter().filter_map(|a| a.name.clone()).collect();
+        self.history.set_new_attrs(attrs, vec![group]);
+        let r = self
+            .history
+            .replace(&mut self.scene.doc, &[], made, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        r.map(|_| names)
+    }
+}
+
+/// A mesh's wireframe: every unique edge of its faces (quads stay quads, so no diagonals)
+/// as a degree-1 line, edges at the same end positions counted once (an unwelded mesh).
+fn mesh_wire_lines(
+    v: &[[f64; 3]],
+    faces: &[narwhal_pure_core::mesh_edit::Face],
+) -> Vec<NurbsCurve> {
+    let key = |p: [f64; 3]| p.map(f64::to_bits);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for [a, b] in narwhal_pure_core::mesh_edit::edges(faces).into_keys() {
+        let (Some(&p), Some(&q)) = (v.get(a as usize), v.get(b as usize)) else {
+            continue;
+        };
+        let (ka, kb) = (key(p), key(q));
+        if ka == kb || !seen.insert(if ka < kb { (ka, kb) } else { (kb, ka) }) {
+            continue;
+        }
+        out.push(crate::geom::polyline(&[p, q]));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1068,7 +1158,7 @@ mod tests {
         typed(&mut a, "ExtractWireframe\n");
         assert!(said(
             &a,
-            "ExtractWireframe: nothing to extract -- select a surface or"
+            "ExtractWireframe: nothing to extract -- select a surface,"
         ));
         let bx = super::super::tests::solid(
             &mut a,
@@ -1102,6 +1192,110 @@ mod tests {
         assert_eq!(a.layer_id_of(w), Some(layer));
         assert!(a.history.undo(&mut a.scene.doc));
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// Reference help: the wireframe includes the surfaces' isocurves. A sphere gives its
+    /// seam edge plus the equator and a half meridian, as EXACT rational degree-2 curves on
+    /// the sphere (not sampled polylines); one Undo record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extract_wireframe_includes_exact_isocurves() {
+        let mut a = app();
+        let s = super::super::tests::solid(&mut a, r#"{"kind":"sphere","radius":2}"#);
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, &format!("ExtractWireframe\n{s}\n\n"));
+        assert!(
+            said(
+                &a,
+                "Extracted 3 wireframe curve(s) -- the ANALYTIC edges of the kernel master \
+                 and 2 exact isocurve(s)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1 + 3);
+        let mut equator = 0;
+        for o in &a.scene.doc.objects[1..] {
+            let Geometry::Curve(c) = &o.geometry else {
+                panic!("not a curve")
+            };
+            assert_eq!(c.order, 3, "degree 2");
+            assert!(c.rational, "an exact circle arc, not a polygon");
+            let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                .expect("valid");
+            let (t0, t1) = n.domain();
+            let mut flat = true;
+            for k in 0..=16 {
+                let p = n.point_and_tangent(t0 + (t1 - t0) * k as f64 / 16.0)[0];
+                let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                assert!((r - 2.0).abs() < 1e-9, "on the sphere: {p:?}");
+                flat &= p[2].abs() < 1e-9;
+            }
+            equator += usize::from(flat);
+        }
+        assert_eq!(equator, 1, "one isocurve is the equator");
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Reference help: mesh edges are part of the wireframe. A mesh box of one face per
+    /// side gives its 12 edges as lines (no quad diagonals).
+    #[test]
+    fn extract_wireframe_gives_mesh_edges_as_lines() {
+        let mut a = app();
+        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n1\n1\n1\n1\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ExtractWireframe\n");
+        assert!(
+            said(&a, "Extracted 12 wireframe curve(s) -- edges from mesh"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        for o in &a.scene.doc.objects[1..] {
+            let Geometry::Curve(c) = &o.geometry else {
+                panic!("not a curve")
+            };
+            assert_eq!((c.order, c.cvs.len() / 4), (2, 2), "a line");
+        }
+    }
+
+    /// Reference help: `GroupOutput` "Groups the resulting objects": a box's 12 edges in
+    /// ONE new group, one Undo record; the default leaves them ungrouped.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extract_wireframe_group_output() {
+        let mut a = app();
+        let bx = super::super::tests::solid(&mut a, r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, &format!("ExtractWireframe\n{bx}\n\n"));
+        let groups = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            d.object_ids()
+                .iter()
+                .skip(1)
+                .map(|id| d.object(*id).unwrap().attributes.groups.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(groups(&a).iter().all(|g| g.is_empty()), "default: no group");
+        assert!(a.history.undo(&mut a.scene.doc));
+        typed(
+            &mut a,
+            &format!("ExtractWireframe\nGroupOutput=Yes\n{bx}\n\n"),
+        );
+        assert!(
+            said(&a, "Extracted 12 wireframe curve(s) -- the ANALYTIC edges of the kernel master, grouped"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let g = groups(&a);
+        assert_eq!(g.len(), 12);
+        assert_eq!(g[0].len(), 1, "one new group");
+        assert!(g.iter().all(|x| *x == g[0]));
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
     /// Catenary (Python CatenaryCmd): Enter takes the default axis, the pure_core planner's

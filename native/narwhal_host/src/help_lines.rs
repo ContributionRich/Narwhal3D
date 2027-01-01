@@ -137,7 +137,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ExtractMeshPart", "Separate the faces reached from the picked face up to unwelded edges (or the whole touching piece) into a new mesh; MakeCopy keeps them, BorderOnly makes lines of the outline."),
     ("ExtractNonManifoldMeshEdges", "Copy the mesh edges three or more faces share out as exact lines; the mesh is not changed."),
     ("ExtractPt", "Create a point object per control point of the selected curves, surfaces or meshes, or per point of a point cloud."),
-    ("ExtractWireframe", "Create curves from the edges of selected surfaces or polysurfaces."),
+    ("ExtractWireframe", "Create curves from the edges and isocurves of selected surfaces or polysurfaces, and the edges of meshes."),
     ("ExtrudeCrv", "Extrude a closed curve. Select it, then type a distance or pick a point."),
     ("ExtrudeCrvAlongCrv", "Move curves along a path curve into exact translational surfaces (the profile never turns); Solid=Yes caps closed planar profiles."),
     ("ExtrudeCrvTapered", "Extrude a curve straight, tapering at a draft angle."),

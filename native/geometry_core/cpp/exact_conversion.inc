@@ -1006,6 +1006,86 @@ extern "C" std::int32_t narwhal_occt_adapter_extrusion_creases(const std::uint8_
   }
 }
 
+// ExtractWireframe's isocurves: on every non-planar face, `count` isocurves per direction
+// at the fractions k/(count+1) of the face's UV bounds (the same parameters the display
+// draws), each hatched against the face's oriented trim pcurves -- holes and both seam
+// occurrences included -- and kept where it lies inside the face. The surface's OWN
+// isocurve (Geom_Surface::UIso/VIso) trimmed to each inside domain, never a sampled
+// polyline. Records as edge_curves writes them, in face, direction, parameter, domain
+// order. kKernelFailure: a hatch the kernel cannot clip or an unbounded domain.
+extern "C" std::int32_t narwhal_occt_adapter_wireframe_isocurves(
+    const std::uint8_t* data, std::size_t length, std::uint32_t count, double* out,
+    std::size_t capacity, std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || count == 0 || count > 16 || required == nullptr ||
+      (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    BRep_Builder builder;
+    TopoDS_Compound isos;
+    builder.MakeCompound(isos);
+    for (int f = 1; f <= faces.Extent(); ++f) {
+      const TopoDS_Face original = TopoDS::Face(faces.FindKey(f));
+      const BRepAdaptor_Surface adaptor(original);
+      if (adaptor.GetType() == GeomAbs_Plane) continue;
+      const Handle(Geom_Surface) surface = adaptor.Surface().Surface();
+      if (surface.IsNull()) return kKernelFailure;
+      double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+      BRepTools::UVBounds(original, u0, u1, v0, v1);
+      if (!std::isfinite(u0 + u1 + v0 + v1)) return kKernelFailure;
+      const TopoDS_Face face = TopoDS::Face(original.Oriented(TopAbs_FORWARD));
+      for (int axis = 0; axis < 2; ++axis) {
+        Geom2dHatch_Hatcher hatcher(Geom2dHatch_Intersector(1e-9, 1e-9), 1e-9, 1e-7);
+        for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+          const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+          hatcher.AddElement(BRepAdaptor_Curve2d(edge, face), edge.Orientation());
+        }
+        for (std::uint32_t k = 1; k <= count; ++k) {
+          const double fixed = axis == 0 ? u0 + (u1 - u0) * k / (count + 1)
+                                         : v0 + (v1 - v0) * k / (count + 1);
+          const Handle(Geom2d_Line) line =
+              axis == 0 ? new Geom2d_Line(gp_Pnt2d(fixed, 0), gp_Dir2d(0, 1))
+                        : new Geom2d_Line(gp_Pnt2d(0, fixed), gp_Dir2d(1, 0));
+          const int index = hatcher.AddHatching(Geom2dAdaptor_Curve(line));
+          hatcher.Trim(index);
+          hatcher.ComputeDomains(index);
+          if (!hatcher.IsDone(index)) return kKernelFailure;
+          const Handle(Geom_Curve) iso = Handle(Geom_Curve)::DownCast(
+              (axis == 0 ? surface->UIso(fixed) : surface->VIso(fixed))
+                  ->Transformed(adaptor.Trsf()));
+          if (iso.IsNull()) return kKernelFailure;
+          for (int i = 1; i <= hatcher.NbDomains(index); ++i) {
+            const HatchGen_Domain& domain = hatcher.Domain(index, i);
+            if (!domain.HasFirstPoint() || !domain.HasSecondPoint()) return kKernelFailure;
+            const double a = domain.FirstPoint().Parameter();
+            const double b = domain.SecondPoint().Parameter();
+            if (!(b - a > 1e-10)) continue;
+            builder.Add(isos, BRepBuilderAPI_MakeEdge(iso, a, b).Edge());
+          }
+        }
+      }
+    }
+    const std::vector<double> records = edge_curve_records(isos);
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+
 // occt_backend.visible_outlines: OCCT's EXACT hidden-line removal (HLRBRep_Algo) of every
 // child of the caller's compound, hidden TOGETHER, seen along -normal with `xaxis` the
 // screen's right (frame = normal xyz, xaxis xyz). Per child, in order: visible sharp edges,
