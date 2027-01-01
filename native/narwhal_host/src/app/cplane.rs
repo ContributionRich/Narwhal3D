@@ -39,6 +39,9 @@ pub(super) struct Pending {
     curve: Option<[u8; 16]>,
     /// Surface: Flip reverses the tangent plane (Z and Y negated, X kept).
     flip: bool,
+    /// MPlane: the plane follows its object by itself; take the object's own plane.
+    automatic: bool,
+    own_plane: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -124,6 +127,8 @@ impl App {
             rotate_ref: false,
             curve: None,
             flip: false,
+            automatic: self.mplane_automatic(self.scene.active),
+            own_plane: false,
         });
         let args: Vec<_> = words.collect();
         if mobile && args.is_empty() {
@@ -181,6 +186,7 @@ impl App {
             o[2],
             if p.all { "Yes" } else { "No" }
         );
+        let mobile = mplane::prompt(p);
         let text = match p.mode {
             Mode::Origin => origin.as_str(),
             Mode::World => "Choose world CPlane ( Back  Bottom  Front  Left  Right  Top ):",
@@ -202,7 +208,7 @@ impl App {
                 (_, false) => "Angle or first reference point:",
                 (_, true) => "Second reference point:",
             },
-            Mode::Mobile => mplane::prompt(p),
+            Mode::Mobile => mobile.as_str(),
             Mode::Three => match p.points.len() {
                 0 => "CPlane origin:",
                 1 => "CPlane X axis direction:",

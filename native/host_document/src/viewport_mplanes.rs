@@ -4,14 +4,17 @@
 //! planes of `viewport_cplanes`; so linking, moving and Undo are the document's history,
 //! and a save keeps the link.
 //!
-//! The plane itself is the pane's viewport plane. Whoever moves an object by a transform
-//! says so with [`Transaction::object_moved`], in the same Undo step.
+//! The plane itself is the pane's viewport plane. A link that is not automatic keeps the
+//! place the plane is due at instead, until [`Transaction::refresh_viewport_mplane`]. Whoever
+//! moves an object by a transform says so with [`Transaction::object_moved`], in the same
+//! Undo step.
 use crate::viewport_cplanes::{place, read_planes, valid, write_planes, ViewportCPlane};
 use crate::{Document, Error, Id, Result, Tables, Transaction};
 const KEY: &str = "Narwhal3D:ViewportMPlanes";
 
-/// The pane, the object's UUID, and the pane's plane before it was linked.
-type Link = (usize, String, ViewportCPlane);
+/// The pane, the object's UUID, the pane's plane before it was linked, and where its plane
+/// is due when it does not follow by itself.
+type Link = (usize, String, ViewportCPlane, Option<ViewportCPlane>);
 
 fn read(text: &[(String, String)]) -> Vec<Link> {
     let raw = text.iter().find(|(k, _)| k == KEY);
@@ -20,28 +23,32 @@ fn read(text: &[(String, String)]) -> Vec<Link> {
         .unwrap_or_default();
     links
         .into_iter()
-        .filter(|(.., fixed)| valid(fixed))
+        .filter(|(_, _, fixed, due)| valid(fixed) && due.as_ref().is_none_or(valid))
         .collect()
 }
 
-/// `pane` follows an object, with its fixed plane, or nothing any more.
+fn write(text: &mut Vec<(String, String)>, links: &[Link]) {
+    text.retain(|(k, _)| k != KEY);
+    if !links.is_empty() {
+        let raw = serde_json::to_string(links).expect("validated finite CPlanes");
+        text.push((KEY.into(), raw));
+    }
+}
+
+/// `pane` follows an object, with its fixed plane and where its plane is due, or nothing
+/// any more.
 pub(crate) fn link(
     text: &mut Vec<(String, String)>,
     pane: usize,
-    to: Option<(Id, ViewportCPlane)>,
+    to: Option<(Id, ViewportCPlane, Option<ViewportCPlane>)>,
 ) {
     let old = read(text);
     let mut links = old.clone();
     links.retain(|(k, ..)| *k != pane);
-    links.extend(to.map(|(id, fixed)| (pane, id.to_uuid_string(), fixed)));
+    links.extend(to.map(|(id, fixed, due)| (pane, id.to_uuid_string(), fixed, due)));
     links.sort_by_key(|(k, ..)| *k);
-    if links == old {
-        return;
-    }
-    text.retain(|(k, _)| k != KEY);
-    if !links.is_empty() {
-        let raw = serde_json::to_string(&links).expect("validated finite CPlanes");
-        text.push((KEY.into(), raw));
+    if links != old {
+        write(text, &links);
     }
 }
 
@@ -80,19 +87,28 @@ impl Document {
     /// The object that `pane`'s construction plane goes with, and the plane it had before.
     pub fn viewport_mplane(&self, pane: usize) -> Option<(Id, ViewportCPlane)> {
         let mut links = read(&self.document_text).into_iter();
-        let (_, object, fixed) = links.find(|(k, ..)| *k == pane)?;
+        let (_, object, fixed, _) = links.find(|(k, ..)| *k == pane)?;
         Some((Id::parse_uuid(&object)?, fixed))
+    }
+
+    /// Where the linked plane of `pane` is due when it waits for
+    /// [`Transaction::refresh_viewport_mplane`]; `None` when it follows by itself.
+    pub fn viewport_mplane_due(&self, pane: usize) -> Option<ViewportCPlane> {
+        let mut links = read(&self.document_text).into_iter();
+        links.find(|(k, ..)| *k == pane)?.3
     }
 }
 
 impl Transaction<'_> {
-    /// `pane` takes `plane`, which goes with `object` from now on. Linking it again keeps
+    /// `pane` takes `plane`, which goes with `object` from now on: with `automatic` by
+    /// itself, otherwise when it is refreshed. Linking it again keeps
     /// the plane from before the first link as the one to return to.
     pub fn set_viewport_mplane(
         &mut self,
         pane: usize,
         object: Id,
         plane: ViewportCPlane,
+        automatic: bool,
     ) -> Result<()> {
         if self.document().object(object).is_none() {
             return Err(Error::new("no such object"));
@@ -104,7 +120,8 @@ impl Transaction<'_> {
         self.change_tables(|t| {
             let before = place(&mut t.document_text, pane, plane)?;
             let fixed = first.unwrap_or(before);
-            link(&mut t.document_text, pane, Some((object, fixed)));
+            let due = (!automatic).then_some(plane);
+            link(&mut t.document_text, pane, Some((object, fixed, due)));
             Ok(())
         })
     }
@@ -118,6 +135,29 @@ impl Transaction<'_> {
         self.set_viewport_cplane(pane, fixed)
     }
 
+    /// The linked plane of `pane` goes to where its object took it, and from now on follows
+    /// by itself or not. A plane that did is there already.
+    pub fn refresh_viewport_mplane(&mut self, pane: usize, automatic: bool) -> Result<()> {
+        let (object, fixed) = self
+            .document()
+            .viewport_mplane(pane)
+            .ok_or_else(|| Error::new("no construction plane follows an object here"))?;
+        let due = self.document().viewport_mplane_due(pane);
+        self.change_tables(|t| {
+            let text = &mut t.document_text;
+            let plane = due
+                .or_else(|| read_planes(text)?.get(pane).copied())
+                .ok_or_else(|| Error::new("refused: no such viewport"))?;
+            place(text, pane, plane)?;
+            link(
+                text,
+                pane,
+                Some((object, fixed, (!automatic).then_some(plane))),
+            );
+            Ok(())
+        })
+    }
+
     /// `object` was moved by the row-major affine `m`: the construction planes linked to it
     /// go along. One that `m` would flatten to a line keeps its axes.
     pub fn object_moved(&mut self, object: Id, m: &[f64; 16]) -> Result<()> {
@@ -129,17 +169,21 @@ impl Transaction<'_> {
             let Some(mut planes) = read_planes(&t.document_text) else {
                 return Ok(());
             };
-            for pane in panes {
-                let Some(p) = planes.get_mut(pane) else {
-                    continue;
-                };
-                *p = moved(p, m).unwrap_or_else(|| {
-                    let o = p[0];
-                    let at = |r: usize| dot([m[r], m[r + 1], m[r + 2]], o) + m[r + 3];
+            let go = |p: &ViewportCPlane| {
+                moved(p, m).unwrap_or_else(|| {
+                    let at = |r: usize| dot([m[r], m[r + 1], m[r + 2]], p[0]) + m[r + 3];
                     [[at(0), at(4), at(8)], p[1], p[2], p[3]]
-                });
+                })
+            };
+            let mut links = read(&t.document_text);
+            for (pane, _, _, due) in links.iter_mut().filter(|l| panes.contains(&l.0)) {
+                // A plane that waits stays; where it is due goes on.
+                if let Some(p) = due.as_mut().or(planes.get_mut(*pane)) {
+                    *p = go(p);
+                }
             }
             write_planes(&mut t.document_text, &planes);
+            write(&mut t.document_text, &links);
             Ok(())
         })
     }
@@ -148,7 +192,7 @@ impl Transaction<'_> {
 fn linked(text: &[(String, String)], object: Id) -> Vec<usize> {
     let links = read(text).into_iter();
     links
-        .filter(|(_, id, _)| Id::parse_uuid(id) == Some(object))
+        .filter(|(_, id, ..)| Id::parse_uuid(id) == Some(object))
         .map(|(pane, ..)| pane)
         .collect()
 }

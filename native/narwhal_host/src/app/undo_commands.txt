@@ -347,6 +347,11 @@ edit CopyCPlaneToAll
 edit +Box1;MPlane;1,1,0;2,1,0;1,1,3
 edit +Box1;MPlane;1,1,0;2,1,0;1,1,3 >> MPlane Remove
 edit +Box1;MPlane; >> +Box1;Move;0,0,0;5,0,0
+exact +Box1;MPlane UseObjectPlane
+edit +Circle1;MPlane UseObjectPlane
+edit +Box1;MPlane;Automatic=No;;+Box1;Move;0,0,0;5,0,0 >> MPlane Automatic=Yes;
+edit +Box1;MPlane;Automatic=No;;+Box1;Move;0,0,0;5,0,0 >> MPlane Refresh
+edit +Box1;MPlane;1,1,0;2,1,0;1,1,3 >> MPlane Detach
 view MPlane Remove
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;
