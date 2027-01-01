@@ -58,6 +58,8 @@ mod narwhal;
 mod occt;
 pub use occt::InsidePart;
 mod open_parity;
+mod purge;
+pub use purge::PurgeTable;
 mod recipe;
 
 use narwhal_document_core::{png::Rgba, preview};
@@ -528,6 +530,17 @@ pub struct EmbeddedFile {
     pub bytes: Arc<[u8]>,
 }
 
+/// What the opened file uses in ways the document's own tables do not show (a centre
+/// mark's style, a section style's hatch pattern, a bump map's image ...): Purge keeps
+/// these. Read once at open, so they stay kept until the file is opened again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Held {
+    pub dim_styles: std::collections::HashSet<Id>,
+    pub hatch_patterns: std::collections::HashSet<Id>,
+    /// Embedded files, by name.
+    pub embedded: std::collections::HashSet<String>,
+}
+
 /// What `Transaction::purge` deleted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PurgeReport {
@@ -572,7 +585,7 @@ pub struct DimStyle {
     pub(crate) archive: Option<Arc<[u8]>>,
 }
 
-/// A hatch pattern of the file (read-only).
+/// A hatch pattern of the file (read-only, but Purge removes unused ones).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HatchPattern {
     pub id: Id,
@@ -671,6 +684,7 @@ pub(crate) struct Tables {
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
+    pub hatch_patterns: Vec<HatchPattern>,
     pub blocks: Vec<BlockDefinition>,
     pub current_layer: Id,
     pub embedded: Vec<EmbeddedFile>,
@@ -684,6 +698,8 @@ pub(crate) struct SettingsBase {
     pub layer_materials: HashMap<Id, Id>,
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
+    /// By id, with the name.
+    pub hatch_patterns: Vec<(Id, String)>,
     pub current_dim_style: Id,
     pub current_layer: Id,
 }
@@ -821,7 +837,8 @@ pub struct Document {
     linetype_scale: f64,
     pub(crate) dim_styles: Vec<DimStyle>,
     pub(crate) current_dim_style: Id,
-    hatch_patterns: Vec<HatchPattern>,
+    pub(crate) hatch_patterns: Vec<HatchPattern>,
+    pub(crate) held: Held,
     pub(crate) base_blocks: std::collections::HashSet<Id>,
     pub(crate) blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
@@ -1005,6 +1022,11 @@ impl Document {
                 layer_materials: export.layer_materials.clone(),
                 layer_linetypes: export.layer_linetypes.clone(),
                 dim_styles: export.dim_styles.clone(),
+                hatch_patterns: export
+                    .hatch_patterns
+                    .iter()
+                    .map(|p| (p.id, p.name.clone()))
+                    .collect(),
                 current_dim_style: export.current_dim_style,
                 current_layer: export.current_layer,
             },
@@ -1015,6 +1037,7 @@ impl Document {
             dim_styles: export.dim_styles.clone(),
             current_dim_style: export.current_dim_style,
             hatch_patterns: export.hatch_patterns.clone(),
+            held: export.held,
             base_blocks: export.blocks.iter().map(|b| b.id).collect(),
             layer_materials: export.layer_materials.clone(),
             blocks: export.blocks.clone(),
@@ -1223,6 +1246,7 @@ impl Document {
             layer_linetypes: self.layer_linetypes.clone(),
             dim_styles: self.dim_styles.clone(),
             current_dim_style: self.current_dim_style,
+            hatch_patterns: self.hatch_patterns.clone(),
             blocks: self.blocks.clone(),
             current_layer: self.current_layer,
             embedded: self.embedded.clone(),
@@ -1244,6 +1268,7 @@ impl Document {
         self.layer_linetypes = t.layer_linetypes.clone();
         self.set_dim_styles(&t.dim_styles);
         self.current_dim_style = t.current_dim_style;
+        self.hatch_patterns = t.hatch_patterns.clone();
         self.blocks = t.blocks.clone();
         self.current_layer = t.current_layer;
         self.embedded = t.embedded.clone();
@@ -3731,6 +3756,11 @@ pub mod testing {
     pub fn write_centermark_fixture(path: &Path) -> Result<()> {
         ffi::write_centermark_fixture(path)
     }
+    /// Write the Purge fixture `.3dm` (#67): used and unused dimension styles, hatch
+    /// patterns, groups and embedded files (cpp/purge_fixture.inc).
+    pub fn write_purge_fixture(path: &Path) -> Result<()> {
+        ffi::write_purge_fixture(path)
+    }
     /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
     /// them: the necessary work of a save, for timing (#1263).
     pub fn save_bytes(doc: &super::Document, path: &Path) -> Result<Vec<u8>> {
@@ -3975,6 +4005,7 @@ mod settings_unit_tests {
             dim_styles: Vec::new(),
             current_dim_style: Id::NIL,
             hatch_patterns: Vec::new(),
+            held: Held::default(),
             base_blocks: std::collections::HashSet::new(),
             blocks: Vec::new(),
             document_text: Vec::new(),
@@ -3987,6 +4018,7 @@ mod settings_unit_tests {
                 layer_materials: HashMap::new(),
                 layer_linetypes: HashMap::new(),
                 dim_styles: Vec::new(),
+                hatch_patterns: Vec::new(),
                 current_dim_style: Id::NIL,
                 current_layer: default_layer.id,
             },

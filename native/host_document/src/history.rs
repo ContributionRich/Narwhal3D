@@ -2214,7 +2214,17 @@ impl<'a> Transaction<'a> {
     /// freed by that too), layer (no objects, no sublayers, not current; one is kept),
     /// material and linetype (named by no object or layer). One Undo record.
     pub fn purge(&mut self) -> Result<crate::PurgeReport> {
-        let mut report = crate::PurgeReport::default();
+        Ok(crate::PurgeReport {
+            blocks: self.purge_blocks()?,
+            layers: self.purge_layers()?,
+            materials: self.purge_materials()?,
+            linetypes: self.purge_linetypes()?,
+        })
+    }
+
+    /// Block definitions no instance names, nested ones freed by that too.
+    pub(crate) fn purge_blocks(&mut self) -> Result<Vec<Id>> {
+        let mut gone = Vec::new();
         loop {
             let used: std::collections::HashSet<Id> = self
                 .doc
@@ -2229,7 +2239,7 @@ impl<'a> Transaction<'a> {
                 .find(|b| !used.contains(&b.id))
                 .cloned()
             else {
-                break;
+                return Ok(gone);
             };
             for m in &block.members {
                 if self.doc.object(*m).is_some() {
@@ -2240,8 +2250,13 @@ impl<'a> Transaction<'a> {
                 t.blocks.retain(|b| b.id != block.id);
                 Ok(())
             })?;
-            report.blocks.push(block.id);
+            gone.push(block.id);
         }
+    }
+
+    /// Layers with no objects and no sublayers that are not current; one is kept.
+    pub(crate) fn purge_layers(&mut self) -> Result<Vec<Id>> {
+        let mut gone = Vec::new();
         loop {
             let doc = &*self.doc;
             let unused = doc.layers.iter().map(|l| l.id).find(|id| {
@@ -2250,12 +2265,16 @@ impl<'a> Transaction<'a> {
                     && !doc.layers.iter().any(|c| c.parent == *id)
                     && !doc.objects.values().any(|o| o.attributes.layer == *id)
             });
-            let Some(id) = unused else { break };
+            let Some(id) = unused else { return Ok(gone) };
             self.delete_layer(id)?;
-            report.layers.push(id);
+            gone.push(id);
         }
+    }
+
+    /// Materials no object and no layer names.
+    pub(crate) fn purge_materials(&mut self) -> Result<Vec<Id>> {
         let doc = &*self.doc;
-        let materials: Vec<Id> = doc
+        let gone: Vec<Id> = doc
             .materials
             .iter()
             .map(|m| m.id)
@@ -2264,7 +2283,17 @@ impl<'a> Transaction<'a> {
                     && !doc.layer_materials.values().any(|m| m == id)
             })
             .collect();
-        let linetypes: Vec<Id> = doc
+        self.change_tables(|t| {
+            t.materials.retain(|m| !gone.contains(&m.id));
+            Ok(())
+        })?;
+        Ok(gone)
+    }
+
+    /// Linetypes no object and no layer names.
+    pub(crate) fn purge_linetypes(&mut self) -> Result<Vec<Id>> {
+        let doc = &*self.doc;
+        let gone: Vec<Id> = doc
             .linetypes
             .iter()
             .map(|l| l.id)
@@ -2274,13 +2303,10 @@ impl<'a> Transaction<'a> {
             })
             .collect();
         self.change_tables(|t| {
-            t.materials.retain(|m| !materials.contains(&m.id));
-            t.linetypes.retain(|l| !linetypes.contains(&l.id));
+            t.linetypes.retain(|l| !gone.contains(&l.id));
             Ok(())
         })?;
-        report.materials = materials;
-        report.linetypes = linetypes;
-        Ok(report)
+        Ok(gone)
     }
 
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.

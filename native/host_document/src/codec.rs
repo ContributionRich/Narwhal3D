@@ -101,6 +101,13 @@ impl<'a> Reader<'a> {
 #[derive(Default)]
 struct Writer(Vec<u8>);
 impl Writer {
+    fn gone(&mut self, entries: Vec<(Id, &String)>) {
+        self.u32(entries.len() as u32);
+        for (id, name) in entries {
+            self.id(id);
+            self.str(name);
+        }
+    }
     fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
@@ -155,6 +162,7 @@ pub(crate) struct Export {
     pub hatch_patterns: Vec<HatchPattern>,
     /// openNURBS `ON_3dmAnnotationSettings`: (hatch scaling enabled, model space hatch scale).
     pub hatch_scaling: (bool, f64),
+    pub held: crate::Held,
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -363,6 +371,11 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         })
         .collect::<Result<Vec<_>>>()?;
     let hatch_scaling = (r.u8()? != 0, r.f64()?);
+    let held = crate::Held {
+        dim_styles: (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?,
+        hatch_patterns: (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?,
+        embedded: (0..r.u32()?).map(|_| r.str()).collect::<Result<_>>()?,
+    };
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
@@ -390,6 +403,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         current_dim_style,
         hatch_patterns,
         hatch_scaling,
+        held,
     })
 }
 
@@ -632,6 +646,13 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.u8(1);
         w.id(doc.current_dim_style);
     }
+    // purged dimension styles and hatch patterns of the opened file: [id, name]
+    let styles = doc.base.dim_styles.iter().map(|s| (s.id, &s.name));
+    let gone_styles = styles.filter(|(id, _)| !doc.dim_styles.iter().any(|s| s.id == *id));
+    w.gone(gone_styles.collect());
+    let patterns = doc.base.hatch_patterns.iter().map(|(id, name)| (*id, name));
+    let gone_patterns = patterns.filter(|(id, _)| !doc.hatch_patterns.iter().any(|p| p.id == *id));
+    w.gone(gone_patterns.collect());
     // current layer: 0 keep / 1 set
     if doc.current_layer == doc.base.current_layer || doc.current_layer == Id::NIL {
         w.u8(0);

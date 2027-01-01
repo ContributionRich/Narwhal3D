@@ -90,6 +90,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **MatchAnnotation:** gives the selected texts, leaders and dimensions the annotation style and text height of another annotation, in one Undo step; their points and text stay, and other objects are skipped and counted. Under Drafting (#1862).
 - **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 - **EdgeContinuity (native host):** how two faces meet along an edge they share, or along two naked edges beside each other: the largest distance, angle and difference in curvature, measured on the exact surfaces, and the class reached (G0, G1, G2) with the tolerances used. The command line tells them and a marker shows the worst place of each edge, until Enter or Esc. Nothing in the document changes (#1560).
+- **Purge:** takes a type, so only that is purged: `Purge Groups`, `Annotation Styles`, `Bitmaps`, `Block Definitions`, `Hatch Patterns`, `Layers`, `Linetypes` or `Materials`, each as one Undo step that says how many went. Anything in use stays. `Textures` and `Environments` are refused by name, because the document has no such table. `Purge` alone works as before (#67).
 
 ## Unreleased
 

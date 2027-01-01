@@ -545,6 +545,7 @@ mod sys {
             error: *mut *mut c_char,
         ) -> c_int;
         pub fn nhd_write_centermark_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_write_purge_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_reference_resave(
             src: *const c_char,
             dst: *const c_char,
@@ -1488,6 +1489,14 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_purge_fixture(path: &Path) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe { sys::nhd_write_purge_fixture(p.as_ptr(), &mut error) }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
     pub fn dim_style_in_words(path: &Path, name: &str) -> Result<Vec<u8>, Error> {
         let (p, name) = (cpath(path)?, cstr(name)?);
         call!(nhd_testing_dim_style(p.as_ptr(), name.as_ptr()))
@@ -1866,6 +1875,9 @@ mod imp {
         no()
     }
     pub fn dim_style_in_words(_: &Path, _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn write_purge_fixture(_: &Path) -> Result<(), Error> {
         no()
     }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {

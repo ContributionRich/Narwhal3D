@@ -230,6 +230,7 @@ mod pick_latency;
 #[cfg(test)]
 mod popup_fit_tests;
 mod props;
+mod purge_type;
 mod push_pull;
 mod rail_revolve;
 mod rebuild_edges;
@@ -3724,6 +3725,8 @@ impl App {
                 Some(p) => Ok(self.print_typed(&p)),
                 None => self.print_command(),
             },
+            // #67: `Purge <type>` purges that table only.
+            "purge" if !rest.trim().is_empty() => self.purge_type(rest),
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
