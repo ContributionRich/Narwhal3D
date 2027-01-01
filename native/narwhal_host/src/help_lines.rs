@@ -538,6 +538,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ShowEnds", "Show the starts, ends, seams and joints of curves, and mark them with points."),
     ("ShowPt", "Show the control points hidden by HidePt."),
     ("ShowSelected", "Show the selected hidden objects."),
+    ("ShowZBuffer", "Show the active viewport's depth buffer as greys, nearest white and farthest black; run again for the normal picture."),
     ("ShrinkTrimmedSrf", "Cut the surfaces under trimmed faces back to just outside the trims."),
     ("ShrinkTrimmedSrfToEdge", "Cut the surfaces under trimmed faces back to their trims in U, V or both."),
     ("SolidPtOn", "Show the corners of a solid with planar faces as grips; moving them rebuilds its faces exactly."),

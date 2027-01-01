@@ -20,6 +20,10 @@
 //! * `ShadeSelected` (#1796) -- toggles, in the active pane, shading of the selected
 //!   objects while the pane is Wireframe. Display only. OURS: per pane, not saved.
 //! * `WalkAbout` (#1889) -- see `walkabout`.
+//! * `ShowZBuffer` (#1863) -- toggles the depth picture of the active pane
+//!   (`crate::depth_image`): its display mode decides what is in the depth buffer (only
+//!   edges and curves in Wireframe). Display only. OURS: per pane, not saved; the title
+//!   reads "<label> (Z-Buffer)".
 //! * `ClearAllMeshes` -- every exact display tessellation is dropped and every pane not
 //!   in Wireframe switches to Wireframe (MEASURED); a shaded mode tessellates again.
 use super::{App, Changed};
@@ -36,6 +40,7 @@ pub(super) fn names() -> [&'static str; 7] {
         "FlatShade",
         "ShadeSelected",
         "WalkAbout",
+        "ShowZBuffer",
     ]
 }
 
@@ -165,6 +170,7 @@ impl App {
             "FlatShade" => self.flat_shade(),
             "ShadeSelected" => self.shade_selected(),
             "WalkAbout" => self.walk_about(),
+            "ShowZBuffer" => self.show_z_buffer(),
             _ => self.clear_all_meshes(),
         })
     }
@@ -196,6 +202,22 @@ impl App {
             "Viewport {}: shade selected objects {}",
             v.name,
             if v.shade_selected { "on" } else { "off" }
+        );
+        self.hud.cmd.message(msg);
+        self.sync();
+        redraw()
+    }
+
+    /// ShowZBuffer (#1863): the active pane shows its depth buffer, or its normal picture
+    /// again. Display only: the document and Undo are untouched.
+    fn show_z_buffer(&mut self) -> Changed {
+        let k = self.scene.active;
+        let v = &mut self.scene.views[k];
+        v.z_buffer = !v.z_buffer;
+        let msg = format!(
+            "Viewport {}: depth picture {}",
+            v.name,
+            if v.z_buffer { "on" } else { "off" }
         );
         self.hud.cmd.message(msg);
         self.sync();

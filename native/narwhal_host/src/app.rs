@@ -194,6 +194,8 @@ mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
 mod selection_filter;
+#[cfg(test)]
+mod show_z_buffer_tests;
 mod solid_edits;
 mod step_geom;
 mod surface_step;
@@ -1685,6 +1687,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "GradientView",
     // WalkAbout (#1889): `walkabout`.
     "WalkAbout",
+    "ShowZBuffer",
     "DragMode",
     // Fullscreen (#1865), DragCopy (#1860): `fullscreen`, `drag_copy`.
     "Fullscreen",
@@ -2394,6 +2397,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "shadeselected",
     "gradientview",
     "walkabout",
+    "showzbuffer",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
@@ -5388,6 +5392,10 @@ impl App {
             if v.locked {
                 // LockViewport (#1527): the title says so.
                 slot.1.push_str(" (Locked)");
+            }
+            if v.z_buffer {
+                // ShowZBuffer (#1863): so do the greys.
+                slot.1.push_str(" (Z-Buffer)");
             }
         }
         marks.maximized = self.scene.maximized;

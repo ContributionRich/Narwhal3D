@@ -622,6 +622,7 @@ view ShadeSelected
 view GradientView
 view GradientView Top=10,20,30 Bottom=#ffffff
 view WalkAbout
+view ShowZBuffer
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;
