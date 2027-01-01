@@ -3125,7 +3125,42 @@ mod tests {
             t.contains("Minimum deviation = ") && t.contains("Maximum deviation = 1.99007438"),
             "{t}"
         );
+        // The deviation display: green minimum and red maximum marks on both curves,
+        // plus the interval ends, each pair joined by an indicator line.
+        a.sync();
+        let marks = a.runner.deviation_marks();
+        assert_eq!(marks.iter().filter(|m| m.2 == 1).count(), 1);
+        assert_eq!(marks.iter().filter(|m| m.2 == 2).count(), 1);
+        let (ma, mb, _) = marks.iter().find(|m| m.2 == 2).unwrap();
+        let d = (0..3).map(|k| (ma[k] - mb[k]).powi(2)).sum::<f64>().sqrt();
+        assert!((d - 1.99007438).abs() < 1e-6, "{ma:?} {mb:?}");
+        let green = a
+            .hud
+            .marks
+            .points
+            .iter()
+            .filter(|p| p.1 == [0.0, 0.8, 0.0, 1.0])
+            .count();
+        let red = a
+            .hud
+            .marks
+            .points
+            .iter()
+            .filter(|p| p.1 == [0.9, 0.0, 0.0, 1.0])
+            .count();
+        assert!(green >= 2 && red >= 2, "{green} {red}");
+        assert!(a.hud.marks.preview.len() >= marks.len());
         typed(&mut a, "\n");
+        a.sync();
+        assert!(a.runner.deviation_marks().is_empty());
+        let red = a
+            .hud
+            .marks
+            .points
+            .iter()
+            .filter(|p| p.1 == [0.9, 0.0, 0.0, 1.0])
+            .count();
+        assert_eq!(red, 0);
         assert_eq!(names(&a), n);
     }
 

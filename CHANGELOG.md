@@ -38,6 +38,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - New app icon and logo: the final narwhal N icon with a yellow tusk on a teal blueprint tile, used for the app, window, desktop and Windows icons and the README.
 - **Exit:** closing the window while a file is still opening, or while an exact operation, Library insert or AI request is running, now cancels that work and exits within a couple of seconds instead of waiting for it. A Save in progress still finishes first, and nothing that finishes after you close is applied to the document.
 - **CurvatureCircle:** picking a surface now shows its curvature (principal, Gaussian and mean) at the picked point instead of being refused; `MarkCurvature=Yes` carries over.
+- **Rotate / Rotate3D:** `UseLastCenter` and `UseLastAxis` now reuse the centre or axis of the previous rotation.
+- **CrvDeviation:** draws its deviation marks (minimum in green, maximum in red, the overlap ends) joined by indicator lines until Enter, and reports the overlap ends on both curves.
+- **Untrim:** the option is now `AllSimilar`; with `AllSimilar=Yes` a picked hole edge removes every hole of the surface (a polysurface face says it is not available yet).
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

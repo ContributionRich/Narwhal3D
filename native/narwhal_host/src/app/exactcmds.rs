@@ -347,6 +347,8 @@ pub(super) struct Running {
     pub(super) output_input: bool,
     /// UntrimAll: also keep the removed trims as curves.
     pub(super) keep_trims: bool,
+    /// Untrim AllSimilar=Yes: every trim of the picked kind (all holes, or the outer trim).
+    pub(super) all_similar: bool,
     /// UntrimHoles: the longest hole loop removed (0: every hole).
     pub(super) limit: f64,
     /// UnrollSrf: Explode.
@@ -515,6 +517,7 @@ impl App {
             symmetrical: false,
             output_input: true,
             keep_trims: false,
+            all_similar: false,
             limit: 0.0,
             // OURS: UnrollSrf Explode=Yes.
             explode: true,
@@ -637,8 +640,9 @@ impl App {
                 if r.output_input { "Input" } else { "Current" }
             ),
             Step::Edges if r.kind == Kind::Untrim => format!(
-                "Select edge to untrim ( KeepTrimObjects={}  All=No ):",
-                yn(r.keep_trims)
+                "Select edge to untrim ( KeepTrimObjects={}  AllSimilar={} ):",
+                yn(r.keep_trims),
+                yn(r.all_similar)
             ),
             Step::Objects | Step::Tolerance if r.kind == Kind::RebuildEdges => {
                 self.rebuild_edges_prompt(r.step)

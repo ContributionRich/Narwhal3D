@@ -410,7 +410,7 @@ extern "C" {
     ) -> i32;
 }
 
-/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=19, see
+/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=21, see
 /// `cpp/face_edit.inc`). Returns the byte count (with `capacity == 0`: the size needed) or
 /// a negative core error.
 /// # Safety
@@ -422,7 +422,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 20 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 21 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;

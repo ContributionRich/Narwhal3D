@@ -15,7 +15,7 @@ use narwhal_command_core::engine::{
     CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::evaluate_uv_pt::EvaluateUvPtRequest;
-use narwhal_command_core::protocol::{CPlane, Context, StepKind};
+use narwhal_command_core::protocol::{Arg, CPlane, Context, StepKind};
 
 fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     Effect::Boolean {
@@ -310,6 +310,8 @@ struct Active {
     framed: bool,
     /// The pending effect's sticky `(radius, height)`, remembered once it is applied.
     remember: Option<[f64; 2]>,
+    /// Rotate's centre or Rotate3D's axis ends, remembered once the effect is applied.
+    rotation: Option<Vec<[f64; 3]>>,
     id: CommandId,
 }
 
@@ -337,6 +339,10 @@ pub struct Runner {
     tangent: Option<(&'static str, Option<f64>)>,
     /// Line ended at one of its host curve modes (`LINE_HOST_MODES`).
     line_mode: Option<&'static str>,
+    /// Rotate UseLastCenter: the centre of the last applied Rotate.
+    last_center: Option<[f64; 3]>,
+    /// Rotate3D UseLastAxis: the axis ends of the last applied Rotate3D.
+    last_axis: Option<[[f64; 3]; 2]>,
 }
 
 impl Default for Runner {
@@ -391,6 +397,8 @@ impl Runner {
             options: StickyStore::new(),
             tangent: None,
             line_mode: None,
+            last_center: None,
+            last_axis: None,
         }
     }
 
@@ -808,6 +816,7 @@ impl Runner {
             effect: None,
             framed: false,
             remember: None,
+            rotation: None,
             id,
         });
         self.apply(reply, &mut step);
@@ -833,6 +842,23 @@ impl Runner {
                     Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
                     Payload::CreateCircle(..) => a.session.circle_remembers().map(|r| [r, 0.0]),
                     _ => a.session.scale_remembers().map(|f| [f, 0.0]),
+                };
+                a.rotation = match a.id {
+                    CommandId::Rotate | CommandId::Rotate3D => {
+                        let points: Vec<[f64; 3]> = a
+                            .session
+                            .protocol()
+                            .args
+                            .iter()
+                            .filter_map(|x| match x {
+                                Arg::Point(p) => Some(*p),
+                                _ => None,
+                            })
+                            .collect();
+                        let n = if a.id == CommandId::Rotate { 1 } else { 2 };
+                        (points.len() >= n).then(|| points[..n].to_vec())
+                    }
+                    _ => None,
                 };
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
@@ -1065,6 +1091,11 @@ impl Runner {
                     self.sticky.retain(|(c, _)| *c != id);
                     self.sticky.push((id, v));
                 }
+                match (a.id, a.rotation.as_deref()) {
+                    (CommandId::Rotate, Some([c])) => self.last_center = Some(*c),
+                    (CommandId::Rotate3D, Some([s, e])) => self.last_axis = Some([*s, *e]),
+                    _ => {}
+                }
             }
         }
         let revision = self.revision;
@@ -1144,6 +1175,34 @@ impl Runner {
         (st.role == narwhal_command_core::trim::ROLE_TARGET)
             .then(|| a.session.preview_points().ok()?.last().copied())
             .flatten()
+    }
+
+    /// CrvDeviation's deviation display while it waits for Enter: for each overlap
+    /// interval, the pairs (point on curve A, point on curve B, kind) for the interval
+    /// start and end (`0`), the minimum deviation (`1`, green marks) and the maximum
+    /// deviation (`2`, red marks). Each pair is joined by an indicator line.
+    pub fn deviation_marks(&self) -> Vec<([f64; 3], [f64; 3], u8)> {
+        let Some(st) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.session.crv_deviation_state().ok())
+        else {
+            return Vec::new();
+        };
+        if st.role != narwhal_command_core::crv_deviation::ROLE_SHOWING {
+            return Vec::new();
+        }
+        st.intervals
+            .iter()
+            .flat_map(|iv| {
+                [
+                    (iv.start_a, iv.start_b, 0),
+                    (iv.end_a, iv.end_b, 0),
+                    (iv.min_a, iv.min_b, 1),
+                    (iv.max_a, iv.max_b, 2),
+                ]
+            })
+            .collect()
     }
 
     /// CrvDeviation's next curve to feed as exact data, if it waits for one.
@@ -1250,6 +1309,38 @@ impl Runner {
         step
     }
 
+    /// Rotate UseLastCenter / Rotate3D UseLastAxis typed at the centre or axis prompt:
+    /// the remembered points to feed instead. The engine decides whether the option
+    /// answers this prompt (probed on a copy of the session, which stays unchanged).
+    fn use_last_rotation(&self, input: &Input) -> Option<Vec<[f64; 3]>> {
+        let a = self.active.as_ref()?;
+        let (Input::Text(_) | Input::TextWithCursor(..)) = input else {
+            return None;
+        };
+        let (points, no_history) = match a.id {
+            CommandId::Rotate => (
+                self.last_center.map(|c| vec![c]),
+                "Rotate: there is no previous center of rotation yet",
+            ),
+            CommandId::Rotate3D => (
+                self.last_axis.map(|[s, e]| vec![s, e]),
+                "Rotate3D: there is no previous rotation axis yet",
+            ),
+            _ => return None,
+        };
+        let points = points?;
+        let ctx = Context {
+            selection: &self.selection,
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        let (_, reply) = a
+            .session
+            .feed(self.request + 1, self.revision, *input, &ctx)
+            .ok()?;
+        (reply.message == no_history).then_some(points)
+    }
+
     /// Feed one input to the running command.
     pub fn feed(&mut self, input: Input) -> Step {
         let mut step = Step {
@@ -1283,6 +1374,12 @@ impl Runner {
             if let Some((_, f)) = nearest {
                 self.set_curvature_target(f);
             }
+        }
+        if let Some(points) = self.use_last_rotation(&input) {
+            for p in points {
+                step.messages.extend(self.feed(Input::Point(p)).messages);
+            }
+            return step;
         }
         let Some(a) = self.active.as_ref() else {
             return step;
@@ -1350,6 +1447,58 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotate_use_last_center_and_rotate3d_use_last_axis_take_the_previous_run() {
+        let mut r = Runner::new();
+        r.selection = vec!["P".into()];
+        r.start("Rotate");
+        let s = r.feed(Input::Text("UseLastCenter"));
+        assert_eq!(
+            s.messages,
+            vec!["Rotate: there is no previous center of rotation yet".to_string()]
+        );
+        r.feed(Input::Point([5.0, 5.0, 0.0]));
+        let s = r.feed(Input::Text("90"));
+        assert!(s.effect.is_some());
+        r.applied("1", true);
+        r.start("Rotate");
+        let s = r.feed(Input::Text("UseLastCenter"));
+        assert!(s.messages.is_empty(), "{:?}", s.messages);
+        assert!(r
+            .prompt()
+            .unwrap()
+            .starts_with("Angle or first reference point"));
+        let s = r.feed(Input::Text("90"));
+        let Some(Effect::Transform { m, .. }) = s.effect else {
+            panic!("{:?}", s.effect)
+        };
+        // 90 degrees about (5,5): the origin goes to (10,0).
+        let o = crate::geom::apply(&m, [0.0; 3]);
+        assert!((o[0] - 10.0).abs() < 1e-9 && o[1].abs() < 1e-9, "{o:?}");
+        r.feed(Input::Cancel);
+
+        r.start("Rotate3D");
+        let s = r.feed(Input::Text("UseLastAxis"));
+        assert_eq!(
+            s.messages,
+            vec!["Rotate3D: there is no previous rotation axis yet".to_string()]
+        );
+        r.feed(Input::Point([1.0, 0.0, 0.0]));
+        r.feed(Input::Point([1.0, 0.0, 1.0]));
+        assert!(r.feed(Input::Text("45")).effect.is_some());
+        r.applied("1", true);
+        r.start("Rotate3D");
+        let s = r.feed(Input::Text("UseLastAxis"));
+        assert!(s.messages.is_empty(), "{:?}", s.messages);
+        assert!(
+            r.prompt()
+                .unwrap()
+                .starts_with("Angle or first reference point"),
+            "{:?}",
+            r.prompt()
+        );
+    }
 
     #[test]
     fn line_runs_its_protocol_and_ends_after_one_acknowledged_effect() {

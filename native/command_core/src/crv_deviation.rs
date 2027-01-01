@@ -122,7 +122,7 @@ pub fn format_report(result: &CrvDeviationResult) -> String {
             String::new()
         };
         lines.push(format!(
-            "{prefix}Minimum deviation = {} at ({} -> {}); Maximum deviation = {} at ({} -> {}); Overlap: ({}) to ({})",
+            "{prefix}Minimum deviation = {} at ({} -> {}); Maximum deviation = {} at ({} -> {}); Overlap: ({}) to ({}) on the first curve, ({}) to ({}) on the second",
             format_dist(iv.min_distance),
             format_pt(iv.min_a),
             format_pt(iv.min_b),
@@ -131,6 +131,8 @@ pub fn format_report(result: &CrvDeviationResult) -> String {
             format_pt(iv.max_b),
             format_pt(iv.start_a),
             format_pt(iv.end_a),
+            format_pt(iv.start_b),
+            format_pt(iv.end_b),
         ));
     }
     let joined = lines.join("\n");

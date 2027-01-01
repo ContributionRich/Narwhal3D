@@ -214,6 +214,14 @@ fn offset_lines_report_exact_2_and_crossing_curves_report_zero() {
         "{}",
         res.message
     );
+    // The interval ends are reported on each curve.
+    assert!(
+        res.message.contains(
+            "Overlap: (0,0,0) to (10,0,0) on the first curve, (0,2,0) to (10,2,0) on the second"
+        ),
+        "{}",
+        res.message
+    );
     let snap = d.session.crv_deviation_state().unwrap();
     assert_eq!(snap.intervals.len(), 1);
     assert!((snap.min_distance - 2.0).abs() < 1e-12);
