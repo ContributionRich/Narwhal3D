@@ -13,6 +13,13 @@ use narwhal_command_core::engine::Input;
 const NAME: &str = "FilletEdge";
 pub(super) const OPTION: &str = "FromTwoPoints";
 
+/// The radius two picked points show: their distance, or None where they coincide (or are
+/// not finite). Shared with the Variable*Srf handle step's FromTwoPoints (`var_handles`).
+pub(super) fn two_point_distance(a: P3, b: P3) -> Option<f64> {
+    let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    (d > 0.0 && d.is_finite()).then_some(d)
+}
+
 fn redraw() -> Changed {
     Changed {
         redraw: true,
@@ -81,14 +88,13 @@ impl App {
             return redraw();
         }
         let (a, b) = (pts[0], pts[1]);
-        let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-        if !(d > 0.0 && d.is_finite()) {
+        let Some(d) = two_point_distance(a, b) else {
             pts.pop();
             self.hud
                 .cmd
                 .message(format!("{NAME}: the two points are the same; pick another"));
             return redraw();
-        }
+        };
         self.fillet_two = None;
         let step = self.runner.feed(Input::Text(&format!("NextRadius={d}")));
         self.log(step)

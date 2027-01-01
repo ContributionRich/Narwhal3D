@@ -1129,6 +1129,25 @@ pub(super) fn try_get_arc(c: &NurbsCurve) -> Option<(f64, P3)> {
     None
 }
 
+/// FromCurve (Variable*Srf): `(distance, radius)` of curve `c` at its point nearest `p`
+/// (the radius exact there, infinite where straight); None for an unreadable curve.
+pub(super) fn radius_near(c: &NurbsCurve, p: P3) -> Option<(f64, f64)> {
+    let n = nurbs(c)?;
+    let hit = narwhal_pure_core::nearest::search(&n, p, is_closed(c));
+    Some((hit.distance, curvature_radius(c, hit.t).0))
+}
+
+/// `count + 1` points evenly spaced in parameter along `c` (for a screen pick).
+pub(super) fn curve_samples(c: &NurbsCurve, count: usize) -> Vec<P3> {
+    let Some(n) = nurbs(c) else {
+        return Vec::new();
+    };
+    let (t0, t1) = n.domain();
+    (0..=count)
+        .map(|i| n.point(t0 + (t1 - t0) * i as f64 / count as f64))
+        .collect()
+}
+
 /// `analysis.curvature_radius`: `(radius, centre)` of the osculating circle at `t`;
 /// infinite (no centre) where the curve is straight. An arc or circle answers its OWN
 /// radius (Python `TryGetArc`).

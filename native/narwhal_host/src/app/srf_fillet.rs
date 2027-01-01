@@ -1097,7 +1097,7 @@ impl App {
             picks.iter().map(|(n, _)| doc_face(doc, what, n)).collect();
         let h = match (what, faces) {
             ("VariableOffsetSrf", Ok(f)) => super::var_srf::offset(what, &f[0], [0.0; 4])
-                .map(|(_, q)| Handles::corners(q, f[0].n, s.offsets)),
+                .map(|(_, q)| Handles::corners(q, f[0].n, s.offsets, s.solid)),
             ("VariableFilletSrf", Err(_)) => return self.var_srf_run(what, picks, s, None),
             (_, Ok(f)) => super::var_srf::edge_frame(what, &f[0], picks[0].1, &f[1], picks[1].1)
                 .map(|e| {
@@ -1132,6 +1132,7 @@ impl App {
             _ => {
                 let v = h.values();
                 s.offsets = [v[0], v[1], v[2], v[3]];
+                s.solid = h.solid;
             }
         }
         // The values are sticky for the next run (the places are not: OURS).
@@ -1203,13 +1204,19 @@ impl App {
                     Err(e) => return self.shapec_hole_end(e),
                 };
                 // Flip: the other side of the surface (MEASURED help "Reverses the direction").
-                if h.as_ref().is_some_and(|h| h.flip) {
+                let flip = h.as_ref().is_some_and(|h| h.flip);
+                let sign = if flip { -1.0 } else { 1.0 };
+                if flip {
                     s.offsets = s.offsets.map(|d| -d);
                 }
+                let inner: Vec<([f64; 2], f64)> = h
+                    .as_ref()
+                    .map(|h| h.inner().into_iter().map(|(uv, d)| (uv, d * sign)).collect())
+                    .unwrap_or_default();
                 if let Err(e) = super::var_srf::offset(what, &face, s.offsets) {
                     return self.shapec_hole_end(e);
                 }
-                Box::new(move || super::var_srf::built_offset(face, s, color))
+                Box::new(move || super::var_srf::built_offset(face, s, inner, color))
             }
         };
         self.shapec_spawn_or_publish(what, build)
