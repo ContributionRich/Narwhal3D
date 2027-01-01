@@ -174,6 +174,7 @@ mod step_geom;
 mod symmetry;
 mod tangent;
 mod tracecmd;
+mod var_handles;
 mod var_srf;
 mod view_session;
 mod view_tools;
@@ -5078,6 +5079,31 @@ impl App {
                 }
             }
         }
+        // VariableFilletSrf / ChamferSrf / OffsetSrf handles (B38.36): the live preview in
+        // the preview colour and the handle grips as control points (the edited one
+        // active), in every view -- the existing styles, no new one.
+        if let Some((wires, grips)) = self.var_handles_display() {
+            for cam in &cams {
+                for w in wires.iter().flat_map(|w| w.windows(2)) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
+                        }
+                    }
+                }
+                for (q, on) in &grips {
+                    if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
+                        let (c, st) = if *on {
+                            (crate::ui::ACTIVE_CONTROL_POINT, pd::Style::ActivePoint)
+                        } else {
+                            (crate::ui::token("CONTROL_POINT"), pd::Style::ControlPoint)
+                        };
+                        marks.points.push((s, c, st as u32));
+                    }
+                }
+            }
+        }
         // A direct grip drag ghosts the dragged curves, in every view.
         for line in self.grip_ghost_wires() {
             for cam in &cams {
@@ -8870,6 +8896,11 @@ impl App {
             }
         }
         if let Some(c) = self.gizmo_release(x, y) {
+            return c;
+        }
+        // A VariableFilletSrf / ChamferSrf / OffsetSrf handle dragged (B38.36).
+        if let Some(c) = self.var_handles_release(x, y) {
+            self.sync();
             return c;
         }
         if self.hud.cmd.pointer_dragging() {

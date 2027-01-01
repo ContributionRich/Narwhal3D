@@ -1935,6 +1935,7 @@ pub fn surface_fillet_variable(
     b: &[u8],
     picks: [P3; 2],
     radii: &[f64],
+    at: Option<&[f64]>,
     trim: bool,
     join: bool,
 ) -> Result<Vec<Vec<u8>>, String> {
@@ -1970,7 +1971,13 @@ pub fn surface_fillet_variable(
         picks[1][1],
         picks[1][2],
     ];
-    let flags = u32::from(trim) | (u32::from(join) << 1);
+    // geometry_core FILLET_AT (8): the handles' places along the edge, then the radii.
+    let (flags_at, buf) = match at {
+        Some(t) if t.len() == radii.len() => (8u32, [t, radii].concat()),
+        Some(_) => return Err("VariableFilletSrf: one place per radius is needed".into()),
+        None => (0, radii.to_vec()),
+    };
+    let flags = u32::from(trim) | (u32::from(join) << 1) | flags_at;
     // geometry_core's current BinTools format (host_document `DEFAULT_BINTOOLS_FORMAT`).
     let format = 4;
     let mut reason = 0i32;
@@ -1981,7 +1988,7 @@ pub fn surface_fillet_variable(
             b.as_ptr(),
             b.len(),
             p.as_ptr(),
-            radii.as_ptr(),
+            buf.as_ptr(),
             radii.len(),
             flags,
             format,
@@ -2053,6 +2060,7 @@ pub fn surface_fillet_variable(
     _: &[u8],
     _: [P3; 2],
     _: &[f64],
+    _: Option<&[f64]>,
     _: bool,
     _: bool,
 ) -> Result<Vec<Vec<u8>>, String> {

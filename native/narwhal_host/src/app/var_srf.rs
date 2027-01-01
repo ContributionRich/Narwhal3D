@@ -22,10 +22,15 @@
 //!   through the offset corners; each corner's offset is measured on the built surface
 //!   and reported against `Tolerance`.
 //!
-//! OURS (flagged) limits, refused by name and nothing changed: AddHandle / AddPoint
-//! (handles at picked points) are not implemented yet -- the handles are evenly spaced
-//! (fillet) or at the ends (chamfer) or at the corners (offset, Corners=Yes only);
-//! VariableFilletSrf over more than one shared edge, and with Extend; RailType=
+//! After the picks comes the handle step (`var_handles`, B38.36): the handles start
+//! evenly spaced (fillet), at the ends (chamfer) or at the corners (offset) and can be
+//! picked, dragged, typed, added, copied, moved and removed before Enter builds exactly;
+//! a fillet handle's place along the edge reaches OCCT (geometry_core `FILLET_AT`), a
+//! chamfer's rails run straight between handles (OURS). A fillet of curved surfaces skips
+//! the handle step (its edge is OCCT's to find) and builds at once, evenly spaced (OURS).
+//!
+//! OURS (flagged) limits, refused by name and nothing changed: AddHandle / CopyHandle
+//! inside the surface for the offset (Corners=Yes only); VariableFilletSrf over more than one shared edge, and with Extend; RailType=
 //! DistanceFromEdge for the fillet and RollingBall for the chamfer; TrimAndJoin=Yes
 //! (joining) for the chamfer; a chamfer whose surfaces are of unequal length along the
 //! edge, or not convex, with Trim; a non-convex quadrilateral for the offset (its
@@ -302,22 +307,41 @@ fn clip(pts: &[P3], o: P3, m: P3) -> Vec<P3> {
 pub(super) struct Chamfer {
     pub face: Value,
     pub trimmed: Option<[Value; 2]>,
-    /// The rail ends: on the first surface (start, end), then on the second.
+    /// The rails, from the end nearer the first pick: on the first surface, then the second.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub rails: [[P3; 2]; 2],
+    pub rails: [Vec<P3>; 2],
 }
 
-/// The variable chamfer between planar `a` (picked at `pa`) and `b` (picked at `pb`),
-/// `dist[0]` at the end of their edge nearer `pa`; refusals by name.
-pub(super) fn chamfer(
+/// Where two planar surfaces meet: the edge from the end nearer the first pick (`start`)
+/// to `end`, and the unit directions into each surface at right angles to it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EdgeFrame {
+    pub start: P3,
+    pub end: P3,
+    pub a: P3,
+    pub b: P3,
+    /// Both surfaces span the edge alike (their own edge ends coincide).
+    pub equal: bool,
+}
+
+impl EdgeFrame {
+    pub fn at(&self, t: f64) -> P3 {
+        add(self.start, mul(sub(self.end, self.start), t))
+    }
+    /// The angle between the two surfaces at the edge (radians, 0..pi).
+    pub fn theta(&self) -> f64 {
+        dot(self.a, self.b).clamp(-1.0, 1.0).acos()
+    }
+}
+
+/// The edge where planar `a` (picked at `pa`) and `b` (picked at `pb`) meet; refusals by name.
+pub(super) fn edge_frame(
     what: &str,
     a: &Face,
     pa: P3,
     b: &Face,
     pb: P3,
-    dist: [f64; 2],
-    trim: bool,
-) -> Result<Chamfer, String> {
+) -> Result<EdgeFrame, String> {
     let fail = |m: &str| Err(format!("{what}: {m}. Nothing was changed."));
     let dc = cross(a.n, b.n);
     if norm(dc) <= 1e-9 {
@@ -353,25 +377,73 @@ pub(super) fn chamfer(
         return fail("the surfaces do not overlap along the corner");
     }
     let at = |t: f64| add(l0, mul(d, t));
-    // The first distance at the end nearer the first pick.
-    let (dlo, dhi) = if norm(sub(pa, at(lo))) <= norm(sub(pa, at(hi))) {
-        (dist[0], dist[1])
+    let tol = 1e-9 * size;
+    let equal = (sa.0 - sb.0).abs() <= tol && (sa.1 - sb.1).abs() <= tol;
+    // The first handle at the end nearer the first pick.
+    let (start, end) = if norm(sub(pa, at(lo))) <= norm(sub(pa, at(hi))) {
+        (at(lo), at(hi))
     } else {
-        (dist[1], dist[0])
+        (at(hi), at(lo))
     };
-    let ra = [add(at(lo), mul(a1, dlo)), add(at(hi), mul(a1, dhi))];
-    let rb = [add(at(lo), mul(a2, dlo)), add(at(hi), mul(a2, dhi))];
-    if !(a.contains(ra[0]) && a.contains(ra[1]) && b.contains(rb[0]) && b.contains(rb[1])) {
+    Ok(EdgeFrame {
+        start,
+        end,
+        a: a1,
+        b: a2,
+        equal,
+    })
+}
+
+/// The variable chamfer between planar `a` (picked at `pa`) and `b` (picked at `pb`),
+/// `dist[0]` at the end of their edge nearer `pa`; refusals by name.
+#[cfg(test)]
+pub(super) fn chamfer(
+    what: &str,
+    a: &Face,
+    pa: P3,
+    b: &Face,
+    pb: P3,
+    dist: [f64; 2],
+    trim: bool,
+) -> Result<Chamfer, String> {
+    chamfer_at(what, a, pa, b, pb, &[(0.0, dist[0]), (1.0, dist[1])], trim)
+}
+
+/// The variable chamfer with distance handles `(t, d)` along the edge (`t` 0 at the end
+/// nearer `pa`, 1 at the other, increasing, the first 0 and the last 1). OURS: the distance
+/// runs linearly between handles, so each rail is a polyline through the handles and the
+/// chamfer is ONE exact ruled (degree 1x1) NURBS surface with a knot at each handle.
+pub(super) fn chamfer_at(
+    what: &str,
+    a: &Face,
+    pa: P3,
+    b: &Face,
+    pb: P3,
+    handles: &[(f64, f64)],
+    trim: bool,
+) -> Result<Chamfer, String> {
+    let fail = |m: &str| Err(format!("{what}: {m}. Nothing was changed."));
+    let e = edge_frame(what, a, pa, b, pb)?;
+    let ra: Vec<P3> = handles
+        .iter()
+        .map(|(t, d)| add(e.at(*t), mul(e.a, *d)))
+        .collect();
+    let rb: Vec<P3> = handles
+        .iter()
+        .map(|(t, d)| add(e.at(*t), mul(e.b, *d)))
+        .collect();
+    if !(ra.iter().all(|p| a.contains(*p)) && rb.iter().all(|p| b.contains(*p))) {
+        let d: Vec<f64> = handles.iter().map(|h| h.1).collect();
         return Err(format!(
             "{what}: the distances {} are too large -- the corner is narrower than that. \
              Nothing was changed.",
-            list(&dist)
+            list(&d)
         ));
     }
-    let face = bilinear(ra[0], rb[0], rb[1], ra[1]);
+    let ts: Vec<f64> = handles.iter().map(|h| h.0).collect();
+    let face = ruled(&ra, &rb, &ts);
     let trimmed = if trim {
-        let tol = 1e-9 * size;
-        if (sa.0 - sb.0).abs() > tol || (sa.1 - sb.1).abs() > tol {
+        if !e.equal {
             return fail(
                 "trimming surfaces of unequal length along the corner is not implemented \
                  yet for a variable chamfer (use TrimAndJoin=No)",
@@ -383,14 +455,36 @@ pub(super) fn chamfer(
                  (use TrimAndJoin=No)",
             );
         }
-        let keep = |f: &Face, r: [P3; 2], toward: P3| {
-            let mut m = cross(f.n, unit(sub(r[1], r[0])));
+        let keep = |f: &Face, r: &[P3], toward: P3| {
+            let (r0, rn) = (r[0], r[r.len() - 1]);
+            let mut m = cross(f.n, unit(sub(rn, r0)));
             if dot(m, toward) < 0.0 {
                 m = mul(m, -1.0);
             }
-            clip(&f.pts, r[0], m)
+            let mut out = clip(&f.pts, r0, m);
+            // The chord r0-rn bounds the clipped piece: run the rail through the handles
+            // between them instead.
+            let mid = &r[1..r.len() - 1];
+            if !mid.is_empty() {
+                let near = |p: P3, q: P3| norm(sub(p, q)) <= 1e-9 * f.size();
+                let n = out.len();
+                for i in 0..n {
+                    let (p, q) = (out[i], out[(i + 1) % n]);
+                    let ins: Vec<P3> = if near(p, r0) && near(q, rn) {
+                        mid.to_vec()
+                    } else if near(p, rn) && near(q, r0) {
+                        mid.iter().rev().copied().collect()
+                    } else {
+                        continue;
+                    };
+                    let at = i + 1;
+                    out.splice(at..at, ins);
+                    break;
+                }
+            }
+            out
         };
-        let (ka, kb) = (keep(a, ra, a1), keep(b, rb, a2));
+        let (ka, kb) = (keep(a, &ra, e.a), keep(b, &rb, e.b));
         if ka.len() < 3 || kb.len() < 3 {
             return fail("the chamfer leaves nothing of a surface to keep");
         }
@@ -403,6 +497,32 @@ pub(super) fn chamfer(
         trimmed,
         rails: [ra, rb],
     })
+}
+
+/// A degree 1x1 NURBS face ruled between the polylines `ra` and `rb` (equal length, the
+/// v knots `ts`), as a `brep_data` recipe.
+fn ruled(ra: &[P3], rb: &[P3], ts: &[f64]) -> Value {
+    if ra.len() == 2 {
+        return bilinear(ra[0], rb[0], rb[1], ra[1]);
+    }
+    let n = ra.len();
+    let edge = |p: Vec<P3>, k: Vec<f64>| {
+        json!({"degree": 1, "weights": vec![1.0; p.len()], "poles": p,
+            "knots": k, "periodic": false})
+    };
+    json!({"kind": "brep_data", "data": {
+        "edges": [edge(vec![ra[0], rb[0]], vec![0.0, 1.0]),
+                  edge(rb.to_vec(), ts.to_vec()),
+                  edge(vec![ra[n - 1], rb[n - 1]], vec![0.0, 1.0]),
+                  edge(ra.to_vec(), ts.to_vec())],
+        "faces": [{
+            "surface": {"degree_u": 1, "degree_v": 1,
+                "poles": [ra, rb],
+                "weights": [vec![1.0; n], vec![1.0; n]],
+                "knots_u": [0.0, 1.0], "knots_v": ts},
+            "reversed": false,
+            "loops": [{"outer": true,
+                "trims": [[0, false], [1, false], [2, true], [3, true]]}]}]}})
 }
 
 /// The four corners of `f` (collinear boundary points dropped), or a named refusal.
@@ -495,15 +615,19 @@ pub(super) fn vertices(bytes: &[u8]) -> Result<Vec<P3>, String> {
 }
 
 /// VariableChamferSrf's exact build.
+/// `handles`: the distance handles `(t, d)` (see [`chamfer_at`]); None: `s.distances`.
 pub(super) fn built_chamfer(
     faces: [(String, Face, P3); 2],
     s: Sticky,
+    handles: Option<Vec<(f64, f64)>>,
     color: [u8; 4],
 ) -> Result<super::boolean_bg::Built, String> {
     let what = "VariableChamferSrf";
     let [(na, fa, pa), (nb, fb, pb)] = faces;
     let trim = s.chamfer_tj == TrimJoin::Trim;
-    let c = chamfer(what, &fa, pa, &fb, pb, s.distances, trim)?;
+    let handles = handles.unwrap_or_else(|| vec![(0.0, s.distances[0]), (1.0, s.distances[1])]);
+    let c = chamfer_at(what, &fa, pa, &fb, pb, &handles, trim)?;
+    let shown: Vec<f64> = handles.iter().map(|h| h.1).collect();
     let mut made = Vec::new();
     let mut remove = Vec::new();
     if let Some([ta, tb]) = c.trimmed {
@@ -519,7 +643,7 @@ pub(super) fn built_chamfer(
         extra: None,
         suffix: Some(format!(
             "{what}: 1 chamfer surface created (distances {}){}",
-            list(&s.distances),
+            list(&shown),
             if trim { ", both surfaces trimmed" } else { "" }
         )),
     })
@@ -578,9 +702,11 @@ pub(super) fn built_offset(
 }
 
 /// VariableFilletSrf's exact build in OCCT.
+/// `at`: each radius's place along the edge (the handles); None: evenly spaced.
 pub(super) fn built_fillet(
     inputs: [(String, crate::exact::Source, P3); 2],
     s: Sticky,
+    at: Option<Vec<f64>>,
     color: [u8; 4],
 ) -> Result<super::boolean_bg::Built, String> {
     let fail = |e: String| format!("{e}. Nothing was changed.");
@@ -592,8 +718,16 @@ pub(super) fn built_fillet(
         TrimJoin::Trim => (true, false),
         TrimJoin::Yes => (false, true),
     };
-    let parts = crate::exact::surface_fillet_variable(&a, &b, [pa, pb], &s.radii, trim, join)
-        .map_err(fail)?;
+    let parts = crate::exact::surface_fillet_variable(
+        &a,
+        &b,
+        [pa, pb],
+        &s.radii,
+        at.as_deref(),
+        trim,
+        join,
+    )
+    .map_err(fail)?;
     let made: Vec<Geometry> = parts
         .into_iter()
         .map(|p| Geometry::Solid(crate::exact::Source::Master(p)))
@@ -664,7 +798,8 @@ mod pure_tests {
             close(rb[0], [0., 0., 1.]) && close(rb[1], [0., 10., 2.]),
             "{rb:?}"
         );
-        // Picked near y = 10, the first distance goes there.
+        // Picked near y = 10, the first distance goes there (the rails run from the end
+        // nearer the first pick).
         let c = chamfer(
             "C",
             &floor(),
@@ -675,8 +810,27 @@ mod pure_tests {
             false,
         )
         .unwrap();
-        assert!(close(c.rails[0][0], [2., 0., 0.]) && close(c.rails[0][1], [1., 10., 0.]));
+        assert!(close(c.rails[0][0], [1., 10., 0.]) && close(c.rails[0][1], [2., 0., 0.]));
         assert!(c.trimmed.is_none());
+        // A handle added in the middle: the rail bends there (OURS: linear between).
+        let c2 = chamfer_at(
+            "C",
+            &floor(),
+            [5., 1., 0.],
+            &wall(),
+            [0., 1., 5.],
+            &[(0., 1.), (0.5, 3.), (1., 1.)],
+            true,
+        )
+        .unwrap();
+        assert!(close(c2.rails[0][1], [3., 5., 0.]) && close(c2.rails[1][1], [0., 5., 3.]));
+        let kept = c2.trimmed.as_ref().unwrap()[0]["loops"][0][0]["points"].clone();
+        let kept: Vec<P3> = serde_json::from_value(kept).unwrap();
+        assert!(kept.iter().any(|p| close(*p, [3., 5., 0.])), "{kept:?}");
+        assert_eq!(
+            c2.face["data"]["faces"][0]["surface"]["knots_v"],
+            json!([0., 0.5, 1.])
+        );
     }
 
     #[test]
@@ -788,7 +942,7 @@ mod app_tests {
         let n = undos(&a);
         typed(
             &mut a,
-            "VariableFilletSrf\nRadii=1,3\nTrimAndJoin=Trim\n5,1,0\n0,1,5\n",
+            "VariableFilletSrf\nRadii=1,3\nTrimAndJoin=Trim\n5,1,0\n0,1,5\n\n",
         );
         assert!(
             said(
@@ -830,7 +984,7 @@ mod app_tests {
         let n = undos(&a);
         typed(
             &mut a,
-            "VariableFilletSrf\nRadii=1,3\nTrimAndJoin=Yes\n5,1,0\n0,1,5\n",
+            "VariableFilletSrf\nRadii=1,3\nTrimAndJoin=Yes\n5,1,0\n0,1,5\n\n",
         );
         assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         assert_eq!(a.scene.doc.objects.len(), 1, "one polysurface");
@@ -859,7 +1013,10 @@ mod app_tests {
     fn variable_chamfer_distances_at_both_ends() {
         let mut a = setup();
         let n = undos(&a);
-        typed(&mut a, "VariableChamferSrf\nDistances=1,2\n5,1,0\n0,1,5\n");
+        typed(
+            &mut a,
+            "VariableChamferSrf\nDistances=1,2\n5,1,0\n0,1,5\n\n",
+        );
         assert!(
             said(&a, "VariableChamferSrf: 1 chamfer surface created (distances 1,2), both surfaces trimmed"),
             "{:?}",
@@ -915,7 +1072,7 @@ mod app_tests {
     fn variable_offset_corners_are_measured() {
         let mut a = setup();
         let n = undos(&a);
-        typed(&mut a, "VariableOffsetSrf\nDistances=1,1,2,2\n5,5,0\n");
+        typed(&mut a, "VariableOffsetSrf\nDistances=1,1,2,2\n5,5,0\n\n");
         assert!(
             said(
                 &a,
@@ -931,6 +1088,153 @@ mod app_tests {
         assert_eq!(k.iter().sum::<u64>(), 1, "one face: {k:?}");
         let v = vertices(&bytes(&objs[2].geometry)).unwrap();
         for p in [[0., 0., 1.], [10., 0., 1.], [10., 10., 2.], [0., 10., 2.]] {
+            assert!(v.iter().any(|q| norm(sub(*q, p)) < 1e-9), "{p:?} in {v:?}");
+        }
+    }
+
+    /// B38.36: after the picks the handles appear and nothing is built until Enter.
+    /// AddHandle a quarter along the edge, its value grip picked and typed 3: the exact
+    /// OCCT fillet takes radius 3 THERE (geometry_core FILLET_AT) -- the trimmed floor's
+    /// contact edge is 3 from the corner at y = 2.5 and 1 at both ends.
+    #[test]
+    fn variable_fillet_added_handle_sets_the_radius_where_it_is() {
+        let mut a = setup();
+        let n = undos(&a);
+        typed(
+            &mut a,
+            "VariableFilletSrf\nRadii=1,1\nTrimAndJoin=Trim\n5,1,0\n0,1,5\n",
+        );
+        assert!(
+            a.prompt()
+                .starts_with("Select handle to edit. Press Enter when done"),
+            "{}",
+            a.prompt()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "nothing built before Enter");
+        assert_eq!(undos(&a), n);
+        typed(&mut a, "AddHandle\n0,2.5,0\n");
+        assert!(a.prompt().contains("RemoveHandle"), "{}", a.prompt());
+        // The new handle's value grip: where the ball touches the floor, 1 from the edge.
+        typed(&mut a, "1,2.5,0\n");
+        assert!(a.prompt().starts_with("New radius <1>"), "{}", a.prompt());
+        typed(&mut a, "3\n\n");
+        assert!(
+            said(
+                &a,
+                "VariableFilletSrf: 1 fillet surface (radii 1,3,1) created, both surfaces trimmed"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let fb = bytes(&a.scene.doc.objects[0].geometry);
+        let gap = |x: f64, y: f64| {
+            let p = [x, y, 0.0];
+            let f = crate::exact::nearest_face_frame(&fb, p).unwrap().unwrap();
+            norm(sub(f[0], p))
+        };
+        assert!(
+            gap(2.97, 2.5) > 1e-3 && gap(3.03, 2.5) < 1e-9,
+            "{} {}",
+            gap(2.97, 2.5),
+            gap(3.03, 2.5)
+        );
+        let floor = vertices(&fb).unwrap();
+        let has = |p: P3| floor.iter().any(|q| norm(sub(*q, p)) < 1e-6);
+        assert!(has([1., 0., 0.]) && has([1., 10., 0.]), "{floor:?}");
+        let k = kinds(&a.scene.doc.objects[2].geometry);
+        assert_eq!(k[0], 0, "no PLANE faces in the fillet: {k:?}");
+    }
+
+    /// Dragging a chamfer handle's grip: the press picks it, the preview follows the
+    /// cursor (display only, the document untouched), the release sets it; Enter builds
+    /// the exact chamfer through the dragged distance.
+    #[test]
+    fn variable_chamfer_handle_drags_with_a_live_preview() {
+        let mut a = setup();
+        a.scene.active = 0;
+        typed(
+            &mut a,
+            "VariableChamferSrf\nDistances=1,1\nTrimAndJoin=No\n5,1,0\n0,1,5\n",
+        );
+        let cam = a.scene.views[a.scene.active].camera;
+        let (x0, y0) = crate::snap::project(&cam, [1., 0., 0.]).unwrap();
+        a.cursor(x0, y0);
+        a.sync();
+        let grip_shown = |a: &App, p: P3, active: bool| {
+            let (x, y) = crate::snap::project(&cam, p).unwrap();
+            a.hud.marks.points.iter().any(|(s, _, st)| {
+                (s.0 - x).abs() < 1.0
+                    && (s.1 - y).abs() < 1.0
+                    && (*st == narwhal_pure_core::pointdisplay::Style::ActivePoint as u32) == active
+            })
+        };
+        assert!(
+            grip_shown(&a, [1., 0., 0.], false),
+            "{:?}",
+            a.hud.marks.points
+        );
+        a.press_with(x0, y0, false, false);
+        assert!(a.prompt().starts_with("New distance <1>"), "{}", a.prompt());
+        let (x1, y1) = crate::snap::project(&cam, [2., 0., 0.]).unwrap();
+        a.cursor(x1, y1);
+        a.sync();
+        assert!(
+            grip_shown(&a, [2., 0., 0.], true),
+            "the dragged grip follows"
+        );
+        let rung = crate::snap::project(&cam, [0., 0., 2.]).unwrap();
+        assert!(
+            a.hud.marks.preview.iter().any(|s| s
+                .iter()
+                .any(|q| (q.0 - rung.0).abs() < 1.0 && (q.1 - rung.1).abs() < 1.0)),
+            "the preview rung reaches the wall at the dragged distance"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        a.release(x1, y1);
+        assert!(
+            a.prompt().starts_with("Select handle to edit"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "\n");
+        assert!(
+            said(
+                &a,
+                "VariableChamferSrf: 1 chamfer surface created (distances 2,1)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let v = vertices(&bytes(&a.scene.doc.objects[2].geometry)).unwrap();
+        for p in [[2., 0., 0.], [0., 0., 2.], [1., 10., 0.], [0., 10., 1.]] {
+            assert!(v.iter().any(|q| norm(sub(*q, p)) < 1e-6), "{p:?} in {v:?}");
+        }
+    }
+
+    /// LinkHandles scales every corner with the edited one; Flip offsets the other way.
+    #[test]
+    fn variable_offset_link_and_flip() {
+        let mut a = setup();
+        typed(
+            &mut a,
+            "VariableOffsetSrf\nDistances=1,1,2,2\n5,5,0\nLinkHandles=Yes\n0,0,1\n2\nFlip\n\n",
+        );
+        assert!(
+            said(
+                &a,
+                "VariableOffsetSrf: 1 surface created; corner offsets -2,-2,-4,-4"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let v = vertices(&bytes(&a.scene.doc.objects[2].geometry)).unwrap();
+        for p in [
+            [0., 0., -2.],
+            [10., 0., -2.],
+            [10., 10., -4.],
+            [0., 10., -4.],
+        ] {
             assert!(v.iter().any(|q| norm(sub(*q, p)) < 1e-9), "{p:?} in {v:?}");
         }
     }

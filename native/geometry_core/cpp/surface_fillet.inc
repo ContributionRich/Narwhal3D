@@ -89,9 +89,13 @@ struct FilletRun {
 // of an EVOLVING fillet (VariableFilletSrf, #1716) at evenly spaced points along the one
 // shared edge, the first at the end nearer the first pick (ChFi3d's radius law; the blend
 // stays exact to OCCT tolerance, never facets). A variable fillet over more than one
-// shared edge is refused (15).
+// shared edge is refused (15). `at` (nullable, count values, 0 first and 1 last, strictly
+// increasing): each radius's fraction of the edge's parameter range from the end nearer the
+// first pick (VariableFilletSrf handles moved or added along the edge, B38.36); null is
+// evenly spaced.
 FilletRun fillet_run(const TopoDS_Face& fa, const TopoDS_Face& fb, const double* picks,
-                     const double* radii, const std::size_t count) {
+                     const double* radii, const std::size_t count,
+                     const double* at = nullptr) {
   const double radius = radii[0];
   BRepAlgoAPI_BuilderAlgo fuse;
   TopTools_ListOfShape arguments;
@@ -130,7 +134,8 @@ FilletRun fillet_run(const TopoDS_Face& fa, const TopoDS_Face& fb, const double*
     const bool flipped = reversed;
     TColgp_Array1OfPnt2d law(1, static_cast<int>(count));
     for (std::size_t i = 0; i < count; ++i) {
-      const double u = static_cast<double>(i) / static_cast<double>(count - 1);
+      const double u =
+          at != nullptr ? at[i] : static_cast<double>(i) / static_cast<double>(count - 1);
       law(static_cast<int>(i) + 1) = gp_Pnt2d(flipped ? 1.0 - u : u, radii[i]);
     }
     if (flipped) {  // the law's parameters must increase
@@ -372,7 +377,7 @@ std::int32_t surface_fillet_run(
     const std::uint8_t* a, std::size_t a_length, const std::uint8_t* b, std::size_t b_length,
     const double* picks, const double* radii, std::size_t count, std::uint32_t flags,
     std::uint32_t format, std::uint8_t* output, std::size_t capacity, std::size_t* required,
-    std::int32_t* reason) noexcept {
+    std::int32_t* reason, const double* at = nullptr) noexcept {
   if (a == nullptr || a_length == 0 || b == nullptr || b_length == 0 || picks == nullptr ||
       required == nullptr || reason == nullptr || radii == nullptr || count == 0 ||
       (capacity != 0 && output == nullptr))
@@ -396,7 +401,7 @@ std::int32_t surface_fillet_run(
     FilletRun run;
     bool sew = false;
     if (!extend) {
-      run = fillet_run(fa, fb, picks, radii, count);
+      run = fillet_run(fa, fb, picks, radii, count, at);
     } else {
       // Both inputs enlarged within their own surfaces, so each crosses the other fully
       // and the ball rolls past both ends; the blend is then cut to the span of the
@@ -423,7 +428,7 @@ std::int32_t surface_fillet_run(
         if (faces.Extent() != 1) throw SurfaceFilletRefusal{13};
         return TopoDS::Face(faces(1));
       };
-      run = fillet_run(clipped(fa), clipped(fb), picks, radii, count);
+      run = fillet_run(clipped(fa), clipped(fb), picks, radii, count, at);
       std::vector<Coverage> ca, cb;
       double la = 0.0, lb = 0.0;
       for (const auto& e : run.spine) {
@@ -492,7 +497,16 @@ extern "C" std::int32_t narwhal_occt_adapter_surface_fillet_variable(
     const double* picks, const double* radii, std::size_t count, std::uint32_t flags,
     std::uint32_t format, std::uint8_t* output, std::size_t capacity, std::size_t* required,
     std::int32_t* reason) noexcept {
-  if (count < 2) return kInvalidArgument;
+  if (count < 2 || radii == nullptr) return kInvalidArgument;
+  // flags bit 8 (FILLET_AT): `radii` holds `count` positions along the edge, then the
+  // `count` radii (see fillet_run's `at`).
+  if ((flags & 8u) != 0) {
+    if (radii[0] != 0.0 || radii[count - 1] != 1.0) return kInvalidArgument;
+    for (std::size_t i = 1; i < count; ++i)
+      if (!(radii[i] > radii[i - 1])) return kInvalidArgument;
+    return surface_fillet_run(a, a_length, b, b_length, picks, radii + count, count,
+                              flags & ~8u, format, output, capacity, required, reason, radii);
+  }
   return surface_fillet_run(a, a_length, b, b_length, picks, radii, count, flags, format,
                             output, capacity, required, reason);
 }
