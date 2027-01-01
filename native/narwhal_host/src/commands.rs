@@ -636,6 +636,26 @@ impl Runner {
         a.session.array_polar_pivot_wanted()
     }
 
+    /// Pipe's chosen rails while the first radius is asked: the host says whether every
+    /// one is closed (reference help: a closed curve takes one radius).
+    pub fn pipe_rails_wanted(&self) -> Option<Vec<String>> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        let st = a.session.pipe_state().ok()?;
+        (st.role == narwhal_command_core::pipe::Role::Start && !st.names.is_empty())
+            .then_some(st.names)
+    }
+
+    /// Reports whether every selected Pipe rail is closed; the prompt is refreshed.
+    pub fn set_pipe_closed_rail(&mut self, closed: bool) {
+        if let Some(a) = self.active.as_mut() {
+            a.session.set_pipe_closed_rail(closed);
+            a.prompt = a.session.current_prompt();
+        }
+    }
+
     /// Reports the selection's bounding-box centre for `ArrayPolar Rotate=No`.
     pub fn set_array_polar_pivot(&mut self, pivot: [f64; 3]) {
         if let Some(a) = self.active.as_mut() {

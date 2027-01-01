@@ -40,6 +40,8 @@ pub(super) enum Kind {
     Boolean2Objects,
     HatchBase,
     Balloon,
+    Block,
+    ExplodeBlock,
 }
 
 /// A running annotation command.
@@ -75,6 +77,8 @@ pub(super) struct Pending {
     delete: bool,
     /// Text: the next typed answer is the text height (after the `Height` option).
     height_ask: bool,
+    /// ExplodeBlock: GroupOutput (reference help) groups the resulting objects.
+    group_output: bool,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -94,6 +98,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("Boolean2Objects", Kind::Boolean2Objects),
     ("HatchBase", Kind::HatchBase),
     ("Balloon", Kind::Balloon),
+    ("Block", Kind::Block),
+    ("ExplodeBlock", Kind::ExplodeBlock),
 ];
 
 fn quiet() -> Changed {
@@ -126,6 +132,94 @@ fn ends(c: &NurbsCurve) -> (P3, P3) {
         ]
     };
     (p(0), p(c.cvs.len() - 4))
+}
+
+/// Whether a NURBS curve is a straight line: every control point lies on the segment
+/// between its end points (so the curve is exactly that segment, whatever its degree).
+fn is_line(c: &NurbsCurve) -> bool {
+    let (a, b) = ends(c);
+    let u = sub(b, a);
+    let uu = dot(u, u);
+    if uu < 1e-24 || c.cvs.len() < 8 {
+        return false;
+    }
+    let tol = 1e-9 * uu.sqrt().max(1.0);
+    c.cvs.chunks_exact(4).all(|q| {
+        if q[3].abs() < 1e-300 {
+            return false;
+        }
+        let p = [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+        let w = sub(p, a);
+        let t = dot(w, u) / uu;
+        let x = cross(w, u);
+        (-1e-9..=1.0 + 1e-9).contains(&t) && dot(x, x).sqrt() / uu.sqrt() <= tol
+    })
+}
+
+/// Whether two lines lie in one plane (intersecting or parallel), not skew.
+fn coplanar((a, b): (P3, P3), (c, d): (P3, P3)) -> bool {
+    let (u, v, w) = (sub(b, a), sub(d, c), sub(c, a));
+    let n = cross(u, v);
+    let nl = dot(n, n).sqrt();
+    if nl < 1e-12 * dot(u, u).sqrt().max(1.0) * dot(v, v).sqrt().max(1.0) {
+        return true;
+    }
+    (dot(w, n) / nl).abs() <= 1e-9 * dot(w, w).sqrt().max(1.0)
+}
+
+fn block_ids(names: &[String]) -> Vec<narwhal_host_document::Id> {
+    names
+        .iter()
+        .filter_map(|s| narwhal_host_document::Id::parse_uuid(s))
+        .collect()
+}
+
+/// Reference help (ExplodeBlock): "reduces blocks into component objects (including any
+/// nested blocks)". Each instance is exploded, and every instance that comes out of it
+/// again, until none is left; GroupOutput puts the results in one new group. Returns how
+/// many objects resulted. Runs inside ONE transaction (one Undo).
+fn explode_nested(
+    tx: &mut narwhal_host_document::Transaction<'_>,
+    ids: &[narwhal_host_document::Id],
+    group: bool,
+) -> narwhal_host_document::Result<usize> {
+    let is_instance = |tx: &narwhal_host_document::Transaction<'_>, id| {
+        tx.document()
+            .object(id)
+            .is_some_and(|o| o.geometry.instance.is_some())
+    };
+    let mut todo: Vec<_> = ids.to_vec();
+    let mut out = Vec::new();
+    while let Some(id) = todo.pop() {
+        for m in tx.explode(id)? {
+            if is_instance(tx, m) {
+                todo.push(m);
+            } else {
+                out.push(m);
+            }
+        }
+    }
+    if group && !out.is_empty() {
+        let taken: std::collections::HashSet<String> = tx
+            .document()
+            .groups()
+            .iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let name = (1..)
+            .map(|n| format!("Group{n:02}"))
+            .find(|n| !taken.contains(&n.to_lowercase()))
+            .expect("unbounded");
+        let g = tx.add_group(&name)?;
+        for id in &out {
+            if let Some(o) = tx.document().object(*id) {
+                let mut o = o.clone();
+                o.attributes.groups.push(g);
+                tx.replace_object(o)?;
+            }
+        }
+    }
+    Ok(out.len())
 }
 
 /// Where two (infinite) lines in a plane meet.
@@ -175,7 +269,25 @@ impl App {
             // OURS: DeleteInput=Yes.
             delete: true,
             height_ask: false,
+            group_output: false,
         });
+        // Block / ExplodeBlock: the preselection answers the first prompt.
+        if matches!(kind, Kind::Block | Kind::ExplodeBlock) {
+            let ids: Vec<String> = self
+                .selection_names()
+                .into_iter()
+                .filter(|n| self.block_pick_ok(kind, n))
+                .collect();
+            let p = self.annotating.as_mut().expect("set");
+            if !ids.is_empty() {
+                p.value = Some(String::new());
+            }
+            p.objects = ids;
+            self.scene.selected.clear();
+            if kind == Kind::ExplodeBlock && !p.objects.is_empty() {
+                return Some(self.annotation_finish(None));
+            }
+        }
         // A preselected object answers DimArea's first prompt.
         if matches!(kind, Kind::DimArea | Kind::DimVolume) {
             if let [id] = self.selected_ids()[..] {
@@ -312,6 +424,7 @@ impl App {
             return;
         }
         let text = match (p.kind, p.text) {
+            (Kind::Block, true) => "Block definition name:",
             (_, true) => "Text:",
             (Kind::Text, _) if p.height_ask => {
                 let t = format!("Text height <{}>:", self.text_height);
@@ -395,6 +508,20 @@ impl App {
             // DERIVED (help: "changes the starting point of the selected hatch objects").
             (Kind::HatchBase, _) if p.value.is_none() => "Select hatches. Press Enter when done:",
             (Kind::HatchBase, _) => "Base point:",
+            // Reference help (Block): select the objects, pick a base point, type a name.
+            (Kind::Block, _) if p.value.is_none() => {
+                "Select objects to define block. Press Enter when done:"
+            }
+            (Kind::Block, _) => "Block base point:",
+            (Kind::ExplodeBlock, _) => {
+                let t = format!(
+                    "Select blocks to explode. Press Enter when done ( AllBlocks  GroupOutput={} ):",
+                    if p.group_output { "Yes" } else { "No" }
+                );
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
             (Kind::DimOrdinate, _) if p.base_pick => "Base point:",
             (Kind::DimOrdinate, _) if n == 0 => match p.datum {
                 OrdinateDatumMode::Auto => {
@@ -412,6 +539,102 @@ impl App {
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
+    }
+
+    /// Block takes any document object; ExplodeBlock only block instances.
+    fn block_pick_ok(&self, kind: Kind, name: &str) -> bool {
+        let Some(a) = self.history.authority.as_ref() else {
+            return false;
+        };
+        let Some(o) = narwhal_host_document::Id::parse_uuid(name).and_then(|id| a.doc.object(id))
+        else {
+            return false;
+        };
+        kind != Kind::ExplodeBlock || o.geometry.instance.is_some()
+    }
+
+    fn block_toggle(&mut self, s: String) {
+        let p = self.annotating.as_mut().expect("running");
+        match p.objects.iter().position(|o| *o == s) {
+            Some(k) => {
+                p.objects.remove(k);
+            }
+            None => p.objects.push(s),
+        }
+        let n = p.objects.len();
+        self.hud.cmd.message(format!("{n} object(s) picked"));
+        self.ask_annotation();
+    }
+
+    /// Block / ExplodeBlock object step: Enter ends it, a typed object name (or id)
+    /// toggles it, ExplodeBlock's AllBlocks and GroupOutput options.
+    fn block_objects_input(&mut self, line: &str) -> Changed {
+        let t = line.trim();
+        let p = self.annotating.as_mut().expect("running");
+        let kind = p.kind;
+        if t.is_empty() {
+            if p.objects.is_empty() {
+                return self.annotation_cancel();
+            }
+            p.value = Some(String::new());
+            if kind == Kind::ExplodeBlock {
+                return self.annotation_finish(None);
+            }
+            self.ask_annotation();
+            return quiet();
+        }
+        if kind == Kind::ExplodeBlock {
+            let low = t.to_ascii_lowercase().replace(' ', "");
+            if low == "allblocks" {
+                let all: Vec<String> = self
+                    .history
+                    .authority
+                    .as_ref()
+                    .map(|a| {
+                        a.doc
+                            .objects()
+                            .filter(|o| o.geometry.instance.is_some())
+                            .map(|o| o.id.to_uuid_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if all.is_empty() {
+                    return self.finish_annotation_edit(Err(
+                        "ExplodeBlock: there are no block instances".into(),
+                    ));
+                }
+                let p = self.annotating.as_mut().expect("running");
+                p.objects = all;
+                p.value = Some(String::new());
+                return self.annotation_finish(None);
+            }
+            if let Some(v) = low
+                .strip_prefix("groupoutput")
+                .map(|v| v.trim_start_matches('='))
+            {
+                let p = self.annotating.as_mut().expect("running");
+                p.group_output = match v {
+                    "" => !p.group_output,
+                    "yes" | "y" | "true" => true,
+                    "no" | "n" | "false" => false,
+                    _ => p.group_output,
+                };
+                self.ask_annotation();
+                return quiet();
+            }
+        }
+        let found = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == t || o.id_string().eq_ignore_ascii_case(t))
+            .map(|o| o.id_string());
+        match found {
+            Some(s) if self.block_pick_ok(kind, &s) => self.block_toggle(s),
+            _ => self.hud.cmd.message(format!("Unknown answer \"{t}\"")),
+        }
+        quiet()
     }
 
     /// HatchBase: those of `ids` that are hatches, as id strings.
@@ -473,6 +696,25 @@ impl App {
                 }
                 Some(Err(e)) => self.hud.cmd.message(e),
                 None => self.hud.cmd.message("Select a solid".to_string()),
+            }
+            return quiet();
+        }
+        if let Some(kind) = self
+            .annotating
+            .as_ref()
+            .filter(|p| matches!(p.kind, Kind::Block | Kind::ExplodeBlock) && p.value.is_none())
+            .map(|p| p.kind)
+        {
+            let id = self
+                .pick_object(x, y)
+                .and_then(|k| self.scene.doc.objects.get(k as usize))
+                .map(|o| o.id_string());
+            match id {
+                Some(s) if self.block_pick_ok(kind, &s) => self.block_toggle(s),
+                _ if kind == Kind::ExplodeBlock => {
+                    self.hud.cmd.message("Select a block instance".to_string())
+                }
+                _ => self.hud.cmd.message("Select an object".to_string()),
             }
             return quiet();
         }
@@ -538,7 +780,8 @@ impl App {
                 Some(c) => {
                     self.annotating.as_mut().expect("running").curves.push(c);
                     if let Err(e) = self.resolve_annotation_target() {
-                        self.annotating.as_mut().expect("running").curves.clear();
+                        // Only the refused pick is dropped (DimAngle keeps its first line).
+                        self.annotating.as_mut().expect("running").curves.pop();
                         self.hud.cmd.message(e);
                     }
                     self.ask_annotation();
@@ -562,6 +805,8 @@ impl App {
             || wants_curve
             || p.kind == Kind::Boolean2Objects
             || (p.kind == Kind::HatchBase && p.value.is_none())
+            || (p.kind == Kind::Block && p.value.is_none())
+            || p.kind == Kind::ExplodeBlock
         {
             return quiet();
         }
@@ -634,6 +879,11 @@ impl App {
             Kind::Dim | Kind::DimAligned | Kind::DimRotated => n == 3,
             Kind::DimOrdinate => n == 2,
             Kind::HatchBase => true,
+            // Block: the base point, then the name.
+            Kind::Block => {
+                p.text = true;
+                false
+            }
             _ => true,
         };
         if done {
@@ -893,6 +1143,9 @@ impl App {
                 return quiet();
             }
         }
+        if matches!(p.kind, Kind::Block | Kind::ExplodeBlock) && p.value.is_none() {
+            return self.block_objects_input(line);
+        }
         if p.kind == Kind::HatchBase && p.value.is_none() && line.trim().is_empty() {
             if p.objects.is_empty() {
                 return self.annotation_cancel();
@@ -1049,6 +1302,35 @@ impl App {
                 }
                 Kind::Paraboloid => Err("Paraboloid builds when its end is picked".into()),
                 Kind::Boolean2Objects => Err("Boolean2Objects builds when accepted".into()),
+                Kind::Block => {
+                    let name = text.unwrap_or_default().trim().to_string();
+                    if a.doc
+                        .blocks()
+                        .iter()
+                        .any(|b| b.name.eq_ignore_ascii_case(&name))
+                    {
+                        // Reference help: "re-use the same block name" redefines it.
+                        return Err(format!(
+                            "Block: redefining the existing block \"{name}\" is not implemented yet. Nothing changed."
+                        ));
+                    }
+                    let ids = block_ids(&p.objects);
+                    let n = ids.len();
+                    a.step("Block", |tx| tx.create_block(&name, pts[0], &ids))
+                        .map(|_| format!("Block: defined \"{name}\" from {n} object(s)"))
+                        .map_err(|e| format!("Block: {e}. Nothing changed."))
+                }
+                Kind::ExplodeBlock => {
+                    let ids = block_ids(&p.objects);
+                    let group = p.group_output;
+                    a.step("ExplodeBlock", |tx| {
+                        explode_nested(tx, &ids, group).map(|n| (ids.len(), n))
+                    })
+                    .map(|(i, n)| {
+                        format!("ExplodeBlock: exploded {i} block instance(s) into {n} object(s)")
+                    })
+                    .map_err(|e| format!("ExplodeBlock: {e}. Nothing changed."))
+                }
                 Kind::HatchBase => {
                     let ids: Vec<narwhal_host_document::Id> = p
                         .objects
@@ -1162,6 +1444,24 @@ impl App {
             return Ok(());
         }
         let (v, u) = match p.kind {
+            Kind::DimAngle => {
+                // Reference help (DimAngle): the dimension is between two LINES. A curve
+                // that is not a straight line is refused by name rather than measured as
+                // its chord, and two lines that do not lie in one plane (skew) have no
+                // vertex, so they are refused too.
+                let Some(c) = p.curves.last() else {
+                    return Ok(());
+                };
+                if !is_line(c) {
+                    return Err("refused: the curve is not a line".into());
+                }
+                if let [c1, c2] = &p.curves[..] {
+                    if !coplanar(ends(c1), ends(c2)) {
+                        return Err("refused: the lines are skew (not in one plane)".into());
+                    }
+                }
+                return Ok(());
+            }
             Kind::DimCurveLength => {
                 let Some(c) = p.curves.first() else {
                     return Ok(());
@@ -2014,6 +2314,139 @@ mod tests {
             a.hud.cmd.transcript()
         );
         assert!((i.measurement - 3.0).abs() < 1e-12, "{}", i.measurement);
+    }
+
+    /// DimAngle takes two LINES: a degree-3 curve is refused by name (never read as its
+    /// chord) and the first prompt repeats; two skew lines are refused by name; neither
+    /// makes anything. A line of a higher degree (collinear CVs) still measures.
+    #[test]
+    fn dimangle_refuses_curves_and_skew_lines() {
+        let mut a = app();
+        let click = |a: &mut App, p: P3| {
+            let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+            a.click(x, y);
+        };
+        typed(&mut a, "Curve\n0,0,0\n3,2,0\n6,-1,0\n9,3,0\n\n");
+        let k = a.scene.doc.objects.len() - 1;
+        let Some(Geometry::Curve(c)) = a.scene.doc.objects.get(k).map(|o| o.geometry.clone())
+        else {
+            panic!()
+        };
+        assert!(!is_line(&c));
+        typed(&mut a, "DimAngle\n");
+        click(&mut a, [0.0, 0.0, 0.0]);
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("not a line"), "{t}");
+        assert_eq!(last(&a), "Select first line:");
+        a.annotation_cancel();
+        // Skew lines picked in turn: the second is refused, the first stays picked.
+        typed(&mut a, "Line\n20,0,0\n25,0,0\n");
+        typed(&mut a, "Line\n20,0,3\n20,5,3\n");
+        let n = undos(&a);
+        typed(&mut a, "DimAngle\n");
+        click(&mut a, [24.0, 0.0, 0.0]);
+        assert_eq!(last(&a), "Select second line:");
+        click(&mut a, [20.0, 4.0, 3.0]);
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("skew"), "{t}");
+        assert_eq!(last(&a), "Select second line:");
+        a.annotation_cancel();
+        assert_eq!(undos(&a), n);
+        // Skew lines: (0,0,0)-(5,0,0) and (0,0,3)-(0,5,3).
+        assert!(!coplanar(
+            ([0.0; 3], [5.0, 0.0, 0.0]),
+            ([0.0, 0.0, 3.0], [0.0, 5.0, 3.0])
+        ));
+        assert!(coplanar(
+            ([0.0; 3], [5.0, 0.0, 0.0]),
+            ([0.0, 0.0, 0.0], [0.0, 5.0, 0.0])
+        ));
+        let line = |order: usize, a: P3, b: P3| {
+            let pts: Vec<P3> = (0..order)
+                .map(|i| {
+                    let t = i as f64 / (order - 1) as f64;
+                    [0, 1, 2].map(|j| a[j] + (b[j] - a[j]) * t)
+                })
+                .collect();
+            NurbsCurve {
+                order,
+                knots: [vec![0.0; order - 1], vec![1.0; order - 1]].concat(),
+                cvs: pts.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+                rational: false,
+            }
+        };
+        assert!(is_line(&line(4, [1.0, 2.0, 3.0], [4.0, -1.0, 7.0])));
+        let mut bent = line(4, [0.0; 3], [9.0, 0.0, 0.0]);
+        bent.cvs[5] = 1e-3;
+        assert!(!is_line(&bent));
+    }
+
+    /// Reference help (Block): select objects, pick a base point, type a name -- the
+    /// objects become ONE instance of the new definition, in ONE Undo step. ExplodeBlock
+    /// (reference help: "including any nested blocks") leaves no instance at all.
+    #[test]
+    fn block_and_explode_block() {
+        let instances = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            d.objects()
+                .filter(|o| o.attributes.mode == 0 && o.geometry.instance.is_some())
+                .count()
+        };
+        let live = |a: &App| a.scene.doc.objects.len();
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        let n = undos(&a);
+        a.scene.selected = vec![0];
+        typed(&mut a, "Block\n");
+        assert_eq!(last(&a), "Block base point:");
+        typed(&mut a, "0,0,0\n");
+        assert_eq!(last(&a), "Block definition name:");
+        typed(&mut a, "A\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(instances(&a), 1, "{:?}", a.hud.cmd.transcript());
+        let blocks = a.history.authority.as_ref().unwrap().doc.blocks().to_vec();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].name, "A");
+        // The same name again is refused by name (redefinition not implemented yet).
+        typed(&mut a, "Line\n0,1,0\n5,1,0\n");
+        let k = live(&a) as u32 - 1;
+        a.scene.selected = vec![k];
+        let n2 = undos(&a);
+        typed(&mut a, "Block\n0,0,0\nA\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert_eq!(undos(&a), n2);
+        typed(&mut a, "Undo\nUndo\n");
+        assert_eq!(instances(&a), 0);
+        assert_eq!(live(&a), 1, "the line is back");
+        // Nested: the line in A, A's instance in B; ExplodeBlock leaves no instance.
+        a.scene.selected = vec![0];
+        typed(&mut a, "Block\n0,0,0\nA\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Block\n1,0,0\nB\n");
+        assert_eq!(instances(&a), 1);
+        let n = undos(&a);
+        typed(&mut a, "ExplodeBlock\nGroupOutput=Yes\nAllBlocks\n");
+        assert_eq!(instances(&a), 0, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(undos(&a), n + 1);
+        assert!(matches!(
+            a.scene.doc.objects.last().map(|o| &o.geometry),
+            Some(Geometry::Curve(_))
+        ));
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(d.groups().len(), 1, "GroupOutput");
+        // A non-block pick is refused.
+        typed(&mut a, "ExplodeBlock\n");
+        let (x, y) = crate::snap::project(a.scene.camera(), [2.0, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l == "Select a block instance"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     /// DimCurveLength: a preselected circle r=1 is measured exactly (2 pi, not a sampled

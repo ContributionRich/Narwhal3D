@@ -34,6 +34,9 @@ pub const CURVE_SINGLE_SURFACE: u32 = 256;
 /// polysurface or solid exactly itself, so Split (Curve mode) and Trim plan it instead of
 /// refusing it. A host without an exact splitter never sets it and keeps the refusal.
 pub const CURVE_HOST_SPLITS_EXACT: u32 = 512;
+/// `NC_CURVE_PICKED_NEAR_END`: the curve was picked nearer its end than its start
+/// (reference help, Divide: "Click the curve to start measuring from the other end").
+pub const CURVE_PICKED_NEAR_END: u32 = 1024;
 const KNOWN_FLAGS: u32 = CURVE_CLOSED
     | CURVE_NOT_A_CURVE
     | CURVE_NO_NURBS
@@ -43,7 +46,8 @@ const KNOWN_FLAGS: u32 = CURVE_CLOSED
     | CURVE_SEGMENT_START
     | CURVE_SEGMENT_END
     | CURVE_SINGLE_SURFACE
-    | CURVE_HOST_SPLITS_EXACT;
+    | CURVE_HOST_SPLITS_EXACT
+    | CURVE_PICKED_NEAR_END;
 
 /// Highest accepted degree (openNURBS order 32).
 pub const MAX_DEGREE: u32 = 31;
@@ -200,5 +204,19 @@ impl CurveData {
 
     pub fn closed(&self) -> bool {
         self.flags & CURVE_CLOSED != 0
+    }
+
+    pub fn picked_near_end(&self) -> bool {
+        self.flags & CURVE_PICKED_NEAR_END != 0
+    }
+
+    /// The same curve with its direction reversed (`t -> t0 + t1 - t`), exactly.
+    pub fn reversed(&self) -> Self {
+        let mut out = self.clone();
+        if let (Some(&a), Some(&b)) = (self.knots.first(), self.knots.last()) {
+            out.knots = self.knots.iter().rev().map(|k| a + b - k).collect();
+        }
+        out.cvs = self.cvs.chunks_exact(4).rev().flatten().copied().collect();
+        out
     }
 }

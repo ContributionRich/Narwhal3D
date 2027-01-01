@@ -700,6 +700,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Drafting", "", "textmask", "Text Mask"),
     ("Dimension", "", "hatchscale", "Hatch Scale"),
     ("Dimension", "", "hatchbase", "Hatch Base Point"),
+    ("Edit", "Blocks", "block", "Create Block Definition"),
+    ("Edit", "Blocks", "explodeblock", "Explode Block"),
     ("Dimension", "", "dimvolume", "Volume Dimension"),
     ("Drafting", "", "balloon", "Balloon"),
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),

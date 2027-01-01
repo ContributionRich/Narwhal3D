@@ -173,6 +173,8 @@ edit +Line1 Line2;Intersect
 edit +Circle1;Hatch;
 edit +Circle1;Hatch; >> +*;HatchScale;2
 edit +Circle1;Hatch; >> +*;HatchBase;1,1,0
+edit +Line1;Block;0,0,0;B1
+edit +Line1;Block;0,0,0;B1 >> +*;ExplodeBlock
 edit Text;1,1,0;abc >> +*;ScaleTextHeight;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc

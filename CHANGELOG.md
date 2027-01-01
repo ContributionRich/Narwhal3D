@@ -12,6 +12,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **UnrollSrf:** new `KeepProperties` option; with Yes the flat result keeps the original's name, colour and other properties, not only its layer.
 - **Picture:** new `1to1` option; one picked corner places the image at its true size from the resolution (DPI) saved in the PNG or JPEG file (72 DPI when the file has none).
 - **UnrollSrf:** a second step now takes curves and points lying on the surface and carries them exactly onto the flat result (any curve on a plane; rings and rulings on a cylinder or cone; text dots not implemented yet), and Explode=No keeps faces joined where they were joined, as one flat polysurface.
+- **Block** and **ExplodeBlock** now run in the app: Block turns the selected objects into one instance of a new named block (base point, then name; one Undo step; reusing a name says redefinition is not implemented yet). ExplodeBlock breaks instances down to their objects, nested blocks included, with AllBlocks and GroupOutput.
+- **DimAngle:** a curve that is not a straight line is refused by name instead of being measured as its chord, and two lines that do not lie in one plane are refused as skew.
+- **Pipe:** on a closed rail it asks for one radius and goes straight to the radius stations, instead of asking for a start and an end radius.
+- **Divide:** Length and EqualChordLength measure from the end of the curve you clicked nearest; DeleteRemainder then drops the short piece at the other end.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.
