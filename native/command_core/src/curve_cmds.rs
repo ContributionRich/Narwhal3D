@@ -82,6 +82,9 @@ pub struct CurveRequest {
     /// `CurveThroughPolyline` ran its SubCrv picker: `names` is the one source curve
     /// and `points` the raw start/end picks the host projects, trims and fits.
     pub subcrv: bool,
+    /// Conic `SubCrv`: the raw start and end pick of the part of the curve `names[0]`
+    /// that Tangent or Perpendicular follows, in place of any curve at the pick.
+    pub conic_part: Option<[[f64; 3]; 2]>,
 }
 
 impl CurveRequest {
@@ -295,6 +298,10 @@ pub struct CurveState {
     pub constraint: Option<(String, u8)>,
     /// CurveThroughPolyline's SubCrv picker was entered (`subcrv_enter`).
     pub subcrv: bool,
+    /// Conic's SubCrv picker runs: the points placed before it.
+    picking: Option<Vec<Arg>>,
+    /// Conic's chosen part: the curve's name, then the start and end picks.
+    part: Option<(String, [[f64; 3]; 2])>,
     /// `Curve`'s last accepted Degree (a refused value restores it).
     pub degree: f64,
 }
@@ -307,6 +314,8 @@ impl Default for CurveState {
             apex_first: false,
             constraint: None,
             subcrv: false,
+            picking: None,
+            part: None,
             degree: 3.0,
         }
     }
@@ -323,20 +332,27 @@ impl Default for CurveState {
 /// a document edit (DeleteInput stays the user's choice).
 pub(crate) fn subcrv_enter(state: &mut CurveState, protocol: &mut Protocol) -> Step {
     state.subcrv = true;
+    enter_picker(protocol, None);
+    Step::stay(None)
+}
+
+/// The SubCrv picker's steps, and `after`, the step it returns to.
+fn enter_picker(protocol: &mut Protocol, after: Option<(String, StepKind)>) {
     // The pre-selection is NOT carried into `args`: at the picker's Objects step an
     // empty Enter still accepts it (MEASURED in VM: the pre-selected curve is accepted
     // by Enter at "Select curve to temporarily shorten:").
     protocol.args.clear();
     protocol.step_index = 0;
-    protocol.set_steps(vec![
+    let mut steps = vec![
         (
             "Select curve to temporarily shorten:".into(),
             StepKind::Objects,
         ),
         ("Start of curve:".into(), StepKind::Point),
         ("End of curve:".into(), StepKind::Point),
-    ]);
-    Step::stay(None)
+    ];
+    steps.extend(after);
+    protocol.set_steps(steps);
 }
 
 fn points(protocol: &Protocol) -> Vec<[f64; 3]> {
@@ -372,6 +388,17 @@ pub const CURVE_MAX_DEGREE: f64 = 11.0;
 
 fn curve_flag(protocol: &Protocol, name: &str) -> bool {
     matches!(protocol.option_value(name), Some(Value::Bool(true)))
+}
+
+/// Conic's options at the current step: SubCrv only where it can be used (OURS), at the
+/// pick on the curve, and nothing while its picker runs.
+pub fn conic_prompt(state: &CurveState, protocol: &Protocol) -> String {
+    let shown: &[usize] = match state.at_curve_pick(protocol) {
+        _ if state.picking.is_some() => &[],
+        true => &[0, 1, 2, 3],
+        false => &[0, 1, 2],
+    };
+    protocol.prompt_with_base_and_options(None, Some(shown))
 }
 
 /// MEASURED `ConicCmd.RHO_PROMPT`.
@@ -428,8 +455,57 @@ fn catenary_final_step(mode: &str) -> (String, StepKind) {
 }
 
 impl CurveState {
+    /// Conic: the next point is the one on the curve of Tangent or Perpendicular.
+    fn at_curve_pick(&self, protocol: &Protocol) -> bool {
+        let end = self.constraint.as_ref().map(|(_, end)| usize::from(*end));
+        self.picking.is_none() && end == Some(protocol.args.len())
+    }
+
     /// Catenary / Conic: fixed steps with the Python `_enter_default`s and mode switches.
     pub fn feed_fixed(
+        &mut self,
+        c: CommandId,
+        protocol: &mut Protocol,
+        input: Input,
+        ctx: &Context,
+    ) -> Result<Step, Error> {
+        let step = self.feed_steps(c, protocol, input, ctx)?;
+        Ok(self.picked(protocol).unwrap_or(step))
+    }
+
+    /// Conic's SubCrv picker after an answer: a bad one is asked for again, and after the
+    /// last one the command goes on where it was.
+    fn picked(&mut self, protocol: &mut Protocol) -> Option<Step> {
+        self.picking.as_ref()?;
+        let names = names_at(protocol, 0);
+        let picks = points(protocol);
+        if !protocol.args.is_empty() && names.len() != 1 {
+            protocol.args.clear();
+            protocol.step_index = 0;
+            return Some(Step::stay(Some(
+                "Conic: select one curve for SubCrv".into(),
+            )));
+        }
+        let [start, end] = picks[..] else {
+            return None;
+        };
+        if start == end {
+            protocol.args.pop();
+            protocol.step_index -= 1;
+            let same = "Conic: the part starts and ends at the same point; pick another end";
+            return Some(Step::stay(Some(same.into())));
+        }
+        self.part = Some((names[0].clone(), [start, end]));
+        protocol.args = self.picking.take().unwrap_or_default();
+        protocol.step_index = protocol.args.len();
+        let (name, end) = self.constraint.as_ref()?;
+        protocol.set_steps(conic_constraint_steps(name, *end == 0));
+        let which = if *end == 0 { "start" } else { "end" };
+        let next = format!("Conic: pick {which} on that part of the curve ({name})");
+        Some(Step::stay(Some(next)))
+    }
+
+    fn feed_steps(
         &mut self,
         c: CommandId,
         protocol: &mut Protocol,
@@ -535,6 +611,23 @@ impl CurveState {
                 } else {
                     format!("Conic: pick end on curve ({name}), apex, then curvature point or rho")
                 }
+            }
+            // The shared part-of-a-curve picker (#38). OURS: it shortens the curve that
+            // Tangent or Perpendicular follows, the only curve Conic takes.
+            "SubCrv" if self.picking.is_some() || self.at_curve_pick(protocol) => {
+                let before = self.picking.take();
+                self.picking = Some(before.unwrap_or_else(|| protocol.args.clone()));
+                let after = protocol.steps().last().cloned();
+                enter_picker(protocol, after);
+                return Step::stay(None);
+            }
+            "SubCrv" if self.constraint.is_some() => {
+                "Conic: SubCrv must be chosen before the point on the curve is placed".to_string()
+            }
+            "SubCrv" => {
+                "Conic: SubCrv takes a part of the curve for Tangent or Perpendicular; choose one \
+                 of these first"
+                    .to_string()
             }
             other => format!("Conic: {other} is not implemented yet"),
         };
@@ -710,6 +803,7 @@ pub fn payload(
         conic_constraint_end: state.constraint.as_ref().map_or(0, |(_, end)| *end),
         plane_normal: cplane_z,
         subcrv: false,
+        conic_part: None,
     };
     if c == CommandId::CurveThroughSrfControlPt {
         // MEASURED `CurveThroughSrfControlPtCmd.execute`.
@@ -737,6 +831,10 @@ pub fn payload(
             _ => None,
         }) {
             r.value = v;
+        }
+        if let (CommandId::Conic, Some((name, part))) = (c, &state.part) {
+            r.names = vec![name.clone()];
+            r.conic_part = Some(*part);
         }
         if c == CommandId::Conic && state.apex_first && r.points.len() >= 3 {
             // Start, apex, end -> start, end, apex.

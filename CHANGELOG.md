@@ -131,6 +131,11 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Rotate and Rotate3D:** `UseLastCenter` and `UseLastAxis` take the center or axis of the last rotation, and Rotate3D `SurfaceNormal` turns objects about the normal of a surface at a picked point (#61).
 - **Fix:** Mirror `Object` mirrors across the plane of the picked planar surface or face, typed or clicked, and refuses a curved one. Move `Normal` moves along the picked surface's normal. Both used the construction plane's normal before (#61).
 
+## Unreleased
+
+- **Patch:** picking curves or surface edges that lie exactly on each other no longer ends the program; each counts once.
+- **Conic SubCrv (native host, #38):** after `Tangent` or `Perpendicular`, `SubCrv` picks a curve and the start and end of a part of it; the conic then follows only that part, also where other curves cross it. The curve itself is only read and the conic stays one exact rational quadratic.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

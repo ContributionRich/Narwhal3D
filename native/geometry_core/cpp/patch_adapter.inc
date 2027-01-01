@@ -10,6 +10,7 @@
 #include <math_Gauss.hxx>
 #include <math_Matrix.hxx>
 #include <math_Vector.hxx>
+#include <Extrema_ExtPC.hxx>
 #include <GeomPlate_BuildPlateSurface.hxx>
 #include <GeomPlate_CurveConstraint.hxx>
 #include <GeomPlate_MakeApprox.hxx>
@@ -96,6 +97,28 @@ struct PatchInput {
   TopoDS_Edge edge;     // the 3D input (a curve's edge or a naked edge)
   TopoDS_Face support;  // non-null for a naked edge
 };
+
+// Whether two input edges run along the same curve, in either direction, within `tolerance`.
+bool patch_same_edge(const TopoDS_Edge& a, const TopoDS_Edge& b, const double tolerance) {
+  const BRepAdaptor_Curve ca(a), cb(b);
+  const double a0 = ca.FirstParameter(), a1 = ca.LastParameter();
+  const double b0 = cb.FirstParameter(), b1 = cb.LastParameter();
+  const auto on = [&](const gp_Pnt& p, const gp_Pnt& q) { return p.Distance(q) <= tolerance; };
+  const bool same = on(ca.Value(a0), cb.Value(b0)) && on(ca.Value(a1), cb.Value(b1));
+  const bool turned = on(ca.Value(a0), cb.Value(b1)) && on(ca.Value(a1), cb.Value(b0));
+  if (!same && !turned) return false;
+  const int n = 16;
+  for (int i = 1; i < n; ++i) {
+    const gp_Pnt p = ca.Value(a0 + (a1 - a0) * i / n);
+    const Extrema_ExtPC near(p, cb, b0, b1);
+    double best = std::numeric_limits<double>::infinity();
+    if (near.IsDone()) {
+      for (int k = 1; k <= near.NbExt(); ++k) best = std::min(best, near.SquareDistance(k));
+    }
+    if (!(best <= tolerance * tolerance)) return false;
+  }
+  return true;
+}
 
 // Max distance from `n` samples of `edge` to `surface`.
 double patch_curve_deviation(const TopoDS_Edge& edge, const Handle(Geom_Surface)& surface,
@@ -215,6 +238,16 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
         inputs.push_back({e, TopoDS::Face(map.FindFromIndex(i).First())});
       }
     }
+    // An input that lies on an earlier one asks for nothing new, and the plate solver fails
+    // on such a pair or reads through a null pointer: each curve is given to it once.
+    std::vector<PatchInput> once;
+    for (const PatchInput& in : inputs) {
+      const auto same = [&](const PatchInput& o) {
+        return patch_same_edge(in.edge, o.edge, Precision::Confusion());
+      };
+      if (std::none_of(once.begin(), once.end(), same)) once.push_back(in);
+    }
+    inputs.swap(once);
     if (inputs.empty() && point_count < 3) throw SurfaceRefusal{};
     const int npt = static_cast<int>(std::max<std::uint32_t>(30, 4 * std::max(spans_u, spans_v)));
     GeomPlate_BuildPlateSurface plate(3, npt, 3, 1e-5, tolerance, 0.01, 0.1, false);

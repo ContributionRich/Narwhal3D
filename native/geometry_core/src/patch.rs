@@ -218,6 +218,42 @@ mod tests {
         })
     }
 
+    /// Curves that lie on each other ended the program inside the plate solver. Each is
+    /// one constraint now, in either direction, and an arc is not the line under it.
+    #[test]
+    fn an_input_picked_twice_counts_once() {
+        let once = patch(saddle().to_string().as_bytes()).unwrap();
+        let mut v = saddle();
+        let mut curves = v["curves"].as_array().unwrap().clone();
+        curves.push(curves[0].clone());
+        curves.push(line([10., 10., 10.], [10., 0., 0.]));
+        v["curves"] = json!(curves);
+        let twice = patch(v.to_string().as_bytes()).unwrap();
+        assert_eq!(twice, once);
+        assert_eq!((twice.1[5], twice.1[7]), (1.0, 5.0), "{:?}", twice.1);
+
+        let corner = [
+            line([-9., 0., -7.], [-5., 0., -7.]),
+            line([-9., 0., -9.], [-9., 0., -7.]),
+        ];
+        let [a, b] = &corner;
+        let four = json!({"curves": [a, b, a, b], "trim": true, "tol": 1e-2});
+        let (_, r) = patch(four.to_string().as_bytes()).unwrap();
+        assert_eq!(r[7], 2.0, "{r:?}");
+        let same = json!({"curves": [a, a], "tol": 1e-2});
+        assert!(
+            patch(same.to_string().as_bytes()).is_err(),
+            "one line has no plane"
+        );
+
+        // An arc over the line, with the same ends.
+        let bow = json!({"ctype": "arc", "center": [5., 0., 0.], "normal": [0., -1., 0.],
+            "xaxis": [1., 0., 0.], "radius": 5.0, "start": 0.0, "end": std::f64::consts::PI});
+        let two = json!({"curves": [line([0., 0., 0.], [10., 0., 0.]), bow], "tol": 1e-2});
+        let (_, r) = patch(two.to_string().as_bytes()).unwrap();
+        assert_eq!(r[7], 2.0, "{r:?}");
+    }
+
     #[test]
     fn a_saddle_patch_meets_its_boundary_and_point_and_is_trimmed() {
         let (bytes, r) = patch(saddle().to_string().as_bytes()).unwrap();
