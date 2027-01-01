@@ -1253,6 +1253,7 @@ impl App {
         self.place_hole_run(solid, (curve, base), face, points)
     }
 
+    /// Typed text at a SplitRefitSurface, FixedLengthCrvEdit or Splop step (options are
     /// taken before): an object's name, a point, a radius, or Enter.
     fn feat_step_input(&mut self, name: &'static str, ask: Ask, word: &str) -> Changed {
         if word.is_empty() {
