@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Patch (native host):** select boundary curves, adjacent surfaces, interior curves and points in one selection and Patch fills them with one smooth energy-minimised NURBS surface, live-previewed while the command is open. Two rails, a 3–5 curve loop or one closed rail (periodic) form the boundary; edges lying on a selected face take G0–G3 continuity (per-edge `EdgeNContinuity`, or the global `Continuity`), interior curves and points are hard constraints, and `QuadSided`, `AutoFit`, `Tension`, `FitTolerance` and `Quality` (Auto/High/Max) control the solve. The created line reports the achieved maximum deviation, and a rational edge (circle, arc) is refit as a polynomial edge with its deviation reported, never silently. One Undo step; the inputs are kept.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

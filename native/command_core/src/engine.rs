@@ -206,6 +206,10 @@ pub enum CommandId {
     MatchSrf = 216,
     /// #1382: solids cut by a curve swept through them.
     WireCut = 217,
+    /// A smooth patch surface from selected boundary curves and adjacent
+    /// surfaces, with optional interior curves and points (HOST_ONLY, no
+    /// catalog row): the native host solves and builds it.
+    Patch = 103,
 }
 
 impl CommandId {
@@ -318,6 +322,7 @@ impl CommandId {
             215 => Some(Self::BlendSrf),
             216 => Some(Self::MatchSrf),
             217 => Some(Self::WireCut),
+            103 => Some(Self::Patch),
             _ => None,
         }
     }
@@ -1102,7 +1107,8 @@ impl CommandId {
             | Self::Slab
             | Self::BlendSrf
             | Self::MatchSrf
-            | Self::WireCut) => surface_cmds::descriptor(c),
+            | Self::WireCut
+            | Self::Patch) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1439,7 +1445,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (81, "unassigned"),
     (82, "unassigned"),
     (83, "unassigned"),
-    (103, "parallel command worker range"),
     (104, "parallel command worker range"),
     (105, "parallel command worker range"),
     (106, "parallel command worker range"),
@@ -1651,7 +1656,6 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (97, "parallel command worker range"),
     (98, "parallel command worker range"),
     (99, "parallel command worker range"),
-    (102, "parallel command worker range"),
     (103, "parallel command worker range"),
     (104, "parallel command worker range"),
     (105, "parallel command worker range"),
@@ -2117,6 +2121,11 @@ pub enum EffectKind {
     /// WireCut (#1382): `nc_session_effect_names` gives the solids, then the cutting curve;
     /// rows as the surface rows. APPLIED text = the created display names.
     WireCut = 217,
+    /// Patch: names = every selected object (boundary curves, adjacent
+    /// surfaces, interior curves and points, classified by the host);
+    /// settings travel on the `surface_cmds::SurfaceRequest::patch` field.
+    /// Rust-level only like the other surface kinds.
+    CreatePatch = 102,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3036,6 +3045,12 @@ impl Session {
 
     pub fn protocol(&self) -> &Protocol {
         &self.protocol
+    }
+
+    /// Mutable protocol access for host panels that edit the running
+    /// session's options directly (the Patch toolbox).
+    pub fn protocol_mut(&mut self) -> &mut Protocol {
+        &mut self.protocol
     }
 
     /// Every MODE option in effect, by option name: the protocol's last mode switch
@@ -4131,7 +4146,8 @@ impl Session {
                         | CommandId::Slab
                         | CommandId::BlendSrf
                         | CommandId::MatchSrf
-                        | CommandId::WireCut),
+                        | CommandId::WireCut
+                        | CommandId::Patch),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -7144,6 +7160,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Sweep1) {
             let step = next.surface.feed_sweep(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Patch) {
+            let step = next.surface.feed_patch(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::SrfPt) {

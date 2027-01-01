@@ -79,7 +79,6 @@ pub(super) enum HostCmd {
     VariableChamferSrf,
     VariableOffsetSrf,
     NetworkSrf,
-    Patch,
     /// DupFaceBorder, UntrimAll, UntrimHoles, MergeAllCoplanarFaces (`facecmds`).
     FaceEdit(super::exactcmds::Kind),
     ExtrudeCrvAlongCrv,
@@ -112,7 +111,6 @@ impl HostCmd {
             HostCmd::VariableChamferSrf => "VariableChamferSrf",
             HostCmd::VariableOffsetSrf => "VariableOffsetSrf",
             HostCmd::NetworkSrf => "NetworkSrf",
-            HostCmd::Patch => "Patch",
             HostCmd::FaceEdit(k) => k.name(),
             HostCmd::ExtrudeCrvAlongCrv => "ExtrudeCrvAlongCrv",
             HostCmd::Paraboloid => "Paraboloid",
@@ -649,7 +647,6 @@ impl App {
             | HostCmd::VariableChamferSrf
             | HostCmd::VariableOffsetSrf
             | HostCmd::NetworkSrf
-            | HostCmd::Patch
             | HostCmd::ExtrudeCrvAlongCrv => self.shapec_finish(msg),
             HostCmd::Contour | HostCmd::Section => self.exc_finish(msg),
             HostCmd::MergeEdge | HostCmd::JoinEdge | HostCmd::EdgeContinuity => {
@@ -691,7 +688,6 @@ impl App {
                 | HostCmd::VariableChamferSrf
                 | HostCmd::VariableOffsetSrf
                 | HostCmd::NetworkSrf
-                | HostCmd::Patch
                 | HostCmd::ExtrudeCrvAlongCrv,
                 Ok(Outcome::Effect((built, prepared, display))),
             ) => self.shapec_hole_publish(Ok(built), prepared, Some(display)),
@@ -712,7 +708,6 @@ impl App {
                 | HostCmd::VariableChamferSrf
                 | HostCmd::VariableOffsetSrf
                 | HostCmd::NetworkSrf
-                | HostCmd::Patch
                 | HostCmd::ExtrudeCrvAlongCrv,
                 Err(e),
             ) => self.shapec_hole_publish(Err(e), Vec::new(), None),

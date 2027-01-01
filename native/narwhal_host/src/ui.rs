@@ -505,6 +505,8 @@ pub enum Click {
     Choose(usize),
     /// A row of the Properties picker.
     Prop(usize),
+    /// A Patch toolbox control (see [`PatchControl`]).
+    Patch(PatchControl),
     /// A status-bar pane that opens a menu (ui.py `bpy.ops.wm.call_menu`): its Blender
     /// menu name (`NARWHAL_MT_status_units`, `NARWHAL_MT_status_tolerance`).
     StatusMenu(String),
@@ -515,6 +517,333 @@ pub type PropPopup = ([f64; 2], Vec<(String, Option<[u8; 3]>)>);
 
 /// An open Osnap popup: its top-left and its rows.
 pub type OsnapPopup = ([f64; 2], Vec<(String, bool)>);
+
+/// One Patch toolbox control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchControl {
+    /// Continuity segment: `edge` None = global, Some(i) = Edge(i+1);
+    /// `value` 255 = Auto, otherwise G0..G3 as 0..3.
+    Continuity { edge: Option<usize>, value: u8 },
+    /// A Yes/No toggle option by name.
+    Toggle(&'static str),
+    /// Quality segment: 0 Auto, 1 High, 2 Max.
+    Quality(usize),
+    /// Tension stepper (-1/+1 in 0.1 steps).
+    Tension(i32),
+    /// Fit-tolerance stepper (-1: /10, +1: x10).
+    FitTolerance(i32),
+    /// Degree stepper for axis 0 (U) or 1 (V).
+    Degree { axis: usize, step: i32 },
+    /// Spans stepper for axis 0 (U) or 1 (V).
+    Spans { axis: usize, step: i32 },
+    /// Create the patch (Enter).
+    Create,
+    /// Cancel the command (Esc).
+    Cancel,
+}
+
+/// The open Patch toolbox: a non-modal floating panel mirroring the running
+/// Patch session's options. The host rewrites it from the session protocol
+/// whenever the options change; clicks write back through the same options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatchPopup {
+    /// Top-left in window pixels (clamped into the viewport at layout).
+    pub at: [f64; 2],
+    pub continuity_all: u8,
+    pub per_edge: [u8; 4],
+    pub quad_sided: bool,
+    pub auto_fit: bool,
+    pub satisfy: bool,
+    pub quality: usize,
+    pub tension: f64,
+    pub fit_tolerance: f64,
+    pub degree: [usize; 2],
+    pub spans: [usize; 2],
+}
+
+/// One hit rect of the Patch toolbox with its label and on-state.
+pub struct PatchHit {
+    pub control: PatchControl,
+    pub rect: [f64; 4],
+    pub label: String,
+    pub selected: bool,
+    pub primary: bool,
+}
+
+pub const PATCH_W: f64 = 332.0;
+const PATCH_PAD: f64 = 12.0;
+const PATCH_TITLE_H: f64 = 34.0;
+const PATCH_ROW_H: f64 = 28.0;
+const PATCH_BTN_H: f64 = 21.0;
+const PATCH_ROWS: f64 = 15.0;
+
+impl PatchPopup {
+    fn height(&self) -> f64 {
+        PATCH_PAD * 2.0 + PATCH_TITLE_H + PATCH_ROWS * PATCH_ROW_H + PATCH_BTN_H + 10.0
+    }
+
+    /// The panel rect, its button hits and its row labels (text + top-left),
+    /// clamped inside `viewport` ([x, y, w, h] window pixels).
+    pub fn layout(&self, viewport: [f64; 4]) -> ([f64; 4], Vec<PatchHit>, Vec<(String, [f64; 2])>) {
+        let w = PATCH_W.min(viewport[2]);
+        let h = self.height().min(viewport[3]);
+        let x = self.at[0].clamp(
+            viewport[0],
+            (viewport[0] + viewport[2] - w).max(viewport[0]),
+        );
+        let y = self.at[1].clamp(
+            viewport[1],
+            (viewport[1] + viewport[3] - h).max(viewport[1]),
+        );
+        let panel = [x, y, w, h];
+        let mut hits: Vec<PatchHit> = Vec::new();
+        let mut labels: Vec<(String, [f64; 2])> = Vec::new();
+        labels.push(("Patch".into(), [x + PATCH_PAD, y + PATCH_PAD + 3.0]));
+        let label_x = x + PATCH_PAD;
+        let ctl_x = label_x + 122.0;
+        let row_y = |r: f64| y + PATCH_PAD + PATCH_TITLE_H + r * PATCH_ROW_H;
+        let btn = |row: f64| row_y(row) + (PATCH_ROW_H - PATCH_BTN_H) / 2.0;
+        let seg = |hits: &mut Vec<PatchHit>,
+                   row: f64,
+                   bx: f64,
+                   bw: f64,
+                   opts: &[(PatchControl, &str, bool)]| {
+            for (i, (c, label, sel)) in opts.iter().enumerate() {
+                hits.push(PatchHit {
+                    control: *c,
+                    rect: [bx + i as f64 * (bw + 4.0), btn(row), bw, PATCH_BTN_H],
+                    label: (*label).into(),
+                    selected: *sel,
+                    primary: false,
+                });
+            }
+        };
+        // Continuity (global) and per-edge rows.
+        labels.push(("Continuity".into(), [label_x, btn(0.0) + 3.0]));
+        seg(
+            &mut hits,
+            0.0,
+            ctl_x,
+            42.0,
+            &[
+                (
+                    PatchControl::Continuity {
+                        edge: None,
+                        value: 0,
+                    },
+                    "G0",
+                    self.continuity_all == 0,
+                ),
+                (
+                    PatchControl::Continuity {
+                        edge: None,
+                        value: 1,
+                    },
+                    "G1",
+                    self.continuity_all == 1,
+                ),
+                (
+                    PatchControl::Continuity {
+                        edge: None,
+                        value: 2,
+                    },
+                    "G2",
+                    self.continuity_all == 2,
+                ),
+                (
+                    PatchControl::Continuity {
+                        edge: None,
+                        value: 3,
+                    },
+                    "G3",
+                    self.continuity_all == 3,
+                ),
+            ],
+        );
+        for e in 0..4 {
+            let r = 1.0 + e as f64;
+            labels.push((
+                format!("Edge {} continuity", e + 1),
+                [label_x, btn(r) + 3.0],
+            ));
+            seg(
+                &mut hits,
+                r,
+                ctl_x,
+                36.0,
+                &[
+                    (
+                        PatchControl::Continuity {
+                            edge: Some(e),
+                            value: 255,
+                        },
+                        "Auto",
+                        self.per_edge[e] == 255,
+                    ),
+                    (
+                        PatchControl::Continuity {
+                            edge: Some(e),
+                            value: 0,
+                        },
+                        "G0",
+                        self.per_edge[e] == 0,
+                    ),
+                    (
+                        PatchControl::Continuity {
+                            edge: Some(e),
+                            value: 1,
+                        },
+                        "G1",
+                        self.per_edge[e] == 1,
+                    ),
+                    (
+                        PatchControl::Continuity {
+                            edge: Some(e),
+                            value: 2,
+                        },
+                        "G2",
+                        self.per_edge[e] == 2,
+                    ),
+                    (
+                        PatchControl::Continuity {
+                            edge: Some(e),
+                            value: 3,
+                        },
+                        "G3",
+                        self.per_edge[e] == 3,
+                    ),
+                ],
+            );
+        }
+        // Toggle rows.
+        let toggles: [(&str, &str, bool); 3] = [
+            ("Quad sided", "QuadSided", self.quad_sided),
+            ("Auto fit", "AutoFit", self.auto_fit),
+            ("Satisfy tolerances", "SatisfyTolerances", self.satisfy),
+        ];
+        for (i, (label, name, on)) in toggles.iter().enumerate() {
+            let r = 5.0 + i as f64;
+            labels.push(((*label).into(), [label_x, btn(r) + 3.0]));
+            hits.push(PatchHit {
+                control: PatchControl::Toggle(name),
+                rect: [ctl_x, btn(r), 64.0, PATCH_BTN_H],
+                label: if *on { "Yes".into() } else { "No".into() },
+                selected: *on,
+                primary: false,
+            });
+        }
+        // Quality segmented.
+        labels.push(("Quality".into(), [label_x, btn(8.0) + 3.0]));
+        seg(
+            &mut hits,
+            8.0,
+            ctl_x,
+            58.0,
+            &[
+                (PatchControl::Quality(0), "Auto", self.quality == 0),
+                (PatchControl::Quality(1), "High", self.quality == 1),
+                (PatchControl::Quality(2), "Max", self.quality == 2),
+            ],
+        );
+        // Steppers: [-] value [+].
+        let stepper = |hits: &mut Vec<PatchHit>,
+                       labels: &mut Vec<(String, [f64; 2])>,
+                       row: f64,
+                       label: &str,
+                       value: String,
+                       minus: PatchControl,
+                       plus: PatchControl| {
+            labels.push((label.into(), [label_x, btn(row) + 3.0]));
+            hits.push(PatchHit {
+                control: minus,
+                rect: [ctl_x, btn(row), 26.0, PATCH_BTN_H],
+                label: "-".into(),
+                selected: false,
+                primary: false,
+            });
+            hits.push(PatchHit {
+                control: if matches!(minus, PatchControl::Tension(_)) {
+                    PatchControl::Tension(0)
+                } else if matches!(minus, PatchControl::FitTolerance(_)) {
+                    PatchControl::FitTolerance(0)
+                } else if matches!(minus, PatchControl::Degree { .. }) {
+                    PatchControl::Degree { axis: 0, step: 0 }
+                } else {
+                    PatchControl::Spans { axis: 0, step: 0 }
+                },
+                rect: [ctl_x + 30.0, btn(row), 76.0, PATCH_BTN_H],
+                label: value,
+                selected: false,
+                primary: false,
+            });
+            hits.push(PatchHit {
+                control: plus,
+                rect: [ctl_x + 110.0, btn(row), 26.0, PATCH_BTN_H],
+                label: "+".into(),
+                selected: false,
+                primary: false,
+            });
+        };
+        let tol = narwhal_pure_core::coords_message::py_format_g(self.fit_tolerance.max(1e-12));
+        stepper(
+            &mut hits,
+            &mut labels,
+            9.0,
+            "Tension",
+            format!("{:.1}", self.tension),
+            PatchControl::Tension(-1),
+            PatchControl::Tension(1),
+        );
+        stepper(
+            &mut hits,
+            &mut labels,
+            10.0,
+            "Fit tolerance",
+            tol,
+            PatchControl::FitTolerance(-1),
+            PatchControl::FitTolerance(1),
+        );
+        for axis in 0..2 {
+            let nm = if axis == 0 { "Degree U" } else { "Degree V" };
+            stepper(
+                &mut hits,
+                &mut labels,
+                11.0 + axis as f64,
+                nm,
+                self.degree[axis].to_string(),
+                PatchControl::Degree { axis, step: -1 },
+                PatchControl::Degree { axis, step: 1 },
+            );
+            let nm = if axis == 0 { "Spans U" } else { "Spans V" };
+            stepper(
+                &mut hits,
+                &mut labels,
+                13.0 + axis as f64,
+                nm,
+                self.spans[axis].to_string(),
+                PatchControl::Spans { axis, step: -1 },
+                PatchControl::Spans { axis, step: 1 },
+            );
+        }
+        // Create / Cancel buttons at the panel foot.
+        let by = y + h - PATCH_PAD - PATCH_BTN_H;
+        hits.push(PatchHit {
+            control: PatchControl::Cancel,
+            rect: [x + w - PATCH_PAD - 176.0, by, 84.0, PATCH_BTN_H],
+            label: "Cancel".into(),
+            selected: false,
+            primary: false,
+        });
+        hits.push(PatchHit {
+            control: PatchControl::Create,
+            rect: [x + w - PATCH_PAD - 92.0, by, 92.0, PATCH_BTN_H],
+            label: "Create".into(),
+            selected: true,
+            primary: true,
+        });
+        (panel, hits, labels)
+    }
+}
 
 /// The Osnap popup's rows: every mode, then Disable, Project and SnapToLocked, each
 /// with its on/off state (MEASURED names: the Osnap control and help).
@@ -941,6 +1270,9 @@ pub struct HostUi {
     pub win_h: f64,
     /// The open Properties picker: its top-left and rows (label, optional swatch).
     pub prop_popup: Option<PropPopup>,
+    /// The open Patch toolbox panel (non-modal; viewport clicks outside it
+    /// still pick while the Patch command runs).
+    pub patch_popup: Option<PatchPopup>,
     /// The open modal dialog, over everything (see `app::dialogs`).
     pub dialog: Option<narwhal_host_chrome::Dialog>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
@@ -1224,6 +1556,7 @@ impl HostUi {
             menu_tip_since: None,
             win_h: 0.0,
             prop_popup: None,
+            patch_popup: None,
             title_widths: Default::default(),
             dialog: None,
             sel_rect: None,
@@ -1919,6 +2252,20 @@ impl HostUi {
             if inside(card) {
                 return Click::Band;
             }
+        }
+        if let Some(p) = &self.patch_popup {
+            let v = self.bands(width, height).viewport;
+            let (panel, hits, _) = p.layout(v);
+            let inside = |r: [f64; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+            for hit in &hits {
+                if inside(hit.rect) {
+                    return Click::Patch(hit.control);
+                }
+            }
+            if inside(panel) {
+                return Click::Band;
+            }
+            // Outside the panel the viewport keeps picking (non-modal).
         }
         if let Some((at, rows)) = self.prop_popup.take() {
             for k in 0..rows.len() {
@@ -3116,6 +3463,56 @@ impl HostUi {
                     0,
                     token("CONSOLE_INPUT"),
                     label.as_bytes(),
+                )?;
+            }
+        }
+        // The Patch toolbox panel (non-modal; the viewport stays usable).
+        if let Some(p) = &self.patch_popup {
+            let v = self.bands(width, height).viewport;
+            let (panel, hits, labels) = p.layout(v);
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            l.rect(r(panel), token("CONSOLE_BG"))?;
+            // Border: four 2px strips.
+            let [px, py, pw, ph] = panel;
+            for q in [
+                [px, py, pw, 2.0],
+                [px, py + ph - 2.0, pw, 2.0],
+                [px, py, 2.0, ph],
+                [px + pw - 2.0, py, 2.0, ph],
+            ] {
+                l.rect(r(q), token("CONSOLE_BORDER"))?;
+            }
+            for (label, at) in &labels {
+                l.text(
+                    at[0],
+                    h - (at[1] + FONT_PX * 0.85),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    label.as_bytes(),
+                )?;
+            }
+            for hit in &hits {
+                let q = hit.rect;
+                let fill = if hit.selected || hit.primary {
+                    token("ACCENT")
+                } else {
+                    token("CONSOLE_BORDER")
+                };
+                l.rect(r(q), fill)?;
+                let ink = if hit.selected || hit.primary {
+                    token("CONSOLE_INPUT")
+                } else {
+                    token("CONSOLE_TEXT")
+                };
+                let tx = q[0] + (q[2] - measure(&hit.label, FONT_PX)) / 2.0;
+                l.text(
+                    tx,
+                    h - (q[1] + q[3] / 2.0 + FONT_PX * 0.38),
+                    FONT_PX,
+                    0,
+                    ink,
+                    hit.label.as_bytes(),
                 )?;
             }
         }

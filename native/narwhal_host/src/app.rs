@@ -46,6 +46,7 @@ mod edit_text;
 mod effects_curves;
 mod effects_move_parts;
 mod effects_surfaces;
+pub use effects_surfaces::doc_surface as patch_photo_surface;
 mod effects_sweeps;
 mod extend_srf;
 mod extract;
@@ -135,7 +136,6 @@ mod objcmds;
 mod offset_on_srf;
 mod orient_cam;
 mod parts;
-mod patch;
 mod pick_constraint;
 mod picture;
 mod place_cmds;
@@ -1004,6 +1004,7 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             narwhal_command_core::engine::CommandId::OffsetNormal,
             "OffsetNormal",
         ),
+        (narwhal_command_core::engine::CommandId::Patch, "Patch"),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -4868,6 +4869,7 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        self.refresh_patch_popup();
         self.sync_pick_highlight();
         self.showdir_refresh();
         self.show_edges_refresh();
@@ -6504,6 +6506,9 @@ impl App {
             self.hud.cmd.set_last(n);
             let c = self.log(step);
             changed.geometry |= c.geometry;
+            if n == "Patch" {
+                self.open_patch_popup();
+            }
             return changed;
         }
         if let Some(c) = self.select_command(line) {
@@ -9701,6 +9706,7 @@ impl App {
                 self.hud.pressed_option = None;
                 self.prompt_option_clicked(&tok)
             }
+            Click::Patch(c) => return self.patch_popup_click(c),
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
             Click::StatusMenu(name) => return self.status_menu(&name, [x, y]),

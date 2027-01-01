@@ -635,6 +635,7 @@ impl ExtrudeState {
             picks: Vec::new(),
             boundary: None,
             cplane_z,
+            patch: None,
         })))
     }
 

@@ -255,6 +255,315 @@ fn planar_regions(curves: &[&NurbsCurve], n: P3) -> Vec<Vec<usize>> {
     faces
 }
 
+// ---------------------------------------------------------------------------
+// Patch (`patch_core` solver): boundary/interior classification, neighbour
+// matching and the exact surface the solver returns. The solver produces a
+// polynomial tensor-product patch and refuses rational boundary edges, so a
+// rational edge is refit as a polynomial B-spline here and the refit
+// deviation is reported in the result line -- never silently approximated.
+
+type Pv = patch_core::math::Vec3;
+
+fn pv(p: P3) -> Pv {
+    Pv::new(p[0], p[1], p[2])
+}
+
+/// One selected curve, carried by selection index so the dialog's
+/// per-edge continuity settings keep their meaning.
+struct PatchCand {
+    sel: usize,
+    name: String,
+    /// The solver's curve (polynomial after any refit).
+    curve: patch_core::nurbs::NurbsCurve,
+    /// The document curve exactly as selected (the created face's boundary).
+    doc: NurbsCurve,
+    /// Max deviation of the refit from the exact curve (0 when already polynomial).
+    refit_dev: f64,
+}
+
+/// A classified Patch problem: the solver spec plus what the commit needs.
+pub struct PatchBuilt {
+    pub spec: patch_core::spec::PatchSpec,
+    pub boundary_docs: Vec<NurbsCurve>,
+    pub refit_dev: f64,
+    pub solid_selected: bool,
+    pub color: [u8; 4],
+}
+
+/// The document stores knot vectors trimmed by one knot at each end
+/// (`count + order - 2` values, see `document::Reader`); the solver wants
+/// the full vector. A full-length vector passes through unchanged (the
+/// host's own created geometries use the trimmed form, test seeds the full).
+fn full_knots(stored: &[f64], count: usize, order: usize, what: &str) -> Result<Vec<f64>, String> {
+    if stored.len() == count + order {
+        return Ok(stored.to_vec());
+    }
+    if stored.len() + 2 == count + order && !stored.is_empty() {
+        let mut v = Vec::with_capacity(stored.len() + 2);
+        v.push(stored[0]);
+        v.extend_from_slice(stored);
+        v.push(*stored.last().expect("non-empty"));
+        return Ok(v);
+    }
+    Err(format!("Patch: {what} has inconsistent knot data"))
+}
+
+/// The document form of a full knot vector: trimmed by one knot at each end.
+fn stored_knots(full: &[f64]) -> Vec<f64> {
+    if full.len() >= 2 {
+        full[1..full.len() - 1].to_vec()
+    } else {
+        full.to_vec()
+    }
+}
+
+fn doc_curve(c: &NurbsCurve, name: &str) -> Result<patch_core::nurbs::NurbsCurve, String> {
+    if c.order < 2 {
+        return Err(format!("Patch: {name} has no usable curve form"));
+    }
+    let degree = c.order - 1;
+    let mut control = Vec::new();
+    let mut weights = Vec::new();
+    for h in c.cvs.chunks_exact(4) {
+        if h[3] == 0.0 || !h.iter().all(|v| v.is_finite()) {
+            return Err(format!("Patch: {name} has a degenerate control point"));
+        }
+        control.push(Pv::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+        weights.push(h[3]);
+    }
+    let knots = full_knots(&c.knots, control.len(), c.order, name)?;
+    Ok(patch_core::nurbs::NurbsCurve {
+        degree,
+        knots,
+        control,
+        weights,
+    })
+}
+
+/// Converts a document surface to the solver's surface (also used by the
+/// Patch screenshot example).
+pub fn doc_surface(
+    s: &crate::document::NurbsSurface,
+) -> Result<patch_core::nurbs::NurbsSurface, String> {
+    if s.order[0] < 2 || s.order[1] < 2 || s.count[0] == 0 || s.count[1] == 0 {
+        return Err("Patch: a neighbouring face has no usable surface form".into());
+    }
+    let (nu, nv) = (s.count[0], s.count[1]);
+    if s.cvs.len() < nu * nv * 4 {
+        return Err("Patch: a neighbouring face has inconsistent surface data".into());
+    }
+    let mut control = Vec::with_capacity(nu);
+    let mut weights = Vec::with_capacity(nu);
+    for i in 0..nu {
+        let mut row = Vec::with_capacity(nv);
+        let mut wrow = Vec::with_capacity(nv);
+        for j in 0..nv {
+            let h = &s.cvs[(i * nv + j) * 4..(i * nv + j) * 4 + 4];
+            if h[3] == 0.0 || !h.iter().all(|v| v.is_finite()) {
+                return Err("Patch: a neighbouring face has a degenerate control point".into());
+            }
+            row.push(Pv::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+            wrow.push(h[3]);
+        }
+        control.push(row);
+        weights.push(wrow);
+    }
+    Ok(patch_core::nurbs::NurbsSurface {
+        degree_u: s.order[0] - 1,
+        degree_v: s.order[1] - 1,
+        knots_u: full_knots(&s.knots[0], nu, s.order[0], "a neighbouring face")?,
+        knots_v: full_knots(&s.knots[1], nv, s.order[1], "a neighbouring face")?,
+        control,
+        weights,
+    })
+}
+
+fn host_surface(s: &patch_core::nurbs::NurbsSurface) -> crate::document::NurbsSurface {
+    let (nu, nv) = (s.nu(), s.nv());
+    let mut cvs = Vec::with_capacity(nu * nv * 4);
+    let mut rational = false;
+    for i in 0..nu {
+        for j in 0..nv {
+            let w = s.weight(i, j);
+            if (w - 1.0).abs() > 1e-12 {
+                rational = true;
+            }
+            let p = s.control[i][j];
+            cvs.extend([p.x * w, p.y * w, p.z * w, w]);
+        }
+    }
+    crate::document::NurbsSurface {
+        order: [s.degree_u + 1, s.degree_v + 1],
+        count: [nu, nv],
+        knots: [stored_knots(&s.knots_u), stored_knots(&s.knots_v)],
+        cvs,
+        rational,
+    }
+}
+
+/// Refit a rational edge as a polynomial B-spline to within `tolerance`
+/// (doubling spans until it fits), returning the fit and its measured max
+/// deviation from the exact curve. Polynomial curves pass through unchanged.
+fn polynomial_edge(
+    curve: &patch_core::nurbs::NurbsCurve,
+    tolerance: f64,
+) -> Result<(patch_core::nurbs::NurbsCurve, f64), String> {
+    if !curve.is_rational() {
+        return Ok((curve.clone(), 0.0));
+    }
+    let degree = curve.degree.clamp(3, 5);
+    let (t0, t1) = (curve.t_min(), curve.t_max());
+    let mut best: Option<(patch_core::nurbs::NurbsCurve, f64)> = None;
+    for spans in [8usize, 16, 32, 64] {
+        let knots = patch_core::nurbs::uniform_clamped_knots(degree, spans);
+        let samples: Vec<(f64, Pv)> = (0..=64)
+            .map(|i| {
+                let u = f64::from(i) / 64.0;
+                (u, curve.eval(t0 + (t1 - t0) * u))
+            })
+            .collect();
+        let Ok(fitted) = patch_core::nurbs::fit_curve_ls(&samples, degree, &knots) else {
+            continue;
+        };
+        let mut dev = 0.0f64;
+        for i in 0..=64 {
+            let u = f64::from(i) / 64.0;
+            dev = dev.max(fitted.eval(u).distance(curve.eval(t0 + (t1 - t0) * u)));
+        }
+        if best.as_ref().is_none_or(|(_, bd)| dev < *bd) {
+            best = Some((fitted, dev));
+        }
+        if dev <= tolerance {
+            break;
+        }
+    }
+    best.ok_or_else(|| "Patch: a rational edge could not be refit".to_string())
+}
+
+fn cand_ends(c: &PatchCand) -> (Pv, Pv) {
+    (c.curve.eval(c.curve.t_min()), c.curve.eval(c.curve.t_max()))
+}
+
+/// The maximal end-to-end chain of open curves within `tol` of each other,
+/// in chain order; the bool marks a curve travelled end-to-start. The
+/// chain's ends stay free (the caller decides loop, rails or interior).
+fn chain_open(cands: &[PatchCand], open: &[usize], tol: f64) -> Vec<(usize, bool)> {
+    let mut used = vec![false; cands.len()];
+    let start = open[0];
+    used[start] = true;
+    let mut chain = vec![(start, false)];
+    loop {
+        let (idx, flip) = *chain.last().expect("chain is never empty");
+        let (a, b) = cand_ends(&cands[idx]);
+        let tail = if flip { a } else { b };
+        let mut best: Option<(f64, usize, bool)> = None;
+        for &j in open {
+            if used[j] {
+                continue;
+            }
+            let (ja, jb) = cand_ends(&cands[j]);
+            for (d, fl) in [(tail.distance(ja), false), (tail.distance(jb), true)] {
+                if d <= tol && best.is_none_or(|(bd, _, _)| d < bd) {
+                    best = Some((d, j, fl));
+                }
+            }
+        }
+        match best {
+            Some((_, j, fl)) => {
+                used[j] = true;
+                chain.push((j, fl));
+            }
+            None => break,
+        }
+    }
+    loop {
+        let (idx, flip) = chain[0];
+        let (a, b) = cand_ends(&cands[idx]);
+        let head = if flip { b } else { a };
+        let mut best: Option<(f64, usize, bool)> = None;
+        for &j in open {
+            if used[j] {
+                continue;
+            }
+            let (ja, jb) = cand_ends(&cands[j]);
+            // The prepended curve travels into the head: touching with its
+            // end travels forward, touching with its start travels flipped.
+            for (d, fl) in [(head.distance(jb), false), (head.distance(ja), true)] {
+                if d <= tol && best.is_none_or(|(bd, _, _)| d < bd) {
+                    best = Some((d, j, fl));
+                }
+            }
+        }
+        match best {
+            Some((_, j, fl)) => {
+                used[j] = true;
+                chain.insert(0, (j, fl));
+            }
+            None => break,
+        }
+    }
+    chain
+}
+
+/// Distance from a point to a surface: a 9x9 grid finds the basin, then a
+/// shrinking pattern search converges on the closest point. Only used to
+/// decide which neighbouring face an edge belongs to.
+fn surf_dist(s: &patch_core::nurbs::NurbsSurface, p: Pv) -> f64 {
+    let (du, dv) = (s.degree_u, s.degree_v);
+    let (nu, nv) = (s.nu(), s.nv());
+    if nu <= du || nv <= dv || s.knots_u.len() <= nu || s.knots_v.len() <= nv {
+        return f64::INFINITY;
+    }
+    let (u0, u1) = (s.knots_u[du], s.knots_u[nu]);
+    let (v0, v1) = (s.knots_v[dv], s.knots_v[nv]);
+    let (mut bu, mut bv) = (u0, v0);
+    let mut best = f64::INFINITY;
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let (u, v) = (
+                u0 + (u1 - u0) * f64::from(i) / 8.0,
+                v0 + (v1 - v0) * f64::from(j) / 8.0,
+            );
+            let d = p.distance(s.eval(u, v));
+            if d < best {
+                best = d;
+                bu = u;
+                bv = v;
+            }
+        }
+    }
+    let (mut su, mut sv) = ((u1 - u0) / 8.0, (v1 - v0) / 8.0);
+    let mut guard = 0;
+    while (su > 1e-10 * (1.0 + (u1 - u0)) || sv > 1e-10 * (1.0 + (v1 - v0))) && guard < 200 {
+        guard += 1;
+        let mut moved = false;
+        for (du2, dv2) in [
+            (su, 0.0),
+            (-su, 0.0),
+            (0.0, sv),
+            (0.0, -sv),
+            (su, sv),
+            (su, -sv),
+            (-su, sv),
+            (-su, -sv),
+        ] {
+            let (u, v) = ((bu + du2).clamp(u0, u1), (bv + dv2).clamp(v0, v1));
+            let d = p.distance(s.eval(u, v));
+            if d < best {
+                best = d;
+                bu = u;
+                bv = v;
+                moved = true;
+            }
+        }
+        if !moved {
+            su *= 0.5;
+            sv *= 0.5;
+        }
+    }
+    best
+}
+
 impl App {
     /// Shell's face prompt is active (viewport clicks pick faces, MEASURED `ShellCmd.pick_face`).
     pub(super) fn picking_shell_faces(&self) -> bool {
@@ -344,7 +653,303 @@ impl App {
         self.scene.exact.get(&o.id).cloned()
     }
 
+    pub(super) fn patch_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
+        let Some(st) = r.patch.clone() else {
+            return Err("Patch: missing dialog settings (nothing was created)".into());
+        };
+        let built = Self::patch_built(&self.scene.doc, &r.names, &st)?;
+        let result = patch_core::solver::solve(&built.spec).map_err(|e| format!("Patch: {e}"))?;
+        let geom = Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: host_surface(&result.surface),
+                planar: false,
+                outer_loop: built.boundary_docs.clone(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: built.boundary_docs.clone(),
+        };
+        let names = self
+            .history
+            .replace(&mut self.scene.doc, &[], vec![geom], built.color)?;
+        let note = if built.solid_selected {
+            "adjacent solid faces are not neighbours yet (select a surface object for G1/G2)"
+        } else {
+            ""
+        };
+        Ok((
+            format!(
+                "{}\n{}\n{}\n{}\n{note}",
+                names.join(", "),
+                result.metrics.max_deviation,
+                if result.metrics.pass || !st.satisfy_tolerances {
+                    "pass"
+                } else {
+                    "fail"
+                },
+                built.refit_dev,
+            ),
+            true,
+        ))
+    }
+
+    /// Patch: a smooth energy-minimised surface through the selected
+    /// boundary loop (or two rails, or one closed rail), matching adjacent
+    /// selected faces to the requested continuity and following any interior
+    /// curves and points. The result is ONE exact NURBS surface object; the
+    /// boundary objects are kept. Anything unusable is refused by name and
+    /// nothing is created.
+    pub fn patch_built(
+        doc: &Document,
+        names: &[String],
+        st: &sc::PatchSettings,
+    ) -> Result<PatchBuilt, String> {
+        use patch_core::spec::{
+            BoundaryEdge, Continuity, InteriorCurve, InteriorPoint, NeighbourSurface, PatchSpec,
+        };
+        // Classify the mixed selection (owned clones).
+        let mut cands: Vec<PatchCand> = Vec::new();
+        let mut points: Vec<P3> = Vec::new();
+        let mut cloud: Vec<Pv> = Vec::new();
+        let mut neighbours: Vec<NeighbourSurface> = Vec::new();
+        let mut solid_selected = false;
+        let mut color: Option<[u8; 4]> = None;
+        for (sel, name) in names.iter().enumerate() {
+            let Some(o) = doc.objects.iter().find(|o| o.id_string() == *name) else {
+                return Err(format!("Patch: {name} is no longer in the document"));
+            };
+            if color.is_none() {
+                color = Some(o.color);
+            }
+            match &o.geometry {
+                Geometry::Curve(c) => {
+                    let raw = doc_curve(c, name)?;
+                    let (curve, refit_dev) = polynomial_edge(&raw, st.fit_tolerance)?;
+                    cands.push(PatchCand {
+                        sel,
+                        name: name.clone(),
+                        curve,
+                        doc: c.clone(),
+                        refit_dev,
+                    });
+                }
+                Geometry::Point(p) => points.push(*p),
+                // A mesh or a point cloud: a soft reference cloud the patch
+                // stays near (stride-sampled so a dense mesh stays bounded).
+                Geometry::Mesh { vertices, .. } => {
+                    let stride = (vertices.len() / 4096).max(1);
+                    cloud.extend(vertices.iter().step_by(stride).map(|p| pv(*p)));
+                }
+                Geometry::Points(ps) => {
+                    let stride = (ps.len() / 4096).max(1);
+                    cloud.extend(ps.iter().step_by(stride).map(|p| pv(*p)));
+                }
+                Geometry::Brep { faces, .. } => {
+                    for f in faces {
+                        if let Ok(surface) = doc_surface(&f.surface) {
+                            neighbours.push(NeighbourSurface {
+                                name: name.clone(),
+                                surface,
+                            });
+                        }
+                    }
+                }
+                Geometry::Solid(_) => solid_selected = true,
+                _ => {
+                    return Err(format!(
+                        "Patch: {name} cannot be used (select curves, surfaces or points)"
+                    ))
+                }
+            }
+        }
+        if cands.is_empty() {
+            return Err("Patch: select boundary curves first (nothing to patch)".into());
+        }
+        // Scale-aware tolerances from the selected extents.
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut grow = |p: Pv| {
+            for k in 0..3 {
+                let v = [p.x, p.y, p.z][k];
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        };
+        for c in &cands {
+            for p in &c.curve.control {
+                grow(*p);
+            }
+        }
+        for p in &points {
+            grow(pv(*p));
+        }
+        for p in &cloud {
+            grow(*p);
+        }
+        let diag = (0..3)
+            .map(|k| hi[k] - lo[k])
+            .fold(0.0f64, f64::max)
+            .max(1e-12);
+        let tol_chain = (diag * 1e-5).max(1e-9);
+        let tol_surf = diag * 1e-3 + tol_chain * 10.0;
+
+        let closed_flags: Vec<bool> = cands
+            .iter()
+            .map(|c| {
+                let (a, b) = cand_ends(c);
+                a.distance(b) <= tol_chain
+            })
+            .collect();
+        let closed_idx: Vec<usize> = (0..cands.len()).filter(|&i| closed_flags[i]).collect();
+        let open: Vec<usize> = (0..cands.len()).filter(|&i| !closed_flags[i]).collect();
+
+        // Boundary (loop order, with travel flips) and interior curves.
+        let (boundary, tube): (Vec<(usize, bool)>, bool) = if closed_idx.len() > 1 {
+            return Err(
+                "Patch: select one closed curve (a periodic patch takes a single rail)".into(),
+            );
+        } else if closed_idx.len() == 1 {
+            // One closed rail: a periodic patch; open curves are guides.
+            (vec![(closed_idx[0], false)], true)
+        } else if open.is_empty() {
+            return Err("Patch: select boundary curves first (nothing to patch)".into());
+        } else {
+            let chain = chain_open(&cands, &open, tol_chain);
+            let ends_meet = {
+                let (fi, ff) = chain[0];
+                let (li, lf) = *chain.last().expect("chain is never empty");
+                let (fa, fb) = cand_ends(&cands[fi]);
+                let (la, lb) = cand_ends(&cands[li]);
+                let head = if ff { fb } else { fa };
+                let tail = if lf { la } else { lb };
+                head.distance(tail) <= tol_chain
+            };
+            if open.len() == 2 {
+                // Two rails (a sweep-like patch) in selection order.
+                (vec![(open[0], false), (open[1], false)], false)
+            } else if ends_meet && chain.len() >= 3 {
+                (chain, false)
+            } else if chain.len() >= 3 {
+                // An open chain of 3+: let the solver name the gap (it
+                // auto-joins gaps within the gap tolerance).
+                (chain, false)
+            } else {
+                // Rails plus interior guides: the rail pair is the pair
+                // whose corresponding ends come closest.
+                let mut pair: Option<(f64, usize, usize)> = None;
+                for a in 0..open.len() {
+                    for b in (a + 1)..open.len() {
+                        let (a0, a1) = cand_ends(&cands[open[a]]);
+                        let (b0, b1) = cand_ends(&cands[open[b]]);
+                        let cost = (a0.distance(b0) + a1.distance(b1))
+                            .min(a0.distance(b1) + a1.distance(b0));
+                        if pair.is_none_or(|(bc, _, _)| cost < bc) {
+                            pair = Some((cost, open[a], open[b]));
+                        }
+                    }
+                }
+                match pair {
+                    Some((_, a, b)) => (vec![(a, false), (b, false)], false),
+                    None => {
+                        return Err(
+                            "Patch: select 2 rails, or 3 to 5 curves forming a closed loop".into(),
+                        )
+                    }
+                }
+            }
+        };
+        let in_boundary: std::collections::HashSet<usize> =
+            boundary.iter().map(|(i, _)| *i).collect();
+        let interior: Vec<usize> = (0..cands.len())
+            .filter(|i| !in_boundary.contains(i))
+            .collect();
+
+        let mut edges: Vec<BoundaryEdge> = Vec::new();
+        for &(idx, flip) in &boundary {
+            let c = &cands[idx];
+            let (a, b) = cand_ends(c);
+            let mid = c.curve.eval((c.curve.t_min() + c.curve.t_max()) / 2.0);
+            // The neighbour whose face this edge lies on (if any).
+            let mut matched: Option<(usize, f64)> = None;
+            for (j, nb) in neighbours.iter().enumerate() {
+                let d = surf_dist(&nb.surface, a)
+                    .max(surf_dist(&nb.surface, b))
+                    .max(surf_dist(&nb.surface, mid));
+                if d <= tol_surf && matched.is_none_or(|(_, bd)| d < bd) {
+                    matched = Some((j, d));
+                }
+            }
+            let continuity = match matched {
+                None => Continuity::G0,
+                Some(_) => match st.continuity_at(c.sel) {
+                    1 => Continuity::G1,
+                    2 => Continuity::G2,
+                    3 => Continuity::G3,
+                    _ => Continuity::G0,
+                },
+            };
+            let natural = matched.is_some() && c.refit_dev == 0.0;
+            edges.push(BoundaryEdge {
+                name: c.name.clone(),
+                curve: c.curve.clone(),
+                flip,
+                neighbour: matched.map(|(j, _)| j),
+                natural,
+                continuity,
+            });
+        }
+
+        let settings = patch_core::spec::Settings {
+            reference: if cloud.is_empty() {
+                None
+            } else {
+                Some(patch_core::spec::ReferenceCloud {
+                    points: cloud,
+                    weight: 1.0,
+                })
+            },
+            auto_fit: st.auto_fit && !(st.quad_sided && edges.len() == 4 && !tube),
+            degree_u: st.degree_u,
+            degree_v: st.degree_v,
+            spans_u: st.spans_u,
+            spans_v: st.spans_v,
+            max_spans_u: st.max_spans,
+            max_spans_v: st.max_spans,
+            fairness: st.tension,
+            fit_tolerance: st.fit_tolerance,
+            gap_tolerance: tol_chain,
+            allow_continuity_fallback: true,
+            periodic_u: tube,
+            ..patch_core::spec::Settings::default()
+        };
+        let spec = PatchSpec {
+            edges,
+            interior_curves: interior
+                .iter()
+                .map(|&i| InteriorCurve::hard(cands[i].curve.clone()))
+                .collect(),
+            interior_points: points.iter().map(|p| InteriorPoint::hard(pv(*p))).collect(),
+            neighbours,
+            settings,
+        };
+        let refit_dev = cands.iter().map(|c| c.refit_dev).fold(0.0f64, f64::max);
+        let boundary_docs: Vec<NurbsCurve> = boundary
+            .iter()
+            .map(|&(i, _)| cands[i].doc.clone())
+            .collect();
+        Ok(PatchBuilt {
+            spec,
+            boundary_docs,
+            refit_dev,
+            solid_selected,
+            color: color.unwrap_or(crate::edit::DEFAULT_COLOR),
+        })
+    }
+
     pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
+        if r.command == CommandId::Patch {
+            return self.patch_effect(r);
+        }
         if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
             return self.move_part_effect(r);
         }
@@ -2332,4 +2937,311 @@ pub(super) fn surface_extrusion(
             "both": false, "solid": solid}),
         _ => json!({"kind": "prism", "a": a, "dir": dir, "both": false, "solid": solid}),
     })
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use crate::app::tests::{four_views, last, typed};
+    use crate::app::App;
+    use crate::document::{Geometry, NurbsCurve, Object};
+
+    fn seed(a: &mut App, geometry: Geometry) -> String {
+        let n = a.scene.doc.objects.len();
+        let mut id = [0u8; 16];
+        id[0] = 0xA0;
+        id[1] = (n + 1) as u8;
+        id[15] = 0x5A;
+        a.scene.doc.objects.push(Object {
+            id,
+            color: [255, 0, 0, 255],
+            geometry,
+        });
+        a.scene.doc.objects.last().expect("seeded").id_string()
+    }
+
+    fn seg(p: [f64; 3], q: [f64; 3]) -> Geometry {
+        Geometry::Curve(NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![p[0], p[1], p[2], 1.0, q[0], q[1], q[2], 1.0],
+            rational: false,
+        })
+    }
+
+    #[test]
+    fn patch_from_four_lines_is_one_nurbs_surface() {
+        let mut a = four_views();
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 1.0],
+            [0.0, 4.0, 0.0],
+        ];
+        let names: Vec<String> = (0..4)
+            .map(|i| seed(&mut a, seg(corners[i], corners[(i + 1) % 4])))
+            .collect();
+        // Selection step, then the options step: two Enters create.
+        typed(&mut a, &format!("Patch\n{}\n\n\n", names.join("\n")));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 5);
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[4].geometry else {
+            panic!("Patch created a Brep surface");
+        };
+        assert_eq!(faces.len(), 1);
+        // Quad-sided default: explicit cubic 4x4 spans.
+        assert_eq!(faces[0].surface.order, [4, 4]);
+        assert_eq!(faces[0].surface.count, [7, 7]);
+        assert!(!faces[0].surface.rational);
+    }
+
+    #[test]
+    fn patch_previews_the_solved_surface_before_enter() {
+        let mut a = four_views();
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 1.0],
+            [0.0, 4.0, 0.0],
+        ];
+        let names: Vec<String> = (0..4)
+            .map(|i| seed(&mut a, seg(corners[i], corners[(i + 1) % 4])))
+            .collect();
+        // Names accumulate at the selection step; the preview already solves.
+        typed(&mut a, &format!("Patch\n{}\n", names.join("\n")));
+        let lines = a
+            .patch_preview_lines()
+            .expect("a live preview for the accumulating selection");
+        assert_eq!(lines.len(), 18);
+        let max_z = lines
+            .iter()
+            .flatten()
+            .map(|p| p[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            max_z > 0.5,
+            "the preview reaches the lifted corner ({max_z})"
+        );
+    }
+
+    #[test]
+    fn patch_matches_the_shared_edge_to_its_neighbour_face() {
+        use narwhal_command_core::surface_cmds::PatchSettings;
+        use patch_core::spec::Continuity;
+        let mut a = four_views();
+        // A vertical neighbour face in y=0; the loop's first edge is its
+        // bottom edge, the other three run out to y=4 and back.
+        let face = seed(
+            &mut a,
+            Geometry::Brep {
+                faces: vec![crate::document::Face {
+                    surface: crate::document::NurbsSurface {
+                        order: [2, 2],
+                        count: [2, 2],
+                        knots: [vec![0.0, 0.0, 4.0, 4.0], vec![0.0, 0.0, 4.0, 4.0]],
+                        cvs: vec![
+                            0.0, 0.0, 0.0, 1.0, 4.0, 0.0, 0.0, 1.0, 0.0, 0.0, 4.0, 1.0, 4.0, 0.0,
+                            4.0, 1.0,
+                        ],
+                        rational: false,
+                    },
+                    planar: true,
+                    outer_loop: Vec::new(),
+                    inner_loops: Vec::new(),
+                    uv_loops: Vec::new(),
+                }],
+                edges: Vec::new(),
+            },
+        );
+        let e1 = seed(&mut a, seg([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]));
+        let e2 = seed(&mut a, seg([4.0, 0.0, 0.0], [4.0, 4.0, 0.0]));
+        let e3 = seed(&mut a, seg([4.0, 4.0, 0.0], [0.0, 4.0, 0.0]));
+        let e4 = seed(&mut a, seg([0.0, 4.0, 0.0], [0.0, 0.0, 0.0]));
+        let st = PatchSettings {
+            continuity_all: 0,
+            // Selection order: the face is 0, the shared edge is 1.
+            per_edge: [255, 1, 255, 255, 255, 255, 255, 255],
+            auto_fit: true,
+            quad_sided: true,
+            satisfy_tolerances: true,
+            tension: 0.5,
+            fit_tolerance: 0.001,
+            max_spans: 16,
+            degree_u: 3,
+            degree_v: 3,
+            spans_u: 4,
+            spans_v: 4,
+        };
+        let built = App::patch_built(&a.scene.doc, &[face, e1.clone(), e2, e3, e4], &st)
+            .expect("the loop patches");
+        assert_eq!(built.spec.edges.len(), 4);
+        assert_eq!(built.spec.edges[0].name, e1);
+        assert_eq!(built.spec.edges[0].continuity, Continuity::G1);
+        assert_eq!(built.spec.edges[0].neighbour, Some(0));
+        assert!(built.spec.edges[0].natural);
+        for e in &built.spec.edges[1..] {
+            assert_eq!(e.continuity, Continuity::G0);
+            assert_eq!(e.neighbour, None);
+        }
+        // And the whole spec solves with tangent continuity at that edge.
+        let result = patch_core::solver::solve(&built.spec).expect("the spec solves");
+        assert!(result.edges[0].pass_g1, "{:?}", result.edges[0]);
+    }
+
+    /// A crown: one domed face, a four-edge loop lying on it, and a patch
+    /// filling the loop tangent (G1) to the crown along the shared edge.
+    #[test]
+    fn patch_fills_a_crown_loop_tangent_along_the_shared_edge() {
+        use narwhal_command_core::surface_cmds::PatchSettings;
+        use patch_core::spec::Continuity;
+        let mut a = four_views();
+        // Crown: a degree-3 dome over [-5, 5]^2, z = 10 - (x^2 + y^2) / 8.
+        let f = |x: f64, y: f64| 10.0 - (x * x + y * y) / 8.0;
+        let pos = [-5.0, -5.0 / 3.0, 5.0 / 3.0, 5.0];
+        let mut cvs = Vec::new();
+        for &y in &pos {
+            for &x in &pos {
+                cvs.extend([x, y, f(x, y), 1.0]);
+            }
+        }
+        let crown_id = seed(
+            &mut a,
+            Geometry::Brep {
+                faces: vec![crate::document::Face {
+                    surface: crate::document::NurbsSurface {
+                        order: [4, 4],
+                        count: [4, 4],
+                        knots: [
+                            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                        ],
+                        cvs,
+                        rational: false,
+                    },
+                    planar: false,
+                    outer_loop: Vec::new(),
+                    inner_loops: Vec::new(),
+                    uv_loops: Vec::new(),
+                }],
+                edges: Vec::new(),
+            },
+        );
+        // The loop: quadratic Bezier edges through points evaluated on the
+        // crown surface itself (u, v in [0.32, 0.68]^2).
+        let crown = super::doc_surface(&match &a.scene.doc.objects[0].geometry {
+            Geometry::Brep { faces, .. } => faces[0].surface.clone(),
+            _ => panic!("crown face"),
+        })
+        .expect("crown converts");
+        let at = |u: f64, v: f64| {
+            let p = crown.eval(u, v);
+            [p.x, p.y, p.z]
+        };
+        let lo = 0.32;
+        let hi = 0.68;
+        let mid = (lo + hi) / 2.0;
+        let corners = [at(lo, lo), at(hi, lo), at(hi, hi), at(lo, hi)];
+        let mids = [at(mid, lo), at(hi, mid), at(mid, hi), at(lo, mid)];
+        let names = [&crown_id];
+        let mut edge_names = Vec::new();
+        for i in 0..4 {
+            let (p0, p1, m) = (corners[i], corners[(i + 1) % 4], mids[i]);
+            let c = [
+                2.0 * m[0] - (p0[0] + p1[0]) / 2.0,
+                2.0 * m[1] - (p0[1] + p1[1]) / 2.0,
+                2.0 * m[2] - (p0[2] + p1[2]) / 2.0,
+            ];
+            edge_names.push(seed(
+                &mut a,
+                Geometry::Curve(NurbsCurve {
+                    order: 3,
+                    knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    cvs: vec![
+                        p0[0], p0[1], p0[2], 1.0, c[0], c[1], c[2], 1.0, p1[0], p1[1], p1[2], 1.0,
+                    ],
+                    rational: false,
+                }),
+            ));
+        }
+        let st = PatchSettings {
+            continuity_all: 0,
+            // Selection order: crown 0, shared edge 1 -> G1 there.
+            per_edge: [255, 1, 255, 255, 255, 255, 255, 255],
+            auto_fit: true,
+            quad_sided: false,
+            satisfy_tolerances: true,
+            tension: 0.5,
+            fit_tolerance: 0.001,
+            max_spans: 16,
+            degree_u: 3,
+            degree_v: 3,
+            spans_u: 4,
+            spans_v: 4,
+        };
+        let mut all: Vec<String> = names.iter().map(|s| (*s).to_string()).collect();
+        all.extend(edge_names.iter().cloned());
+        let built = App::patch_built(&a.scene.doc, &all, &st).expect("the crown loop patches");
+        assert_eq!(built.spec.edges.len(), 4);
+        assert_eq!(built.spec.edges[0].neighbour, Some(0));
+        assert_eq!(built.spec.edges[0].continuity, Continuity::G1);
+        for e in &built.spec.edges[1..] {
+            assert_eq!(e.continuity, Continuity::G0, "{}", e.name);
+        }
+        let result = patch_core::solver::solve(&built.spec).expect("the crown spec solves");
+        for (i, e) in result.edges.iter().enumerate() {
+            assert!(e.pass_g0, "edge {i}: {e:?}");
+        }
+        // Tangent to the crown along the shared edge (a flipped or missing
+        // cross-derivative would read tens of degrees here).
+        assert!(
+            result.edges[0].g1_max_deg < 2.0,
+            "edge 0: {:?}",
+            result.edges[0]
+        );
+        assert!(
+            result.metrics.max_deviation < 0.01,
+            "max deviation {}",
+            result.metrics.max_deviation
+        );
+    }
+
+    #[test]
+    fn patch_two_rails_lift_to_an_interior_point() {
+        let mut a = four_views();
+        let n1 = seed(&mut a, seg([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]));
+        let n2 = seed(&mut a, seg([0.0, 4.0, 0.0], [4.0, 4.0, 0.0]));
+        let n3 = seed(&mut a, Geometry::Point([2.0, 2.0, 3.0]));
+        typed(&mut a, &format!("Patch\n{n1}\n{n2}\n{n3}\n\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[3].geometry else {
+            panic!("Patch created a Brep surface");
+        };
+        let max_z = faces[0]
+            .surface
+            .cvs
+            .chunks_exact(4)
+            .map(|h| h[2] / h[3])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            max_z > 1.5,
+            "the interior point lifts the patch (max z {max_z})"
+        );
+    }
+
+    #[test]
+    fn patch_open_loop_is_refused_by_name() {
+        let mut a = four_views();
+        let names = [
+            seed(&mut a, seg([0.0, 0.0, 0.0], [4.0, 0.0, 0.0])),
+            seed(&mut a, seg([4.0, 0.0, 0.0], [4.0, 4.0, 0.0])),
+            seed(&mut a, seg([4.0, 4.0, 0.0], [8.0, 4.0, 0.0])),
+        ];
+        typed(&mut a, &format!("Patch\n{}\n\n\n", names.join("\n")));
+        assert!(
+            last(&a).contains("Patch: boundary loop is open"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3, "nothing was created");
+    }
 }

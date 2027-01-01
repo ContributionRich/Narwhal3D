@@ -425,6 +425,9 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::Pull,
     CommandId::ClosestPt,
     CommandId::OffsetNormal,
+    // Patch: no measured-registry row (the same gap as Extrude/ArcBlend);
+    // the native host starts it by name and solves it itself.
+    CommandId::Patch,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty
