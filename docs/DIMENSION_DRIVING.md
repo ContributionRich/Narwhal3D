@@ -1,16 +1,29 @@
-# Driving dimensions: unified, non-restrictive Dimension
+# Driving dimensions: SketchConstraint drives, Dim measures
 
 > **Historical note.** Written while the application ran inside a host with a scripting runtime that has since been removed. Kept as an engineering record; it does not describe the current application. See the [technical reference](technical-reference.md).
 
 Status: native core implemented (`native/command_core/src/other_commands/dimension.rs`,
-`dimension_solve.rs`); host command, display and persistence are follow-ups.
+`dimension_solve.rs`, PR #1275), the `SketchConstraint` command session implemented
+(`native/command_core/src/other_commands/sketch_constraint.rs`), and the host command
+implemented for planar curves (`native/narwhal_host/src/app/sketch_constraint.rs`).
+Persistent constraint objects/display are follow-ups.
 
 ## Why
 
-Dimensioning is split across one annotation command per shape. The unified `Dimension`
-(alias `Dim`) should work like a smart dimension: pick geometry, get the obvious
-measurement, type or edit a value, and have the geometry move - without becoming a strict
-parametric modeler. Constraints assist the user; they never refuse to let the user continue.
+Two different jobs were conflated under "dimension":
+
+- **Measure** - the `Dim` family (`Dim`, `DimAligned`, `DimAngle`, `DimArea`,
+  `DimCurveLength`, `DimDiameter`, `DimOrdinate`, `DimRadius`, `DimRotated`) creates
+  annotation objects for points, curves, surfaces and solids. It must stay
+  measurement-only: `Dim` will also measure surfaces and solids, and a measuring
+  command must never move the geometry it measures.
+- **Drive** - `SketchConstraint` works like a smart dimension over planar sketch
+  curves: pick geometry, get the obvious constraint, type or edit a value, and have
+  the geometry move - without becoming a strict parametric modeler. Constraints
+  assist the user; they never refuse to let the user continue.
+
+PR #1275 originally claimed the driving core for a unified `Dim`; that claim is
+corrected here: the core is the `SketchConstraint` half, and `Dim` keeps measuring.
 
 ## Existing issue homes (no duplicates opened)
 
@@ -27,9 +40,10 @@ parametric modeler. Constraints assist the user; they never refuse to let the us
 | #960 | `DimRadius` |
 | #961 | `DimRotated` |
 
-The annotation commands above create document text. This work adds the *driving* half:
-a dimension can also resize the selected planar geometry locally. It reuses those
-commands' geometry and prompts instead of adding another `Dim` variant.
+The annotation commands above create document text and stay as they are. This work
+adds the *driving* half as its own command, `SketchConstraint`, reusing the same
+geometry picks - not another `Dim` variant, so measuring (including surfaces, via
+`DimArea`) can never collide with driving.
 
 ## Goals (v1)
 
@@ -80,8 +94,10 @@ commands' geometry and prompts instead of adding another `Dim` variant.
 
 ## UX flow
 
-1. `Dim` with a selection: infer the primary dimension; the prompt shows
-   `Dimension: <label> <value> (Toggle)`.
+1. `SketchConstraint` with one or two planar curves selected (or picked): infer the
+   primary constraint; the prompt shows
+   `SketchConstraint: <label> <value> ( Toggle ) - type a value or Enter:`.
+   Angles are typed in degrees. `Toggle` cycles the alternatives.
 2. `Toggle` or a modifier cycles the alternatives (distance, axis distances,
    horizontal/vertical, coincident; radius/diameter/chord for arcs).
 3. Type a value or Enter to accept: the value is solved as Driving.
@@ -152,12 +168,24 @@ Implemented now (`cargo +1.95.0 test --manifest-path native/command_core/Cargo.t
 - Properties: 200 random distance targets and 100 random angle targets converge
   within tolerance.
 
-Not runnable in this environment and still required before the command ships:
+Implemented since (host, `native/narwhal_host/src/app/sketch_constraint.rs` tests):
 
-- A host suite for the `Dim` command, display, focus and prompts.
-- Undo/Redo restoring both geometry and dimension state.
-- Save/reopen of dimensions and their states.
-- The pointer/picker interaction and the Settings-level state toggle.
+- Preselected line driven to a typed length in ONE Undo step; Undo restores the
+  exact control points; `Dim` afterwards still prompts for measurement points.
+- `Toggle` to Horizontal makes a diagonal line horizontal.
+- An arc's radius drives both ends onto the new circle (centre pinned); the
+  rewrite is the exact similarity the solved centre/rim imply, and a solve the
+  similarity cannot reproduce is refused with nothing changed.
+- Off-construction-plane curves are refused by name.
+- The command is in `HOST_RUN_COMMANDS` (`host_run_commands_are_dispatched`).
+
+Still required before constraint *objects* ship:
+
+- Persistent dimension/constraint objects with state icons, in-place editing
+  and layer visibility (v1 applies the typed value immediately, one per run).
+- Save/reopen of constraint objects and their states.
+- Picked-point pairs in the host (the core session already accepts them) and
+  the Settings-level driving/reference default toggle.
 
 ## Risks
 
@@ -172,9 +200,11 @@ Not runnable in this environment and still required before the command ships:
 
 ## Follow-ups
 
-1. `Dim` host command registering the inference (reusing #958's prompt/options)
-   through `plan_candidate` and `edited_entities`.
-2. Dimension objects with state icons, in-place editing and layer visibility.
-3. Undo/Redo and save/reload coverage.
-4. Arc/circle control-point resizing through the exact bridge.
-5. A Settings toggle for driving-by-default versus reference-by-default.
+1. ~~`SketchConstraint` host command registering the inference through
+   `plan_candidate` and `edited_entities`.~~ Done (v1: preselected/picked planar
+   curves, one constraint per run, one Undo step; `Dim` stays measurement-only).
+2. Persistent constraint objects with state icons, in-place editing, layer
+   visibility, and save/reload coverage.
+3. Host picked-point pairs, and several constraints held across runs
+   (`Session::begin` already takes `existing` dimensions).
+4. A Settings toggle for driving-by-default versus reference-by-default.

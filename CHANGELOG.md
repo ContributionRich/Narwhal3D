@@ -189,6 +189,7 @@ The first release of Narwhal 3D as a single native application. Earlier 0.4 rele
 
 ### New since 0.4.15
 
+- **SketchConstraint (driving dimensions):** preselect or pick one or two planar curves, toggle the inferred constraint (length, radius/diameter, angle, horizontal/vertical distance, horizontal/vertical, coincident, tangent), type a value, and the curves move to it in one Undo step. Conflicting or impossible values degrade to a reference dimension with a message and no geometry change. The `Dim*` commands remain measurement-only annotations (points, curves, surfaces, solids) and never move geometry.
 - **Curves and surfaces:** RevCloud, LineThroughPt, FitCrv, InsertLineIntoCrv, InsertKink, InsertControlPoint, Weight, ReducePolyline, ConvertToSingleSpans, MakePeriodic, MakeNonPeriodic, RemoveKnot, RemoveControlPoint, RemoveMultiKnot, MakeUniform, CrvSeam, DeleteSubCrv, ExtractSubCrv, MergeCrv, CurveBoolean, Connect, Fair, tangent Circle and Arc, SrfPtGrid, SrfSeam, ExtendSrf, Untrim, ShrinkTrimmedSrf, MergeSrf, RailRevolve, TweenSurfaces, Silhouette, Symmetry, Smash.
 - **Solids and meshes:** DeleteFaces, WireCut, FilletEdge/ChamferEdge FaceEdges, Box options, MeshFromLines, 3DFace, MeshPolyline, MeshTorus, MeshEllipsoid, MeshTruncatedCone, FillMeshHoles, TriangulateMesh, SplitDisjointMesh, UnifyMeshNormals, DupMeshHoleBoundary and mesh clean-up tools.
 - **Transforms:** Align, ArrayCrv, Shear, ScaleNU, Bend, Taper, Ribbon, SetPt, DragMode.

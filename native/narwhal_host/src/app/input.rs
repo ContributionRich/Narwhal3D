@@ -75,6 +75,7 @@ impl App {
             ("picturing", self.picturing.is_some()),
             ("picture_wait", self.picture_wait),
             ("annotating", self.annotating.is_some()),
+            ("sketching", self.sketching.is_some()),
             ("tooling", self.tooling.is_some()),
             ("gum_typed", self.gum_typed.is_some()),
             ("gum_strength", self.gum_menu.strength_prompt),

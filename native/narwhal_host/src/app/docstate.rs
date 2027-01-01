@@ -492,6 +492,9 @@ impl App {
         if self.annotating.is_some() {
             let _ = self.annotation_cancel();
         }
+        if self.sketching.is_some() {
+            let _ = self.sketch_constraint_cancel();
+        }
         if self.tooling.is_some() {
             let _ = self.tool_cancel();
         }
