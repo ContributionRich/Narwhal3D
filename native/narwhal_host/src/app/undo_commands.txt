@@ -223,6 +223,9 @@ view SelOpenMesh
 view SelClosedMesh
 view +Circle1;SelBoundary
 view SelPtCloud
+view SelU
+view SelV
+view SelUV
 view SelLine
 view SelPolyline
 view SelPlanarCrv
@@ -238,6 +241,8 @@ view SetCurrentAnnotationStyle;Default
 view SelDimLinear
 view SelDimAngular
 view SelDimRadial
+view SelDimOrdinate
+view SelDimCentermark
 view SelSelfIntersectingCrv
 view SelCircle
 view SelArc

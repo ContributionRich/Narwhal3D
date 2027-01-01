@@ -133,6 +133,10 @@ pub const SELECT_PERIODIC: u32 = 71;
 pub const SELECT_RATIONAL: u32 = 72;
 pub const SELECT_SINGLE_SPAN: u32 = 73;
 pub const SELECT_DEGREE: u32 = 74;
+/// SelDimOrdinate, SelDimCentermark (#1936, #1937): ordinate dimensions and centermark
+/// objects, flagged [`OBJECT_MATCHED`] by the host from their openNURBS class.
+pub const SELECT_ORDINATE_DIMENSIONS: u32 = 90;
+pub const SELECT_CENTERMARKS: u32 = 91;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -169,6 +173,8 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_RATIONAL,
     SELECT_SINGLE_SPAN,
     SELECT_DEGREE,
+    SELECT_ORDINATE_DIMENSIONS,
+    SELECT_CENTERMARKS,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -513,6 +519,7 @@ pub fn is_host_matched(command: u32) -> bool {
         || command == SELECT_ANNOTATION_STYLE
         || matches!(command, SELECT_CIRCLES | SELECT_ARCS)
         || (SELECT_ELLIPSES..=SELECT_DEGREE).contains(&command)
+        || matches!(command, SELECT_ORDINATE_DIMENSIONS | SELECT_CENTERMARKS)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the
