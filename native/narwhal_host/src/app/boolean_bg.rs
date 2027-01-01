@@ -57,6 +57,7 @@ pub(super) enum Commit {
 pub(super) enum HostCmd {
     MakeHole,
     RevolvedHole,
+    PlaceHole,
     Boss,
     Contour,
     Section,
@@ -92,6 +93,7 @@ impl HostCmd {
         match self {
             HostCmd::MakeHole => "MakeHole",
             HostCmd::RevolvedHole => "RevolvedHole",
+            HostCmd::PlaceHole => "PlaceHole",
             HostCmd::Boss => "Boss",
             HostCmd::Contour => "Contour",
             HostCmd::Section => "Section",
@@ -635,6 +637,7 @@ impl App {
         match cmd {
             HostCmd::MakeHole
             | HostCmd::RevolvedHole
+            | HostCmd::PlaceHole
             | HostCmd::Boss
             | HostCmd::MoveHole
             | HostCmd::CopyHole
@@ -677,6 +680,7 @@ impl App {
             (
                 HostCmd::MakeHole
                 | HostCmd::RevolvedHole
+                | HostCmd::PlaceHole
                 | HostCmd::Boss
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole
@@ -698,6 +702,7 @@ impl App {
             (
                 HostCmd::MakeHole
                 | HostCmd::RevolvedHole
+                | HostCmd::PlaceHole
                 | HostCmd::Boss
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole

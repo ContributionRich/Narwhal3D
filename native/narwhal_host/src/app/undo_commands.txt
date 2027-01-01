@@ -315,6 +315,8 @@ view +Sheet1;ZoomNaked
 view +Sheet1;ZoomNonManifold
 view +Sheet1;DraftAngleAnalysis
 view DraftAngleAnalysisOff
+view +Sheet1;EMap
+view EMapOff
 edit CopyCPlaneToAll
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;
@@ -456,6 +458,7 @@ exact MoveEdge;#Box1;0.5,-3,3;0,0,0;0,0,1
 exact Circle;0,-2,3;0.5 >> +Circle2;MakeHole;@1,-1,3;
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3;
 exact Polyline;40.4,0,0;40.2,0,-0.2;40.2,0,-1; >> RevolvedHole;#*;40,0,0;40,0,1;@0,-2,3;0,-2,3;
+exact Circle;40,0,0;0.2 >> PlaceHole;#*;40,0,0;@0,-2,3;0,-2,3;
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MoveHole;0,-2,3;0,-2,3;0.5,-1.5,3
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;CopyHole;0,-2,3;0,-2,3;1,-1,3;
 exact-view +Box1;Volume
@@ -596,6 +599,7 @@ edit +Curve1;Stretch;-9,0,0;-3,0,0;-1,0,0
 edit +Sheet1;Mesh;
 edit +MeshBox1;ReduceMesh;
 edit +MeshBox1;AlignVertices;2.5;
+edit +MeshBox1;AlignMeshVertices;2.5;
 edit Import $DIR/seam.obj >> +*;MatchMeshEdge;0.02;
 edit TextObject;Ab 8;Height=2;0,0,0
 exact TextObject;B;Output=Solids;0,0,0

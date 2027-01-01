@@ -458,6 +458,8 @@ const NAMES: &[(&str, Kind)] = &[
         Kind::ExtractNonManifoldMeshEdges,
     ),
     ("AlignVertices", Kind::AlignVertices),
+    // #1847: another name of AlignVertices.
+    ("AlignMeshVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TextObject", Kind::TextObject),
     ("TiltView", Kind::TiltView),
