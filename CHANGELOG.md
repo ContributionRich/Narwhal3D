@@ -2,7 +2,9 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
-## Unreleased
+## 0.5.2
+
+Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
 
 - **ExtrudeSrfToBoundary (native host):** extrudes a surface until it meets a boundary surface, which trims it exactly: a square up to a sloped plane gives an airtight solid of six planes. `Solid=No` keeps only the walls and `DeleteInput=Yes` removes the surface. A boundary that does not cover the whole extrusion, cuts the surface itself or folds back over it is refused by name.
 - **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.

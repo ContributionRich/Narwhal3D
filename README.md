@@ -132,6 +132,10 @@ Bug reports, testing, documentation and code are all welcome.
 - **The rules in short:** new code is Rust in `native/`, every change has a test you
   have seen fail, and geometry stays exact.
 
+## Community
+
+Chat with users and contributors on the [Narwhal3D Discord](https://discord.gg/s56nPPXC5).
+
 ## Roadmap
 
 Next up: completing the most-used commands, deeper exact modelling, mesh and drafting
