@@ -671,8 +671,8 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
-    /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
-    view_menu_sub: bool,
+    /// The title menu shows a submenu ("Pan, Zoom, and Rotate" or "Set View").
+    view_menu_sub: Option<viewmenu::Sub>,
     /// The pane whose little top-right menu is open (OURS #1617; it uses the
     /// choose popup), and its rows in order.
     pane_menu: Option<usize>,
@@ -2928,7 +2928,7 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
-            view_menu_sub: false,
+            view_menu_sub: None,
             pane_menu: None,
             pane_menu_rows: Vec::new(),
             tab_add_menu: false,
@@ -4681,6 +4681,7 @@ impl App {
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
         self.hud.view_gizmo_enabled = crate::prefs::view_gizmo(&path);
+        self.hud.view_gizmo_all_panes = crate::prefs::view_gizmo_all_panes(&path);
         let (compact, labels) = crate::prefs::layout_preset(&path);
         self.hud.chrome_state.compact = compact;
         self.hud.chrome_state.toolbar_labels = labels;

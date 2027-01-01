@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Viewport controls:** every pane's top-right shows a magnifier that zooms the pane to its objects and a PERSP/ORTHO chip that toggles the pane's projection (its chevron opens a small pane menu: projection, standard views, Zoom Extents/Selected, Grid); the viewport title menu's Set View submenu now switches its pane between Top, Front, Right, Perspective and the other standard views. The axis gizmo stays in perspective panes by default, with an opt-in Options setting ("Axis gizmo in parallel views too") to show it in orthogonal panes as well; a gizmo click never changes a pane's projection.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.
@@ -155,7 +156,6 @@ Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 
 - **SelOpenMesh and SelClosedMesh:** select the meshes with a naked edge, or those whose every edge has two faces; also under Edit > Select.
 - **UntrimBorder:** gives a trimmed surface its natural outer boundary back and keeps its holes; a face of a polysurface comes out of it first; KeepTrimObjects adds the old boundary as curves.
 - **SetView:** the standard world views keep the construction plane's origin and set only its axes.
-- **Viewport gizmo controls:** every pane's top-right shows the axis gizmo (perspective and orthogonal alike), a magnifier that zooms the pane to its objects, and a PERSP/ORTHO chip that toggles the pane's projection (its chevron opens a small pane menu: projection, standard views, Zoom Extents/Selected, Grid). Clicking a gizmo axis now turns the pane to that orthogonal view with its construction grid shown, as SetView does.
 - **Prompts:** Move, Scale and Mirror show the options of each step; Scale offers <1>; a two-point Mirror line of zero length is ignored silently; Circle Tangent offers FromFirstPoint at the second prompt; FillMeshHole prompts and messages are clearer.
 - **Faster orbiting:** the pointer shape is set only when it changes and silhouettes of curved and filleted objects are found much faster, so orbiting large models stays smooth.
 - **PlanarUnion (native host):** unites closed curves in one plane into the outer and inner boundary curves of all they enclose, made of exact pieces of them. A curve that is a boundary already stays as it is. Option DeleteInput; one Undo step.

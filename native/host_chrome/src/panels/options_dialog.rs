@@ -20,6 +20,9 @@ pub enum OptionsHit {
     Field(usize),
     /// The View > Viewports "Axis gizmo" check box.
     Gizmo,
+    /// OURS (#1617): "Axis gizmo in parallel views too" (opt-in; default
+    /// perspective panes only).
+    GizmoAllPanes,
     /// Appearance: the compact layout preset.
     Compact,
     /// Appearance: category names under the toolbar icons.
@@ -41,8 +44,10 @@ pub struct OptionsDialog {
     pub error: String,
     /// A note under the fields (e.g. the environment overrides the interval).
     pub note: String,
-    /// The axis gizmo check box (every viewport, #1617).
+    /// The axis gizmo check box.
     pub gizmo: bool,
+    /// OURS (#1617): also show the gizmo in parallel panes (opt-in, off by default).
+    pub gizmo_all_panes: bool,
     /// The compact layout check box.
     pub compact: bool,
     /// The toolbar labels check box.
@@ -59,6 +64,7 @@ impl OptionsDialog {
             error: String::new(),
             note: note.into(),
             gizmo: true,
+            gizmo_all_panes: false,
             compact: true,
             labels: false,
             hover: None,
@@ -96,6 +102,7 @@ impl OptionsDialog {
             minutes: v[0],
             keep: v[1],
             gizmo: self.gizmo,
+            gizmo_all_panes: self.gizmo_all_panes,
             compact: self.compact,
             labels: self.labels,
         }
@@ -115,6 +122,10 @@ impl OptionsDialog {
                 }
                 Some(OptionsHit::Gizmo) => {
                     self.gizmo = !self.gizmo;
+                    Outcome::Pending
+                }
+                Some(OptionsHit::GizmoAllPanes) => {
+                    self.gizmo_all_panes = !self.gizmo_all_panes;
                     Outcome::Pending
                 }
                 Some(OptionsHit::Compact) => {
@@ -171,6 +182,9 @@ impl OptionsDialog {
         let (on, label): (bool, &[u8]) = match part {
             OptionsHit::Compact => (self.compact, b"Compact layout (smaller toolbars)"),
             OptionsHit::Labels => (self.labels, b"Show toolbar labels"),
+            OptionsHit::GizmoAllPanes => {
+                (self.gizmo_all_panes, b"Axis gizmo in parallel views too")
+            }
             _ => (self.gizmo, b"Axis gizmo in perspective views"),
         };
         let bx = [x0, y - row + 6.0 * s, x0 + row - 12.0 * s, y - 6.0 * s];
@@ -208,7 +222,8 @@ impl OptionsDialog {
             + 20.0 * s
             + 2.0 * (20.0 * s + row + gap)
             + 2.0 * 18.0 * s
-            + row
+            + 2.0 * row
+            + gap
             + 20.0 * s
             + 2.0 * (row + gap)
             + 20.0 * s
@@ -301,6 +316,19 @@ impl OptionsDialog {
             row,
             gap,
             OptionsHit::Gizmo,
+            &mut hits,
+        )?;
+        y = self.check_box(
+            l,
+            t,
+            s,
+            font,
+            x0,
+            x1,
+            y,
+            row,
+            gap,
+            OptionsHit::GizmoAllPanes,
             &mut hits,
         )?;
         // Appearance (#1815): the compact layout preset and the toolbar labels.

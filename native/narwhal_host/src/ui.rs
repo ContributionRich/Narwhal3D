@@ -863,6 +863,9 @@ pub struct HostUi {
     pub ime_caret: Option<[f64; 4]>,
     /// The axis orientation gizmo is shown (on by default; `ViewGizmo` toggles it).
     pub view_gizmo_enabled: bool,
+    /// OURS (#1617): opt-in -- also show the gizmo in parallel panes (off by
+    /// default: perspective panes only, the project's decision).
+    pub view_gizmo_all_panes: bool,
     /// One gizmo per visible pane, keyed by the pane's view index.
     pub view_gizmos: Vec<(usize, crate::view_gizmo::Gizmo)>,
     pub cmd: CommandLine,
@@ -1187,6 +1190,7 @@ impl HostUi {
             skip_logged: false,
             ime_caret: None,
             view_gizmo_enabled: true,
+            view_gizmo_all_panes: false,
             view_gizmos: Vec::new(),
             cmd: CommandLine::new(),
             prompt: None,

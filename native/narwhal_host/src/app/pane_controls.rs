@@ -32,9 +32,7 @@ impl App {
     /// A press on a pane control: `None` off them (the press continues to the
     /// title chrome and the viewport). Only while the pane chrome is drawn.
     pub(super) fn pane_control_press(&mut self, x: f64, y: f64) -> Option<Changed> {
-        if self.hud.chrome.is_none() {
-            return None;
-        }
+        self.hud.chrome.as_ref()?;
         let (i, hit) = self.hud.pane_control_at(x, y)?;
         let k = *self.scene.visible_views().get(i)?;
         self.scene.active = k;

@@ -93,26 +93,30 @@ ViewGizmo Endpoint=40 Hit=80 Colors=192 DrawInput=280
 
 ## The native host
 
-`native/narwhal_host/src/view_gizmo.rs` builds one gizmo per visible pane
-(#1617: perspective and parallel alike) from that pane's camera and rectangle
-(top-right corner, below the title strip) and paints ui_core's draw list through
-the overlay painter; changing a pane's projection neither adds nor removes it.
-It is on by default and saved as the `view_gizmo` preference; the `ViewGizmo`
-command, View > View options > Axis gizmo and Options > View: Viewports >
-"Axis gizmo" all set the same value. `src/app/gizmo_input.rs` routes the pointer:
+`native/narwhal_host/src/view_gizmo.rs` builds one gizmo per visible
+**perspective** pane from that pane's camera and rectangle (top-right corner,
+below the title strip) and paints ui_core's draw list through the overlay
+painter. Parallel panes (Top, Front, Right, ...) have none by default; a pane
+that changes projection gains or loses its gizmo at the next frame. OURS #1617:
+the opt-in `view_gizmo_all_panes` preference (Options > View: Viewports >
+"Axis gizmo in parallel views too", off by default) also shows it in parallel
+panes. It is on by default and saved as the `view_gizmo` preference; the
+`ViewGizmo` command, View > View options > Axis gizmo and Options > View:
+Viewports > "Axis gizmo in perspective views" all set the same value.
+`src/app/gizmo_input.rs` routes the pointer:
 
 1. Hover: the front-most endpoint under the pointer is highlighted and the
    backdrop shows while the pointer is over the footprint.
 2. Press on a gizmo: its pane becomes active and the press is grabbed, so
    nothing underneath is picked, selected or placed, even while a command waits
    for a point.
-3. Release within the 4 px click slop on an endpoint: the pane turns to that
-   axis's standard view (#1617), as `SetView World` does -- parallel projection
-   looking along the axis (`target_quat`), that view's world CPlane with the
-   origin kept, the pane renamed, and its construction grid shown, so a Front
-   reached through the gizmo shows the grid facing the viewer. Target, distance
-   and selection are kept. Clicking the axis already viewed flips to the
-   opposite side. A locked pane refuses by name.
+3. Release within the 4 px click slop on an endpoint: the pane turns to look
+   along that axis (`target_quat`) and keeps its projection (a perspective pane
+   stays perspective; with the opt-in, a parallel pane stays parallel); target,
+   distance, CPlane and name are kept. Clicking the axis already viewed flips
+   to the opposite side. A locked pane refuses by name. Changing a pane's
+   projection is the pane controls' and the title menu's Set View job (below),
+   never the gizmo's.
 4. Drag past the slop: every move applies `orbit_drag` to that pane's camera
    rotation only. A drag never ends in a snap.
 5. View history: the press goes through `press_with`, which settles the view
@@ -136,10 +140,14 @@ CPlane; the title follows the new label), and the chip's chevron, which opens
 a small menu for the pane (projection ticked, Top/Front/Right/Perspective,
 Zoom Extents, Zoom Selected -- greyed with no selection -- and a Grid toggle).
 Menu standard-view rows are `SetView World` for that pane
-(`set_pane_world_view`, shared with the typed command). The chip is the way
-back to perspective after a gizmo snap to an orthogonal view. Locked panes
-refuse these actions by name. Witnesses: the unit tests in
-`src/app/pane_controls.rs` and `viewchrome`.
+(`set_pane_world_view`, shared with the typed command). The viewport title
+("hamburger") menu's Set View submenu (`src/app/viewmenu.rs`) offers the same
+standard world views (Top, Bottom, Left, Right, Front, Back, Perspective --
+the `SetView World` prompt's order), ticking the pane's current view, so Top
+can be turned into Perspective (and back) from the title menu too; a locked
+pane refuses by name. Locked panes refuse these actions by name. Witnesses:
+the unit tests in `src/app/pane_controls.rs`, `src/app/viewmenu.rs` and
+`viewchrome`.
 
 ## Mutation evidence
 
