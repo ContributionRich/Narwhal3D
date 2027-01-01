@@ -426,10 +426,7 @@ impl Handles {
     /// An added offset handle moved to `uv`.
     pub fn move_uv(&mut self, i: usize, uv: [f64; 2]) -> Result<usize, String> {
         if self.items[i].fixed {
-            return Err(format!(
-                "{}: the corner handles cannot be moved",
-                self.what
-            ));
+            return Err(format!("{}: the corner handles cannot be moved", self.what));
         }
         let h = self.items.remove(i);
         match self.insert_uv(uv, h.value) {
@@ -527,7 +524,11 @@ impl Handles {
                 }
                 o.push_str(&format!("SetAll  LinkHandles={}", yn(self.link)));
                 if matches!(self.geo, Geo::Corners { .. }) {
-                    o.push_str(&format!("  Flip={}  Solid={}", yn(self.flip), yn(self.solid)));
+                    o.push_str(&format!(
+                        "  Flip={}  Solid={}",
+                        yn(self.flip),
+                        yn(self.solid)
+                    ));
                 }
                 format!("Select handle to edit. Press Enter when done ( {o} ):")
             }
@@ -913,7 +914,9 @@ impl super::App {
                     )
                 });
                 match curve.and_then(|k| Some((k, self.vh_curve_place(k, x, y)?))) {
-                    Some((k, p)) => self.vh_curve_radius(h.what, Some(k), p).and_then(|r| h.set(i, r)),
+                    Some((k, p)) => self
+                        .vh_curve_radius(h.what, Some(k), p)
+                        .and_then(|r| h.set(i, r)),
                     None => Err(format!("{}: FromCurve: no curve there", h.what)),
                 }
             }
@@ -1092,21 +1095,35 @@ mod tests {
         assert!((v - 3.).abs() < 1e-12, "{v}");
         // AddHandle on the surface (B40): a ray down through (5, 2.5) is (0.5, 0.25).
         let uv = h.uv_from_ray([5., 2.5, 40.], [0., 0., -1.]).unwrap();
-        assert!((uv[0] - 0.5).abs() < 1e-12 && (uv[1] - 0.25).abs() < 1e-12, "{uv:?}");
+        assert!(
+            (uv[0] - 0.5).abs() < 1e-12 && (uv[1] - 0.25).abs() < 1e-12,
+            "{uv:?}"
+        );
         h.word("AddHandle").unwrap();
         assert_eq!(h.mode, Mode::Add);
-        assert!(h.prompt().starts_with("Point on the surface"), "{}", h.prompt());
+        assert!(
+            h.prompt().starts_with("Point on the surface"),
+            "{}",
+            h.prompt()
+        );
         h.picked(None, None, Some(uv)).unwrap();
         assert_eq!(h.items.len(), 5);
         // It starts at the offset there: the bilinear blend 1.25.
-        assert!((h.items[4].value - 1.25).abs() < 1e-12, "{}", h.items[4].value);
+        assert!(
+            (h.items[4].value - 1.25).abs() < 1e-12,
+            "{}",
+            h.items[4].value
+        );
         assert!(close(h.base(4), [5., 2.5, 0.]));
         assert!(close(h.value_point(4, 1.25), [5., 2.5, 1.25]));
         h.set(4, 4.).unwrap();
         assert_eq!(h.inner(), vec![([0.5, 0.25], 4.)]);
         // A corner already has a handle; the edge is not inside.
         assert!(h.add_uv([0., 0.5]).unwrap_err().contains("inside"));
-        assert!(h.move_uv(0, [0.5, 0.5]).unwrap_err().contains("cannot be moved"));
+        assert!(h
+            .move_uv(0, [0.5, 0.5])
+            .unwrap_err()
+            .contains("cannot be moved"));
         assert_eq!(h.move_uv(4, [0.5, 0.5]).unwrap(), 4);
         assert!(close(h.base(4), [5., 5., 0.]));
         h.word("CopyHandle").unwrap();
@@ -1118,7 +1135,10 @@ mod tests {
         assert_eq!(h.items.len(), 5);
         h.word("Solid=Yes").unwrap();
         assert!(h.solid);
-        assert!(h.word("SideTangency").unwrap_err().contains("not implemented yet"));
+        assert!(h
+            .word("SideTangency")
+            .unwrap_err()
+            .contains("not implemented yet"));
     }
 
     /// FromTwoPoints: the distance of two points; FromCurve waits for a curve; a typed

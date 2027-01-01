@@ -2598,7 +2598,15 @@ impl Renderer {
         keep: &[bool],
     ) {
         let _t = crate::perf::span("up:rwires");
-        let (v, runs) = rendered_part(wires, colors, self.origin, keep, &self.selected_owner, &WireStyles::default(), &[]);
+        let (v, runs) = rendered_part(
+            wires,
+            colors,
+            self.origin,
+            keep,
+            &self.selected_owner,
+            &WireStyles::default(),
+            &[],
+        );
         self.wires_rendered = Self::upload(gpu, &v);
         self.wire_runs.rendered = runs;
     }
@@ -4568,7 +4576,14 @@ fn aa_wire_vertices(
     origin: P3,
     exempt: &[u32],
 ) -> Vec<LineVertex> {
-    aa_wire_vertices_where(wires, colors, origin, &WireStyles::default(), exempt, |_| true)
+    aa_wire_vertices_where(
+        wires,
+        colors,
+        origin,
+        &WireStyles::default(),
+        exempt,
+        |_| true,
+    )
 }
 
 /// [`aa_wire_vertices`] of the polylines whose owner `keep` accepts.
@@ -4629,9 +4644,14 @@ fn aa_wire_vertices_where(
 #[cfg(test)]
 pub(crate) fn owner_wire_colors_for_tests(scene: &crate::Scene, owner: u32) -> Vec<[f32; 4]> {
     let i = scene.upload_input(Mode::Wireframe);
-    aa_wire_vertices_where(&i.wires, &i.wire_wireframe, i.origin, &i.wire_styles, &i.clip_exempt, |o| {
-        o == owner
-    })
+    aa_wire_vertices_where(
+        &i.wires,
+        &i.wire_wireframe,
+        i.origin,
+        &i.wire_styles,
+        &i.clip_exempt,
+        |o| o == owner,
+    )
     .into_iter()
     .map(|v| v.color)
     .collect()

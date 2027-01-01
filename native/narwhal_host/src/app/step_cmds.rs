@@ -1351,6 +1351,10 @@ impl App {
             if points.len() == 1 { "" } else { "s" },
             match close {
                 Close::Sharp => "; the curve is closed",
+                Close::Smooth if interp => {
+                    "; the curve is closed smoothly (periodic); the old part is re-fitted through \
+                     its knot points, not kept exactly"
+                }
                 Close::Smooth => "; the curve is closed smoothly (periodic)",
                 Close::Open if tangent.is_some() => "; the end is tangent to the picked direction",
                 Close::Open => "",
@@ -1950,10 +1954,8 @@ mod tests {
         assert!(
             said(
                 &a,
-                "ContinueInterpCrv: 1 points added; the curve is closed smoothly (periodic)"
-            ) || said(
-                &a,
-                "ContinueInterpCrv: 1 point added; the curve is closed smoothly (periodic)"
+                "ContinueInterpCrv: 1 point added; the curve is closed smoothly (periodic); \
+                 the old part is re-fitted through its knot points, not kept exactly"
             ),
             "{:?}",
             a.hud.cmd.transcript()

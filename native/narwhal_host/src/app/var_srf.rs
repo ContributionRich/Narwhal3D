@@ -784,7 +784,10 @@ impl Field {
     }
 
     pub fn at(&self, uv: [f64; 2]) -> f64 {
-        let (bu, bv) = (basis(&self.ku, self.pu, uv[0]), basis(&self.kv, self.pv, uv[1]));
+        let (bu, bv) = (
+            basis(&self.ku, self.pu, uv[0]),
+            basis(&self.kv, self.pv, uv[1]),
+        );
         let mut s = 0.0;
         for (i, a) in bu.iter().enumerate() {
             for (j, b) in bv.iter().enumerate() {
@@ -838,7 +841,11 @@ pub(super) fn offset_shape(
     let gv: Vec<f64> = (0..nv).map(|j| greville(&f.kv, f.pv, j)).collect();
     let base = |i: usize, j: usize| bilerp(&q, [gu[i], gv[j]]);
     let top: Vec<Vec<P3>> = (0..nu)
-        .map(|i| (0..nv).map(|j| add(base(i, j), mul(n, f.c[i][j]))).collect())
+        .map(|i| {
+            (0..nv)
+                .map(|j| add(base(i, j), mul(n, f.c[i][j])))
+                .collect()
+        })
         .collect();
     let corners: [P3; 4] = std::array::from_fn(|i| add(q[i], mul(n, dist[i])));
     let points: Vec<P3> = inner
@@ -1308,7 +1315,12 @@ mod pure_tests {
         for (uv, d) in inner {
             assert!((f.at(uv) - d).abs() < 1e-12, "{uv:?} {}", f.at(uv));
         }
-        for (uv, d) in [([0., 0.], 1.), ([1., 0.], 1.), ([1., 1.], 2.), ([0., 1.], 2.)] {
+        for (uv, d) in [
+            ([0., 0.], 1.),
+            ([1., 0.], 1.),
+            ([1., 1.], 2.),
+            ([0., 1.], 2.),
+        ] {
             assert!((f.at(uv) - d).abs() < 1e-12, "{uv:?} {}", f.at(uv));
         }
         let q = [[0., 0., 0.], [10., 0., 0.], [12., 9., 0.], [-1., 8., 0.]];
@@ -1334,7 +1346,12 @@ mod pure_tests {
             s
         };
         for (k, (uv, _)) in inner.iter().enumerate() {
-            assert!(norm(sub(eval(*uv), pts[k])) < 1e-11, "{:?} {:?}", eval(*uv), pts[k]);
+            assert!(
+                norm(sub(eval(*uv), pts[k])) < 1e-11,
+                "{:?} {:?}",
+                eval(*uv),
+                pts[k]
+            );
         }
         for uv in [[0.1, 0.9], [0.33, 0.44], [0.9, 0.05]] {
             let want = add(bilerp(&q, uv), [0., 0., f.at(uv)]);
@@ -1710,14 +1727,22 @@ mod app_tests {
         );
         assert_eq!(undos(&a), n + 1);
         let b = bytes(&a.scene.doc.objects[2].geometry);
-        let f = crate::exact::nearest_face_frame(&b, [5., 5., 3.]).unwrap().unwrap();
+        let f = crate::exact::nearest_face_frame(&b, [5., 5., 3.])
+            .unwrap()
+            .unwrap();
         assert!(norm(sub(f[0], [5., 5., 3.])) < 1e-9, "{:?}", f[0]);
         let k = kinds(&a.scene.doc.objects[2].geometry);
         assert_eq!(k.iter().sum::<u64>(), 1, "one face: {k:?}");
         assert_eq!(k[0], 0, "not a plane: {k:?}");
-        typed(&mut a, "VariableOffsetSrf\nDistances=1,1,2,2\nSolid=Yes\n5,5,0\n\n");
+        typed(
+            &mut a,
+            "VariableOffsetSrf\nDistances=1,1,2,2\nSolid=Yes\n5,5,0\n\n",
+        );
         assert!(
-            said(&a, "VariableOffsetSrf: 1 closed solid created; corner offsets 1,1,2,2"),
+            said(
+                &a,
+                "VariableOffsetSrf: 1 closed solid created; corner offsets 1,1,2,2"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -1739,7 +1764,10 @@ mod app_tests {
              1,0,0\nFromTwoPoints\n0,0,0\n0,0,2\n\n",
         );
         assert!(
-            said(&a, "VariableChamferSrf: 1 chamfer surface created (distances 2,1)"),
+            said(
+                &a,
+                "VariableChamferSrf: 1 chamfer surface created (distances 2,1)"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -1751,7 +1779,10 @@ mod app_tests {
              1.75,0,20\n\n",
         );
         assert!(
-            said(&a, "VariableFilletSrf: 1 fillet surface (radii 1.75,1) created"),
+            said(
+                &a,
+                "VariableFilletSrf: 1 fillet surface (radii 1.75,1) created"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );

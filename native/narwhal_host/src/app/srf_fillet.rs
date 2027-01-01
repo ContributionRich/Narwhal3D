@@ -1211,7 +1211,12 @@ impl App {
                 }
                 let inner: Vec<([f64; 2], f64)> = h
                     .as_ref()
-                    .map(|h| h.inner().into_iter().map(|(uv, d)| (uv, d * sign)).collect())
+                    .map(|h| {
+                        h.inner()
+                            .into_iter()
+                            .map(|(uv, d)| (uv, d * sign))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if let Err(e) = super::var_srf::offset(what, &face, s.offsets) {
                     return self.shapec_hole_end(e);
