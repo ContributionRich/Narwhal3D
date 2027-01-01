@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **BooleanSplit:** when the same solids are both split and cutting, the part they share is made once instead of twice.
+- **InsertKnot:** type a parameter value to put a knot exactly there; `Undo` takes back the last knot and keeps the command running.
+- **MergeCrv:** merges any number of curves connected end to end. New `Tolerance` (ends up to that far apart merge) and `Roundness` options; `Roundness=0` joins corners as they are (rounding a corner is not implemented yet).
+- **SetPt:** remembers its options, so running it again offers the last settings.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

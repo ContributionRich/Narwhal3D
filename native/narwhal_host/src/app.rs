@@ -374,6 +374,8 @@ pub struct App {
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
     mesh_extract: curves1::MeshExtractOptions,
+    /// SetPt: the options used last (#1431).
+    set_pt_options: curves1::SetPtOptions,
     /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
     mesh_collapse: curves1::mesh_collapse::Options,
     /// OffsetMesh: the options used last.
@@ -2832,6 +2834,7 @@ impl App {
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
             mesh_extract: Default::default(),
+            set_pt_options: Default::default(),
             mesh_collapse: Default::default(),
             offset_mesh: Default::default(),
             mesh_bool_delete: true,

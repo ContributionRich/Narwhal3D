@@ -232,6 +232,7 @@ pub(super) use center_mark_cmd::Options as CenterMarkOptions;
 pub(super) use mesh_extract_cmds::Options as MeshExtractOptions;
 use narwhal_host_document as hd;
 use narwhal_pure_core::nearest::Nurbs;
+pub(super) use set_pt::Options as SetPtOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -572,6 +573,17 @@ pub(super) struct EvaluateOptions {
     cplane: bool,
 }
 
+/// Where InsertKnot puts a knot.
+#[derive(Clone, Copy)]
+enum KnotAt {
+    /// At the parameter closest to a point.
+    Near(P3),
+    /// At a typed parameter.
+    Param(f64),
+    /// Halfway along every span.
+    Automatic,
+}
+
 /// A running curve tool.
 pub(super) struct Running {
     pub(super) kind: Kind,
@@ -588,6 +600,8 @@ pub(super) struct Running {
     /// InsertKnot options.
     midpoints: bool,
     symmetrical: bool,
+    /// InsertKnot: the Undo records this run made (its `Undo` takes them back one by one).
+    knot_records: usize,
     /// Radius / Diameter: `SelectCurve` asked for the curve (`limit` once chosen),
     /// `Mark<primary>`, and `Units`.
     select_curve: bool,
@@ -609,6 +623,8 @@ pub(super) struct Running {
     keep_original: bool,
     /// MergeCrv `DeleteInput`.
     delete_input: bool,
+    /// MergeCrv `Roundness` (0~1; its `Tolerance` is `tolerance`).
+    roundness: f64,
     /// HatchScale: the Scaling choice (the document's when the run starts).
     hatch_scaling: bool,
     /// Dir's session.
@@ -1206,7 +1222,18 @@ impl Kind {
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
-            Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            // MEASURED commands/mergecrv.htm: Tolerance, Roundness (0~1), DeleteInput.
+            Kind::MergeCrv => vec![
+                format!(
+                    "Tolerance={}",
+                    narwhal_pure_core::coords_message::py_format_g(r.tolerance)
+                ),
+                format!(
+                    "Roundness={}",
+                    narwhal_pure_core::coords_message::py_format_g(r.roundness)
+                ),
+                format!("DeleteInput={}", yn(r.delete_input)),
+            ],
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
@@ -1300,6 +1327,7 @@ impl Kind {
                 vec!["Flip".into(), "Automatic".into(), "Natural".into()]
             }
             Kind::InsertKnot if r.first.is_some() => vec![
+                "Undo".into(),
                 "Automatic".into(),
                 format!("Midpoints={}", yn(r.midpoints)),
                 format!("Symmetrical={}", yn(r.symmetrical)),
@@ -1424,7 +1452,7 @@ impl Kind {
             // NEW (OURS prompt, #1225).
             Kind::FillMeshHoles => "Select meshes to fill:",
             // NEW (OURS prompt, #1211).
-            Kind::MergeCrv => "Select two curves to merge:",
+            Kind::MergeCrv => "Select curves connected end to end:",
             // NEW (OURS prompt, #1388).
             Kind::DupMeshHoleBoundary => "Select an edge on an open mesh boundary:",
             // NEW (OURS prompt, #1393).
@@ -1849,6 +1877,9 @@ impl App {
             tolerance: self.model_tolerance(),
             midpoints: false,
             symmetrical: false,
+            knot_records: 0,
+            // OURS: 1, so a corner is not joined unless Roundness=0 is asked for.
+            roundness: 1.0,
             select_curve: false,
             limit: None,
             mark: false,
@@ -1882,7 +1913,7 @@ impl App {
             mx: mesh_extract_cmds::Session::new(self.mesh_extract),
             grid: Default::default(),
             uvn: Default::default(),
-            set_pt: Default::default(),
+            set_pt: set_pt::Session::new(self.set_pt_options),
             fair: Default::default(),
             modify_radius: Default::default(),
             soft_edit: Default::default(),
@@ -2009,7 +2040,7 @@ impl App {
             Kind::FillMeshHoles if !ids.is_empty() => {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
-            Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
+            Kind::MergeCrv if ids.len() >= 2 => return Some(self.merge_curves(&ids, &r)),
             Kind::Symmetry if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.symmetry_preselected(&ids));
@@ -2720,7 +2751,7 @@ impl App {
             }
             Kind::InsertKnot => {
                 let id = r.first.expect("curve chosen");
-                self.insert_knots_at(id, Some(q))
+                self.insert_knots(id, KnotAt::Near(q))
             }
             Kind::RemoveKnot => {
                 let id = r.first.expect("curve chosen");
@@ -2848,8 +2879,8 @@ impl App {
                 self.fill_mesh_holes(&ids, keep)
             }
             Kind::MergeCrv => {
-                let delete_input = r.delete_input;
-                self.merge_curves(&ids, delete_input)
+                let r = self.crv_tool.take().expect("running");
+                self.merge_curves(&ids, &r)
             }
             Kind::PolygonCount => self.polygon_count(&ids),
             // No pick step: a click answers nothing (MEASURED: "Specify the hatch scale value").
@@ -3160,6 +3191,10 @@ impl App {
                 }
                 point = point.strip_prefix(['w', 'W']).unwrap_or(point);
             }
+            // MEASURED commands/insertknot.htm: "You can also type a parameter value".
+            if let (Kind::InsertKnot, Some(id), Ok(t)) = (kind, r.first, text.parse::<f64>()) {
+                return self.insert_knots(id, KnotAt::Param(t));
+            }
             if let Some(q) = typed_point(point) {
                 return self.curve_tool_point(q);
             }
@@ -3407,6 +3442,28 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::MergeCrv, "Tolerance") => {
+                match value.as_deref().map(str::parse::<f64>) {
+                    Some(Ok(v)) if v.is_finite() && v >= 0.0 => r.tolerance = v,
+                    _ => {
+                        return self
+                            .curve_tool_say("Tolerance: type a number (0 or more)".into(), false)
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::MergeCrv, "Roundness") => {
+                match value.as_deref().map(str::parse::<f64>) {
+                    Some(Ok(v)) if (0.0..=1.0).contains(&v) => r.roundness = v,
+                    _ => {
+                        return self
+                            .curve_tool_say("Roundness: type a number from 0 to 1".into(), false)
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::MergeCrv, "DeleteInput") => {
                 match yes(value, r.delete_input) {
                     Some(b) => r.delete_input = b,
@@ -3528,9 +3585,10 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::InsertKnot, "Undo") => self.knot_back(),
             (Kind::InsertKnot, "Automatic") => {
                 let id = r.first.expect("curve chosen");
-                self.insert_knots_at(id, None)
+                self.insert_knots(id, KnotAt::Automatic)
             }
             (Kind::Radius | Kind::Diameter, "SelectCurve") => {
                 if r.select_curve {
@@ -3597,6 +3655,7 @@ impl App {
                 if let Err(e) = r.set_pt.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
+                self.set_pt_options = r.set_pt.remembered();
                 self.ask_curve_tool();
                 quiet()
             }
@@ -4113,17 +4172,30 @@ impl App {
     /// One knot at the parameter closest to `at` (with `Symmetrical` its mirror too), or
     /// with `at` None (Automatic) one halfway along every span: ONE Undo record, and the
     /// loop asks for the next point.
-    fn insert_knots_at(&mut self, id: hd::Id, at: Option<P3>) -> Changed {
+    fn insert_knots(&mut self, id: hd::Id, at: KnotAt) -> Changed {
         let (name, c) = match self.knot_curve(id) {
             Ok(v) => v,
             Err(e) => return self.curve_tool_end(e, false),
         };
         let symmetrical = self.crv_tool.as_ref().is_some_and(|r| r.symmetrical);
         let n = nurbs(&c).expect("checked");
+        let (t0, t1) = n.domain();
         let params: Vec<f64> = match at {
-            Some(q) => {
-                let t = narwhal_pure_core::nearest::search(&n, q, is_closed(&c)).t;
-                let (t0, t1) = n.domain();
+            KnotAt::Param(t) if !(t > t0 && t < t1) => {
+                let said = format!(
+                    "InsertKnot: parameter {} is not inside the curve's domain {} to {}",
+                    narwhal_pure_core::coords_message::py_format_g(t),
+                    narwhal_pure_core::coords_message::py_format_g(t0),
+                    narwhal_pure_core::coords_message::py_format_g(t1)
+                );
+                return self.curve_tool_say(said, false);
+            }
+            KnotAt::Near(_) | KnotAt::Param(_) => {
+                let t = match at {
+                    KnotAt::Near(q) => narwhal_pure_core::nearest::search(&n, q, is_closed(&c)).t,
+                    KnotAt::Param(t) => t,
+                    KnotAt::Automatic => unreachable!(),
+                };
                 let mirror = t0 + t1 - t;
                 let mut ps = vec![t];
                 if symmetrical && (mirror - t).abs() > 1e-12 {
@@ -4132,7 +4204,7 @@ impl App {
                 ps.sort_by(f64::total_cmp);
                 ps
             }
-            None => {
+            KnotAt::Automatic => {
                 let mut knots = c.knots.clone();
                 knots.dedup();
                 knots
@@ -4158,6 +4230,9 @@ impl App {
             if let Err(e) = r {
                 return self.curve_tool_end(format!("InsertKnot: {e}"), false);
             }
+            if let Some(r) = self.crv_tool.as_mut() {
+                r.knot_records += 1;
+            }
         }
         let shown = params
             .iter()
@@ -4166,6 +4241,23 @@ impl App {
             .join(", ");
         let s = if params.len() != 1 { "s" } else { "" };
         self.curve_tool_say(format!("{name}: knot{s} inserted at {shown}"), out != c)
+    }
+
+    /// InsertKnot `Undo`: takes back this run's last insertion; the command keeps running.
+    fn knot_back(&mut self) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        if r.knot_records == 0 {
+            return self.curve_tool_say("InsertKnot: nothing to undo".into(), false);
+        }
+        if !self.history.undo(&mut self.scene.doc) {
+            return self
+                .curve_tool_end("InsertKnot: the insertion could not be undone".into(), true);
+        }
+        self.scene.rebuild();
+        let r = self.crv_tool.as_mut().expect("running");
+        r.knot_records -= 1;
+        let left = r.knot_records;
+        self.curve_tool_say(format!("InsertKnot: last knot undone ({left} left)"), true)
     }
 
     /// InsertControlPoint's curve, or the refusal.
@@ -5203,8 +5295,14 @@ impl App {
     /// MergeCrv (#1211): two curves that meet with one tangent as one curve
     /// (`narwhal_pure_core::merge_curves`) on the first curve's layer, in place of them
     /// unless `delete_input` is off, as ONE Undo record.
-    fn merge_curves(&mut self, ids: &[hd::Id], delete_input: bool) -> Changed {
-        let merged = self.merged_curve(ids).and_then(|c| {
+    fn merge_curves(&mut self, ids: &[hd::Id], r: &Running) -> Changed {
+        let delete_input = r.delete_input;
+        let options = narwhal_pure_core::merge_curves::Options {
+            tolerance: r.tolerance,
+            corners: r.roundness == 0.0,
+        };
+        let count = ids.len();
+        let merged = self.merged_curve(ids, &options).and_then(|c| {
             let names: Vec<String> = ids.iter().filter_map(|i| self.display_name(*i)).collect();
             let remove: &[String] = if delete_input { &names } else { &[] };
             self.add_curve_exact("MergeCrv", remove, c, self.layer_id_of(ids[0]))
@@ -5212,20 +5310,27 @@ impl App {
         match merged {
             Ok(name) => {
                 let kept = if delete_input { "" } else { "; inputs kept" };
-                self.curve_tool_end(format!("MergeCrv: merged 2 curves into {name}{kept}"), true)
+                self.curve_tool_end(
+                    format!("MergeCrv: merged {count} curves into {name}{kept}"),
+                    true,
+                )
             }
             Err(e) => self.curve_tool_end(format!("MergeCrv: {e}; nothing changed"), false),
         }
     }
 
-    fn merged_curve(&self, ids: &[hd::Id]) -> Result<NurbsCurve, String> {
-        use narwhal_pure_core::merge_curves::{merge, Curve, Refused};
+    fn merged_curve(
+        &self,
+        ids: &[hd::Id],
+        options: &narwhal_pure_core::merge_curves::Options,
+    ) -> Result<NurbsCurve, String> {
+        use narwhal_pure_core::merge_curves::{merge_all, Curve, Refused};
         let shown = narwhal_pure_core::coords_message::py_format_g;
-        let [a, b] = ids else {
-            return Err("select two curves".into());
-        };
-        if a == b {
-            return Err("select two different curves".into());
+        if ids.len() < 2 {
+            return Err("select at least two curves".into());
+        }
+        if ids.iter().enumerate().any(|(k, i)| ids[..k].contains(i)) {
+            return Err("select different curves".into());
         }
         let read = |id: &hd::Id| match self.geometry_of(*id) {
             Some(Geometry::Curve(c)) => Ok(Curve {
@@ -5236,7 +5341,8 @@ impl App {
             }),
             _ => Err(format!("'{}' is not a curve", self.label_of(*id))),
         };
-        let c = merge(&read(a)?, &read(b)?).map_err(|e| match e {
+        let curves = ids.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+        let c = merge_all(&curves, options).map_err(|e| match e {
             Refused::Invalid => "a curve has invalid data".to_string(),
             Refused::Closed => "a closed curve has no end to merge at".to_string(),
             Refused::Apart(d) => {
@@ -5246,7 +5352,11 @@ impl App {
                 )
             }
             Refused::Corner(d) => {
-                format!("the curves meet at a corner of {} degrees", shown(d))
+                format!(
+                    "the curves meet at a corner of {} degrees (rounding a corner with \
+                     Roundness above 0 is not implemented yet; Roundness=0 joins it as it is)",
+                    shown(d)
+                )
             }
         })?;
         Ok(NurbsCurve {
@@ -5566,7 +5676,7 @@ mod tests {
         typed(&mut a, "InsertKnot\n");
         assert!(said(
             &a,
-            "Point on curve to add knot. Press Enter when done ( Automatic  Midpoints=No  Symmetrical=No ):"
+            "Point on curve to add knot. Press Enter when done ( Undo  Automatic  Midpoints=No  Symmetrical=No ):"
         ));
         typed(&mut a, "1,-3,0\n");
         let t = a.hud.cmd.transcript().join("\n");
@@ -5588,6 +5698,42 @@ mod tests {
         assert!(a.crv_tool.is_none());
         typed(&mut a, "Undo\n");
         assert_eq!(curve(&a, 0).cvs.len() / 4, 10, "one Undo per insertion");
+    }
+
+    /// InsertKnot: a typed parameter puts the knot there; `Undo` takes back the last
+    /// insertion and the command keeps running.
+    #[test]
+    fn insert_knot_takes_a_typed_parameter_and_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let before = curve(&a, 0);
+        let (t0, t1) = nurbs(&before).unwrap().domain();
+        let id = a.scene.doc.objects[0].id_string();
+        let mid = (t0 + t1) / 2.0;
+        typed(&mut a, &format!("InsertKnot\n{id}\n{mid}\n"));
+        let after = curve(&a, 0);
+        assert_eq!(after.cvs.len() / 4, 3, "{:?}", a.hud.cmd.transcript());
+        assert!(after.knots.contains(&mid), "{:?}", after.knots);
+        let quarter = t0 + (t1 - t0) / 4.0;
+        typed(&mut a, &format!("{quarter}\n"));
+        assert_eq!(curve(&a, 0).cvs.len() / 4, 4);
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), after, "the last knot only");
+        assert!(a.crv_tool.is_some(), "still running");
+        assert!(said(&a, "InsertKnot: last knot undone (1 left)"));
+        typed(&mut a, &format!("{}\n", t1 + 1.0));
+        assert!(said(
+            &a,
+            &format!(
+                "InsertKnot: parameter {} is not inside the curve's domain",
+                narwhal_pure_core::coords_message::py_format_g(t1 + 1.0)
+            )
+        ));
+        typed(&mut a, "Undo\nUndo\n");
+        assert_eq!(curve(&a, 0), before);
+        assert!(said(&a, "InsertKnot: nothing to undo"));
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
     }
 
     /// InsertControlPoint (#1290): one control point more, the same shape, and one Undo
@@ -6769,7 +6915,13 @@ mod tests {
         a.scene.selected.clear();
         let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
         typed(&mut a, "MergeCrv\n");
-        assert!(said(&a, "Select two curves to merge ( DeleteInput=Yes ):"));
+        assert!(said(
+            &a,
+            &format!(
+                "Select curves connected end to end ( Tolerance={}  Roundness=1  DeleteInput=Yes ):",
+                narwhal_pure_core::coords_message::py_format_g(a.model_tolerance())
+            )
+        ));
         typed(&mut a, &format!("{} {}\n", ids[0], ids[1]));
         assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
         let c = curve(&a, 0);
@@ -6838,6 +6990,50 @@ mod tests {
         assert!(a.crv_tool.is_none());
     }
 
+    /// MergeCrv: four lines end to end, in any order, with Roundness=0 become one curve
+    /// with its corners; Tolerance lets a small gap merge.
+    #[test]
+    fn merge_crv_merges_a_chain_with_corners_and_a_gap() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "Line\n4,0,0\n4,3,0\nLine\n0,0,0\n4,0,0\nLine\n0,3,0\n4,3,0\nLine\n-5,3,0\n0,3,0\n",
+        );
+        a.scene.selected.clear();
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(
+            &mut a,
+            &format!("MergeCrv\nRoundness=0\n{}\n", ids.join(" ")),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert!(said(&a, "MergeCrv: merged 4 curves into "));
+        let c = curve(&a, 0);
+        assert_eq!((c.order, c.cvs.len() / 4), (2, 4), "{c:?}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        // A gap of 0.004: refused at the default tolerance, merged at 0.01.
+        let mut b = app();
+        typed(&mut b, "Line\n0,0,0\n4,0,0\nLine\n4.004,0,0\n9,0,0\n");
+        b.scene.selected.clear();
+        let ids: Vec<String> = b.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(
+            &mut b,
+            &format!("MergeCrv\nTolerance=0.001\n{}\n", ids.join(" ")),
+        );
+        assert!(said(
+            &b,
+            "MergeCrv: the curves do not meet; their nearest ends are 0.004 apart"
+        ));
+        typed(
+            &mut b,
+            &format!("MergeCrv\nTolerance=0.01\n{}\n", ids.join(" ")),
+        );
+        assert_eq!(b.scene.doc.objects.len(), 1, "{:?}", b.hud.cmd.transcript());
+        let c = curve(&b, 0);
+        assert_eq!(c.cvs[..3], [0., 0., 0.]);
+        assert_eq!(c.cvs[c.cvs.len() - 4..c.cvs.len() - 1], [9., 0., 0.]);
+    }
+
     #[test]
     fn merge_crv_refuses_corners_gaps_and_other_objects() {
         let mut a = app();
@@ -6850,9 +7046,9 @@ mod tests {
             (vec![0, 1], "the curves meet at a corner of 90 degrees"),
             (vec![0, 2], "their nearest ends are 1 apart"),
             (vec![0, 3], "is not a curve"),
-            (vec![0], "select two curves"),
-            (vec![0, 0], "select two different curves"),
-            (vec![0, 1, 2], "select two curves"),
+            (vec![0], "select at least two curves"),
+            (vec![0, 0], "select different curves"),
+            (vec![0, 1, 2], "the curves meet at a corner of 90 degrees"),
         ] {
             a.scene.selected.clear();
             let names: Vec<&str> = pick.iter().map(|k| ids[*k].as_str()).collect();
