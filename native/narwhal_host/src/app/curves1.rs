@@ -5886,7 +5886,7 @@ mod tests {
         let before = curve(&a, 0);
         assert_eq!((before.order, before.cvs.len() / 4), (4, 4));
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, "InsertControlPoint\n");
+        typed(&mut a, "InsertControlPoint\nChangeShape=No\n");
         assert!(said(
             &a,
             "Select curve for control point insertion ( ChangeShape=No ):"
@@ -5938,7 +5938,10 @@ mod tests {
         typed(&mut a, "Polyline\n0,0,0\n6,0,0\n6,6,0\n\n");
         let before = curve(&a, 0);
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n"),
+        );
         for (point, message) in [
             ("3,0.1,0", "InsertControlPoint: that point is not on '"),
             ("-1,0,0", "InsertControlPoint: that point is not on '"),
@@ -5962,7 +5965,10 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Point\n1,2,0\n");
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n1,2,0\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n1,2,0\n"),
+        );
         let t = a.hud.cmd.transcript().join("\n");
         assert!(t.contains("is not a curve; nothing changed"), "{t}");
         assert!(a.crv_tool.is_none());
@@ -5976,7 +5982,10 @@ mod tests {
         typed(&mut a, "Line\n0,0,3\n8,2,5\n");
         let before = curve(&a, 0);
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n"),
+        );
         // 0.3 along: between the samples of the first search.
         let at = [2.4, 0.6, 3.6];
         let (x, y) = crate::snap::project(a.scene.camera(), at).unwrap();

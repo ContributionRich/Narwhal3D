@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **InsertControlPoint:** now defaults to `ChangeShape=Yes`: the new control point goes where you pick and the curve changes shape, and surfaces take a new row without setting an option first. `ChangeShape=No` still keeps the shape.
+- **PushPull:** a typed distance now goes toward the side of the face the cursor is on; `-PushPull` still uses the outward normal.
+- **Silhouette:** works in perspective views too, giving exact outline curves from the eye point (a sphere gives one exact circle, cylinders and cones their tangent lines). A torus in perspective is refused by name.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

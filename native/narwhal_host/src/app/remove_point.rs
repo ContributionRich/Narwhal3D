@@ -242,7 +242,7 @@ mod tests {
         typed(
             &mut a,
             &format!(
-                "InsertControlPoint\n{id}\n{},{},{}\n\n",
+                "InsertControlPoint\nChangeShape=No\n{id}\n{},{},{}\n\n",
                 at[0], at[1], at[2]
             ),
         );

@@ -254,6 +254,78 @@ pub unsafe extern "C" fn narwhal_geometry_core_silhouette_v1(
 }
 
 extern "C" {
+    fn narwhal_occt_adapter_silhouette_from(
+        input: *const u8,
+        length: usize,
+        eye: *const f64,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+}
+
+/// Silhouette from an eye point (OURS, `cpp/face_edit.inc`): as `silhouette_v1` for a
+/// perspective view from `eye[0..3]`, the outline where the cone of sight lines from the eye
+/// touches each face (reference help: the direction comes from the current view). Exact
+/// curves: a sphere gives one circle, a cylinder or a cone two rulings; a torus is refused
+/// (`ERROR_SMOOTHNESS_CREASE`). Same buffer contract and refusals as `silhouette_v1`.
+/// # Safety
+/// `input` readable for `length` bytes, `eye` for 3 f64; `output` writable for `capacity`
+/// bytes; the spans must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_silhouette_from_v1(
+    input: *const u8,
+    length: usize,
+    eye: *const f64,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(eye, 3)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let e = unsafe { [*eye, *eye.add(1), *eye.add(2)] };
+    if e.iter().any(|v| !v.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_silhouette_from(
+                input,
+                length,
+                e.as_ptr(),
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+extern "C" {
     fn narwhal_occt_adapter_face_split(
         input: *const u8,
         length: usize,
@@ -1028,6 +1100,56 @@ mod tests {
             },
             ERROR_INVALID_ARGUMENT
         );
+    }
+
+    fn silhouette_from(b: &[u8], eye: [f64; 3]) -> Result<Vec<u8>, i64> {
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_silhouette_from_v1(b.as_ptr(), b.len(), eye.as_ptr(), 3, out, cap)
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    /// From an eye point: a radius-2 sphere seen from (0,0,10) is one circle at z = 0.4,
+    /// radius 2*sqrt(96)/10; a cylinder gives its two tangent rulings and its rims; a torus
+    /// and an eye inside the sphere are refused; a parallel view stays as it was.
+    #[test]
+    fn silhouette_from_an_eye_point_is_the_tangent_cone_outline() {
+        let s = ends(&silhouette_from(&fixture(8), [0.0, 0.0, 10.0]).unwrap());
+        assert_eq!(s.len(), 1, "{s:?}");
+        let (deg, p, _) = s[0];
+        assert_eq!(deg, 2, "an exact circle");
+        assert!((p[2] - 0.4).abs() < 1e-12, "{p:?}");
+        assert!(
+            (p[0].hypot(p[1]) - 0.2 * 96f64.sqrt()).abs() < 1e-12,
+            "{p:?}"
+        );
+        assert_eq!(
+            silhouette_from(&fixture(8), [0.0, 0.0, 1.0]),
+            Err(ERROR_POLICY_REFUSED),
+            "inside the sphere: nothing"
+        );
+        let c = ends(&silhouette_from(&fixture(10), [5.0, 0.0, 1.5]).unwrap());
+        let rulings: Vec<_> = c.iter().filter(|e| e.0 == 1).collect();
+        assert_eq!(rulings.len(), 2, "{c:?}");
+        for (_, p, q) in rulings {
+            assert!((p[0] - 0.2).abs() < 1e-12 && (p[1].abs() - 0.96f64.sqrt()).abs() < 1e-12);
+            assert!(
+                (p[0] - q[0]).abs() < 1e-12 && (p[1] - q[1]).abs() < 1e-12,
+                "along Z"
+            );
+        }
+        assert_eq!(
+            silhouette_from(&fixture(9), [0.0, 0.0, 10.0]),
+            Err(ERROR_SMOOTHNESS_CREASE)
+        );
+        let parallel = ends(&silhouette(&fixture(8), [0.0, 0.0, -1.0]).unwrap());
+        assert!((parallel[0].1[0].hypot(parallel[0].1[1]) - 2.0).abs() < 1e-12);
     }
 
     /// The edge (0-based) whose loop is one degree-`degree` edge, of `count` edges.
