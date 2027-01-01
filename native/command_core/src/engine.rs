@@ -7154,6 +7154,10 @@ impl Session {
             let step = next.surface.feed_wire_cut(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::OrientOnSrf) {
+            let step = next.surface.feed_orient(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Shell) {
             let step = next.surface.feed_shell(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));

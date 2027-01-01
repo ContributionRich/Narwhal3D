@@ -4,6 +4,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **OrientOnSrf:** with `Copy=Yes` it keeps asking for target points until Enter, one copy per point, all undone in one step. New `Scale` (`Prompt`, `Uniform`, `XYZ`) and `Rotation` (`Prompt`, `Angle` about the surface normal at the target) options; `OnSurface`, `Rigid`, `ConstrainNormal` and `IP` say they are not implemented yet.
+- **MakePeriodic:** `Smooth=Yes` smooths kinks, so a closed curve with a sharp seam can be made periodic (its control points stay, the curve moves off them); `Smooth=No` keeps the shape exactly as before.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

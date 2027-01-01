@@ -60,13 +60,14 @@ fn target_bytes(doc: &Document, cmd: &str, name: &str) -> Result<Vec<u8>, String
     }
 }
 
-/// The rigid row-major matrix taking the frame (`o_s`; `x_s`, `y_s`, `z_s`) onto
-/// (`o_t`; `x_t`, `y_t`, `z_t`); both frames orthonormal.
-fn frame_map(o_s: P3, s: [P3; 3], o_t: P3, t: [P3; 3]) -> [f64; 16] {
+/// The row-major matrix taking the frame (`o_s`; `x_s`, `y_s`, `z_s`) onto
+/// (`o_t`; `x_t`, `y_t`, `z_t`), scaling by `k[i]` along source axis `i`; both frames
+/// orthonormal (`k` all 1: a rigid map).
+fn frame_map(o_s: P3, s: [P3; 3], k: P3, o_t: P3, t: [P3; 3]) -> [f64; 16] {
     let mut m = [0.0; 16];
     for r in 0..3 {
         for c in 0..3 {
-            m[r * 4 + c] = (0..3).map(|k| t[k][r] * s[k][c]).sum();
+            m[r * 4 + c] = (0..3).map(|i| t[i][r] * k[i] * s[i][c]).sum();
         }
     }
     for r in 0..3 {
@@ -76,23 +77,27 @@ fn frame_map(o_s: P3, s: [P3; 3], o_t: P3, t: [P3; 3]) -> [f64; 16] {
     m
 }
 
-/// OrientOnSrf's placement. The source frame: the base point, X toward the reference
-/// point (across the CPlane normal), Z the CPlane normal (OURS). The target frame: the
-/// exact closest point on the surface to the pick, Z its outward normal (reversed by
-/// Flip), X the surface U direction there. A degenerate frame is refused by name.
-pub(super) fn orient_on_srf_matrix(
+/// OrientOnSrf's placements, one per target. The source frame: the base point, X toward
+/// the reference point (across the CPlane normal), Z the CPlane normal (OURS). The target
+/// frame: the exact closest point on the surface to the pick, Z its outward normal
+/// (reversed by Flip), X the surface U direction there turned by the target's angle about
+/// that normal. The target's `[x, y, z]` scale acts along the source frame's axes about
+/// the base point. A degenerate frame is refused by name.
+pub(super) fn orient_on_srf_matrices(
     doc: &Document,
     r: &SurfaceRequest,
-) -> Result<[f64; 16], String> {
+) -> Result<Vec<[f64; 16]>, String> {
     const CMD: &str = "OrientOnSrf";
-    let [base, reference, pick] = match r.picks[..] {
-        [a, b, c] => [a, b, c],
-        _ => {
-            return Err(format!(
-                "{CMD}: pick the reference points and the target point"
-            ))
-        }
+    let refused = || format!("{CMD}: pick the reference points and the target point");
+    let (Some(&[base, reference]), Some(targets)) = (
+        r.picks.get(..2).and_then(|p| <&[P3; 2]>::try_from(p).ok()),
+        r.picks.get(2..),
+    ) else {
+        return Err(refused());
     };
+    if targets.is_empty() || targets.len() % sc::ORIENT_ROWS != 0 {
+        return Err(refused());
+    }
     let surface = r
         .sections
         .first()
@@ -104,23 +109,32 @@ pub(super) fn orient_on_srf_matrix(
         )
     })?;
     let bytes = target_bytes(doc, CMD, surface)?;
-    let [foot, du, _, normal] = crate::exact::nearest_face_frame(&bytes, pick)?
-        .ok_or_else(|| format!("{CMD}: the surface has no face near that point"))?;
-    let mut z_t = unit(normal).ok_or_else(|| {
-        format!("{CMD}: the surface normal at that point is degenerate -- nothing changed")
-    })?;
-    if r.flag(sc::SURFACE_FLIP) {
-        z_t = scale(z_t, -1.0);
+    let mut out = Vec::new();
+    for t in targets.chunks_exact(sc::ORIENT_ROWS) {
+        let (pick, k, angle) = (t[0], t[1], t[2][0].to_radians());
+        let [foot, du, _, normal] = crate::exact::nearest_face_frame(&bytes, pick)?
+            .ok_or_else(|| format!("{CMD}: the surface has no face near that point"))?;
+        let mut z_t = unit(normal).ok_or_else(|| {
+            format!("{CMD}: the surface normal at that point is degenerate -- nothing changed")
+        })?;
+        if r.flag(sc::SURFACE_FLIP) {
+            z_t = scale(z_t, -1.0);
+        }
+        let u_t = unit_across(du, z_t).ok_or_else(|| {
+            format!("{CMD}: the surface has no direction at that point -- nothing changed")
+        })?;
+        let v_t = cross(z_t, u_t);
+        let (sin, cos) = angle.sin_cos();
+        let x_t = [0, 1, 2].map(|i| cos * u_t[i] + sin * v_t[i]);
+        out.push(frame_map(
+            base,
+            [x_s, cross(z_s, x_s), z_s],
+            k,
+            foot,
+            [x_t, cross(z_t, x_t), z_t],
+        ));
     }
-    let x_t = unit_across(du, z_t).ok_or_else(|| {
-        format!("{CMD}: the surface has no direction at that point -- nothing changed")
-    })?;
-    Ok(frame_map(
-        base,
-        [x_s, cross(z_s, x_s), z_s],
-        foot,
-        [x_t, cross(z_t, x_t), z_t],
-    ))
+    Ok(out)
 }
 
 /// OffsetNormal's exact map. Every point of the curve moves `distance` along the base
@@ -404,12 +418,21 @@ impl App {
         &mut self,
         r: SurfaceRequest,
     ) -> Result<(String, bool), String> {
-        let m = orient_on_srf_matrix(&self.scene.doc, &r)?;
-        self.perform(Effect::Transform {
-            names: r.names.clone(),
-            m,
-            copy: r.flag(sc::SURFACE_COPY),
-        })
+        let ms = orient_on_srf_matrices(&self.scene.doc, &r)?;
+        let copy = r.flag(sc::SURFACE_COPY);
+        if let [m] = ms[..] {
+            return self.perform(Effect::Transform {
+                names: r.names.clone(),
+                m,
+                copy,
+            });
+        }
+        if !copy {
+            return Err("OrientOnSrf: Copy=No places the objects at one target".into());
+        }
+        // Every target's copies in ONE Undo record.
+        self.perform(Effect::CopyEach(r.names.clone(), ms))
+            .map(|(n, changed)| (format!("{n} copies"), changed))
     }
 }
 
@@ -417,6 +440,7 @@ impl App {
 mod tests {
     use super::super::tests::{app, last, solid, typed};
     use super::super::*;
+    use super::{dot, sub};
     use crate::exact::{inspect_brep, Inspection};
 
     fn add_point(a: &mut App, p: [f64; 3]) -> String {
@@ -529,7 +553,7 @@ mod tests {
         let n = a.scene.doc.objects.len();
         typed(
             &mut a,
-            &format!("OrientOnSrf\n{bx}\n\n0,0,0\n1,0,0\n{sphere}\n\n9,0,0\n"),
+            &format!("OrientOnSrf\n{bx}\n\n0,0,0\n1,0,0\n{sphere}\n\n9,0,0\n\n"),
         );
         assert!(
             last(&a).starts_with("Oriented on surface: "),
@@ -572,6 +596,73 @@ mod tests {
         );
     }
 
+    /// Copy=Yes takes target points until Enter: three picks on a box top give three
+    /// copies in ONE Undo record. Rotation=Angle turns each copy about the surface normal
+    /// at its target; Scale=Uniform scales about the base point.
+    #[test]
+    fn orient_on_srf_copies_at_every_target_turned_and_scaled() {
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":10,"dy":10,"dz":2}"#);
+        // The object sits one unit along the reference direction from the base.
+        let p = add_point(&mut a, [1.0, 0.0, 0.0]);
+        let before = a.scene.doc.objects.clone();
+        let n = before.len();
+        let place = |a: &mut App, opts: &str, targets: &[[f64; 3]]| -> Vec<[f64; 3]> {
+            let k = a.scene.doc.objects.len();
+            let picks: String = targets
+                .iter()
+                .map(|t| format!("{},{},{}\n", t[0], t[1], t[2]))
+                .collect();
+            typed(
+                a,
+                &format!("OrientOnSrf\n{p}\n\n{opts}0,0,0\n2,0,0\n{bx}\n\n{picks}\n"),
+            );
+            assert!(
+                last(a).starts_with("Oriented on surface: "),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            (k..a.scene.doc.objects.len())
+                .map(|i| match a.scene.doc.objects[i].geometry {
+                    Geometry::Point(q) => q,
+                    ref g => panic!("{g:?}"),
+                })
+                .collect()
+        };
+        let t = [[3.0, 3.0, 2.0], [5.0, 7.0, 2.0], [8.0, 2.0, 2.0]];
+        let plain = place(&mut a, "", &t);
+        assert_eq!(plain.len(), 3, "one copy per target");
+        assert!(
+            near(point_of(&a, &p), [1.0, 0.0, 0.0]),
+            "the original stays"
+        );
+        // Each copy is one unit from its target in the top face (the U direction there).
+        let x: Vec<[f64; 3]> = (0..3).map(|i| sub(plain[i], t[i])).collect();
+        for v in &x {
+            assert!(
+                (dot(*v, *v) - 1.0).abs() < 1e-9 && v[2].abs() < 1e-12,
+                "{v:?}"
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            a.scene.doc.objects, before,
+            "one Undo removes all three copies"
+        );
+
+        let turned = place(
+            &mut a,
+            "Rotation=Angle\nAngle=90\nScale=Uniform\nScaleFactor=3\n",
+            &t,
+        );
+        assert_eq!(a.scene.doc.objects.len(), n + 3);
+        for i in 0..3 {
+            // Turned 90 degrees about the top face's +Z normal and scaled by 3.
+            let want = [t[i][0] - 3.0 * x[i][1], t[i][1] + 3.0 * x[i][0], 2.0];
+            assert!(near(turned[i], want), "{i}: {:?} vs {want:?}", turned[i]);
+        }
+    }
+
     /// A pick over the sphere's pole has no surface normal there (OURS: refused by name);
     /// nothing changes.
     #[test]
@@ -582,7 +673,7 @@ mod tests {
         let before = a.scene.doc.objects.clone();
         typed(
             &mut a,
-            &format!("OrientOnSrf\n{p}\n\n0,0,0\n1,0,0\n{sphere}\n\n0,0,9\n"),
+            &format!("OrientOnSrf\n{p}\n\n0,0,0\n1,0,0\n{sphere}\n\n0,0,9\n\n"),
         );
         assert!(
             a.hud
@@ -707,7 +798,7 @@ mod tests {
         let before = a.scene.doc.objects.clone();
         typed(
             &mut a,
-            &format!("OrientOnSrf\n{p}\n\n0,0,0\n0,0,2\n{sphere}\n\n0,0,9\n"),
+            &format!("OrientOnSrf\n{p}\n\n0,0,0\n0,0,2\n{sphere}\n\n0,0,9\n\n"),
         );
         assert!(
             a.hud
