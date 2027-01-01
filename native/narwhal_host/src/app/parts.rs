@@ -180,6 +180,28 @@ impl App {
         Ok((n.to_string(), true))
     }
 
+    /// The picked parts for the AI link (#83). Only an exact solid's parts are numbered as
+    /// its kernel shape is (from 0 here, from 1 there); the parts of a polysurface or a mesh
+    /// have the numbers of their own file record, so they go out without one.
+    pub(super) fn part_facts(&self) -> Vec<narwhal_host_automation::SelectedPart> {
+        use narwhal_host_document::SubObjectKind;
+        self.sel_parts
+            .iter()
+            .filter_map(|&(id, kind, index)| {
+                let object = &self.scene.doc.objects[self.part_object(id)?];
+                Some(narwhal_host_automation::SelectedPart {
+                    object: narwhal_host_document::Id(object.id),
+                    kind: match kind {
+                        PartKind::Face => SubObjectKind::Face,
+                        PartKind::Edge => SubObjectKind::Edge,
+                        PartKind::Vertex => SubObjectKind::Vertex,
+                    },
+                    index: matches!(object.geometry, Geometry::Solid(_)).then_some(index + 1),
+                })
+            })
+            .collect()
+    }
+
     /// The position of the object a picked part belongs to (`sel_parts` hold ids).
     pub(super) fn part_object(&self, id: u128) -> Option<usize> {
         let id = id.to_le_bytes();

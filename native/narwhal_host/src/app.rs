@@ -3927,6 +3927,7 @@ impl App {
                 .cloned()
                 .collect(),
             selection: Some(self.selected_ids()),
+            parts: Some(self.part_facts()),
         }
     }
 
@@ -22330,6 +22331,9 @@ mod helper_acceptance;
 #[cfg(test)]
 #[path = "app/ai_events_tests.rs"]
 mod ai_events_tests;
+#[cfg(all(test, feature = "exact"))]
+#[path = "app/ai_parts_tests.rs"]
+mod ai_parts_tests;
 #[cfg(test)]
 mod chrome_availability;
 #[cfg(test)]
