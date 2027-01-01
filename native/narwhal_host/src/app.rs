@@ -15548,10 +15548,6 @@ mod command_breadth {
         // Refused by name, nothing built; Esc builds nothing.
         for (script, needle) in [
             (
-                "Sphere\nTangent\n",
-                "Sphere: the Tangent option is not implemented yet",
-            ),
-            (
                 "Tube\nWallThickness\n",
                 "Tube: the WallThickness option is not implemented yet",
             ),

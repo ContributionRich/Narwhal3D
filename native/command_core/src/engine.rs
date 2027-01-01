@@ -8535,12 +8535,19 @@ impl Session {
         use narwhal_pure_core::preview_primitives::sample;
         const N: usize = crate::primitives::PREVIEW_SEGMENTS;
         let a = &self.protocol.args;
-        let Some(Arg::Point(c)) = a.first() else {
-            return Vec::new();
+        let base =
+            self.prims
+                .preview_base(CommandId::Cylinder, &self.protocol, cursor, &self.cplane);
+        let c = match (base, a.first()) {
+            (Some(f), _) => f.center,
+            (None, Some(Arg::Point(c))) => *c,
+            _ => return Vec::new(),
         };
-        let c = *c;
-        let (x, y, z) = (self.cplane.x, self.cplane.y, self.cplane.z);
+        let (x, y, z) = base.map_or((self.cplane.x, self.cplane.y, self.cplane.z), |f| {
+            (f.xaxis, f.yaxis, f.zaxis)
+        });
         let radius = match a.get(1) {
+            _ if base.is_some() => base.map_or(0.0, |f| f.radius),
             Some(Arg::Number(v)) => self.prims.radius_from(*v),
             // A PICKED radius stays the picked one while the height follows the cursor
             // (Python's DISTANCE step holds it as its float; the commit reads it so too).
@@ -8554,11 +8561,12 @@ impl Session {
                 .and_then(|mut r| r.pop())
                 .unwrap_or_default()
         };
+        let solved = base.is_some();
         let base = circle(c);
         if base.is_empty() {
             return Vec::new();
         }
-        if a.len() == 1 {
+        if a.len() == 1 && !solved {
             return vec![base, vec![c, cursor]];
         }
         let h = text::dist(c, cursor);
@@ -8623,7 +8631,7 @@ impl Session {
         };
         let step = next
             .prims
-            .supply(c, &next.protocol, data, &ctx.cplane, ctx.model_unit)?;
+            .supply(c, &mut next.protocol, data, &ctx.cplane, ctx.model_unit)?;
         Ok(next.after(request, step))
     }
 
@@ -8991,8 +8999,9 @@ impl Session {
             }
             CommandId::Cylinder | CommandId::Cone => {
                 let prompt = self.protocol.prompt();
-                (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone"))
-                    .then_some((*points.first()?, z))
+                (!crate::primitives::free_direction(&self.protocol)
+                    && (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone")))
+                .then_some((*points.first()?, z))
             }
             // LineCmd Vertical: the end rides the CPlane normal through the start.
             CommandId::Line

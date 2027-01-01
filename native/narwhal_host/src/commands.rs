@@ -317,6 +317,10 @@ struct Active {
     id: CommandId,
 }
 
+/// A running command set aside while the app asks its own questions for it
+/// ([`Runner::park`]).
+pub struct Parked(Active);
+
 pub struct Runner {
     catalog: Catalog,
     active: Option<Active>,
@@ -415,6 +419,15 @@ impl Runner {
     /// The command that handed `Tangent` to the host, and the radius it had.
     pub fn take_tangent(&mut self) -> Option<(&'static str, Option<f64>)> {
         self.tangent.take()
+    }
+
+    /// Sets the running command aside, options and all; [`Self::unpark`] goes on with it.
+    pub fn park(&mut self) -> Option<Parked> {
+        self.active.take().map(Parked)
+    }
+
+    pub fn unpark(&mut self, parked: Parked) {
+        self.active = Some(parked.0);
     }
 
     /// The catalog to change (OptionsImport adds aliases).

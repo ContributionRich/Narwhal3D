@@ -9,10 +9,15 @@
 //! `cone`, `torus`, `truncated_cone`, `tube`, `polyhedron`, or for the open `Solid=No`
 //! cones a `revolve` of the profile line). Nothing here is tessellated.
 //!
-//! Options the reference help lists that are not built natively (construction modes such
-//! as `2Point`, `Tangent`, `AroundCurve`, `DirectionConstraint`) are
-//! declared as MODE options, so the protocol refuses each by name: "<Cmd>: the <Name>
-//! option is not implemented yet", nothing built.
+//! `Tangent` (Sphere, Cone, Cylinder) takes its circle from the host, which asks for the
+//! curves as Circle's `Tangent` does; a Sphere has it as a great circle.
+//! `DirectionConstraint` (Cone, Cylinder): `Vertical` keeps the end on the base's axis,
+//! `None` takes the picked end and turns the base to face it.
+//! `ProjectOsnap` (Sphere, Cone, Cylinder) switches the app's ProjectOsnap setting.
+//!
+//! Options the reference help lists that are not built natively (`FixInnerDimension`, the construction modes of the other commands) are declared as MODE
+//! options, so the protocol refuses each by name: "<Cmd>: the <Name> option is not
+//! implemented yet", nothing built.
 use crate::engine::{CommandId, Error, Input};
 use crate::protocol::{
     strip, Arg, CPlane, Context, Descriptor, OptionHit, OptionKind, OptionSpec, Protocol, Step,
@@ -217,6 +222,10 @@ pub struct PrimState {
     around: Option<([f64; 3], [f64; 3])>,
     /// FitPoints: the resolved points, once the host supplied the objects' points.
     fit: Option<Vec<[f64; 3]>>,
+    /// Tangent: the circle the host solved from the picked curves.
+    tangent: Option<narwhal_pure_core::primitive_modes::PrimitiveFrame>,
+    /// `ProjectOsnap` was typed and the host has not switched its setting yet.
+    osnap: bool,
     /// Waiting for the host (`wanted`).
     waiting: bool,
     /// The host answers `wanted` itself (the native host). Otherwise Cylinder's construction
@@ -237,6 +246,8 @@ impl Default for PrimState {
             curve: None,
             around: None,
             fit: None,
+            tangent: None,
+            osnap: false,
             waiting: false,
             host_modes: false,
         }
@@ -281,6 +292,7 @@ pub enum Mode {
     Orientation,
     AroundCurve,
     FitPoints,
+    Tangent,
 }
 
 /// Document data a construction mode waits for from the host.
@@ -292,6 +304,10 @@ pub enum Wanted {
     /// FitPoints: the points of each named object (names that are no object are typed
     /// coordinates).
     FitPoints(Vec<String>),
+    /// Tangent: the circle touching the curves the host asks for (as Circle's `Tangent`).
+    Tangent,
+    /// ProjectOsnap: the host switches its own setting on or off.
+    ProjectOsnap,
 }
 
 /// The host's answer to [`Wanted`].
@@ -300,6 +316,10 @@ pub enum Supplied {
     Curve(Option<crate::curvature::CurvatureTarget>),
     /// `(name, points)` for every name that is a document object.
     FitPoints(Vec<(String, Vec<[f64; 3]>)>),
+    /// The solved circle as a base frame, or why there is none (ends the command).
+    Tangent(Result<narwhal_pure_core::primitive_modes::PrimitiveFrame, String>),
+    /// The ProjectOsnap setting after the switch.
+    ProjectOsnap(bool),
 }
 
 fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
@@ -315,6 +335,9 @@ fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
         }
         (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "FitPoints") => {
             Some(Mode::FitPoints)
+        }
+        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "Tangent") => {
+            Some(Mode::Tangent)
         }
         (CommandId::Cone | CommandId::Cylinder, "Vertical") => Some(Mode::Vertical),
         (CommandId::Sphere, "4Point") => Some(Mode::FourPoint),
@@ -332,6 +355,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Orientation => "Orientation",
         Mode::AroundCurve => "AroundCurve",
         Mode::FitPoints => "FitPoints",
+        Mode::Tangent => "Tangent",
     }
 }
 
@@ -415,6 +439,11 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
         default: Some(Value::Bool(on)),
     };
     let modes = |names: &[&str]| names.iter().map(|n| mode(n)).collect::<Vec<_>>();
+    let direction = || OptionSpec {
+        name: "DirectionConstraint".into(),
+        kind: OptionKind::Enum(vec!["Vertical".into(), "None".into()]),
+        default: Some(Value::Text("Vertical".into())),
+    };
     let p = StepKind::Point;
     let d = StepKind::DistanceOrPoint;
     let st = |s: &[(&str, StepKind)]| {
@@ -473,12 +502,14 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 // the base, MEASURED help: "End of cylinder ( BothSides )").
                 o.push(toggle("Solid", true));
                 o.push(toggle("BothSides", false));
+                o.push(direction());
                 o
             }),
         ),
         CommandId::Cone => {
             let mut o = modes(&circle_modes);
-            o.extend(modes(&["DirectionConstraint", "Vertical", "AroundCurve"]));
+            o.push(direction());
+            o.extend(modes(&["Vertical", "AroundCurve"]));
             o.push(toggle("Solid", true));
             (
                 st(&[("Base of cone:", p), ("Radius:", d), ("End of cone:", d)]),
@@ -630,7 +661,79 @@ fn add_scaled(p: [f64; 3], v: [f64; 3], s: f64) -> [f64; 3] {
     [p[0] + v[0] * s, p[1] + v[1] * s, p[2] + v[2] * s]
 }
 
+/// `DirectionConstraint=None` of Cone and Cylinder: a picked end is taken as it is, not
+/// along the base's axis.
+pub fn free_direction(protocol: &Protocol) -> bool {
+    matches!(protocol.option_value("DirectionConstraint"), Some(Value::Text(v)) if v == "None")
+}
+
+/// `f` turned so that its z axis points at the picked end (OURS: the base keeps its centre
+/// and radius). A typed height has no direction, so it stays on the base's own axis.
+fn aimed(
+    f: narwhal_pure_core::primitive_modes::PrimitiveFrame,
+    end: Option<&Arg>,
+    free: bool,
+) -> narwhal_pure_core::primitive_modes::PrimitiveFrame {
+    let Some(Arg::Point(p)) = end.filter(|_| free) else {
+        return f;
+    };
+    let v = sub(*p, f.center);
+    let h = dot(v, v).sqrt();
+    let z = v.map(|k| k / h);
+    if !z.iter().all(|k| k.is_finite()) {
+        return f;
+    }
+    // The base's x axis laid into the new plane, or its y axis where x is the new axis.
+    let flat = |a: [f64; 3]| add_scaled(a, z, -dot(a, z));
+    let (x, y) = (flat(f.xaxis), flat(f.yaxis));
+    let x = if dot(x, x) >= 0.25 { x } else { y };
+    let l = dot(x, x).sqrt();
+    let x = x.map(|k| k / l);
+    narwhal_pure_core::primitive_modes::PrimitiveFrame {
+        xaxis: x,
+        yaxis: cross(z, x),
+        zaxis: z,
+        ..f
+    }
+}
+
 impl PrimState {
+    /// The base a Cone or Cylinder preview draws at the height step where the construction
+    /// plane alone does not give it: a construction mode's own, and with
+    /// `DirectionConstraint=None` the one facing `cursor`.
+    pub fn preview_base(
+        &self,
+        cmd: CommandId,
+        protocol: &Protocol,
+        cursor: [f64; 3],
+        cplane: &CPlane,
+    ) -> Option<narwhal_pure_core::primitive_modes::PrimitiveFrame> {
+        let free = free_direction(protocol);
+        if protocol.args.len() != self.height_step(cmd)? || (self.mode.is_none() && !free) {
+            return None;
+        }
+        let f = if self.mode.is_some() {
+            self.mode_frame(cmd, &protocol.args, cplane)?.ok()?
+        } else {
+            let Some(Arg::Point(center)) = protocol.args.first() else {
+                return None;
+            };
+            let size = match protocol.args.get(1)? {
+                Arg::Number(v) => *v,
+                Arg::Point(p) => text::dist(*center, *p),
+                _ => return None,
+            };
+            narwhal_pure_core::primitive_modes::PrimitiveFrame {
+                center: *center,
+                radius: self.size.radius_from(size),
+                xaxis: cplane.x,
+                yaxis: cplane.y,
+                zaxis: cplane.z,
+            }
+        };
+        Some(aimed(f, Some(&Arg::Point(cursor)), free))
+    }
+
     /// A typed size under the current size mode.
     pub fn radius_from(&self, v: f64) -> f64 {
         self.size.radius_from(v)
@@ -664,7 +767,13 @@ impl PrimState {
         match self.mode {
             None | Some(Mode::Vertical) => Some(1),
             Some(Mode::Orientation | Mode::AroundCurve) => Some(2),
-            Some(Mode::TwoPoint | Mode::ThreePoint | Mode::FourPoint | Mode::FitPoints) => None,
+            Some(
+                Mode::TwoPoint
+                | Mode::ThreePoint
+                | Mode::FourPoint
+                | Mode::FitPoints
+                | Mode::Tangent,
+            ) => None,
         }
     }
 
@@ -677,6 +786,9 @@ impl PrimState {
         cplane: &CPlane,
     ) -> Option<([f64; 3], [f64; 3])> {
         self.mode?;
+        if free_direction(protocol) {
+            return None;
+        }
         if protocol.args.len() != self.height_step(cmd)? {
             return None;
         }
@@ -691,7 +803,7 @@ impl PrimState {
         }
         Some(match self.mode {
             Some(Mode::ThreePoint | Mode::AroundCurve) => 3,
-            Some(Mode::FitPoints) => 1,
+            Some(Mode::FitPoints | Mode::Tangent) => 1,
             _ => 2,
         })
     }
@@ -784,6 +896,7 @@ impl PrimState {
                 pm::solve_around_curve(p, t, r, cplane.z)
                     .map_err(|rc| frame_error(rc, "curve tangent and radius must be non-zero"))
             }
+            Mode::Tangent => Ok(self.tangent?),
             Mode::FitPoints => {
                 let pts = self.fit.as_ref()?;
                 if cmd == CommandId::Sphere {
@@ -844,9 +957,9 @@ impl PrimState {
             (CommandId::Sphere, None, 0) => Some(&[5, 6, 8, 9, 7, 10]),
             (CommandId::Sphere, None, 1) if self.size == SizeMode::Radius => Some(&[0, 3, 1, 2]),
             // MEASURED (reference): "Base of cylinder ( DirectionConstraint=Vertical  Solid=Yes
-            // 2Point  3Point  Tangent  FitPoints )". DirectionConstraint is not offered yet
-            // (Vertical/AroundCurve stay typeable); the size modes belong to the radius step.
-            (CommandId::Cylinder, None, 0) => Some(&[10, 6, 7, 8, 9]),
+            // 2Point  3Point  Tangent  FitPoints )". Vertical/AroundCurve stay typeable; the
+            // size modes belong to the radius step.
+            (CommandId::Cylinder, None, 0) => Some(&[12, 10, 6, 7, 8, 9]),
             _ => None,
         }
     }
@@ -942,11 +1055,21 @@ impl PrimState {
                 let mode = mode.to_owned();
                 if cmd == CommandId::Cylinder
                     && !self.host_modes
-                    && mode_named(cmd, &mode).is_some()
+                    && mode_named(cmd, &mode).is_some_and(|m| m != Mode::Tangent)
                 {
                     return Err(Error::Unsupported);
                 }
-                if let Some(s) = self.apply_mode(cmd, protocol, &mode, ctx) {
+                // OURS: the app's own ProjectOsnap setting, without leaving the command.
+                if mode == "ProjectOsnap" && self.host_modes {
+                    self.osnap = true;
+                    return Ok(Step::stay(None));
+                }
+                // Nobody could pick the curves without a host: refused by name below.
+                let hosted = self.host_modes || mode != "Tangent";
+                if let Some(s) = hosted
+                    .then(|| self.apply_mode(cmd, protocol, &mode, ctx))
+                    .flatten()
+                {
                     return Ok(s);
                 }
             }
@@ -1112,7 +1235,7 @@ impl PrimState {
                 "cone"
             };
             match self.mode {
-                Some(m @ (Mode::TwoPoint | Mode::ThreePoint | Mode::FourPoint)) => {
+                Some(m @ (Mode::TwoPoint | Mode::ThreePoint | Mode::FourPoint | Mode::Tangent)) => {
                     return Some(Step::stay(Some(format!(
                         "{name}: {mode} sets the size of a centre-and-radius {kind}; in {} \
                          mode the points fix the size",
@@ -1189,11 +1312,14 @@ impl PrimState {
                 Mode::FitPoints => {
                     vec![("Select points to fit:".into(), StepKind::ObjectsMulti)]
                 }
+                // The host asks for the curves with its own prompts.
+                Mode::Tangent => vec![("Tangent curves:".into(), StepKind::Objects)],
             };
             if has_height(cmd) {
                 steps.push((format!("End of {noun}:"), d));
             }
             protocol.set_steps(steps);
+            self.waiting = m == Mode::Tangent;
             // MEASURED `_take_objects_selection`: a preselection answers the object step.
             if matches!(m, Mode::AroundCurve | Mode::FitPoints) && !ctx.selection.is_empty() {
                 protocol.advance_arg(if m == Mode::AroundCurve {
@@ -1303,6 +1429,7 @@ impl PrimState {
                 if h <= 0.0 {
                     return Err("Radius and height must be positive".into());
                 }
+                let f = aimed(f, a.get(hi), free_direction(protocol));
                 if cmd == CommandId::Cylinder {
                     let (base, height) = span(f.center, f.zaxis, h);
                     let shape = Shape::Cylinder {
@@ -1321,6 +1448,20 @@ impl PrimState {
                 }
             });
         }
+        // DirectionConstraint=None: the base turns to face the picked end.
+        let (x, y, z) = if has_height(cmd) && free_direction(protocol) {
+            let base = narwhal_pure_core::primitive_modes::PrimitiveFrame {
+                center: c,
+                radius: 0.0,
+                xaxis: x,
+                yaxis: y,
+                zaxis: z,
+            };
+            let f = aimed(base, a.get(2), true);
+            (f.xaxis, f.yaxis, f.zaxis)
+        } else {
+            (x, y, z)
+        };
         let r = match cmd {
             CommandId::Sphere => {
                 let r = size(1)?;
@@ -1680,6 +1821,21 @@ impl PrimState {
         let a = &protocol.args;
         let n = PREVIEW_SEGMENTS;
         let (x, y, z) = (cplane.x, cplane.y, cplane.z);
+        if let Some(f) = (cmd == CommandId::Cone)
+            .then(|| self.preview_base(cmd, protocol, cursor, cplane))
+            .flatten()
+        {
+            let data = [
+                &f.center[..],
+                &f.xaxis,
+                &f.yaxis,
+                &f.zaxis,
+                &cursor,
+                &[f.radius],
+            ]
+            .concat();
+            return Some(cone::compute_cone(&data, n, 2, 1).unwrap_or_default());
+        }
         let c = a.iter().find_map(|v| match v {
             Arg::Point(p) => Some(*p),
             _ => None,
@@ -1790,6 +1946,9 @@ impl PrimState {
 impl PrimState {
     /// The document data the session waits for (AroundCurve's curve, FitPoints' points).
     pub fn wanted(&self, protocol: &Protocol) -> Option<Wanted> {
+        if self.osnap {
+            return Some(Wanted::ProjectOsnap);
+        }
         if !self.waiting {
             return None;
         }
@@ -1797,6 +1956,7 @@ impl PrimState {
         Some(match self.mode? {
             Mode::AroundCurve => Wanted::Curve(names.first()?.clone()),
             Mode::FitPoints => Wanted::FitPoints(names.clone()),
+            Mode::Tangent => Wanted::Tangent,
             _ => return None,
         })
     }
@@ -1805,17 +1965,30 @@ impl PrimState {
     pub fn supply(
         &mut self,
         cmd: CommandId,
-        protocol: &Protocol,
+        protocol: &mut Protocol,
         data: Supplied,
         cplane: &CPlane,
         unit: &str,
     ) -> Result<Step, Error> {
+        let name = name_of(cmd);
+        if let Supplied::ProjectOsnap(on) = data {
+            if !std::mem::take(&mut self.osnap) {
+                return Err(Error::Unsupported);
+            }
+            let on = if on { "Yes" } else { "No" };
+            return Ok(Step::stay(Some(format!("{name}: ProjectOsnap={on}"))));
+        }
         if !self.waiting {
             return Err(Error::Unsupported);
         }
-        let name = name_of(cmd);
         self.waiting = false;
         match data {
+            Supplied::ProjectOsnap(_) => Err(Error::Unsupported),
+            Supplied::Tangent(Err(why)) => Ok(Step::finish(Some(why))),
+            Supplied::Tangent(Ok(f)) => {
+                self.tangent = Some(f);
+                Ok(protocol.advance_arg(Arg::Text(mode_label(Mode::Tangent).into())))
+            }
             Supplied::Curve(t) => {
                 self.curve = Some(t);
                 Ok(Step::stay(None))

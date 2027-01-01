@@ -6,14 +6,20 @@
 //! The circles come from `narwhal_pure_core`: `tangent_pair` (Enter) and `tangent_circle`
 //! (radius, three lines). Prompts and messages are today's `_TANGENT_STEPS` and
 //! `_tangent_solution`. OURS: `FromFirstPoint`, and which of several circles is taken.
+//!
+//! `Tangent` of Sphere, Cone and Cylinder (#58) asks the same way, without Circle's `Point`;
+//! the circle becomes the base (a Sphere's great circle) and the command goes on.
 
 use super::curves1::{is_closed, typed_point, under_cursor};
 use super::{App, Changed};
+use crate::commands::Parked;
 use crate::document::{Geometry, NurbsCurve};
 use crate::geom;
+use narwhal_command_core::primitives::Supplied;
 use narwhal_host_document as hd;
 use narwhal_pure_core::curve_fillet::{Plane3, Primitive3};
 use narwhal_pure_core::nearest::{search, Nurbs};
+use narwhal_pure_core::primitive_modes::PrimitiveFrame;
 use narwhal_pure_core::{tangent_circle as solve, tangent_pair};
 
 type P3 = [f64; 3];
@@ -29,8 +35,10 @@ struct Pick {
 
 /// The running Tangent flow.
 pub(super) struct Running {
-    /// `Circle` or `Arc`.
+    /// `Circle`, `Arc`, or the parked command's name.
     what: &'static str,
+    /// Sphere, Cone or Cylinder: waiting for the circle, with the options set so far.
+    parked: Option<Parked>,
     picks: Vec<Pick>,
     radius: Option<f64>,
     /// The circle touches the first curve exactly where it was picked.
@@ -214,12 +222,29 @@ impl App {
     pub(super) fn tangent_start(&mut self, what: &'static str, radius: Option<f64>) {
         self.tangent = Some(Running {
             what,
+            parked: None,
             picks: Vec::new(),
             radius,
             from_first: false,
         });
         self.hud.cmd.message(format!("{what}: Tangent mode"));
         self.sync();
+    }
+
+    /// Sphere, Cone or Cylinder waits for its tangent circle.
+    pub(super) fn tangent_start_primitive(&mut self) {
+        let what = match self.runner.active_name() {
+            Some("Sphere") => "Sphere",
+            Some("Cone") => "Cone",
+            _ => "Cylinder",
+        };
+        self.tangent = Some(Running {
+            what,
+            parked: self.runner.park(),
+            picks: Vec::new(),
+            radius: None,
+            from_first: false,
+        });
     }
 
     pub(super) fn tangent_prompt(&self) -> Option<String> {
@@ -251,7 +276,11 @@ impl App {
             _ => format!(
                 "Third tangent curve. Press Enter to draw {} from first two points ( \
                  FromFirstPoint={yes_no} ):",
-                r.what.to_lowercase(),
+                if r.parked.is_some() {
+                    "circle".into()
+                } else {
+                    r.what.to_lowercase()
+                },
             ),
         })
     }
@@ -407,17 +436,39 @@ impl App {
 
     /// Draws the circle or arc as ONE Undo record; what cannot be drawn adds nothing.
     fn tangent_finish(&mut self) -> Changed {
-        let r = self.tangent.take().expect("running");
+        let mut r = self.tangent.take().expect("running");
         let what = r.what;
+        // Circles and cylinders alike: seen from above the construction plane.
+        let up = self.runner.cplane.z;
+        let normal = |s: &Solution| {
+            let flip = if dot(s.normal, up) < 0.0 { -1.0 } else { 1.0 };
+            s.normal.map(|v| v * flip)
+        };
+        if let Some(parked) = r.parked.take() {
+            let base = solution(&r)
+                .map(|s| {
+                    let (x, z) = (unit(sub(s.tangents[0], s.center)), unit(normal(&s)));
+                    PrimitiveFrame {
+                        center: s.center,
+                        radius: s.radius,
+                        xaxis: x,
+                        yaxis: cross(z, x),
+                        zaxis: z,
+                    }
+                })
+                .map_err(|e| format!("{what} Tangent: {e}"));
+            self.runner.unpark(parked);
+            let step = self.runner.feed_primitive_data(Supplied::Tangent(base));
+            let changed = self.log(step);
+            self.sync();
+            return changed;
+        }
         let made = solution(&r).and_then(|s| {
             let curve = if what == "Arc" {
                 arc(&s).ok_or("the tangent points give no arc")?
             } else {
-                // Counterclockwise seen from above the construction plane.
-                let up = self.runner.cplane.z;
-                let flip = if dot(s.normal, up) < 0.0 { -1.0 } else { 1.0 };
                 let x = unit(sub(s.tangents[0], s.center));
-                geom::circle(s.center, s.radius, x, cross(s.normal.map(|v| v * flip), x))
+                geom::circle(s.center, s.radius, x, cross(normal(&s), x))
             };
             // As drawing any circle: the selection stays.
             let selected = self.scene.selected_ids();
@@ -705,5 +756,140 @@ mod tests {
         assert!((at[0] - 3.5).abs() < 1e-3, "{at:?}");
         let kept = a.scene.doc.objects[1].id;
         assert_eq!(a.scene.selected_ids(), [kept], "the selection stays");
+    }
+
+    /// The last object's exact faces, volume and bounds.
+    #[cfg(feature = "exact")]
+    fn solid(a: &App) -> (serde_json::Value, f64, Vec<f64>) {
+        let id = a.scene.doc.objects.last().expect("an object").id;
+        let d = a.history.authority.as_ref().unwrap();
+        let o = d.doc.object(hd::Id(id)).unwrap();
+        let m = o.master.as_ref().expect("a master").summary.as_ref();
+        let b = m["bounds"]
+            .as_array()
+            .map(|v| v.iter().filter_map(|x| x.as_f64()).collect())
+            .unwrap_or_default();
+        (
+            m["face_types"].clone(),
+            m["volume"].as_f64().unwrap_or(0.0),
+            b,
+        )
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn sphere_cone_and_cylinder_stand_on_a_tangent_circle() {
+        use std::f64::consts::PI;
+        for (cmd, rest, faces, volume) in [
+            (
+                "Sphere",
+                "",
+                serde_json::json!({"SPHERE": 1}),
+                32.0 * PI / 3.0,
+            ),
+            (
+                "Cylinder",
+                "5\n",
+                serde_json::json!({"CYLINDER": 1, "PLANE": 2}),
+                20.0 * PI,
+            ),
+            (
+                "Cone",
+                "6\n",
+                serde_json::json!({"CONE": 1, "PLANE": 1}),
+                8.0 * PI,
+            ),
+            (
+                // Turned to the picked end, 5 from the circle's centre.
+                "Cylinder\nDirectionConstraint=None",
+                "6,2,4\n",
+                serde_json::json!({"CYLINDER": 1, "PLANE": 2}),
+                20.0 * PI,
+            ),
+            (
+                // What was set before Tangent still holds.
+                "Cylinder\nBothSides=Yes",
+                "5\n",
+                serde_json::json!({"CYLINDER": 1, "PLANE": 2}),
+                40.0 * PI,
+            ),
+        ] {
+            let mut a = lines();
+            typed(&mut a, &format!("{cmd}\nTangent\n"));
+            assert_eq!(a.prompt(), "First tangent curve:", "{cmd}");
+            typed(&mut a, "3,0,0\n");
+            assert_eq!(a.prompt(), "Second tangent curve or radius:");
+            typed(&mut a, "3,4,0\n");
+            assert_eq!(
+                a.prompt(),
+                "Third tangent curve. Press Enter to draw circle from first two points ( \
+                 FromFirstPoint=No ):"
+            );
+            assert_eq!(a.scene.doc.objects.len(), 2, "nothing before Enter");
+            typed(&mut a, &format!("\n{rest}"));
+            assert!(last(&a).starts_with("Created "), "{cmd}: {}", last(&a));
+            assert_eq!(a.prompt(), "Command:");
+            let (types, v, b) = solid(&a);
+            assert_eq!(types, faces, "{cmd}");
+            assert!((v - volume).abs() < 1e-9 * volume, "{cmd}: {v} {volume}");
+            if cmd == "Sphere" {
+                let want = [1.0, 0.0, -2.0, 5.0, 4.0, 2.0];
+                assert!(
+                    b.len() == 6 && (0..6).all(|k| (b[k] - want[k]).abs() < 1e-6),
+                    "{b:?}"
+                );
+            }
+            if cmd == "Cylinder" || cmd == "Cone" {
+                // Up from the construction plane, whichever way the curves run.
+                let up = rest.trim().parse::<f64>().unwrap();
+                assert!(
+                    b[2].abs() < 1e-6 && (b[5] - up).abs() < 1e-6,
+                    "{cmd}: {b:?}"
+                );
+            }
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 2, "one Undo");
+        }
+    }
+
+    #[test]
+    fn a_primitive_tangent_stops_by_name_and_on_escape() {
+        for cmd in ["Sphere", "Cone", "Cylinder"] {
+            let mut a = lines();
+            typed(&mut a, &format!("{cmd}\nTangent\n3,0,0\n1\n3,4,0\n"));
+            assert_eq!(
+                last(&a),
+                format!(
+                    "{cmd} Tangent: no circle of radius 1 is tangent to both curves within \
+                     their extents"
+                )
+            );
+            assert_eq!(a.prompt(), "Command:");
+            typed(&mut a, &format!("{cmd}\nTangent\n3,0,0\n"));
+            a.key(Key::Esc, 0, "");
+            assert_eq!(last(&a), format!("{cmd} cancelled"));
+            assert_eq!(a.prompt(), "Command:");
+            assert_eq!(a.scene.doc.objects.len(), 2);
+            // Nothing is left waiting: the next command runs as usual.
+            typed(&mut a, "Point\n1,1,0\n");
+            assert_eq!(a.scene.doc.objects.len(), 3, "{}", last(&a));
+        }
+    }
+
+    #[test]
+    fn project_osnap_switches_the_setting_inside_the_primitives() {
+        for cmd in ["Sphere", "Cone", "Cylinder"] {
+            let mut a = app();
+            let was = a.osnap.project;
+            typed(&mut a, &format!("{cmd}\n0,0,0\nProjectOsnap\n"));
+            assert_eq!(a.osnap.project, !was, "{cmd}");
+            let shown = if was { "No" } else { "Yes" };
+            assert_eq!(last(&a), format!("{cmd}: ProjectOsnap={shown}"));
+            assert_ne!(a.prompt(), "Command:", "still asking");
+            typed(&mut a, "ProjectOsnap\n");
+            assert_eq!(a.osnap.project, was, "{cmd}: and back");
+            a.key(Key::Esc, 0, "");
+            assert!(a.scene.doc.objects.is_empty());
+        }
     }
 }

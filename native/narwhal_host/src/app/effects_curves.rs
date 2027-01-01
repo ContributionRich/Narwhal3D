@@ -1283,6 +1283,14 @@ impl App {
         if let Some(w) = self.runner.wanted_primitive() {
             use narwhal_command_core::primitives::{Supplied, Wanted};
             let data = match w {
+                Wanted::Tangent => {
+                    self.tangent_start_primitive();
+                    return steps;
+                }
+                Wanted::ProjectOsnap => {
+                    self.osnap.project = !self.osnap.project;
+                    Supplied::ProjectOsnap(self.osnap.project)
+                }
                 Wanted::Curve(name) => {
                     Supplied::Curve(self.curve_named(&name).ok().map(|(c, _, _)| {
                         let (p, q) = ends(&c);
