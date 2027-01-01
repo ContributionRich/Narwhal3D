@@ -17,7 +17,7 @@ use narwhal_pure_core::mesh_extract;
 
 impl App {
     /// Makes `parts` the sub-object selection; the objects holding them are deselected.
-    fn set_mesh_parts(&mut self, parts: Vec<(u128, PartKind, u32)>) {
+    pub(in crate::app) fn set_mesh_parts(&mut self, parts: Vec<(u128, PartKind, u32)>) {
         let owners: std::collections::HashSet<[u8; 16]> =
             parts.iter().map(|p| p.0.to_le_bytes()).collect();
         let objects = &self.scene.doc.objects;

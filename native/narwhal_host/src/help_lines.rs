@@ -165,6 +165,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("SelLinetype", "Select the objects drawn with a named linetype (their own, or their layer's when By Layer)."),
     ("SelAnnotationStyle", "Select the texts, dimensions and leaders that use a named annotation style."),
     ("SelNakedMeshEdgePt", "Sub-select the vertices on the naked edges of meshes."),
+    ("SelEdgeLoop", "Sub-select the loop of mesh edges through each picked edge; Enter accepts."),
+    ("SelMeshEdges", "Sub-select mesh edges by break angle, unwelded seams or naked edges."),
     ("SelCircle", "Select the curves that are exact circles."),
     ("SelArc", "Select the open curves that are exact circular arcs."),
     ("SelNonPlanarCrv", "Select the curves that do not lie in one plane."),

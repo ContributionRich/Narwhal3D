@@ -161,6 +161,9 @@ mod text_object;
 // SelNakedMeshEdgePt and SelConnectedMeshFaces (#1686, #1687): the same.
 #[path = "sel_mesh.rs"]
 pub(super) mod sel_mesh;
+// SelMeshEdges (#1912) and SelEdgeLoop (#1911): the same.
+#[path = "sel_mesh_edges.rs"]
+pub(super) mod sel_mesh_edges;
 
 // ExtractConnectedMeshFaces and ExtractMeshFacesBy... (#1665-#1670): the same.
 #[path = "mesh_extract_cmds.rs"]
@@ -357,6 +360,8 @@ pub(super) enum Kind {
     ExtractConnectedMeshFaces,
     SelConnectedMeshFaces,
     SelNakedMeshEdgePt,
+    SelMeshEdges,
+    SelEdgeLoop,
     DeleteMeshFaces,
     ExtractDuplicateMeshFaces,
     ExtractMeshFacesByArea,
@@ -508,6 +513,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
     ("SelConnectedMeshFaces", Kind::SelConnectedMeshFaces),
     ("SelNakedMeshEdgePt", Kind::SelNakedMeshEdgePt),
+    ("SelMeshEdges", Kind::SelMeshEdges),
+    ("SelEdgeLoop", Kind::SelEdgeLoop),
     ("DeleteMeshFaces", Kind::DeleteMeshFaces),
     ("ExtractDuplicateMeshFaces", Kind::ExtractDuplicateMeshFaces),
     ("ExtractMeshFacesByArea", Kind::ExtractMeshFacesByArea),
@@ -652,6 +659,8 @@ pub(super) struct Running {
     extend_srf: super::extend_srf::Session,
     /// ExtractMeshEdges' options.
     mesh_edges: extract_mesh_edges::Session,
+    /// SelMeshEdges' options.
+    sel_mesh_edges: sel_mesh_edges::Session,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
     /// MatchMeshEdge's options.
@@ -1197,6 +1206,7 @@ impl Kind {
             Kind::TiltView => tilt_view::options(r),
             Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
+            Kind::SelMeshEdges => r.sel_mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
@@ -1408,6 +1418,8 @@ impl Kind {
             Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
             // OURS prompt (#1687).
             Kind::SelNakedMeshEdgePt => "Select meshes:",
+            // OURS prompt (#1912).
+            Kind::SelMeshEdges => "Select meshes to select edges of:",
             // OURS prompt (#1672).
             Kind::ExtractNonManifoldMeshEdges => {
                 "Select meshes to extract non-manifold edges from:"
@@ -1532,6 +1544,7 @@ impl Kind {
             | Kind::DeleteMeshFaces
             | Kind::ExtractConnectedMeshFaces
             | Kind::SelConnectedMeshFaces
+            | Kind::SelEdgeLoop
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge
             | Kind::CollapseMeshFace
@@ -1578,6 +1591,7 @@ impl Kind {
                 | Kind::DeleteMeshFaces
                 | Kind::ExtractConnectedMeshFaces
                 | Kind::SelConnectedMeshFaces
+                | Kind::SelEdgeLoop
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
                 | Kind::CollapseMeshFace
@@ -1841,6 +1855,7 @@ impl App {
             cmark: self.center_mark_options,
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
+            sel_mesh_edges: Default::default(),
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
             text_object: Default::default(),
@@ -1977,6 +1992,7 @@ impl App {
             Kind::ExtractMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_mesh_edges(&ids))
             }
+            Kind::SelMeshEdges if !ids.is_empty() => return Some(self.sel_mesh_edges(&ids)),
             Kind::ExtractNonManifoldMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_non_manifold_edges(&ids))
             }
@@ -2726,6 +2742,7 @@ impl App {
             Kind::ScaleTextHeight => self.scale_text_height_objects(ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
+            Kind::SelMeshEdges => self.sel_mesh_edges(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             Kind::MatchMeshEdge => self.match_mesh_edge(&ids),
@@ -3171,6 +3188,7 @@ impl App {
                 quiet()
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
+            (Kind::SelMeshEdges, _) => self.sel_mesh_edges_option(opt, value),
             (Kind::OffsetMesh, _) => self.offset_mesh_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),

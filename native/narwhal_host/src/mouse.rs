@@ -289,8 +289,8 @@ pub fn scene_for(
     }
     // Meshes (#1652): each vertex some triangle uses is a Vertex sub-object, numbered
     // as the stored mesh numbers its vertices (the drawn mesh keeps that order), which
-    // is what the mesh commands (WeldVertices) address. Meshes have no face or edge
-    // sub-objects here yet.
+    // is what the mesh commands (WeldVertices) address. Edge sub-objects of meshes
+    // (#1912) come from the stored faces and are added by `App::add_mesh_edge_parts`.
     for (k, o) in s.doc.objects.iter().enumerate() {
         let Geometry::Mesh {
             vertices,
