@@ -2304,39 +2304,6 @@ impl PrimState {
                 let st = if a.len() == 1 { 1 } else { 2 };
                 cone::compute_cone(&data, n, st, u32::from(explicit && st == 2))
             }
-            CommandId::Torus => {
-                let data = cat(&[
-                    &c,
-                    &cursor,
-                    &x,
-                    &y,
-                    &z,
-                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
-                ]);
-                tor::compute_torus_rows(&data, n, stage)
-            }
-            CommandId::Tube => {
-                let data = cat(&[
-                    &c,
-                    &x,
-                    &y,
-                    &z,
-                    &cursor,
-                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
-                ]);
-                tube::tube_preview(&data, n, stage)
-            }
-            CommandId::TruncatedCone => {
-                let data = cat(&[
-                    &c,
-                    &cursor,
-                    &x,
-                    &y,
-                    &z,
-                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
-                ]);
-                tcone::compute(stage, &data, n)
-            }
             // A construction mode previews its picks so far (the default flow's sampler
             // assumes a centre first).
             CommandId::Ellipsoid if self.ellipsoid.is_some() => {
