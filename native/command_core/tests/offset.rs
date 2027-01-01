@@ -3,12 +3,12 @@
 //! Expected values come from the measured behaviour of the Python `OffsetCmd`
 //! (research_all_13 #092, research_preview_14 P47): a preselected curve goes straight to
 //! "Side to offset", a point there picks the side, a number there sets Distance and keeps the
-//! prompt, Distance must be positive, Enter at the side prompt cancels, SubCrv is the host's.
+//! prompt, Distance must be positive, Enter at the side prompt cancels.
 use narwhal_command_core::engine::{
     CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::offset::{
-    OffsetRequest, LOOSE_CORNER, LOOSE_TOLERANCE, NOT_POSITIVE, OFFSET_BOTH_SIDES,
+    OffsetRequest, PartWanted, LOOSE_CORNER, LOOSE_TOLERANCE, NOT_POSITIVE, OFFSET_BOTH_SIDES,
     OFFSET_IN_CPLANE, OFFSET_LOOSE, OFFSET_OUTPUT_LAYER_EXPLICIT, OFFSET_OUTPUT_LAYER_INPUT,
     OFFSET_TRIM,
 };
@@ -60,6 +60,17 @@ impl Drive {
 
     fn line(&mut self, line: &str) -> Reply {
         self.input(Input::Text(line)).unwrap()
+    }
+
+    /// The host's answer to the newest `SubCrv` pick.
+    fn check(&mut self, refusal: Option<&str>) -> Reply {
+        self.request += 1;
+        let (next, reply) = self
+            .session
+            .answer_offset_part(self.request, 0, refusal.map(Into::into))
+            .unwrap();
+        self.session = next;
+        reply
     }
 
     fn distance(&self) -> f64 {
@@ -271,14 +282,102 @@ fn enter_at_the_side_prompt_and_esc_cancel() {
 }
 
 #[test]
-fn subcrv_hands_the_command_to_the_host_and_a_point_at_the_curve_step_is_malformed() {
-    let (mut d, _) = Drive::new(&["C"]);
-    assert_eq!(d.input(Input::Text("SubCrv")), Err(Error::Unsupported));
-    // no state change: the side prompt still answers
-    let r = d.input(Input::Point([0.0, 1.0, 0.0])).unwrap();
-    assert_eq!(r.transition, Transition::Effect);
+fn a_point_at_the_curve_step_is_malformed() {
     let (mut d, _) = Drive::new(&[]);
     assert_eq!(d.input(Input::Point([0.0; 3])), Err(Error::Malformed));
+    d.line("SubCrv");
+    assert_eq!(d.input(Input::Point([0.0; 3])), Err(Error::Malformed));
+}
+
+/// `SubCrv` asks for the curve, the start and the end, then the side prompt is back with the
+/// options as they were; the effect carries the two places.
+#[test]
+fn subcrv_asks_for_the_part_and_returns_to_the_side_prompt() {
+    let (mut d, _) = Drive::new(&[]);
+    d.line("Distance=2");
+    assert_eq!(
+        d.line("subcrv").prompt,
+        "Select curve to temporarily shorten:"
+    );
+    assert_eq!(d.session.offset_part_wanted(), None, "no curve yet");
+    assert_eq!(d.line("Crv").prompt, "Start of curve:");
+    let wanted = |part| {
+        Some(PartWanted {
+            name: "Crv".into(),
+            part,
+        })
+    };
+    assert_eq!(d.session.offset_part_wanted(), wanted(None));
+    d.check(None);
+    assert_eq!(d.session.offset_part_wanted(), None, "answered");
+    assert_eq!(
+        d.session.answer_offset_part(99, 0, None).err(),
+        Some(Error::Unsupported),
+        "nothing to answer"
+    );
+    assert_eq!(d.session.offset_preview_request([0.0; 3]), None);
+    let r = d.input(Input::Point([1.0, 0.0, 0.0])).unwrap();
+    assert_eq!(r.prompt, "End of curve:");
+    let r = d.line("3,0,0");
+    assert_eq!(r.transition, Transition::Prompt);
+    assert!(r.prompt.starts_with("Side to offset"), "{}", r.prompt);
+    assert!(r.prompt.contains("Distance=2"), "{}", r.prompt);
+    let part = Some([[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
+    assert_eq!(d.session.offset_part_wanted(), wanted(part));
+    d.check(None);
+    // A number here is the distance again, and the preview has the part too.
+    d.line("4");
+    assert_eq!(
+        d.session.offset_preview_request([0.0; 3]).unwrap().part,
+        part
+    );
+    let req = request(&d.input(Input::Point([2.0, 9.0, 0.0])).unwrap());
+    assert_eq!(
+        (req.name.as_str(), req.distance, req.part),
+        ("Crv", 4.0, part)
+    );
+    assert_eq!(req.rows()[4..], [[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
+}
+
+/// At the side prompt the curve is known, so `SubCrv` starts with the part; asked again it
+/// forgets the part it had. A refused answer is asked for again.
+#[test]
+fn subcrv_at_the_side_prompt_keeps_the_curve_and_refusals_ask_again() {
+    let (mut d, _) = Drive::new(&["C"]);
+    assert_eq!(d.line("SubCrv").prompt, "Start of curve:");
+    // A plain number is no place, and not the side prompt's distance either.
+    assert_eq!(d.line("7").prompt, "Start of curve:");
+    assert_eq!(d.distance(), 1.0);
+    d.line("1,0,0");
+    assert_eq!(d.line("SubCrv").prompt, "Start of curve:", "from the start");
+    d.line("1,0,0");
+    d.line("1,0,0");
+    let r = d.check(Some("no"));
+    assert_eq!(
+        (r.message.as_str(), r.prompt.as_str()),
+        ("no", "Start of curve:")
+    );
+    assert_eq!(d.session.offset_part_wanted(), None);
+    d.line("2,0,0");
+    d.line("5,0,0");
+    d.check(None);
+    assert_eq!(d.line("SubCrv").prompt, "Start of curve:");
+    let r = d.check(Some("no"));
+    assert_eq!(r.prompt, "Select curve to temporarily shorten:");
+    d.line("Other");
+    assert_eq!(d.session.offset_part_wanted().unwrap().name, "Other");
+    d.check(None);
+    d.line("6,0,0");
+    d.line("7,0,0");
+    let req = request(&d.input(Input::Point([2.0, 9.0, 0.0])).unwrap());
+    assert_eq!(
+        (req.name.as_str(), req.part),
+        ("Other", Some([[6.0, 0.0, 0.0], [7.0, 0.0, 0.0]]))
+    );
+    // Enter at a place cancels the command.
+    let (mut d, _) = Drive::new(&["C"]);
+    d.line("SubCrv");
+    assert_eq!(d.line("").transition, Transition::Cancelled);
 }
 
 /// #502: a completed Offset hands its OutputLayer to the next one, as the option's value and

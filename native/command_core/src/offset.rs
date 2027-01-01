@@ -10,8 +10,13 @@
 //! The effect carries the curve, the side point and the validated options. The offset itself
 //! is `narwhal_pure_core::curve_offset` (lines, arcs, circles, polylines and line/arc
 //! polycurves exact; a free-form curve fitted within Tolerance and said so), which the host
-//! calls with the curve's exact NURBS and publishes in one Undo record. `SubCrv` picks part of a curve, which only the host can
-//! evaluate: it answers `Error::Unsupported` so the host runs its compatibility path.
+//! calls with the curve's exact NURBS and publishes in one Undo record.
+//!
+//! `SubCrv` (help: "Type subcrv to select part of a curve as input") asks for the curve, then
+//! the start and the end of the part, with the prompts the other commands use, and comes back
+//! to the side prompt. Only the host can evaluate the curve, so it checks the curve and the two
+//! picks (`part_wanted` / `answer_part`) and cuts the exact part; the curve is only read.
+//! OURS: at the side prompt the curve is already chosen, so `SubCrv` goes on with its start.
 
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
@@ -25,8 +30,13 @@ const NAME: &str = "Offset";
 /// MEASURED (reference first prompt).
 pub const CURVE_PROMPT: &str = "Select curve to offset:";
 pub const SIDE_PROMPT: &str = "Side to offset:";
+pub const SHORTEN_PROMPT: &str = "Select curve to temporarily shorten:";
+pub const START_PROMPT: &str = "Start of curve:";
+pub const END_PROMPT: &str = "End of curve:";
 pub const STEP_CURVE: usize = 0;
 pub const STEP_SIDE: usize = 1;
+/// While `SubCrv` is picking: the part's start, in place of the side.
+const STEP_START: usize = 1;
 /// MEASURED `OffsetCmd.on_option_set`.
 pub const NOT_POSITIVE: &str = "Offset: the distance must be positive";
 
@@ -61,18 +71,31 @@ pub struct OffsetRequest {
     pub cap: usize,
     /// The active CPlane's normal when InCPlane is on, else zero (the curve's own plane).
     pub normal: [f64; 3],
+    /// `SubCrv`: the picked start and end of the part to offset; `None` is the whole curve.
+    pub part: Option<[[f64; 3]; 2]>,
+}
+
+/// What the host must check for `SubCrv`: that `name` is a curve and, once both places are
+/// picked, that the part between them can be cut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartWanted {
+    pub name: String,
+    pub part: Option<[[f64; 3]; 2]>,
 }
 
 impl OffsetRequest {
     /// `nc_session_effect_points` rows: the side point, `[distance, tolerance, flags]`,
-    /// `[corner, cap, 0]` (indices into `CORNERS` / `CAPS`) and the InCPlane normal.
+    /// `[corner, cap, 0]` (indices into `CORNERS` / `CAPS`), the InCPlane normal and, with
+    /// `SubCrv`, the part's start and end.
     pub fn rows(&self) -> Vec<[f64; 3]> {
-        vec![
+        let mut rows = vec![
             self.side,
             [self.distance, self.tolerance, f64::from(self.flags)],
             [self.corner as f64, self.cap as f64, 0.0],
             self.normal,
-        ]
+        ];
+        rows.extend(self.part.into_iter().flatten());
+        rows
     }
 }
 
@@ -132,6 +155,12 @@ pub fn descriptor() -> Arc<Descriptor> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OffsetState {
     output_layer_explicit: bool,
+    /// `SubCrv` is asking for the curve, the start or the end.
+    picking: bool,
+    /// The picked part, once `SubCrv` has both places.
+    part: Option<[[f64; 3]; 2]>,
+    /// The host has not checked the newest `SubCrv` answer yet.
+    unchecked: bool,
 }
 
 fn toggle(protocol: &Protocol, name: &str) -> bool {
@@ -162,14 +191,77 @@ impl OffsetState {
         Ok(match input {
             Input::Cancel => Step::finish(Some(format!("{NAME} cancelled"))),
             Input::Point(p)
-                if !protocol.has_pending_option() && protocol.step_index == STEP_SIDE =>
+                if !protocol.has_pending_option() && protocol.step_index >= STEP_SIDE =>
             {
-                protocol.advance_arg(Arg::Point(p))
+                let step = protocol.advance_arg(Arg::Point(p));
+                self.picked(protocol, step)
             }
             Input::Point(_) | Input::CurvePoint(..) => return Err(Error::Malformed),
             Input::Enter => self.text(protocol, "", ctx)?,
             Input::Text(t) | Input::TextWithCursor(t, _) => self.text(protocol, t, ctx)?,
         })
+    }
+
+    /// `SubCrv`: the curve (unless the side prompt already has it), then the part's two ends.
+    fn start_part(&mut self, protocol: &mut Protocol) -> Step {
+        protocol.set_steps(vec![
+            (SHORTEN_PROMPT.into(), StepKind::Objects),
+            (START_PROMPT.into(), StepKind::Point),
+            (END_PROMPT.into(), StepKind::Point),
+        ]);
+        protocol.args.truncate(STEP_START);
+        protocol.step_index = protocol.args.len();
+        self.picking = true;
+        self.part = None;
+        self.unchecked = protocol.step_index == STEP_START;
+        Step::stay(None)
+    }
+
+    /// After an answer while `SubCrv` is picking: with both ends the command is back at its
+    /// side prompt, holding the part.
+    fn picked(&mut self, protocol: &mut Protocol, step: Step) -> Step {
+        if !self.picking {
+            return step;
+        }
+        if let [_, Arg::Point(start), Arg::Point(end)] = protocol.args[..] {
+            self.part = Some([start, end]);
+            self.picking = false;
+            self.unchecked = true;
+            protocol.reset_steps();
+            protocol.args.truncate(STEP_SIDE);
+            protocol.step_index = STEP_SIDE;
+            return Step::stay(None);
+        }
+        step
+    }
+
+    /// Whether `SubCrv` is asking for its curve, start or end.
+    pub fn picking(&self) -> bool {
+        self.picking
+    }
+
+    /// The `SubCrv` answer the host must check now ([`Self::answer_part`]).
+    pub fn part_wanted(&self, protocol: &Protocol) -> Option<PartWanted> {
+        let Some(Arg::Text(name)) = protocol.args.first().filter(|_| self.unchecked) else {
+            return None;
+        };
+        Some(PartWanted {
+            name: name.clone(),
+            part: self.part,
+        })
+    }
+
+    /// The host's answer to [`Self::part_wanted`]: `None` accepts. A refusal is shown, and a
+    /// wrong curve is asked for again, as are the places of a part that cannot be cut.
+    pub fn answer_part(&mut self, protocol: &mut Protocol, refusal: Option<String>) -> Step {
+        if refusal.is_some() {
+            if self.part.is_none() {
+                protocol.args.clear();
+            }
+            self.start_part(protocol);
+        }
+        self.unchecked = false;
+        Step::stay(refusal)
     }
 
     fn text(
@@ -180,10 +272,13 @@ impl OffsetState {
     ) -> Result<Step, Error> {
         let raw = strip(line);
         if protocol.peek_mode(line, ctx) == Some("SubCrv") {
-            // The sub-curve is picked on the host's curve: its compatibility path owns it.
-            return Err(Error::Unsupported);
+            return Ok(self.start_part(protocol));
         }
-        if protocol.step_index == STEP_SIDE && !protocol.has_pending_option() && !raw.is_empty() {
+        if !self.picking
+            && protocol.step_index == STEP_SIDE
+            && !protocol.has_pending_option()
+            && !raw.is_empty()
+        {
             // MEASURED (research_preview_14 P47): a number at the side prompt SETS Distance.
             if let Ok(v) = text::parse_number(raw, ctx.model_unit) {
                 return Ok(if v > 0.0 {
@@ -208,6 +303,7 @@ impl OffsetState {
             }
         }
         let before = number(protocol, "Distance", 1.0);
+        let had = protocol.args.len();
         let (mut step, event) = protocol.feed_text_with_option_event(line, ctx);
         match event {
             Some(OptionEvent::Set(name, value))
@@ -221,11 +317,18 @@ impl OffsetState {
             }
             _ => {}
         }
-        Ok(step)
+        if self.picking && had == STEP_CURVE && protocol.args.len() == STEP_START {
+            self.unchecked = true;
+        }
+        Ok(self.picked(protocol, step))
     }
 
-    /// The prompt: Loose=Yes hides the options it does not use.
+    /// The prompt: Loose=Yes hides the options it does not use, and `SubCrv`'s own prompts
+    /// show none.
     pub fn prompt(&self, protocol: &Protocol) -> String {
+        if self.picking {
+            return protocol.prompt_with_base_and_options(None, Some(&[]));
+        }
         let shown = toggle(protocol, "Loose").then_some(&LOOSE_SHOWN[..]);
         protocol.prompt_with_base_and_options(None, shown)
     }
@@ -279,6 +382,7 @@ impl OffsetState {
             } else {
                 [0.0; 3]
             },
+            part: self.part,
         }))
     }
 

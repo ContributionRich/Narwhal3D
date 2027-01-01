@@ -64,6 +64,7 @@ exact +Line1 Line2 Curve1;Distribute;X
 exact +Curve1;BoundingBox
 exact +Box1;VolumeCentroid
 edit +Circle1;Offset;0.5;0,-3,0
+edit +Circle1;Offset;SubCrv;3,0,0;0,3,0;0.5;0,-3,0
 edit +Box1;Move;0,0,0;5,0,0
 edit +Box1;Rotate;0,0,0;45
 edit +Box1;Scale;0,0,0;2

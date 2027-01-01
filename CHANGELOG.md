@@ -122,6 +122,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Radius and Diameter:** `SubCrv` measures only a part of a curve: choose the curve, then the start and the end of the part. The curve itself stays as it is. On a closed curve the part follows the curve's own direction.
 - **BlendCrv:** blends now also start at surface edges and at parts of curves (#44). `Edges` picks a surface edge: the blend leaves it square to the edge and follows the surface in tangent and curvature; typing it again goes back to curves. `SubCrv` picks a curve and the start and end of a part of it, and the blend goes on from that end; the curve is not changed. `ShowCurvature` turns the curvature graph of the result on. An edge shared by two faces, a seam, and G3 or G4 at an edge are refused by name.
 
+## Unreleased
+
+- **Offset:** `SubCrv` works. Pick a curve, then the start and end of the part you want, and only that part is offset, exactly; the curve itself does not change. At the side prompt `SubCrv` asks for the part of the curve you already chose.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

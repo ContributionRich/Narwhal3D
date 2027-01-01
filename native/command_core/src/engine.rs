@@ -8748,11 +8748,41 @@ impl Session {
         self.dynamic_preview(Some(cursor))
     }
 
+    /// `Offset SubCrv`: the curve, and the part once both places are picked, for the host to
+    /// check ([`Self::answer_offset_part`]); `None` otherwise.
+    pub fn offset_part_wanted(&self) -> Option<offset::PartWanted> {
+        (self.state == State::Active && self.command == Some(CommandId::Offset))
+            .then(|| self.offset.part_wanted(&self.protocol))
+            .flatten()
+    }
+
+    /// The host's answer to [`Self::offset_part_wanted`]: `None` accepts, a refusal is shown
+    /// and asks again.
+    pub fn answer_offset_part(
+        &self,
+        request: u64,
+        revision: u64,
+        refusal: Option<String>,
+    ) -> Result<(Self, Reply), Error> {
+        self.admit(request, revision)?;
+        if self.offset_part_wanted().is_none() {
+            return Err(Error::Unsupported);
+        }
+        let mut next = Self {
+            last_request: request,
+            revision,
+            ..self.clone()
+        };
+        let step = next.offset.answer_part(&mut next.protocol, refusal);
+        Ok(next.after(request, step))
+    }
+
     /// MEASURED preview.preview_offset: at "Side to offset" the request a click at
     /// `cursor` would make (display only; nothing is fed).
     pub fn offset_preview_request(&self, cursor: [f64; 3]) -> Option<offset::OffsetRequest> {
         if self.state != State::Active
             || self.command != Some(CommandId::Offset)
+            || self.offset.picking()
             || self.protocol.step_index != offset::STEP_SIDE
             || self.protocol.pending_option().is_some()
         {

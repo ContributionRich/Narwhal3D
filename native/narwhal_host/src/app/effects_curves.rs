@@ -1015,6 +1015,12 @@ impl App {
             },
             None => return Err(format!("No curve named {:?}", r.name)),
         };
+        // SubCrv: only the picked part, cut exactly; the curve itself is read, never changed.
+        let curve = match r.part {
+            Some([start, end]) => super::intersect::subcrv_span(&curve, start, end)
+                .map_err(|e| format!("Offset: the picked span could not be cut ({e})"))?,
+            None => curve,
+        };
         // command_core's CORNERS order: Sharp, Round, Smooth, Chamfer.
         let corner = [
             oc::CORNER_SHARP,
@@ -1042,6 +1048,41 @@ impl App {
             &options,
         )?;
         Ok(result)
+    }
+
+    /// `Offset SubCrv`: checks the picked curve, then the part between the two places, as soon
+    /// as each is known. A refusal says why, and the prompt asks for it again.
+    pub(super) fn check_offset_part(&mut self) {
+        let Some(wanted) = self.runner.offset_part_wanted() else {
+            return;
+        };
+        let object = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == wanted.name);
+        let refusal = match (object.map(|o| &o.geometry), wanted.part) {
+            (Some(Geometry::Curve(c)), Some([start, end])) => {
+                super::intersect::subcrv_span(c, start, end)
+                    .err()
+                    .map(|e| format!("Offset: the picked span could not be cut ({e})"))
+            }
+            (Some(Geometry::Curve(_)), None) => None,
+            (Some(_), _) => {
+                let label = match (object, &self.history.authority) {
+                    (Some(o), Some(_)) => self.label_of(hd::Id(o.id)),
+                    _ => wanted.name.clone(),
+                };
+                Some(format!(
+                    "Offset: SubCrv needs a curve, and {label} is not one"
+                ))
+            }
+            (None, _) => Some(format!("No curve named {:?}", wanted.name)),
+        };
+        for m in self.runner.answer_offset_part(refusal).messages {
+            self.hud.cmd.message(m);
+        }
     }
 
     /// MEASURED preview.preview_offset: the offset curve(s) a click at `cursor` would add,
@@ -3250,6 +3291,127 @@ mod tests {
         );
         typed(&mut a, "Undo\n");
         assert_eq!(names(&a), n, "one Undo restores both surfaces");
+    }
+
+    fn no_osnap() -> super::App {
+        let mut a = app();
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        a
+    }
+
+    /// Whether the newest lines of the command window hold `text`.
+    fn said(a: &super::App, text: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l.contains(text))
+    }
+
+    /// SubCrv at the curve prompt: curve, start, end, then the side as always. Only the part
+    /// is offset, exactly; the curve itself is unchanged and one Undo takes the result away.
+    #[test]
+    fn offset_subcrv_offsets_only_the_picked_part() {
+        let mut a = no_osnap();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let l = names(&a)[0].clone();
+        typed(&mut a, "Offset\nSubCrv\n");
+        assert_eq!(a.prompt(), "Select curve to temporarily shorten:");
+        typed(&mut a, &format!("{l}\n"));
+        assert_eq!(a.prompt(), "Start of curve:");
+        typed(&mut a, "2,0,0\n");
+        assert_eq!(a.prompt(), "End of curve:");
+        typed(&mut a, "7,1,0\n");
+        assert!(a.prompt().starts_with("Side to offset ("), "{}", a.prompt());
+        typed(&mut a, "Distance=3\n5,5,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let (p, q) = ends(&a, 1);
+        assert!(
+            near(p, [2.0, 3.0, 0.0]) && near(q, [7.0, 3.0, 0.0]),
+            "the second pick is taken on the curve: {p:?} {q:?}"
+        );
+        assert_eq!(ends(&a, 0), ([0.0; 3], [10.0, 0.0, 0.0]), "only read");
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l]);
+    }
+
+    /// A part of a circle is an exact open arc: BothSides and Cap work on it (a whole circle
+    /// refuses a cap), and the cap still follows the input's layer.
+    #[test]
+    fn offset_subcrv_of_a_circle_is_exact_and_takes_the_other_options() {
+        let mut a = no_osnap();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let c = names(&a)[0].clone();
+        a.scene.selected = vec![0];
+        // The side prompt has the curve already, so SubCrv goes on with the part's start.
+        typed(&mut a, "Offset\nDistance=1\nBothSides=Yes\nSubCrv\n");
+        assert_eq!(a.prompt(), "Start of curve:");
+        typed(&mut a, "5,0,0\n0,5,0\n0,9,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let mut radii = Vec::new();
+        for k in 1..3 {
+            let (p, q) = ends(&a, k);
+            let r = p[0];
+            assert!(
+                near(p, [r, 0.0, 0.0]) && near(q, [0.0, r, 0.0]),
+                "{p:?} {q:?}"
+            );
+            let Geometry::Curve(c) = &a.scene.doc.objects[k].geometry else {
+                panic!("a curve")
+            };
+            let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                .unwrap();
+            let (t0, t1) = n.domain();
+            for i in 0..=16 {
+                let v = n.point(t0 + (t1 - t0) * f64::from(i) / 16.0);
+                assert!(
+                    ((v[0] * v[0] + v[1] * v[1]).sqrt() - r).abs() < 1e-9,
+                    "{v:?}"
+                );
+                assert!(v[0] > -1e-9 && v[1] > -1e-9, "the picked quarter: {v:?}");
+            }
+            radii.push(r.round());
+        }
+        radii.sort_by(f64::total_cmp);
+        assert_eq!(radii, [4.0, 6.0]);
+        let before = a.scene.doc.objects.len();
+        typed(
+            &mut a,
+            &format!("Offset\nBothSides=No\nCap=Flat\nSubCrv\n{c}\n5,0,0\n0,5,0\n0,9,0\n"),
+        );
+        assert!(a.scene.doc.objects.len() > before, "{}", last(&a));
+        let (p, q) = ends(&a, before);
+        assert!(near(p, q), "capped to one closed outline: {p:?} {q:?}");
+    }
+
+    /// Refusals keep the command going and ask again: an object that is no curve, and two
+    /// places that leave no part. Esc leaves nothing behind.
+    #[test]
+    fn offset_subcrv_refuses_by_name_and_asks_again() {
+        let mut a = no_osnap();
+        typed(&mut a, "Plane\n0,0,0\n5,5,0\n");
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Offset\nSubCrv\n{}\n", n[0]));
+        assert!(
+            said(&a, "Offset: SubCrv needs a curve, and"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.prompt(), "Select curve to temporarily shorten:");
+        typed(&mut a, &format!("{}\n4,0,0\n4,2,0\n", n[1]));
+        assert!(
+            said(&a, "Offset: the picked span could not be cut"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.prompt(), "Start of curve:");
+        typed(&mut a, "4,0,0\n8,0,0\n5,-5,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let (p, q) = ends(&a, 2);
+        assert!(near(p, [4.0, -1.0, 0.0]) && near(q, [8.0, -1.0, 0.0]));
+        // Enter at a place cancels, as at the other commands' SubCrv prompts.
+        typed(&mut a, &format!("Offset\nSubCrv\n{}\n\n", n[1]));
+        assert!(said(&a, "Offset cancelled"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 3);
     }
 
     #[test]
