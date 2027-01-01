@@ -1159,20 +1159,33 @@ fn extrude_crv_built(
     picked: &std::collections::HashMap<String, crate::document::NurbsCurve>,
 ) -> Result<boolean_bg::Built, String> {
     use narwhal_command_core::extrude as ex;
-    if r.to_boundary() {
-        return Err(
-            "ExtrudeCrv: BoundaryObject is not implemented in the native \
-                    host yet"
-                .into(),
-        );
-    }
     let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
     let solid = r.flags & ex::EXTRUDE_SOLID != 0;
     let dir = r.direction.map(|v| v * r.distance);
-    let made: Vec<Geometry> = r
-        .names
+    // ToBoundary (#51): the last name is the boundary, which ends every extrusion.
+    let (curves, boundary) = match r.names.split_last() {
+        Some((to, curves)) if r.to_boundary() => {
+            let to = effects_surfaces::exact_source("ExtrudeCrv", doc, to)?;
+            (curves, Some(to))
+        }
+        _ => (&r.names[..], None),
+    };
+    let made: Vec<Geometry> = curves
         .iter()
         .map(|n| {
+            if let Some(to) = boundary {
+                let c = effects_surfaces::curve_named(doc, n, picked)?;
+                let picked_way = r.flags & ex::EXTRUDE_DIRECTION != 0;
+                return srf_to_boundary::extruded_curve(
+                    "ExtrudeCrv",
+                    c,
+                    to,
+                    r.direction,
+                    picked_way,
+                    solid,
+                )
+                .map_err(|e| format!("ExtrudeCrv: {e}"));
+            }
             let profile = extrusion_profile_of(doc, n, picked)?;
             exact_solid(
                 "extrusion",
@@ -1183,8 +1196,8 @@ fn extrude_crv_built(
         .collect::<Result<_, String>>()?;
     let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
         // Synthetic picked-edge names are not document objects: never ask
-        // the history to remove them.
-        r.names
+        // the history to remove them. The boundary always stays.
+        curves
             .iter()
             .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
             .cloned()
@@ -7278,6 +7291,12 @@ impl App {
     /// whole-object picking. This is the command-driven picking rule: no manual
     /// sub-object mode is needed while the prompt asks for curves.
     fn curve_pick_wanted(&self) -> bool {
+        // ExtrudeCrv's single-object step asks for the boundary, a whole object.
+        if self.runner.active_name() == Some("ExtrudeCrv")
+            && self.runner.step_kind() == Some(StepKind::Objects)
+        {
+            return false;
+        }
         matches!(
             self.runner.active_name(),
             Some(

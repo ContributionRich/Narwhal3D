@@ -26,7 +26,7 @@ fn cross(a: P3, b: P3) -> P3 {
     ]
 }
 
-fn curve_named<'a>(
+pub(super) fn curve_named<'a>(
     doc: &'a Document,
     name: &str,
     picked: &'a std::collections::HashMap<String, NurbsCurve>,
@@ -44,13 +44,17 @@ fn curve_named<'a>(
 }
 
 /// The exact shape of an object, with or without a recipe.
-fn exact_source<'a>(doc: &'a Document, name: &str) -> Result<&'a crate::exact::Source, String> {
+pub(super) fn exact_source<'a>(
+    cmd: &str,
+    doc: &'a Document,
+    name: &str,
+) -> Result<&'a crate::exact::Source, String> {
     match doc.objects.iter().find(|o| o.id_string() == name) {
         Some(o) => match &o.geometry {
             Geometry::Solid(source) => Ok(source),
-            _ => Err(format!("ExtrudeSrf: {name} is not an exact surface")),
+            _ => Err(format!("{cmd}: {name} is not an exact surface")),
         },
-        None => Err(format!("ExtrudeSrf: {name} is no longer in the document")),
+        None => Err(format!("{cmd}: {name} is no longer in the document")),
     }
 }
 
@@ -871,7 +875,10 @@ pub(super) fn surface_built(
                         (true, Some(axis)) => Way::Picked(axis),
                         _ => Way::Nearest(r.cplane_z),
                     };
-                    let (from, to) = (exact_source(doc, n)?, exact_source(doc, to)?);
+                    let (from, to) = (
+                        exact_source("ExtrudeSrf", doc, n)?,
+                        exact_source("ExtrudeSrf", doc, to)?,
+                    );
                     let solid = r.flag(sc::SURFACE_SOLID);
                     out.push(
                         extruded("ExtrudeSrf", from, to, way, solid)

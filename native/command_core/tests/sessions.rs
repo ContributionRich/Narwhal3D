@@ -4097,7 +4097,11 @@ fn extrude_crv_to_boundary_names_the_boundary_and_keeps_the_remembered_distance(
     let r = feed(s, &text(7, 0, "0,5,0")).unwrap();
     assert_eq!(r.prompt, boundary_prompt);
     let eff = feed(s, &text(8, 0, "Wall")).unwrap();
-    assert_eq!(effect_points(s, 8, eff.effect).unwrap()[1], [0.0, 1.0, 0.0]);
+    // Solid, ToBoundary and the picked Direction, which the host never turns round.
+    assert_eq!(
+        effect_points(s, 8, eff.effect).unwrap(),
+        [[0.0, 2.0 + 16.0 + 32.0, 0.0], [0.0, 1.0, 0.0]]
+    );
     nc_session_destroy(s);
     let s = extrude_on([0.0; 3], "0,0,1");
     let r = extrude_lines(s, &["BothSides", "ToBoundary", "Wall"]);
@@ -4106,6 +4110,16 @@ fn extrude_crv_to_boundary_names_the_boundary_and_keeps_the_remembered_distance(
         (
             4,
             "ExtrudeCrv: ToBoundary cannot be combined with BothSides"
+        )
+    );
+    nc_session_destroy(s);
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let r = extrude_lines(s, &["SplitAtTangents", "ToBoundary", "Wall"]);
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (
+            4,
+            "ExtrudeCrv: SplitAtTangents is not implemented yet with ToBoundary"
         )
     );
     nc_session_destroy(s);
