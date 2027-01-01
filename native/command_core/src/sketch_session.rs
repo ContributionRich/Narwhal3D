@@ -46,7 +46,7 @@ pub const NAME: &str = "Sketch";
 
 /// The sketch's owner in its own parameter table (MitCad names its first
 /// sketch feature `Sketch1` under owner 1 in their standalone tests).
-const OWNER: FeatureUid = FeatureUid(1);
+const OWNER_ID: FeatureUid = FeatureUid(1);
 const OWNER_NAME: &str = "Sketch1";
 
 const TOOLS: &[&str] = &[
@@ -515,7 +515,7 @@ impl SketchState {
         f: impl FnOnce(&mut SketchEdit) -> Result<R, String>,
     ) -> Result<R, String> {
         let saved_params = self.params.clone();
-        let mut edit = SketchEdit::new(self.def.clone(), &mut self.params, OWNER, OWNER_NAME);
+        let mut edit = SketchEdit::new(self.def.clone(), &mut self.params, OWNER_ID, OWNER_NAME);
         let out = f(&mut edit);
         match out {
             Ok(v) => match edit.finish_with_solve() {
@@ -1097,7 +1097,7 @@ impl SketchState {
 
     /// A one-off solve of the stored definition (status/preview refresh).
     fn solve_now(&mut self) -> Result<Solved, String> {
-        let mut edit = SketchEdit::new(self.def.clone(), &mut self.params, OWNER, OWNER_NAME);
+        let edit = SketchEdit::new(self.def.clone(), &mut self.params, OWNER_ID, OWNER_NAME);
         edit.solved().map_err(|e| e.to_string())
     }
 
@@ -1321,10 +1321,13 @@ impl SketchState {
                 "diameter" | "radius" | "major" | "minor" => {
                     if let Some(mut pending) = self.decide_dimension(&picks0, cur) {
                         match pending {
-                            DimPending::Radius { entity, diameter } => {
+                            DimPending::Radius {
+                                entity,
+                                diameter: _,
+                            } => {
                                 pending = DimPending::Radius {
                                     entity,
-                                    diameter: w == "diameter" || !diameter && w == "diameter",
+                                    diameter: w == "diameter",
                                 };
                                 if w == "radius" {
                                     pending = DimPending::Radius {
@@ -3112,12 +3115,10 @@ impl SketchState {
                         }
                     }
                 }
-                if !driven && is_conflict {
-                    if run_add(self, None, true, &label).is_ok() {
-                        self.tool = Tool::Dimension(DimStage::Picks { first: None });
-                        return "The dimension would over-constrain the sketch: added as a driven dimension."
-                            .to_string();
-                    }
+                if !driven && is_conflict && run_add(self, None, true, &label).is_ok() {
+                    self.tool = Tool::Dimension(DimStage::Picks { first: None });
+                    return "The dimension would over-constrain the sketch: added as a driven dimension."
+                        .to_string();
                 }
                 self.tool = Tool::Dimension(DimStage::Picks { first: None });
                 format!("Dimension not added: {clean}")
@@ -3272,10 +3273,7 @@ impl SketchState {
                 match self.entity_pick(p) {
                     Some(e) => {
                         let msg = self.apply_constraint_kind(
-                            ConstraintKind::Midpoint {
-                                point: point,
-                                curve: e,
-                            },
+                            ConstraintKind::Midpoint { point, curve: e },
                             None,
                         );
                         self.constraint_applied(kind, msg)
@@ -3532,14 +3530,11 @@ impl SketchState {
                         let (a, b) = line_pos(self, *line);
                         let nearer_h = (b[1] - a[1]).abs() <= (b[0] - a[0]).abs();
                         let (h1, h2) = self.hv_pair_for_line(*line, nearer_h);
-                        match self.apply_horizvert_pair(h1, h2) {
-                            Some(applied_msg) => {
-                                count += 1;
-                                if count == 1 {
-                                    first_err = applied_msg;
-                                }
+                        if let Some(applied_msg) = self.apply_horizvert_pair(h1, h2) {
+                            count += 1;
+                            if count == 1 {
+                                first_err = applied_msg;
                             }
-                            None => {}
                         }
                     }
                     let _ = first_err;
@@ -3585,7 +3580,7 @@ impl SketchState {
                             Some(self.constraint_applied(kind, e))
                         }
                     }
-                } else if points.len() == 1 && curves.len() >= 1 {
+                } else if points.len() == 1 && !curves.is_empty() {
                     let c = ConstraintKind::Coincident {
                         point: Ref::Point(points[0]),
                         entity: Ref::Curve(curves[0]),
@@ -3598,7 +3593,7 @@ impl SketchState {
                 }
             }
             K::Midpoint => {
-                if points.len() == 1 && curves.len() >= 1 {
+                if points.len() == 1 && !curves.is_empty() {
                     let c = ConstraintKind::Midpoint {
                         point: points[0],
                         curve: curves[0],
@@ -3611,7 +3606,7 @@ impl SketchState {
                 }
             }
             K::PointOnCurve => {
-                if points.len() == 1 && curves.len() >= 1 {
+                if points.len() == 1 && !curves.is_empty() {
                     let c = ConstraintKind::Coincident {
                         point: Ref::Point(points[0]),
                         entity: Ref::Curve(curves[0]),
@@ -3707,7 +3702,7 @@ impl SketchState {
     fn apply_constraint_kind(&mut self, c: ConstraintKind, near: Option<[f64; 2]>) -> String {
         let label = constraint_label(&c);
         match self.try_constraint_kind(c, near) {
-            Ok(n) => Self::ok_constraint_text(&label, n),
+            Ok(n) => Self::ok_constraint_text(label, n),
             Err(e) => user_words(&e),
         }
     }
@@ -4018,13 +4013,6 @@ impl SketchState {
         }
     }
 
-    fn do_trim(&mut self, target: EntityUid, click: [f64; 2]) -> String {
-        match self.run_edit(move |e| e.trim(target, click)) {
-            Ok(()) => "Trim: applied".into(),
-            Err(e) => e,
-        }
-    }
-
     // ---- finish payload + preview ------------------------------------------
 
     fn bundle_json(&self) -> String {
@@ -4089,7 +4077,10 @@ impl SketchState {
                     mitcad_expr::Unit::MM
                 };
                 params
-                    .add(mitcad_expr::ParamSpec::model(name, expr, unit), Some(OWNER))
+                    .add(
+                        mitcad_expr::ParamSpec::model(name, expr, unit),
+                        Some(OWNER_ID),
+                    )
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -4310,7 +4301,7 @@ impl SketchState {
         let dragged: Option<Solved> = match (&self.tool, self.cursor) {
             (Tool::Drag(Some(stage)), Some(cur)) => {
                 let mut params = self.params.clone();
-                let mut edit = SketchEdit::new(self.def.clone(), &mut params, OWNER, OWNER_NAME);
+                let mut edit = SketchEdit::new(self.def.clone(), &mut params, OWNER_ID, OWNER_NAME);
                 let target = match stage {
                     DragStage::Point(pt) => DragTarget::Point(*pt, cur),
                     DragStage::Grab(e, from) => DragTarget::Grab(*e, *from, cur),
@@ -4330,7 +4321,7 @@ impl SketchState {
             }
         } else {
             let mut params = self.params.clone();
-            let fresh = SketchEdit::new(self.def.clone(), &mut params, OWNER, OWNER_NAME)
+            let fresh = SketchEdit::new(self.def.clone(), &mut params, OWNER_ID, OWNER_NAME)
                 .solved()
                 .ok();
             for e in &self.def.entities {
@@ -4461,7 +4452,6 @@ impl SketchState {
                 (pts.len() >= 2).then_some(pts)
             }
             EntityKind::Conic { .. } => None,
-            _ => None,
         }
     }
 
@@ -5052,7 +5042,7 @@ fn dim_text_pos(def: &SketchDef, kind: &DimensionKind) -> Option<[f64; 2]> {
         }
         let u = [d[0] / len, d[1] / len];
         let n = [-u[1], u[0]];
-        let off = (0.25 * len).max(2.0).min(12.0);
+        let off = (0.25 * len).clamp(2.0, 12.0);
         Some([
             (pa[0] + pb[0]) * 0.5 + n[0] * off,
             (pa[1] + pb[1]) * 0.5 + n[1] * off,
@@ -5344,7 +5334,7 @@ fn sample_bspline(g: &Nurbs, n: usize) -> Vec<[f64; 2]> {
         })
         .collect();
     let (t0, t1) = (g.knots[degree], g.knots[npts]);
-    if !(t1 > t0) {
+    if t1 <= t0 {
         return g.control.clone();
     }
     let mut out = Vec::with_capacity(n + 1);
@@ -5429,10 +5419,6 @@ fn mid_of(def: &SketchDef, uid: EntityUid) -> Option<[f64; 2]> {
         EntityKind::Spline { control, .. } => pos(control[control.len() / 2]),
         EntityKind::FittedSpline { points, .. } => pos(points[points.len() / 2]),
         EntityKind::Conic { .. } => None,
-        _ => {
-            let pts = entity_points_of(&e.kind);
-            pts.first().and_then(|&u| pos(u))
-        }
     }
 }
 
@@ -5562,7 +5548,7 @@ fn constraint_glyphs(def: &SketchDef, h: f64) -> Vec<Vec<[f64; 2]>> {
             }
             ConstraintKind::Perpendicular { a, b, .. } => {
                 let shared = entity_points_of(
-                    &def.entities
+                    def.entities
                         .iter()
                         .find(|e| e.id == *a)
                         .map(|e| &e.kind)
@@ -6125,7 +6111,7 @@ mod tests {
             status.dof, 0,
             "fully constrained after AutoConstrain: {msg}"
         );
-        assert!(!status.conflicts.is_empty() == false, "no conflicts");
+        assert!(status.conflicts.is_empty(), "no conflicts");
     }
 
     /// Select two lines by clicking them at idle, press Equal: applied at

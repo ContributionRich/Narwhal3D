@@ -2557,10 +2557,10 @@ impl Chrome {
     /// `ChromeState::sketch_*` / `show_*`, fed by the host.
     /// MitCad's sketch value editor (`openValueEditor` + `valueFieldStyle`
     /// + the R/Ø `sizeSwitchStyle`): a light, near-white rounded field
-    /// (white at 240 alpha, dark surface on a dark theme) with the palette
-    /// accent selection, floating at the viewport's bottom-left corner,
-    /// its label above it on the view. Enter accepts, Esc cancels (the
-    /// host routes the keys); the field grows with its text.
+    ///   with the palette accent selection (white at 240 alpha, dark
+    ///   surface on a dark theme), floating at the placement point with
+    ///   its label above it on the view. Enter accepts, Esc cancels (the
+    ///   host routes the keys); the field grows with its text.
     fn draw_sketch_value(
         &self,
         l: &mut DrawList,
