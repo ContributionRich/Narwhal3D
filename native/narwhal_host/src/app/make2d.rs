@@ -33,9 +33,33 @@ use std::sync::Arc;
 
 type P3 = [f64; 3];
 
+/// The default parent layer (OURS name; MEASURED help "Layer name: Set the parent layer of
+/// the 2-D drawing output. Different types of curves are categorized by sublayers").
+const ROOT: &str = "Make2D";
+#[cfg(test)]
 const VISIBLE: &str = "Make2D::Visible";
+#[cfg(test)]
 const HIDDEN: &str = "Make2D::Hidden";
+#[cfg(test)]
 const SILHOUETTES: &str = "Make2D::Silhouettes";
+
+/// The sublayer a line goes to under the parent layer (OURS names).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Out {
+    Visible,
+    Hidden,
+    Silhouettes,
+}
+
+impl Out {
+    fn name(self) -> &'static str {
+        match self {
+            Out::Visible => "Visible",
+            Out::Hidden => "Hidden",
+            Out::Silhouettes => "Silhouettes",
+        }
+    }
+}
 /// OURS: the print width of silhouettes, in millimetres.
 const SILHOUETTE_WIDTH: f64 = 0.5;
 
@@ -54,8 +78,14 @@ pub(super) enum Props {
     SourceLayers,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Session {
+    /// MEASURED "Layer name: Set the parent layer of the 2-D drawing output".
+    root: String,
+    /// MEASURED "View: Specifies the view to use for the projection. The list includes
+    /// standard and named views". None is the active view (OURS default); Some is a
+    /// standard view's name.
+    view: Option<&'static str>,
     hidden: bool,
     tangent: bool,
     own_layer: bool,
@@ -70,6 +100,8 @@ pub(super) struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
+            root: ROOT.into(),
+            view: None,
             hidden: false,
             tangent: false,
             own_layer: true,
@@ -102,9 +134,11 @@ impl Session {
     fn shown(&self) -> String {
         let yn = |b| if b { "Yes" } else { "No" };
         format!(
-            "( ShowHiddenLines={}  ShowTangentEdges={}  CreateHiddenLinesLayer={}  Layout={}  \
+            "( View={}  LayerName={}  ShowHiddenLines={}  ShowTangentEdges={}  CreateHiddenLinesLayer={}  Layout={}  \
              ObjectProperties={}  SceneSilhouette={}  GroupOutput={}  \
              ClippingPlaneIntersections=No  ViewportRectangle=No  RegisterWithPrevious=No )",
+            self.view.unwrap_or("Active"),
+            self.root,
             yn(self.hidden),
             yn(self.tangent),
             yn(self.own_layer),
@@ -125,6 +159,42 @@ impl Session {
             None => (text.trim(), None),
         };
         let is = |name: &str| option.eq_ignore_ascii_case(name);
+        if is("View") {
+            let Some(v) = value.as_deref() else {
+                return Err(
+                    "View is Active or a standard view (Top, Bottom, Left, Right, \
+                            Front, Back)"
+                        .into(),
+                );
+            };
+            if v == "active" {
+                self.view = None;
+                return Ok(());
+            }
+            return match standard_view(v) {
+                Some(n) if !n.parallel => Err(format!(
+                    "View={}: a perspective view is not implemented yet",
+                    n.name
+                )),
+                Some(n) => {
+                    self.view = Some(n.name);
+                    Ok(())
+                }
+                // OURS: the native host has no named views yet.
+                None => Err(format!(
+                    "View: {v} is not a standard view; named views are not implemented yet"
+                )),
+            };
+        }
+        if is("LayerName") {
+            let text = text.split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
+            let bad = text.split("::").any(|p| p.trim().is_empty());
+            if bad {
+                return Err("LayerName needs a layer name (a path like Drawings::Plan)".into());
+            }
+            self.root = text.to_string();
+            return Ok(());
+        }
         if is("Layout") {
             self.cplane = match value.as_deref() {
                 None => !self.cplane,
@@ -180,6 +250,14 @@ impl Session {
         };
         Ok(())
     }
+}
+
+/// A standard view by name (case-insensitive): Top, Front, Right, Perspective, Bottom,
+/// Back or Left.
+fn standard_view(name: &str) -> Option<&'static crate::camera::NamedView> {
+    (crate::camera::NAMED_VIEWS.iter())
+        .chain(crate::camera::OPPOSITE_VIEWS.iter())
+        .find(|v| v.name.eq_ignore_ascii_case(name))
 }
 
 /// The view a drawing is made from: its origin, and its axes toward the eye, right and up.
@@ -297,7 +375,7 @@ struct Drawing {
 }
 
 /// The records of `view_lines_v1` as a drawing. `shift` is the view's origin in the drawing.
-fn drawing(lines: Vec<(usize, NurbsCurve)>, s: Session, shift: [f64; 2], touch: f64) -> Drawing {
+fn drawing(lines: Vec<(usize, NurbsCurve)>, s: &Session, shift: [f64; 2], touch: f64) -> Drawing {
     let (mut kept, mut fitted): (Vec<Line>, usize) = (Vec::new(), 0);
     let mut ready: Vec<(bool, usize, Line)> = Vec::new();
     for (index, mut c) in lines {
@@ -367,18 +445,20 @@ pub(super) struct Source {
 }
 
 /// The output layer of a line (OURS names, see the module comment).
-fn layer_of(l: &Line, s: Session, src: &Source) -> String {
-    let base = if l.hidden && s.own_layer {
-        HIDDEN
+fn layer_of(l: &Line, s: &Session, src: &Source) -> (String, Out) {
+    let out = if l.hidden && s.own_layer {
+        Out::Hidden
     } else if !l.hidden && l.outline && s.silhouette {
-        SILHOUETTES
+        Out::Silhouettes
     } else {
-        VISIBLE
+        Out::Visible
     };
-    match s.props {
+    let base = format!("{}::{}", s.root, out.name());
+    let path = match s.props {
         Props::SourceLayers => format!("{base}::{}", src.layer),
-        _ => base.to_string(),
-    }
+        _ => base,
+    };
+    (path, out)
 }
 
 /// The whole exact work (the worker's in a live session).
@@ -410,7 +490,7 @@ fn made(
         .collect();
     let [_, right, up] = view.axes;
     let shift = [dot(view.origin, right), dot(view.origin, up)];
-    let d = drawing(lines, s, shift, touch);
+    let d = drawing(lines, &s, shift, touch);
     let tail = if left_out.is_empty() {
         String::new()
     } else {
@@ -438,8 +518,10 @@ fn made(
     let mut drawing = Vec::new();
     for l in d.visible.into_iter().chain(d.hidden) {
         let src = sources.get(l.child).ok_or("Make2D: a line of no input")?;
+        let (path, out) = layer_of(&l, &s, src);
         drawing.push(super::facecmds::Drawn {
-            path: layer_of(&l, s, src),
+            path,
+            settings: layer_settings(out),
             archive: crate::authority::encode(&Geometry::Curve(l.curve))?,
             source: src.id,
         });
@@ -452,8 +534,8 @@ fn made(
 
 /// The settings of a layer Make2D makes: hidden lines are grey; silhouettes print heavier
 /// (OURS: 0.5 mm against the default width).
-pub(super) fn layer_settings(path: &str) -> hd::Layer {
-    let grey = if path.starts_with(HIDDEN) { 160 } else { 0 };
+pub(super) fn layer_settings(out: Out) -> hd::Layer {
+    let grey = if out == Out::Hidden { 160 } else { 0 };
     hd::Layer {
         id: hd::Id::NIL,
         name: String::new(),
@@ -462,7 +544,7 @@ pub(super) fn layer_settings(path: &str) -> hd::Layer {
         visible: true,
         locked: false,
         plot_color: None,
-        plot_weight: if path.starts_with(SILHOUETTES) {
+        plot_weight: if out == Out::Silhouettes {
             SILHOUETTE_WIDTH
         } else {
             0.0
@@ -502,7 +584,28 @@ impl App {
         }
     }
 
-    fn make2d_view(&self, cplane: bool) -> Result<View, String> {
+    fn make2d_view(&self, cplane: bool, named: Option<&str>) -> Result<View, String> {
+        if let Some(n) = named.and_then(standard_view) {
+            // MEASURED View option; OURS: Layout=CPlane takes that view's own CPlane.
+            if cplane {
+                let [origin, x, y, z] = n.cplane;
+                return Ok(View {
+                    origin,
+                    axes: [z, x, y],
+                });
+            }
+            let len = n.rotation.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let q = n.rotation.map(|c| c / len);
+            let of = |a: P3| crate::camera::rotate(q, a);
+            return Ok(View {
+                origin: [0.0; 3],
+                axes: [
+                    of([0.0, 0.0, 1.0]),
+                    of([1.0, 0.0, 0.0]),
+                    of([0.0, 1.0, 0.0]),
+                ],
+            });
+        }
         let v = (self.scene.views.get(self.scene.active)).ok_or("there is no active view")?;
         if cplane {
             let [origin, x, y, z] = v.camera.cplane;
@@ -530,8 +633,8 @@ impl App {
     }
 
     fn make2d_run(&mut self, ids: &[hd::Id]) -> Changed {
-        let s = self.exc.as_ref().expect("running").make2d;
-        let view = match self.make2d_view(s.cplane) {
+        let s = self.exc.as_ref().expect("running").make2d.clone();
+        let view = match self.make2d_view(s.cplane, s.view) {
             Ok(v) => v,
             Err(e) => return self.exc_say(format!("Make2D: {e}")),
         };
@@ -628,9 +731,9 @@ mod tests {
             (1, long.clone()),
             (5, long),
         ];
-        let d = drawing(all.clone(), s, [0.0; 2], 1e-6);
+        let d = drawing(all.clone(), &s, [0.0; 2], 1e-6);
         assert_eq!((d.visible.len(), d.hidden.len(), d.fitted), (1, 2, 0));
-        let d = drawing(all, Session::default(), [1.0, 2.0], 1e-6);
+        let d = drawing(all, &Session::default(), [1.0, 2.0], 1e-6);
         assert_eq!((d.visible.len(), d.hidden.len()), (1, 0));
         assert_eq!(points(&d.visible[0].curve), [[-1., -2., 0.], [9., -2., 0.]]);
     }
@@ -640,8 +743,8 @@ mod tests {
         let mut s = Session::default();
         assert_eq!(
             s.shown(),
-            "( ShowHiddenLines=No  ShowTangentEdges=No  CreateHiddenLinesLayer=Yes  \
-             Layout=CurrentView  ObjectProperties=ByOutputLayers  SceneSilhouette=No  \
+            "( View=Active  LayerName=Make2D  ShowHiddenLines=No  ShowTangentEdges=No  \
+             CreateHiddenLinesLayer=Yes  Layout=CurrentView  ObjectProperties=ByOutputLayers  SceneSilhouette=No  \
              GroupOutput=No  ClippingPlaneIntersections=No  ViewportRectangle=No  \
              RegisterWithPrevious=No )"
         );
@@ -707,25 +810,31 @@ mod tests {
             hidden: true,
             ..Session::default()
         };
-        assert_eq!(layer_of(&l(false, true), s, &src), VISIBLE);
-        assert_eq!(layer_of(&l(true, true), s, &src), HIDDEN);
+        let p = |l: &Line, s: &Session| layer_of(l, s, &src).0;
+        assert_eq!(p(&l(false, true), &s), VISIBLE);
+        assert_eq!(p(&l(true, true), &s), HIDDEN);
         s.silhouette = true;
-        assert_eq!(layer_of(&l(false, true), s, &src), SILHOUETTES);
-        assert_eq!(layer_of(&l(false, false), s, &src), VISIBLE);
-        assert_eq!(layer_of(&l(true, true), s, &src), HIDDEN);
+        assert_eq!(p(&l(false, true), &s), SILHOUETTES);
+        assert_eq!(p(&l(false, false), &s), VISIBLE);
+        assert_eq!(
+            layer_of(&l(true, true), &s, &src),
+            (HIDDEN.into(), Out::Hidden)
+        );
         s.props = Props::SourceLayers;
-        assert_eq!(
-            layer_of(&l(true, false), s, &src),
-            "Make2D::Hidden::Walls::Outer"
-        );
+        assert_eq!(p(&l(true, false), &s), "Make2D::Hidden::Walls::Outer");
         s.own_layer = false;
+        assert_eq!(p(&l(true, false), &s), "Make2D::Visible::Walls::Outer");
+        s.set("LayerName=Drawings::Plan").unwrap();
         assert_eq!(
-            layer_of(&l(true, false), s, &src),
-            "Make2D::Visible::Walls::Outer"
+            p(&l(true, false), &s),
+            "Drawings::Plan::Visible::Walls::Outer"
         );
-        assert_eq!(layer_settings(SILHOUETTES).plot_weight, SILHOUETTE_WIDTH);
-        assert_eq!(layer_settings(VISIBLE).plot_weight, 0.0);
-        assert_eq!(layer_settings("Make2D::Hidden::Walls").color[0], 160);
+        assert_eq!(
+            layer_settings(Out::Silhouettes).plot_weight,
+            SILHOUETTE_WIDTH
+        );
+        assert_eq!(layer_settings(Out::Visible).plot_weight, 0.0);
+        assert_eq!(layer_settings(Out::Hidden).color[0], 160);
     }
 }
 
@@ -790,6 +899,62 @@ mod exact_tests {
     }
 
     const BOX: &str = r#"{"kind":"box","dx":10,"dy":10,"dz":4}"#;
+
+    #[test]
+    fn make2d_view_and_layer_name_options_take_values_and_refuse_others() {
+        let mut s = Session::default();
+        s.set("View=front").unwrap();
+        assert_eq!(s.view, Some("Front"));
+        s.set("View=Bottom").unwrap();
+        assert_eq!(s.view, Some("Bottom"));
+        s.set("View=Active").unwrap();
+        assert_eq!(s.view, None);
+        assert_eq!(
+            s.set("View=Perspective").unwrap_err(),
+            "View=Perspective: a perspective view is not implemented yet"
+        );
+        assert_eq!(
+            s.set("View=MyView").unwrap_err(),
+            "View: myview is not a standard view; named views are not implemented yet"
+        );
+        assert!(s.set("View").is_err());
+        s.set("LayerName=Drawings::Plan").unwrap();
+        assert_eq!(s.root, "Drawings::Plan");
+        for bad in ["LayerName=", "LayerName", "LayerName=A::::B"] {
+            assert!(s.set(bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.root, "Drawings::Plan");
+        assert!(s
+            .shown()
+            .starts_with("( View=Active  LayerName=Drawings::Plan  "));
+    }
+
+    #[test]
+    fn make2d_from_a_standard_view_not_the_active_one_on_a_named_parent_layer() {
+        let (mut a, ids) = with(&[BOX]);
+        view(&mut a, "Top");
+        select(&mut a, ids[0]);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "Make2D\nView=Front\nLayerName=Sheet1\n\n");
+        assert_eq!(last(&a), "Make2D: 4 visible lines");
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        assert!(doc(&a).layer_by_path(VISIBLE).is_none());
+        let c = on(&a, "Sheet1::Visible");
+        assert!(
+            near(bounds(&c), [0., 0., 0., 10., 4., 0.]),
+            "{:?}",
+            bounds(&c)
+        );
+        // Bottom: right is world X and up is world -Y.
+        select(&mut a, ids[0]);
+        typed(&mut a, "Make2D\nView=Bottom\nLayerName=Sheet2\n\n");
+        let c = on(&a, "Sheet2::Visible");
+        assert!(
+            near(bounds(&c), [0., -10., 0., 10., 0., 0.]),
+            "{:?}",
+            bounds(&c)
+        );
+    }
 
     #[test]
     fn make2d_of_a_box_from_the_top_is_its_square_in_one_undo_step() {
@@ -955,7 +1120,7 @@ mod exact_tests {
             let au = a.history.authority.as_mut().unwrap();
             let mut t = au.doc.begin("setup");
             let layer = t
-                .add_layer_path("Parts::Steel", &layer_settings("x"))
+                .add_layer_path("Parts::Steel", &layer_settings(Out::Visible))
                 .unwrap();
             t.set_object_layer(ids[0], layer).unwrap();
             t.set_object_color(ids[0], 1, [200, 10, 20, 255]).unwrap();

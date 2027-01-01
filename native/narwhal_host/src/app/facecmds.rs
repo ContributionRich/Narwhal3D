@@ -56,6 +56,8 @@ pub(super) struct Drawn {
     pub(super) path: String,
     pub(super) archive: Arc<[u8]>,
     pub(super) source: hd::Id,
+    /// The settings of the layer when it has to be made.
+    pub(super) settings: hd::Layer,
 }
 
 #[derive(Default)]
@@ -473,7 +475,7 @@ impl App {
                     t.print_width_source = s.print_width_source;
                     t.print_width = s.print_width;
                 }
-                drawing.push((d.path, d.source, o));
+                drawing.push((d.path, d.source, d.settings, o));
             }
             let mut taken: Vec<String> = (a.doc.groups().iter())
                 .map(|g| g.name.to_lowercase())
@@ -481,10 +483,10 @@ impl App {
             let mut tx = a.doc.begin(name);
             let done = (|| {
                 let mut groups: Vec<(hd::Id, hd::Id)> = Vec::new();
-                for (path, source, mut o) in drawing {
+                for (path, source, settings, mut o) in drawing {
                     o.attributes.layer = match tx.document().layer_by_path(&path) {
                         Some(id) => id,
-                        None => tx.add_layer_path(&path, &super::make2d::layer_settings(&path))?,
+                        None => tx.add_layer_path(&path, &settings)?,
                     };
                     if m.drawn_grouped {
                         let g = match groups.iter().find(|(s, _)| *s == source) {
