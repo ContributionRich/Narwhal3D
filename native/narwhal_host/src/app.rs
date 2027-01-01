@@ -97,14 +97,18 @@ mod emap;
 // SphereTangentToThreeSurfaces (#1866): `step_cmds`, `sphere_tangent`.
 mod sphere_tangent;
 // ThicknessAnalysis / ThicknessAnalysisOff (#1864): `shape_cmds`, `thickness`.
+// SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
 mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
 mod place_hole;
+mod fixed_length;
 mod show_knots;
 mod thickness;
+mod split_refit;
+mod splop;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
 mod face_colors;
@@ -1497,6 +1501,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ThicknessAnalysisOff",
     // SphereTangentToThreeSurfaces (#1866): `step_cmds`, `sphere_tangent`.
     "SphereTangentToThreeSurfaces",
+    // SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
+    "SplitRefitSurface",
+    "FixedLengthCrvEdit",
+    "Splop",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -2221,6 +2229,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "thicknessanalysis",
     "thicknessanalysisoff",
     "spheretangenttothreesurfaces",
+    "splitrefitsurface",
+    "fixedlengthcrvedit",
+    "splop",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
