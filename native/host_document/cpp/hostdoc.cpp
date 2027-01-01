@@ -82,7 +82,9 @@ std::string log_string(const ON_wString& text) {
     // openNURBS' ON_String::Array() can be null for an empty ON_wString
     // (measured on macOS: an unreadable file with no log text segfaults in
     // std::string(const char*)), so do not hand a null pointer to strlen.
-    const char* c = ON_String(text).Array();
+    // The converted text has to outlive the pointer into it.
+    const ON_String utf8(text);
+    const char* c = utf8.Array();
     return c ? std::string(c) : std::string();
 }
 
