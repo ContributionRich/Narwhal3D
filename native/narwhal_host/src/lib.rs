@@ -1597,7 +1597,7 @@ impl Scene {
         (found.into_iter())
             .filter(|(owner, ..)| !hidden.contains(*owner))
             .map(|(owner, _, strokes, mask, tint)| render::MaskedText {
-                owner,
+                object: owner,
                 corners: mask.corners,
                 color: mask.color,
                 strokes: strokes.clone(),

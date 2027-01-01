@@ -213,7 +213,7 @@ fn the_selected_outline_reuses_the_cached_edges() {
     a.scene.upload(&dev, &mut r);
     assert_eq!(r.selected_outline_work, 0, "all-selected scanned triangles");
     let colors = a.scene.colors(Mode::Shaded, true);
-    // In each owner's rim order (sorted into facing clusters).
+    // In each object's rim order (sorted into facing clusters).
     let want: Vec<_> =
         selected_outline_groups(&a.scene.shaded, &a.scene.selected, &colors, r.origin)
             .0

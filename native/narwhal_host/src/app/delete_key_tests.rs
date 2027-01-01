@@ -257,8 +257,8 @@ fn space_after_a_display_chord_repeats_the_command_name() {
     assert!(last(&a).starts_with("SetDisplayMode: type"), "{t:?}");
 }
 
-/// Owner bug 2026-12-31: with a curve's control points on and ONE point click-picked,
-/// Delete or Backspace deleted the whole curve. MEASURED (vendor/rhino-help
+/// Defect 2026-12-31: with a curve's control points on and ONE point click-picked,
+/// Delete or Backspace deleted the whole curve. MEASURED (reference help
 /// removecontrolpoint.htm: "You can also select an existing control points and press
 /// Delete"; pointson.htm: "they can be selected and deleted"): only the picked point
 /// goes, the curve stays with one control point fewer, and one Undo gives it back.
@@ -290,7 +290,7 @@ fn delete_or_backspace_on_a_picked_control_point_removes_only_that_point() {
             "{what}: the grip is picked ({:?})",
             last(&a)
         );
-        // The owner's state: the curve itself is selected too (its automatic grips).
+        // The reported state: the curve itself is selected too (its automatic grips).
         a.scene.selected = vec![0];
         a.sync();
         keys::press(&mut a, &p);

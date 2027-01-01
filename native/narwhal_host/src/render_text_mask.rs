@@ -12,7 +12,7 @@ use crate::linetype::OwnerStyle;
 /// One mask, in world coordinates ([`crate::document::TextMask`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskedText {
-    pub owner: u32,
+    pub object: u32,
     pub corners: [P3; 4],
     /// None: the pane's background.
     pub color: Option<[u8; 3]>,
@@ -104,7 +104,7 @@ impl Renderer {
         let step = depth_step(top);
         let depth = (items.iter())
             .map(|i| {
-                let rank = ranks.get(i.owner as usize).copied().unwrap_or(0);
+                let rank = ranks.get(i.object as usize).copied().unwrap_or(0);
                 // Half a rank nearer than the annotation's own lines.
                 (1.0 - (rank as f32 + 0.5) * step, rank < top)
             })
@@ -158,7 +158,7 @@ impl Renderer {
                 wires.owner.push(colors.len() as u32);
                 at += 6 * s.len().saturating_sub(1) as u32;
             }
-            styles.per_owner.push(item.style);
+            styles.per_object.push(item.style);
             colors.push(item.ink[usize::from(mode == Mode::Wireframe)]);
             let (far, below_others) = masks.depth[k];
             runs.push(Run {

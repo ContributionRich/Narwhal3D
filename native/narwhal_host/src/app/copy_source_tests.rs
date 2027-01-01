@@ -200,7 +200,7 @@ fn mirror_copy_of_a_mixed_selection_copies_each_source_with_its_attributes() {
     check(&mut a, &ids, &m, 1);
 }
 
-/// Bug report #154: Alt during a Gumball move drag leaves copies behind; each copy keeps
+/// Reported defect: Alt during a Gumball move drag leaves copies behind; each copy keeps
 /// its source's layer, colour and user text, and the copies form one new group.
 #[test]
 fn gumball_alt_copy_keeps_each_sources_attributes() {

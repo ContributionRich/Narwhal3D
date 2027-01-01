@@ -28,8 +28,8 @@ fn dashed_line() -> (App, hd::Id, u32) {
     (a, id, owner)
 }
 
-fn style(a: &App, owner: u32) -> OwnerStyle {
-    a.scene.wire_styles.of(owner)
+fn style(a: &App, object: u32) -> OwnerStyle {
+    a.scene.wire_styles.of(object)
 }
 
 #[test]

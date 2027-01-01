@@ -7330,7 +7330,7 @@ impl App {
 
     /// The nearest exact edge display line under the cursor (Brep surface edges or
     /// solid exact display edges, within the sub-object aperture):
-    /// (object index, edge index). Edge index is the position in the owner's
+    /// (object index, edge index). Edge index is the position in the object's
     /// `edges` (Brep) or the display/topology order (Solid, as `edge_at`).
     fn edge_hit_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
         let cam = self.view_camera(x, y)?;
@@ -7819,7 +7819,7 @@ impl App {
         }
         // Persistent highlight for FilletEdge/ChamferEdge picked edges: the owner is
         // the bevel session's selection (set on each edge click), else the scene
-        // selection; edge ids index the owner's exact display edges (id = index + 1).
+        // selection; edge ids index the object's exact display edges (id = index + 1).
         if !bevel_edges.is_empty() {
             let owner = self
                 .runner
@@ -11805,7 +11805,7 @@ impl App {
                 .as_ref()
                 .filter(|g| g.moved && !(self.scene.drawn_moving && g.extrude.is_none() && !g.copy))
                 // Picked grips: only they move; their curves are ghosted deformed
-                // (`grip_ghost_wires`), never drawn moved whole (bug report #1).
+                // (`grip_ghost_wires`), never drawn moved whole (a reported defect).
                 .filter(|_| self.sel_points.is_empty())
             {
                 // (A move the renderer draws: its wires are drawn moved on the GPU.)
@@ -11843,7 +11843,7 @@ impl App {
 }
 
 /// A Gumball readout for a drag of `points` picked control points names them, so it
-/// never reads as if the object moved (bug report #1): "Gumball: moved 1 control point
+/// never reads as if the object moved (a reported defect): "Gumball: moved 1 control point
 /// 8.2 along z". OURS wording; `points == 0` keeps the object readout.
 pub(crate) fn points_label(label: String, points: usize) -> String {
     if points == 0 {
@@ -22127,7 +22127,7 @@ mod view_preferences {
     /// "does nothing". At Automatic 130 % (a 2560 x 1384 window) the Theme submenu
     /// drops over the command box, and the command line took the press before the
     /// open menu. Driven through the window's pointer route (motion, button down,
-    /// button up) in the owner's order; asserts the painted chrome changes tone.
+    /// button up) in the reported order; asserts the painted chrome changes tone.
     /// Which Theme row lies over the command box depends on how many rows the View
     /// menu has above Theme, so the test takes the row that does (Dark or Light) and
     /// starts from the other theme.

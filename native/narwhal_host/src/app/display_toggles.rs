@@ -23,7 +23,7 @@ pub fn wire_styles(doc: &hd::Document, ids: &[[u8; 16]]) -> WireStyles {
         let id = hd::Id(*id);
         let mut st = OwnerStyle::default();
         let Some(o) = doc.object(id) else {
-            out.per_owner.push(st);
+            out.per_object.push(st);
             continue;
         };
         let at = &o.attributes;
@@ -48,7 +48,7 @@ pub fn wire_styles(doc: &hd::Document, ids: &[[u8; 16]]) -> WireStyles {
                 st.print_color = Some(print_rgb(doc, at));
             }
         }
-        out.per_owner.push(st);
+        out.per_object.push(st);
     }
     out
 }
