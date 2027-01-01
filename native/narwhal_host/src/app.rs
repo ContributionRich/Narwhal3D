@@ -4345,7 +4345,7 @@ impl App {
             .chrome_state
             .sketch_value
             .as_ref()
-            .map_or(true, |p| p.epoch != info.epoch);
+            .is_none_or(|p| p.epoch != info.epoch);
         // Float at the placed value's screen position (MitCad's
         // `openValueEditor(toScreen(at), ...)`), on the active viewport.
         let screen_at = self
@@ -5294,10 +5294,12 @@ impl App {
         self.sync_view_gizmos();
         let occluder = self.occluder_in(self.scene.active);
         let occluder = occluder.as_deref();
-        let mut marks = Marks::default();
-        marks.timeline = self.timeline_marks();
-        marks.timeline_running = self.runner.active_is_sketch();
-        marks.plane_chooser = self.sketch_plane_pick && !self.runner.active_is_sketch();
+        let mut marks = Marks {
+            timeline: self.timeline_marks(),
+            timeline_running: self.runner.active_is_sketch(),
+            plane_chooser: self.sketch_plane_pick && !self.runner.active_is_sketch(),
+            ..Default::default()
+        };
 
         let cams: Vec<&crate::camera::Camera> = self
             .scene
@@ -6814,9 +6816,7 @@ impl App {
         }
         let step = match saved {
             Some((definition, id)) => {
-                let plane = self
-                    .sketch_saved_plane(&id)
-                    .unwrap_or_else(|| self.runner.cplane);
+                let plane = self.sketch_saved_plane(&id).unwrap_or(self.runner.cplane);
                 self.active_sketch_plane = Some(plane);
                 self.active_sketch_id = Some(id.clone());
                 self.runner.set_sketch_start_plane(plane);
@@ -6921,9 +6921,7 @@ impl App {
     fn sketch_value_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         use narwhal_host_chrome::text_box::{TextKey, TextOutcome};
         use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
-        if self.hud.chrome_state.sketch_value.is_none() {
-            return None;
-        }
+        let _ = self.hud.chrome_state.sketch_value.as_ref()?;
         if !self.runner.active_is_sketch() {
             self.hud.chrome_state.sketch_value = None;
             return None;

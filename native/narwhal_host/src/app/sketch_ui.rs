@@ -132,7 +132,7 @@ impl App {
                     .objects
                     .iter()
                     .enumerate()
-                    .filter(|(_, o)| tag_by_id.get(&o.id).map_or(false, |tag| tag == id))
+                    .filter(|(_, o)| tag_by_id.get(&o.id).is_some_and(|tag| tag == id))
                     .map(|(idx, _)| idx as u32)
                     .collect();
                 out.push(crate::ui::TimelineMark {
@@ -186,9 +186,7 @@ impl App {
                 ..Default::default()
             };
         };
-        let plane = self
-            .sketch_saved_plane(id)
-            .unwrap_or_else(|| self.runner.cplane);
+        let plane = self.sketch_saved_plane(id).unwrap_or(self.runner.cplane);
         self.active_sketch_plane = Some(plane);
         self.active_sketch_id = Some(id.to_string());
         self.runner
@@ -554,10 +552,7 @@ impl App {
             .into_iter()
             .filter_map(|id| {
                 let plane = mitcad_origin_cplane(id)?;
-                let c = |su: f64, sv: f64| {
-                    let u = plane.to_world(su * h, sv * h, 0.0);
-                    u
-                };
+                let c = |su: f64, sv: f64| plane.to_world(su * h, sv * h, 0.0);
                 Some((
                     id,
                     plane,
