@@ -269,6 +269,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("PlanarUnion", "Unite closed curves in one plane into the exact boundary curves of all they enclose."),
     ("PlanarMesh", "Make a flat mesh of the area closed planar curves enclose (inner curves are holes)."),
     ("CollapseMeshFace", "Collapse picked mesh faces, each to one vertex at its centre. Click faces, press Enter."),
+    ("MergeFaces", "Merge connected mesh faces that lie in one plane into fewer faces. Select meshes before the command, or click faces and press Enter."),
     ("CollapseMeshFacesByArea", "Collapse the faces of the selected meshes whose area is from MinimumArea to MaximumArea."),
     ("CollapseMeshFacesByEdgeLength", "Collapse the faces of the selected meshes with an edge shorter (Mode=Shorter) or longer than EdgeLength."),
     ("CollapseMeshFacesByAspectRatio", "Collapse the faces of the selected meshes whose aspect ratio (longest edge / shortest altitude) exceeds AspectRatio."),

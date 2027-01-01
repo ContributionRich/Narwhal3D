@@ -126,16 +126,16 @@ fn why(r: Refused) -> &'static str {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn read_error(name: &str, e: hd::Error) -> String {
+pub(super) fn read_error(name: &str, e: hd::Error) -> String {
     format!("'{name}': {}; not changed", e.message().trim())
 }
 
 /// The change that stores `archive`, drawn as it is stored.
-fn stored(
+pub(super) fn stored(
     name: &str,
     line: String,
     archive: std::sync::Arc<[u8]>,
@@ -220,7 +220,7 @@ fn unweld_edit(
 }
 
 /// The picks by object, in the order the objects were first picked.
-fn by_object<T: Copy>(picks: &[(hd::Id, T)]) -> Vec<(hd::Id, Vec<T>)> {
+pub(super) fn by_object<T: Copy>(picks: &[(hd::Id, T)]) -> Vec<(hd::Id, Vec<T>)> {
     let mut out: Vec<(hd::Id, Vec<T>)> = Vec::new();
     for &(id, x) in picks {
         match out.iter_mut().find(|o| o.0 == id) {
@@ -290,7 +290,11 @@ impl App {
         self.mesh_edit_done(name, done)
     }
 
-    fn mesh_edit_done(&mut self, name: &str, done: Result<(Vec<String>, bool), String>) -> Changed {
+    pub(super) fn mesh_edit_done(
+        &mut self,
+        name: &str,
+        done: Result<(Vec<String>, bool), String>,
+    ) -> Changed {
         match done {
             Ok((lines, changed)) => self.curve_tool_end(lines.join("\n"), changed),
             Err(e) => self.curve_tool_end(format!("{name}: {e}; nothing changed"), false),

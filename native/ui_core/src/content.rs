@@ -799,6 +799,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "splitmeshwithcurve", "Split Mesh with Curve"),
     ("Mesh", "Mesh Edit", "meshbooleansplit", "Mesh Boolean Split"),
     ("Mesh", "Mesh Edit", "meshselfintersect", "Mesh Self Intersect"),
+    ("Mesh", "Mesh Edit", "mergefaces", "Merge Faces"),
     ("Mesh", "Mesh Edit", "collapsemeshvertex", "Collapse Mesh Vertex"),
     ("Mesh", "Mesh Edit", "collapsemeshface", "Collapse Mesh Face"),
     ("Mesh", "Mesh Edit", "collapsemeshfacesbyarea", "Collapse Mesh Faces by Area"),

@@ -155,6 +155,9 @@ pub(in crate::app) mod mesh_collapse;
 // OffsetMesh (#1742): a child module, for the same reason.
 #[path = "offset_mesh.rs"]
 pub(in crate::app) mod offset_mesh;
+// MergeFaces (#1790): a child module.
+#[path = "mesh_merge_faces.rs"]
+mod mesh_merge_faces;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -355,6 +358,7 @@ pub(super) enum Kind {
     ExtrudeMesh,
     SetSurfaceTangent,
     Heightfield,
+    MergeFaces,
     UnweldEdge,
     WeldEdge,
     CollapseMeshFacesByArea,
@@ -507,6 +511,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("ExtrudeMesh", Kind::ExtrudeMesh),
     ("SetSurfaceTangent", Kind::SetSurfaceTangent),
     ("Heightfield", Kind::Heightfield),
+    ("MergeFaces", Kind::MergeFaces),
     ("UnweldEdge", Kind::UnweldEdge),
     ("WeldEdge", Kind::WeldEdge),
     ("CollapseMeshFacesByArea", Kind::CollapseMeshFacesByArea),
@@ -1574,6 +1579,7 @@ impl Kind {
             | Kind::CollapseMeshEdge
             | Kind::CollapseMeshFace
             | Kind::ExtrudeMesh
+            | Kind::MergeFaces
             | Kind::UnweldEdge
             | Kind::WeldEdge => "",
             Kind::SetSurfaceTangent | Kind::Heightfield => "",
@@ -1622,6 +1628,7 @@ impl Kind {
                 | Kind::CollapseMeshEdge
                 | Kind::CollapseMeshFace
                 | Kind::ExtrudeMesh
+                | Kind::MergeFaces
                 | Kind::UnweldEdge
                 | Kind::WeldEdge
         )
@@ -1929,6 +1936,14 @@ impl App {
             Kind::DeleteFaces => {
                 self.crv_tool = Some(r);
                 if let Some(done) = self.delete_faces_start() {
+                    return Some(done);
+                }
+                self.ask_curve_tool();
+                return Some(quiet());
+            }
+            Kind::MergeFaces => {
+                self.crv_tool = Some(r);
+                if let Some(done) = self.merge_faces_start(&ids) {
                     return Some(done);
                 }
                 self.ask_curve_tool();

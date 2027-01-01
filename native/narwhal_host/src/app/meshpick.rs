@@ -116,6 +116,8 @@ impl Session {
             Kind::CollapseMeshEdge => "Select mesh edge to collapse:",
             // OURS prompts (#1673, #1682, #1683).
             Kind::CollapseMeshFace => "Select mesh faces to collapse. Press Enter when done:",
+            // OURS prompt (#1790).
+            Kind::MergeFaces => "Select mesh faces to merge. Press Enter when done:",
             Kind::UnweldEdge => "Select mesh edges to unweld. Press Enter when done:",
             Kind::WeldEdge => "Select unwelded mesh edges to weld. Press Enter when done:",
             // MEASURED (extrudemesh.htm step).
@@ -310,7 +312,10 @@ impl App {
             self.mesh_session().faces = piece.into_iter().map(|i| (id, i)).collect();
             return self.extract_mesh_faces();
         }
-        if matches!(kind, Kind::ExtractMeshFaces | Kind::CollapseMeshFace) {
+        if matches!(
+            kind,
+            Kind::ExtractMeshFaces | Kind::CollapseMeshFace | Kind::MergeFaces
+        ) {
             let Some(hit) = self.mesh_face_at(x, y) else {
                 return quiet();
             };
@@ -366,6 +371,7 @@ impl App {
             Kind::CollapseMeshVertex => "CollapseMeshVertex",
             Kind::CollapseMeshEdge => "CollapseMeshEdge",
             Kind::CollapseMeshFace => "CollapseMeshFace",
+            Kind::MergeFaces => "MergeFaces",
             Kind::UnweldEdge => "UnweldEdge",
             Kind::WeldEdge => "WeldEdge",
             Kind::ExtrudeMesh => "ExtrudeMesh",
@@ -422,6 +428,10 @@ impl App {
             Kind::CollapseMeshFace if !s.faces.is_empty() => {
                 let faces = s.faces.clone();
                 self.collapse_picked_faces(&faces)
+            }
+            Kind::MergeFaces if !s.faces.is_empty() => {
+                let faces = s.faces.clone();
+                self.merge_picked_faces(&faces)
             }
             Kind::UnweldEdge if !s.edges.is_empty() => {
                 let edges = s.edges.clone();

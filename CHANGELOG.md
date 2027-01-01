@@ -163,6 +163,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **New commands:** PolylineOnMesh draws a polyline that follows a mesh (#1648), and MeshSplit splits a mesh with another mesh (#1654).
 - **MeshSplit with curves and surfaces:** MeshSplit also cuts with curves (lines and polylines along the construction plane Z in any view; curved curves along the view direction of a parallel view) and with surfaces, polysurfaces and solids. Polylines and flat surfaces cut exactly; a curved cut is made of chords, and the message names that route approximate with its largest measured distance (#1654).
 - **New command MeshTrim:** cuts one mesh with curves, surfaces, solids or meshes and deletes the part you pick. The mesh stays the same object and the faces beside the cut stay as they are; DeleteInput=Yes also deletes the cutting objects (#1744).
+- **New command MergeFaces:** connected mesh faces that lie in one plane become fewer faces of the same shape, for whole meshes or for the faces you click, under Mesh > Mesh Edit (#1790).
 - **New commands:** ArrayCrvOnSrf arrays objects along a curve on a surface, following the surface (#1646), and MeshFromPoints makes a mesh through points (#1653).
 - **EndBulge:** adjusts the bulge at the end of a curve exactly, dragging the handle with a live preview, and now also at a picked edge of a surface (#1645).
 - **Gumball:** with Object Snap on, a scale handle dragged onto the gumball origin snaps to it and flattens the object.
