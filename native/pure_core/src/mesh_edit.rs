@@ -60,13 +60,21 @@ pub const ZERO_AREA: f64 = 1e-12;
 /// one closer to it than `distance`; so no chain of neighbours forms and nothing moves
 /// `distance` or more. A cluster goes to its first vertex, or with `average` to its mean.
 pub fn align_vertices(v: &[P3], distance: f64, average: bool) -> Vec<P3> {
+    align_vertices_among(v, distance, average, &vec![true; v.len()])
+}
+
+/// [`align_vertices`] among the vertices `only` marks (AlignMeshVertices NakedEdgesOnly,
+/// #1847): the others neither move nor draw any vertex to them.
+pub fn align_vertices_among(v: &[P3], distance: f64, average: bool, only: &[bool]) -> Vec<P3> {
     let cell = |p: P3| p.map(|c| (c / distance).floor() as i64);
     let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
     for (i, p) in v.iter().enumerate() {
-        grid.entry(cell(*p)).or_default().push(i);
+        if only.get(i) == Some(&true) {
+            grid.entry(cell(*p)).or_default().push(i);
+        }
     }
     let mut out = v.to_vec();
-    let mut taken = vec![false; v.len()];
+    let mut taken: Vec<bool> = (0..v.len()).map(|i| only.get(i) != Some(&true)).collect();
     for i in 0..v.len() {
         if taken[i] {
             continue;
@@ -911,6 +919,22 @@ mod tests {
         let mean = align_vertices(&v, 1.0, true);
         assert_eq!(mean[..2], [[0.375, 0., 0.]; 2]);
         assert_eq!(mean[4], v[4]);
+    }
+    /// Only the marked vertices take part: an unmarked one neither moves nor is a target.
+    #[test]
+    fn align_vertices_among_skips_the_unmarked() {
+        let v = [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [5.1, 0.0, 0.0],
+        ];
+        let to = align_vertices_among(&v, 0.5, false, &[false, true, true, true]);
+        assert_eq!(to, vec![v[0], v[1], v[2], v[2]]);
+        assert_eq!(
+            align_vertices_among(&v, 0.5, false, &[true; 4]),
+            align_vertices(&v, 0.5, false)
+        );
     }
 
     #[test]

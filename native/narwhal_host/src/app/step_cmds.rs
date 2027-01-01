@@ -2,8 +2,8 @@
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
 //! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`),
 //! RevolvedHole (#1640, `revolved_hole`), FilletSrfToRail (#1639, `fillet_to_rail`),
-//! FilletSrfCrv (#1695, `fillet_srf_crv`), ExtrudeSrfToBoundary (#1842, `srf_to_boundary`) and
-//! FitCurveToSurface (#1887, `fit_crv_to_srf`): stepped commands run by the host inside
+//! FilletSrfCrv (#1695, `fillet_srf_crv`), ExtrudeSrfToBoundary (#1842, `srf_to_boundary`),
+//! FitCurveToSurface (#1887, `fit_crv_to_srf`) and PlaceHole (#1908, `place_hole`): stepped commands run by the host inside
 //! `shape_cmds` (its `Stage::Step`); the exact geometry is `step_geom`. Every run that
 //! changes the document is ONE Undo record.
 //!
@@ -34,6 +34,7 @@ pub(super) const NAMES: &[&str] = &[
     "FilletSrfToRail",
     "FilletSrfCrv",
     "ExtrudeSrfToBoundary",
+    "PlaceHole",
 ];
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
@@ -187,6 +188,8 @@ pub(super) struct Sticky {
     pub(super) to_boundary: super::srf_to_boundary::Sticky,
     /// FitCurveToSurface: Tolerance and Deformation.
     pub(super) to_surface: super::fit_crv_to_srf::Sticky,
+    /// PlaceHole: Depth, Through and RotationAngle.
+    pub(super) place: super::place_hole::Sticky,
 }
 
 impl Default for Sticky {
@@ -215,6 +218,7 @@ impl Default for Sticky {
             ball: Default::default(),
             to_boundary: Default::default(),
             to_surface: Default::default(),
+            place: Default::default(),
             clip_views: Default::default(),
             clip_mode: Default::default(),
             // OURS: custom depth starts off, 1 unit thick.
@@ -353,6 +357,29 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
              Merge )",
             s.continuity.word()
         ),
+        Ask::Curve if name == "PlaceHole" => format!(
+            "Select a closed planar curve for the hole ( {} )",
+            super::place_hole::options(&s.place)
+        ),
+        Ask::From if name == "PlaceHole" => format!(
+            "Base point for the hole ( {} )",
+            super::place_hole::options(&s.place)
+        ),
+        Ask::Face if name == "PlaceHole" => format!(
+            "Select a planar face of a solid for the hole ( {}  InfinitePlane )",
+            super::place_hole::options(&s.place)
+        ),
+        Ask::Hole if name == "PlaceHole" => format!(
+            "Target point for hole {} ( {}{} ){}",
+            st.points.len() + 1,
+            super::place_hole::options(&s.place),
+            if st.points.is_empty() { "" } else { "  Undo" },
+            if st.points.is_empty() {
+                ""
+            } else {
+                ". Press Enter when done"
+            }
+        ),
         Ask::Curve if name == "RevolvedHole" => {
             format!(
                 "Select the profile curve ( DeleteInput={} )",
@@ -444,6 +471,7 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
         "FilletSrfCrv" => return super::fillet_srf_crv::option(word, &mut s.ball),
         "ExtrudeSrfToBoundary" => return super::srf_to_boundary::option(word, &mut s.to_boundary),
         "FitCurveToSurface" => return super::fit_crv_to_srf::option(word, &mut s.to_surface),
+        "PlaceHole" => return super::place_hole::option(word, &mut s.place),
         "ArraySrf" => {
             if is("Mode") {
                 s.isocurve = match value {
@@ -697,6 +725,7 @@ impl App {
                 self.step_say(msg)
             }
             Ask::EdgePt if word.is_empty() => self.orient_edge_finish(),
+            Ask::Hole if word.is_empty() && name == "PlaceHole" => self.place_hole_finish(),
             Ask::Hole if word.is_empty() => self.revolved_hole_finish(),
             Ask::Face | Ask::Hole
                 if name == "RevolvedHole" && word.eq_ignore_ascii_case("Flip") =>
@@ -810,7 +839,10 @@ impl App {
                 });
                 match hit {
                     Some((id, p)) => self.step_object(id, Some(p)),
-                    None => self.step_say("RevolvedHole: pick a face of a solid".into()),
+                    None => {
+                        let name = self.shapec.as_ref().map_or("RevolvedHole", |r| r.name);
+                        self.step_say(format!("{name}: pick a face of a solid"))
+                    }
                 }
             }
             // An object snap, else where the pick ray meets the plane of the picked face.
@@ -926,6 +958,12 @@ impl App {
             "ContinueCurve" | "ContinueInterpCrv" | "Match" | "RevolvedHole"
         ) && sg::is_closed(&c)
         {
+        if name == "PlaceHole" && super::shape_cmds::curve_plane(&c).is_err() {
+            return self.step_say(format!(
+                "{name}: '{label}' is not closed and planar; select a closed planar curve"
+            ));
+        }
+        if matches!(name, "ContinueCurve" | "Match" | "RevolvedHole") && sg::is_closed(&c) {
             return self.step_say(format!("{name}: '{label}' is closed; select an open curve"));
         }
         if name == "MoveCrv" && c.order != 2 {
@@ -948,7 +986,7 @@ impl App {
         st.curve = Some((id, c));
         st.at_start = at_start;
         st.ask = match name {
-            "MoveCrv" | "RevolvedHole" => Ask::From,
+            "MoveCrv" | "RevolvedHole" | "PlaceHole" => Ask::From,
             "Crv2View" | "Match" => Ask::Second,
             "OrientCrvToEdge" => Ask::EdgeSrf,
             "FilletSrfToRail" => Ask::Surface,
@@ -1070,6 +1108,10 @@ impl App {
                     }
                 }
             }
+            Ask::From if name == "PlaceHole" => {
+                st.from = p;
+                st.ask = Ask::Face;
+            }
             Ask::From => {
                 st.from = p;
                 st.ask = Ask::To;
@@ -1120,6 +1162,19 @@ impl App {
             return self.shapec_end("RevolvedHole cancelled".into(), false);
         }
         self.revolved_hole_run(solid, (curve, profile), face, points, delete)
+    }
+
+    /// PlaceHole: Enter at the target points cuts the holes.
+    fn place_hole_finish(&mut self) -> Changed {
+        let st = self.step_state().expect("running").1;
+        let (_, curve) = st.curve.clone().expect("the curve");
+        let base = st.from;
+        let (solid, face) = st.face.clone().expect("the face");
+        let points = st.points.clone();
+        if points.is_empty() {
+            return self.shapec_end("PlaceHole cancelled".into(), false);
+        }
+        self.place_hole_run(solid, (curve, base), face, points)
     }
 
     fn step_finish(&mut self, made: Result<String, String>) -> Changed {
@@ -1173,6 +1228,18 @@ impl App {
         if let (Ask::Hole, Some(p), Some((_, f))) = (&r.step.ask, &r.step.profile, &r.step.face) {
             let wires = r.step.points.iter().flat_map(|q| p.wires(*q, f.normal));
             return Some(wires.collect());
+        }
+        // PlaceHole: the curve at each picked point.
+        if let (Ask::Hole, Some((_, c)), Some((_, f))) = (&r.step.ask, &r.step.curve, &r.step.face)
+        {
+            if r.name == "PlaceHole" {
+                let turn = self.shapec_sticky.step.place.rotation;
+                let wires = r.step.points.iter().filter_map(|q| {
+                    let placed = super::place_hole::placed(c, r.step.from, *q, f.normal, turn);
+                    Some(crate::tess::sample_curve(&placed.ok()?, 0.0))
+                });
+                return Some(wires.collect());
+            }
         }
         if r.name != "ArraySrf" || r.step.ask != Ask::Preview {
             return None;

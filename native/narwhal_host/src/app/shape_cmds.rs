@@ -43,6 +43,7 @@ pub(super) const NAMES: &[&str] = &[
     "Match",
     "OrientCrvToEdge",
     "RevolvedHole",
+    "PlaceHole",
     "FilletSrfToRail",
     "FilletSrfCrv",
     "ExtrudeSrfToBoundary",
@@ -84,6 +85,8 @@ pub(super) const NAMES: &[&str] = &[
     "ZoomNonManifold",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
+    "EMap",
+    "EMapOff",
     "FitCrv",
     "RebuildCrvNonUniform",
     "Convert",
@@ -126,6 +129,7 @@ fn picks_then_runs(name: &str) -> bool {
             | "ZoomNaked"
             | "ZoomNonManifold"
             | "DraftAngleAnalysis"
+            | "EMap"
     )
 }
 
@@ -770,6 +774,9 @@ impl App {
         if name == "DraftAngleAnalysisOff" {
             return Some(self.draft_angle_off());
         }
+        if name == "EMapOff" {
+            return Some(self.emap_off());
+        }
         if name == "CurvatureGraphOff" {
             return Some(self.curv_graph_off());
         }
@@ -903,6 +910,7 @@ impl App {
                 super::zoom_edges::prompt(n).to_string()
             }
             ("DraftAngleAnalysis", Stage::Objects) => self.draft_angle_prompt(),
+            ("EMap", Stage::Objects) => super::emap::PROMPT.to_string(),
             ("NetworkSrf", Stage::Objects) if r.picked.is_empty() => {
                 super::netsrf::PROMPT_PICK.to_string()
             }
@@ -1172,7 +1180,7 @@ impl App {
         };
         // RevolvedHole takes ONE preselected curve as its profile.
         let profile = match &picked[..] {
-            [one] if name == "RevolvedHole" => Some(one.clone()),
+            [one] if name == "RevolvedHole" || name == "PlaceHole" => Some(one.clone()),
             _ => None,
         };
         let mut step = super::step_cmds::State::default();
@@ -1228,6 +1236,12 @@ impl App {
         if name == "DraftAngleAnalysis" {
             let msg = self.draft_angle_add(picked);
             // Display only: the faces are uploaded again, no geometry changes.
+            let mut changed = self.shapec_end(msg, false);
+            changed.upload = true;
+            return changed;
+        }
+        if name == "EMap" {
+            let msg = self.emap_add(picked);
             let mut changed = self.shapec_end(msg, false);
             changed.upload = true;
             return changed;
@@ -1346,6 +1360,18 @@ impl App {
                 if !word.is_empty() && name == "ShowEdges" {
                     if let Err(e) = self.show_edges_option(word) {
                         self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
+                if !word.is_empty() && name == "EMap" {
+                    match self.emap_option(word) {
+                        Ok(true) => {
+                            self.shapec_end(String::new(), false);
+                            return self.emap_off();
+                        }
+                        Ok(false) => {}
+                        Err(e) => self.hud.cmd.message(e),
                     }
                     self.shapec_ask();
                     return quiet();
@@ -2167,7 +2193,7 @@ impl App {
 
 /// MakeHole's exact result (OCCT; runs on a worker in a live session): each curve's
 /// extruded tool subtracted from `target`. `z`: the CPlane Z the curve normals follow.
-fn hole_result(
+pub(super) fn hole_result(
     target: &crate::exact::Source,
     curves: &[(String, NurbsCurve)],
     z: P3,

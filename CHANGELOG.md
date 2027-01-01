@@ -47,6 +47,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Tube:** `BothSides=Yes` draws the tube both ways from its base, twice as long, and `WallThickness` at the second wall sets that wall from the first radius minus the thickness.
 - **UntrimBorder:** preselected surfaces all lose their outer trim at once, their holes kept, in one Undo step.
 - **SelMesh:** SelMesh, SelOpenMesh and SelClosedMesh no longer select SubD objects; SelSubD and its open/closed variants still do.
+- **New commands:** EMap shades surfaces and polysurfaces with a reflected built-in environment to judge their smoothness (display only) and EMapOff turns it off; PlaceHole cuts holes shaped by a closed planar curve into a planar face of a solid, to a depth or through and turned by an angle, in one Undo step; AlignMeshVertices is another name of AlignVertices, which gains `NakedEdgesOnly` to align only the vertices on naked edges.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

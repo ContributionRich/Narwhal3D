@@ -86,11 +86,15 @@ mod curv_graph;
 mod cut_plane;
 mod display_cmds;
 mod draft_angle;
+// EMap / EMapOff (#1820).
+mod emap;
+// PlaceHole (#1908): `step_cmds`, `place_hole`.
 mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+mod place_hole;
 mod show_knots;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
@@ -1395,6 +1399,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MakeHole",
     // RevolvedHole (#1640): `step_cmds`, `revolved_hole`.
     "RevolvedHole",
+    // PlaceHole (#1908): `step_cmds`, `place_hole`.
+    "PlaceHole",
     "RoundHole",
     "Boss",
     "Fin",
@@ -1442,6 +1448,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CopyCPlaneToAll",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
+    // EMap / EMapOff (#1820): `shape_cmds`, `emap`.
+    "EMap",
+    "EMapOff",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -1649,6 +1658,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExtractMeshEdges",
     "ExtractNonManifoldMeshEdges",
     "AlignVertices",
+    // #1847: another name of AlignVertices (`curves1`).
+    "AlignMeshVertices",
     "MatchMeshEdge",
     "TextObject",
     "RepairMesh",
@@ -2092,6 +2103,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "makehole",
     // RevolvedHole (#1640): `step_cmds`, `revolved_hole`.
     "revolvedhole",
+    "placehole",
     // BooleanSplit, started by name (catalog::HOST_ONLY).
     "booleansplit",
     // CreateSolid, started by name (catalog::HOST_ONLY).
@@ -2145,6 +2157,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "copycplanetoall",
     "draftangleanalysis",
     "draftangleanalysisoff",
+    "emap",
+    "emapoff",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
@@ -2347,6 +2361,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "extractmeshpart",
     // AlignVertices (#1518): `curves1::align_vertices`.
     "alignvertices",
+    "alignmeshvertices",
     // MatchMeshEdge (#1747): `curves1::match_mesh_edge`.
     "matchmeshedge",
     // TextObject (#1751): `curves1::text_object`.

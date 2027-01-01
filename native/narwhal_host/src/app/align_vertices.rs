@@ -6,9 +6,16 @@
 //!
 //! * `DistanceToAdjust` -- 0.01 at first; also a number typed at the prompt.
 //! * `AverageVertices=No` -- to the first vertex of the cluster; `Yes`: to their average.
+//! * `NakedEdgesOnly=No` -- `Yes`: only the vertices on naked (or unwelded) edges take part,
+//!   so a seam is closed without moving the inside of a mesh (AlignMeshVertices, #1847).
+//!
+//! AlignMeshVertices is another name of this command (MEASURED: the help page of
+//! AlignVertices is the one it opens); it runs the same steps and its messages say
+//! AlignVertices.
 //!
 //! OURS: the wording; a cluster is what lies closer than the distance to its first vertex,
-//! so a row of near vertices does not collapse. SelectVertices and SelectNakedEdges are not
+//! so a row of near vertices does not collapse; NakedEdgesOnly is ours (the reference picks naked
+//! edges one by one). SelectVertices and SelectNakedEdges are not
 //! implemented yet and say so.
 use super::*;
 use crate::app::meshcmds::{drawn, Edit};
@@ -21,6 +28,7 @@ const NAME: &str = "AlignVertices";
 pub(super) struct Session {
     distance: f64,
     average: bool,
+    naked: bool,
 }
 
 impl Default for Session {
@@ -28,6 +36,7 @@ impl Default for Session {
         Self {
             distance: 0.01,
             average: false,
+            naked: false,
         }
     }
 }
@@ -42,6 +51,7 @@ impl Session {
                 "AverageVertices={}",
                 if self.average { "Yes" } else { "No" }
             ),
+            format!("NakedEdgesOnly={}", if self.naked { "Yes" } else { "No" }),
         ]
     }
 
@@ -66,6 +76,11 @@ impl Session {
             ("AverageVertices", v) => {
                 self.average = yes(v, self.average)
                     .ok_or_else(|| format!("{NAME}: AverageVertices must be Yes or No"))?;
+                Ok(())
+            }
+            ("NakedEdgesOnly", v) => {
+                self.naked = yes(v, self.naked)
+                    .ok_or_else(|| format!("{NAME}: NakedEdgesOnly must be Yes or No"))?;
                 Ok(())
             }
             _ => Err(format!("{NAME}: {opt} is not implemented yet")),
@@ -116,7 +131,19 @@ impl App {
         let done = self.edit_meshes_of(NAME, ids, |doc, id, name| {
             let err = |e: hd::Error| format!("'{name}': {}; not changed", e.message().trim());
             let (from, faces) = doc.mesh_faces(id).map_err(err)?;
-            let to = mesh_edit::align_vertices(&from, s.distance, s.average);
+            let to = if s.naked {
+                let mut only = vec![false; from.len()];
+                for e in mesh_edit::naked_edges(&faces) {
+                    for k in e {
+                        if let Some(o) = only.get_mut(k as usize) {
+                            *o = true;
+                        }
+                    }
+                }
+                mesh_edit::align_vertices_among(&from, s.distance, s.average, &only)
+            } else {
+                mesh_edit::align_vertices(&from, s.distance, s.average)
+            };
             let archive = doc.mesh_archive_with_vertices(id, &to).map_err(err)?;
             // As the mesh stores them (single precision, for most meshes).
             let stored = hd::display::decode(&archive).map_err(err)?;
@@ -222,7 +249,7 @@ mod tests {
         assert_eq!(
             a.prompt(),
             "Distance to adjust. Press Enter to align the vertices ( SelectVertices  \
-             SelectNakedEdges  DistanceToAdjust=0.01  AverageVertices=No ):"
+             SelectNakedEdges  DistanceToAdjust=0.01  AverageVertices=No  NakedEdgesOnly=No ):"
         );
         typed(&mut a, "0.001\n");
         assert!(
@@ -329,5 +356,61 @@ mod tests {
             last(&a)
         );
         assert_eq!(undos(&a), before);
+    }
+
+    /// #1847: AlignMeshVertices runs AlignVertices. A 2 x 2 grid of quads with its middle
+    /// vertex inside, plus one loose triangle with a corner GAP from that middle vertex and
+    /// another GAP from the grid's corner: everything moves both, NakedEdgesOnly=Yes only
+    /// the corner (the middle vertex is on no naked edge). Distance 0 is refused and
+    /// nothing changes.
+    #[test]
+    fn align_mesh_vertices_naked_edges_only_keeps_the_inside() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut v: Vec<[f64; 3]> = (0..9)
+            .map(|k| [f64::from(k % 3), f64::from(k / 3), 0.])
+            .collect();
+        v.extend([[1.0 + GAP, 1.0, 0.], [2.0 + GAP, 2.0, 0.], [5., 5., 0.]]);
+        let f: Vec<[u32; 4]> = vec![
+            [0, 1, 4, 3],
+            [1, 2, 5, 4],
+            [3, 4, 7, 6],
+            [4, 5, 8, 7],
+            [9, 10, 11, 11],
+        ];
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        a.history.authority.as_mut().unwrap().pending_archive =
+            Some(hd::build::mesh(&v, &f).unwrap());
+        let g = Geometry::Mesh {
+            vertices: v.clone(),
+            triangles: drawn(&f),
+        };
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let before = undos(&a);
+
+        a.scene.selected = vec![0];
+        typed(&mut a, "AlignMeshVertices\n0\n");
+        assert!(
+            last(&a).contains("must be a number above 0"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "NakedEdgesOnly=Yes\n");
+        assert!(a.prompt().contains("NakedEdgesOnly=Yes"), "{}", a.prompt());
+        typed(&mut a, "\n");
+        assert!(last(&a).contains("moved 1 of 12 vertices"), "{}", last(&a));
+        let mut want = v.clone();
+        want[10] = v[8];
+        assert_eq!(stored(&a, id).0, want, "the inside vertex stays apart");
+        assert_eq!(undos(&a), before + 1);
+        typed(&mut a, "Undo\n");
+
+        a.scene.selected = vec![0];
+        typed(&mut a, "AlignMeshVertices\nNakedEdgesOnly=No\n\n");
+        assert!(last(&a).contains("moved 2 of 12 vertices"), "{}", last(&a));
+        want[9] = v[4];
+        assert_eq!(stored(&a, id).0, want);
     }
 }
