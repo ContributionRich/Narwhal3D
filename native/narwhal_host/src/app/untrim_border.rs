@@ -3,6 +3,8 @@
 //! gives way to the natural boundary of the surface under it (a plane's: the rectangle
 //! around the face), on the source's own surface; its holes stay. One edge of that boundary
 //! is picked, or preselected (then the command runs at once).
+//! Preselected surfaces (no edge) all lose their outer trim at once, in one Undo record; a
+//! polysurface is refused by name there (pick the edge of the face you mean).
 //!
 //! * A face of a polysurface comes out of it first, as with ExtractSrf: the rest stays an
 //!   open polysurface under its own id, the untrimmed face is a new surface on its layer.
@@ -34,6 +36,12 @@ impl App {
         if let [(id, edge)] = edges[..] {
             return self.untrim_border_pick(id, edge);
         }
+        // Help: "untrims all exterior trims of the selected surfaces" -- preselected
+        // surfaces run at once, their holes kept, in ONE Undo record.
+        let ids = self.selected_ids();
+        if edges.is_empty() && !ids.is_empty() {
+            return self.untrim_border_surfaces(&ids);
+        }
         self.sync();
         quiet()
     }
@@ -64,6 +72,44 @@ impl App {
         quiet()
     }
 
+    /// The preselected surfaces `ids`: each one's outer trim gives way to its natural
+    /// boundary. A polysurface is refused by name (its faces are untrimmed by edge).
+    fn untrim_border_surfaces(&mut self, ids: &[hd::Id]) -> Changed {
+        let Some(keep) = self.exc.as_ref().map(|r| r.keep_trims) else {
+            return Changed::default();
+        };
+        let Some(a) = self.history.authority.as_ref() else {
+            return self.exc_end(
+                format!("{NAME}: no document: edits need the native document"),
+                false,
+            );
+        };
+        let mut work = Vec::new();
+        for &id in ids {
+            let label = self.label_of(id);
+            let Some(master) = a.doc.object(id).and_then(|o| o.master.as_ref()) else {
+                return self.exc_end(
+                    format!("{NAME}: {label} is not a surface with an exact master"),
+                    false,
+                );
+            };
+            if face_count(master) != 1 {
+                return self.exc_end(
+                    format!(
+                        "{NAME}: {label} is a polysurface -- select surfaces, or pick an \
+                         outer boundary edge of the face you mean"
+                    ),
+                    false,
+                );
+            }
+            match a.doc.master_source(id, NAME) {
+                Ok((bytes, format)) => work.push((id, label, bytes, format)),
+                Err(e) => return self.exc_end(format!("{NAME}: {label}: {}", e.message()), false),
+            }
+        }
+        self.face_edit_spawn(Kind::UntrimBorder, move || surfaces_made(&work, keep))
+    }
+
     /// Edge `edge` (0-based OCCT edge order) of object `id` picked.
     pub(in crate::app) fn untrim_border_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
         let Some(keep) = self.exc.as_ref().map(|r| r.keep_trims) else {
@@ -90,6 +136,35 @@ impl App {
             made(id, &label, &bytes, format, total, edge, keep)
         })
     }
+}
+
+/// Every single-face surface in `work` with its outer trim removed; one refusal names the
+/// surface and ends the whole command with nothing changed.
+fn surfaces_made(
+    work: &[(hd::Id, String, Arc<[u8]>, u32)],
+    keep: bool,
+) -> Result<FaceEditMade, String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let mut made = FaceEditMade::default();
+    for (id, label, bytes, format) in work {
+        let grown = hd::Document::face_edited(bytes, OP_UNTRIM_OUTER, &[0], 0.0, *format)
+            .map_err(|e| format!("{label}: {}", err(e)))?;
+        made.replace.push((*id, prepared(grown)?.0));
+        if keep {
+            let rim = hd::Document::face_edited(bytes, OP_OUTER_EDGES, &[0], 0.0, *format);
+            let rim = joined_curves(&rim.map_err(err)?)?;
+            made.curves.extend(rim.into_iter().map(|c| (*id, c)));
+        }
+    }
+    let kept = match made.curves.len() {
+        0 => String::new(),
+        n => format!(", kept them as {n} curve(s)"),
+    };
+    made.report = format!(
+        "{NAME}: removed the outer trim of {} surface(s){kept}",
+        work.len()
+    );
+    Ok(made)
 }
 
 /// The trimmed face whose outer boundary edge `edge` belongs to, and that face untrimmed.
@@ -322,6 +397,44 @@ mod tests {
     fn untrim_border_asks_for_an_edge_of_one_face() {
         assert_eq!(edges(19, 5, "two trimmed faces share that edge").len(), 1);
         assert_eq!(edges(19, 5, "took face").len(), 4);
+    }
+
+    /// Help: "untrims all exterior trims of the selected surfaces" -- both preselected disks
+    /// become squares, their square holes kept, in one Undo step.
+    #[test]
+    fn preselected_surfaces_all_lose_their_outer_trim_in_one_undo() {
+        let (mut a, first) = with_fixture(18, false);
+        let n = unsafe { narwhal_geometry_core_face_edit_fixture_v1(18, std::ptr::null_mut(), 0) };
+        let mut b = vec![0u8; n as usize];
+        unsafe { narwhal_geometry_core_face_edit_fixture_v1(18, b.as_mut_ptr(), b.len()) };
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(b)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let second = hd::Id(a.scene.doc.objects.last().unwrap().id);
+        a.scene.selected = vec![0, 1];
+        let (undos, before) = (doc(&a).undo_count(), state(&a));
+        typed(&mut a, "UntrimBorder\n");
+        assert!(
+            last(&a).contains("removed the outer trim of 2 surface(s)"),
+            "{}",
+            last(&a)
+        );
+        for id in [first, second] {
+            assert_eq!(summary(&a, id)["face_types"], json!({"PLANE": 1}));
+            assert!((area(&a, id) - 3.75).abs() < 1e-9, "{}", area(&a, id));
+        }
+        assert_eq!(doc(&a).undo_count(), undos + 1, "one Undo step");
+        typed(&mut a, "Undo\n");
+        assert_eq!(state(&a), before);
+    }
+
+    extern "C" {
+        fn narwhal_geometry_core_face_edit_fixture_v1(kind: u32, out: *mut u8, cap: usize) -> i64;
     }
 
     #[test]
