@@ -48,6 +48,8 @@ pub const SURFACE_CREATE_LINE: u32 = 2048;
 pub const SURFACE_CUT_THROUGH: u32 = 4096;
 /// ExtrudeSrf Direction: `point` is the picked unit extrusion axis (signed by `distance`).
 pub const SURFACE_DIRECTION: u32 = 16384;
+/// Sweep1 ClosedSweep: the surface goes on from the last section to the first.
+pub const SURFACE_CLOSED_SWEEP: u32 = 32768;
 /// WireCut KeepAll=Yes: every piece stays; without it `picks[0]` is on the part to cut away.
 pub const SURFACE_KEEP_ALL: u32 = 8192;
 
@@ -242,6 +244,31 @@ fn build(name: &str, steps: &[(&str, StepKind)], options: Vec<OptionSpec>) -> Ar
     })
 }
 
+/// Sweep1 / Sweep2: the steps that Point and ChainEdges open.
+const SWEEP_POINT_PROMPT: &str = "End point of the sweep:";
+const SWEEP_CHAIN_PROMPT: &str = "Select edges for the rail. Press Enter when done:";
+/// Most cross-sections of one Sweep1 ClosedSweep (`narwhal_pure_core::closed_sweep`).
+pub const CLOSED_SWEEP_SECTIONS: usize = 32;
+/// Between the edges of one chained rail; each edge is named as the host picked it.
+pub const EDGE_CHAIN_SEPARATOR: char = '|';
+
+/// FilletEdge's chain choices that an exact edge walk has.
+fn chain_continuity() -> OptionSpec {
+    option(
+        "ChainContinuity",
+        OptionKind::Enum(vec!["Position".into(), "Tangency".into()]),
+        Some(Value::Text("Tangency".into())),
+    )
+}
+
+fn chain_direction() -> OptionSpec {
+    option(
+        "Direction",
+        OptionKind::Enum(vec!["Forward".into(), "Backward".into(), "Both".into()]),
+        Some(Value::Text("Both".into())),
+    )
+}
+
 /// `d` with per-step visible options (`Descriptor::step_options`).
 fn with_step_options(d: Arc<Descriptor>, step_options: Vec<Vec<usize>>) -> Arc<Descriptor> {
     let mut d = Arc::unwrap_or_clone(d);
@@ -290,10 +317,12 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     ("Select curve to extrude:", Objects),
                     ("Point to extrude to:", Point),
                 ],
+                // Help: SplitAtTangents is offered; not built yet, so refused by name.
                 vec![
                     toggle("Solid", true),
                     toggle("DeleteInput", false),
                     mode("ToBoundary"),
+                    mode("SplitAtTangents"),
                 ],
             ),
             build(
@@ -318,11 +347,13 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     toggle("DeleteInput", false),
                     toggle("FlipAngle", false),
                     mode("ToBoundary"),
+                    mode("SplitAtTangents"),
                     mode("SetBasePoint"),
                 ],
             ),
-            // MEASURED (reference): "Select rail ( ChainEdges )"; ChainEdges is not built
-            // yet (refused by name) and the frame styles are offered with the sections.
+            // MEASURED (reference): "Select rail ( ChainEdges )"; the frame styles are
+            // offered with the sections. The last two steps are entered only through Point
+            // and ChainEdges (`SurfaceState::feed_sweep`).
             with_step_options(
                 build(
                     "Sweep1",
@@ -332,10 +363,20 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                             "Select cross-section curves. Press Enter when done:",
                             ObjectsMulti,
                         ),
+                        (SWEEP_POINT_PROMPT, Point),
+                        (SWEEP_CHAIN_PROMPT, ObjectsMulti),
                     ],
-                    vec![mode("Freeform"), mode("Roadlike"), mode("ChainEdges")],
+                    vec![
+                        mode("Freeform"),
+                        mode("Roadlike"),
+                        mode("ChainEdges"),
+                        mode("Point"),
+                        mode("ClosedSweep"),
+                        chain_continuity(),
+                        chain_direction(),
+                    ],
                 ),
-                vec![vec![2], vec![0, 1]],
+                vec![vec![2], vec![0, 1, 3, 4], vec![], vec![5, 6]],
             ),
             build(
                 "OffsetSrf",
@@ -453,6 +494,13 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
             // nothing is taken from a preselection (`preselect_names = 0`).
             Arc::new(Descriptor {
                 preselect_names: 0,
+                step_options: vec![
+                    vec![0, 1, 2],
+                    vec![0, 1, 2],
+                    vec![0, 1, 3, 4],
+                    vec![],
+                    vec![5, 6],
+                ],
                 ..(*build(
                     "Sweep2",
                     &[
@@ -462,6 +510,8 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                             "Select cross-section curves. Press Enter when done:",
                             ObjectsMulti,
                         ),
+                        (SWEEP_POINT_PROMPT, Point),
+                        (SWEEP_CHAIN_PROMPT, ObjectsMulti),
                     ],
                     vec![
                         toggle("MaintainHeight", false),
@@ -469,6 +519,8 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                         mode("ChainEdges"),
                         mode("Point"),
                         mode("ClosedSweep"),
+                        chain_continuity(),
+                        chain_direction(),
                     ],
                 ))
                 .clone()
@@ -798,8 +850,25 @@ pub fn payload(
             // MEASURED `Sweep1Cmd.execute`: two to four sections take the bounded
             // Freeform route; `corners` carries the frame style.
             r.corners = state.style.clone().unwrap_or_else(|| "Freeform".into());
+            r.point = sweep_point(protocol, 2);
+            if state.closed_sweep {
+                r.flags |= SURFACE_CLOSED_SWEEP;
+            }
             let n = r.sections.len();
-            if n > 1 && (r.corners != "Freeform" || n > 4) {
+            if state.closed_sweep && n < 2 {
+                return Err(format!(
+                    "Sweep1: ClosedSweep needs two or more cross-sections ({n} selected). \
+                     Nothing was created."
+                ));
+            }
+            if state.closed_sweep && r.corners == "Freeform" {
+                if n > CLOSED_SWEEP_SECTIONS {
+                    return Err(format!(
+                        "Sweep1: ClosedSweep takes at most {CLOSED_SWEEP_SECTIONS} \
+                         cross-sections ({n} selected). Nothing was created."
+                    ));
+                }
+            } else if n > 1 && (r.corners != "Freeform" || n > 4) {
                 return Err(format!(
                     "Sweep1: {} with {n} cross-sections is not implemented yet; bounded \
                      Freeform supports two to four. Nothing was created.",
@@ -901,6 +970,7 @@ pub fn payload(
                      cross-section is. Nothing was created."
                 ));
             }
+            r.point = sweep_point(protocol, 3);
             r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT)
                 | bit("RefitRails", SURFACE_REFIT_RAILS);
         }
@@ -1137,6 +1207,14 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
     })
 }
 
+/// Sweep1 / Sweep2 Point: the answer at step `i`.
+fn sweep_point(protocol: &Protocol, i: usize) -> Option<[f64; 3]> {
+    match protocol.args.get(i) {
+        Some(Arg::Point(p)) => Some(*p),
+        _ => None,
+    }
+}
+
 /// Per-session state of the commands with their own input rules (OffsetSrf).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceState {
@@ -1154,33 +1232,142 @@ pub struct SurfaceState {
     pub to_boundary: bool,
     /// Sweep1's frame style (Freeform / Roadlike), None until one is chosen.
     pub style: Option<String>,
+    /// Sweep1 / Sweep2 Point: the sweep asks for the point it ends in.
+    pub to_point: bool,
+    /// Sweep1 ClosedSweep.
+    pub closed_sweep: bool,
+    /// Sweep1 / Sweep2 ChainEdges: the rail step the edges are collected for.
+    pub chain_for: Option<usize>,
 }
 
 impl SurfaceState {
-    /// MEASURED `Sweep1Cmd.on_mode`: Freeform / Roadlike set the frame style.
+    /// Sweep1 and Sweep2. MEASURED `Sweep1Cmd.on_mode`: Freeform / Roadlike set the frame
+    /// style. Point asks for the point the surface ends in, once there is a cross-section;
+    /// ClosedSweep (Sweep1) needs two; ChainEdges collects surface edges for one rail.
     pub fn feed_sweep(
         &mut self,
+        command: CommandId,
         protocol: &mut Protocol,
         input: Input<'_>,
         ctx: &Context<'_>,
     ) -> Result<Step, Error> {
+        let (name, sections) = if command == CommandId::Sweep1 {
+            ("Sweep1", 1)
+        } else {
+            ("Sweep2", 2)
+        };
+        let (point, chain) = (sections + 1, sections + 2);
         let line = match input {
-            Input::Cancel => return Ok(Step::finish(Some("Sweep1 cancelled".into()))),
+            Input::Cancel => return Ok(Step::finish(Some(format!("{name} cancelled")))),
+            // The point is the last answer; the steps after it belong to ChainEdges.
+            Input::Point(p) if protocol.step_index == point => {
+                protocol.feed_point(p).ok_or(Error::Unsupported)?;
+                return Ok(Step::execute());
+            }
             Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
             Input::CurvePoint(..) => return Err(Error::Malformed),
             Input::Enter => "",
             Input::Text(t) | Input::TextWithCursor(t, _) => t,
         };
-        if protocol.peek_mode(line, ctx) == Some("ChainEdges") {
-            return Ok(Step::stay(Some(
-                "Sweep1: ChainEdges is not implemented yet".into(),
-            )));
+        let say = |text: String| Ok(Step::stay(Some(format!("{name}: {text}"))));
+        if !protocol.has_pending_option() {
+            let at = protocol.step_index;
+            let held = match protocol.pending_multi() {
+                [] if at == sections => ctx.selection.len(),
+                names => names.len(),
+            };
+            match protocol.peek_mode(line, ctx) {
+                Some("ChainEdges") if at == chain => {
+                    return say("pick the surface edges of the rail, then press Enter".into());
+                }
+                Some("ChainEdges") if at >= sections => {
+                    return say("ChainEdges picks a rail; the rail is already chosen".into());
+                }
+                Some("ChainEdges") => {
+                    self.chain_for = Some(at);
+                    protocol.step_index = chain;
+                    return Ok(Step {
+                        clear_selection: true,
+                        ..Step::stay(None)
+                    });
+                }
+                Some(word @ ("Point" | "ClosedSweep")) if at != sections => {
+                    let word = word.to_string();
+                    return say(format!("select the cross-sections before choosing {word}"));
+                }
+                Some("Point") if self.closed_sweep => {
+                    return say("Point and ClosedSweep cannot be used together".into());
+                }
+                Some("Point") if held != 1 => {
+                    return say(format!(
+                        "Point takes one cross-section ({held} selected); select it first"
+                    ));
+                }
+                Some("Point") => {
+                    self.to_point = true;
+                    return Ok(protocol.feed_text("", ctx));
+                }
+                Some("ClosedSweep") if command == CommandId::Sweep2 => {
+                    return say("the ClosedSweep option is not implemented yet".into());
+                }
+                Some("ClosedSweep") if !self.closed_sweep && held < 2 => {
+                    return say(format!(
+                        "ClosedSweep needs two or more cross-sections ({held} selected)"
+                    ));
+                }
+                Some("ClosedSweep") => {
+                    self.closed_sweep = !self.closed_sweep;
+                    let state = if self.closed_sweep { "Yes" } else { "No" };
+                    return say(format!("ClosedSweep={state}"));
+                }
+                Some(m @ ("Freeform" | "Roadlike")) => {
+                    self.style = Some(m.to_string());
+                    return say(format!("frame style {m}"));
+                }
+                _ => {}
+            }
+            if let (true, Some(rail)) = (at == chain, self.chain_for) {
+                if strip(line).is_empty() {
+                    let edges = match protocol.pending_multi() {
+                        [] => ctx.selection.to_vec(),
+                        names => names.to_vec(),
+                    };
+                    let owner = |n: &str| n.split_once("#edge").map(|(o, _)| o.to_string());
+                    if edges.is_empty() {
+                        return say("pick the surface edges of the rail".into());
+                    }
+                    protocol.clear_pending_multi();
+                    if edges
+                        .iter()
+                        .any(|n| owner(n).is_none() || owner(n) != owner(&edges[0]))
+                    {
+                        return say("ChainEdges takes the edges of one surface or solid".into());
+                    }
+                    self.chain_for = None;
+                    protocol.step_index = rail;
+                    let chained = edges.join(&EDGE_CHAIN_SEPARATOR.to_string());
+                    let step = protocol.advance_arg(Arg::Text(chained));
+                    return Ok(Step {
+                        clear_selection: true,
+                        ..step
+                    });
+                }
+            }
         }
-        if let Some(m @ ("Freeform" | "Roadlike")) = protocol.peek_mode(line, ctx) {
-            self.style = Some(m.to_string());
-            return Ok(Step::stay(Some(format!("Sweep1: frame style {m}"))));
-        }
-        Ok(protocol.feed_text(line, ctx))
+        let step = protocol.feed_text(line, ctx);
+        // Past the sections only Point goes on, and nothing goes on past the point.
+        let finished = (protocol.step_index == point && !self.to_point)
+            || (protocol.step_index == chain && self.chain_for.is_none());
+        Ok(
+            if finished && step.next == crate::protocol::Next::Continue {
+                Step {
+                    clear_selection: step.clear_selection,
+                    ..Step::execute()
+                }
+            } else {
+                step
+            },
+        )
     }
 
     /// MEASURED `_MoveSubObjectCmd._feed` / `pick_face` / `MoveEdgeCmd.pick_edge`: a viewport

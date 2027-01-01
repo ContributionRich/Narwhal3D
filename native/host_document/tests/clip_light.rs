@@ -315,3 +315,93 @@ fn label_style_survives_save_and_reopen() {
         }
     }
 }
+
+/// Section Style (MEASURED help: commands/clippingplane "Section Style: By Layer / Custom";
+/// properties/object "Section Style: By Layer / By Parent / By Clipping Plane / Custom";
+/// popup sectionstyle: Pattern (None / solid / hatch), colours, Boundary Show) is the
+/// openNURBS ON_3dmObjectAttributes SectionAttributesSource + CustomSectionStyle: set on
+/// the plane and on another object, saved and reopened in .3dm and .narwhal, saved again
+/// unchanged, and removed again; unknown values are refused.
+#[test]
+fn section_style_survives_save_and_reopen() {
+    use narwhal_host_document::SectionStyle;
+    if !require_opennurbs() {
+        return;
+    }
+    let (mut doc, c, other, _) = made();
+    let a = &doc.object(c).unwrap().attributes;
+    assert_eq!(
+        (a.section_source, a.section_style.clone()),
+        (0, None),
+        "By Layer, none"
+    );
+    let solid = SectionStyle {
+        fill: 2,
+        fill_color: Some([200, 30, 40, 255]),
+        boundary_visible: false,
+        boundary_color: Some([1, 2, 3, 255]),
+        boundary_width_scale: 1.5,
+        hatch: false,
+    };
+    let viewport = SectionStyle::default();
+    let mut t = doc.begin("Section Style");
+    t.set_object_section_style(c, 1, Some(solid.clone()))
+        .unwrap();
+    t.set_object_section_style(other, 3, Some(viewport.clone()))
+        .unwrap();
+    assert!(t.commit());
+    let mut t = doc.begin("Section Style");
+    assert!(t.set_object_section_style(c, 4, None).is_err());
+    let bad = SectionStyle {
+        fill: 3,
+        ..SectionStyle::default()
+    };
+    assert!(t.set_object_section_style(c, 1, Some(bad)).is_err());
+    drop(t);
+    let dir = Scratch::new("sectionstyle");
+    let open = |p: &std::path::Path| {
+        if p.extension().is_some_and(|e| e == "3dm") {
+            Document::open_3dm(p).unwrap()
+        } else {
+            Document::open_narwhal(p).unwrap()
+        }
+    };
+    let save = |d: &mut Document, p: &std::path::Path| {
+        if p.extension().is_some_and(|e| e == "3dm") {
+            d.save_3dm(p).unwrap()
+        } else {
+            d.save_narwhal(p).unwrap()
+        }
+    };
+    for name in ["a.3dm", "a.narwhal"] {
+        let path = dir.file(name);
+        save(&mut doc, &path);
+        let mut back = open(&path);
+        let got = |d: &Document, id| {
+            let a = &d.object(id).unwrap().attributes;
+            (a.section_source, a.section_style.clone())
+        };
+        assert_eq!(
+            got(&back, c),
+            (1, Some(solid.clone())),
+            "{name}: the plane's"
+        );
+        // MEASURED openNURBS ON_3dmObjectAttributes::Write: a custom style equal to the
+        // default is not written -- it reads back as none (the default style).
+        assert_eq!(got(&back, other), (3, None), "{name}: By Clipping Plane");
+        let again = dir.file(&format!("again-{name}"));
+        save(&mut back, &again);
+        let mut twice = open(&again);
+        assert_eq!(
+            got(&twice, c),
+            (1, Some(solid.clone())),
+            "{name}: saved again"
+        );
+        let mut t = twice.begin("Section Style");
+        t.set_object_section_style(c, 0, None).unwrap();
+        assert!(t.commit());
+        let gone = dir.file(&format!("gone-{name}"));
+        save(&mut twice, &gone);
+        assert_eq!(got(&open(&gone), c), (0, None), "{name}: removed");
+    }
+}

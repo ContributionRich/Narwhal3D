@@ -234,6 +234,15 @@ mod sys {
             output: *mut f64,
             reason: *mut u32,
         ) -> i32;
+        pub fn narwhal_geometry_core_remove_naked_micro_edges_v1(
+            input: *const u8,
+            length: usize,
+            tolerance: f64,
+            format: u32,
+            report: *mut f64,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_join_edges_v1(
             input: *const u8,
             length: usize,
@@ -879,6 +888,66 @@ pub fn edge_continuity(
 }
 #[cfg(not(has_geometry_core))]
 pub fn edge_continuity(_: &[&[u8]], _: u32, _: u32, _: bool, _: u32) -> Result<Vec<f64>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// What [`remove_naked_micro_edges`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicroEdges {
+    /// The shape without the edges as BinTools; None: no edge was removed.
+    pub bytes: Option<Vec<u8>>,
+    /// Naked edges removed, and naked micro edges left (a loop of that one edge, or one
+    /// ShapeFix would not take out).
+    pub removed: u32,
+    pub left: u32,
+}
+
+/// RemoveAllNakedMicroEdges (OURS): naked edges of `bytes` shorter than `tolerance` taken
+/// out of their loops (ShapeFix). Surfaces, shared edges and the curves of all other edges
+/// stay as they are. Counted as a measure on this thread (the UI thread must not run it).
+#[cfg(has_geometry_core)]
+pub fn remove_naked_micro_edges(bytes: &[u8], tolerance: f64, format: u32) -> Result<MicroEdges> {
+    count_measure();
+    let mut report = [0.0f64; 3];
+    let mut call = |out: *mut u8, capacity: usize| {
+        let n = unsafe {
+            sys::narwhal_geometry_core_remove_naked_micro_edges_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                tolerance,
+                format,
+                report.as_mut_ptr(),
+                out,
+                capacity,
+            )
+        };
+        (n, report)
+    };
+    let (n, r) = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match r[2] as u32 {
+            2 => "it has no faces",
+            _ => "OCCT makes no valid shape without its micro edges",
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    if n > 0 {
+        let (k, _) = call(out.as_mut_ptr(), out.len());
+        if k != n {
+            return Err(core_error(if k < 0 { k } else { -6 }));
+        }
+    }
+    Ok(MicroEdges {
+        bytes: (n > 0).then_some(out),
+        removed: r[0] as u32,
+        left: r[1] as u32,
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn remove_naked_micro_edges(_: &[u8], _: f64, _: u32) -> Result<MicroEdges> {
     Err(Error::new(NOT_BUILT))
 }
 

@@ -57,6 +57,7 @@ pub(super) enum Commit {
 pub(super) enum HostCmd {
     MakeHole,
     RevolvedHole,
+    PlaceHole,
     Boss,
     Contour,
     Section,
@@ -93,6 +94,7 @@ impl HostCmd {
         match self {
             HostCmd::MakeHole => "MakeHole",
             HostCmd::RevolvedHole => "RevolvedHole",
+            HostCmd::PlaceHole => "PlaceHole",
             HostCmd::Boss => "Boss",
             HostCmd::Contour => "Contour",
             HostCmd::Section => "Section",
@@ -482,6 +484,9 @@ impl App {
     /// The event loop's turn for an exact effect on its worker: commits the finished
     /// result as ONE Undo step (never waits), then replays the input held meanwhile.
     pub fn exact_jobs_poll(&mut self) -> Changed {
+        if self.closed {
+            return Changed::default();
+        }
         let Some(job) = &self.exact_job else {
             return Changed::default();
         };
@@ -637,6 +642,7 @@ impl App {
         match cmd {
             HostCmd::MakeHole
             | HostCmd::RevolvedHole
+            | HostCmd::PlaceHole
             | HostCmd::Boss
             | HostCmd::MoveHole
             | HostCmd::CopyHole
@@ -680,6 +686,7 @@ impl App {
             (
                 HostCmd::MakeHole
                 | HostCmd::RevolvedHole
+                | HostCmd::PlaceHole
                 | HostCmd::Boss
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole
@@ -702,6 +709,7 @@ impl App {
             (
                 HostCmd::MakeHole
                 | HostCmd::RevolvedHole
+                | HostCmd::PlaceHole
                 | HostCmd::Boss
                 | HostCmd::MoveHole
                 | HostCmd::CopyHole

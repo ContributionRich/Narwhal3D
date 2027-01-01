@@ -464,6 +464,18 @@ fn cases() -> Vec<Case> {
         Some(rod_volume),
         Some(rod_area),
     );
+    // The clipping-plane section fill: a tube cut across at mid height is its exact ring.
+    let (outer, inner) = (2.3, 0.9);
+    add(
+        "plane_section",
+        json!({"kind": "plane_section",
+            "a": {"kind": "tube", "outer": outer, "inner": inner, "height": 4.1},
+            "origin": [0.0, 0.0, 2.05], "normal": [0.0, 0.0, 1.0]}),
+        json!({"PLANE": 1}),
+        false,
+        None,
+        Some(PI * (outer * outer - inner * inner)),
+    );
 
     // profiles
     let ring = json!({"kind": "planar_face", "loops": [[circle(0.0, r)], [circle(0.0, top)]]});
@@ -620,6 +632,43 @@ fn cases() -> Vec<Case> {
         json!({"kind": "sweep1_parallel", "version": 1, "rail": f[0], "sections": f[1],
             "parameters": f[2], "axis": [0.0, 0.0, 1.0], "across": [across, across, 0.0],
             "reverse": [false, false, false], "tolerance": 1e-7}),
+        json!({"BSPLINE": 1}),
+        false,
+        None,
+        None,
+    );
+    // A closed sweep through two equal circles on a ring: the torus.
+    let ring = |cx: f64, x: f64, up: bool, r: f64| {
+        let poles: Vec<[f64; 3]> = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ]
+        .iter()
+        .map(|q| {
+            let (s, t) = (cx + r * x * q[0], r * q[1]);
+            if up {
+                [s, 0.0, t]
+            } else {
+                [s, t, 0.0]
+            }
+        })
+        .collect();
+        json!({"ctype": "nurbs", "degree": 2, "poles": poles,
+            "weights": [1.0, across, 1.0, across, 1.0, across, 1.0, across, 1.0],
+            "knots": [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]})
+    };
+    add(
+        "sweep1_closed_approx",
+        json!({"kind": "sweep1_closed_approx", "version": 1, "rail": ring(0.0, 1.0, false, 10.0),
+            "sections": [ring(10.0, 1.0, true, 1.0), ring(-10.0, -1.0, true, 1.0)],
+            "parameters": [0.0, 2.0], "tolerance": 1e-6}),
         json!({"BSPLINE": 1}),
         false,
         None,

@@ -348,6 +348,33 @@ pub fn compute_sweep2(
     requested_stations: usize,
     tolerance: f64,
 ) -> Result<Sweep2Result, i32> {
+    sweep2_stations(
+        [(rail_a, is_linear_a), (rail_b, is_linear_b)],
+        [section_start, section_end],
+        requested_stations,
+        tolerance,
+        false,
+    )
+}
+
+/// [`compute_sweep2`] for two rails that end in one point (Sweep2 `Point`, #55): the last
+/// station, where the section has no width left, is left out.
+pub fn compute_sweep2_to_point(
+    rails: [(&Nurbs<'_>, bool); 2],
+    section: [[f64; 3]; 2],
+    requested_stations: usize,
+    tolerance: f64,
+) -> Result<Sweep2Result, i32> {
+    sweep2_stations(rails, section, requested_stations, tolerance, true)
+}
+
+fn sweep2_stations(
+    [(rail_a, is_linear_a), (rail_b, is_linear_b)]: [(&Nurbs<'_>, bool); 2],
+    [section_start, section_end]: [[f64; 3]; 2],
+    requested_stations: usize,
+    tolerance: f64,
+    to_point: bool,
+) -> Result<Sweep2Result, i32> {
     if requested_stations > MAX_EXPLICIT_STATIONS
         || !finite3(section_start)
         || !finite3(section_end)
@@ -379,7 +406,7 @@ pub fn compute_sweep2(
 
     let mut frames = Vec::with_capacity(n);
     let mut scales = Vec::with_capacity(n);
-    for i in 0..n {
+    for i in 0..n - usize::from(to_point) {
         let a = eval_point(rail_a, params_a[i]).ok_or(ERR_INPUT)?;
         let b = eval_point(rail_b, params_b[i]).ok_or(ERR_INPUT)?;
         let span = sub(b, a);

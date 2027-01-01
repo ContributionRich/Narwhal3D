@@ -1240,5 +1240,13 @@ mod tests {
         assert!(ghost_has(&a, [4.0, -2.0, 0.0]), "flips below");
         assert!(!ghost_has(&a, [4.0, 2.0, 0.0]));
         assert_eq!(a.scene.doc.objects.len(), 1, "display only");
+        // SubCrv: no offset while its places are asked for, then only the part's.
+        typed(&mut a, "SubCrv\n");
+        top_cursor(&mut a, [0.0, 3.0, 0.0]);
+        assert!(!ghost_has(&a, [4.0, 2.0, 0.0]), "no side yet");
+        typed(&mut a, "-1,0,0\n3,0,0\n");
+        top_cursor(&mut a, [0.0, 3.0, 0.0]);
+        assert!(ghost_has(&a, [-1.0, 2.0, 0.0]) && ghost_has(&a, [3.0, 2.0, 0.0]));
+        assert!(!ghost_has(&a, [4.0, 2.0, 0.0]), "only the part");
     }
 }

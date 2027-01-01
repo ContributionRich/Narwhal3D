@@ -27,6 +27,7 @@ mod ai_panel;
 mod annot;
 mod apply_crv;
 pub(crate) mod auto_cplane;
+mod blend_ends;
 mod boolean2;
 mod cagecmds;
 mod clipboard;
@@ -64,11 +65,14 @@ mod input;
 mod object_display_mode;
 // SelControlPointRegion (#1935).
 mod one_view;
+mod pane_controls;
 mod paraboloid;
 mod planar_bool;
 mod sel_cp_region;
 mod sel_uv;
 mod soft_transform;
+mod sweep_chain;
+mod sweep_ends;
 mod text_mask;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
@@ -86,11 +90,15 @@ mod curv_graph;
 mod cut_plane;
 mod display_cmds;
 mod draft_angle;
+// EMap / EMapOff (#1820).
+mod emap;
+// PlaceHole (#1908): `step_cmds`, `place_hole`.
 mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+mod place_hole;
 mod show_knots;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
@@ -101,9 +109,13 @@ mod fillet_srf_crv;
 mod fillet_to_rail;
 mod fillet_two_points;
 mod fillholes;
+// DragCopy (#1860).
+mod drag_copy;
 mod fin;
 mod fit_crv;
 mod frame_boxes;
+// Fullscreen (#1865).
+mod fullscreen;
 mod graph_uv;
 mod help_options;
 #[cfg(all(test, feature = "exact"))]
@@ -185,8 +197,11 @@ mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
 mod selection_filter;
+#[cfg(test)]
+mod show_z_buffer_tests;
 mod solid_edits;
 mod step_geom;
+mod surface_step;
 mod symmetry;
 mod tangent;
 mod tracecmd;
@@ -195,9 +210,11 @@ mod var_srf;
 pub(crate) mod view_capture;
 mod view_session;
 mod view_tools;
+// WalkAbout (#1889).
 mod viewcmds;
 mod viewhist;
 mod viewport_cmds;
+mod walkabout;
 mod zoom_edges;
 pub use ai_panel::service_ai_capture;
 /// `native_master` of an exact shape (its bytes as a recipe).
@@ -220,6 +237,7 @@ mod make2d;
 // PointCloudContour (#1930).
 #[cfg(test)]
 mod menu_reach_tests;
+mod micro_edges;
 #[cfg(test)]
 mod open_display_tests;
 #[cfg(test)]
@@ -454,7 +472,14 @@ pub struct App {
     rotate_view_angle: f64,
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
+    /// WalkAbout (#1889): the walking pane and its step.
+    walk: Option<walkabout::Walk>,
     dragmode_wait: bool,
+    /// Fullscreen (#1865): the chrome put away while the viewports fill the screen.
+    fullscreen: Option<fullscreen::Full>,
+    /// Fullscreen (#1865): the window should go fullscreen (`true`) or back; the
+    /// windowing loop takes it.
+    pub window_fullscreen: Option<bool>,
     /// A command waiting for a typed value (ExtrudeMesh's distance): its line so far.
     line_ask: Option<String>,
     /// ExtrudeMesh (B38.22): the line that started a face/edge pick, and the parts picked.
@@ -526,6 +551,10 @@ pub struct App {
     pub background_exact: bool,
     /// The exact effect computing on its worker ([`App::exact_jobs_poll`] commits it).
     exact_job: Option<boolean_bg::ExactJob>,
+    /// [`App::shutdown`] ran: no job is started or committed any more (#233).
+    closed: bool,
+    /// How long shutdown waits for a cancelled worker before leaving it (#233).
+    pub shutdown_wait: std::time::Duration,
     /// Turned Gumball frames' boxes of exact solids, measured on a worker in a live
     /// session (`frame_boxes`).
     frame_boxes: std::cell::RefCell<frame_boxes::FrameBoxes>,
@@ -687,8 +716,12 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
-    /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
-    view_menu_sub: bool,
+    /// The title menu shows a submenu ("Pan, Zoom, and Rotate" or "Set View").
+    view_menu_sub: Option<viewmenu::Sub>,
+    /// The pane whose little top-right menu is open (OURS #1617; it uses the
+    /// choose popup), and its rows in order.
+    pane_menu: Option<usize>,
+    pane_menu_rows: Vec<pane_controls::Row>,
     /// The open choose popup is the "+" tab's Add Viewport menu.
     tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
@@ -718,6 +751,9 @@ struct GumDrag {
     total: [f64; 16],
     /// Alt-copy: the drag leaves the originals and transforms copies.
     copy: bool,
+    /// DragCopy (#1860): the drag's transform each time the command ran during it; a
+    /// copy is left at each when the drag ends.
+    stamps: Vec<[f64; 16]>,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
     /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
@@ -1132,20 +1168,33 @@ fn extrude_crv_built(
     picked: &std::collections::HashMap<String, crate::document::NurbsCurve>,
 ) -> Result<boolean_bg::Built, String> {
     use narwhal_command_core::extrude as ex;
-    if r.to_boundary() {
-        return Err(
-            "ExtrudeCrv: BoundaryObject is not implemented in the native \
-                    host yet"
-                .into(),
-        );
-    }
     let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
     let solid = r.flags & ex::EXTRUDE_SOLID != 0;
     let dir = r.direction.map(|v| v * r.distance);
-    let made: Vec<Geometry> = r
-        .names
+    // ToBoundary (#51): the last name is the boundary, which ends every extrusion.
+    let (curves, boundary) = match r.names.split_last() {
+        Some((to, curves)) if r.to_boundary() => {
+            let to = effects_surfaces::exact_source("ExtrudeCrv", doc, to)?;
+            (curves, Some(to))
+        }
+        _ => (&r.names[..], None),
+    };
+    let made: Vec<Geometry> = curves
         .iter()
         .map(|n| {
+            if let Some(to) = boundary {
+                let c = effects_surfaces::curve_named(doc, n, picked)?;
+                let picked_way = r.flags & ex::EXTRUDE_DIRECTION != 0;
+                return srf_to_boundary::extruded_curve(
+                    "ExtrudeCrv",
+                    c,
+                    to,
+                    r.direction,
+                    picked_way,
+                    solid,
+                )
+                .map_err(|e| format!("ExtrudeCrv: {e}"));
+            }
             let profile = extrusion_profile_of(doc, n, picked)?;
             exact_solid(
                 "extrusion",
@@ -1156,8 +1205,8 @@ fn extrude_crv_built(
         .collect::<Result<_, String>>()?;
     let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
         // Synthetic picked-edge names are not document objects: never ask
-        // the history to remove them.
-        r.names
+        // the history to remove them. The boundary always stays.
+        curves
             .iter()
             .filter(|n| doc.objects.iter().any(|o| &o.id_string() == *n))
             .cloned()
@@ -1333,6 +1382,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // RebuildEdges (#1557): `rebuild_edges`.
     "RebuildEdges",
     "EdgeContinuity",
+    // RemoveAllNakedMicroEdges (#1913): `micro_edges`.
+    "RemoveAllNakedMicroEdges",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1372,6 +1423,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MakeHole",
     // RevolvedHole (#1640): `step_cmds`, `revolved_hole`.
     "RevolvedHole",
+    // PlaceHole (#1908): `step_cmds`, `place_hole`.
+    "PlaceHole",
     "RoundHole",
     "Boss",
     "Fin",
@@ -1419,6 +1472,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CopyCPlaneToAll",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
+    // EMap / EMapOff (#1820): `shape_cmds`, `emap`.
+    "EMap",
+    "EMapOff",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -1432,6 +1488,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Help",
     "Text",
     "Leader",
+    // Balloon (#1843): `annot`.
+    "Balloon",
     "Dim",
     "DimAligned",
     "DimRadius",
@@ -1533,6 +1591,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelAnnotation",
     "SelNonPlanarSrf",
     "SelKinked",
+    // SelSubD, SelOpenSubD, SelClosedSubD (#1923-#1925): `selcmds`.
+    "SelSubD",
+    "SelOpenSubD",
+    "SelClosedSubD",
     // ZoomWindow (#1821): `select_region`.
     "ZoomWindow",
     "SelWindow",
@@ -1542,8 +1604,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelCircular",
     "SelFence",
     "Lasso",
-    // DrapePt (#1771): `drape_pt`.
+    // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "DrapePt",
+    "Drape",
     "HatchScale",
     "ScaleTextHeight",
     "SelLast",
@@ -1577,6 +1640,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ClearUndo",
     "Points",
     "PointsFromUV",
+    // DraftAnglePoint (#1900): `draft_angle_point`.
+    "DraftAnglePoint",
     // InterpCrvOnSrf (#1558): `curves1`, `interp_on_srf`.
     "InterpCrvOnSrf",
     // ExtendCrvOnSrf (#1559): `curves1`, `extend_crv_on_srf`.
@@ -1618,6 +1683,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExtractMeshEdges",
     "ExtractNonManifoldMeshEdges",
     "AlignVertices",
+    // #1847: another name of AlignVertices (`curves1`).
+    "AlignMeshVertices",
     "MatchMeshEdge",
     "TextObject",
     "RepairMesh",
@@ -1626,7 +1693,13 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShadeSelected",
     // #1868 (`gradient_view`).
     "GradientView",
+    // WalkAbout (#1889): `walkabout`.
+    "WalkAbout",
+    "ShowZBuffer",
     "DragMode",
+    // Fullscreen (#1865), DragCopy (#1860): `fullscreen`, `drag_copy`.
+    "Fullscreen",
+    "DragCopy",
     "RefreshShade",
     "ClearAllMeshes",
     // #1577-#1579 (`view_session`).
@@ -1691,6 +1764,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SwapMeshEdge",
     "FillMeshHole",
     "SplitMeshEdge",
+    "InsertPoint",
+    "PatchSingleFace",
     "Symmetry",
     "ExtendSrf",
     "MergeSrf",
@@ -1961,6 +2036,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "swapmeshedge",
     "fillmeshhole",
     "splitmeshedge",
+    "insertpoint",
+    "patchsingleface",
     // ApplyMeshUVN (#1623): `apply_mesh_uvn`.
     "applymeshuvn",
     // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).
@@ -1982,6 +2059,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selannotation",
     "selnonplanarsrf",
     "selkinked",
+    "selsubd",
+    "selopensubd",
+    "selclosedsubd",
     "selopenmesh",
     "selclosedmesh",
     // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): `select_region`.
@@ -1990,8 +2070,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selfence",
     "lasso",
     "zoomwindow",
-    // DrapePt (#1771): `drape_pt`.
+    // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "drapept",
+    "drape",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
     "hatchbase",
@@ -2024,6 +2105,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "rebuildedges",
     // EdgeContinuity (#1560): `edge_continuity`.
     "edgecontinuity",
+    // RemoveAllNakedMicroEdges (#1913): `micro_edges`.
+    "removeallnakedmicroedges",
     "dupfaceborder",
     "untrimall",
     "untrimholes",
@@ -2051,6 +2134,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "makehole",
     // RevolvedHole (#1640): `step_cmds`, `revolved_hole`.
     "revolvedhole",
+    "placehole",
     // BooleanSplit, started by name (catalog::HOST_ONLY).
     "booleansplit",
     // CreateSolid, started by name (catalog::HOST_ONLY).
@@ -2104,6 +2188,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "copycplanetoall",
     "draftangleanalysis",
     "draftangleanalysisoff",
+    "emap",
+    "emapoff",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
@@ -2207,6 +2293,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "importannotationstyles",
     "layerstatemanager",
     "leader",
+    "balloon",
     "length",
     "lines",
     "lockswap",
@@ -2222,6 +2309,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "paste",
     "points",
     "pointsfromuv",
+    // DraftAnglePoint (#1900): `draft_angle_point`.
+    "draftanglepoint",
     "interpcrvonsrf",
     "extendcrvonsrf",
     "polygoncount",
@@ -2303,6 +2392,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "extractmeshpart",
     // AlignVertices (#1518): `curves1::align_vertices`.
     "alignvertices",
+    "alignmeshvertices",
     // MatchMeshEdge (#1747): `curves1::match_mesh_edge`.
     "matchmeshedge",
     // TextObject (#1751): `curves1::text_object`.
@@ -2312,11 +2402,15 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",
+    "fullscreen",
+    "dragcopy",
     "refreshshade",
     "clearallmeshes",
     "flatshade",
     "shadeselected",
     "gradientview",
+    "walkabout",
+    "showzbuffer",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
@@ -2989,7 +3083,10 @@ impl App {
             auto_cplane: Default::default(),
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
+            walk: None,
             dragmode_wait: false,
+            fullscreen: None,
+            window_fullscreen: None,
             line_ask: None,
             extrude_mesh_base: String::new(),
             extrude_mesh_parts: None,
@@ -3028,6 +3125,8 @@ impl App {
             library_jobs: Default::default(),
             background_exact: false,
             exact_job: None,
+            closed: false,
+            shutdown_wait: lifecycle::SHUTDOWN_WAIT,
             frame_boxes: Default::default(),
             library_ui: Default::default(),
             library_thumbs: Default::default(),
@@ -3042,7 +3141,9 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
-            view_menu_sub: false,
+            view_menu_sub: None,
+            pane_menu: None,
+            pane_menu_rows: Vec::new(),
             tab_add_menu: false,
             last_title: None,
             nav_refused: None,
@@ -3632,23 +3733,9 @@ impl App {
                 if view.is_empty() { "the interactive prompt" } else { view }
             )));
         };
-        let cam = s.camera_mut();
-        let cplane = cam.cplane;
-        cam.set_named(v.name);
-        // #1605. MEASURED help SetView World: "The named view options control if the
-        // view's projection and construction plane will be reset" (Options > View >
-        // Named views set CPlane / set projection), and for Perspective "the construction
-        // plane always stays as it is". DERIVED: with both on, as the projection already
-        // is here, a world Top/Bottom/Front/Back/Right/Left view takes that world CPlane,
-        // so what is picked in it lies on the plane the view shows. MEASURED (reference
-        // probe): only the CPlane ORIENTATION changes; the current CPlane origin is kept,
-        // so with the origin at (10,0,10) a typed 1,2,3 after SetView World Top lands
-        // relative to (10,0,10).
-        cam.cplane = cplane::WORLD
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(v.name))
-            .map_or(cplane, |(_, p)| [cplane[0], p[1], p[2], p[3]]);
-        s.views[s.active].name = v.name.to_string();
+        // #1605 (see `set_pane_world_view`): the world view's CPlane axes, origin kept.
+        let k = s.active;
+        self.set_pane_world_view(k, v.name);
         self.sync_cplane();
         Some(Ok(()))
     }
@@ -4814,6 +4901,7 @@ impl App {
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
         self.hud.view_gizmo_enabled = crate::prefs::view_gizmo(&path);
+        self.hud.view_gizmo_all_panes = crate::prefs::view_gizmo_all_panes(&path);
         let (compact, labels) = crate::prefs::layout_preset(&path);
         self.hud.chrome_state.compact = compact;
         self.hud.chrome_state.toolbar_labels = labels;
@@ -5145,6 +5233,7 @@ impl App {
             marks
                 .views
                 .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
+            marks.parallel.push(cam.parallel);
             for o in &self.scene.doc.objects {
                 // A point cloud: each of its points a simple dot in the object's colour,
                 // in every display mode (OURS: the Point style, not a control-point grip).
@@ -5243,6 +5332,27 @@ impl App {
                 }
             }
         }
+        // CrvDeviation's marks until Enter: minimum green, maximum red, the interval
+        // ends in the point colour, each pair joined by an indicator line.
+        let deviation = self.runner.deviation_marks();
+        for cam in &cams {
+            for &(a, b, kind) in &deviation {
+                let c = match kind {
+                    1 => [0.0, 0.8, 0.0, 1.0],
+                    2 => [0.9, 0.0, 0.0, 1.0],
+                    _ => crate::ui::token("POINT"),
+                };
+                let (sa, sb) = (snap::project(cam, a), snap::project(cam, b));
+                for s in [sa, sb].into_iter().flatten() {
+                    if inside(cam, s) {
+                        marks.points.push((s, c, pd::Style::RoundSimple as u32));
+                    }
+                }
+                if let (Some(sa), Some(sb)) = (sa, sb) {
+                    marks.preview.push([sa, sb]);
+                }
+            }
+        }
         // Annotation text, in every view (anchors inside the view only).
         for cam in &cams {
             let mut drawn: Vec<usize> = (0..self.scene.doc.objects.len()).collect();
@@ -5278,9 +5388,17 @@ impl App {
             // The title follows the camera (see `Camera::label`).
             let v = &self.scene.views[k];
             slot.1 = v.camera.label().to_string();
+            // WalkAbout (#1889): MEASURED (help) the title changes to "WalkAbout".
+            if self.walking(k) {
+                slot.1 = walkabout::NAME.to_string();
+            }
             if v.locked {
                 // LockViewport (#1527): the title says so.
                 slot.1.push_str(" (Locked)");
+            }
+            if v.z_buffer {
+                // ShowZBuffer (#1863): so do the greys.
+                slot.1.push_str(" (Z-Buffer)");
             }
         }
         marks.maximized = self.scene.maximized;
@@ -5452,6 +5570,7 @@ impl App {
         tool_wires.extend(self.curv_graph.wires.iter().cloned());
         tool_wires.extend(self.edge_continuity_wires());
         tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
+        tool_wires.extend(self.objc_preview_wires());
         for line in tool_wires {
             for cam in &cams {
                 for w in line.windows(2) {
@@ -6129,6 +6248,9 @@ impl App {
 
     /// The refusal for clicking/naming an object an earlier step already took.
     fn consumed_pick_refused(&mut self, name: &str, shown: &str) -> Option<Changed> {
+        if self.picking_surface() {
+            return None; // a surface may be turned or moved along its own normal
+        }
         if !self.runner.consumed_picks().iter().any(|n| n == name) {
             return None;
         }
@@ -6149,6 +6271,7 @@ impl App {
         for m in step.messages {
             self.hud.cmd.message(m);
         }
+        self.check_offset_part();
         self.drop_consumed_picks();
         self.sync_pick_highlight();
         if let Some((what, radius)) = self.runner.take_tangent() {
@@ -6489,6 +6612,12 @@ impl App {
             return c;
         }
         if let Some(c) = self.gradient_view_command(line) {
+            return c;
+        }
+        if let Some(c) = self.fullscreen_command(line) {
+            return c;
+        }
+        if let Some(c) = self.drag_copy_command(line) {
             return c;
         }
         if let Some(c) = self.view_session_command(line) {
@@ -7183,6 +7312,12 @@ impl App {
     /// whole-object picking. This is the command-driven picking rule: no manual
     /// sub-object mode is needed while the prompt asks for curves.
     fn curve_pick_wanted(&self) -> bool {
+        // ExtrudeCrv's single-object step asks for the boundary, a whole object.
+        if self.runner.active_name() == Some("ExtrudeCrv")
+            && self.runner.step_kind() == Some(StepKind::Objects)
+        {
+            return false;
+        }
         matches!(
             self.runner.active_name(),
             Some(
@@ -7205,7 +7340,7 @@ impl App {
 
     /// The nearest exact edge display line under the cursor (Brep surface edges or
     /// solid exact display edges, within the sub-object aperture):
-    /// (object index, edge index). Edge index is the position in the owner's
+    /// (object index, edge index). Edge index is the position in the object's
     /// `edges` (Brep) or the display/topology order (Solid, as `edge_at`).
     fn edge_hit_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
         let cam = self.view_camera(x, y)?;
@@ -7694,7 +7829,7 @@ impl App {
         }
         // Persistent highlight for FilletEdge/ChamferEdge picked edges: the owner is
         // the bevel session's selection (set on each edge click), else the scene
-        // selection; edge ids index the owner's exact display edges (id = index + 1).
+        // selection; edge ids index the object's exact display edges (id = index + 1).
         if !bevel_edges.is_empty() {
             let owner = self
                 .runner
@@ -7814,9 +7949,10 @@ impl App {
         }
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.pick_blocked();
-        let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
+        let mut facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
             self.brep_airtight(id)
         });
+        self.mark_subds(&mut facts);
         self.apply_filter(&name, command, &facts)
     }
 
@@ -8143,6 +8279,9 @@ impl App {
         if let Some(c) = self.layer_book_key(key, mods) {
             return c;
         }
+        if let Some(c) = self.walk_key(key, mods) {
+            return c;
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
@@ -8158,6 +8297,11 @@ impl App {
                 redraw: true,
                 ..Default::default()
             };
+        }
+        if key == Key::Esc {
+            if let Some(c) = self.fullscreen_escape() {
+                return c;
+            }
         }
         if key == Key::Esc && self.cancel_load() {
             return Changed {
@@ -8550,7 +8694,7 @@ impl App {
                             return c;
                         }
                     }
-                    let step = self.runner.feed(input);
+                    let step = self.feed_runner(input);
                     let c = self.log(step);
                     // Only what the set took as a name (not an option like Split=Yes).
                     if let Some(n) = typed_name {
@@ -8795,6 +8939,7 @@ impl App {
         self.hud.status_tip = None;
         self.hud.hover_menu_pane = None;
         self.hud.hover_title_arrow = None;
+        self.hud.hover_pane_control = None;
         self.hud.hover_option = None;
         self.hud.pressed_option = None;
         self.hud.hover_status_pane = None;
@@ -8855,6 +9000,15 @@ impl App {
         }
         self.hud.hover_menu_pane = menu_pane;
         self.hud.hover_title_arrow = arrow;
+        let control = if self.hud.chrome.is_some() {
+            self.hud.pane_control_at(x, y)
+        } else {
+            None
+        };
+        if control != self.hud.hover_pane_control {
+            c.redraw = true;
+            self.hud.hover_pane_control = control;
+        }
         let tab = self.hud.view_tab_at(x, y);
         if tab != self.hud.hover_view_tab {
             c.redraw = true;
@@ -9782,6 +9936,15 @@ impl App {
                     },
                 };
             }
+            if let Some(pane) = self.pane_menu.take() {
+                return match hit {
+                    Click::Choose(row) => self.pane_menu_pick(pane, row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
             if let (Click::Choose(k), Some((cands, mods))) = (hit, self.choosing.take()) {
                 let scene = self.select_scene(Gesture::Whole);
                 let mut sel = narwhal_host_select::Selector::default();
@@ -9858,6 +10021,9 @@ impl App {
         if let Some(c) = self.tab_press(x, y) {
             return c;
         }
+        if let Some(c) = self.pane_control_press(x, y) {
+            return c;
+        }
         if let Some(c) = self.title_press(x, y) {
             return c;
         }
@@ -9915,6 +10081,7 @@ impl App {
                 self.hud.cmd.message(format!("> {name}"));
                 self.run_name(&name)
             }
+            Click::Viewport if self.picking_surface() => self.surface_step_click(x, y),
             Click::Viewport
                 if matches!(
                     self.runner.step_kind(),
@@ -9928,6 +10095,9 @@ impl App {
                     if let Some((synthetic, shown, curve)) = self.edge_curve_at(x, y) {
                         if let Some(c) = self.consumed_pick_refused(&synthetic, &shown) {
                             return c;
+                        }
+                        if let Some(choice) = self.runner.sweep_chain() {
+                            return self.pick_edge_chain(synthetic, curve, choice);
                         }
                         self.picked_edge_curves.insert(synthetic.clone(), curve);
                         if self.runner.step_kind() == Some(StepKind::ObjectsMulti) {
@@ -10048,6 +10218,20 @@ impl App {
                     let c = self.ref_click(x, y);
                     self.sync();
                     return c;
+                }
+                if let Some(at) = self.surface_point_click(x, y) {
+                    let step = match at {
+                        Some(p) => {
+                            self.one_shot_spent();
+                            self.hud.cmd.message(format!("> {}", world_pick_text(p)));
+                            self.feed_runner(Input::Point(p))
+                        }
+                        None => Step {
+                            messages: vec!["Click on the surface, or type a point".into()],
+                            effect: None,
+                        },
+                    };
+                    return self.log(step);
                 }
                 match self.snapped(x, y) {
                     Some(s) => {
@@ -10937,6 +11121,7 @@ impl App {
                     moved: false,
                     total: narwhal_host_gumball::IDENTITY,
                     copy: false,
+                    stamps: Vec::new(),
                     extrude: None,
                     label,
                 });
@@ -11188,7 +11373,11 @@ impl App {
         let o = self.gum_menu.offset;
         let start = g.widget.frame.origin;
         let carried = narwhal_host_gumball::apply(&g.total, [0, 1, 2].map(|i| start[i] - o[i]));
-        let c = self.gumball_apply(g.total, copy, made);
+        let c = if g.stamps.is_empty() {
+            self.gumball_apply(g.total, copy, made)
+        } else {
+            self.drag_copy_apply(g.total, copy, &g.stamps)
+        };
         if let Some(l) = previous {
             self.history.set_label(&l);
         }
@@ -11471,7 +11660,7 @@ impl App {
                 }
                 None => {}
             }
-        } else if self.curve_pick_wanted() {
+        } else if self.curve_pick_wanted() || self.objc_wants_edge() {
             // Hover feedback for command-driven edge picking: highlight the exact
             // edge under the cursor before it is clicked as a curve.
             let Some((x, y)) = self.cursor else { return };
@@ -11626,7 +11815,7 @@ impl App {
                 .as_ref()
                 .filter(|g| g.moved && !(self.scene.drawn_moving && g.extrude.is_none() && !g.copy))
                 // Picked grips: only they move; their curves are ghosted deformed
-                // (`grip_ghost_wires`), never drawn moved whole (bug report #1).
+                // (`grip_ghost_wires`), never drawn moved whole (a reported defect).
                 .filter(|_| self.sel_points.is_empty())
             {
                 // (A move the renderer draws: its wires are drawn moved on the GPU.)
@@ -11664,7 +11853,7 @@ impl App {
 }
 
 /// A Gumball readout for a drag of `points` picked control points names them, so it
-/// never reads as if the object moved (bug report #1): "Gumball: moved 1 control point
+/// never reads as if the object moved (a reported defect): "Gumball: moved 1 control point
 /// 8.2 along z". OURS wording; `points == 0` keeps the object readout.
 pub(crate) fn points_label(label: String, points: usize) -> String {
     if points == 0 {
@@ -15574,13 +15763,9 @@ mod command_breadth {
             assert!(a.scene.doc.objects.is_empty(), "{script}");
         }
         // Refused by name, nothing built; Esc builds nothing.
-        for (script, needle) in [
-            (
-                "Tube\nWallThickness\n",
-                "Tube: the WallThickness option is not implemented yet",
-            ),
-            ("Torus\n0,0,0\n2\n3\n", "spindle or horn"),
-        ] {
+        // (Tube WallThickness is built now -- B41 item 12 -- and tested in primitives.)
+        {
+            let (script, needle) = ("Torus\n0,0,0\n2\n3\n", "spindle or horn");
             let mut a = app();
             typed(&mut a, script);
             assert!(
@@ -22123,7 +22308,7 @@ mod view_preferences {
     /// "does nothing". At Automatic 130 % (a 2560 x 1384 window) the Theme submenu
     /// drops over the command box, and the command line took the press before the
     /// open menu. Driven through the window's pointer route (motion, button down,
-    /// button up) in the owner's order; asserts the painted chrome changes tone.
+    /// button up) in the reported order; asserts the painted chrome changes tone.
     /// Which Theme row lies over the command box depends on how many rows the View
     /// menu has above Theme, so the test takes the row that does (Dark or Light) and
     /// starts from the other theme.

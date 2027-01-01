@@ -178,7 +178,7 @@ fn set_grid_options(p: &mut Protocol, g: &GridSettings) {
 
 impl App {
     /// Every pane's settings as the stored JSON array.
-    fn grids_json(grids: &[GridSettings]) -> String {
+    pub(super) fn grids_json(grids: &[GridSettings]) -> String {
         serde_json::Value::Array(grids.iter().map(GridSettings::to_dict).collect()).to_string()
     }
 

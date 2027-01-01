@@ -1327,6 +1327,30 @@ impl<'a> Transaction<'a> {
         self.edit_attributes(id, |a| a.clip_label = style)
     }
 
+    /// ON_3dmObjectAttributes::SectionAttributesSource (0 layer, 1 object, 2 parent, 3 the
+    /// cutting clipping plane) and CustomSectionStyle (None removes it). A fill mode other
+    /// than 0 none, 1 viewport or 2 solid colour is refused.
+    pub fn set_object_section_style(
+        &mut self,
+        id: Id,
+        source: u8,
+        style: Option<crate::SectionStyle>,
+    ) -> Result<()> {
+        if source > 3 {
+            return Err(Error::new("refused: unknown section attributes source"));
+        }
+        if style
+            .as_ref()
+            .is_some_and(|s| s.fill > 2 || !s.boundary_width_scale.is_finite())
+        {
+            return Err(Error::new("refused: unknown section fill mode"));
+        }
+        self.edit_attributes(id, |a| {
+            a.section_source = source;
+            a.section_style = style;
+        })
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {

@@ -284,7 +284,7 @@ impl App {
 
 /// The number of distinct grips of a CLOSED curve whose trailing control points repeat
 /// its leading ones, or None for any other curve. Index `k` and every `j` with
-/// `j % m == k % m` are one grip (bug report #1, 2026-12-30: dragging one of two
+/// `j % m == k % m` are one grip (defect 2026-12-30: dragging one of two
 /// coincident CVs opened the closed curve, and its unmoved twin showed as a stray point).
 /// - periodic (unclamped start): the last `degree` CVs wrap the first `degree`, so
 ///   `m = n - degree` (DERIVED: openNURBS's periodic form, which `periodic_curve` builds
@@ -1205,7 +1205,7 @@ mod tests {
         (a, id)
     }
 
-    /// Bug report #1 (2026-12-30), the owner's exact case: a degree-3 Curve of 7 clicks
+    /// Defect 2026-12-30, the reported case: a degree-3 Curve of 7 clicks
     /// whose last lands on the first closes PERIODIC (one seam grip, no stray twin); with
     /// points on and one point picked, a Gumball Z drag moves only that grip (the curve
     /// is ghosted deformed, never drawn moved whole), the curve stays closed, and the

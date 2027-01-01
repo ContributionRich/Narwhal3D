@@ -53,7 +53,7 @@ fn picture_at(
     let ppu = scene.views[0].camera.pixels_per_unit();
     if let Some(s) = style {
         scene.wire_styles = std::sync::Arc::new(WireStyles {
-            per_owner: vec![s],
+            per_object: vec![s],
             patterns,
         });
     }

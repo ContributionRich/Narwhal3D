@@ -17,9 +17,8 @@
 //! Torus and TruncatedCone take two sizes; `Diameter` and the like count from the prompt
 //! they are typed at. `BothSides` (Cylinder, Tube) runs the height both ways.
 //!
-//! Options the reference help lists that are not built natively (`WallThickness`,
-//! `FixInnerDimension`, the construction modes of the other commands) are declared as MODE
-//! options, so the protocol refuses each by name: "<Cmd>: the <Name> option is not
+//! Options the reference help lists that are not built natively (`FixInnerDimension`, the
+//! construction modes of the other commands) are declared as MODE options, so the protocol refuses each by name: "<Cmd>: the <Name> option is not
 //! implemented yet", nothing built.
 use crate::engine::{CommandId, Error, Input};
 use crate::protocol::{
@@ -614,9 +613,15 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 "Tangent",
                 "FitPoints",
                 "Diameter",
-                "WallThickness",
             ]));
+            // Help tube.htm: BothSides draws the tube both ways from the base; WallThickness
+            // is the distance between the inside and outside walls.
             o.push(toggle("BothSides", false));
+            o.push(OptionSpec {
+                name: "WallThickness".into(),
+                kind: OptionKind::NumberValue,
+                default: Some(Value::Number(1.0)),
+            });
             (
                 st(&[
                     ("Base of tube:", p),
@@ -1279,6 +1284,42 @@ impl PrimState {
         }
     }
 
+    /// Tube WallThickness set at the second wall step: that wall is the first radius minus
+    /// the thickness (help tube.htm: "the distance between the inside and outside of the
+    /// tube"). `None` when it does not apply.
+    fn tube_wall_thickness(
+        &self,
+        cmd: CommandId,
+        protocol: &mut Protocol,
+        ctx: &Context,
+    ) -> Option<Step> {
+        if cmd != CommandId::Tube
+            || Some(protocol.step_index) != self.second_size_step(cmd)
+            || protocol.pending_option().is_some()
+        {
+            return None;
+        }
+        let Some(&Value::Number(t)) = protocol.option_value("WallThickness") else {
+            return None;
+        };
+        // The first wall, whichever way its circle was given.
+        let r1 = self.base_frame(cmd, protocol, &ctx.cplane)?.radius;
+        if !(t.is_finite() && t > 0.0 && t < r1) {
+            return Some(Step::stay(Some(format!(
+                "Tube: WallThickness must be positive and less than the first radius ({})",
+                text::format_g(r1)
+            ))));
+        }
+        // The step stores a radius or diameter as typed; `build` applies `radius_from`.
+        let inner = r1 - t;
+        let v = if self.size == SizeMode::Radius {
+            inner
+        } else {
+            inner * 2.0
+        };
+        Some(protocol.advance_arg(Arg::Number(v)))
+    }
+
     /// Feed one normalized input.
     pub fn feed(
         &mut self,
@@ -1317,7 +1358,12 @@ impl PrimState {
                     Err(e) => Step::stay(Some(e)),
                 });
             }
-            return Ok(protocol.feed_text(t, ctx));
+            let wall = protocol.descriptor().options[pending].name == "WallThickness";
+            let s = protocol.feed_text(t, ctx);
+            return Ok(wall
+                .then(|| self.tube_wall_thickness(cmd, protocol, ctx))
+                .flatten()
+                .unwrap_or(s));
         }
         let step = protocol.step_index;
         // 2. The implemented modes: size modes at the size step, Inscribed/Circumscribed.
@@ -1356,6 +1402,15 @@ impl PrimState {
                 return Ok(Step::stay(Some(format!(
                     "{name}: MarkFoci belongs to FromFoci -- choose FromFoci first"
                 ))));
+            }
+            // Tube: `WallThickness=0.5` inline at the second wall answers that wall.
+            if cmd == CommandId::Tube {
+                if let OptionHit::Set(i, Value::Number(_)) = protocol.match_option(t) {
+                    if protocol.descriptor().options[i].name == "WallThickness" {
+                        let s = protocol.feed_text(t, ctx);
+                        return Ok(self.tube_wall_thickness(cmd, protocol, ctx).unwrap_or(s));
+                    }
+                }
             }
             // Pyramid: `NumSides=7` inline must still validate.
             if is_pyramid(cmd) {
@@ -1503,7 +1558,7 @@ impl PrimState {
             };
             if cmd == CommandId::Tube && Some(protocol.step_index) == self.height_step(cmd) {
                 return Some(Step::stay(Some(format!(
-                    "{name}: {mode} is chosen before the second radius is committed"
+                    "{name}: {mode} is chosen before the tube walls are committed"
                 ))));
             }
             // Past the base there is still the second size to take.

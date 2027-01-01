@@ -86,7 +86,7 @@ fn min_distance(_: &[u8], _: &[u8]) -> Option<f64> {
 
 /// OCCT exact distance from each point to a shape (a curve's wire).
 #[cfg(feature = "exact")]
-fn distances(shape: &[u8], points: &[[f64; 3]]) -> Option<Vec<f64>> {
+pub(crate) fn distances(shape: &[u8], points: &[[f64; 3]]) -> Option<Vec<f64>> {
     extern "C" {
         fn narwhal_geometry_core_distances_v1(
             data: *const u8,
@@ -110,7 +110,7 @@ fn distances(shape: &[u8], points: &[[f64; 3]]) -> Option<Vec<f64>> {
     (status == 0).then_some(out)
 }
 #[cfg(not(feature = "exact"))]
-fn distances(_: &[u8], _: &[[f64; 3]]) -> Option<Vec<f64>> {
+pub(crate) fn distances(_: &[u8], _: &[[f64; 3]]) -> Option<Vec<f64>> {
     None
 }
 

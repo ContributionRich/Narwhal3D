@@ -145,6 +145,12 @@ pub const SELECT_KINKED: u32 = 79;
 /// objects, flagged [`OBJECT_MATCHED`] by the host from their openNURBS class.
 pub const SELECT_ORDINATE_DIMENSIONS: u32 = 90;
 pub const SELECT_CENTERMARKS: u32 = 91;
+/// SelSubD, SelOpenSubD, SelClosedSubD (#1925, #1923, #1924): SubD objects -- all, those
+/// that are not solid, those that are (`ON_SubD::IsSolid`). Host-matched; the host reports
+/// them as [`OBJECT_SUBD`].
+pub const SELECT_SUBDS: u32 = 92;
+pub const SELECT_OPEN_SUBDS: u32 = 93;
+pub const SELECT_CLOSED_SUBDS: u32 = 94;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -187,6 +193,9 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_KINKED,
     SELECT_ORDINATE_DIMENSIONS,
     SELECT_CENTERMARKS,
+    SELECT_SUBDS,
+    SELECT_OPEN_SUBDS,
+    SELECT_CLOSED_SUBDS,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -198,6 +207,8 @@ pub const OBJECT_EXTRUSION: u32 = 4;
 pub const OBJECT_MESH: u32 = 5;
 /// A point cloud (ON_PointCloud). Only the native host reports it.
 pub const OBJECT_POINT_CLOUD: u32 = 6;
+/// A SubD (ON_SubD), as the SubD filters report it. Only the native host reports it.
+pub const OBJECT_SUBD: u32 = 7;
 
 pub const OBJECT_HIDDEN: u32 = 1;
 pub const OBJECT_LOCKED: u32 = 2;
@@ -460,6 +471,7 @@ impl ObjectFacts {
             OBJECT_MESH => "mesh",
             OBJECT_POINT => "point",
             OBJECT_POINT_CLOUD => "point cloud",
+            OBJECT_SUBD => "SubD",
             _ => "object",
         }
     }
@@ -533,6 +545,7 @@ pub fn is_host_matched(command: u32) -> bool {
         || (SELECT_ELLIPSES..=SELECT_DEGREE).contains(&command)
         || (SELECT_SOLIDS..=SELECT_KINKED).contains(&command)
         || matches!(command, SELECT_ORDINATE_DIMENSIONS | SELECT_CENTERMARKS)
+        || (SELECT_SUBDS..=SELECT_CLOSED_SUBDS).contains(&command)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the

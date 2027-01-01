@@ -1384,6 +1384,22 @@ impl CommandId {
     }
 }
 
+/// The point `d` beyond `p`.
+fn along(p: [f64; 3], d: [f64; 3]) -> [f64; 3] {
+    [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
+}
+
+/// A step that needs a surface's exact plane or normal ([`Session::surface_step`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SurfaceStep {
+    /// Mirror Object: a planar surface, its plane the mirror plane.
+    MirrorPlane,
+    /// Move Normal and Rotate3D SurfaceNormal: the surface.
+    NormalSurface,
+    /// Then the point on the named surface where its normal is taken.
+    NormalPoint(String),
+}
+
 /// Host-normalized input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input<'a> {
@@ -2625,6 +2641,12 @@ pub struct Session {
     /// Move Normal: active flag and the surface unit normal captured at step 2.
     move_normal: bool,
     move_normal_dir: Option<[f64; 3]>,
+    /// The host answers Rotate3D's SurfaceNormal ([`Session::enable_surface_normal`]).
+    surface_normal_host: bool,
+    /// Rotate3D's axis is a surface's normal at a picked point (`SurfaceNormal`).
+    axis_normal: bool,
+    /// The two ends of the last axis Rotate or Rotate3D turned about, kept by the host.
+    last_axis: Option<[[f64; 3]; 2]>,
     /// Copy: the collected copy vectors, last destination point, last copy vector,
     /// and mode flags (Vertical, InPlace).
     copies: Vec<[f64; 3]>,
@@ -2874,6 +2896,9 @@ impl Session {
             normal: ctx.cplane.z,
             move_normal: false,
             move_normal_dir: None,
+            surface_normal_host: false,
+            axis_normal: false,
+            last_axis: None,
             copies: Vec::new(),
             rotate_copies: Vec::new(),
             copy_last: None,
@@ -3098,6 +3123,9 @@ impl Session {
         }
         if self.move_normal {
             out.push("Normal");
+        }
+        if self.axis_normal {
+            out.push("SurfaceNormal");
         }
         if self.copy_vertical {
             out.push("Vertical");
@@ -3375,6 +3403,8 @@ impl Session {
                 crate::polyline::prompt(&self.protocol)
             } else if self.command == Some(CommandId::Curve) {
                 curve_cmds::curve_prompt(&self.protocol)
+            } else if self.command == Some(CommandId::Conic) {
+                curve_cmds::conic_prompt(&self.curves, &self.protocol)
             } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
                 let base = self.prims.prompt(c, &self.protocol);
                 self.protocol.prompt_with_base_and_options(
@@ -4311,6 +4341,72 @@ impl Session {
         .flatten()
     }
 
+    /// The axis a Rotate or Rotate3D session remembers once its pending effect applies, as
+    /// two points (Rotate: the centre, then the centre moved along the CPlane normal). It
+    /// answers the next UseLastCenter or UseLastAxis of that command.
+    pub fn axis_remembers(&self) -> Option<[[f64; 3]; 2]> {
+        if !matches!(self.state, State::Awaiting(_)) {
+            return None;
+        }
+        let point = |k: usize| match self.protocol.args.get(k) {
+            Some(Arg::Point(p)) => Some(*p),
+            _ => None,
+        };
+        let start = point(1)?;
+        match self.command? {
+            CommandId::Rotate => Some([start, along(start, self.cplane.z)]),
+            CommandId::Rotate3D => Some([start, point(2)?]),
+            _ => None,
+        }
+    }
+
+    /// Give a Rotate or Rotate3D session the axis the last such command turned about
+    /// ([`Self::axis_remembers`]).
+    pub fn set_last_axis(&self, axis: [[f64; 3]; 2]) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if !matches!(self.command, Some(CommandId::Rotate | CommandId::Rotate3D)) {
+            return Err(Error::Unsupported);
+        }
+        if !axis.iter().flatten().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        let mut next = self.clone();
+        next.last_axis = Some(axis);
+        Ok(next)
+    }
+
+    /// The host resolves surface normals ([`Self::surface_step`]), so Rotate3D's
+    /// SurfaceNormal runs here instead of handing off (`Unsupported`).
+    pub fn enable_surface_normal(&self) -> Self {
+        let mut next = self.clone();
+        next.surface_normal_host = true;
+        next
+    }
+
+    /// The surface the current step asks for, whose exact plane or normal only the host
+    /// knows. It answers a plane or a normal as `Input::Point` with `ctx.cplane.z` the
+    /// normal there.
+    pub fn surface_step(&self) -> Option<SurfaceStep> {
+        if self.state != State::Active {
+            return None;
+        }
+        let step = self.protocol.step_index;
+        if self.command == Some(CommandId::Mirror) {
+            return (self.mirror_mode == MirrorMode::Object && step == 1)
+                .then_some(SurfaceStep::MirrorPlane);
+        }
+        if !(self.move_normal || self.axis_normal) {
+            return None;
+        }
+        match (step, self.protocol.args.get(1)) {
+            (1, _) => Some(SurfaceStep::NormalSurface),
+            (2, Some(Arg::Text(name))) => Some(SurfaceStep::NormalPoint(name.clone())),
+            _ => None,
+        }
+    }
+
     /// Set the host's remembered scale factor for a Scale-family session: the Enter
     /// `<default>` at "Scale factor or first reference point" (MEASURED help: the factor
     /// used becomes the next default of that scale command).
@@ -4709,18 +4805,47 @@ impl Session {
                 if self.protocol.step_index != 1 || self.awaiting_second {
                     return say("Rotate3D: SurfaceNormal answers the rotation axis prompt".into());
                 }
-                Err(Error::Unsupported)
-            }
-            // MEASURED `_AngleCmd.on_mode`: the host feeds both axis points when it has a
-            // previous axis (or hands the command to its compatibility path).
-            (Some(CommandId::Rotate3D), "UseLastAxis") => say(
-                if self.protocol.step_index != 1 || self.awaiting_second {
-                    "Rotate3D: UseLastAxis answers the rotation axis prompt"
-                } else {
-                    "Rotate3D: there is no previous rotation axis yet"
+                if !self.surface_normal_host {
+                    return Err(Error::Unsupported);
                 }
-                .into(),
-            ),
+                self.axis_normal = true;
+                self.protocol.replace_steps_from(
+                    1,
+                    vec![
+                        (
+                            "Select surface for rotation axis:".into(),
+                            StepKind::Objects,
+                        ),
+                        (
+                            "Point on surface for rotation axis:".into(),
+                            StepKind::Point,
+                        ),
+                        ("Angle or first reference point:".into(), StepKind::DistanceOrPoint),
+                    ],
+                );
+                say("Rotate3D: SurfaceNormal -- select a surface and a point on it".into())
+            }
+            // MEASURED `_AngleCmd.on_mode`: both axis points come from the previous axis,
+            // which the host keeps (`set_last_axis`).
+            (Some(CommandId::Rotate3D), "UseLastAxis") => {
+                if self.protocol.step_index != 1 || self.awaiting_second {
+                    return say("Rotate3D: UseLastAxis answers the rotation axis prompt".into());
+                }
+                let Some([start, end]) = self.last_axis else {
+                    return say("Rotate3D: there is no previous rotation axis yet".into());
+                };
+                self.axis_normal = false;
+                self.protocol.replace_steps_from(
+                    1,
+                    vec![
+                        ("Start of rotation axis:".into(), StepKind::Point),
+                        ("End of rotation axis:".into(), StepKind::Point),
+                        ("Angle or first reference point:".into(), StepKind::DistanceOrPoint),
+                    ],
+                );
+                self.protocol.feed_point(start).ok_or(Error::Unsupported)?;
+                Ok(Some(self.protocol.feed_point(end).ok_or(Error::Unsupported)?))
+            }
             // MEASURED `Rotate3DCmd.subcrv_refusal`.
             (Some(CommandId::Rotate3D), "SubCrv") => say(
                 "Rotate3D: SubCrv is not implemented yet (Rotate3D transforms document objects rather than an ephemeral sub-curve)".into(),
@@ -6098,6 +6223,22 @@ impl Session {
         }
     }
 
+    /// Sweep1 / Sweep2 while ChainEdges collects a rail: tangent edges only, and whether the
+    /// chain leaves the picked edge at its start and at its end.
+    pub fn sweep_chain(&self) -> Option<(bool, [bool; 2])> {
+        self.surface.chain_for?;
+        let word = |name: &str| match self.protocol.option_value(name) {
+            Some(Value::Text(t)) => t.as_str(),
+            _ => "",
+        };
+        let leave = match word("Direction") {
+            "Forward" => [false, true],
+            "Backward" => [true, false],
+            _ => [true, true],
+        };
+        Some((word("ChainContinuity") == "Tangency", leave))
+    }
+
     fn loft_point_active(&self) -> bool {
         self.loft_start.is_some() || self.loft_end.is_some() || self.loft_picking.is_some()
     }
@@ -7142,8 +7283,8 @@ impl Session {
                 .feed_move_part(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
-        if self.command == Some(CommandId::Sweep1) {
-            let step = next.surface.feed_sweep(&mut next.protocol, input, ctx)?;
+        if let Some(c @ (CommandId::Sweep1 | CommandId::Sweep2)) = self.command {
+            let step = next.surface.feed_sweep(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::SrfPt) {
@@ -7267,6 +7408,9 @@ impl Session {
                 if self.protocol.peek_mode(t, ctx) == Some("UseLastCenter") {
                     let message = if self.protocol.step_index != 1 || self.awaiting_second {
                         "Rotate: UseLastCenter answers the center of rotation prompt"
+                    } else if let Some([center, _]) = self.last_axis {
+                        let step = next.protocol.feed_point(center).ok_or(Error::Unsupported)?;
+                        return Ok(next.after(request, step));
                     } else {
                         "Rotate: there is no previous center of rotation yet"
                     };
@@ -7358,6 +7502,20 @@ impl Session {
                         };
                         return Ok(next.after(request, step));
                     }
+                }
+            }
+        }
+        // The surface whose normal is asked for may be one of the objects being moved or
+        // turned, so a name here isn't refused as an earlier pick.
+        if (self.move_normal || self.axis_normal) && self.protocol.step_index == 1 {
+            if let Input::Text(t) = input {
+                let name = crate::protocol::strip(t);
+                if !name.is_empty() {
+                    let step = match next.protocol.try_feed_option(t, ctx) {
+                        Some(step) => step,
+                        None => next.protocol.advance_arg(Arg::Text(name.into())),
+                    };
+                    return Ok(next.after(request, step));
                 }
             }
         }
@@ -7679,6 +7837,14 @@ impl Session {
             && next.protocol.step_index == 3
         {
             next.move_normal_dir = Some(ctx.cplane.z);
+        }
+        // SurfaceNormal: the picked point and the normal there are the axis' two ends, so
+        // the angle steps and UseLastAxis read them as an axis picked point by point.
+        if self.axis_normal && self.protocol.step_index == 2 && next.protocol.step_index == 3 {
+            if let Some(Arg::Point(p)) = next.protocol.args.get(2).cloned() {
+                next.protocol.args[1] = Arg::Point(p);
+                next.protocol.args[2] = Arg::Point(along(p, ctx.cplane.z));
+            }
         }
         if self.command == Some(CommandId::Copy)
             && self.copy_in_place
@@ -8756,11 +8922,41 @@ impl Session {
         self.dynamic_preview(Some(cursor))
     }
 
+    /// `Offset SubCrv`: the curve, and the part once both places are picked, for the host to
+    /// check ([`Self::answer_offset_part`]); `None` otherwise.
+    pub fn offset_part_wanted(&self) -> Option<offset::PartWanted> {
+        (self.state == State::Active && self.command == Some(CommandId::Offset))
+            .then(|| self.offset.part_wanted(&self.protocol))
+            .flatten()
+    }
+
+    /// The host's answer to [`Self::offset_part_wanted`]: `None` accepts, a refusal is shown
+    /// and asks again.
+    pub fn answer_offset_part(
+        &self,
+        request: u64,
+        revision: u64,
+        refusal: Option<String>,
+    ) -> Result<(Self, Reply), Error> {
+        self.admit(request, revision)?;
+        if self.offset_part_wanted().is_none() {
+            return Err(Error::Unsupported);
+        }
+        let mut next = Self {
+            last_request: request,
+            revision,
+            ..self.clone()
+        };
+        let step = next.offset.answer_part(&mut next.protocol, refusal);
+        Ok(next.after(request, step))
+    }
+
     /// MEASURED preview.preview_offset: at "Side to offset" the request a click at
     /// `cursor` would make (display only; nothing is fed).
     pub fn offset_preview_request(&self, cursor: [f64; 3]) -> Option<offset::OffsetRequest> {
         if self.state != State::Active
             || self.command != Some(CommandId::Offset)
+            || self.offset.picking()
             || self.protocol.step_index != offset::STEP_SIDE
             || self.protocol.pending_option().is_some()
         {

@@ -1,5 +1,6 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //! DrapePt (#1771): where the parallel rays of a grid first meet surfaces and meshes.
+//! Drape (#1770): the degree-3 surface through such points ([`drape`]).
 //!
 //! A surface is never faceted. Its Bezier patches are halved, and every part whose control
 //! points show that the ray passes beside it is dropped (the convex hull property), so no
@@ -13,6 +14,7 @@
 //! edge-on is not met.
 use crate::print2d::nurbs_bezier_points;
 use crate::project_ops::NurbsSurfaceData;
+use crate::srf_pt_grid::{open_lines, GridSurface};
 
 type P3 = [f64; 3];
 type H = [f64; 4];
@@ -71,6 +73,49 @@ impl Grid {
             g.step[k] = spacing * side.signum();
         }
         Some(g)
+    }
+
+    /// The grid that covers the whole rectangle between two corners, from its lower left
+    /// one, with even steps of at most `spacing` and at least three of them each way.
+    pub fn covering(a: [f64; 2], b: [f64; 2], spacing: f64) -> Option<Grid> {
+        let [lo, hi] = [f64::min, f64::max].map(|m| [m(a[0], b[0]), m(a[1], b[1])]);
+        Grid::over(lo, hi, spacing)?;
+        let mut g = Grid {
+            start: lo,
+            step: [0.0; 2],
+            count: [0; 2],
+        };
+        for k in 0..2 {
+            let side = hi[k] - lo[k];
+            // Rounding must not add a step.
+            let steps = (side / spacing * (1.0 - 1e-12) - 1e-9).ceil().max(3.0);
+            g.count[k] = (steps as usize).saturating_add(1);
+            g.step[k] = side / steps;
+        }
+        Some(g)
+    }
+
+    /// The grid of `count` places each way, evenly from one corner to the other, both on
+    /// it. `None` when a side is nothing or not finite, or a count is below two.
+    pub fn counted(a: [f64; 2], b: [f64; 2], count: [usize; 2]) -> Option<Grid> {
+        Grid::over(a, b, 1.0)?;
+        if count.iter().any(|&n| n < 2) {
+            return None;
+        }
+        Some(Grid {
+            start: a,
+            step: std::array::from_fn(|k| (b[k] - a[k]) / (count[k] - 1) as f64),
+            count,
+        })
+    }
+
+    /// The same places and those midway between them.
+    pub fn halved(&self) -> Grid {
+        Grid {
+            start: self.start,
+            step: self.step.map(|x| 0.5 * x),
+            count: self.count.map(|n| 2 * n - 1),
+        }
     }
 
     pub fn total(&self) -> usize {
@@ -533,4 +578,88 @@ pub fn first_points(
         }
     }
     best.into_iter().map(|b| b.1).collect()
+}
+
+/// What [`drape`] makes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drape {
+    /// Degree 3 both ways, U along `right` and V along `up`, so its normal looks at the
+    /// viewer; the parameters are lengths.
+    pub surface: GridSurface,
+    /// The greatest distance along the view between the surface and what the rays met, at
+    /// the points of the grid and midway between them.
+    pub deviation: f64,
+    /// Points of the grid at the depth `floor`, for want of an object nearer than it.
+    pub missed: usize,
+}
+
+/// The cubic surface that passes through the first meeting of every ray of `grid`, and is at
+/// the depth `floor` where a ray meets nothing nearer. `seen`: what the rays of
+/// `grid.halved()` meet ([`first_points`]). `None` when no ray of `grid` meets anything
+/// nearer, or the surface cannot be solved.
+///
+/// The places are evenly spaced, so the surface is a height field over the rectangle: right
+/// and up change linearly with U and V, and only the depth is a true cubic interpolation.
+pub fn drape(frame: Frame, grid: &Grid, seen: &[Option<P3>], floor: f64) -> Option<Drape> {
+    let half = grid.halved();
+    if seen.len() != half.total() || grid.count.iter().any(|&n| n < 4) || !floor.is_finite() {
+        return None;
+    }
+    let slack = 1e-9 * (1.0 + floor.abs());
+    let depth: Vec<Option<f64>> = (seen.iter())
+        .map(|p| p.map(|p| frame.local(p)[2]).filter(|d| *d <= floor + slack))
+        .collect();
+    let [nu, nv] = grid.count;
+    let met = |i: usize, j: usize| depth[2 * j * half.count[0] + 2 * i];
+    let missed = (0..nv)
+        .flat_map(|j| (0..nu).map(move |i| (i, j)))
+        .filter(|&(i, j)| met(i, j).is_none())
+        .count();
+    if missed == nu * nv {
+        return None;
+    }
+    let rows: Vec<Vec<P3>> = (0..nv)
+        .map(|j| {
+            (0..nu)
+                .map(|i| {
+                    let [x, y] = grid.at(i, j);
+                    [x, y, met(i, j).unwrap_or(floor)]
+                })
+                .collect()
+        })
+        .collect();
+    let params = [0, 1].map(|k| -> Vec<f64> {
+        (0..grid.count[k])
+            .map(|i| grid.step[k] * i as f64)
+            .collect()
+    });
+    let (ku, along) = open_lines(rows, &params[0], 3).ok()?;
+    let columns: Vec<Vec<P3>> = (0..nu)
+        .map(|i| along.iter().map(|l| l[i]).collect())
+        .collect();
+    let (kv, poles) = open_lines(columns, &params[1], 3).ok()?;
+    let mut surface = GridSurface {
+        degree: [3, 3],
+        count: grid.count,
+        knots: [ku, kv],
+        poles: poles.concat(),
+        params,
+    };
+    let mut deviation = 0.0f64;
+    for j in 0..half.count[1] {
+        for i in 0..half.count[0] {
+            if let Some(d) = depth[j * half.count[0] + i] {
+                let at = surface.point(half.step[0] * i as f64, half.step[1] * j as f64);
+                deviation = deviation.max((at[2] - d).abs());
+            }
+        }
+    }
+    for p in &mut surface.poles {
+        *p = frame.world(*p);
+    }
+    Some(Drape {
+        surface,
+        deviation,
+        missed,
+    })
 }

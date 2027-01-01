@@ -2581,6 +2581,129 @@ mod tests {
         }
     }
 
+    /// A circle of radius 2 swept along a straight rail to a point is the true cone, and it
+    /// ends in the apex itself, whichever end of the rail the section stands at.
+    #[test]
+    fn a_sweep_to_a_point_along_a_line_is_the_exact_cone() {
+        let line = r#"{"ctype":"line","a":[0,0,0],"b":[0,0,10]}"#;
+        for (z, key, apex) in [(0.0, "end_point", 10.0), (10.0, "start_point", 0.0)] {
+            let circle =
+                format!(r#"{{"ctype":"circle","center":[0,0,{z}],"normal":[0,0,1],"radius":2}}"#);
+            let bytes = replayed(&format!(
+                r#"{{"kind":"sweep1","rail":{line},"section":{circle},"{key}":[0,0,{apex}]}}"#
+            ));
+            let mut points = vec![[0.0, 0.0, apex]];
+            for k in 0..40 {
+                let (s, c) = (f64::from(k) * 0.7).dsin_cos();
+                let t = f64::from(k) / 40.0;
+                let r = 2.0 * (1.0 - t);
+                points.push([r * c, r * s, z + (apex - z) * t]);
+            }
+            let d = distances(&bytes, &points);
+            assert!(d.iter().all(|d| *d < 1e-12), "{key}: {d:?}");
+            assert_eq!(part_distances(&bytes, 0, &points[..1]).0, 1);
+        }
+    }
+
+    /// Along a quarter of a circle the section keeps its shape, stays square to the rail and
+    /// shrinks evenly along it to the point.
+    #[test]
+    fn a_sweep_to_a_point_along_an_arc_shrinks_evenly() {
+        let rail = format!(
+            r#"{{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":10,"start":0,"end":{}}}"#,
+            std::f64::consts::FRAC_PI_2
+        );
+        let circle = r#"{"ctype":"circle","center":[10,0,0],"normal":[0,1,0],"radius":1}"#;
+        let bytes = replayed(&format!(
+            r#"{{"kind":"sweep1","rail":{rail},"section":{circle},"end_point":[0,10,0]}}"#
+        ));
+        let mut points = vec![[0.0, 10.0, 0.0]];
+        for i in 0..=8 {
+            let t = f64::from(i) / 8.0;
+            let (sa, ca) = (t * std::f64::consts::FRAC_PI_2).dsin_cos();
+            for k in 0..8 {
+                let (s, c) = (f64::from(k) * std::f64::consts::FRAC_PI_4).dsin_cos();
+                let r = 1.0 - t;
+                points.push([(10.0 + r * c) * ca, (10.0 + r * c) * sa, r * s]);
+            }
+        }
+        let d = distances(&bytes, &points);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+        // The point is the rail's own end, and there is one.
+        for (point, why) in [
+            (r#""end_point":[0,10.1,0]"#, ""),
+            (r#""start_point":[0,10,0]"#, ""),
+            (
+                r#""start_point":[10,0,0],"end_point":[0,10,0]"#,
+                "at one end only",
+            ),
+        ] {
+            let recipe = format!(r#"{{"kind":"sweep1","rail":{rail},"section":{circle},{point}}}"#);
+            let refused = crate::recipe::replay_recipe(recipe.as_bytes(), 0).unwrap_err();
+            assert!(refused.detail.contains(why), "{}", refused.detail);
+        }
+    }
+
+    /// Two circles of radius 1 on both sides of a ring of radius 10 and the sweep on from the
+    /// second to the first: the torus, one face without a gap.
+    #[test]
+    fn a_closed_sweep_of_equal_circles_is_the_torus() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = |c: [f64; 3], x: [f64; 3], y: [f64; 3], r: f64| {
+            let q = [
+                [1, 0],
+                [1, 1],
+                [0, 1],
+                [-1, 1],
+                [-1, 0],
+                [-1, -1],
+                [0, -1],
+                [1, -1],
+                [1, 0],
+            ];
+            let poles: Vec<[f64; 3]> = q
+                .iter()
+                .map(|q| {
+                    [0, 1, 2].map(|k| c[k] + r * (f64::from(q[0]) * x[k] + f64::from(q[1]) * y[k]))
+                })
+                .collect();
+            serde_json::json!({"ctype": "nurbs", "degree": 2, "poles": poles,
+                "weights": [1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+                "knots": [0., 0., 1., 1., 2., 2., 3., 3., 4., 4.]})
+        };
+        let z = [0., 0., 1.];
+        let recipe = |at: [f64; 2]| {
+            serde_json::json!({"kind": "sweep1_closed_approx", "version": 1,
+                "rail": ring([0.; 3], [1., 0., 0.], [0., 1., 0.], 10.),
+                "sections": [ring([10., 0., 0.], [1., 0., 0.], z, 1.),
+                    ring([-10., 0., 0.], [-1., 0., 0.], z, 1.)],
+                "parameters": at, "tolerance": 1e-6})
+            .to_string()
+        };
+        let bytes = replayed(&recipe([0.0, 2.0]));
+        let points: Vec<[f64; 3]> = (0..60)
+            .map(|k| {
+                let (sa, ca) = (f64::from(k) * 0.21).dsin_cos();
+                let (sb, cb) = (f64::from(k) * 1.3).dsin_cos();
+                [(10.0 + cb) * ca, (10.0 + cb) * sa, sb]
+            })
+            .collect();
+        let d = distances(&bytes, &points);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+        assert_eq!(part_distances(&bytes, 0, &points[..1]).0, 1);
+        let refused = crate::recipe::replay_recipe(recipe([1.0, 1.0]).as_bytes(), 0).unwrap_err();
+        assert!(refused.detail.contains("same place"), "{}", refused.detail);
+        let mut mixed: serde_json::Value = serde_json::from_str(&recipe([0.0, 2.0])).unwrap();
+        mixed["sections"][1] =
+            serde_json::json!({"ctype": "line", "a": [-11, 0, 0], "b": [-9, 0, 0]});
+        let refused = crate::recipe::replay_recipe(mixed.to_string().as_bytes(), 0).unwrap_err();
+        assert!(
+            refused.detail.contains("all open or all closed"),
+            "{}",
+            refused.detail
+        );
+    }
+
     #[test]
     fn distances_are_exact_to_curved_surfaces_and_parts() {
         let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);

@@ -97,8 +97,8 @@ impl App {
         self.points_removed(NAME)
     }
 
-    /// Delete (or Backspace) with control points picked (owner bug 2026-12-31): MEASURED
-    /// vendor/rhino-help removecontrolpoint.htm "You can also select an existing control
+    /// Delete (or Backspace) with control points picked (defect 2026-12-31): MEASURED
+    /// reference help removecontrolpoint.htm "You can also select an existing control
     /// points and press Delete" and pointson.htm "they can be selected and deleted".
     /// Only the picked points go, the curve is rebuilt without them as ONE Undo step;
     /// the owning curve is never deleted. Non-curves are refused by name.

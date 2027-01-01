@@ -26,9 +26,11 @@ pub(super) struct DraftAngle {
     typed: Option<P3>,
     /// The direction in use (set when the analysis is applied).
     direction: P3,
-    ids: Vec<hd::Id>,
+    pub(super) ids: Vec<hd::Id>,
     /// The document revision the shapes were read at (None: read them again).
-    stamp: Option<u64>,
+    pub(super) stamp: Option<u64>,
+    /// EMap (#1820) is shown on `ids` in place of the draft angle (one analysis at a time).
+    pub(super) emap: bool,
 }
 
 impl Default for DraftAngle {
@@ -40,6 +42,7 @@ impl Default for DraftAngle {
             direction: [0.0, 0.0, 1.0],
             ids: Vec::new(),
             stamp: None,
+            emap: false,
         }
     }
 }
@@ -57,7 +60,7 @@ fn vector(v: P3) -> String {
 impl DraftAngle {
     /// Whether colours are shown.
     pub(super) fn on(&self) -> bool {
-        !self.ids.is_empty()
+        !self.ids.is_empty() && !self.emap
     }
 }
 
@@ -148,6 +151,11 @@ impl App {
             }
             added.push(id);
         }
+        // OURS: one analysis at a time; the draft angle replaces EMap's colours.
+        if self.draft_angle.emap {
+            self.draft_angle.emap = false;
+            self.draft_angle.ids.clear();
+        }
         for id in added {
             if !self.draft_angle.ids.contains(&id) {
                 self.draft_angle.ids.push(id);
@@ -187,6 +195,11 @@ impl App {
         } else {
             "DraftAngleAnalysisOff: no draft angle analysis is on"
         };
+        if self.draft_angle.emap {
+            // EMap's colours stay.
+            self.hud.cmd.message(msg);
+            return Changed::default();
+        }
         self.draft_angle.ids.clear();
         self.draft_angle.stamp = None;
         self.draft_angle_refresh();
@@ -224,6 +237,7 @@ impl App {
             min: self.draft_angle.min,
             max: self.draft_angle.max,
             objects,
+            emap: self.draft_angle.emap,
         }));
         self.draft_angle.stamp = Some(revision);
     }

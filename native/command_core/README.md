@@ -573,9 +573,9 @@ no input returns `NC_UNSUPPORTED` and the host has no second path.
 | curves, then a distance or point | `Effect EXTRUDE_CRV` (19): names = the curves; points = `{{signed distance, flags, 0}, unit direction}` |
 | `Direction` | two point steps; the axis is their direction. Coinciding points end the command by name |
 | `SetBasePoint` | one point step; a picked distance is measured from it, not from the curve's start |
-| `ToBoundary`, `_ToBoundary=_Yes` / `=No` | the last step selects the boundary object: the last effect name, with `NC_EXTRUDE_TO_BOUNDARY` and distance 0. `No` returns to the distance |
+| `ToBoundary`, `_ToBoundary=_Yes` / `=No` | the last step selects the boundary object: the last effect name, with `NC_EXTRUDE_TO_BOUNDARY` and distance 0 (and `NC_EXTRUDE_DIRECTION` when a `Direction` was picked). `No` returns to the distance |
 | a mode before the curves, or while another mode's point is asked | refused by name, still prompting |
-| `ToBoundary` with `BothSides`, or a zero distance | `Cancelled` with the reason; no effect |
+| `ToBoundary` with `BothSides` or `SplitAtTangents`, or a zero distance | `Cancelled` with the reason; no effect |
 | `Output=SubD` (inline or through `Output`) | back to `Surface`, "ExtrudeCrv: Output=SubD is not implemented yet" |
 | Enter at the curve step, nothing selected | "Nothing selected", still prompting |
 | Enter at the distance step | takes the default shown; `<0>` cancels |

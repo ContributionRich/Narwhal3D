@@ -43,6 +43,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "offset",
     "pipe",
     "planar_face",
+    "plane_section",
     "polyhedron",
     "prism",
     "reverse",
@@ -52,6 +53,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "split_isocurve_piece",
     "split_piece",
     "sweep1",
+    "sweep1_closed_approx",
     "sweep1_freeform_approx",
     "sweep1_parallel",
     "thick_surface",
@@ -580,7 +582,12 @@ fn extract_safe_parameters(
             | ("shell", "thickness")
             | ("thick_surface", "distance")
             | (
-                "cap" | "join_exact" | "brep_data" | "sweep1_freeform_approx" | "sweep1_parallel",
+                "cap"
+                | "join_exact"
+                | "brep_data"
+                | "sweep1_closed_approx"
+                | "sweep1_freeform_approx"
+                | "sweep1_parallel",
                 "tolerance",
             )
             | ("face" | "local_move", "index") => {
@@ -589,7 +596,14 @@ fn extract_safe_parameters(
                 }
                 true
             }
-            ("cap" | "join_exact" | "sweep1_freeform_approx" | "sweep1_parallel", "version") => {
+            (
+                "cap"
+                | "join_exact"
+                | "sweep1_closed_approx"
+                | "sweep1_freeform_approx"
+                | "sweep1_parallel",
+                "version",
+            ) => {
                 if let Some(v) = value.as_i64() {
                     params.insert("version".into(), json!(v));
                 }
@@ -597,7 +611,7 @@ fn extract_safe_parameters(
             }
             ("extrusion" | "extrude_to_boundary" | "prism", "dir")
             | ("revolve", "origin" | "axis")
-            | ("sweep1", "binormal")
+            | ("sweep1", "binormal" | "start_point" | "end_point")
             | ("sweep1_parallel", "axis" | "across")
             | ("local_move", "vector") => {
                 if let Some(vec3) = finite_vec3(value) {
@@ -703,13 +717,16 @@ fn extract_safe_parameters(
                 }
                 true
             }
-            ("sweep1_freeform_approx" | "sweep1_parallel", "sections") => {
+            ("sweep1_closed_approx" | "sweep1_freeform_approx" | "sweep1_parallel", "sections") => {
                 if let Some(arr) = value.as_array() {
                     params.insert("section_count".into(), json!(arr.len()));
                 }
                 true
             }
-            ("sweep1_freeform_approx" | "sweep1_parallel", "parameters" | "reverse") => true,
+            (
+                "sweep1_closed_approx" | "sweep1_freeform_approx" | "sweep1_parallel",
+                "parameters" | "reverse",
+            ) => true,
             ("split_isocurve_piece", "u_params") => {
                 if let Some(arr) = value.as_array() {
                     params.insert("u_param_count".into(), json!(arr.len()));
@@ -745,7 +762,14 @@ fn extract_safe_parameters(
             | ("join_exact", "result")
             | ("local_move", "target")
             | ("extrusion" | "revolve", "profile")
-            | ("pipe" | "sweep1" | "sweep1_freeform_approx" | "sweep1_parallel", "rail")
+            | (
+                "pipe"
+                | "sweep1"
+                | "sweep1_closed_approx"
+                | "sweep1_freeform_approx"
+                | "sweep1_parallel",
+                "rail",
+            )
             | ("sweep1", "section")
             | ("sweep1_freeform_approx", "source_provenance")
             | ("split_piece" | "split_isocurve_piece", "signature") => {

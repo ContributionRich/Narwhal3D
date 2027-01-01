@@ -57,6 +57,7 @@ pub(super) enum Kind {
     MergeEdge,
     JoinEdge,
     RebuildEdges,
+    RemoveAllNakedMicroEdges,
     DupFaceBorder,
     UntrimAll,
     UntrimHoles,
@@ -96,6 +97,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeEdge", Kind::MergeEdge),
     ("JoinEdge", Kind::JoinEdge),
     ("RebuildEdges", Kind::RebuildEdges),
+    // RemoveAllNakedMicroEdges (#1913): `micro_edges`.
+    ("RemoveAllNakedMicroEdges", Kind::RemoveAllNakedMicroEdges),
     ("DupFaceBorder", Kind::DupFaceBorder),
     ("UntrimAll", Kind::UntrimAll),
     ("UntrimHoles", Kind::UntrimHoles),
@@ -344,6 +347,8 @@ pub(super) struct Running {
     pub(super) output_input: bool,
     /// UntrimAll: also keep the removed trims as curves.
     pub(super) keep_trims: bool,
+    /// Untrim AllSimilar=Yes: every trim of the picked kind (all holes, or the outer trim).
+    pub(super) all_similar: bool,
     /// UntrimHoles: the longest hole loop removed (0: every hole).
     pub(super) limit: f64,
     /// UnrollSrf: Explode.
@@ -512,6 +517,7 @@ impl App {
             symmetrical: false,
             output_input: true,
             keep_trims: false,
+            all_similar: false,
             limit: 0.0,
             // OURS: UnrollSrf Explode=Yes.
             explode: true,
@@ -568,6 +574,8 @@ impl App {
             Kind::Make2D => return Some(self.make2d_start(r)),
             // NEW (#1557): preselected objects run at once.
             Kind::RebuildEdges => return Some(self.rebuild_edges_start(r)),
+            // NEW (#1913): preselected objects run at once.
+            Kind::RemoveAllNakedMicroEdges => return Some(self.micro_edges_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
             Kind::RemoveEdge | Kind::UnjoinEdge => return Some(self.remove_edge_start(r)),
             Kind::ConnectSrf => r.step = Step::Edges,
@@ -632,11 +640,15 @@ impl App {
                 if r.output_input { "Input" } else { "Current" }
             ),
             Step::Edges if r.kind == Kind::Untrim => format!(
-                "Select edge to untrim ( KeepTrimObjects={}  All=No ):",
-                yn(r.keep_trims)
+                "Select edge to untrim ( KeepTrimObjects={}  AllSimilar={} ):",
+                yn(r.keep_trims),
+                yn(r.all_similar)
             ),
             Step::Objects | Step::Tolerance if r.kind == Kind::RebuildEdges => {
                 self.rebuild_edges_prompt(r.step)
+            }
+            Step::Objects if r.kind == Kind::RemoveAllNakedMicroEdges => {
+                super::micro_edges::PROMPT.into()
             }
             Step::Edges if r.kind == Kind::UntrimBorder => format!(
                 "Select outer boundary edge to untrim ( KeepTrimObjects={} ):",
@@ -1030,6 +1042,9 @@ impl App {
             Step::Objects => {
                 if r.kind == Kind::RebuildEdges {
                     return self.rebuild_edges_input(text);
+                }
+                if r.kind == Kind::RemoveAllNakedMicroEdges {
+                    return self.micro_edges_input(text);
                 }
                 if r.kind.objects_only() {
                     return self.face_edit_input(text);

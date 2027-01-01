@@ -59,7 +59,7 @@ Remaining work includes:
 | Family | Status | Remaining work |
 |---|---|---|
 | Join/explode/close | Partial | Join/JoinCopy support curves and conservative exact Brep sewing with twice-document surface tolerance, mapped source groups and one Undo history. Mesh/SubD and unsafe surface/trim changes refuse; singletons/existing solids stay separate. Broader geometry/compatibility coverage remains incomplete. |
-| Offset | Partial | Corner modes, self-intersection cleanup, caps, loose mode, through-point, output layer, subcurve |
+| Offset | Partial | Corner modes, self-intersection cleanup, caps, loose mode, through-point, output layer |
 | Extend | Partial | Boundary-object, start/end picking, smooth/curvature extension, surface/edge variants |
 | Fillet/chamfer/blend | Partial | Arbitrary picked locations, complex topology, richer continuity and interactive handles |
 | Split/trim/intersect | Partial | Surface/polysurface breadth, overlaps, loops, infinite cutters, exact intersection output |
@@ -74,7 +74,7 @@ Remaining work includes:
 |---|---|---|
 | Planar/edge surfaces | Partial | Wider boundary/topology cases and diagnostics |
 | Loft | Partial | Multiple sections in UI, closed lofts, seams, alignment, style controls, recipes |
-| Sweep | Partial | Multi-section Sweep2, ClosedSweep, Point apexes, ShapeBlending, ChainEdges, UntrimmedMiters (`MaintainHeight` and `RefitRail`/`RefitRails` are implemented) |
+| Sweep | Partial | Multi-section Sweep2 (and with it its ClosedSweep), ShapeBlending, UntrimmedMiters (`MaintainHeight`, `RefitRail`/`RefitRails`, `Point`, `ChainEdges` and Sweep1 `ClosedSweep` are implemented) |
 | Revolve | Partial | Complete angle/output/input options, durable exact recipe |
 | Extrusion | Partial | Remaining output (`Output=SubD`) and tapered smooth-corner (`Corners=Smooth`) options |
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |
@@ -88,7 +88,7 @@ Remaining work includes:
 
 | Family | Status | Remaining work |
 |---|---|---|
-| Analytic primitives | Partial | Remaining construction modes (Pyramid, `FixInnerDimension` of Torus, `WallThickness` of Tube) and editable parameters |
+| Analytic primitives | Partial | Remaining construction modes (Pyramid, `FixInnerDimension` of Torus) and editable parameters |
 | Booleans | Partial | Multi-result transactions, Boolean split, merge-face behavior, history/edit workflows |
 | Shell/cap | Partial | Exact planar Cap preserves analytic/NURBS walls with supervised native admission and verified recipes. Nonplanar filling, general healing and broader B-rep adoption remain unsupported. |
 | Edge fillet/chamfer | Partial | Variable/asymmetric values, chains, setback/corner controls, exact preview and editing |

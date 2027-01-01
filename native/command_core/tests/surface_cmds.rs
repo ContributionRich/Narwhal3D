@@ -445,7 +445,7 @@ fn sweep1_takes_two_to_four_freeform_sections_in_typed_order() {
          supports two to four. Nothing was created."
     );
     let mut five = vec![Input::Text("id1")];
-    five.extend(["a", "b", "c", "d", "e"].map(Input::Text));
+    five.extend(["s1", "s2", "s3", "s4", "s5"].map(Input::Text));
     five.push(Input::Enter);
     let (_, r, m) = run(CommandId::Sweep1, &five);
     assert!(r.is_none());
@@ -623,6 +623,8 @@ fn extrudesrftopoint_alongcrv_and_slab_collect_their_inputs() {
     // Unported modes say so.
     for (id, mode) in [
         (CommandId::ExtrudeSrfToPoint, "ToBoundary"),
+        (CommandId::ExtrudeCrvToPoint, "SplitAtTangents"),
+        (CommandId::ExtrudeCrvTapered, "SplitAtTangents"),
         (CommandId::ExtrudeSrfAlongCrv, "SubCurve"),
         (CommandId::Slab, "Loose"),
     ] {
@@ -986,5 +988,122 @@ fn extrudesrf_to_boundary_asks_for_the_boundary_instead_of_a_distance() {
     assert_eq!(
         reply.message,
         "ExtrudeSrf: SetBasePoint does not apply in ToBoundary mode"
+    );
+}
+
+/// #55: Point takes one cross-section and then the point; the request carries the point.
+#[test]
+fn sweeps_end_in_a_point() {
+    for (id, rails) in [
+        (CommandId::Sweep1, &["a"][..]),
+        (CommandId::Sweep2, &["a", "b"][..]),
+    ] {
+        let name = if rails.len() == 1 { "Sweep1" } else { "Sweep2" };
+        let mut inputs: Vec<Input> = rails.iter().map(|r| Input::Text(r)).collect();
+        // Before there is a cross-section it is refused by name.
+        let (_, r, m) = run(id, &[Input::Text("Point")]);
+        assert!(r.is_none());
+        assert_eq!(
+            m,
+            format!("{name}: select the cross-sections before choosing Point")
+        );
+        inputs.extend([Input::Text("s"), Input::Text("Point")]);
+        let (p, r, _) = run(id, &inputs);
+        assert!(r.is_none());
+        assert!(
+            p.last().unwrap().starts_with("End point of the sweep"),
+            "{p:?}"
+        );
+        inputs.push(Input::Point([1.0, 2.0, 3.0]));
+        let r = run(id, &inputs).1.unwrap();
+        assert_eq!(
+            (r.point, r.sections, r.names.len()),
+            (Some([1.0, 2.0, 3.0]), vec!["s".to_string()], rails.len())
+        );
+        // Without Point the sweep starts at once, as it did.
+        inputs.truncate(rails.len() + 1);
+        inputs.push(Input::Enter);
+        assert_eq!(run(id, &inputs).1.unwrap().point, None);
+    }
+}
+
+/// #55: ClosedSweep is taken once there are two cross-sections, up to 32 of them.
+#[test]
+fn sweep1_closed_sweep_needs_two_sections() {
+    let names: Vec<String> = (1..=33).map(|k| format!("s{k}")).collect();
+    let sweep = |n: usize, then: &[&'static str]| {
+        let mut inputs = vec![Input::Text("a")];
+        inputs.extend(names[..n].iter().map(|s| Input::Text(s)));
+        inputs.extend(then.iter().map(|t| Input::Text(t)));
+        inputs.push(Input::Enter);
+        let (_, r, m) = run(CommandId::Sweep1, &inputs);
+        (r, m)
+    };
+    for n in [2, 5, 32] {
+        let r = sweep(n, &["ClosedSweep"]).0.unwrap();
+        assert!(r.flag(sc::SURFACE_CLOSED_SWEEP));
+        assert_eq!(r.sections, names[..n]);
+    }
+    let (r, m) = sweep(33, &["ClosedSweep"]);
+    assert!(r.is_none() && m.contains("at most 32"), "{m}");
+    // Once more turns it off; with one section it is not taken, and the sweep is a plain one.
+    let r = sweep(2, &["ClosedSweep", "ClosedSweep"]).0.unwrap();
+    assert!(!r.flag(sc::SURFACE_CLOSED_SWEEP));
+    let r = sweep(1, &["ClosedSweep"]).0.unwrap();
+    assert!(!r.flag(sc::SURFACE_CLOSED_SWEEP));
+    // Roadlike has no closed sweep.
+    let (r, m) = sweep(2, &["ClosedSweep", "Roadlike"]);
+    assert!(r.is_none() && m.contains("Roadlike"), "{m}");
+}
+
+/// #55: ChainEdges makes one rail of the edges picked until Enter.
+#[test]
+fn sweeps_take_a_chain_of_edges_for_a_rail() {
+    let edges = [
+        Input::Text("ChainEdges"),
+        Input::Text("o#edge3"),
+        Input::Text("o#edge1"),
+        Input::Enter,
+    ];
+    let mut one = edges.to_vec();
+    one.extend([Input::Text("s"), Input::Enter]);
+    let r = run(CommandId::Sweep1, &one).1.unwrap();
+    assert_eq!(r.names, ["o#edge3|o#edge1"]);
+    assert_eq!(r.sections, ["s"]);
+    // Sweep2, as the first and as the second rail.
+    let mut first = edges.to_vec();
+    first.extend([Input::Text("b"), Input::Text("s"), Input::Enter]);
+    let r = run(CommandId::Sweep2, &first).1.unwrap();
+    assert_eq!(r.names, ["o#edge3|o#edge1", "b"]);
+    let mut second = vec![Input::Text("b")];
+    second.extend(edges);
+    second.extend([Input::Text("s"), Input::Enter]);
+    let r = run(CommandId::Sweep2, &second).1.unwrap();
+    assert_eq!(r.names, ["b", "o#edge3|o#edge1"]);
+    // An edge of the rail is no cross-section, and a whole object is no edge.
+    let mut again = edges.to_vec();
+    again.push(Input::Text("o#edge1"));
+    let (_, r, m) = run(CommandId::Sweep1, &again);
+    assert!(
+        r.is_none() && m.contains("already selected for an earlier prompt"),
+        "{m}"
+    );
+    for (pick, why) in [
+        (Some("o"), "the edges of one surface or solid"),
+        (None, "pick the surface edges of the rail"),
+    ] {
+        let mut inputs = vec![Input::Text("ChainEdges")];
+        inputs.extend(pick.map(Input::Text));
+        inputs.push(Input::Enter);
+        let (_, r, m) = run(CommandId::Sweep1, &inputs);
+        assert!(r.is_none() && m.contains(why), "{m}");
+    }
+    let (_, _, m) = run(
+        CommandId::Sweep1,
+        &[Input::Text("a"), Input::Text("ChainEdges")],
+    );
+    assert_eq!(
+        m,
+        "Sweep1: ChainEdges picks a rail; the rail is already chosen"
     );
 }

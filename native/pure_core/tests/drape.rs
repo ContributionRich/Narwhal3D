@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! DrapePt (#1771): the first meeting of parallel rays with surfaces and meshes.
-use narwhal_pure_core::drape::{first_points, Face, Frame, Grid, Trim};
+//! DrapePt (#1771): the first meeting of parallel rays with surfaces and meshes. Drape
+//! (#1770): the surface through such points.
+use narwhal_pure_core::drape::{drape, first_points, Face, Frame, Grid, Trim};
 use narwhal_pure_core::project_ops::NurbsSurfaceData;
 
 type P3 = [f64; 3];
@@ -273,4 +274,125 @@ fn a_mesh_is_met_on_its_nearest_triangle() {
     assert_eq!(z[..4], [a, b, one, None]);
     assert_eq!(z[4..], [one, one, one, None, one, one, one, None]);
     assert_eq!(got[5], Some([0.5, 0.5, 1.]));
+}
+
+#[test]
+fn a_covering_grid_reaches_every_side_with_even_steps() {
+    // The corners in any order; the steps at most the spacing, and at least three.
+    let g = Grid::covering([5., 1.], [1., 8.], 1.5).unwrap();
+    assert_eq!((g.start, g.count), ([1., 1.], [4, 6]));
+    assert!((g.step[0] - 4. / 3.).abs() < 1e-15 && (g.step[1] - 1.4).abs() < 1e-15);
+    let end = g.at(3, 5);
+    assert!((end[0] - 5.).abs() < 1e-14 && (end[1] - 8.).abs() < 1e-14);
+    // 0.3 / 0.1 is a little less than 3, 0.6 / 0.1 a little less than 6.
+    assert_eq!(
+        Grid::covering([0., 0.], [0.3, 0.6], 0.1).unwrap().count,
+        [4, 7]
+    );
+    assert_eq!(
+        Grid::covering([0., 0.], [1.1, 7.7], 0.11).unwrap().count,
+        [11, 71]
+    );
+    assert_eq!(
+        Grid::covering([0., 0.], [1., 1.], 9.).unwrap().count,
+        [4, 4]
+    );
+    for (b, s) in [([0., 1.], 1.), ([1., 1.], 0.), ([1., f64::NAN], 1.)] {
+        assert!(Grid::covering([0., 0.], b, s).is_none());
+    }
+    let h = g.halved();
+    assert_eq!((h.start, h.count), (g.start, [7, 11]));
+    assert_eq!(h.at(6, 10), g.at(3, 5));
+}
+
+#[test]
+fn a_counted_grid_has_its_counts_and_both_corners() {
+    let g = Grid::counted([1., 5.], [-1.5, 6.], [6, 3]).unwrap();
+    assert_eq!((g.start, g.step, g.count), ([1., 5.], [-0.5, 0.5], [6, 3]));
+    assert_eq!((g.at(5, 2), g.total()), ([-1.5, 6.], 18));
+    for count in [[1, 3], [3, 1], [0, 0]] {
+        assert!(Grid::counted([0., 0.], [1., 1.], count).is_none());
+    }
+    for b in [[0., 1.], [1., 0.], [f64::NAN, 1.], [1., f64::INFINITY]] {
+        assert!(Grid::counted([0., 0.], b, [4, 4]).is_none(), "{b:?}");
+    }
+}
+
+/// What rays that all meet the height field `z` see.
+fn field(frame: Frame, g: &Grid, z: impl Fn(f64, f64) -> f64) -> Vec<Option<P3>> {
+    let h = g.halved();
+    (0..h.total())
+        .map(|k| {
+            let [x, y] = h.at(k % h.count[0], k / h.count[0]);
+            Some(frame.world([x, y, z(x, y)]))
+        })
+        .collect()
+}
+
+/// A cubic depth is met exactly everywhere, in a slanted view too, over a rectangle that is
+/// longer one way than the other.
+#[test]
+fn a_cubic_depth_is_draped_exactly() {
+    let slanted = Frame([[0.6, 0.8, 0.], [0., 0., 1.], [0.8, -0.6, 0.]]);
+    let z = |x: f64, y: f64| 0.2 * x * x * x - x * y * y + 0.5 * y * y * y + x - 3.;
+    for frame in [TOP, slanted] {
+        let g = Grid::covering([-1., 0.], [2., 1.5], 0.4).unwrap();
+        let d = drape(frame, &g, &field(frame, &g, z), 100.).unwrap();
+        assert_eq!(
+            (d.missed, d.surface.degree, d.surface.count),
+            (0, [3, 3], [9, 5])
+        );
+        assert!(d.deviation < 1e-12, "{}", d.deviation);
+        for (u, v) in [(0., 0.), (3., 1.5), (0.123, 1.4), (2.71, 0.05), (1.5, 0.77)] {
+            let p = frame.local(d.surface.point(u, v));
+            let want = [u - 1., v, z(u - 1., v)];
+            assert!(
+                (0..3).all(|k| (p[k] - want[k]).abs() < 1e-12),
+                "{p:?} {want:?}"
+            );
+        }
+    }
+}
+
+/// The surface passes through the points of the grid, and what lies between them is
+/// measured, not hidden.
+#[test]
+fn the_deviation_between_the_points_is_measured() {
+    let g = Grid::covering([0., 0.], [4., 3.], 1.).unwrap();
+    let mut seen = field(TOP, &g, |_, _| 0.);
+    // A spike of 0.75 midway between points, 9 rays a row: place (3, 2) of the halved grid.
+    seen[2 * 9 + 3] = Some([1.5, 1., 0.75]);
+    let d = drape(TOP, &g, &seen, 1.).unwrap();
+    assert!((d.deviation - 0.75).abs() < 1e-12, "{}", d.deviation);
+    assert!(d.surface.poles.iter().all(|p| p[2].abs() < 1e-12));
+    // The same spike on a point: the surface goes there and nothing is missed.
+    let mut seen = field(TOP, &g, |_, _| 0.);
+    seen[2 * 9 + 4] = Some([2., 1., 0.75]);
+    let d = drape(TOP, &g, &seen, 1.).unwrap();
+    assert!((d.surface.point(2., 1.)[2] - 0.75).abs() < 1e-12);
+    assert!(d.surface.point(1., 1.)[2].abs() < 1e-12);
+    assert!(d.deviation > 0.1, "it swings between the points");
+}
+
+#[test]
+fn where_nothing_is_met_the_surface_lies_at_the_floor() {
+    let g = Grid::covering([0., 0.], [3., 3.], 1.).unwrap();
+    let mut seen = vec![None; g.halved().total()];
+    assert!(drape(TOP, &g, &seen, 2.).is_none(), "nothing at all");
+    seen[8] = Some([0.5, 0.5, 4.]);
+    assert!(drape(TOP, &g, &seen, 2.).is_none(), "only between points");
+    // Row 2 of 7 rays: the point (1, 1) at depth 1, and (2, 1) at depth 5, below the floor.
+    seen[2 * 7 + 2] = Some([1., 1., -1.]);
+    seen[2 * 7 + 4] = Some([2., 1., -5.]);
+    let d = drape(TOP, &g, &seen, 2.).unwrap();
+    assert_eq!(d.missed, 15);
+    assert!((d.surface.point(1., 1.)[2] + 1.).abs() < 1e-12);
+    for (u, v) in [(2., 1.), (0., 0.), (3., 3.)] {
+        assert!((d.surface.point(u, v)[2] + 2.).abs() < 1e-12);
+    }
+    // A meeting at the very floor counts.
+    let all = field(TOP, &g, |_, _| 2.);
+    assert_eq!(drape(TOP, &g, &all, 2.).unwrap().missed, 0);
+    assert!(drape(TOP, &g, &all[1..], 2.).is_none(), "a ray too few");
+    assert!(drape(TOP, &g, &all, f64::INFINITY).is_none());
 }

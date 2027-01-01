@@ -58,6 +58,7 @@ impl App {
     pub(super) fn gumball_move_in_background(&mut self, g: GumDrag) -> Result<Changed, GumDrag> {
         use narwhal_host_gumball::Mode as M;
         let plain = g.moved
+            && g.stamps.is_empty()
             && g.extrude.is_none()
             && !matches!(
                 g.drag.mode,

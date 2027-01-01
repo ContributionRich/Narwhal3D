@@ -19,6 +19,7 @@ pub mod edge_continuity;
 pub mod face_edit;
 pub mod inside_solid;
 pub mod join_edges;
+pub mod kernel_cmds;
 pub mod merge_edges;
 pub mod polyhedron_edit;
 pub mod rebuild_edges;

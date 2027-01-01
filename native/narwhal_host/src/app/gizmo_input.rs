@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The axis orientation gizmo in every visible PERSPECTIVE pane (see
-//! `crate::view_gizmo`); parallel panes (Top, Front, Right, ...) have none, and a pane
-//! that changes projection follows at the next sync. On by default; `ViewGizmo`, the
-//! View-options item and Options > View > Viewports turn it on or off, saved as the
-//! `view_gizmo` preference.
+//! `crate::view_gizmo`); parallel panes (Top, Front, Right, ...) have none by
+//! default, and a pane that changes projection follows at the next sync. On by
+//! default; `ViewGizmo`, the View-options item and Options > View > Viewports
+//! turn it on or off, saved as the `view_gizmo` preference. OURS #1617: the
+//! opt-in `view_gizmo_all_panes` preference (Options > View > Viewports "Axis
+//! gizmo in parallel views too", off by default) also shows it in parallel
+//! panes, so an orthogonal pane can turn between Top/Front/Right. Changing a
+//! pane's projection stays the PERSP/ORTHO chip's and the pane menus' job
+//! (`pane_controls`, the title menu's Set View), never the gizmo's.
 //!
 //! * A press on a gizmo makes its pane active and grabs it; nothing is picked or
 //!   placed underneath.
-//! * Released within the click slop on an axis end-point, the pane turns to look along
-//!   that axis and stays a perspective view (target, distance, CPlane and name kept).
-//!   Clicking the end-point of the view the pane already looks
-//!   along turns it to the opposite side (ui_core `target_quat`).
-//! * Dragged past the slop, the pane's camera orbits (ui_core `orbit_drag`); only its
-//!   rotation changes.
+//! * Released within the click slop on an axis end-point, the pane turns to look
+//!   along that axis and keeps its projection: a perspective pane stays a
+//!   perspective view, an opt-in parallel pane stays parallel (target, distance,
+//!   CPlane, name and selection kept). Clicking the end-point of the axis the
+//!   pane already looks along turns it to the opposite side (ui_core
+//!   `target_quat`).
+//! * Dragged past the slop, the pane's camera orbits (ui_core `orbit_drag`); only
+//!   its rotation changes (projection, CPlane and grid untouched).
 //!
 //! The press runs through `press_with`, which settles the view history first, so each
 //! snap or whole drag is exactly one UndoView entry, like every other view change.
@@ -32,8 +39,10 @@ impl App {
             .scene
             .visible_views()
             .into_iter()
-            // Only perspective panes show it; a pane that changes projection follows.
-            .filter(|&k| !self.scene.views[k].camera.parallel)
+            // Perspective panes by default; parallel panes only with the opt-in
+            // `view_gizmo_all_panes` preference (#1617). A pane that changes
+            // projection follows at the next sync either way.
+            .filter(|&k| !self.scene.views[k].camera.parallel || self.hud.view_gizmo_all_panes)
             .filter_map(|k| {
                 let mut g = Gizmo::new(
                     &self.scene.views[k].camera,
@@ -52,6 +61,18 @@ impl App {
         self.hud.view_gizmo_enabled = on;
         if let Some(path) = self.prefs_path.clone() {
             if let Err(e) = crate::prefs::save_key(&path, "view_gizmo", on.into()) {
+                self.hud.cmd.message(format!("ViewGizmo: {e}"));
+            }
+        }
+        self.sync_view_gizmos();
+    }
+
+    /// OURS (#1617): the opt-in scope -- also show the gizmo in parallel panes
+    /// (the Options check box). Off (the default) is perspective panes only.
+    pub(super) fn set_view_gizmo_all_panes(&mut self, on: bool) {
+        self.hud.view_gizmo_all_panes = on;
+        if let Some(path) = self.prefs_path.clone() {
+            if let Err(e) = crate::prefs::save_key(&path, "view_gizmo_all_panes", on.into()) {
                 self.hud.cmd.message(format!("ViewGizmo: {e}"));
             }
         }
@@ -128,9 +149,17 @@ impl App {
         let Some(axis) = grab.axis else {
             return Some(Changed::default());
         };
+        if self.view_locked(grab.pane) {
+            return Some(Changed {
+                redraw: true,
+                ..Default::default()
+            });
+        }
         let view = self.scene.views.get_mut(grab.pane)?;
-        // The pane stays a perspective view looking along the axis (the gizmo shows
-        // only in perspective panes); its CPlane and name stay.
+        // The pane turns to look along the axis and keeps its projection, its
+        // CPlane and its name (#1617 review: changing projection belongs to the
+        // chip and the pane menus, never the gizmo). Target, distance and
+        // selection are kept.
         let q = core::target_quat(axis, view.camera.rotation)?;
         view.camera.rotation = q;
         self.sync();
@@ -144,7 +173,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app, typed};
+    use super::super::tests::{app, four_views, typed};
     use crate::camera;
     use narwhal_ui_core::view_gizmo::GizmoAxis;
 
@@ -233,9 +262,10 @@ mod tests {
         assert!(b.hud.dialog.is_none());
         assert!(b.hud.view_gizmo_enabled);
         assert_eq!(saved(&prefs), Some(true));
-        assert!(
-            !b.hud.view_gizmos.is_empty(),
-            "shown again in the perspective pane"
+        assert_eq!(
+            b.hud.view_gizmos.len(),
+            b.scene.visible_views().len(),
+            "shown again in the (perspective) pane"
         );
         // Cancel changes nothing.
         typed(&mut b, "Options\n");
@@ -247,6 +277,68 @@ mod tests {
         typed(&mut b, "\u{1b}");
         assert!(b.hud.view_gizmo_enabled);
         assert_eq!(saved(&prefs), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1617 review policy: by default only perspective panes have a gizmo; the
+    /// opt-in `view_gizmo_all_panes` preference adds parallel panes, and a click
+    /// there still never changes the pane's projection, name or CPlane.
+    #[test]
+    fn parallel_panes_have_no_gizmo_by_default_but_do_with_the_opt_in() {
+        let mut a = four_views();
+        typed(&mut a, "ViewGizmo\n");
+        a.sync();
+        assert!(!a.hud.view_gizmo_all_panes, "opt-in off by default");
+        let panes: Vec<usize> = a.hud.view_gizmos.iter().map(|(p, _)| *p).collect();
+        assert_eq!(panes, [1], "default: the Perspective pane only");
+        a.set_view_gizmo_all_panes(true);
+        let panes: Vec<usize> = a.hud.view_gizmos.iter().map(|(p, _)| *p).collect();
+        assert_eq!(panes, [0, 1, 2, 3], "opt-in: every visible pane");
+        // A click in the parallel Top pane turns it along the axis but keeps it
+        // parallel, named Top, on its CPlane (projection is the chip's job).
+        let k = 0;
+        let before = a.scene.views[k].camera;
+        let (x, y) = a
+            .hud
+            .view_gizmos
+            .iter()
+            .find(|(p, _)| *p == k)
+            .unwrap()
+            .1
+            .endpoint(GizmoAxis::NegY)
+            .unwrap();
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let c = a.scene.views[k].camera;
+        assert!(c.parallel, "the gizmo click keeps the projection");
+        assert_eq!(a.scene.views[k].name, "Top");
+        assert_eq!(c.cplane, before.cplane);
+        assert_ne!(c.rotation, before.rotation, "the pane turned");
+        let back = camera::rotate(c.rotation, [0.0, 0.0, 1.0]);
+        assert!((back[1] + 1.0).abs() < 1e-9, "{back:?}");
+        // Back off: parallel panes lose their gizmo again at the next sync.
+        a.set_view_gizmo_all_panes(false);
+        assert!(a.hud.view_gizmos.iter().all(|(p, _)| *p != k));
+    }
+
+    /// The opt-in preference: off when absent, saved by the setter, read back at
+    /// start (a restart keeps it) without disturbing other keys.
+    #[test]
+    fn the_all_panes_opt_in_defaults_off_persists_and_restarts_on() {
+        let dir = std::env::temp_dir().join(format!("nw-gizmo-all-pref-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, r#"{"theme":"dark"}"#).unwrap();
+        assert!(!crate::prefs::view_gizmo_all_panes(&prefs));
+        let mut a = app();
+        a.load_prefs(prefs.clone());
+        assert!(!a.hud.view_gizmo_all_panes);
+        a.set_view_gizmo_all_panes(true);
+        assert!(crate::prefs::view_gizmo_all_panes(&prefs));
+        assert!(std::fs::read_to_string(&prefs).unwrap().contains("dark"));
+        let mut b = app();
+        b.load_prefs(prefs.clone());
+        assert!(b.hud.view_gizmo_all_panes, "a restart keeps the opt-in");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

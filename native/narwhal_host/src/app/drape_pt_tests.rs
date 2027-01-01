@@ -64,10 +64,13 @@ fn a_3x3_grid_over_a_box_top_adds_9_points_at_the_top_height() {
     let before = steps(&a);
     typed(&mut a, "DrapePt\n");
     let ask = a.curve_tool_prompt().unwrap();
-    assert_eq!(ask, "First corner of point grid ( Spacing=1 ):");
+    assert_eq!(
+        ask,
+        "First corner of point grid ( AutoSpacing=Yes  Spacing=1 ):"
+    );
     typed(&mut a, "0,0,0\n");
     let ask = a.curve_tool_prompt().unwrap();
-    assert_eq!(ask, "Opposite corner ( Spacing=1 ):");
+    assert_eq!(ask, "Opposite corner ( AutoSpacing=Yes  Spacing=1 ):");
     typed(&mut a, "2,2,0\n");
     assert_eq!(said(&a), "DrapePt: 9 points added");
     let want: Vec<P3> = (0..9)
@@ -77,6 +80,27 @@ fn a_3x3_grid_over_a_box_top_adds_9_points_at_the_top_height() {
     assert_eq!(steps(&a), before + 1);
     typed(&mut a, "Undo\n");
     assert_eq!((points(&a).len(), a.scene.doc.objects.len()), (0, 1));
+}
+
+/// AutoSpacing=No: U points along the view's right and V along its up, from corner to
+/// corner whichever way the second one is, whatever Spacing was.
+#[test]
+fn the_counts_set_the_grid_without_auto_spacing() {
+    let mut a = top(BOX);
+    typed(&mut a, "DrapePt\nSpacing=0.1\nAutoSpacing=No\n");
+    let ask = a.curve_tool_prompt().unwrap();
+    assert_eq!(
+        ask,
+        "First corner of point grid ( AutoSpacing=No  U=10  V=10 ):"
+    );
+    typed(&mut a, "U=5\nV=3\n2,0,0\n0,1,0\n");
+    assert_eq!(said(&a), "DrapePt: 15 points added");
+    let want: Vec<P3> = (0..15)
+        .map(|k| [2.0 - 0.5 * (k % 5) as f64, 0.5 * (k / 5) as f64, 3.0])
+        .collect();
+    assert_eq!(points(&a), want);
+    typed(&mut a, "Undo\nDrapePt\nAutoSpacing=No\n0,0,0\n2,2,0\n");
+    assert_eq!(points(&a).len(), 100, "{}", said(&a));
 }
 
 /// The issue's second test: rays outside every object add no points, and a run with none
@@ -210,8 +234,24 @@ fn what_cannot_be_done_is_said_and_asked_again() {
     typed(&mut a, "what\n");
     assert_eq!(said(&a), "Unknown answer \"what\"");
     assert_eq!((points(&a).len(), steps(&a)), (0, before));
+    for (bad, say) in [
+        ("v=5", "U and V are for AutoSpacing=No"),
+        ("AutoSpacing=7", "AutoSpacing is Yes or No"),
+        ("AutoSpacing=No\nU=1", "U is a whole number from 2 to 10000"),
+        ("V=-2", "V is a whole number from 2 to 10000"),
+        ("Spacing=2", "Spacing is for AutoSpacing=Yes"),
+        ("7", "Type the counts as U=10 and V=10"),
+        (
+            "U=101\nV=100\n2,2,0",
+            "DrapePt: more than 10000 points; use smaller U and V",
+        ),
+    ] {
+        typed(&mut a, &format!("{bad}\n"));
+        assert_eq!(said(&a), say, "{bad}");
+    }
+    assert_eq!((points(&a).len(), steps(&a)), (0, before));
     // The first corner still stands; a number alone is the spacing.
-    typed(&mut a, "2\n2,2,0\n");
+    typed(&mut a, "AutoSpacing\n2\n2,2,0\n");
     assert_eq!(points(&a).len(), 4, "{}", said(&a));
     // Esc and Enter leave the document as it is.
     typed(&mut a, "DrapePt\n0,0,0\n\u{1b}");
@@ -357,5 +397,5 @@ fn drape_pt_is_on_the_menu_and_has_a_help_line() {
     let help = crate::help_lines::HELP
         .iter()
         .find(|(n, _)| *n == "DrapePt");
-    assert!(help.is_some_and(|(_, line)| line.contains("Spacing")));
+    assert!(help.is_some_and(|(_, line)| line.contains("AutoSpacing")));
 }

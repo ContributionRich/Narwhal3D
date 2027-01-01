@@ -122,6 +122,48 @@ pub fn chain(
     (0..curves.len()).filter(|i| member[*i]).collect()
 }
 
+/// Two ways on from one end that differ less than this (in the cosine of the turn) are a fork.
+const FORK: f64 = 1e-3;
+
+/// `seed` and the curves that go on from it one after the other, `seed` first: a path, where
+/// [`chain`] takes every branch. Where several curves go on, the path takes the straightest;
+/// it ends where two are equally straight. The other arguments are those of [`chain`].
+pub fn path(
+    curves: &[Option<Ends>],
+    seed: usize,
+    tolerance: f64,
+    turn: Option<f64>,
+    leave: [bool; 2],
+) -> Vec<usize> {
+    let least = turn.map_or(-1.0, |t| t.dcos() - SAME);
+    let mut found = vec![seed];
+    for first in [1, 0].into_iter().filter(|e| leave[*e]) {
+        let (mut at, mut end) = (seed, first);
+        while let Some(c) = curves.get(at).copied().flatten() {
+            let mut ways: Vec<(f64, usize, usize)> = curves
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != at)
+                .filter_map(|(j, c)| c.map(|c| (j, c)))
+                .flat_map(|(j, other)| [0, 1].map(|e| (j, e, other)))
+                .filter(|(_, e, other)| dist(other.points[*e], c.points[end]) <= tolerance)
+                .map(|(j, e, other)| (-dot(c.out(end), other.out(e)), j, e))
+                .filter(|way| way.0 >= least)
+                .collect();
+            ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let Some(&(straight, j, e)) = ways.first() else {
+                break;
+            };
+            if found.contains(&j) || ways.get(1).is_some_and(|w| straight - w.0 < FORK) {
+                break;
+            }
+            found.push(j);
+            (at, end) = (j, 1 - e);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +314,35 @@ mod tests {
         let c = [line([0., 0.], [1., 0.]), None];
         assert_eq!(chain(&c, 1, TOL, None, BOTH), [1]);
         assert_eq!(chain(&c, 0, TOL, None, BOTH), [0]);
+    }
+
+    #[test]
+    fn a_path_takes_the_straightest_way_and_ends_at_a_fork() {
+        let line = |a: P3, b: P3| Ends::of(&polyline(&[a, b]));
+        let o = [0.0; 3];
+        let curves = [
+            line([-4.0, 0.0, 0.0], o),
+            line(o, [0.0, 0.0, -2.0]),
+            // 45 degrees to the left, drawn toward the first.
+            line([3.0, 3.0, 0.0], o),
+            line([3.0, 3.0, 0.0], [3.0, 3.0, 5.0]),
+            line([3.0, 3.0, 0.0], [3.0, 3.0, -5.0]),
+            None,
+        ];
+        let go = |turn: Option<f64>, leave| path(&curves, 0, 1e-3, turn, leave);
+        // On over the corner, not down; then up and down are equally straight.
+        assert_eq!(go(None, [true; 2]), [0, 2]);
+        assert_eq!(go(None, [true, false]), [0]);
+        assert_eq!(go(Some(0.5), [true; 2]), [0]);
+        assert_eq!(go(Some(0.8), [false, true]), [0, 2]);
+        assert_eq!(path(&curves, 4, 1e-3, None, [true; 2]), [4, 3]);
+        // A curve with no ends is a path of its own.
+        assert_eq!(path(&curves, 5, 1e-3, None, [true; 2]), [5]);
+        // A closed path ends where it began.
+        let corners = [o, [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let square: Vec<_> = (0..4)
+            .map(|k| line(corners[k], corners[(k + 1) % 4]))
+            .collect();
+        assert_eq!(path(&square, 1, 1e-3, None, [true; 2]), [1, 2, 3, 0]);
     }
 }

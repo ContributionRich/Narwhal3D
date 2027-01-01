@@ -344,7 +344,7 @@ fn the_text_on_a_mask_keeps_its_print_width() {
             print_color: None,
         };
         a.scene.wire_styles = std::sync::Arc::new(WireStyles {
-            per_owner: vec![style; 2],
+            per_object: vec![style; 2],
             patterns: Vec::new(),
         });
         let p = picture(&a, Mode::Shaded, cams[0])?;

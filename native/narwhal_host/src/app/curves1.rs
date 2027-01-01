@@ -39,7 +39,10 @@ mod srf_pt_grid;
 pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
-mod points_uv;
+pub(super) mod points_uv;
+// DraftAnglePoint (#1900): a child module, as PointsFromUV.
+#[path = "draft_angle_point.rs"]
+mod draft_angle_point;
 // InterpCrvOnSrf (#1558): a child module, so it shares this module's running-tool state.
 #[path = "interp_on_srf.rs"]
 mod interp_on_srf;
@@ -209,6 +212,9 @@ mod split_kink;
 // DrapePt (#1771): the same.
 #[path = "drape_pt.rs"]
 mod drape_pt;
+// Drape (#1770): the same.
+#[path = "drape.rs"]
+mod drape;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
@@ -241,6 +247,9 @@ mod mesh_on_split;
 // MeshTrim (#1744): the same.
 #[path = "mesh_trim.rs"]
 mod mesh_trim;
+// Radius and Diameter SubCrv (#62): the same.
+#[path = "radius_part.rs"]
+mod radius_part;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -294,6 +303,8 @@ pub(super) enum Kind {
     SwapMeshEdge,
     FillMeshHole,
     SplitMeshEdge,
+    InsertPoint,
+    PatchSingleFace,
     DupMeshHoleBoundary,
     SrfPtGrid,
     SrfControlPtGrid,
@@ -308,6 +319,7 @@ pub(super) enum Kind {
     OffsetMesh,
     Stretch,
     PointsFromUV,
+    DraftAnglePoint,
     Ribbon,
     DevLoft,
     SelChain,
@@ -346,6 +358,7 @@ pub(super) enum Kind {
     Lasso,
     ZoomWindow,
     DrapePt,
+    Drape,
     HatchScale,
     ScaleTextHeight,
     MergeSrf,
@@ -463,6 +476,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("SwapMeshEdge", Kind::SwapMeshEdge),
     ("FillMeshHole", Kind::FillMeshHole),
     ("SplitMeshEdge", Kind::SplitMeshEdge),
+    // InsertPoint (#1789) and PatchSingleFace (#1791): `meshpick::one_face`.
+    ("InsertPoint", Kind::InsertPoint),
+    ("PatchSingleFace", Kind::PatchSingleFace),
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("SrfControlPtGrid", Kind::SrfControlPtGrid),
     ("Weight", Kind::Weight),
@@ -476,6 +492,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("OffsetMesh", Kind::OffsetMesh),
     ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
+    ("DraftAnglePoint", Kind::DraftAnglePoint),
     ("Ribbon", Kind::Ribbon),
     ("RibbonOffset", Kind::RibbonOffset),
     ("DevLoft", Kind::DevLoft),
@@ -493,6 +510,8 @@ const NAMES: &[(&str, Kind)] = &[
         Kind::ExtractNonManifoldMeshEdges,
     ),
     ("AlignVertices", Kind::AlignVertices),
+    // #1847: another name of AlignVertices.
+    ("AlignMeshVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TextObject", Kind::TextObject),
     ("RepairMesh", Kind::RepairMesh),
@@ -519,6 +538,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Lasso", Kind::Lasso),
     ("ZoomWindow", Kind::ZoomWindow),
     ("DrapePt", Kind::DrapePt),
+    ("Drape", Kind::Drape),
     ("HatchScale", Kind::HatchScale),
     ("ScaleTextHeight", Kind::ScaleTextHeight),
     ("MergeSrf", Kind::MergeSrf),
@@ -639,6 +659,8 @@ pub(super) struct Running {
     /// `Mark<primary>`, and `Units`.
     select_curve: bool,
     limit: Option<hd::Id>,
+    /// Radius / Diameter: `SubCrv`.
+    part: radius_part::Session,
     mark: bool,
     units: &'static str,
     /// Radius / Diameter: a bare `Units` (a clicked option) asks for the unit next.
@@ -705,6 +727,8 @@ pub(super) struct Running {
     remove_line: remove_line::Session,
     /// PointsFromUV's surface, options and points.
     points_uv: points_uv::Session,
+    /// DraftAnglePoint's options.
+    draft_pt: draft_angle_point::Session,
     /// InterpCrvOnSrf's surface and points.
     interp_srf: interp_on_srf::Session,
     /// ExtendCrvOnSrf's option and curves.
@@ -729,6 +753,8 @@ pub(super) struct Running {
     select_region: select_region::Session,
     /// The first corner and the spacing of DrapePt.
     drape_pt: drape_pt::Session,
+    /// The corners and options of Drape.
+    drape: drape::Session,
     chain: super::sel_chain::Options,
     /// SplitKink's AngleTolerance.
     split_kink: split_kink::Session,
@@ -1289,6 +1315,7 @@ impl Kind {
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
+            Kind::DraftAnglePoint => r.draft_pt.options(),
             Kind::DevLoft => r.dev_loft.options(),
             Kind::InterpCrvOnSrf => r.interp_srf.options(),
             Kind::ExtendCrvOnSrf => r.ecos.options(),
@@ -1308,6 +1335,7 @@ impl Kind {
             Kind::PointGrid => r.point_grid.options(),
             k if k.is_region() => r.select_region.options(k),
             Kind::DrapePt => r.drape_pt.options(),
+            Kind::Drape => r.drape.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -1394,6 +1422,7 @@ impl Kind {
             ],
             // MEASURED commands/curvature.htm: the one option MarkCurvature.
             Kind::CurvatureCircle => vec![format!("MarkCurvature={}", yn(r.mark))],
+            Kind::Radius | Kind::Diameter if r.part.asking() => Vec::new(),
             Kind::Radius | Kind::Diameter => vec![
                 "SelectCurve".into(),
                 format!("Mark{}={}", self.name(), yn(r.mark)),
@@ -1531,6 +1560,7 @@ impl Kind {
             Kind::DrapePt => r.drape_pt.prompt(),
             Kind::ScaleTextHeight if r.set.is_empty() => "Select text to scale:",
             Kind::ScaleTextHeight => "Scale factor:",
+            Kind::Drape => r.drape.prompt(),
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             // NEW (OURS prompts, #1213).
@@ -1624,6 +1654,7 @@ impl Kind {
             Kind::Connect => r.connect.prompt(),
             Kind::Smash => "Select surfaces to smash. Press Enter when done:",
             Kind::GCon => r.gcon.prompt(),
+            Kind::Radius | Kind::Diameter if r.part.asking() => r.part.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             // OURS: the prompt wording (MEASURED steps: select a curve, then pick).
             Kind::CurvatureCircle if r.limit.is_none() => "Select curve for curvature evaluation:",
@@ -1695,6 +1726,8 @@ impl Kind {
             | Kind::SwapMeshEdge
             | Kind::FillMeshHole
             | Kind::SplitMeshEdge
+            | Kind::InsertPoint
+            | Kind::PatchSingleFace
             | Kind::DeleteFaces
             | Kind::DeleteMeshFaces
             | Kind::ExtractConnectedMeshFaces
@@ -1717,6 +1750,7 @@ impl Kind {
             | Kind::OffsetMultiple
             | Kind::MoveUVN
             | Kind::PointsFromUV
+            | Kind::DraftAnglePoint
             | Kind::InterpCrvOnSrf
             | Kind::ExtendCrvOnSrf
             | Kind::MeshTorus
@@ -1747,6 +1781,8 @@ impl Kind {
                 | Kind::SwapMeshEdge
                 | Kind::FillMeshHole
                 | Kind::SplitMeshEdge
+                | Kind::InsertPoint
+                | Kind::PatchSingleFace
                 | Kind::DeleteFaces
                 | Kind::DeleteMeshFaces
                 | Kind::ExtractConnectedMeshFaces
@@ -1866,6 +1902,7 @@ impl Kind {
                 | Kind::SelVolumeSphere
                 | Kind::ZoomTarget
                 | Kind::DrapePt
+                | Kind::Drape
         ) || self.is_region()
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
@@ -1901,13 +1938,15 @@ impl Kind {
                 && !r.mx.ids.is_empty())
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
+            || (self == Kind::DraftAnglePoint && r.first.is_some())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
             || (self == Kind::PolylineOnMesh && r.on_mesh.chosen())
             || (self == Kind::PointCloud && r.point_cloud.wants_points())
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
             || (self == Kind::CSec && r.csec.wants_points())
             || (matches!(self, Kind::Radius | Kind::Diameter)
-                && (!r.select_curve || r.limit.is_some()))
+                && !r.part.wants_curve()
+                && (!r.select_curve || r.limit.is_some() || r.part.wants_point()))
             || (self == Kind::CurvatureCircle && r.limit.is_some())
     }
 }
@@ -1991,6 +2030,7 @@ impl App {
             symmetrical: false,
             select_curve: false,
             limit: None,
+            part: radius_part::Session::default(),
             mark: false,
             units: "ModelUnits",
             units_ask: false,
@@ -2045,6 +2085,7 @@ impl App {
             moved: Default::default(),
             remove_line: Default::default(),
             points_uv: Default::default(),
+            draft_pt: Default::default(),
             interp_srf: Default::default(),
             ecos: Default::default(),
             mesh_torus: Default::default(),
@@ -2054,6 +2095,7 @@ impl App {
             point_grid: Default::default(),
             select_region: Default::default(),
             drape_pt: Default::default(),
+            drape: Default::default(),
             dev_loft: Default::default(),
             ribbon: Default::default(),
             chain: Default::default(),
@@ -2201,6 +2243,10 @@ impl App {
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.points_uv_objects(&ids));
+            }
+            Kind::DraftAnglePoint if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.draft_pt_objects(&ids));
             }
             Kind::InterpCrvOnSrf if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2448,6 +2494,7 @@ impl App {
             }
             Some(r) if r.kind.is_region() => r.select_region.wires(r.kind, cursor),
             Some(r) if r.kind == Kind::DrapePt => r.drape_pt.wires(self.scene.camera(), cursor),
+            Some(r) if r.kind == Kind::Drape => r.drape.wires(self.scene.camera(), cursor),
             Some(r) if r.kind == Kind::ExtendSrf => r.first.map_or_else(Vec::new, |id| {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
@@ -2514,6 +2561,10 @@ impl App {
         if r.kind == Kind::PointsFromUV {
             let ask = r.points_uv.prompt(r.first.is_some());
             return Some(prompt(&ask, &r.kind.options(r)));
+        }
+        if r.kind == Kind::DraftAnglePoint {
+            let ask = draft_angle_point::Session::prompt(r.first.is_some());
+            return Some(prompt(ask, &r.kind.options(r)));
         }
         if r.kind == Kind::InterpCrvOnSrf {
             return Some(prompt(r.interp_srf.base_prompt(), &r.kind.options(r)));
@@ -2638,6 +2689,9 @@ impl App {
         }
         if r.kind == Kind::PointsFromUV {
             return self.points_uv_click(x, y);
+        }
+        if r.kind == Kind::DraftAnglePoint {
+            return self.draft_pt_click(x, y);
         }
         if r.kind == Kind::InterpCrvOnSrf {
             return self.interp_srf_click(x, y);
@@ -2800,6 +2854,7 @@ impl App {
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
             || (r.kind == Kind::SoftMove && r.first.is_none())
             || (r.kind == Kind::EndBulge && r.first.is_none())
+            || r.part.wants_curve()
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -2820,6 +2875,10 @@ impl App {
             Kind::PointsFromUV => {
                 let id = r.first.expect("polysurface chosen");
                 self.points_uv_place(id, q)
+            }
+            Kind::DraftAnglePoint => {
+                let id = r.first.expect("surface chosen");
+                self.draft_pt_solve(id, q)
             }
             Kind::InterpCrvOnSrf => self.interp_srf_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
@@ -2844,6 +2903,7 @@ impl App {
             Kind::ZoomTarget => self.zoom_target_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::DrapePt => self.drape_pt_point(q),
+            Kind::Drape => self.drape_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -2956,6 +3016,7 @@ impl App {
                     Err(e) => self.curve_tool_end(e, false),
                 }
             }
+            Kind::Radius | Kind::Diameter if r.part.asking() => self.radius_part_point(q),
             Kind::Radius | Kind::Diameter | Kind::CurvatureCircle => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
             Kind::SrfSeam => self.srf_seam_at(q),
@@ -3107,6 +3168,7 @@ impl App {
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
             Kind::PointsFromUV => self.points_uv_objects(&ids),
+            Kind::DraftAnglePoint => self.draft_pt_objects(&ids),
             Kind::InterpCrvOnSrf => self.interp_srf_objects(&ids),
             Kind::ExtendCrvOnSrf => self.ecos_objects(&ids),
             Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
@@ -3137,10 +3199,31 @@ impl App {
                 self.crv_tool = None;
                 self.match_curve_direction(reference, &ids)
             }
+            // A surface runs the surface curvature tool (MEASURED curvature help: "Select
+            // a surface... two half-circles display... Maximum and Minimum principal
+            // curvature, Gaussian curvature, Mean curvature"), MarkCurvature carried.
+            Kind::Radius | Kind::Diameter if r.part.asking() => self.radius_part_curve(&ids),
             Kind::CurvatureCircle if not_curve => {
-                let m = "CurvatureCircle: surface curvature circles are not implemented yet; \
-                         select a curve";
-                self.curve_tool_say(m.into(), false)
+                let mark = r.mark;
+                self.crv_tool = None;
+                let id = ids[0];
+                self.scene.selected = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .position(|o| o.id == id.0)
+                    .map(|k| vec![k as u32])
+                    .unwrap_or_default();
+                self.sync();
+                let mut c = self.run_name("Curvature");
+                if mark {
+                    let o = self.prompt_option_clicked("MarkCurvature=Yes");
+                    c.redraw |= o.redraw;
+                    c.geometry |= o.geometry;
+                    c.upload |= o.upload;
+                }
+                c
             }
             Kind::Radius | Kind::Diameter | Kind::CurvatureCircle => {
                 r.limit = Some(ids[0]);
@@ -3361,6 +3444,9 @@ impl App {
         if kind == Kind::DrapePt {
             return self.drape_pt_input(&text);
         }
+        if kind == Kind::Drape {
+            return self.drape_input(&text);
+        }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
             let session = r.extend_srf;
             return self.extend_srf_length(id, session, &text);
@@ -3496,6 +3582,13 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::DraftAnglePoint, _) => {
+                if let Err(e) = r.draft_pt.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
             (Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB, _) => {
                 self.mesh_convert_option(opt, value)
@@ -3578,6 +3671,7 @@ impl App {
             }
             (k, _) if k.is_region() => self.select_region_option(opt, value),
             (Kind::DrapePt, _) => self.drape_pt_option(opt, value),
+            (Kind::Drape, _) => self.drape_option(opt, value),
             (Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self
@@ -3771,6 +3865,16 @@ impl App {
                     return self.curve_tool_say(m, false);
                 }
                 r.select_curve = true;
+                // The whole of the curve that is chosen next, not a part chosen before.
+                r.part = radius_part::Session::default();
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, "SubCrv") => {
+                // The part takes the place of a curve chosen with SelectCurve.
+                r.select_curve = false;
+                r.limit = None;
+                r.part.start();
                 self.ask_curve_tool();
                 quiet()
             }
@@ -5066,7 +5170,9 @@ impl App {
     /// One Radius / Diameter pick (Python `_CurvatureRadiusCmd.execute`).
     fn radius_at(&mut self, q: P3) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
-        let (kind, limit, mark, units) = (r.kind, r.limit, r.mark, r.units);
+        let (kind, mark, units) = (r.kind, r.mark, r.units);
+        let part = r.part.chosen().cloned();
+        let limit = part.as_ref().map(|(id, _)| *id).or(r.limit);
         let cmd = kind.name();
         let candidates: Vec<hd::Id> = match limit {
             Some(id) => vec![id],
@@ -5097,7 +5203,11 @@ impl App {
         // (distance, id, measurement, size, is_curve)
         let mut best: Option<(f64, hd::Id, Measured, f64, bool)> = None;
         for id in candidates {
-            let (d, m, size, is_curve) = match self.geometry_of(id) {
+            let geometry = match &part {
+                Some((_, c)) => Some(Geometry::Curve(c.clone())),
+                None => self.geometry_of(id),
+            };
+            let (d, m, size, is_curve) = match geometry {
                 Some(Geometry::Curve(c)) if nurbs(&c).is_some() => {
                     let n = nurbs(&c).expect("checked");
                     let hit = narwhal_pure_core::nearest::search(&n, q, is_closed(&c));
@@ -5157,10 +5267,17 @@ impl App {
         let name = self.label_of(id);
         if d > (0.05 * size).max(1e-9) {
             return self.curve_tool_say(
-                format!(
-                    "{cmd}: that point is not on a curve or surface (nearest is {name}, {} away)",
-                    num(d)
-                ),
+                if part.is_some() {
+                    format!(
+                        "{cmd}: that point is not on the chosen part of {name} ({} away)",
+                        num(d)
+                    )
+                } else {
+                    format!(
+                        "{cmd}: that point is not on a curve or surface (nearest is {name}, {} away)",
+                        num(d)
+                    )
+                },
                 false,
             );
         }
@@ -6839,7 +6956,7 @@ mod tests {
 
     /// CurvatureCircle (#1849): a circle of radius 7 reports 7; MarkCurvature adds the
     /// point and the exact circle (one Undo step); a line reports an infinite radius and
-    /// adds nothing without MarkCurvature; a surface is refused by name.
+    /// adds nothing without MarkCurvature; a surface runs the surface curvature tool and marks.
     #[test]
     fn curvature_circle_reports_and_marks_the_exact_circle() {
         let mut a = app();
@@ -6885,11 +7002,16 @@ mod tests {
         let plane = a.scene.doc.objects.last().unwrap().id_string();
         a.scene.selected.clear();
         a.sync();
-        typed(&mut a, &format!("CurvatureCircle\n{plane}\n"));
-        assert!(said(
-            &a,
-            "CurvatureCircle: surface curvature circles are not implemented yet; select a curve"
-        ));
+        let n = a.scene.doc.objects.len();
+        typed(
+            &mut a,
+            &format!("CurvatureCircle\nMarkCurvature=Yes\n{plane}\n"),
+        );
+        assert!(a.crv_tool.is_none(), "the surface tool takes over");
+        typed(&mut a, "31,1,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Gaussian") && t.contains("Mean"), "{t}");
+        assert!(a.scene.doc.objects.len() > n, "marked: {t}");
     }
 
     #[test]

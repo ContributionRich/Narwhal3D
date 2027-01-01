@@ -793,6 +793,13 @@ mod window {
                 }
                 self.refocus_until = Some(Instant::now() + std::time::Duration::from_secs(10));
             }
+            if let Some(on) = self.app.window_fullscreen.take() {
+                // Fullscreen (#1865): borderless on the current monitor, or back.
+                if let Some(live) = &self.live {
+                    live.window
+                        .set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                }
+            }
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
                 narwhal_host::app::service_capture(&mut self.app, &live.gpu);
@@ -1276,7 +1283,11 @@ mod window {
         fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
             self.handle(el, id, event);
             // Exit/Close (typed, menu or the close button) once nothing unsaved is lost.
+            // Shut down at once, so nothing finishing after the approval is applied.
             if self.app.exit_approved() {
+                for e in self.app.shutdown() {
+                    eprintln!("narwhal-host: {e}");
+                }
                 el.exit();
             }
         }
@@ -1636,14 +1647,11 @@ mod window {
             focused: false,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
-        // A clean exit: a running Save finished, preferences written, the recovery file
+        // A clean exit through the one shutdown routine (#233): a running Save finished,
+        // work in flight cancelled (bounded wait), preferences written, the recovery file
         // finished (deleted).
-        win.app.drain_save();
-        if let Err(e) = win.app.save_prefs() {
-            eprintln!("narwhal-host: Preferences: {e}");
-        }
-        if let Err(e) = win.app.autosave_finish() {
-            eprintln!("narwhal-host: AutoSave: {e}");
+        for e in win.app.shutdown() {
+            eprintln!("narwhal-host: {e}");
         }
         if let (Some(e), Some(_), None) = (&startup_failed, args.exit_after, &win.error) {
             return Err(e.clone());

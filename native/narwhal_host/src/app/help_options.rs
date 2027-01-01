@@ -62,6 +62,7 @@ impl App {
         let mut dialog =
             narwhal_host_chrome::panels::options_dialog::OptionsDialog::new(minutes, keep, note);
         dialog.gizmo = self.hud.view_gizmo_enabled;
+        dialog.gizmo_all_panes = self.hud.view_gizmo_all_panes;
         dialog.compact = self.hud.chrome_state.compact;
         dialog.labels = self.hud.chrome_state.toolbar_labels;
         self.open_dialog(

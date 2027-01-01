@@ -12,10 +12,10 @@
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts, Provider};
 use narwhal_command_core::engine::{
-    CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
+    CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, SurfaceStep, Transition,
 };
 use narwhal_command_core::evaluate_uv_pt::EvaluateUvPtRequest;
-use narwhal_command_core::protocol::{CPlane, Context, StepKind};
+use narwhal_command_core::protocol::{Arg, CPlane, Context, StepKind};
 
 fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     Effect::Boolean {
@@ -310,6 +310,10 @@ struct Active {
     framed: bool,
     /// The pending effect's sticky `(radius, height)`, remembered once it is applied.
     remember: Option<[f64; 2]>,
+    /// Rotate's centre or Rotate3D's axis ends, remembered once the effect is applied.
+    rotation: Option<Vec<[f64; 3]>>,
+    /// The axis the pending rotation turns about, remembered once it is applied.
+    remember_axis: Option<[[f64; 3]; 2]>,
     id: CommandId,
 }
 
@@ -332,6 +336,8 @@ pub struct Runner {
     /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
     /// (MEASURED `_StickySizeMixin`, per command class for the process).
     sticky: Vec<(CommandId, [f64; 2])>,
+    /// Rotate's and Rotate3D's last axis (UseLastCenter, UseLastAxis).
+    last_axis: Vec<(CommandId, [[f64; 3]; 2])>,
     /// The last acknowledged extrusion distance (ExtrudeCrv, Extrude, ExtrudeSrf): the
     /// next extrusion's Enter default, as command_core's session registry keeps it.
     extrude_distance: f64,
@@ -341,6 +347,8 @@ pub struct Runner {
     tangent: Option<(&'static str, Option<f64>)>,
     /// Line ended at one of its host curve modes (`LINE_HOST_MODES`).
     line_mode: Option<&'static str>,
+    /// Rotate UseLastCenter: the centre of the last applied Rotate.
+    last_center: Option<[f64; 3]>,
 }
 
 impl Default for Runner {
@@ -391,10 +399,12 @@ impl Runner {
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
             sticky: Vec::new(),
+            last_axis: Vec::new(),
             extrude_distance: 0.0,
             options: StickyStore::new(),
             tangent: None,
             line_mode: None,
+            last_center: None,
         }
     }
 
@@ -445,6 +455,13 @@ impl Runner {
             Ok(s) => s.edges.iter().map(|e| e[0] as u64).collect(),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// Sweep1 / Sweep2 ChainEdges collecting a rail: whether only edges without a corner
+    /// follow, and whether the chain goes on from the start and from the end of the edge.
+    pub fn sweep_chain(&self) -> Option<(bool, [bool; 2])> {
+        let session = &self.active.as_ref()?.session;
+        session.sweep_chain()
     }
 
     /// The running command's prompt, or `None` when idle.
@@ -624,6 +641,38 @@ impl Runner {
         if let Some(a) = self.active.as_mut() {
             a.session.set_array_polar_pivot(pivot);
         }
+    }
+
+    /// `Offset SubCrv`'s newest answer, for the app to check (`Session::offset_part_wanted`).
+    pub fn offset_part_wanted(&self) -> Option<narwhal_command_core::offset::PartWanted> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.offset_part_wanted()
+    }
+
+    /// Answers [`Self::offset_part_wanted`]: `None` accepts, a refusal asks again.
+    pub fn answer_offset_part(&mut self, refusal: Option<String>) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_mut() else {
+            return step;
+        };
+        self.request += 1;
+        match a
+            .session
+            .answer_offset_part(self.request, self.revision, refusal)
+        {
+            Ok((session, reply)) => {
+                a.session = session;
+                self.apply(reply, &mut step);
+            }
+            Err(e) => step.messages.push(error_text(e, "SubCrv")),
+        }
+        step
     }
 
     /// Offset's live request at the side prompt (`Session::offset_preview_request`).
@@ -814,6 +863,13 @@ impl Runner {
                 session = s;
             }
         }
+        if let Some(&(_, axis)) = self.last_axis.iter().find(|(c, _)| *c == id) {
+            if let Ok(s) = session.set_last_axis(axis) {
+                session = s;
+            }
+        }
+        // `App::feed_runner` answers the surface steps.
+        session = session.enable_surface_normal();
         self.active = Some(Active {
             name,
             session,
@@ -821,6 +877,8 @@ impl Runner {
             effect: None,
             framed: false,
             remember: None,
+            rotation: None,
+            remember_axis: None,
             id,
         });
         self.apply(reply, &mut step);
@@ -847,6 +905,24 @@ impl Runner {
                     Payload::CreateCircle(..) => a.session.circle_remembers().map(|r| [r, 0.0]),
                     _ => a.session.scale_remembers().map(|f| [f, 0.0]),
                 };
+                a.rotation = match a.id {
+                    CommandId::Rotate | CommandId::Rotate3D => {
+                        let points: Vec<[f64; 3]> = a
+                            .session
+                            .protocol()
+                            .args
+                            .iter()
+                            .filter_map(|x| match x {
+                                Arg::Point(p) => Some(*p),
+                                _ => None,
+                            })
+                            .collect();
+                        let n = if a.id == CommandId::Rotate { 1 } else { 2 };
+                        (points.len() >= n).then(|| points[..n].to_vec())
+                    }
+                    _ => None,
+                };
+                a.remember_axis = a.session.axis_remembers();
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
                     Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
@@ -1078,6 +1154,14 @@ impl Runner {
                     self.sticky.retain(|(c, _)| *c != id);
                     self.sticky.push((id, v));
                 }
+                if let (CommandId::Rotate, Some([c])) = (a.id, a.rotation.as_deref()) {
+                    self.last_center = Some(*c);
+                }
+                if let Some(axis) = a.remember_axis {
+                    let id = a.id;
+                    self.last_axis.retain(|(c, _)| *c != id);
+                    self.last_axis.push((id, axis));
+                }
             }
         }
         let revision = self.revision;
@@ -1157,6 +1241,34 @@ impl Runner {
         (st.role == narwhal_command_core::trim::ROLE_TARGET)
             .then(|| a.session.preview_points().ok()?.last().copied())
             .flatten()
+    }
+
+    /// CrvDeviation's deviation display while it waits for Enter: for each overlap
+    /// interval, the pairs (point on curve A, point on curve B, kind) for the interval
+    /// start and end (`0`), the minimum deviation (`1`, green marks) and the maximum
+    /// deviation (`2`, red marks). Each pair is joined by an indicator line.
+    pub fn deviation_marks(&self) -> Vec<([f64; 3], [f64; 3], u8)> {
+        let Some(st) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.session.crv_deviation_state().ok())
+        else {
+            return Vec::new();
+        };
+        if st.role != narwhal_command_core::crv_deviation::ROLE_SHOWING {
+            return Vec::new();
+        }
+        st.intervals
+            .iter()
+            .flat_map(|iv| {
+                [
+                    (iv.start_a, iv.start_b, 0),
+                    (iv.end_a, iv.end_b, 0),
+                    (iv.min_a, iv.min_b, 1),
+                    (iv.max_a, iv.max_b, 2),
+                ]
+            })
+            .collect()
     }
 
     /// CrvDeviation's next curve to feed as exact data, if it waits for one.
@@ -1263,6 +1375,62 @@ impl Runner {
         step
     }
 
+    /// Rotate UseLastCenter / Rotate3D UseLastAxis typed at the centre or axis prompt:
+    /// the remembered points to feed instead. The engine decides whether the option
+    /// answers this prompt (probed on a copy of the session, which stays unchanged).
+    fn use_last_rotation(&self, input: &Input) -> Option<Vec<[f64; 3]>> {
+        let a = self.active.as_ref()?;
+        let (Input::Text(_) | Input::TextWithCursor(..)) = input else {
+            return None;
+        };
+        let (points, no_history) = match a.id {
+            CommandId::Rotate => (
+                self.last_center.map(|c| vec![c]),
+                "Rotate: there is no previous center of rotation yet",
+            ),
+            _ => return None,
+        };
+        let points = points?;
+        let ctx = Context {
+            selection: &self.selection,
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        let (_, reply) = a
+            .session
+            .feed(self.request + 1, self.revision, *input, &ctx)
+            .ok()?;
+        (reply.message == no_history).then_some(points)
+    }
+
+    /// The surface the running command's step asks for.
+    pub fn surface_step(&self) -> Option<SurfaceStep> {
+        self.active.as_ref()?.session.surface_step()
+    }
+
+    /// The session `input` would lead to; the running one is not changed.
+    pub fn trial(&self, input: Input) -> Option<Session> {
+        let ctx = Context {
+            selection: &self.selection,
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        let a = self.active.as_ref()?;
+        a.session
+            .feed(self.request + 1, self.revision, input, &ctx)
+            .ok()
+            .map(|(session, _)| session)
+    }
+
+    /// Answer a surface step: the point `at` and the surface's unit normal there.
+    pub fn feed_normal(&mut self, at: [f64; 3], normal: [f64; 3]) -> Step {
+        let plane = self.cplane;
+        self.cplane.z = normal;
+        let step = self.feed(Input::Point(at));
+        self.cplane = plane;
+        step
+    }
+
     /// Feed one input to the running command.
     pub fn feed(&mut self, input: Input) -> Step {
         let mut step = Step {
@@ -1296,6 +1464,12 @@ impl Runner {
             if let Some((_, f)) = nearest {
                 self.set_curvature_target(f);
             }
+        }
+        if let Some(points) = self.use_last_rotation(&input) {
+            for p in points {
+                step.messages.extend(self.feed(Input::Point(p)).messages);
+            }
+            return step;
         }
         let Some(a) = self.active.as_ref() else {
             return step;
@@ -1363,6 +1537,58 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotate_use_last_center_and_rotate3d_use_last_axis_take_the_previous_run() {
+        let mut r = Runner::new();
+        r.selection = vec!["P".into()];
+        r.start("Rotate");
+        let s = r.feed(Input::Text("UseLastCenter"));
+        assert_eq!(
+            s.messages,
+            vec!["Rotate: there is no previous center of rotation yet".to_string()]
+        );
+        r.feed(Input::Point([5.0, 5.0, 0.0]));
+        let s = r.feed(Input::Text("90"));
+        assert!(s.effect.is_some());
+        r.applied("1", true);
+        r.start("Rotate");
+        let s = r.feed(Input::Text("UseLastCenter"));
+        assert!(s.messages.is_empty(), "{:?}", s.messages);
+        assert!(r
+            .prompt()
+            .unwrap()
+            .starts_with("Angle or first reference point"));
+        let s = r.feed(Input::Text("90"));
+        let Some(Effect::Transform { m, .. }) = s.effect else {
+            panic!("{:?}", s.effect)
+        };
+        // 90 degrees about (5,5): the origin goes to (10,0).
+        let o = crate::geom::apply(&m, [0.0; 3]);
+        assert!((o[0] - 10.0).abs() < 1e-9 && o[1].abs() < 1e-9, "{o:?}");
+        r.feed(Input::Cancel);
+
+        r.start("Rotate3D");
+        let s = r.feed(Input::Text("UseLastAxis"));
+        assert_eq!(
+            s.messages,
+            vec!["Rotate3D: there is no previous rotation axis yet".to_string()]
+        );
+        r.feed(Input::Point([1.0, 0.0, 0.0]));
+        r.feed(Input::Point([1.0, 0.0, 1.0]));
+        assert!(r.feed(Input::Text("45")).effect.is_some());
+        r.applied("1", true);
+        r.start("Rotate3D");
+        let s = r.feed(Input::Text("UseLastAxis"));
+        assert!(s.messages.is_empty(), "{:?}", s.messages);
+        assert!(
+            r.prompt()
+                .unwrap()
+                .starts_with("Angle or first reference point"),
+            "{:?}",
+            r.prompt()
+        );
+    }
 
     #[test]
     fn line_runs_its_protocol_and_ends_after_one_acknowledged_effect() {

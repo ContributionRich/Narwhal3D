@@ -535,6 +535,7 @@ impl App {
 
 const OP_UNTRIM_LOOP: u32 = 5;
 const OP_LOOP_EDGES: u32 = 6;
+const OP_OUTER_EDGES: u32 = 12;
 
 /// Untrim (#1439) and Silhouette (#1433), NEW in the native host:
 ///
@@ -548,7 +549,7 @@ const OP_LOOP_EDGES: u32 = 6;
 ///   where a face toward the camera meets one that is not), on the current layer.
 ///
 /// OURS (reported): Untrim on a polysurface face only takes a loop no other face shares;
-/// Untrim `All=Yes`, Silhouette
+/// Untrim `AllSimilar=Yes` on a polysurface face, Silhouette
 /// `InternalEdges=Yes`, perspective views and outlines that are no analytic curve (a torus
 /// seen off its axis, freeform faces) say "not implemented yet"; meshes are refused.
 impl App {
@@ -569,14 +570,15 @@ impl App {
                 Some("no") => false,
                 _ => !r.keep_trims,
             };
-        } else if opt.eq_ignore_ascii_case("All") {
-            if val.as_deref() != Some("no") {
-                return self.exc_say(
-                    "Untrim: All=Yes (every trim of that kind at once) is not implemented yet; \
-                     use UntrimAll or UntrimHoles"
-                        .into(),
-                );
-            }
+        } else if !opt.is_empty()
+            && "allsimilar".starts_with(&opt.to_ascii_lowercase())
+            && opt.len() >= 2
+        {
+            r.all_similar = match val.as_deref() {
+                Some("yes") => true,
+                Some("no") => false,
+                _ => !r.all_similar,
+            };
         } else {
             return self.exc_say(format!(
                 "Untrim: {text} -- typed edges are not implemented yet; pick the trim edge"
@@ -588,7 +590,7 @@ impl App {
 
     /// Untrim: edge `edge` (0-based OCCT edge order) of object `id` picked.
     pub(super) fn untrim_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
-        let Some(keep) = self.exc.as_ref().map(|r| r.keep_trims) else {
+        let Some((keep, similar)) = self.exc.as_ref().map(|r| (r.keep_trims, r.all_similar)) else {
             return Changed::default();
         };
         let label = self.label_of(id);
@@ -605,15 +607,26 @@ impl App {
         };
         // A polysurface face too: the kernel refuses a loop another face shares an edge
         // (or, for an outer loop, a vertex) of, and replaces the face in place otherwise.
-        if face_count(master) == 0 {
+        let faces = face_count(master);
+        if faces == 0 {
             return self.exc_say(format!("Untrim: {label} has no faces -- pick another edge"));
+        }
+        if similar && faces > 1 {
+            return self.exc_say(format!(
+                "Untrim: AllSimilar=Yes on a polysurface face is not implemented yet -- \
+                 {label} has {faces} faces; use AllSimilar=No"
+            ));
         }
         let (bytes, format) = match a.doc.master_source(id, "Untrim") {
             Ok(s) => s,
             Err(e) => return self.exc_say(format!("Untrim: {label}: {}", e.message())),
         };
         self.face_edit_spawn(Kind::Untrim, move || {
-            untrim_made(id, label, &bytes, format, edge, keep)
+            if similar {
+                untrim_similar_made(id, label, &bytes, format, edge, keep)
+            } else {
+                untrim_made(id, label, &bytes, format, edge, keep)
+            }
         })
     }
 
@@ -749,6 +762,52 @@ fn untrim_made(
     })
 }
 
+/// Untrim AllSimilar=Yes on a one-face surface: a picked hole edge removes every hole,
+/// a picked outer-trim edge replaces the whole outer trim by the natural bounds (holes kept).
+fn untrim_similar_made(
+    id: hd::Id,
+    label: String,
+    bytes: &[u8],
+    format: u32,
+    edge: u32,
+    keep: bool,
+) -> Result<FaceEditMade, String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let edit = |op: u32, picks: &[u32]| {
+        hd::Document::face_edited(bytes, op, picks, 0.0, format).map_err(err)
+    };
+    let edges = |op: u32, picks: &[u32]| crate::exact::edge_curves_of(&edit(op, picks)?);
+    let picked = edges(OP_LOOP_EDGES, &[edge])?;
+    let outer = edges(OP_OUTER_EDGES, &[0])?;
+    let hole = picked.iter().any(|c| !outer.contains(c));
+    if !hole {
+        return untrim_made(id, label, bytes, format, edge, keep);
+    }
+    let (p, _) = prepared(edit(OP_REMOVE_HOLES, &[0])?)?;
+    let hole_edges: Vec<NurbsCurve> = edges(OP_BORDER, &[0])?
+        .into_iter()
+        .filter(|c| !outer.contains(c))
+        .collect();
+    let removed = join_edge_curves(hole_edges)?;
+    let n = removed.len();
+    let curves = if keep {
+        removed.into_iter().map(|c| (id, c)).collect()
+    } else {
+        Vec::new()
+    };
+    let report = if keep {
+        format!("Untrim: removed {n} hole(s) from {label}, kept them as {n} curve(s)")
+    } else {
+        format!("Untrim: removed {n} hole(s) from {label}")
+    };
+    Ok(FaceEditMade {
+        replace: vec![(id, p)],
+        curves,
+        report,
+        ..Default::default()
+    })
+}
+
 type SilhouetteIn = (hd::Id, String, Arc<[u8]>, u32);
 
 fn silhouette_made(
@@ -793,7 +852,11 @@ fn border_curves(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<Arc<[u8
 /// The edges of the BinTools compound `compound` as exact curve archives, each chain joined
 /// end to end into one curve where the edges join.
 fn joined_curves(compound: &[u8]) -> Result<Vec<Arc<[u8]>>, String> {
-    let curves: Vec<NurbsCurve> = crate::exact::edge_curves_of(compound)?;
+    join_edge_curves(crate::exact::edge_curves_of(compound)?)
+}
+
+/// `curves` joined end to end into one curve where they join.
+fn join_edge_curves(curves: Vec<NurbsCurve>) -> Result<Vec<Arc<[u8]>>, String> {
     let tol = crate::commands::DOCUMENT_TOLERANCE;
     let mut out = Vec::new();
     for chain in super::effects_curves::chains(&curves, tol)? {
@@ -1361,7 +1424,7 @@ pub(super) mod tests {
             typed(&mut a, "Untrim\n");
             assert_eq!(
                 a.prompt(),
-                "Select edge to untrim ( KeepTrimObjects=No  All=No ):"
+                "Select edge to untrim ( KeepTrimObjects=No  AllSimilar=No ):"
             );
             if keep {
                 typed(&mut a, "KeepTrimObjects=Yes\n");
@@ -1398,8 +1461,6 @@ pub(super) mod tests {
             last(&a)
         );
         assert_eq!(doc(&a).undo_count(), undos);
-        typed(&mut a, "Untrim\nAll=Yes\n");
-        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
         // A face of a closed solid shares every edge: refused by name, nothing recorded.
         let (mut a, id) = with_fixture(2, false);
         let undos = doc(&a).undo_count();
@@ -1411,6 +1472,61 @@ pub(super) mod tests {
             last(&a)
         );
         assert_eq!(doc(&a).undo_count(), undos);
+    }
+
+    /// Untrim AllSimilar: on a disk with two holes, a picked hole edge with AllSimilar=Yes
+    /// removes both holes (one Undo record; KeepTrimObjects keeps both loops), with No only
+    /// the picked one; a picked outer edge still gives the natural bounds with holes kept.
+    #[test]
+    fn untrim_all_similar_removes_every_hole_of_the_picked_kind() {
+        let edge_count = |a: &App, id: hd::Id| {
+            let (bytes, _) = doc(a).master_source(id, "test").unwrap();
+            crate::exact::edge_curves_of(&bytes).unwrap().len()
+        };
+        let (a, id) = with_fixture(21, false);
+        assert_eq!(edge_count(&a, id), 3, "the disk and its two holes");
+        let run = |similar: &str, keep: bool, e: u32| {
+            let (mut a, id) = with_fixture(21, false);
+            let undos = doc(&a).undo_count();
+            typed(&mut a, "Untrim\n");
+            typed(&mut a, &format!("AllSimilar={similar}\n"));
+            assert!(
+                a.prompt().contains(&format!("AllSimilar={similar}")),
+                "{}",
+                a.prompt()
+            );
+            if keep {
+                typed(&mut a, "KeepTrimObjects=Yes\n");
+            }
+            a.untrim_pick(id, e);
+            let done = last(&a).starts_with("Untrim: removed");
+            let n = done.then(|| edge_count(&a, id));
+            if done {
+                assert_eq!(doc(&a).undo_count(), undos + 1, "one Undo record");
+            }
+            (n, curves(&a).len(), last(&a))
+        };
+        let mut holes = 0;
+        for e in 0..3 {
+            let (no, _, _) = run("No", false, e);
+            let (yes, _, msg) = run("Yes", false, e);
+            if no == Some(2) {
+                // A hole: No closes only it, Yes closes both.
+                holes += 1;
+                assert_eq!(yes, Some(1), "{msg}");
+                let (_, kept, msg) = run("Yes", true, e);
+                assert_eq!(kept, 2, "{msg}");
+            } else {
+                // The outer trim: the same natural bounds either way, holes kept.
+                assert_eq!(yes, no, "{msg}");
+            }
+        }
+        assert_eq!(holes, 2);
+        // A polysurface face: AllSimilar=Yes is refused by name.
+        let (mut a, id) = with_fixture(15, false);
+        typed(&mut a, "Untrim\nAllSimilar=Yes\n");
+        a.untrim_pick(id, 0);
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
     }
 
     /// Untrim on a POLYSURFACE face (#1439 follow-up): the hole of the holed square joined

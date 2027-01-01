@@ -33,15 +33,15 @@ pub struct OwnerStyle {
 /// Per object (draw owner) style, and the dash patterns they name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WireStyles {
-    pub per_owner: Vec<OwnerStyle>,
+    pub per_object: Vec<OwnerStyle>,
     /// Each: alternating dash, gap lengths in pixels, starting with a dash.
     pub patterns: Vec<Vec<f32>>,
 }
 
 impl WireStyles {
-    pub fn of(&self, owner: u32) -> OwnerStyle {
-        self.per_owner
-            .get(owner as usize)
+    pub fn of(&self, object: u32) -> OwnerStyle {
+        self.per_object
+            .get(object as usize)
             .copied()
             .unwrap_or_default()
     }

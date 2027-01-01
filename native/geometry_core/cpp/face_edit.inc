@@ -1403,6 +1403,17 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
         shape = add.Face();
         break;
       }
+      case 21: {  // the disk of fixture 12 with two holes (r 0.2 at x = -0.5 and x = 0.5)
+        const TopoDS_Face disk = BRepBuilderAPI_MakeFace(
+            gp_Pln(gp::XOY()),
+            BRepBuilderAPI_MakeWire(
+                BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 1.0)).Edge())
+                .Wire())
+                                     .Face();
+        shape = first(cut(cut(disk, drill(-0.5, 0.0, 0.2, -1.0, 2.0)), drill(0.5, 0.0, 0.2, -1.0, 2.0)),
+                      TopAbs_FACE);
+        break;
+      }
       default: return kInvalidArgument;
     }
     std::ostringstream stream(std::ios::out | std::ios::binary);

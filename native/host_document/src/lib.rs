@@ -91,7 +91,7 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
 }
 pub use history::{PreparedInsert, Record, Transaction};
 pub use occt::measures_on_this_thread;
-pub use occt::{JoinedEdges, RebuiltEdges};
+pub use occt::{JoinedEdges, MicroEdges, RebuiltEdges};
 /// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
 /// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own
 /// reader glue) must call it through this, never through a second lock. Not reentrant:
@@ -339,6 +339,38 @@ pub enum Payload {
 /// RGBA, alpha 255 = opaque.
 pub type Color = [u8; 4];
 
+/// openNURBS ON_SectionStyle, the fields the host reads and edits (the rest of a style an
+/// opened file holds -- hatch scale and rotation, print colours, boundary linetype -- is
+/// kept from the file's own record).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionStyle {
+    /// ON_SectionStyle::SectionBackgroundFillMode: 0 none, 1 viewport, 2 solid colour.
+    pub fill: u8,
+    /// BackgroundFillColor (None: unset).
+    pub fill_color: Option<Color>,
+    pub boundary_visible: bool,
+    /// BoundaryColor (None: unset).
+    pub boundary_color: Option<Color>,
+    pub boundary_width_scale: f64,
+    /// Whether a hatch pattern is set (HatchIndex); writing false clears it.
+    pub hatch: bool,
+}
+
+impl Default for SectionStyle {
+    /// MEASURED openNURBS ON_SectionStylePrivate defaults (opennurbs_sectionstyle.cpp):
+    /// Viewport fill, colours unset, boundary visible at width scale 3, no hatch.
+    fn default() -> Self {
+        SectionStyle {
+            fill: 1,
+            fill_color: None,
+            boundary_visible: true,
+            boundary_color: None,
+            boundary_width_scale: 3.0,
+            hatch: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attributes {
     pub layer: Id,
@@ -383,6 +415,12 @@ pub struct Attributes {
     /// ON_3dmObjectAttributes::ClippingPlaneLabelStyle (ON::SectionLabelStyle: 0 none,
     /// 1 dot, 2 text): how a clipping plane shows its name in viewports.
     pub clip_label: u8,
+    /// ON_3dmObjectAttributes::SectionAttributesSource (ON::SectionAttributesSource: 0 from
+    /// layer, 1 from object, 2 from parent, 3 from the cutting clipping plane): which section
+    /// style fills this object's clipping section (a clipping plane: whose style it offers).
+    pub section_source: u8,
+    /// ON_3dmObjectAttributes::CustomSectionStyle (None: the object has none).
+    pub section_style: Option<SectionStyle>,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1515,6 +1553,8 @@ impl Document {
                 draw_order: 0,
                 display_modes: Vec::new(),
                 clip_label: 0,
+                section_source: 0,
+                section_style: None,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {
@@ -2191,6 +2231,17 @@ impl Document {
         samples: u32,
     ) -> Result<Vec<f64>> {
         occt::edge_continuity(parts, a, b, shared, samples)
+    }
+
+    /// RemoveAllNakedMicroEdges' exact work, which needs no document (a WORKER runs it): the
+    /// master `bytes` without its naked edges shorter than `tolerance`. Give a result its
+    /// document form with [`Self::prepare_master_object`] and no recipe.
+    pub fn naked_micro_edges_removed(
+        bytes: &[u8],
+        tolerance: f64,
+        format: u32,
+    ) -> Result<MicroEdges> {
+        occt::remove_naked_micro_edges(bytes, tolerance, format)
     }
 
     /// JoinEdge's exact work, which needs no document (a WORKER runs it): naked edge `a` of
@@ -3174,6 +3225,16 @@ impl Document {
         })
     }
 
+    /// Whether SubD object `id` is closed: its active level is a closed oriented manifold
+    /// (openNURBS `ON_SubD::IsSolid`). An object that is no SubD is an error. Read-only
+    /// (narwhal_host SelOpenSubD / SelClosedSubD, #1923, #1924).
+    pub fn subd_is_solid(&self, id: Id) -> Result<bool> {
+        match ffi::subd_is_solid(&self.geometry_archive(id)?)?.as_slice() {
+            [b] => Ok(*b == 1),
+            _ => Err(Error::new("unreadable SubD closure")),
+        }
+    }
+
     /// The object without its face colours: a brep's or SubD's, or a mesh's vertex
     /// colours where every face has a single one. Geometry, attributes and user strings
     /// stay. Additive (narwhal_host RemovePerFaceColors, #1795).
@@ -3207,7 +3268,26 @@ impl Document {
         t: f64,
         faces: &[[u32; 4]],
     ) -> Result<Arc<[u8]>> {
-        let more = ffi::mesh_add_edge_vertex(&self.geometry_archive(id)?, edge[0], edge[1], t)?;
+        let ends = [(edge[0], 1.0 - t), (edge[1], t)];
+        let more = ffi::mesh_add_vertex(&self.geometry_archive(id)?, &ends)?;
+        Ok(ffi::mesh_set_faces(&more, faces)?.into())
+    }
+
+    /// The same with the vertex at `weights` of the vertices `corners` of a face (a weight of 0
+    /// leaves its corner out). Additive (narwhal_host InsertPoint, #1789).
+    pub fn mesh_archive_with_vertex(
+        &self,
+        id: Id,
+        corners: [u32; 3],
+        weights: [f64; 3],
+        faces: &[[u32; 4]],
+    ) -> Result<Arc<[u8]>> {
+        let at: Vec<(u32, f64)> = corners
+            .into_iter()
+            .zip(weights)
+            .filter(|(_, w)| *w != 0.0)
+            .collect();
+        let more = ffi::mesh_add_vertex(&self.geometry_archive(id)?, &at)?;
         Ok(ffi::mesh_set_faces(&more, faces)?.into())
     }
 

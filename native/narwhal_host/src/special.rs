@@ -314,6 +314,7 @@ pub fn collect(doc: &hd::Document, shown: &mut crate::document::Document) {
         }
     }
     shown.view_ids = doc.viewport_views().iter().map(|v| v.id.0).collect();
+    collect_sections(doc, shown);
 }
 
 /// The id the host gives pane `k` in a saved file's viewport table.
@@ -357,6 +358,13 @@ pub fn clip_slots(doc: &crate::document::Document, k: usize) -> (Vec<[f64; 4]>, 
 /// [`clip_slots`]), from the planes' Objects Clipped lists.
 pub fn exempt_masks(doc: &crate::document::Document) -> Vec<u32> {
     let mut out = vec![0u32; doc.objects.len()];
+    // A section fill lies in its own plane: that plane never clips it (bit s), and it is
+    // drawn only in the views that plane clips (bit 8 + s, the shader's clip_dist).
+    for f in &doc.sections {
+        if let Some(k) = doc.objects.iter().position(|o| o.id == f.id) {
+            out[k] |= (1 << f.slot) | (1 << (8 + f.slot));
+        }
+    }
     for (s, c) in doc.clips.iter().take(crate::render::MAX_CLIPS).enumerate() {
         if c.spares.is_empty() {
             continue;
@@ -368,4 +376,148 @@ pub fn exempt_masks(doc: &crate::document::Document) -> Vec<u32> {
         }
     }
     out
+}
+
+/// A clipping plane's section fill of one solid ([`collect`]): the fill object `id` in the
+/// shown document, the clipping slot of the plane that makes it, and its boundary's wire
+/// colour (None: Boundary Show is off).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionFill {
+    pub id: [u8; 16],
+    pub slot: usize,
+    pub boundary: Option<[u8; 4]>,
+}
+
+/// ON::SectionAttributesSource values (openNURBS opennurbs_defines.h).
+pub const SECTION_FROM_LAYER: u8 = 0;
+pub const SECTION_FROM_OBJECT: u8 = 1;
+pub const SECTION_FROM_PARENT: u8 = 2;
+pub const SECTION_FROM_PLANE: u8 = 3;
+/// ON_SectionStyle::SectionBackgroundFillMode values.
+pub const FILL_NONE: u8 = 0;
+pub const FILL_VIEWPORT: u8 = 1;
+pub const FILL_SOLID: u8 = 2;
+
+/// The section style that fills `object`'s cut by the clipping plane `plane`. MEASURED
+/// (help: properties/object, Section Style): By Layer, By Parent, By Clipping Plane
+/// ("filled by the clipping plane's Section Style") or Custom (the object's own); MEASURED
+/// (commands/clippingplane): a plane's own style is By Layer or Custom. OURS: layer and
+/// parent section styles are not read yet, so By Layer and By Parent fall through to the
+/// clipping plane's style, and a plane By Layer offers none (no fill).
+pub fn section_style_for(
+    object: &hd::Attributes,
+    plane: &hd::Attributes,
+) -> Option<hd::SectionStyle> {
+    // MEASURED openNURBS (ON_3dmObjectAttributes::Write): a custom style equal to the
+    // default is not written, so Custom with none is the default style (Viewport fill).
+    for a in [object, plane] {
+        if a.section_source == SECTION_FROM_OBJECT {
+            return Some(a.section_style.clone().unwrap_or_default());
+        }
+    }
+    None
+}
+
+/// The id of the fill of `object` cut by plane `clip` (OURS: a fixed mix of the two ids,
+/// marked so it can never be a document object's).
+pub fn section_fill_id(clip: &[u8; 16], object: &[u8; 16]) -> [u8; 16] {
+    let mut id = [0u8; 16];
+    for k in 0..16 {
+        id[k] = clip[k] ^ object[(k + 5) % 16].rotate_left(3);
+    }
+    id[6] = 0x5e;
+    id[7] = 0xc7;
+    id
+}
+
+/// The exact section fills of the shown solids (MEASURED help: view_display_mode
+/// clippingplanes, "When a clipping plane intersects a 3-D object and the section is
+/// closed, the section is filled"; popup sectionstyle, Pattern None / solid / hatch). Each
+/// is an exact OCCT plane section of the solid (geometry_core `plane_section`: the planar
+/// face(s) of the solid in the plane), shown as a locked, unpickable solid drawn only in the
+/// views the plane clips; its edges are the section boundary. OURS: only exact solids are
+/// filled; Viewport fill uses the object's display colour; a hatch pattern is not drawn
+/// (only its background fill); a custom depth's far side is not filled.
+fn collect_sections(doc: &hd::Document, shown: &mut crate::document::Document) {
+    use base64::Engine as _;
+    // Made again each time: the previous fills leave first.
+    let old: std::collections::HashSet<[u8; 16]> = shown.sections.drain(..).map(|f| f.id).collect();
+    if !old.is_empty() {
+        shown.objects.retain(|o| !old.contains(&o.id));
+        shown.locked.retain(|id| !old.contains(id));
+    }
+    let mut slot = 0usize;
+    let mut fills = Vec::new();
+    for o in &shown.objects {
+        let Some(c) = doc.clipping_plane(hd::Id(o.id)) else {
+            continue;
+        };
+        if !c.enabled {
+            continue;
+        }
+        let here = slot;
+        slot += c.equations().len();
+        if here >= crate::render::MAX_CLIPS || c.viewports.is_empty() {
+            continue;
+        }
+        let Some(plane_attrs) = doc.object(hd::Id(o.id)).map(|p| p.attributes.clone()) else {
+            continue;
+        };
+        for s in &shown.objects {
+            let Geometry::Solid(source) = &s.geometry else {
+                continue;
+            };
+            let Some(obj) = doc.object(hd::Id(s.id)) else {
+                continue;
+            };
+            if !doc.clip_applies(&c, hd::Id(s.id)) {
+                continue;
+            }
+            let Some(style) = section_style_for(&obj.attributes, &plane_attrs) else {
+                continue;
+            };
+            let color = match (style.fill, style.fill_color) {
+                (FILL_SOLID, Some(c)) => c,
+                (FILL_SOLID | FILL_VIEWPORT, _) => s.color,
+                _ => continue,
+            };
+            let operand = match (&obj.master, source) {
+                (Some(m), _) => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&m.bintools[..]);
+                    serde_json::json!({"kind": "native_master", "data": data})
+                }
+                (None, crate::exact::Source::Recipe(r)) => match serde_json::from_str(r) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+                (None, crate::exact::Source::Master(b)) => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(b);
+                    serde_json::json!({"kind": "native_master", "data": data})
+                }
+            };
+            let recipe = serde_json::json!({
+                "kind": "plane_section",
+                "a": operand,
+                "origin": c.plane[0],
+                "normal": c.plane[3],
+            });
+            let id = section_fill_id(&o.id, &s.id);
+            fills.push(crate::document::Object {
+                id,
+                color,
+                geometry: Geometry::Solid(crate::exact::Source::Recipe(recipe.to_string())),
+            });
+            shown.sections.push(SectionFill {
+                id,
+                slot: here,
+                boundary: style
+                    .boundary_visible
+                    .then(|| style.boundary_color.unwrap_or(color)),
+            });
+        }
+    }
+    for f in fills {
+        shown.locked.insert(f.id);
+        shown.objects.push(f);
+    }
 }

@@ -1,5 +1,10 @@
 // Native recipe replay: serialized profile curves and the solids built from them.
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRep_Builder.hxx>
+#include <ElSLib.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Pln.hxx>
 #include <BRepLib.hxx>
 // Native ports of occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
 // make_prism / make_revolve / face_from_curve_loops (make_extrusion(_ex) and make_revolve are retired in Python). Included after recipe_adapter.inc.
@@ -878,6 +883,36 @@ constexpr std::uint32_t kCoveredReasonHangingFace = 7;
 constexpr std::uint32_t kCoveredReasonFoldsBack = 8;
 constexpr std::uint32_t kCoveredReasonNotAirtight = 9;
 
+// The span of a prism of `source` along `d` that ends past `boundary`: 0, or why not.
+std::uint32_t covering_span(const TopoDS_Shape& source, const TopoDS_Shape& boundary,
+                            const gp_Dir& along, gp_Vec& span) {
+  const std::array<double, 3> unit = {along.X(), along.Y(), along.Z()};
+  std::array<double, 3> src_lo{}, src_hi{}, bnd_lo{}, bnd_hi{};
+  if (!replay_tight_bbox(source, src_lo, src_hi) ||
+      !replay_tight_bbox(boundary, bnd_lo, bnd_hi)) {
+    return kCoveredReasonInvalidBbox;
+  }
+  const double reach = replay_project_box(bnd_lo, bnd_hi, unit).second -
+                       replay_project_box(src_lo, src_hi, unit).first;
+  const double diag =
+      std::max(replay_box_diag(src_lo, src_hi), replay_box_diag(bnd_lo, bnd_hi));
+  if (!std::isfinite(reach) || reach <= 1e-9 * std::max(1.0, diag)) {
+    return kCoveredReasonNotReached;
+  }
+  span = gp_Vec(along) * (reach + std::max(1.0, 0.25 * std::max(reach, diag)));
+  return kCoveredReasonNone;
+}
+
+using CoveredMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+// Adds what the splitter made of `of` (itself when it was left whole) to `to`.
+void add_split_images(BRepAlgoAPI_Splitter& splitter, const TopoDS_Shape& of, CoveredMap& to) {
+  if (splitter.IsDeleted(of)) return;
+  const TopTools_ListOfShape& images = splitter.Modified(of);
+  if (images.IsEmpty()) to.Add(of);
+  for (const TopoDS_Shape& image : images) to.Add(image);
+}
+
 // ExtrudeSrfToBoundary (`extrude_to_boundary` with source_kind "shape" and `covered`): the
 // ONE face under the boundary on replay.stack is prismed along `d` past the boundary, the
 // prism split by it, and the piece that holds the face kept. Unlike the older route, which
@@ -902,23 +937,12 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_covering_boundary
     const TopoDS_Face face = TopoDS::Face(only.Current());
 
     const gp_Dir along(d[0], d[1], d[2]);
-    const std::array<double, 3> unit = {along.X(), along.Y(), along.Z()};
-    std::array<double, 3> src_lo{}, src_hi{}, bnd_lo{}, bnd_hi{};
-    if (!replay_tight_bbox(face, src_lo, src_hi) ||
-        !replay_tight_bbox(boundary, bnd_lo, bnd_hi)) {
-      return refuse_with(kCoveredReasonInvalidBbox);
-    }
-    const double reach = replay_project_box(bnd_lo, bnd_hi, unit).second -
-                         replay_project_box(src_lo, src_hi, unit).first;
-    const double diag =
-        std::max(replay_box_diag(src_lo, src_hi), replay_box_diag(bnd_lo, bnd_hi));
-    if (!std::isfinite(reach) || reach <= 1e-9 * std::max(1.0, diag)) {
-      return refuse_with(kCoveredReasonNotReached);
-    }
-    const double over = reach + std::max(1.0, 0.25 * std::max(reach, diag));
-    const double v[3] = {unit[0] * over, unit[1] * over, unit[2] * over};
+    gp_Vec span;
+    const std::uint32_t why = covering_span(face, boundary, along, span);
+    if (why != kCoveredReasonNone) return refuse_with(why);
+    const double v[3] = {span.X(), span.Y(), span.Z()};
 
-    BRepPrimAPI_MakePrism maker(face, gp_Vec(v[0], v[1], v[2]));
+    BRepPrimAPI_MakePrism maker(face, span);
     maker.Build();
     if (!maker.IsDone()) return kKernelFailure;
     const TopoDS_Shape raw = maker.Shape();
@@ -940,18 +964,11 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_covering_boundary
     splitter.Build();
     if (!splitter.IsDone() || splitter.HasErrors()) return kKernelFailure;
 
-    using FaceMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
-    auto add_images = [&](const TopoDS_Shape& of, FaceMap& to) {
-      if (splitter.IsDeleted(of)) return;
-      const TopTools_ListOfShape& images = splitter.Modified(of);
-      if (images.IsEmpty()) to.Add(of);
-      for (const TopoDS_Shape& image : images) to.Add(image);
-    };
-    FaceMap start, far_end, of_prism;
-    add_images(maker.FirstShape(), start);
-    add_images(maker.LastShape(), far_end);
+    CoveredMap start, far_end, of_prism;
+    add_split_images(splitter, maker.FirstShape(), start);
+    add_split_images(splitter, maker.LastShape(), far_end);
     for (TopExp_Explorer e(raw, TopAbs_FACE); e.More(); e.Next()) {
-      add_images(e.Current(), of_prism);
+      add_split_images(splitter, e.Current(), of_prism);
     }
     if (start.Extent() != 1) return refuse_with(kCoveredReasonCutsSurface);
 
@@ -1014,6 +1031,119 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_covering_boundary
     }
     BRepBuilderAPI_Sewing sewing(1e-6);
     for (const TopoDS_Shape& wall : walls) sewing.Add(wall);
+    sewing.Perform();
+    if (sewing.SewedShape().IsNull()) return kKernelFailure;
+    replay.stack.push_back(sewing.SewedShape());
+    return kOk;
+  });
+}
+
+// ExtrudeCrv ToBoundary (`extrude_to_boundary` with a curve source and `covered`): the wire
+// on replay.wires is prismed along `d` past the boundary, the walls split by it, and the
+// pieces kept that hang on the wire itself: from its edges across the joints between the
+// walls, never across a cut. Refused like the routine above, also when a kept wall still
+// reaches the far end. A closed planar curve is a face there and may give a solid; this one
+// gives walls only.
+extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_curve_to_covering_boundary(
+    void* const context, const double* const d, std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) *reason = kCoveredReasonNone;
+  if (d == nullptr) return kInvalidArgument;
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    auto refuse_with = [&](const std::uint32_t code) -> std::int32_t {
+      if (reason != nullptr) *reason = code;
+      return kPolicyRefused;
+    };
+    const TopoDS_Shape boundary = pop_shape(replay);
+    const TopoDS_Wire source = pop_wire(replay);
+    if (source.IsNull() || boundary.IsNull()) return kInvalidArgument;
+    const gp_Dir along(d[0], d[1], d[2]);
+    gp_Vec span;
+    const std::uint32_t why = covering_span(source, boundary, along, span);
+    if (why != kCoveredReasonNone) return refuse_with(why);
+
+    BRepPrimAPI_MakePrism maker(source, span);
+    maker.Build();
+    if (!maker.IsDone()) return kKernelFailure;
+    const TopoDS_Shape raw = maker.Shape();
+    // A curve along the direction gives walls without an area.
+    bool valid = replay_count(raw, TopAbs_FACE) > 0 && BRepCheck_Analyzer(raw, true).IsValid();
+    for (TopExp_Explorer f(raw, TopAbs_FACE); f.More() && valid; f.Next()) {
+      GProp_GProps area;
+      span_safe_surface(f.Current(), area);
+      valid = std::abs(area.Mass()) > 1e-7 * span.Magnitude();
+    }
+    if (!valid) return refuse_with(kCoveredReasonInvalidPrism);
+
+    TopTools_ListOfShape args;
+    TopTools_ListOfShape tools;
+    args.Append(raw);
+    tools.Append(boundary);
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    splitter.Build();
+    if (!splitter.IsDone() || splitter.HasErrors()) return kKernelFailure;
+
+    CoveredMap start, far_end, of_prism;
+    for (TopExp_Explorer e(source, TopAbs_EDGE); e.More(); e.Next()) {
+      CoveredMap pieces;
+      add_split_images(splitter, maker.FirstShape(e.Current()), pieces);
+      if (pieces.Extent() != 1) return refuse_with(kCoveredReasonCutsSurface);
+      start.Add(pieces.FindKey(1));
+      add_split_images(splitter, maker.LastShape(e.Current()), far_end);
+    }
+    for (TopExp_Explorer e(raw, TopAbs_EDGE); e.More(); e.Next()) {
+      add_split_images(splitter, e.Current(), of_prism);
+    }
+
+    TopTools_IndexedDataMapOfShapeListOfShape faces_at;
+    TopExp::MapShapesAndAncestors(splitter.Shape(), TopAbs_EDGE, TopAbs_FACE, faces_at);
+    CoveredMap kept;
+    for (int i = 1; i <= start.Extent(); ++i) {
+      if (!faces_at.Contains(start.FindKey(i))) return kKernelFailure;
+      for (const TopoDS_Shape& wall : faces_at.FindFromKey(start.FindKey(i))) kept.Add(wall);
+    }
+    for (int i = 1; i <= kept.Extent(); ++i) {
+      const TopoDS_Face wall =
+          TopoDS::Face(kept.FindKey(i).Oriented(TopAbs_FORWARD));
+      BRepAdaptor_Surface surface(wall);
+      for (TopExp_Explorer e(wall, TopAbs_EDGE); e.More(); e.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+        if (far_end.Contains(edge)) return refuse_with(kCoveredReasonNotCovered);
+        if (edge.Orientation() == TopAbs_INTERNAL || edge.Orientation() == TopAbs_EXTERNAL) {
+          return refuse_with(kCoveredReasonHangingFace);
+        }
+        if (of_prism.Contains(edge)) {
+          for (const TopoDS_Shape& next : faces_at.FindFromKey(edge)) kept.Add(next);
+          continue;
+        }
+        // A cut: the wall must lie behind it. One that faces back towards the curve closes a
+        // pocket behind an overhang. OURS: sampled at 9 points per edge.
+        double t0 = 0.0, t1 = 0.0;
+        const Handle(Geom2d_Curve) flat = BRep_Tool::CurveOnSurface(edge, wall, t0, t1);
+        if (flat.IsNull()) return kKernelFailure;
+        for (int k = 0; k < 9; ++k) {
+          gp_Pnt2d uv;
+          gp_Vec2d turn;
+          flat->D1(t0 + (t1 - t0) * (k + 0.5) / 9.0, uv, turn);
+          gp_Pnt at;
+          gp_Vec du, dv;
+          surface.D1(uv.X(), uv.Y(), at, du, dv);
+          const gp_Vec tangent = du * turn.X() + dv * turn.Y();
+          gp_Vec out = tangent.Crossed(du.Crossed(dv));
+          if (edge.Orientation() == TopAbs_REVERSED) out.Reverse();
+          if (out.Dot(gp_Vec(along)) < -1e-6 * out.Magnitude()) {
+            return refuse_with(kCoveredReasonFoldsBack);
+          }
+        }
+      }
+    }
+    if (kept.Extent() == 1) {
+      replay.stack.push_back(kept.FindKey(1));
+      return kOk;
+    }
+    BRepBuilderAPI_Sewing sewing(1e-6);
+    for (int i = 1; i <= kept.Extent(); ++i) sewing.Add(kept.FindKey(i));
     sewing.Perform();
     if (sewing.SewedShape().IsNull()) return kKernelFailure;
     replay.stack.push_back(sewing.SewedShape());
@@ -1099,6 +1229,53 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_infinite_plane(void* const c
     BRepBuilderAPI_MakeFace make(surf.Plane());
     if (!make.IsDone()) return kKernelFailure;
     replay.stack.push_back(make.Face());
+    return kOk;
+  });
+}
+
+// The clipping-plane section fill: pops a shape; pushes the exact planar face(s) where the
+// plane (origin plane[0..3], normal plane[3..6]) cuts its solids -- BRepAlgoAPI_Common of
+// each solid with a plane face larger than the shape's box. Display only (never recorded
+// on an object). No solid, or a plane that misses every solid, is kPolicyRefused.
+extern "C" std::int32_t narwhal_occt_adapter_replay_plane_section(
+    void* const context, const double* const plane) noexcept {
+  if (plane == nullptr) return kInvalidArgument;
+  for (int k = 0; k < 6; ++k) {
+    if (!std::isfinite(plane[k])) return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape shape = pop_shape(replay);
+    if (shape.IsNull() || replay_count(shape, TopAbs_SOLID) < 1) return kPolicyRefused;
+    const gp_Vec nv(plane[3], plane[4], plane[5]);
+    if (nv.Magnitude() <= 1e-12) return kInvalidArgument;
+    const gp_Pln pln(gp_Pnt(plane[0], plane[1], plane[2]), gp_Dir(nv));
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) return kPolicyRefused;
+    const double r = std::sqrt(box.SquareExtent()) + 1.0;
+    // The plane face centred on the box centre's projection, r either way.
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    double u = 0.0, v = 0.0;
+    ElSLib::Parameters(pln, gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), u, v);
+    BRepBuilderAPI_MakeFace make(pln, u - r, u + r, v - r, v + r);
+    if (!make.IsDone()) return kKernelFailure;
+    const TopoDS_Face face = make.Face();
+    BRep_Builder builder;
+    TopoDS_Compound out;
+    builder.MakeCompound(out);
+    std::size_t faces = 0;
+    for (TopExp_Explorer e(shape, TopAbs_SOLID); e.More(); e.Next()) {
+      BRepAlgoAPI_Common common(e.Current(), face);
+      common.Build();
+      if (!common.IsDone()) return kKernelFailure;
+      for (TopExp_Explorer f(common.Shape(), TopAbs_FACE); f.More(); f.Next()) {
+        builder.Add(out, f.Current());
+        ++faces;
+      }
+    }
+    if (faces == 0) return kPolicyRefused;
+    replay.stack.push_back(out);
     return kOk;
   });
 }

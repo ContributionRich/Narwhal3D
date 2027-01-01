@@ -211,6 +211,7 @@ extern "C" {
 #define NC_EXTRUDE_DELETE_INPUT 4u
 #define NC_EXTRUDE_SPLIT_AT_TANGENTS 8u
 #define NC_EXTRUDE_TO_BOUNDARY 16u
+#define NC_EXTRUDE_DIRECTION 32u /* with TO_BOUNDARY: the direction was picked, never turned round */
 /* One exact lofted NURBS surface (#230): nc_session_effect_names gives the curve names in pick
  * order; nc_session_effect_points gives {{style, closed, point_flags}, [start_point], [end_point]}
  * where style is 0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform, closed is 0|1, and point_flags

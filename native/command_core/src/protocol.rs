@@ -1074,6 +1074,13 @@ impl Protocol {
                 continue;
             }
             match arg {
+                // A rail made of several surface edges (Sweep1 / Sweep2 ChainEdges).
+                Arg::Text(n) if n.contains("#edge") => {
+                    names.extend(
+                        n.split(crate::surface_cmds::EDGE_CHAIN_SEPARATOR)
+                            .map(str::to_owned),
+                    );
+                }
                 Arg::Text(n) => names.push(n.clone()),
                 Arg::Names(ns) => names.extend(ns.iter().cloned()),
                 _ => {}

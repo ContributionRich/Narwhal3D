@@ -272,6 +272,14 @@ int64_t narwhal_geometry_core_rebuild_edges_v1(const uint8_t*, size_t, double, u
  * part (shared != 0), or those at the naked edges a of its first and b of its last part, compared at samples
  * parameters of edge a. 11 doubles each: point, point, distance, angle (radians), curvature, curvature, defined. */
 int32_t narwhal_geometry_core_edge_continuity_v1(const uint8_t*, size_t, uint32_t, uint32_t, int32_t, uint32_t, double*, uint32_t*);
+/* DraftAnglePoint (OURS): the point of the face nearest near[3] where asin(outward normal . pull[3]) is angle
+ * degrees, by Newton steps on the exact surface. report[6] = {x, y, z, face (0-based MapShapes order), angle reached,
+ * refusal reason (1 no face, 2 not reached near the point, 3 no normal there)}; 0 or a negative core error. */
+int64_t narwhal_geometry_core_draft_angle_point_v1(const uint8_t*, size_t, const double*, const double*, double, double*);
+/* RemoveAllNakedMicroEdges (OURS): naked edges shorter than the tolerance are taken out of their loops (ShapeFix);
+ * 0: none was. report[3] = {edges removed, naked micro edges left, refusal reason (1 invalid result, 2 no faces)};
+ * BinTools at format 1..4. */
+int64_t narwhal_geometry_core_remove_naked_micro_edges_v1(const uint8_t*, size_t, double, uint32_t, double*, uint8_t*, size_t);
 /* Face edits (OURS): op 1 border edges, 2 untrim, 3 merge coplanar, 4 remove holes of faces[0..count),
  * 5 untrim the loop of edge faces[0], 6 that loop's edges, 9 face faces[0] alone with natural outer bounds
  * and its holes, 10 its outer loop's edges

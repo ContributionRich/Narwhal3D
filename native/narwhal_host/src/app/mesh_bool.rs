@@ -577,8 +577,8 @@ impl App {
         let mut verts: Vec<[f64; 3]> = Vec::new();
         let mut faces: Vec<[u32; 4]> = Vec::new();
         let mut starts: Vec<usize> = Vec::new();
-        let mut owner: Vec<usize> = Vec::new();
-        let mut face_owner: Vec<usize> = Vec::new();
+        let mut owner = Vec::<usize>::new();
+        let mut face_owner = Vec::<usize>::new();
         for (k, (_, v, f)) in meshes.iter().enumerate() {
             starts.push(verts.len());
             let at = verts.len() as u32;

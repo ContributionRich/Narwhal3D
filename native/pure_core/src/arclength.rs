@@ -849,6 +849,20 @@ impl ArcLengthTable {
         }
     }
 
+    /// The arc length from the start to parameter `t`, `None` as in [`Self::param_at`].
+    pub fn length_to(&self, curve: &Nurbs<'_>, t: f64) -> Option<f64> {
+        if !t.is_finite() || curve.domain() != (self.t0, self.t1) {
+            return None;
+        }
+        if t - self.t0 <= PARAM_EPS {
+            return Some(0.0);
+        }
+        if (t - self.t1).abs() <= PARAM_EPS {
+            return Some(self.total);
+        }
+        self.prepared(curve).length_to(t)
+    }
+
     /// `PreparedLength.parameter_at(s, tol)`: the parameter at arc length `s` from the
     /// start, solved by bisection-guarded Newton on the exact curve to `tol`. `None` for a
     /// length outside `[-tol, total + tol]` or an evaluation failure. `curve` must be the

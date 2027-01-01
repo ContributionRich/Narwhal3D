@@ -619,6 +619,53 @@ pub fn face_point_normals(_: &[u8], _: &[u64], _: &[P3]) -> Result<Vec<P3>, Stri
     Err("exact solids need the exact build".into())
 }
 
+/// DraftAnglePoint (geometry_core `draft_angle_point_v1`): the point of the face of exact
+/// BinTools `bytes` nearest `near` where the draft angle asin(outward normal . `pull`) is
+/// `angle` degrees, solved on the exact surface; the point, and the face (0-based). Err: the
+/// reason, in words.
+#[cfg(feature = "exact")]
+pub fn draft_angle_point(
+    bytes: &[u8],
+    near: P3,
+    pull: P3,
+    angle: f64,
+) -> Result<(P3, usize), String> {
+    extern "C" {
+        fn narwhal_geometry_core_draft_angle_point_v1(
+            data: *const u8,
+            length: usize,
+            near: *const f64,
+            pull: *const f64,
+            angle: f64,
+            report: *mut f64,
+        ) -> i64;
+    }
+    count_measure();
+    let mut r = [0.0f64; 6];
+    let status = unsafe {
+        narwhal_geometry_core_draft_angle_point_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            near.as_ptr(),
+            pull.as_ptr(),
+            angle,
+            r.as_mut_ptr(),
+        )
+    };
+    match (status, r[5] as u32) {
+        (0, _) => Ok(([r[0], r[1], r[2]], r[3] as usize)),
+        (-7, 1) => Err("it has no faces".into()),
+        (-7, 3) => Err("the surface has no normal there".into()),
+        (-7, _) => Err("the surface does not reach that draft angle near the pick".into()),
+        (s, _) => Err(format!("the exact kernel refused ({s})")),
+    }
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn draft_angle_point(_: &[u8], _: P3, _: P3, _: f64) -> Result<(P3, usize), String> {
+    Err("exact solids need the exact build".into())
+}
+
 /// The face of a solid nearest `point`, read as Python `occt_backend.nearest_face_radius`
 /// (geometry_core `nearest_face_v1` mode 0): the face's surface type code (the
 /// `shape_facts` order: plane, cylinder, cone, sphere, torus, ...), the distance, the foot
@@ -1801,7 +1848,7 @@ pub fn face_plane(source: &Source, index: u32) -> Result<Option<[P3; 4]>, String
 }
 #[cfg(not(feature = "exact"))]
 pub fn face_plane(_: &Source, _: u32) -> Result<Option<[P3; 4]>, String> {
-    Err("CPlane Object requires the exact geometry feature".into())
+    Err("the plane of a face needs the exact build".into())
 }
 
 /// FilletSrf (#1588) between two one-face surfaces of any kind (geometry_core

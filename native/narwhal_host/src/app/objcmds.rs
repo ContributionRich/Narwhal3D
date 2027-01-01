@@ -21,10 +21,14 @@
 //! * BlendCrv: BlendStart=CurveEnd / PickPoint (pure_core `plan_pick` keeps the side
 //!   facing the other pick; Trim=Yes cuts the inputs exactly) and Point mode, the exact
 //!   Bezier of the lowest degree carrying the continuity; Join=Yes joins the (trimmed)
-//!   inputs and the blend into ONE exact curve, all in one Undo step.
+//!   inputs and the blend into ONE exact curve, all in one Undo step. Edges=Yes and
+//!   SubCrv start it at a surface edge or a part of a curve (`blend_ends`);
+//!   ShowCurvature=Yes turns the curvature graph of the result on.
 //!
-//! OURS: these commands draw no live preview in the native host yet (display only; the
-//! result is unaffected).
+//! TweenCurves previews its curves at the accept step, and a click near an end of
+//! either input curve there flips the direction (as the `Flip` option). OURS: the other
+//! commands draw no live preview in the native host yet (display only; the result is
+//! unaffected).
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -57,7 +61,7 @@ pub(super) fn names() -> Vec<&'static str> {
     oc::NAMES.iter().map(|(n, _)| *n).collect()
 }
 
-fn to_core(c: &NurbsCurve) -> oc::Curve {
+pub(super) fn to_core(c: &NurbsCurve) -> oc::Curve {
     oc::Curve {
         order: c.order,
         knots: c.knots.clone(),
@@ -66,7 +70,7 @@ fn to_core(c: &NurbsCurve) -> oc::Curve {
     }
 }
 
-fn from_core(c: oc::Curve) -> NurbsCurve {
+pub(super) fn from_core(c: oc::Curve) -> NurbsCurve {
     NurbsCurve {
         order: c.order,
         knots: c.knots,
@@ -221,12 +225,96 @@ impl App {
                 c.upload = true;
                 c
             }
-            Some(StepKind::Point) => match self.snapped(x, y) {
+            Some(StepKind::Point) => match self.objc_edge_point(x, y).or(self.snapped(x, y)) {
                 Some(p) => self.objc_point(p.point),
                 None => Changed::default(),
             },
+            _ if self.objc.as_ref().is_some_and(oc::Session::tween_accepting) => {
+                self.objc_tween_end_click(x, y)
+            }
             _ => Changed::default(),
         }
+    }
+
+    /// TweenCurves' accept step: a click within the pick distance of an end of either
+    /// input curve flips the direction; anywhere else does nothing.
+    fn objc_tween_end_click(&mut self, x: f64, y: f64) -> Changed {
+        let Some(Request::TweenCurves { first, second, .. }) =
+            self.objc.as_ref().and_then(oc::Session::request)
+        else {
+            return Changed::default();
+        };
+        let Some(cam) = self.view_camera(x, y) else {
+            return Changed::default();
+        };
+        let near = [first, second]
+            .iter()
+            .filter_map(|n| self.objc_curve(n))
+            .flat_map(|c| {
+                let k = to_core(&c);
+                let (t0, t1) = k.domain();
+                [k.point(t0), k.point(t1)]
+            })
+            .flatten()
+            .filter_map(|p| crate::snap::project(cam, p))
+            .any(|(u, v)| (u - x).hypot(v - y) <= narwhal_host_select::SUBOBJECT_PICK_PX);
+        if !near {
+            return Changed::default();
+        }
+        let s = self.objc.as_mut().expect("running");
+        if let Some(m) = s.click_endpoint() {
+            self.hud.cmd.message(m);
+        }
+        self.objc_ask();
+        quiet()
+    }
+
+    /// The live preview of a running TweenCurves at its accept step: the curves Enter
+    /// would make with the current options, as display polylines (nothing when the
+    /// options cannot build).
+    pub(super) fn objc_preview_wires(&self) -> Vec<Vec<P3>> {
+        let Some(s) = self.objc.as_ref().filter(|s| s.tween_accepting()) else {
+            return Vec::new();
+        };
+        let Some(r) = s.request() else {
+            return Vec::new();
+        };
+        self.objc_tween_curves(&r)
+            .map(|cs| {
+                cs.iter()
+                    .map(|c| crate::tess::sample_curve(c, 0.0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// BlendCrv waits for a surface edge.
+    pub(super) fn objc_wants_edge(&self) -> bool {
+        self.objc.as_ref().is_some_and(oc::Session::wants_edge)
+    }
+
+    /// The point under the cursor on the surface edge there, unless a snap marks one.
+    fn objc_edge_point(&self, x: f64, y: f64) -> Option<crate::snap::Snapped> {
+        if !self.objc_wants_edge() || self.snapped(x, y).is_some_and(|s| s.kind.is_some()) {
+            return None;
+        }
+        let (oi, k) = self.edge_hit_at(x, y)?;
+        let line = self.edge_display_line(oi, k)?;
+        let cam = self.view_camera(x, y)?;
+        let on = |w: &[P3]| {
+            let (a, b) = (
+                crate::snap::project(cam, w[0])?,
+                crate::snap::project(cam, w[1])?,
+            );
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = (dx * dx + dy * dy).max(1e-12);
+            let t = (((x - a.0) * dx + (y - a.1) * dy) / l2).clamp(0.0, 1.0);
+            let d = (a.0 + t * dx - x).hypot(a.1 + t * dy - y);
+            Some((d, [0, 1, 2].map(|i| w[0][i] + t * (w[1][i] - w[0][i]))))
+        };
+        let near = line.windows(2).filter_map(on);
+        let (_, point) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(crate::snap::Snapped { point, kind: None })
     }
 
     pub(super) fn objc_point(&mut self, p: P3) -> Changed {
@@ -272,7 +360,16 @@ impl App {
             } => self.objc_project(names, *delete_input),
             Request::TweenCurves { .. } => self.objc_tween(&request),
             Request::TweenSurfaces { .. } => self.objc_tween_surfaces(&request),
-            Request::BlendCrv { .. } => self.objc_blend(&request),
+            Request::BlendCrv { show_curvature, .. } => {
+                let made = self.objc_blend(&request);
+                made.map(|m| {
+                    if *show_curvature {
+                        self.objc_graph(m)
+                    } else {
+                        m
+                    }
+                })
+            }
         };
         match result {
             Ok(msg) => {
@@ -299,6 +396,15 @@ impl App {
         }
     }
 
+    /// BlendCrv's ShowCurvature: the curvature graph of the blend just made, the newest
+    /// object, is turned on. Display only.
+    fn objc_graph(&mut self, made: String) -> String {
+        if let Some(o) = self.scene.doc.objects.last() {
+            self.curv_graph_add(&[o.id_string()]);
+        }
+        format!("{made}; its curvature graph is on (CurvatureGraphOff turns it off)")
+    }
+
     fn objc_object(&self, name: &str) -> Option<&crate::document::Object> {
         self.scene
             .doc
@@ -307,13 +413,13 @@ impl App {
             .find(|o| o.id_string() == name)
     }
 
-    fn objc_layer(&self, name: &str) -> Option<hd::Id> {
+    pub(super) fn objc_layer(&self, name: &str) -> Option<hd::Id> {
         let o = self.objc_object(name)?;
         self.layer_id_of(hd::Id(o.id))
     }
 
     /// Adds `items` (base name, layer, geometry) and removes `remove` as ONE record.
-    fn objc_publish(
+    pub(super) fn objc_publish(
         &mut self,
         items: Vec<(&str, Option<hd::Id>, Geometry)>,
         remove: &[String],
@@ -456,11 +562,40 @@ impl App {
         let Request::TweenCurves {
             first,
             second,
-            number,
             output_layer,
+            ..
+        } = r
+        else {
+            unreachable!()
+        };
+        let curves = self.objc_tween_curves(r)?;
+        let layer = match output_layer.as_str() {
+            "StartCrv" => self.objc_layer(first),
+            "EndCrv" => self.objc_layer(second),
+            _ => None,
+        };
+        let count = curves.len();
+        let items = curves
+            .into_iter()
+            .map(|c| ("Tween", layer, Geometry::Curve(c)))
+            .collect();
+        self.objc_publish(items, &[])?;
+        Ok(format!(
+            "Created {count} tween curve{}",
+            if count != 1 { "s" } else { "" }
+        ))
+    }
+
+    /// The exact tween curves a TweenCurves request makes (the result and the preview).
+    fn objc_tween_curves(&self, r: &Request) -> Result<Vec<NurbsCurve>, String> {
+        let Request::TweenCurves {
+            first,
+            second,
+            number,
             method,
             sample_number,
             flip,
+            ..
         } = r
         else {
             unreachable!()
@@ -509,21 +644,7 @@ impl App {
                 .map(from_core)
                 .collect(),
         };
-        let layer = match output_layer.as_str() {
-            "StartCrv" => self.objc_layer(first),
-            "EndCrv" => self.objc_layer(second),
-            _ => None,
-        };
-        let count = curves.len();
-        let items = curves
-            .into_iter()
-            .map(|c| ("Tween", layer, Geometry::Curve(c)))
-            .collect();
-        self.objc_publish(items, &[])?;
-        Ok(format!(
-            "Created {count} tween curve{}",
-            if count != 1 { "s" } else { "" }
-        ))
+        Ok(curves)
     }
 
     /// The single untrimmed surface an object is, exactly as the document stores it.
@@ -695,7 +816,7 @@ impl App {
 
     /// The exact closest parameter of `c` to `p` and the point and first derivative
     /// there (`nearest.closest_point_on_curve` + `DerivativeAt(t, 1)`).
-    fn objc_closest(c: &NurbsCurve, p: P3) -> Result<(f64, P3, P3), String> {
+    pub(super) fn objc_closest(c: &NurbsCurve, p: P3) -> Result<(f64, P3, P3), String> {
         let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
             .ok_or("BlendCrv: the curve cannot be evaluated")?;
         let s = crate::tess::sample_curve(c, 0.0);
@@ -706,13 +827,13 @@ impl App {
         Ok((t, d[0], d[1]))
     }
 
-    fn objc_locked(&self, name: &str) -> bool {
+    pub(super) fn objc_locked(&self, name: &str) -> bool {
         self.objc_object(name)
             .is_some_and(|o| self.scene.doc.locked.contains(&o.id))
     }
 
     /// Publishes ONE joined curve (its exact archive) replacing `remove`.
-    fn objc_publish_joined(
+    pub(super) fn objc_publish_joined(
         &mut self,
         joined: (Geometry, std::sync::Arc<[u8]>),
         layer: Option<hd::Id>,
@@ -737,10 +858,14 @@ impl App {
             trim,
             join,
             blend_start,
+            ..
         } = r
         else {
             unreachable!()
         };
+        if picks.from != [oc::BlendFrom::Curve; 2] {
+            return self.blend_from_ends(r);
+        }
         let err = |e: String| format!("BlendCrv: {e}");
         let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
         let conts = [cont[0].as_str(), cont[1].as_str()];
@@ -1230,6 +1355,55 @@ mod tests {
         let p = add(&mut a, Geometry::Point([0.0; 3]));
         typed(&mut a, &format!("TweenCurves\n{c0}\n{p}\n\n"));
         assert_eq!(last(&a), "TweenCurves: select two curves");
+    }
+
+    /// Help: at the accept step a preview of the tweens is shown, and clicking a curve
+    /// endpoint changes the direction (the preview follows each click).
+    #[test]
+    fn tween_curves_previews_and_an_end_click_flips() {
+        let mut a = app();
+        let c0 = add(&mut a, line([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]));
+        let c1 = add(&mut a, line([0.0, 40.0, 0.0], [20.0, 40.0, 0.0]));
+        assert!(a.objc_preview_wires().is_empty());
+        typed(&mut a, &format!("TweenCurves\n{c0}\n{c1}\nNumber=3\n"));
+        let wires = a.objc_preview_wires();
+        assert_eq!(wires.len(), 3, "preview count = Number");
+        let start = |w: &[Vec<P3>]| w[1][0];
+        assert!(narwhal_command_core::text::dist(start(&wires), [0.0, 20.0, 0.0]) < 1e-9);
+        // A click away from every end does nothing.
+        let far = crate::snap::project(a.scene.camera(), [10.0, 10.0, 0.0]).unwrap();
+        a.click(far.0, far.1);
+        assert_eq!(a.objc_preview_wires(), wires);
+        // A click on an end of the first curve flips the second: the middle tween now
+        // starts halfway between (0,0) and (20,40).
+        let end = crate::snap::project(a.scene.camera(), [0.0, 0.0, 0.0]).unwrap();
+        a.click(end.0, end.1);
+        let said = a.hud.cmd.transcript();
+        assert!(
+            said.iter()
+                .rev()
+                .take(2)
+                .any(|l| l == "TweenCurves: Flip=Yes"),
+            "{said:?}"
+        );
+        let flipped = a.objc_preview_wires();
+        assert!(
+            narwhal_command_core::text::dist(start(&flipped), [10.0, 20.0, 0.0]) < 1e-9,
+            "{:?}",
+            start(&flipped)
+        );
+        a.click(end.0, end.1);
+        assert_eq!(a.objc_preview_wires(), wires, "a second click flips back");
+        a.click(end.0, end.1);
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Created 3 tween curves");
+        assert!(a.objc_preview_wires().is_empty(), "no preview after Enter");
+        let t = &curves(&a)[3];
+        assert_eq!(
+            &t.cvs[..3],
+            &[10.0, 20.0, 0.0],
+            "the flip reached the result"
+        );
     }
 
     #[test]

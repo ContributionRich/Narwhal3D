@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! DraftAngleAnalysis' display data: the draft angle at every display vertex of the
 //! analysed faces, from the exact surface normals, and its false colour. Nothing here
-//! changes geometry.
+//! changes geometry. EMap (#1820) shares it: the same exact normals, coloured by
+//! [`environment`] in place of the draft angle.
 
 use crate::{document::Object, tess::Shaded, tess::P3};
 use std::sync::Arc;
@@ -15,6 +16,8 @@ pub struct Draft {
     pub max: f64,
     /// The analysed objects and their exact BinTools shapes.
     pub objects: Vec<([u8; 16], Arc<[u8]>)>,
+    /// EMap: colour by the environment seen along the normal, not by the draft angle.
+    pub emap: bool,
 }
 
 /// The draft angle in degrees of a surface with outward unit normal `normal`: 0 where the
@@ -33,10 +36,38 @@ pub fn colour(angle: f64, min: f64, max: f64) -> [f32; 4] {
     [ramp(2.0 - h), ramp(h.min(4.0 - h)), ramp(h - 2.0), 1.0]
 }
 
+/// EMap's colour for the unit normal `n` (OURS): a built-in studio environment fixed in
+/// world space -- a dark floor below the horizon, a sky above it that lightens towards the
+/// zenith, and bright horizontal strip lights every 15 degrees of elevation, so a smooth
+/// surface shows smooth bands and a kink or a flat spot breaks them. The reference's own
+/// images (a photographed reflective sphere) are not on disk, so none is reproduced.
+pub fn environment(n: P3) -> [f32; 4] {
+    let e = n[2].clamp(-1.0, 1.0).asin().to_degrees();
+    if e < 0.0 {
+        // Floor: darker straight down.
+        let t = (1.0 + e / 90.0) as f32;
+        return [0.10 + 0.15 * t, 0.10 + 0.13 * t, 0.12 + 0.10 * t, 1.0];
+    }
+    let t = (e / 90.0) as f32;
+    // A strip light 3 degrees wide centred on every 15 degrees (7.5, 22.5, ... 82.5).
+    if (e % 15.0 - 7.5).abs() <= 1.5 {
+        return [1.0, 1.0, 1.0, 1.0];
+    }
+    [0.35 + 0.45 * t, 0.50 + 0.35 * t, 0.70 + 0.25 * t, 1.0]
+}
+
 impl Draft {
     /// The draft angle per vertex of `shaded` (None: not analysed, or no normal there).
     /// `objects` are the drawn objects `shaded`'s owners index.
     pub fn angles(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<f64>> {
+        self.normals(objects, shaded)
+            .into_iter()
+            .map(|n| n.map(|n| draft_angle(n, self.direction)))
+            .collect()
+    }
+
+    /// The exact unit surface normal per vertex of `shaded` (None: not analysed, or none).
+    pub fn normals(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<P3>> {
         let mut out = vec![None; shaded.positions.len()];
         for (id, bytes) in &self.objects {
             let Some(owner) = objects.iter().position(|o| &o.id == id) else {
@@ -70,14 +101,21 @@ impl Draft {
                 continue;
             };
             for (k, n) in at.into_iter().zip(normals) {
-                out[k] = (n != [0.0; 3]).then(|| draft_angle(n, self.direction));
+                out[k] = (n != [0.0; 3]).then_some(n);
             }
         }
         out
     }
 
-    /// [`Draft::angles`] as colours.
+    /// [`Draft::angles`] as colours; EMap's [`environment`] colours.
     pub fn colors(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<[f32; 4]>> {
+        if self.emap {
+            return self
+                .normals(objects, shaded)
+                .into_iter()
+                .map(|n| n.map(environment))
+                .collect();
+        }
         self.angles(objects, shaded)
             .into_iter()
             .map(|a| a.map(|a| colour(a, self.min, self.max)))
@@ -98,5 +136,22 @@ mod tests {
         assert_eq!(colour(-9.0, -5.0, 5.0), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(colour(0.0, -5.0, 5.0), [0.0, 1.0, 0.0, 1.0]);
         assert_eq!(colour(9.0, -5.0, 5.0), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    /// EMap: floor below the horizon, sky above, a white strip light at 7.5 degrees and
+    /// none at 0 or 15.
+    #[test]
+    fn environment_floor_sky_and_strips() {
+        let at = |deg: f64| {
+            let r = deg.to_radians();
+            environment([r.cos(), 0.0, r.sin()])
+        };
+        let floor = at(-45.0);
+        assert!(floor[2] < 0.3, "{floor:?}");
+        assert_eq!(at(7.5), [1.0, 1.0, 1.0, 1.0]);
+        assert_ne!(at(0.0), [1.0, 1.0, 1.0, 1.0]);
+        assert_ne!(at(15.0), [1.0, 1.0, 1.0, 1.0]);
+        assert!(at(60.0)[0] > at(1.0)[0], "lighter up the sky");
+        assert_ne!(at(-1.0), at(1.0), "the horizon shows");
     }
 }

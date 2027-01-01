@@ -31,6 +31,9 @@ pub(super) enum Choice {
     ClipResetViews,
     /// Its Label row: ON::SectionLabelStyle (0 None, 1 Dot, 2 Text).
     ClipLabel(u8),
+    /// Its Section Style row: 0 By Layer, 1 None, 2 Viewport, 3 this solid colour, 4 a
+    /// hatch pattern (refused: not implemented).
+    ClipSection(u8, [u8; 3]),
 }
 
 /// What the display worker already knows of a selected solid (no UI-thread OCCT).
@@ -124,6 +127,27 @@ fn clip_views_row(c: &hd::display::ClippingPlane, views: &[PaneIds]) -> (String,
     ("Views Clipped".into(), v)
 }
 
+/// A clipping plane's Section Style row text. MEASURED (help: commands/clippingplane): By
+/// Layer or Custom; OURS: Custom shows its fill (None, Viewport or the colour), and a hatch
+/// pattern from a file says it is not drawn.
+fn section_text(a: Option<&hd::Attributes>) -> String {
+    let Some(a) = a.filter(|a| a.section_source == crate::special::SECTION_FROM_OBJECT) else {
+        return "By Layer".into();
+    };
+    // Custom with no style of its own is the default style (special::section_style_for).
+    let s = &a.section_style.clone().unwrap_or_default();
+    let fill = match (s.fill, s.fill_color) {
+        (crate::special::FILL_NONE, _) => "None".to_string(),
+        (crate::special::FILL_SOLID, Some(c)) => format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]),
+        _ => "Viewport".to_string(),
+    };
+    if s.hatch {
+        format!("{fill} (hatch pattern not drawn)")
+    } else {
+        fill
+    }
+}
+
 #[cfg(test)]
 pub(super) fn special_rows_for_test(d: &hd::Document, id: hd::Id) -> Vec<(String, String)> {
     special_rows(d, id, &d.what(id).unwrap()).unwrap_or_default()
@@ -172,6 +196,10 @@ fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<
                 _ => "None",
             }
             .into(),
+        ));
+        rows.push((
+            "Section Style".into(),
+            section_text(d.object(id).map(|o| &o.attributes)),
         ));
         rows.push(("Origin".into(), p3(c.plane[0])));
         rows.push(("Normal".into(), p3(c.plane[3])));
@@ -787,6 +815,22 @@ impl App {
                 v.push(("Reset Views".into(), None, Choice::ClipResetViews));
                 v
             }
+            // MEASURED (help: commands/clippingplane, Section Style; popup sectionstyle,
+            // Pattern: a hatch, solid or None; Background Viewport). OURS: one picker.
+            PropField::ClipSection => {
+                let mut v = vec![
+                    ("By Layer".to_string(), None, Choice::ClipSection(0, [0; 3])),
+                    ("None".to_string(), None, Choice::ClipSection(1, [0; 3])),
+                    ("Viewport".to_string(), None, Choice::ClipSection(2, [0; 3])),
+                ];
+                v.extend(palette(|p| Choice::ClipSection(3, p)));
+                v.push((
+                    "Hatch pattern...".into(),
+                    None,
+                    Choice::ClipSection(4, [0; 3]),
+                ));
+                v
+            }
             PropField::ClipLabel => ["None", "Dot", "Text"]
                 .iter()
                 .enumerate()
@@ -849,6 +893,26 @@ impl App {
                 Choice::Material(s, m) => a.set_object_material(&ids, s, m),
                 Choice::PrintWidth(s, w) => a.set_object_print_width(&ids, s, w),
                 Choice::ClipLabel(l) => a.set_object_clip_label(&ids, l),
+                Choice::ClipSection(4, _) => Err(
+                    "a hatch pattern section fill is not implemented yet (solid colour, Viewport or None)"
+                        .to_string(),
+                ),
+                Choice::ClipSection(0, _) => a.set_object_section_style(&ids, 0, None),
+                Choice::ClipSection(k, c) => {
+                    // Onto the plane's own style (its boundary settings kept).
+                    let mut s = ids
+                        .first()
+                        .and_then(|id| a.doc.object(*id))
+                        .and_then(|o| o.attributes.section_style.clone())
+                        .unwrap_or_default();
+                    s.hatch = false;
+                    (s.fill, s.fill_color) = match k {
+                        1 => (crate::special::FILL_NONE, s.fill_color),
+                        2 => (crate::special::FILL_VIEWPORT, s.fill_color),
+                        _ => (crate::special::FILL_SOLID, Some([c[0], c[1], c[2], 255])),
+                    };
+                    a.set_object_section_style(&ids, crate::special::SECTION_FROM_OBJECT, Some(s))
+                }
                 _ => unreachable!("clipping plane choices are handled above"),
             },
         }

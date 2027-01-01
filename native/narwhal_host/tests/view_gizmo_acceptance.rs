@@ -519,3 +519,31 @@ fn offscreen_native_painter_changes_pixels_only_in_the_gizmo_boxes() {
         }
     }
 }
+
+/// OURS #1617 (review policy): the opt-in `view_gizmo_all_panes` preference is
+/// the only way parallel panes get a gizmo; off (the default) the
+/// Perspective-only witnesses above stand. With it on, a click in a parallel
+/// pane turns it along the axis and keeps it parallel -- projection changes
+/// belong to the PERSP/ORTHO chip and the Set View menus, never the gizmo.
+#[test]
+fn the_opt_in_preference_shows_the_gizmo_in_parallel_panes_too() {
+    let mut a = app(false);
+    assert_eq!(shown(&a), [PERSP], "default: perspective panes only");
+    a.hud.view_gizmo_all_panes = true;
+    a.sync();
+    assert_eq!(shown(&a), a.scene.visible_views().to_vec());
+    let top = 0;
+    let before = a.scene.views[top].camera;
+    assert!(before.parallel);
+    let p = end(&a, top, Ax::NegY);
+    click(&mut a, p);
+    let cam = a.scene.views[top].camera;
+    assert_ne!(cam.rotation, before.rotation, "the click snapped");
+    assert!(cam.parallel, "the projection is kept");
+    assert_eq!(a.scene.views[top].name, "Top", "the name is kept");
+    assert_eq!(cam.cplane, before.cplane, "the CPlane is kept");
+    close(look(&a, top), [0., -1., 0.]);
+    a.hud.view_gizmo_all_panes = false;
+    a.sync();
+    assert_eq!(shown(&a), [PERSP], "turning it off restores the default");
+}
