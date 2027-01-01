@@ -218,6 +218,228 @@ pub fn revolve(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Dome over a round rim: close an open end of a surface of revolution with a
+// dome, G0, G1 or G2 to it. The profile is a Bezier from the rim to the axis
+// that leaves the rim along the surface (G1: tangent; G2: tangent and the
+// same curvature, degree 5) and reaches the axis level, so the top is
+// smooth. It is revolved with the rational circle (9 CVs round, starting at
+// the rim's own seam), so the dome meets the rim exactly. Height (x the
+// round height) and Fullness shape the profile. A rim that is not round
+// (an ellipse, a rounded rectangle) needs the rim's own curve as the profile
+// basis and is not part of this section.
+// ---------------------------------------------------------------------------
+
+/// Continuity held at the rim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DomeCont {
+    /// A cap along the sphere through the rim; the surface is not looked at.
+    G0,
+    /// The profile leaves the rim along the surface's tangent.
+    G1,
+    /// Tangent and profile-plane curvature both match the surface at the rim.
+    G2,
+}
+
+/// A round rim: its radius, the surface's leaving direction in the profile
+/// plane (radial, axial), and the surface's curvature in that plane at the
+/// rim (signed so positive bends toward (-u_axial, u_radial)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DomeRim {
+    pub radius: f64,
+    pub tangent: [f64; 2],
+    pub kappa: f64,
+}
+
+fn dome_unit2(v: [f64; 2]) -> Option<[f64; 2]> {
+    let l = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    (l.is_finite() && l > 0.0).then_some([v[0] / l, v[1] / l])
+}
+
+/// Height of the round dome on a rim of radius `r` that the surface runs into
+/// along unit `u = (radial, axial)`: the sphere tangent to it there, centred
+/// on the axis (a vertical wall: a hemisphere, r; leaning in, lower).
+pub fn dome_round_height(r: f64, u: [f64; 2]) -> Option<f64> {
+    if !r.is_finite() || r <= 0.0 || u.iter().any(|x| !x.is_finite()) || u[1] <= 0.0 {
+        return None;
+    }
+    Some(r * (1.0 + u[0]) / u[1])
+}
+
+fn dome_arc_k(u: [f64; 2]) -> f64 {
+    let th = (-u[0])
+        .clamp(-1.0, 1.0)
+        .acos()
+        .clamp(0.05, std::f64::consts::PI - 0.05);
+    (4.0 / 3.0) * (th / 4.0).tan() / (th / 2.0).tan()
+}
+
+fn dome_sphere_dir(r: f64, h: f64) -> [f64; 2] {
+    let big_r = (r * r + h * h) / (2.0 * h);
+    [(h - big_r) / big_r, r / big_r]
+}
+
+fn dome_elevate(c: &[[f64; 2]; 4]) -> Vec<[f64; 2]> {
+    let mix =
+        |a: [f64; 2], b: [f64; 2], f: f64| [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])];
+    let q = [
+        c[0],
+        mix(c[0], c[1], 3.0 / 4.0),
+        mix(c[1], c[2], 0.5),
+        mix(c[2], c[3], 3.0 / 4.0),
+        c[3],
+    ];
+    vec![
+        q[0],
+        mix(q[0], q[1], 4.0 / 5.0),
+        mix(q[1], q[2], 0.5),
+        mix(q[2], q[3], 3.0 / 5.0),
+        mix(q[3], q[4], 4.0 / 5.0),
+        q[4],
+    ]
+}
+
+/// The dome's profile: Bezier rows as (radius, height above the rim).
+/// `height` 1 is the round dome ([`dome_round_height`]); less is flatter.
+/// G0 does not look at the surface at all: a cap along the sphere through
+/// the rim and the top, height 1 a hemisphere. `None` for a bad rim, a
+/// non-positive/non-finite fullness, or a leaving direction that never
+/// reaches the top's height (axial component <= 0 when G1/G2).
+pub fn dome_profile(
+    rim: &DomeRim,
+    cont: DomeCont,
+    height: f64,
+    fullness: f64,
+) -> Option<Vec<[f64; 2]>> {
+    let r = rim.radius;
+    if !r.is_finite()
+        || r <= 0.0
+        || !rim.kappa.is_finite()
+        || !height.is_finite()
+        || !fullness.is_finite()
+        || fullness <= 0.0
+    {
+        return None;
+    }
+    let u = dome_unit2(rim.tangent)?;
+    let factor = height.max(0.02);
+    let (hgt, u) = match cont {
+        DomeCont::G0 => {
+            let h = factor * r;
+            (h, dome_sphere_dir(r, h))
+        }
+        _ => (factor * dome_round_height(r, u)?, u),
+    };
+    let p0 = [r, 0.0];
+    let top = [0.0, hgt];
+    let reach = hgt / u[1];
+    let x = [p0[0] + reach * u[0], reach * u[1]];
+    let l0 = ((x[0] - p0[0]).powi(2) + (x[1] - p0[1]).powi(2)).sqrt();
+    let xr = (p0[0] + reach * u[0]).max(0.25 * r);
+    let k = dome_arc_k(u) * fullness;
+    let cubic = [
+        p0,
+        [p0[0] + k * l0 * u[0], p0[1] + k * l0 * u[1]],
+        [top[0] + k * xr, top[1]],
+        top,
+    ];
+    let mut cv = match cont {
+        DomeCont::G2 => {
+            // The round arc as degree 5 (its top keeps the arc's own
+            // curvature, so the dome stays round there), with only the rim
+            // end made G2: the third CV on the rim's tangent, offset by the
+            // surface's curvature.
+            let mut rows = dome_elevate(&cubic);
+            let al = (rows[1][0] - rows[0][0]).hypot(rows[1][1] - rows[0][1]);
+            let n2 = [-u[1], u[0]];
+            let h2 = rim.kappa * 5.0 * al * al / 4.0;
+            rows[2] = [
+                rows[0][0] + 2.0 * al * u[0] + h2 * n2[0],
+                rows[0][1] + 2.0 * al * u[1] + h2 * n2[1],
+            ];
+            rows
+        }
+        _ => cubic.to_vec(),
+    };
+    for row in &mut cv {
+        row[0] = row[0].max(0.0);
+    }
+    Some(cv)
+}
+
+/// The profile turned round the rim's axis, as one rational surface:
+/// direction 0 is the profile (rim to top), direction 1 the rational circle
+/// (9 CVs from the seam at `radial`). `axis` and `radial` are orthonormalised
+/// against each other; `None` when either is zero or they are parallel.
+pub fn dome_surface(
+    center: P3,
+    axis: P3,
+    radial: P3,
+    rim: &DomeRim,
+    cont: DomeCont,
+    height: f64,
+    fullness: f64,
+) -> Option<Surface> {
+    let finite = |v: P3| v.iter().all(|x| x.is_finite());
+    if !finite(center) || !finite(axis) || !finite(radial) {
+        return None;
+    }
+    let la = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    if !(la.is_finite() && la > 0.0) {
+        return None;
+    }
+    let a = [axis[0] / la, axis[1] / la, axis[2] / la];
+    let along = radial[0] * a[0] + radial[1] * a[1] + radial[2] * a[2];
+    let x0u = [
+        radial[0] - along * a[0],
+        radial[1] - along * a[1],
+        radial[2] - along * a[2],
+    ];
+    let lx = (x0u[0] * x0u[0] + x0u[1] * x0u[1] + x0u[2] * x0u[2]).sqrt();
+    if !(lx.is_finite() && lx > 0.0) {
+        return None;
+    }
+    let x0 = [x0u[0] / lx, x0u[1] / lx, x0u[2] / lx];
+    let y0 = [
+        a[1] * x0[2] - a[2] * x0[1],
+        a[2] * x0[0] - a[0] * x0[2],
+        a[0] * x0[1] - a[1] * x0[0],
+    ];
+    let cv = dome_profile(rim, cont, height, fullness)?;
+    let degree = cv.len() - 1;
+    let s2 = std::f64::consts::FRAC_1_SQRT_2;
+    let mut cvs = Vec::with_capacity(cv.len() * 9 * 4);
+    for &[rho, z] in &cv {
+        for k in 0..9 {
+            let ang = k as f64 * std::f64::consts::FRAC_PI_4;
+            let (w, rr) = if k % 2 == 0 {
+                (1.0, rho)
+            } else {
+                (s2, rho / s2)
+            };
+            let q = [
+                center[0] + z * a[0] + rr * (ang.cos() * x0[0] + ang.sin() * y0[0]),
+                center[1] + z * a[1] + rr * (ang.cos() * x0[1] + ang.sin() * y0[1]),
+                center[2] + z * a[2] + rr * (ang.cos() * x0[2] + ang.sin() * y0[2]),
+            ];
+            cvs.extend([q[0] * w, q[1] * w, q[2] * w, w]);
+        }
+    }
+    let mut knots1 = vec![0.0, 0.0];
+    for j in 1..4 {
+        knots1.push(j as f64 / 4.0);
+        knots1.push(j as f64 / 4.0);
+    }
+    knots1.extend([1.0, 1.0]);
+    Some(Surface {
+        order: [degree + 1, 3],
+        count: [cv.len(), 9],
+        knots: [[vec![0.0; degree], vec![1.0; degree]].concat(), knots1],
+        cvs,
+        rational: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +642,222 @@ mod tests {
             weight.cvs[7] = w;
             assert_eq!(made(&p, &weight, false), Err(Refused::Invalid), "{w}");
         }
+    }
+
+    fn rim() -> DomeRim {
+        DomeRim {
+            radius: 2.0,
+            tangent: [0.0, 1.0],
+            kappa: 0.0,
+        }
+    }
+
+    fn curvature2(rows: &[[f64; 2]], u: f64) -> f64 {
+        let ev = |p: &[[f64; 2]]| -> [f64; 2] {
+            let n = p.len() - 1;
+            let mut out = [0.0, 0.0];
+            for (i, c) in p.iter().enumerate() {
+                let b = (1.0 - u).powi((n - i) as i32)
+                    * u.powi(i as i32)
+                    * ((n as f64).factorial_coef(i));
+                out[0] += b * c[0];
+                out[1] += b * c[1];
+            }
+            out
+        };
+        let d1 = ev(&rows
+            .windows(2)
+            .map(|w| [w[1][0] - w[0][0], w[1][1] - w[0][1]])
+            .collect::<Vec<_>>());
+        let dd: Vec<[f64; 2]> = rows
+            .windows(3)
+            .map(|w| {
+                [
+                    w[2][0] - 2.0 * w[1][0] + w[0][0],
+                    w[2][1] - 2.0 * w[1][1] + w[0][1],
+                ]
+            })
+            .collect();
+        let d2raw = ev(&dd);
+        let m = (rows.len() - 1) as f64;
+        let d1v = [m * d1[0], m * d1[1]];
+        let d2v = [m * (m - 1.0) * d2raw[0], m * (m - 1.0) * d2raw[1]];
+        let sp = (d1v[0] * d1v[0] + d1v[1] * d1v[1]).sqrt();
+        (d1v[0] * d2v[1] - d1v[1] * d2v[0]) / sp.powi(3)
+    }
+
+    trait FactorialCoef {
+        fn factorial_coef(self, k: usize) -> f64;
+    }
+    impl FactorialCoef for f64 {
+        fn factorial_coef(self, k: usize) -> f64 {
+            // Binomial coefficient C(self, k) for small integer self.
+            let n = self as usize;
+            let (mut num, mut den) = (1.0f64, 1.0f64);
+            for i in 0..k {
+                num *= (n - i) as f64;
+                den *= (i + 1) as f64;
+            }
+            num / den
+        }
+    }
+
+    #[test]
+    fn dome_profile_g1_on_a_vertical_wall_is_a_hemisphere() {
+        let cv = dome_profile(&rim(), DomeCont::G1, 1.0, 1.0).unwrap();
+        assert_eq!(cv.len(), 4);
+        assert_eq!(cv[0], [2.0, 0.0]);
+        assert_eq!(cv[3], [0.0, 2.0], "height 1 on a vertical wall: H = r");
+        // Leaves the rim along the wall (axial), arrives level at the top.
+        assert!((cv[1][0] - cv[0][0]).abs() < 1e-12 && cv[1][1] > cv[0][1]);
+        assert!((cv[3][1] - cv[2][1]).abs() < 1e-12 && cv[2][0] > cv[3][0]);
+    }
+
+    #[test]
+    fn dome_profile_g2_matches_the_rims_curvature() {
+        let rim2 = DomeRim {
+            radius: 2.0,
+            tangent: [-0.4472136, 0.8944272],
+            kappa: 0.3,
+        };
+        let cv = dome_profile(&rim2, DomeCont::G2, 1.0, 1.0).unwrap();
+        assert_eq!(cv.len(), 6);
+        let k0 = curvature2(&cv, 0.0);
+        assert!((k0 - 0.3).abs() < 1e-6, "rim curvature {k0}, want 0.3");
+        // Second CV stays on the rim tangent line; only the third leaves it.
+        let u = rim2.tangent;
+        let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+        let v1 = [cv[1][0] - cv[0][0], cv[1][1] - cv[0][1]];
+        assert!(cross(v1, u).abs() < 1e-12);
+        let v2 = [cv[2][0] - cv[0][0], cv[2][1] - cv[0][1]];
+        assert!(cross(v2, u).abs() > 1e-3, "third CV carries the curvature");
+        // G2 keeps the round arc at the top: same height as the G1 profile.
+        let g1 = dome_profile(&rim2, DomeCont::G1, 1.0, 1.0).unwrap();
+        assert!((cv[5][1] - g1[3][1]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn dome_profile_g0_is_the_sphere_cap() {
+        let cv = dome_profile(&rim(), DomeCont::G0, 0.5, 1.0).unwrap();
+        assert_eq!(cv[3], [0.0, 1.0], "half height on r = 2");
+        // Leaves along the sphere direction for R = (r² + H²) / 2H.
+        let big_r = (4.0 + 1.0) / 2.0;
+        let dir = [(1.0 - big_r) / big_r, 2.0 / big_r];
+        let v = [cv[1][0] - cv[0][0], cv[1][1] - cv[0][1]];
+        let cross = v[0] * dir[1] - v[1] * dir[0];
+        assert!(
+            cross.abs() < 1e-9,
+            "tangent off the sphere direction: {cross}"
+        );
+    }
+
+    #[test]
+    fn dome_surface_meets_the_rim_and_closes_on_the_axis() {
+        let s = dome_surface(
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [1., 0., 0.],
+            &rim(),
+            DomeCont::G2,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(s.count, [6, 9]);
+        assert_eq!(s.order, [6, 3]);
+        assert!(s.rational);
+        let pt = |i: usize, j: usize| -> ([f64; 3], f64) {
+            let h = &s.cvs[4 * (i * 9 + j)..][..4];
+            ([h[0] / h[3], h[1] / h[3], h[2] / h[3]], h[3])
+        };
+        // Rim row: even CVs on the circle of radius 2 in the z = 0 plane,
+        // odd CVs at the 45-degree tangent points (|x| = |y| = rho).
+        for j in 0..9 {
+            let (p, w) = pt(0, j);
+            if j % 2 == 0 {
+                assert!(
+                    (p[0] * p[0] + p[1] * p[1] - 4.0).abs() < 1e-12,
+                    "rim CV {j}: {p:?}"
+                );
+            } else {
+                assert!(
+                    (p[0].abs() - 2.0).abs() < 1e-12 && (p[1].abs() - 2.0).abs() < 1e-12,
+                    "rim CV {j}: {p:?}"
+                );
+            }
+            assert!(p[2].abs() < 1e-12);
+            let want = if j % 2 == 0 { 1.0 } else { FRAC_1_SQRT_2 };
+            assert!((w - want).abs() < 1e-15, "weight {j}: {w}");
+        }
+        // Top row: the whole row is the axis point.
+        for j in 0..9 {
+            let (p, _) = pt(5, j);
+            assert!(
+                (p[0]).abs() < 1e-12 && (p[1]).abs() < 1e-12 && (p[2] - 2.0).abs() < 1e-12,
+                "top CV {j}: {p:?}"
+            );
+        }
+        // Knot vectors are openNURBS-sized for the counts/orders.
+        assert_eq!(s.knots[0].len(), s.order[0] + s.count[0] - 2);
+        assert_eq!(s.knots[1].len(), s.order[1] + s.count[1] - 2);
+    }
+
+    #[test]
+    fn dome_refuses_bad_rims() {
+        assert!(dome_profile(
+            &DomeRim {
+                radius: 0.0,
+                tangent: [0., 1.],
+                kappa: 0.
+            },
+            DomeCont::G1,
+            1.,
+            1.
+        )
+        .is_none());
+        assert!(dome_profile(
+            &DomeRim {
+                radius: 2.0,
+                tangent: [0., 0.],
+                kappa: 0.
+            },
+            DomeCont::G1,
+            1.,
+            1.
+        )
+        .is_none());
+        assert!(dome_profile(
+            &DomeRim {
+                radius: 2.0,
+                tangent: [1., 0.],
+                kappa: 0.
+            },
+            DomeCont::G1,
+            1.,
+            1.
+        )
+        .is_none());
+        assert!(dome_profile(&rim(), DomeCont::G1, 1., 0.0).is_none());
+        assert!(dome_profile(&rim(), DomeCont::G1, f64::NAN, 1.).is_none());
+        assert!(dome_surface(
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [1., 0., 0.],
+            &rim(),
+            DomeCont::G1,
+            1.,
+            1.
+        )
+        .is_none());
+        assert!(dome_surface(
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [0., 0., 2.],
+            &rim(),
+            DomeCont::G1,
+            1.,
+            1.
+        )
+        .is_none());
     }
 }

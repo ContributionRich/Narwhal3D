@@ -734,6 +734,233 @@ pub unsafe extern "C" fn narwhal_pure_core_interpolate_periodic(
     0
 }
 
+/// A fair curve through points with fixed end control points: the CVs, the
+/// clamped uniform knots it lives on, its degree and its bending energy
+/// `∫|C''|²` over all three coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FairThrough {
+    pub cvs: Vec<[f64; 3]>,
+    pub knots: Vec<f64>,
+    pub degree: usize,
+    pub energy: f64,
+}
+
+fn ft_uniform_knots(n_cv: usize, degree: usize) -> Vec<f64> {
+    let spans = n_cv - degree;
+    let mut out = vec![0.0; degree + 1];
+    for j in 1..spans {
+        out.push(j as f64 / spans as f64);
+    }
+    out.extend(std::iter::repeat_n(1.0, degree + 1));
+    out
+}
+
+/// Solve `a x = b` (three right-hand sides) by Gaussian elimination with
+/// partial pivoting. `None` on a vanishing pivot.
+#[allow(clippy::needless_range_loop)]
+fn ft_solve(a: &[Vec<f64>], b: &[[f64; 3]]) -> Option<Vec<[f64; 3]>> {
+    let n = b.len();
+    if n == 0 || a.len() != n || a.iter().any(|r| r.len() != n) {
+        return None;
+    }
+    let mut m: Vec<Vec<f64>> = a.to_vec();
+    let mut x = b.to_vec();
+    for c in 0..n {
+        let piv = (c..n).max_by(|&i, &j| {
+            m[i][c]
+                .abs()
+                .partial_cmp(&m[j][c].abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        if m[piv][c] == 0.0 || !m[piv][c].is_finite() {
+            return None;
+        }
+        m.swap(c, piv);
+        x.swap(c, piv);
+        for r in (c + 1)..n {
+            let f = m[r][c] / m[c][c];
+            if f == 0.0 {
+                continue;
+            }
+            for k in c..n {
+                m[r][k] -= f * m[c][k];
+            }
+            for q in 0..3 {
+                x[r][q] -= f * x[c][q];
+            }
+        }
+    }
+    let mut out = vec![[0.0; 3]; n];
+    for i in (0..n).rev() {
+        let mut s = x[i];
+        for k in (i + 1)..n {
+            for q in 0..3 {
+                s[q] -= m[i][k] * out[k][q];
+            }
+        }
+        out[i] = [s[0] / m[i][i], s[1] / m[i][i], s[2] / m[i][i]];
+    }
+    out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// The fairest curve of `degree` with `n_cv` control points through
+/// `points` (chord-length parameters) whose first `fixed_start.len()` and
+/// last `fixed_end.len()` control points are the given rows (the caller's
+/// aligned ends: plain interpolation's end derivatives, or a neighbour's
+/// layout). The free control points minimise the bending energy `∫|C''|²`
+/// subject to passing through every inner point — one KKT system
+/// ([[H, Aᵀ], [A, 0]]) with H the energy Gramian on clamped uniform knots,
+/// so with the one extra free control point per curved end it does not
+/// overshoot the way the square solve (free CVs merely interpolating) does.
+///
+/// The caller chooses `n_cv`: one more than the square count per curved end
+/// gives the freedom the energy minimisation spends. Refused (`ERR_INPUT`)
+/// for under 2 points, degree under 2, no free control points, or
+/// non-finite input; `ERR_SINGULAR` when the KKT system cannot be solved.
+#[allow(clippy::needless_range_loop)]
+pub fn fair_through(
+    points: &[[f64; 3]],
+    degree: usize,
+    fixed_start: &[[f64; 3]],
+    fixed_end: &[[f64; 3]],
+    n_cv: usize,
+) -> Result<FairThrough, i32> {
+    let n = points.len();
+    let finite_rows = |rows: &[[f64; 3]]| rows.iter().flatten().all(|v| v.is_finite());
+    if !(2..=MAX_POINTS).contains(&n)
+        || !(2..=7).contains(&degree)
+        || n_cv > 512
+        || fixed_start.is_empty()
+        || fixed_end.is_empty()
+        || !finite_rows(points)
+        || !finite_rows(fixed_start)
+        || !finite_rows(fixed_end)
+    {
+        return Err(ERR_INPUT);
+    }
+    let fs = fixed_start.len();
+    let fe = fixed_end.len();
+    if fs + fe >= n_cv || n_cv <= degree {
+        return Err(ERR_INPUT);
+    }
+    let knots = ft_uniform_knots(n_cv, degree);
+    let params = parameters(points, 1)?;
+    // Energy Gramian H[i][j] = ∫ B_i'' B_j'' (Gauss-Legendre per span, exact
+    // for the polynomial pieces).
+    const GL: [(f64, f64); 4] = [
+        (-0.8611363115940526, 0.3478548451374539),
+        (-0.3399810435848563, 0.6521451548625461),
+        (0.3399810435848563, 0.6521451548625461),
+        (0.8611363115940526, 0.3478548451374539),
+    ];
+    let mut bounds: Vec<f64> = knots[degree..=n_cv].to_vec();
+    bounds.dedup();
+    let mut h = vec![vec![0.0; n_cv]; n_cv];
+    for w in bounds.windows(2) {
+        for (gx, gw) in GL {
+            let t = 0.5 * (w[0] + w[1]) + 0.5 * (w[1] - w[0]) * gx;
+            let wt = 0.5 * (w[1] - w[0]) * gw;
+            let d2 = crate::fit_patch::basis_derivatives(degree, &knots, t).2;
+            for i in 0..n_cv {
+                if d2[i] == 0.0 {
+                    continue;
+                }
+                for j in 0..n_cv {
+                    h[i][j] += wt * d2[i] * d2[j];
+                }
+            }
+        }
+    }
+    let fixed: Vec<usize> = (0..fs).chain(n_cv - fe..n_cv).collect();
+    let free: Vec<usize> = (0..n_cv).filter(|i| !fixed.contains(i)).collect();
+    let (f, m) = (free.len(), n - 2);
+    if f == 0 {
+        return Err(ERR_INPUT);
+    }
+    let qf: Vec<[f64; 3]> = fixed
+        .iter()
+        .map(|&i| {
+            if i < fs {
+                fixed_start[i]
+            } else {
+                fixed_end[i - (n_cv - fe)]
+            }
+        })
+        .collect();
+    // Interpolation rows at the inner points.
+    let mut af = vec![vec![0.0; f]; m];
+    let mut afixed = vec![vec![0.0; m]; fixed.len()];
+    for (row, &t) in params[1..n - 1].iter().enumerate() {
+        let b = crate::fit_patch::basis_derivatives(degree, &knots, t).0;
+        for (j, &ci) in free.iter().enumerate() {
+            af[row][j] = b[ci];
+        }
+        for (j, &ci) in fixed.iter().enumerate() {
+            afixed[j][row] = b[ci];
+        }
+    }
+    // Regularised free-free block and the fixed coupling block.
+    let trace: f64 = free.iter().map(|&i| h[i][i]).sum();
+    let reg = 1e-12 * if trace > 0.0 { trace } else { 1.0 };
+    let s = f + m;
+    let mut kkt = vec![vec![0.0; s]; s];
+    for (a, &ia) in free.iter().enumerate() {
+        for (b, &ib) in free.iter().enumerate() {
+            kkt[a][b] = h[ia][ib] + if a == b { reg } else { 0.0 };
+        }
+        for (r, _) in (0..m).enumerate() {
+            kkt[a][f + r] = af[r][a];
+            kkt[f + r][a] = af[r][a];
+        }
+    }
+    let mut rhs = vec![[0.0; 3]; s];
+    for (a, &ia) in free.iter().enumerate() {
+        for q in 0..3 {
+            let mut v = 0.0;
+            for (j, &ij) in fixed.iter().enumerate() {
+                v += h[ia][ij] * qf[j][q];
+            }
+            rhs[a][q] = -v;
+        }
+    }
+    for r in 0..m {
+        for q in 0..3 {
+            let mut v = points[r + 1][q];
+            for (j, _) in fixed.iter().enumerate() {
+                v -= afixed[j][r] * qf[j][q];
+            }
+            rhs[f + r][q] = v;
+        }
+    }
+    let sol = ft_solve(&kkt, &rhs).ok_or(ERR_SINGULAR)?;
+    let mut cvs = vec![[0.0; 3]; n_cv];
+    for (j, &ci) in fixed.iter().enumerate() {
+        cvs[ci] = qf[j];
+    }
+    for (a, &ci) in free.iter().enumerate() {
+        cvs[ci] = sol[a];
+    }
+    let mut energy = 0.0;
+    for q in 0..3 {
+        for i in 0..n_cv {
+            let mut v = 0.0;
+            for j in 0..n_cv {
+                v += h[i][j] * cvs[j][q];
+            }
+            energy += cvs[i][q] * v;
+        }
+    }
+    if !energy.is_finite() || cvs.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(ERR_SINGULAR);
+    }
+    Ok(FairThrough {
+        cvs,
+        knots,
+        degree,
+        energy,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1587,5 +1814,112 @@ mod tangent_tests {
             solve_open_tangents(&pts, 3, 1, Some([0.; 3]), None),
             Err(ERR_INPUT)
         );
+    }
+}
+
+#[cfg(test)]
+mod fair_tests {
+    use super::*;
+
+    fn eval(f: &FairThrough, t: f64) -> [f64; 3] {
+        let b = crate::fit_patch::basis_derivatives(f.degree, &f.knots, t).0;
+        let mut out = [0.0; 3];
+        for (w, c) in b.iter().zip(&f.cvs) {
+            for q in 0..3 {
+                out[q] += w * c[q];
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn case() -> (Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<[f64; 3]>) {
+        let s: Vec<[f64; 3]> = vec![
+            [0., 0., 0.],
+            [1.7, 0.2, 0.],
+            [3.3, 0.5, 0.],
+            [5., 0.8, 0.],
+            [6.7, 0.5, 0.],
+            [8.3, 0.2, 0.],
+            [10., 0., 0.],
+        ];
+        let unit = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            [v[0] / l, v[1] / l, 0.]
+        };
+        let d1 = unit([1., 0.35, 0.]);
+        let d2 = unit([1., 1.1, 0.]);
+        let fs = vec![
+            s[0],
+            [s[0][0] + 0.9 * d1[0], 0.9 * d1[1], 0.],
+            [
+                s[0][0] + 0.9 * d1[0] + 0.9 * d2[0],
+                0.9 * d1[1] + 0.9 * d2[1],
+                0.,
+            ],
+        ];
+        let e1 = unit([-1., 0.35, 0.]);
+        let e2 = unit([-1., 1.1, 0.]);
+        let last = s[s.len() - 1];
+        let mut fe = vec![
+            last,
+            [last[0] + 0.9 * e1[0], 0.9 * e1[1], 0.],
+            [
+                last[0] + 0.9 * e1[0] + 0.9 * e2[0],
+                0.9 * e1[1] + 0.9 * e2[1],
+                0.,
+            ],
+        ];
+        fe.reverse();
+        (s, fs, fe)
+    }
+
+    #[test]
+    fn fair_through_holds_ends_and_points_without_the_overshoot() {
+        let (s, fs, fe) = case();
+        let fair = fair_through(&s, 3, &fs, &fe, 13).unwrap();
+        assert_eq!(fair.cvs.len(), 13);
+        assert_eq!(&fair.cvs[..3], fs.as_slice());
+        assert_eq!(&fair.cvs[10..], fe.as_slice());
+        let params = parameters(&s, 1).unwrap();
+        for (i, t) in params.iter().enumerate() {
+            let p = eval(&fair, *t);
+            for q in 0..3 {
+                assert!(
+                    (p[q] - s[i][q]).abs() < 1e-9,
+                    "point {i}: {p:?} vs {:?}",
+                    s[i]
+                );
+            }
+        }
+        // The square solve (11 CVs: free CVs merely interpolating) dips to
+        // y = -0.215 past the points and bends more; the energy solution
+        // with one extra free CV per end stays in range and bends less.
+        let square = fair_through(&s, 3, &fs, &fe, 11).unwrap();
+        assert!(
+            fair.energy < square.energy,
+            "{} vs {}",
+            fair.energy,
+            square.energy
+        );
+        let ymin = |f: &FairThrough| {
+            (0..=400)
+                .map(|i| eval(f, i as f64 / 400.0)[1])
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(ymin(&square) < -0.15, "square ymin {}", ymin(&square));
+        assert!(ymin(&fair) > -0.01, "fair ymin {}", ymin(&fair));
+    }
+
+    #[test]
+    fn fair_through_refuses_bad_input() {
+        let (s, fs, fe) = case();
+        assert_eq!(fair_through(&s[..1], 3, &fs, &fe, 13), Err(ERR_INPUT));
+        assert_eq!(fair_through(&s, 1, &fs, &fe, 13), Err(ERR_INPUT));
+        assert_eq!(fair_through(&s, 3, &[], &fe, 13), Err(ERR_INPUT));
+        assert_eq!(fair_through(&s, 3, &fs, &fe, 6), Err(ERR_INPUT));
+        let mut bad = s.clone();
+        bad[3][1] = f64::NAN;
+        assert_eq!(fair_through(&bad, 3, &fs, &fe, 13), Err(ERR_INPUT));
     }
 }

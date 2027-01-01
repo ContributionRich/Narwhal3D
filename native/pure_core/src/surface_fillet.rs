@@ -2088,6 +2088,661 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_ends_v1(
 }
 
 // ---------------------------------------------------------------------------
+// Soft fillet sections: one Bezier span, G2 (degree 5) or G3 (degree 7) to
+// both faces, whose curvature ramps from the faces' own up to a peak of
+// exactly 1/R in the middle.
+//
+// The ideal corner is a circular arc of radius R between two curvature ramps
+// (a clothoid, kappa rising linearly with arc length, for G2; a smoothstep
+// ramp, kappa' = 0 at the face too, for G3). Smoothing is the share of the
+// turn taken by the ramps: 0 is a plain circle, 1 has no arc left. The
+// section is the single span closest to that ideal with its first cont + 1
+// CVs on each face's tangent line (spacings along the line are the only
+// unknowns, mirror symmetric). Its own peak curvature then sets the size:
+// with the contacts at distance L from where the two tangent lines meet, the
+// peak is g / L, so L = g * R gives a minimum radius of exactly R. On planes
+// this is exact; on curved faces the same spacings are used per section,
+// measured on that section's own L, with the faces' normal curvature (and,
+// G3, its rate) added on CVs 2 and 3 in [`soft_section_cvs`].
+// ---------------------------------------------------------------------------
+
+/// The solved shape of a soft section for one turn angle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoftShape {
+    /// Bezier degree of the span (5 for G2, 7 for G3).
+    pub degree: usize,
+    /// Continuity held at the faces (2 or 3).
+    pub cont: usize,
+    /// CV-to-CV spacings along each tangent line, as fractions of L.
+    pub spacing: Vec<f64>,
+    /// Peak curvature times L: the setback for minimum radius R is g * R.
+    pub g: f64,
+    /// Largest distance from the fitted span to the ideal corner, over R.
+    pub err: f64,
+    /// Curvature rises steadily to the middle (no dip, no bump).
+    pub monotone: bool,
+    /// The middle was held flat (kappa'' = 0 there) because the span alone
+    /// would overshoot the arc's plateau into two peaks.
+    pub flat: bool,
+    /// Spacings positive and summing under 1: the span fits between contacts.
+    pub ok: bool,
+}
+
+fn sf_bern(n: usize, u: f64) -> Vec<f64> {
+    let mut binom = 1.0f64;
+    let mut out = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        if k > 0 {
+            binom = binom * (n - k + 1) as f64 / k as f64;
+        }
+        out.push(binom * u.powi(k as i32) * (1.0 - u).powi((n - k) as i32));
+    }
+    out
+}
+
+/// Derivative control rows of a Bezier span: row `d` is the `d`-th derivative's CVs.
+fn sf_deriv_rows(cvs: &[[f64; 2]]) -> Vec<Vec<[f64; 2]>> {
+    let m = cvs.len() - 1;
+    let mut rows = vec![cvs.to_vec()];
+    for d in 0..m {
+        let prev = &rows[d];
+        let f = (m - d) as f64;
+        rows.push(
+            prev.windows(2)
+                .map(|w| [f * (w[1][0] - w[0][0]), f * (w[1][1] - w[0][1])])
+                .collect(),
+        );
+    }
+    rows
+}
+
+fn sf_eval_rows(rows: &[Vec<[f64; 2]>], u: f64, upto: usize) -> Vec<[f64; 2]> {
+    let m = rows[0].len() - 1;
+    (0..=upto)
+        .map(|d| {
+            let b = sf_bern(m - d, u);
+            let mut p = [0.0, 0.0];
+            for (w, c) in b.iter().zip(&rows[d]) {
+                p[0] += w * c[0];
+                p[1] += w * c[1];
+            }
+            p
+        })
+        .collect()
+}
+
+/// Signed curvature of a planar Bezier span at `u`.
+fn sf_curvature2(rows: &[Vec<[f64; 2]>], u: f64) -> f64 {
+    let d = sf_eval_rows(rows, u, 2);
+    let sp2 = d[1][0] * d[1][0] + d[1][1] * d[1][1];
+    if sp2 <= 0.0 {
+        return 0.0;
+    }
+    (d[1][0] * d[2][1] - d[1][1] * d[2][0]) / sp2.sqrt().powi(3)
+}
+
+/// Solve the small dense system `a x = b` by Gaussian elimination with
+/// partial pivoting. `None` when a pivot vanishes.
+#[allow(clippy::needless_range_loop)]
+fn sf_solve(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
+    let n = b.len();
+    if n == 0 || a.len() != n || a.iter().any(|r| r.len() != n) {
+        return None;
+    }
+    let mut m: Vec<Vec<f64>> = a.to_vec();
+    let mut x = b.to_vec();
+    for c in 0..n {
+        let piv = (c..n).max_by(|&i, &j| {
+            m[i][c]
+                .abs()
+                .partial_cmp(&m[j][c].abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        if m[piv][c] == 0.0 || !m[piv][c].is_finite() {
+            return None;
+        }
+        m.swap(c, piv);
+        x.swap(c, piv);
+        for r in (c + 1)..n {
+            let f = m[r][c] / m[c][c];
+            for k in c..n {
+                m[r][k] -= f * m[c][k];
+            }
+            x[r] -= f * x[c];
+        }
+    }
+    let mut out = vec![0.0; n];
+    for i in (0..n).rev() {
+        let mut s = x[i];
+        for k in (i + 1)..n {
+            s -= m[i][k] * out[k];
+        }
+        out[i] = s / m[i][i];
+    }
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Least squares for `rows * x ~= rhs` through the normal equations (the
+/// systems here have at most 3 unknowns).
+fn sf_lstsq(rows: &[Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
+    let n = rows.first().map_or(0, Vec::len);
+    if n == 0 || rows.len() != rhs.len() {
+        return None;
+    }
+    let mut ata = vec![vec![0.0; n]; n];
+    let mut atb = vec![0.0; n];
+    for (row, &y) in rows.iter().zip(rhs) {
+        for i in 0..n {
+            atb[i] += row[i] * y;
+            for j in 0..n {
+                ata[i][j] += row[i] * row[j];
+            }
+        }
+    }
+    let ridge =
+        1e-12 * (ata.iter().enumerate().map(|(i, r)| r[i].abs()).sum::<f64>() / n as f64 + 1e-30);
+    for (i, row) in ata.iter_mut().enumerate() {
+        row[i] += ridge;
+    }
+    sf_solve(&ata, &atb)
+}
+
+/// The ideal soft corner with R = 1 turning by `phi`: 241 points by arc
+/// length from the first contact, and the setback L (contact to where the
+/// two end tangent lines meet). Starts at the origin heading +x, turns left.
+fn sf_ideal(phi: f64, smoothing: f64, cont: usize) -> (Vec<[f64; 2]>, f64) {
+    let psi = 0.5 * phi * smoothing.clamp(0.0, 1.0);
+    let lr = 2.0 * psi;
+    let la = phi - 2.0 * psi;
+    let total = 2.0 * lr + la;
+    let nodes = 1601usize;
+    let ramp = |x: f64| {
+        let x = x.clamp(0.0, 1.0);
+        if cont >= 3 {
+            x * x * (3.0 - 2.0 * x)
+        } else {
+            x
+        }
+    };
+    let mut kap = Vec::with_capacity(nodes);
+    let mut th = Vec::with_capacity(nodes);
+    let mut acc = 0.0;
+    for i in 0..nodes {
+        let s = total * i as f64 / (nodes - 1) as f64;
+        let k = if lr > 0.0 {
+            if s < lr {
+                ramp(s / lr)
+            } else if s > lr + la {
+                ramp((total - s) / lr)
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        if i > 0 {
+            let ds = total / (nodes - 1) as f64;
+            acc += 0.5 * (k + kap[i - 1]) * ds;
+        }
+        kap.push(k);
+        th.push(acc);
+    }
+    let scale = if th[nodes - 1] > 0.0 {
+        phi / th[nodes - 1]
+    } else {
+        0.0
+    };
+    let mut pts = vec![[0.0, 0.0]; nodes];
+    for i in 1..nodes {
+        let t0 = th[i - 1] * scale;
+        let t1 = th[i] * scale;
+        let ds = total / (nodes - 1) as f64;
+        pts[i][0] = pts[i - 1][0] + 0.5 * (t0.cos() + t1.cos()) * ds;
+        pts[i][1] = pts[i - 1][1] + 0.5 * (t0.sin() + t1.sin()) * ds;
+    }
+    let end = pts[nodes - 1];
+    let setback = end[0] - end[1] / phi.tan();
+    // Resample evenly by arc length.
+    let mut seg = vec![0.0; nodes];
+    for i in 1..nodes {
+        let d = [pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]];
+        seg[i] = seg[i - 1] + (d[0] * d[0] + d[1] * d[1]).sqrt();
+    }
+    let mut out = Vec::with_capacity(241);
+    let (mut j, tot) = (1usize, seg[nodes - 1]);
+    for i in 0..241 {
+        let q = tot * i as f64 / 240.0;
+        while j < nodes - 1 && seg[j] < q {
+            j += 1;
+        }
+        let span = seg[j] - seg[j - 1];
+        let f = if span > 0.0 {
+            (q - seg[j - 1]) / span
+        } else {
+            0.0
+        };
+        out.push([
+            pts[j - 1][0] + f * (pts[j][0] - pts[j - 1][0]),
+            pts[j - 1][1] + f * (pts[j][1] - pts[j - 1][1]),
+        ]);
+    }
+    (out, setback)
+}
+
+/// CVs of the symmetric span at setback `l`: contact at the origin, the
+/// tangent lines meeting at (l, 0), the second leaving at angle `phi`.
+/// `spacing` holds the CV-to-CV distances along each line as fractions of L.
+fn sf_planar_cvs(spacing: &[f64], phi: f64, l: f64) -> Vec<[f64; 2]> {
+    let mut xs = vec![0.0];
+    let mut acc = 0.0;
+    for &s in spacing {
+        acc += s * l;
+        xs.push(acc);
+    }
+    let (c, sn) = (phi.cos(), phi.sin());
+    let mut out: Vec<[f64; 2]> = xs.iter().map(|&x| [x, 0.0]).collect();
+    out.extend(xs.iter().rev().map(|&x| [l + (l - x) * c, (l - x) * sn]));
+    out
+}
+
+/// Clamp a smoothing share: G3 needs at least 0.5 (below, its curvature bumps
+/// on the ramp); both continuities keep to [0.1, 1].
+pub fn soft_clamp_smoothing(smoothing: f64, cont: usize) -> f64 {
+    let lo = if cont >= 3 { 0.5 } else { 0.1 };
+    smoothing.clamp(lo, 1.0)
+}
+
+/// Solve the soft section for a turn of `phi` radians (clamped to
+/// [2°, 178°]) at the given smoothing share and continuity (2 = G2 quintic,
+/// 3 = G3 degree 7; anything else is read as G2). `None` for non-finite input
+/// or a failed solve.
+pub fn soft_shape(phi: f64, smoothing: f64, cont: usize) -> Option<SoftShape> {
+    if !phi.is_finite() || !smoothing.is_finite() {
+        return None;
+    }
+    let cont = if cont >= 3 { 3 } else { 2 };
+    let degree = if cont >= 3 { 7 } else { 5 };
+    let phi = phi.clamp(2f64.to_radians(), 178f64.to_radians());
+    let smoothing = soft_clamp_smoothing(smoothing, cont);
+    let (ideal, li) = sf_ideal(phi, smoothing, cont);
+    if !li.is_finite() || li <= 0.0 {
+        return None;
+    }
+    let q: Vec<[f64; 2]> = ideal.iter().map(|p| [p[0] / li, p[1] / li]).collect();
+    let nsp = cont;
+    let base = sf_planar_cvs(&vec![0.0; nsp], phi, 1.0);
+    let dirs: Vec<Vec<[f64; 2]>> = (0..nsp)
+        .map(|j| {
+            let mut e = vec![0.0; nsp];
+            e[j] = 1.0;
+            let p = sf_planar_cvs(&e, phi, 1.0);
+            p.iter()
+                .zip(&base)
+                .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
+                .collect()
+        })
+        .collect();
+    let cvs_of = |x: &[f64]| -> Vec<[f64; 2]> {
+        let mut p = base.clone();
+        for (j, d) in dirs.iter().enumerate() {
+            for (pc, dc) in p.iter_mut().zip(d) {
+                pc[0] += x[j] * dc[0];
+                pc[1] += x[j] * dc[1];
+            }
+        }
+        p
+    };
+    let feet = |p: &[[f64; 2]], u: &mut [f64]| {
+        let rows = sf_deriv_rows(p);
+        for _ in 0..4 {
+            for i in 0..u.len() {
+                if i == 0 || i + 1 == u.len() {
+                    u[i] = if i == 0 { 0.0 } else { 1.0 };
+                    continue;
+                }
+                let d = sf_eval_rows(&rows, u[i], 2);
+                let r = [d[0][0] - q[i][0], d[0][1] - q[i][1]];
+                let den = d[1][0] * d[1][0] + d[1][1] * d[1][1] + r[0] * d[2][0] + r[1] * d[2][1];
+                let du = if den.abs() > 1e-14 {
+                    (r[0] * d[1][0] + r[1] * d[1][1]) / den
+                } else {
+                    0.0
+                };
+                u[i] = (u[i] - du).clamp(0.0, 1.0);
+            }
+        }
+    };
+    let sag = |x: &[f64]| -> f64 {
+        let rows = sf_deriv_rows(&cvs_of(x));
+        let h = 2e-3;
+        let k0 = sf_curvature2(&rows, 0.5 - h).abs();
+        let k1 = sf_curvature2(&rows, 0.5).abs();
+        let k2 = sf_curvature2(&rows, 0.5 + h).abs();
+        (k0 - 2.0 * k1 + k2) / (h * h)
+    };
+    let mut u: Vec<f64> = (0..q.len())
+        .map(|i| i as f64 / (q.len() - 1) as f64)
+        .collect();
+    let mut x = vec![1.0 / (nsp as f64 + 1.5); nsp];
+    let solve_lin = |u: &[f64]| -> Option<Vec<f64>> {
+        let mut rows_j: Vec<Vec<f64>> = Vec::with_capacity(2 * u.len());
+        let mut rhs = Vec::with_capacity(2 * u.len());
+        for (i, &uu) in u.iter().enumerate() {
+            let b = sf_bern(degree, uu);
+            let eval = |p: &[[f64; 2]]| -> [f64; 2] {
+                let mut s = [0.0, 0.0];
+                for (w, c) in b.iter().zip(p) {
+                    s[0] += w * c[0];
+                    s[1] += w * c[1];
+                }
+                s
+            };
+            let f0 = eval(&base);
+            let mut row = [[0.0; 8], [0.0; 8]];
+            for (j, d) in dirs.iter().enumerate() {
+                let fj = eval(d);
+                row[0][j] = fj[0];
+                row[1][j] = fj[1];
+            }
+            for c in 0..2 {
+                rows_j.push(row[c][..nsp].to_vec());
+                rhs.push(q[i][c] - f0[c]);
+            }
+        }
+        sf_lstsq(&rows_j, &rhs)
+    };
+    for _ in 0..30 {
+        let xn = solve_lin(&u)?;
+        let p = cvs_of(&xn);
+        feet(&p, &mut u);
+        let done = xn
+            .iter()
+            .zip(&x)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max)
+            < 1e-13;
+        x = xn;
+        if done {
+            break;
+        }
+    }
+    let mut flat = false;
+    if sag(&x) > 0.0 {
+        // The span cannot hold the arc's plateau: it overshoots and the
+        // curvature dips in the middle. Hold the middle flat instead
+        // (Gauss-Newton with the sag residual weighted in).
+        flat = true;
+        let resid = |x: &[f64], u: &[f64]| -> Vec<f64> {
+            let p = cvs_of(x);
+            let mut r = Vec::with_capacity(2 * u.len() + 1);
+            for (i, &uu) in u.iter().enumerate() {
+                let b = sf_bern(degree, uu);
+                let mut s = [0.0, 0.0];
+                for (w, c) in b.iter().zip(&p) {
+                    s[0] += w * c[0];
+                    s[1] += w * c[1];
+                }
+                r.push(s[0] - q[i][0]);
+                r.push(s[1] - q[i][1]);
+            }
+            r.push(sag(x));
+            r
+        };
+        for _ in 0..60 {
+            let r0 = resid(&x, &u);
+            let mut cols: Vec<Vec<f64>> = Vec::with_capacity(nsp);
+            for j in 0..nsp {
+                let mut xe = x.clone();
+                xe[j] += 1e-7;
+                let rj = resid(&xe, &u);
+                cols.push(rj.iter().zip(&r0).map(|(a, b)| (a - b) / 1e-7).collect());
+            }
+            let rows_j: Vec<Vec<f64>> = (0..r0.len())
+                .map(|i| cols.iter().map(|c| c[i]).collect())
+                .collect();
+            let neg: Vec<f64> = r0.iter().map(|v| -v).collect();
+            let Some(dx) = sf_lstsq(&rows_j, &neg) else {
+                break;
+            };
+            for (v, d) in x.iter_mut().zip(&dx) {
+                *v += d;
+            }
+            let p = cvs_of(&x);
+            feet(&p, &mut u);
+            if dx.iter().map(|v| v.abs()).fold(0.0f64, f64::max) < 1e-12 {
+                break;
+            }
+        }
+    }
+    let p = cvs_of(&x);
+    let rows = sf_deriv_rows(&p);
+    let mut kmax = 0.0f64;
+    let mut monotone = true;
+    let mut prev = f64::NEG_INFINITY;
+    for i in 0..=600 {
+        let uu = 0.5 * i as f64 / 600.0;
+        let k = sf_curvature2(&rows, uu).abs();
+        kmax = kmax.max(k);
+        if k < prev - 1e-6 * kmax.max(1e-12) {
+            monotone = false;
+        }
+        prev = k;
+    }
+    let g = kmax.max(sf_curvature2(&rows, 0.5).abs());
+    let err = u
+        .iter()
+        .zip(&q)
+        .map(|(&uu, qi)| {
+            let d = sf_eval_rows(&rows, uu, 0)[0];
+            ((d[0] - qi[0]).powi(2) + (d[1] - qi[1]).powi(2)).sqrt()
+        })
+        .fold(0.0f64, f64::max)
+        * li;
+    Some(SoftShape {
+        degree,
+        cont,
+        ok: x.iter().all(|v| *v > 0.0) && x.iter().sum::<f64>() < 1.0,
+        spacing: x,
+        g,
+        err,
+        monotone,
+        flat,
+    })
+}
+
+/// The setback L (contact to tangent-line corner) for a minimum radius `radius`.
+pub fn soft_setback(radius: f64, phi: f64, smoothing: f64, cont: usize) -> Option<f64> {
+    if !radius.is_finite() || radius < 0.0 {
+        return None;
+    }
+    Some(soft_shape(phi, smoothing, cont)?.g * radius)
+}
+
+/// The rolling-ball radius whose contact points are the soft section's:
+/// L / tan(phi / 2).
+pub fn soft_ball_radius(radius: f64, phi: f64, smoothing: f64, cont: usize) -> Option<f64> {
+    let l = soft_setback(radius, phi, smoothing, cont)?;
+    let half = (0.5 * phi).max(1e-9);
+    let t = half.tan();
+    t.is_finite().then_some(l / t)
+}
+
+/// Planar CVs of the solved soft span at setback `l` (contact at the origin,
+/// tangent lines meeting at (l, 0)). Exposed so callers/tests can rebuild the
+/// section a [`SoftShape`] solved.
+pub fn soft_planar_cvs(spacing: &[f64], phi: f64, l: f64) -> Vec<[f64; 2]> {
+    sf_planar_cvs(spacing, phi, l)
+}
+
+/// 3D CVs (degree + 1) of a soft section from contact `pa` to `pb`.
+///
+/// `t*`: unit tangent at the contact pointing across toward the other rail,
+/// `n*`: unit face normal turned toward the fillet's centre, `k*`: the face's
+/// normal curvature in direction `t*`, positive when it bends toward `n*`,
+/// `k3`: its rate (G3 only). `l`: contact to the tangent-line corner (the
+/// same on both sides: symmetric section). `degree` must be `2 * spacing.len() + 1`.
+#[allow(clippy::too_many_arguments)]
+pub fn soft_section_cvs(
+    pa: [f64; 3],
+    ta: [f64; 3],
+    na: [f64; 3],
+    ka: f64,
+    pb: [f64; 3],
+    tb: [f64; 3],
+    nb: [f64; 3],
+    kb: f64,
+    l: f64,
+    spacing: &[f64],
+    degree: usize,
+    ka3: f64,
+    kb3: f64,
+) -> Result<Vec<[f64; 3]>, i32> {
+    let finite = |v: [f64; 3]| v.iter().all(|x| x.is_finite());
+    if !finite(pa)
+        || !finite(ta)
+        || !finite(na)
+        || !finite(pb)
+        || !finite(tb)
+        || !finite(nb)
+        || ![ka, kb, l, ka3, kb3].iter().all(|x| x.is_finite())
+        || spacing.iter().any(|x| !x.is_finite())
+    {
+        return Err(FIL_ERR_INPUT);
+    }
+    let c = spacing.len();
+    if c == 0 || degree != 2 * c + 1 {
+        return Err(FIL_ERR_INPUT);
+    }
+    let m = degree as f64;
+    let side = |p: [f64; 3], t: [f64; 3], n: [f64; 3], k: f64, k3: f64| -> Vec<[f64; 3]> {
+        let mut d = vec![0.0];
+        let mut acc = 0.0;
+        for &s in spacing {
+            acc += s * l;
+            d.push(acc);
+        }
+        let mut cv: Vec<[f64; 3]> = (0..=c)
+            .map(|j| [p[0] + d[j] * t[0], p[1] + d[j] * t[1], p[2] + d[j] * t[2]])
+            .collect();
+        let a = d[1];
+        if c >= 2 {
+            // G2: C''(0) . n = m (m - 1) h2 = kappa (m a)^2.
+            let h2 = k * m * a * a / (m - 1.0);
+            for i in 0..3 {
+                cv[2][i] += h2 * n[i];
+            }
+            if c >= 3 {
+                // G3: with v = m a and tau = m (m - 1) (b - a): see the
+                // tangency identity in the module notes.
+                let b = d[2] - d[1];
+                let v = m * a;
+                let tau = m * (m - 1.0) * (b - a);
+                let h3 =
+                    3.0 * h2 + (v.powi(3) * k3 + 3.0 * k * v * tau) / (m * (m - 1.0) * (m - 2.0));
+                for i in 0..3 {
+                    cv[3][i] += h3 * n[i];
+                }
+            }
+        }
+        cv
+    };
+    let mut out = side(pa, ta, na, ka, ka3);
+    let mut other = side(pb, tb, nb, kb, kb3);
+    other.reverse();
+    out.append(&mut other);
+    Ok(out)
+}
+
+/// Smallest radius of curvature of a 3D Bezier section: sampled, then refined
+/// by golden section around the sharpest sample. Infinity when the section
+/// has fewer than 3 CVs or no curvature anywhere.
+pub fn section_peak_radius(cvs: &[[f64; 3]]) -> f64 {
+    let m = cvs.len().saturating_sub(1);
+    if m < 2 {
+        return f64::INFINITY;
+    }
+    let d1rows: Vec<[f64; 3]> = cvs
+        .windows(2)
+        .map(|w| {
+            let f = m as f64;
+            [
+                f * (w[1][0] - w[0][0]),
+                f * (w[1][1] - w[0][1]),
+                f * (w[1][2] - w[0][2]),
+            ]
+        })
+        .collect();
+    let d2rows: Vec<[f64; 3]> = d1rows
+        .windows(2)
+        .map(|w| {
+            let f = (m - 1) as f64;
+            [
+                f * (w[1][0] - w[0][0]),
+                f * (w[1][1] - w[0][1]),
+                f * (w[1][2] - w[0][2]),
+            ]
+        })
+        .collect();
+    let eval = |rows: &[[f64; 3]], deg: usize, u: f64| -> [f64; 3] {
+        let b = sf_bern(deg, u);
+        let mut s = [0.0; 3];
+        for (w, c) in b.iter().zip(rows) {
+            for i in 0..3 {
+                s[i] += w * c[i];
+            }
+        }
+        s
+    };
+    let curv = |u: f64| -> f64 {
+        let d1 = eval(&d1rows, m - 1, u);
+        let d2 = eval(&d2rows, m - 2, u);
+        let cx = cross(d1, d2);
+        let sp = norm(d1);
+        if sp <= 0.0 {
+            0.0
+        } else {
+            norm(cx) / sp.powi(3)
+        }
+    };
+    let n = 161usize;
+    let mut best = (0usize, 0.0f64);
+    for i in 0..n {
+        let k = curv(i as f64 / (n - 1) as f64);
+        if k > best.1 {
+            best = (i, k);
+        }
+    }
+    let (mut lo, mut hi) = (
+        ((best.0.saturating_sub(1)) as f64 / (n - 1) as f64),
+        (((best.0 + 1).min(n - 1)) as f64 / (n - 1) as f64),
+    );
+    let gr = 0.5 * (5.0f64.sqrt() - 1.0);
+    let (mut a, mut b) = (hi - gr * (hi - lo), lo + gr * (hi - lo));
+    let (mut ka, mut kb) = (curv(a), curv(b));
+    for _ in 0..40 {
+        if ka > kb {
+            hi = b;
+            b = a;
+            kb = ka;
+            a = hi - gr * (hi - lo);
+            ka = curv(a);
+        } else {
+            lo = a;
+            a = b;
+            ka = kb;
+            b = lo + gr * (hi - lo);
+            kb = curv(b);
+        }
+    }
+    let kmax = best.1.max(ka).max(kb);
+    if kmax > 0.0 {
+        1.0 / kmax
+    } else {
+        f64::INFINITY
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests.
 // ---------------------------------------------------------------------------
 
@@ -3308,6 +3963,149 @@ mod tests {
         assert_eq!(
             QuinticSection::FLAT_KNOTS,
             [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn soft_shapes_match_the_reference_solves() {
+        // Reference values from the original solver at the same turn angles
+        // (exact 0.5-degree grid nodes, so no interpolation is involved).
+        let cases: [(f64, f64, usize, &[f64], f64); 3] = [
+            (90.0, 0.5, 2, &[0.319658, 0.406483], 1.591935),
+            (60.0, 0.8, 2, &[0.33529, 0.502085], 1.037372),
+            (45.0, 1.0, 3, &[0.286081, 0.23242, 0.35989], 0.819776),
+        ];
+        for (deg, sm, cont, spacing, g) in cases {
+            let s = soft_shape(deg.to_radians(), sm, cont).expect("a solved shape");
+            assert_eq!(s.degree, if cont >= 3 { 7 } else { 5 });
+            assert_eq!(s.spacing.len(), spacing.len());
+            for (a, b) in s.spacing.iter().zip(spacing) {
+                assert!((a - b).abs() < 2e-3, "{deg}deg: {a} vs {b}");
+            }
+            assert!((s.g - g).abs() < 2e-3 * g, "{deg}deg: {} vs {g}", s.g);
+            assert!(s.ok && s.monotone, "{deg}deg: {s:?}");
+            assert!(s.err < 0.01, "{deg}deg: err {}", s.err);
+        }
+    }
+
+    #[test]
+    fn soft_setback_gives_the_exact_peak_radius_on_planes() {
+        let phi = std::f64::consts::FRAC_PI_2;
+        let shape = soft_shape(phi, 0.5, 2).unwrap();
+        let l = soft_setback(2.0, phi, 0.5, 2).unwrap();
+        let p = soft_planar_cvs(&shape.spacing, phi, l);
+        let rows = sf_deriv_rows(&p);
+        let mut kmax = 0.0f64;
+        for i in 0..=600 {
+            kmax = kmax.max(sf_curvature2(&rows, i as f64 / 600.0).abs());
+        }
+        assert!(
+            (kmax - 0.5).abs() < 0.005,
+            "peak curvature {kmax}, want 1/R = 0.5"
+        );
+        // Planar faces: curvature is 0 at both contacts (G2).
+        assert!(sf_curvature2(&rows, 0.0).abs() < 1e-9);
+        assert!(sf_curvature2(&rows, 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn soft_section_cvs_holds_the_faces_curvatures() {
+        let phi = std::f64::consts::FRAC_PI_2;
+        let shape = soft_shape(phi, 0.5, 2).unwrap();
+        let l = soft_setback(2.0, phi, 0.5, 2).unwrap();
+        let pa = [0.0, 0.0, 0.0];
+        let ta = [1.0, 0.0, 0.0];
+        let corner = [l, 0.0, 0.0];
+        // The second contact is a full L from the corner along the second
+        // tangent line (the span's last CV); the spacings place the CVs
+        // between corner and contact, not the contact itself.
+        let pb = [corner[0], l, 0.0];
+        // The second face's tangent points back across the section, toward
+        // the corner the two tangent lines meet at.
+        let tb = [0.0, -1.0, 0.0];
+        let n = [0.0, 0.0, 1.0];
+        let cvs = soft_section_cvs(
+            pa,
+            ta,
+            n,
+            0.25,
+            pb,
+            tb,
+            n,
+            -0.1,
+            l,
+            &shape.spacing,
+            5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(cvs.len(), 6);
+        assert_eq!(cvs[0], pa);
+        assert_eq!(cvs[5], pb);
+        // First CV step along the face tangent; the section bends toward the
+        // face normal with the face's own normal curvature at each contact.
+        let d1 = sub(cvs[1], cvs[0]);
+        assert!(d1[1].abs() < 1e-12 && d1[2].abs() < 1e-12 && d1[0] > 0.0);
+        let m = 5.0;
+        let c2 = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| -> [f64; 3] {
+            [
+                m * (m - 1.0) * (c[0] - 2.0 * b[0] + a[0]),
+                m * (m - 1.0) * (c[1] - 2.0 * b[1] + a[1]),
+                m * (m - 1.0) * (c[2] - 2.0 * b[2] + a[2]),
+            ]
+        };
+        let d0 = [m * d1[0], m * d1[1], m * d1[2]];
+        let kn_a = dot(c2(cvs[0], cvs[1], cvs[2]), n) / dot(d0, d0);
+        assert!((kn_a - 0.25).abs() < 1e-9, "start curvature {kn_a}");
+        let d1b = sub(cvs[5], cvs[4]);
+        let d0b = [m * d1b[0], m * d1b[1], m * d1b[2]];
+        let kn_b = dot(c2(cvs[5], cvs[4], cvs[3]), n) / dot(d0b, d0b);
+        assert!((kn_b - (-0.1)).abs() < 1e-9, "end curvature {kn_b}");
+        // With flat faces the same section's peak radius is the requested R.
+        let flat = soft_section_cvs(
+            pa,
+            ta,
+            n,
+            0.0,
+            pb,
+            tb,
+            n,
+            0.0,
+            l,
+            &shape.spacing,
+            5,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        let r = section_peak_radius(&flat);
+        assert!((r - 2.0).abs() < 0.02, "peak radius {r}, want 2");
+    }
+
+    #[test]
+    fn soft_section_refuses_bad_input() {
+        assert!(soft_shape(f64::NAN, 0.5, 2).is_none());
+        assert!(soft_shape(1.0, f64::INFINITY, 2).is_none());
+        assert!(soft_setback(-1.0, 1.0, 0.5, 2).is_none());
+        assert_eq!(
+            soft_section_cvs(
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                0.0,
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                0.0,
+                1.0,
+                &[0.3, 0.4],
+                7,
+                0.0,
+                0.0
+            ),
+            Err(FIL_ERR_INPUT),
+            "degree must match the spacing count"
         );
     }
 }

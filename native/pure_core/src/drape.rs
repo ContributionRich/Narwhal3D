@@ -663,3 +663,458 @@ pub fn drape(frame: Frame, grid: &Grid, seen: &[Option<P3>], floor: f64) -> Opti
         missed,
     })
 }
+
+// ---------------------------------------------------------------------------
+// Drape Patch to Scan: one single-span patch laid straight down onto a scan.
+// The patch's control net is a quad grid; every CV may only move along one
+// direction (the caller's drape direction), so the patch keeps its plan
+// view. Every surface point is a fixed mix of CVs, so the fit is linear:
+// minimise sum_k w_k (S_k t - h_k)^2 + smoothness * fairness(t) over the CV
+// heights t, where S_k are the patch's basis weights at sample k, h_k the
+// scan's height under the sample (plus clearance, caller's raycast), and
+// w_k carries (n . up)^2 turning the height difference into a distance
+// along the scan's normal. Robust weights (re-solved a few times) let go of
+// panel gaps; one-sided Drape pushes the patch up where it dips into the
+// scan and only lightly pulls it down where it stands above it, so it
+// bridges gaps instead of diving in.
+// ---------------------------------------------------------------------------
+
+/// One sample of the scan under the patch: parameters `(u, v)` on the
+/// patch, the target displacement `height` along the drape direction (scan
+/// height less the laid-out sample's height, clearance included by the
+/// caller), and `cos_up`, the scan normal's component along the drape
+/// direction there (the caller signs it positive toward the viewer side).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrapeSample {
+    pub u: f64,
+    pub v: f64,
+    pub height: f64,
+    pub cos_up: f64,
+}
+
+/// Knobs of [`drape_patch`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrapeOptions {
+    /// Fairness weight against the second differences of the CV heights.
+    pub smoothness: f64,
+    /// One-sided sheet behaviour (bridge gaps instead of diving in).
+    pub drape: bool,
+    /// Weight kept where the patch stands above the scan when draping.
+    pub drape_slack: f64,
+    /// Robust reweighting rounds (the first solve is unweighted-robust).
+    pub iterations: usize,
+    /// Scene size for the robust scale floor.
+    pub reach: f64,
+}
+
+impl Default for DrapeOptions {
+    fn default() -> Self {
+        DrapeOptions {
+            smoothness: 0.01,
+            drape: false,
+            drape_slack: 0.01,
+            iterations: 6,
+            reach: 1.0,
+        }
+    }
+}
+
+/// CV height displacements of a draped patch, row-major over (u index,
+/// v index): entry `i * counts[1] + j` adds along the drape direction to
+/// the laid-out CV (i, j).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrapePatch {
+    pub heights: Vec<f64>,
+    pub counts: [usize; 2],
+}
+
+fn drape_bernstein(degree: usize, u: f64) -> Vec<f64> {
+    let mut binom = 1.0f64;
+    (0..=degree)
+        .map(|k| {
+            if k > 0 {
+                binom = binom * (degree - k + 1) as f64 / k as f64;
+            }
+            binom * u.powi(k as i32) * (1.0 - u).powi((degree - k) as i32)
+        })
+        .collect()
+}
+
+#[allow(clippy::needless_range_loop)]
+fn drape_solve(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
+    let n = b.len();
+    if n == 0 || a.len() != n || a.iter().any(|r| r.len() != n) {
+        return None;
+    }
+    let mut m: Vec<Vec<f64>> = a.to_vec();
+    let mut x = b.to_vec();
+    for c in 0..n {
+        let piv = (c..n).max_by(|&i, &j| {
+            m[i][c]
+                .abs()
+                .partial_cmp(&m[j][c].abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        if m[piv][c] == 0.0 || !m[piv][c].is_finite() {
+            return None;
+        }
+        m.swap(c, piv);
+        x.swap(c, piv);
+        for r in (c + 1)..n {
+            let f = m[r][c] / m[c][c];
+            if f == 0.0 {
+                continue;
+            }
+            for k in c..n {
+                m[r][k] -= f * m[c][k];
+            }
+            x[r] -= f * x[c];
+        }
+    }
+    let mut out = vec![0.0; n];
+    for i in (0..n).rev() {
+        let mut s = x[i];
+        for k in (i + 1)..n {
+            s -= m[i][k] * out[k];
+        }
+        out[i] = s / m[i][i];
+    }
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Solve the CV heights of one single-span patch (degrees `counts - 1` per
+/// direction) so it lies on the scan samples. `fixed` optionally holds
+/// (mask, heights) per CV in row-major order: those CVs keep the given
+/// displacement exactly. `None` for malformed input (counts under 2 or
+/// over the dense-solve cap, samples off the patch or non-finite, a weight
+/// sum of zero) or a singular system.
+pub fn drape_patch(
+    samples: &[DrapeSample],
+    counts: [usize; 2],
+    options: &DrapeOptions,
+    fixed: Option<(&[bool], &[f64])>,
+) -> Option<DrapePatch> {
+    let (nu, nv) = (counts[0], counts[1]);
+    let n = nu.checked_mul(nv)?;
+    if nu < 2
+        || nv < 2
+        || n > 1024
+        || samples.is_empty()
+        || !options.smoothness.is_finite()
+        || options.smoothness < 0.0
+        || !options.drape_slack.is_finite()
+        || options.drape_slack < 0.0
+        || !options.reach.is_finite()
+        || options.reach <= 0.0
+        || options.iterations == 0
+    {
+        return None;
+    }
+    let (fixed_mask, fixed_h): (Vec<bool>, Vec<f64>) = match fixed {
+        Some((mask, h))
+            if mask.len() == n
+                && h.len() == n
+                && mask.iter().zip(h).all(|(&m, &v)| !m || v.is_finite()) =>
+        {
+            (mask.to_vec(), h.to_vec())
+        }
+        Some(_) => return None,
+        None => (vec![false; n], vec![0.0; n]),
+    };
+    // Sample rows S_k over the CVs.
+    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(samples.len());
+    for s in samples {
+        if !s.u.is_finite()
+            || !s.v.is_finite()
+            || !s.height.is_finite()
+            || !s.cos_up.is_finite()
+            || s.u < -1e-9
+            || s.u > 1.0 + 1e-9
+            || s.v < -1e-9
+            || s.v > 1.0 + 1e-9
+        {
+            return None;
+        }
+        let bu = drape_bernstein(nu - 1, s.u.clamp(0.0, 1.0));
+        let bv = drape_bernstein(nv - 1, s.v.clamp(0.0, 1.0));
+        let mut row = vec![0.0; n];
+        for i in 0..nu {
+            for j in 0..nv {
+                row[i * nv + j] = bu[i] * bv[j];
+            }
+        }
+        rows.push(row);
+    }
+    // Fairness rows: second differences along u, along v, and the twist.
+    let mut fair: Vec<Vec<(usize, f64)>> = Vec::new();
+    let idx = |i: usize, j: usize| i * nv + j;
+    for i in 0..nu.saturating_sub(2) {
+        for j in 0..nv {
+            fair.push(vec![
+                (idx(i, j), 1.0),
+                (idx(i + 1, j), -2.0),
+                (idx(i + 2, j), 1.0),
+            ]);
+        }
+    }
+    for i in 0..nu {
+        for j in 0..nv.saturating_sub(2) {
+            fair.push(vec![
+                (idx(i, j), 1.0),
+                (idx(i, j + 1), -2.0),
+                (idx(i, j + 2), 1.0),
+            ]);
+        }
+    }
+    for i in 0..nu - 1 {
+        for j in 0..nv - 1 {
+            fair.push(vec![
+                (idx(i, j), 1.0),
+                (idx(i + 1, j), -1.0),
+                (idx(i, j + 1), -1.0),
+                (idx(i + 1, j + 1), 1.0),
+            ]);
+        }
+    }
+    let free: Vec<usize> = (0..n).filter(|&i| !fixed_mask[i]).collect();
+    let mut t = fixed_h.clone();
+    for it in 0..options.iterations {
+        let r: Vec<f64> = rows
+            .iter()
+            .zip(samples)
+            .map(|(row, s)| {
+                let st: f64 = row.iter().zip(&t).map(|(a, b)| a * b).sum();
+                (st - s.height) * s.cos_up
+            })
+            .collect();
+        let mut w: Vec<f64> = vec![1.0; samples.len()];
+        if it > 0 {
+            let mut mags: Vec<f64> = r.iter().map(|v| v.abs()).collect();
+            mags.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let med = if mags.len() % 2 == 1 {
+                mags[mags.len() / 2]
+            } else {
+                0.5 * (mags[mags.len() / 2 - 1] + mags[mags.len() / 2])
+            };
+            let sig = (10.0 * med).max(1e-6 * options.reach);
+            for (wk, &rk) in w.iter_mut().zip(&r) {
+                *wk = 1.0 / (1.0 + (rk / sig).powi(2));
+            }
+        }
+        let mut wsum = 0.0;
+        for (wk, (s, &rk)) in w.iter_mut().zip(samples.iter().zip(&r)) {
+            *wk *= s.cos_up * s.cos_up;
+            if options.drape && rk > 0.0 {
+                *wk *= options.drape_slack;
+            }
+            wsum += *wk;
+        }
+        if !(wsum.is_finite() && wsum > 0.0) {
+            return None;
+        }
+        for wk in &mut w {
+            *wk /= wsum;
+        }
+        // Normal equations over all CVs, then reduction to the free set.
+        let mut m_all = vec![vec![0.0; n]; n];
+        let mut b_all = vec![0.0; n];
+        for ((row, &wk), s) in rows.iter().zip(&w).zip(samples.iter()) {
+            if wk == 0.0 {
+                continue;
+            }
+            for i in 0..n {
+                if row[i] == 0.0 {
+                    continue;
+                }
+                b_all[i] += wk * row[i] * s.height;
+                for j in 0..n {
+                    m_all[i][j] += wk * row[i] * row[j];
+                }
+            }
+        }
+        let fscale = options.smoothness / (fair.len().max(1) as f64);
+        if fscale > 0.0 {
+            for row in &fair {
+                for &(i, ci) in row {
+                    for &(j, cj) in row {
+                        m_all[i][j] += fscale * ci * cj;
+                    }
+                }
+            }
+        }
+        for (i, row) in m_all.iter_mut().enumerate() {
+            row[i] += 1e-12;
+        }
+        let f = free.len();
+        if f == 0 {
+            break;
+        }
+        let mut mf = vec![vec![0.0; f]; f];
+        let mut bf = vec![0.0; f];
+        for (a, &ia) in free.iter().enumerate() {
+            let mut v = b_all[ia];
+            for j in 0..n {
+                if fixed_mask[j] {
+                    v -= m_all[ia][j] * t[j];
+                }
+            }
+            bf[a] = v;
+            for (b, &ib) in free.iter().enumerate() {
+                mf[a][b] = m_all[ia][ib];
+            }
+        }
+        let sol = drape_solve(&mf, &bf)?;
+        for (a, &ia) in free.iter().enumerate() {
+            t[ia] = sol[a];
+        }
+    }
+    if t.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(DrapePatch { heights: t, counts })
+}
+
+#[cfg(test)]
+mod drape_patch_tests {
+    use super::*;
+
+    fn grid_samples(
+        nu: usize,
+        nv: usize,
+        per: usize,
+        h: impl Fn(f64, f64) -> f64,
+    ) -> Vec<DrapeSample> {
+        let mut out = Vec::new();
+        for a in 0..per {
+            for b in 0..per {
+                let u = (a as f64 + 0.5) / per as f64;
+                let v = (b as f64 + 0.5) / per as f64;
+                out.push(DrapeSample {
+                    u,
+                    v,
+                    height: h(u, v),
+                    cos_up: 1.0,
+                });
+            }
+        }
+        let _ = (nu, nv);
+        out
+    }
+
+    fn eval(p: &DrapePatch, u: f64, v: f64) -> f64 {
+        let bu = drape_bernstein(p.counts[0] - 1, u);
+        let bv = drape_bernstein(p.counts[1] - 1, v);
+        let mut s = 0.0;
+        for (bi, row) in bu.iter().zip(p.heights.chunks_exact(p.counts[1])) {
+            for (bj, t) in bv.iter().zip(row) {
+                s += bi * bj * t;
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn a_plane_is_recovered_exactly() {
+        let samples = grid_samples(6, 6, 16, |u, v| 1.0 + 2.0 * u + 3.0 * v);
+        let opts = DrapeOptions {
+            smoothness: 0.0,
+            iterations: 1,
+            ..Default::default()
+        };
+        let p = drape_patch(&samples, [6, 6], &opts, None).unwrap();
+        for i in 0..6 {
+            for j in 0..6 {
+                let want = 1.0 + 2.0 * i as f64 / 5.0 + 3.0 * j as f64 / 5.0;
+                assert!(
+                    (p.heights[i * 6 + j] - want).abs() < 1e-6,
+                    "CV {i},{j}: {} vs {want}",
+                    p.heights[i * 6 + j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drape_bridges_a_groove_instead_of_diving_in() {
+        // A wide hollow (40% of the patch): the plain fit dives into it,
+        // the one-sided drape bridges across it.
+        let samples = grid_samples(
+            6,
+            6,
+            24,
+            |u, _v| {
+                if (0.3..=0.7).contains(&u) {
+                    -1.0
+                } else {
+                    0.0
+                }
+            },
+        );
+        let mk = |drape: bool| {
+            let opts = DrapeOptions {
+                smoothness: 0.01,
+                drape,
+                ..Default::default()
+            };
+            drape_patch(&samples, [6, 6], &opts, None).unwrap()
+        };
+        let plain = mk(false);
+        let bridged = mk(true);
+        let depth = |p: &DrapePatch| {
+            (0..=20)
+                .map(|i| eval(p, 0.4 + 0.01 * i as f64, 0.5))
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(
+            depth(&bridged) > depth(&plain),
+            "bridged {} vs plain {}",
+            depth(&bridged),
+            depth(&plain)
+        );
+        assert!(
+            depth(&plain) < -0.5,
+            "plain patch follows the hollow: {}",
+            depth(&plain)
+        );
+        assert!(
+            depth(&bridged) > -0.05,
+            "bridged patch stays off the hollow: {}",
+            depth(&bridged)
+        );
+    }
+
+    #[test]
+    fn fixed_cvs_keep_their_height() {
+        let samples = grid_samples(6, 6, 16, |u, v| 1.0 + 2.0 * u + 3.0 * v);
+        let mut mask = vec![false; 36];
+        let mut h = vec![0.0; 36];
+        mask[0] = true;
+        h[0] = 5.0;
+        let opts = DrapeOptions {
+            smoothness: 0.0,
+            iterations: 1,
+            ..Default::default()
+        };
+        let p = drape_patch(&samples, [6, 6], &opts, Some((&mask, &h))).unwrap();
+        assert_eq!(p.heights[0], 5.0);
+    }
+
+    #[test]
+    fn drape_refuses_bad_input() {
+        let samples = grid_samples(6, 6, 8, |_, _| 0.0);
+        let opts = DrapeOptions::default();
+        assert!(drape_patch(&samples, [1, 6], &opts, None).is_none());
+        assert!(drape_patch(&[], [6, 6], &opts, None).is_none());
+        let mut off = samples.clone();
+        off[0].u = 1.5;
+        assert!(drape_patch(&off, [6, 6], &opts, None).is_none());
+        let mut zero = samples.clone();
+        for s in &mut zero {
+            s.cos_up = 0.0;
+        }
+        assert!(drape_patch(&zero, [6, 6], &opts, None).is_none());
+        let mut nan = samples.clone();
+        nan[0].height = f64::NAN;
+        assert!(drape_patch(&nan, [6, 6], &opts, None).is_none());
+    }
+}
