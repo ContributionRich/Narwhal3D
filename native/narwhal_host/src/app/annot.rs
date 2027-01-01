@@ -5,7 +5,9 @@
 //! text; Dim picks two points and the dimension-line location; DimRadius / DimDiameter
 //! select a curve then the location; DimAngle selects two lines then the location.
 //! MEASURED defaults: Text height 1 on the active CPlane; Hatch Solid, rotation 0,
-//! scale 1. OURS: Text asks for its point and the text on the command line (the
+//! scale 1. Balloon (#1843, OURS spec): an arrow point and a balloon location make a
+//! leader whose text is the next balloon number of the document (`Number=` sets it).
+//! OURS: Text asks for its point and the text on the command line (the
 //! reference application opens a dialog); Dim measures along the CPlane x axis.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
@@ -37,6 +39,7 @@ pub(super) enum Kind {
     Paraboloid,
     Boolean2Objects,
     HatchBase,
+    Balloon,
 }
 
 /// A running annotation command.
@@ -90,6 +93,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Paraboloid", Kind::Paraboloid),
     ("Boolean2Objects", Kind::Boolean2Objects),
     ("HatchBase", Kind::HatchBase),
+    ("Balloon", Kind::Balloon),
 ];
 
 fn quiet() -> Changed {
@@ -219,6 +223,11 @@ impl App {
                 }
             }
         }
+        // Balloon (#1843): the next number of this document.
+        if kind == Kind::Balloon {
+            let n = self.next_balloon_number();
+            self.annotating.as_mut().expect("set").value = Some(n.to_string());
+        }
         if let Err(e) = self.resolve_annotation_target() {
             self.annotating = None;
             self.hud.cmd.message(format!("{name}: {e}"));
@@ -312,6 +321,18 @@ impl App {
             }
             (Kind::Text, _) => {
                 let t = format!("Start point ( Height={} ):", self.text_height);
+                self.sync();
+                self.hud.cmd.message(t);
+                return;
+            }
+            (Kind::Balloon, _) => {
+                let num = p.value.clone().unwrap_or_default();
+                let step = if n == 0 {
+                    "Arrow point"
+                } else {
+                    "Balloon location"
+                };
+                let t = format!("{step} ( Number={num} ):");
                 self.sync();
                 self.hud.cmd.message(t);
                 return;
@@ -609,6 +630,7 @@ impl App {
             }
             Kind::Leader => false,
             Kind::DimCurveLength | Kind::DimArea | Kind::DimVolume => !p.leader,
+            Kind::Balloon => n == 2,
             Kind::Dim | Kind::DimAligned | Kind::DimRotated => n == 3,
             Kind::DimOrdinate => n == 2,
             Kind::HatchBase => true,
@@ -660,6 +682,30 @@ impl App {
                     None => p.height_ask = true,
                 }
                 self.ask_annotation();
+                return quiet();
+            }
+        }
+        if p.kind == Kind::Balloon {
+            let t = line.trim();
+            let (word, value) = t.split_once('=').unwrap_or((t, ""));
+            let (word, value) = (word.trim(), value.trim());
+            if word.eq_ignore_ascii_case("number") {
+                match value.parse::<u64>() {
+                    Ok(v) if v > 0 => p.value = Some(v.to_string()),
+                    _ => self
+                        .hud
+                        .cmd
+                        .message("Balloon: the number must be a positive whole number"),
+                }
+                self.ask_annotation();
+                return quiet();
+            }
+            if word.eq_ignore_ascii_case("shape") {
+                // OURS: leaders have no text frame yet; said, nothing changes.
+                self.hud.cmd.message(
+                    "Balloon: the Circle and Square balloon frames are not implemented yet; \
+                     the number is the leader's text",
+                );
                 return quiet();
             }
         }
@@ -925,6 +971,11 @@ impl App {
                     a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
                         .map(|_| "Created leader".into())
                 }
+                Kind::Balloon => {
+                    let t = p.value.clone().unwrap_or_default();
+                    a.step("Balloon", |tx| tx.add_leader(pts, &t, &plane_at(o)))
+                        .map(|_| format!("Created balloon {t}"))
+                }
                 Kind::Dim => {
                     // Measured along the CPlane x (horizontal) or y (vertical) axis.
                     let vertical = match p.angle {
@@ -1072,6 +1123,26 @@ impl App {
             }
         })();
         self.finish_annotation_edit(made)
+    }
+
+    /// Balloon (#1843): one more than the largest whole number any leader of the
+    /// document reads (1 in a document with none). OURS: the numbering lives in the
+    /// document itself, so it continues after save and reopen.
+    fn next_balloon_number(&self) -> u64 {
+        let Some(a) = self.history.authority.as_ref() else {
+            return 1;
+        };
+        let mut top = 0;
+        for &id in a.doc.object_ids() {
+            if let Ok(i) = a.doc.annotation_info(id) {
+                if i.kind == narwhal_host_document::annotation::AnnotationKind::Leader {
+                    if let Ok(v) = i.text.trim().parse::<u64>() {
+                        top = top.max(v);
+                    }
+                }
+            }
+        }
+        top + 1
     }
 
     /// The picked target measured exactly, as the annotation's text: DimCurveLength the
@@ -1616,6 +1687,54 @@ mod tests {
         a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert!(a.annotating.is_none());
         assert_eq!(undos(&a), n + 2);
+    }
+
+    /// Balloon (#1843): two balloons are numbered 1 and 2, each a leader from the arrow
+    /// point to the balloon location in ONE Undo step; `Number=` sets the next one; Esc at
+    /// the second point adds nothing; the frame shape says it is not implemented yet.
+    #[test]
+    fn balloons_are_numbered_in_turn() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let n = undos(&a);
+        typed(&mut a, "Balloon\n");
+        assert_eq!(last(&a), "Arrow point ( Number=1 ):");
+        typed(&mut a, "0,0,0\n");
+        assert_eq!(last(&a), "Balloon location ( Number=1 ):");
+        typed(&mut a, "4,2,0\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last(&a), "Created balloon 1");
+        let i = info(&a, newest(&a));
+        assert_eq!((i.kind, i.text.as_str()), (K::Leader, "1"));
+        typed(&mut a, "Balloon\n1,1,0\n5,3,0\n");
+        let i = info(&a, newest(&a));
+        assert_eq!((i.kind, i.text.as_str()), (K::Leader, "2"));
+        assert_eq!(undos(&a), n + 2);
+        // Esc at the second point adds nothing.
+        typed(&mut a, "Balloon\n");
+        assert_eq!(last(&a), "Arrow point ( Number=3 ):");
+        typed(&mut a, "2,2,0\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.annotating.is_none());
+        assert_eq!(undos(&a), n + 2);
+        // Number= sets it; a bad number is refused; Shape says not implemented yet.
+        typed(&mut a, "Balloon\nNumber=0\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("positive whole number")));
+        typed(&mut a, "Shape=Square\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        typed(&mut a, "Number=7\n");
+        assert_eq!(last(&a), "Arrow point ( Number=7 ):");
+        typed(&mut a, "0,0,0\n3,0,0\n");
+        assert_eq!(info(&a, newest(&a)).text, "7");
+        typed(&mut a, "Balloon\n");
+        assert_eq!(last(&a), "Arrow point ( Number=8 ):");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert_eq!(undos(&a), n + 3);
     }
 
     /// Text's Height option: `Height` asks for it (Enter keeps it, a bad value is

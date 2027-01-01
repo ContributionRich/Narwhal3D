@@ -881,6 +881,9 @@ pub struct HostUi {
     layout: Option<Layout>,
     /// The application chrome (menus, toolbars, side panels); `None` = the bare band.
     pub chrome: Option<Box<Chrome>>,
+    /// Fullscreen (#1865): `Some(true)` keeps the plain command line and status band,
+    /// `Some(false)` hides them (the viewports take the whole window).
+    pub fullscreen_band: Option<bool>,
     pub chrome_state: ChromeState,
     /// The pending AI batch's approval card text, if one waits for the person.
     pub review: Option<String>,
@@ -1197,6 +1200,7 @@ impl HostUi {
                 .collect(),
             layout: None,
             chrome: None,
+            fullscreen_band: None,
             chrome_state: ChromeState {
                 theme: theme(),
                 ..ChromeState::default()
@@ -1365,6 +1369,14 @@ impl HostUi {
                     (v[2] - v[0] - G - GR).max(1.0),
                     (v[3] - v[1] - GB).max(1.0),
                 ],
+            };
+        }
+        if self.fullscreen_band == Some(false) {
+            // Fullscreen (#1865): no band; the console lies below the window.
+            return Bands {
+                status_h: 0.0,
+                console: [0.0, -(COMMAND_H as f64), w, 0.0],
+                viewport: [0.0, 0.0, w, h],
             };
         }
         let s = STATUS_H as f64;
@@ -2846,7 +2858,7 @@ impl HostUi {
         if self.chrome.is_some() {
             let bs = narwhal_host_chrome::bar_scale(s);
             draw_status_chips(&mut l, &self.cells(), w, b.status_h, bs, measure)?;
-        } else {
+        } else if b.status_h > 0.0 {
             golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
         }
 
