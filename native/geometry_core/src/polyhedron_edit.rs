@@ -985,8 +985,11 @@ mod tests {
         assert!((inspect(&out).volume - 4.0 * 3.0 / 3.0).abs() < 1e-9);
     }
 
+    /// One edit's result: the shape and its report, or the refusal reason.
+    type Edited = Result<(Vec<u8>, [f64; 4]), i32>;
+
     /// The fixture's edges, each tried as RefitTrim's edge: (index, result).
-    fn refit_each(b: &[u8], degree: f64) -> Vec<(u32, Result<(Vec<u8>, [f64; 4]), i32>)> {
+    fn refit_each(b: &[u8], degree: f64) -> Vec<(u32, Edited)> {
         let n = inspect(b).edge_count as u32;
         (0..n)
             .map(|e| (e, edit(b, OP_REFIT_TRIM, e, &[0.001, degree])))

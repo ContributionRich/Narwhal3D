@@ -912,6 +912,18 @@ fn archives() -> Vec<(&'static str, Arc<[u8]>)> {
             .unwrap(),
         ),
         (
+            "mesh_with_vertex_colors",
+            build::mesh_with_vertex_colors(
+                &build::mesh(
+                    &[[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 1.25, 0.5]],
+                    &[[0, 1, 2, 2]],
+                )
+                .unwrap(),
+                &[[255, 0, 7], [1, 2, 3], [40, 80, 120]],
+            )
+            .unwrap(),
+        ),
+        (
             "transformed",
             build::transformed(&surface, &placement()).unwrap(),
         ),
@@ -923,7 +935,12 @@ fn archives() -> Vec<(&'static str, Arc<[u8]>)> {
 }
 
 /// `build` functions that make no geometry.
-const NOT_BUILDERS: [&str; 2] = ["opennurbs_version", "point_cloud_parts"];
+const NOT_BUILDERS: [&str; 4] = [
+    "opennurbs_version",
+    "point_cloud_parts",
+    "mesh_point_parts",
+    "mesh_vertex_colors",
+];
 
 fn document_builders() -> BTreeSet<String> {
     let source = include_str!("../src/lib.rs");

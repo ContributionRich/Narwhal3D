@@ -407,7 +407,7 @@ edit Line;2,0,0;3,0,0;Circle;0,0,0;2 >> RailRevolve;Line3;Circle2;0,0,0;0,0,9
 exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf
 edit +Disc1;ShrinkTrimmedSrf
 edit +Disc1;ShrinkTrimmedSrfToEdge
-exact +Disc1;RefitTrim
+exact Line;0.5,9,0;2.5,14,0;+Sheet1;Split;#Line3; >> RefitTrim;@1.5,11.5,0
 edit ClippingPlane;0,0,0;4,4,0
 edit ClippingPlane;0,0,0;4,4,0 >> +*;DisableClippingPlane
 view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlane
