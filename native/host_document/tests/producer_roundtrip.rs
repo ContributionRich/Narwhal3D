@@ -464,6 +464,18 @@ fn cases() -> Vec<Case> {
         Some(rod_volume),
         Some(rod_area),
     );
+    // The clipping-plane section fill: a tube cut across at mid height is its exact ring.
+    let (outer, inner) = (2.3, 0.9);
+    add(
+        "plane_section",
+        json!({"kind": "plane_section",
+            "a": {"kind": "tube", "outer": outer, "inner": inner, "height": 4.1},
+            "origin": [0.0, 0.0, 2.05], "normal": [0.0, 0.0, 1.0]}),
+        json!({"PLANE": 1}),
+        false,
+        None,
+        Some(PI * (outer * outer - inner * inner)),
+    );
 
     // profiles
     let ring = json!({"kind": "planar_face", "loops": [[circle(0.0, r)], [circle(0.0, top)]]});

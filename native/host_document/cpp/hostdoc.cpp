@@ -295,6 +295,24 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     }
     // ON::SectionLabelStyle (0 none, 1 dot, 2 text): a clipping plane's name label.
     o.u8(static_cast<uint8_t>(a.ClippingPlaneLabelStyle()));
+    // ON::SectionAttributesSource, then the custom ON_SectionStyle (host_document
+    // codec.rs Reader::section_style).
+    o.u8(static_cast<uint8_t>(a.SectionAttributesSource()));
+    ON_SectionStyle s;
+    if (!a.CustomSectionStyle(&s)) {
+        o.u8(0);
+    } else {
+        o.u8(1);
+        o.u8(static_cast<uint8_t>(s.BackgroundFillMode()));
+        const ON_Color fill = s.BackgroundFillColor(false), edge = s.BoundaryColor(false);
+        o.u8(fill == ON_Color::UnsetColor ? 0 : 1);
+        o.color(fill);
+        o.u8(s.BoundaryVisible() ? 1 : 0);
+        o.u8(edge == ON_Color::UnsetColor ? 0 : 1);
+        o.color(edge);
+        o.f64(s.BoundaryWidthScale());
+        o.u8(s.HatchIndex() >= 0 ? 1 : 0);
+    }
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -363,6 +381,30 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     const uint8_t label = in.u8();
     if (label > 2) throw std::runtime_error("unknown clipping plane label style");
     a.SetClippingPlaneLabelStyle(static_cast<ON::SectionLabelStyle>(label));
+    const uint8_t source = in.u8();
+    if (source > 3) throw std::runtime_error("unknown section attributes source");
+    a.SetSectionAttributesSource(static_cast<ON::SectionAttributesSource>(source));
+    if (in.u8() == 0) {
+        a.RemoveCustomSectionStyle();
+    } else {
+        // Onto the object's own style, so what the host does not edit (hatch scale and
+        // rotation, print colours, boundary linetype) is kept.
+        ON_SectionStyle s;
+        a.CustomSectionStyle(&s);
+        const uint8_t fill = in.u8();
+        if (fill > 2) throw std::runtime_error("unknown section fill mode");
+        s.SetBackgroundFillMode(static_cast<ON_SectionStyle::SectionBackgroundFillMode>(fill));
+        const bool fill_set = in.u8() != 0;
+        const ON_Color fill_color = in.color();
+        s.SetBackgroundFillColor(fill_set ? fill_color : ON_Color::UnsetColor, false);
+        s.SetBoundaryVisible(in.u8() != 0);
+        const bool edge_set = in.u8() != 0;
+        const ON_Color edge = in.color();
+        s.SetBoundaryColor(edge_set ? edge : ON_Color::UnsetColor, false);
+        s.SetBoundaryWidthScale(in.f64());
+        if (in.u8() == 0) s.SetHatchIndex(ON_UNSET_INT_INDEX);
+        a.SetCustomSectionStyle(s);
+    }
 }
 
 void put_layer(Out& o, const ON_Layer& l) {

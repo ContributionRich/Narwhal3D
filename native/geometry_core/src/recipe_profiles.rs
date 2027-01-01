@@ -99,6 +99,7 @@ extern "C" {
         reason: *mut u32,
     ) -> i32;
     fn narwhal_occt_adapter_replay_infinite_plane(context: *mut c_void) -> i32;
+    fn narwhal_occt_adapter_replay_plane_section(context: *mut c_void, plane: *const f64) -> i32;
 }
 
 /// Why `extrude_to_boundary` with `covered` is refused, by the kernel's reason (from 1).
@@ -521,6 +522,30 @@ pub(crate) fn eval_profile_kind(
                 return Err(Refusal {
                     code: crate::ERROR_POLICY_REFUSED,
                     detail: "the \"infinite_plane\" recipe: the operand is not one planar face"
+                        .into(),
+                });
+            }
+            replay.check(status, kind)?;
+        }
+        // The clipping-plane section fill (display only, never recorded on an object): the
+        // exact planar face(s) where the plane through `origin` with `normal` cuts the
+        // operand solid -- OCCT Common of the solid and the plane face, so curved walls
+        // give exact circle/curve boundaries. Refused when it cuts no solid.
+        "plane_section" => {
+            let o = vec3(Some(need("origin")?), "origin")?;
+            let n = vec3(Some(need("normal")?), "normal")?;
+            if n[0] * n[0] + n[1] * n[1] + n[2] * n[2] <= 1e-24 {
+                return Err(refuse("the plane_section normal is zero"));
+            }
+            operand(need("a")?)?;
+            let plane = [o[0], o[1], o[2], n[0], n[1], n[2]];
+            let status = unsafe {
+                narwhal_occt_adapter_replay_plane_section(replay.context(), plane.as_ptr())
+            };
+            if crate::adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+                return Err(Refusal {
+                    code: crate::ERROR_POLICY_REFUSED,
+                    detail: "the \"plane_section\" recipe: the plane cuts no solid of the operand"
                         .into(),
                 });
             }

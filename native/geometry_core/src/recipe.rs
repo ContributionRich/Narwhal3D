@@ -47,6 +47,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "offset",
     "pipe",
     "planar_face",
+    "plane_section",
     "polyhedron",
     "prism",
     "reverse",
@@ -347,6 +348,10 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
     (
         "planar_face",
         &[req("loops", List), opt("shrink", BoolOrNull)],
+    ),
+    (
+        "plane_section",
+        &[req("a", Dict), req("origin", List), req("normal", List)],
     ),
     (
         "polyhedron",

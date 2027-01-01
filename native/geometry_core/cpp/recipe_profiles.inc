@@ -1,5 +1,10 @@
 // Native recipe replay: serialized profile curves and the solids built from them.
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRep_Builder.hxx>
+#include <ElSLib.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Pln.hxx>
 #include <BRepLib.hxx>
 // Native ports of occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
 // make_prism / make_revolve / face_from_curve_loops (make_extrusion(_ex) and make_revolve are retired in Python). Included after recipe_adapter.inc.
@@ -1099,6 +1104,53 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_infinite_plane(void* const c
     BRepBuilderAPI_MakeFace make(surf.Plane());
     if (!make.IsDone()) return kKernelFailure;
     replay.stack.push_back(make.Face());
+    return kOk;
+  });
+}
+
+// The clipping-plane section fill: pops a shape; pushes the exact planar face(s) where the
+// plane (origin plane[0..3], normal plane[3..6]) cuts its solids -- BRepAlgoAPI_Common of
+// each solid with a plane face larger than the shape's box. Display only (never recorded
+// on an object). No solid, or a plane that misses every solid, is kPolicyRefused.
+extern "C" std::int32_t narwhal_occt_adapter_replay_plane_section(
+    void* const context, const double* const plane) noexcept {
+  if (plane == nullptr) return kInvalidArgument;
+  for (int k = 0; k < 6; ++k) {
+    if (!std::isfinite(plane[k])) return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape shape = pop_shape(replay);
+    if (shape.IsNull() || replay_count(shape, TopAbs_SOLID) < 1) return kPolicyRefused;
+    const gp_Vec nv(plane[3], plane[4], plane[5]);
+    if (nv.Magnitude() <= 1e-12) return kInvalidArgument;
+    const gp_Pln pln(gp_Pnt(plane[0], plane[1], plane[2]), gp_Dir(nv));
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) return kPolicyRefused;
+    const double r = std::sqrt(box.SquareExtent()) + 1.0;
+    // The plane face centred on the box centre's projection, r either way.
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    double u = 0.0, v = 0.0;
+    ElSLib::Parameters(pln, gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), u, v);
+    BRepBuilderAPI_MakeFace make(pln, u - r, u + r, v - r, v + r);
+    if (!make.IsDone()) return kKernelFailure;
+    const TopoDS_Face face = make.Face();
+    BRep_Builder builder;
+    TopoDS_Compound out;
+    builder.MakeCompound(out);
+    std::size_t faces = 0;
+    for (TopExp_Explorer e(shape, TopAbs_SOLID); e.More(); e.Next()) {
+      BRepAlgoAPI_Common common(e.Current(), face);
+      common.Build();
+      if (!common.IsDone()) return kKernelFailure;
+      for (TopExp_Explorer f(common.Shape(), TopAbs_FACE); f.More(); f.Next()) {
+        builder.Add(out, f.Current());
+        ++faces;
+      }
+    }
+    if (faces == 0) return kPolicyRefused;
+    replay.stack.push_back(out);
     return kOk;
   });
 }
