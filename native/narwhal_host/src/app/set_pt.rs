@@ -255,7 +255,7 @@ impl App {
                     let bytes = crate::authority::encode(&g)?;
                     let mut o = a.doc.new_object(bytes, attributes.layer).map_err(said)?;
                     o.attributes = attributes;
-                    o
+                    a.doc.with_geometry_user_text_of(o, old).map_err(said)?
                 }
             };
             o.id = id;

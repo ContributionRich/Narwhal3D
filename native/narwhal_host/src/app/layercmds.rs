@@ -3,6 +3,7 @@
 //! user-text queries sharing this prompted session: GetUserText and
 //! GetDocumentUserText (`GetUserTextCmd`, `GetDocumentUserTextCmd`: Enter at the key
 //! prompt lists every row, period-prefixed keys included; not an Undo step).
+//! GetUserText `AttachTo=Object` reads the text on the geometry itself (#68).
 //!
 //! Ported from `narwhal3d/layer_commands.py`: the same steps, options and report lines.
 //! MatchLayer, CopyToLayer and DupLayer are decided by command_core's `layer_commands`
@@ -165,7 +166,12 @@ fn start(word: &str) -> Option<Running> {
                     ("Select an object:", Objects),
                     ("Text key <All keys>:", Text),
                 ],
-                Vec::new(),
+                // OURS: reads what SetUserText writes, with its option and default.
+                vec![OptionSpec {
+                    name: "AttachTo".into(),
+                    kind: OptionKind::Enum(vec!["Attributes".into(), "Object".into()]),
+                    default: Some(Value::Text("Attributes".into())),
+                }],
                 1,
             ),
         )
@@ -444,7 +450,9 @@ impl App {
             let lines = if op == OP_GET_USER_TEXT {
                 let name = Self::arg_text(&r.proto, 0);
                 let key = Self::arg_text(&r.proto, 1);
-                self.get_user_text(&name, &key)
+                let object = matches!(r.proto.option_value("AttachTo"),
+                    Some(Value::Text(v)) if v == "Object");
+                self.get_user_text(&name, &key, object)
             } else {
                 let key = Self::arg_text(&r.proto, 0);
                 self.get_document_user_text(&key)
@@ -630,18 +638,31 @@ impl App {
     }
 
     /// `GetUserTextCmd.execute`: one key's value, or every row.
-    fn get_user_text(&self, name: &str, key: &str) -> Vec<String> {
+    /// With `object` the geometry's own text, where the app's internal entries (recipe,
+    /// master, identity) are left out and a key is found without case, as in the file.
+    fn get_user_text(&self, name: &str, key: &str, object: bool) -> Vec<String> {
+        use narwhal_pure_core::user_text_policy::is_reserved_internal_key;
         let obj = self
             .layc_object(name)
             .and_then(|id| self.history.authority.as_ref()?.doc.object(id).cloned());
         let Some(o) = obj else {
             return vec![format!("GetUserText: no object named {}", repr(name))];
         };
-        let rows = &o.attributes.user_strings;
+        if object && is_reserved_internal_key(key) {
+            return vec![format!(
+                "GetUserText: {} is reserved for internal metadata",
+                repr(key)
+            )];
+        }
+        let mut rows = o.attributes.user_strings;
+        if object {
+            rows = o.geometry.user_strings;
+            rows.retain(|(k, _)| !is_reserved_internal_key(k));
+        }
         if !key.is_empty() {
             let value = rows
                 .iter()
-                .find(|(k, _)| k == key)
+                .find(|(k, _)| k == key || object && hd::same_text_key(k, key))
                 .map_or("None", |(_, v)| v.as_str());
             return vec![format!("GetUserText: {key} = {value}")];
         }
@@ -910,7 +931,7 @@ mod tests {
         assert_eq!(last(&a), "GetDocumentUserText: Nope not found");
         a.scene.selected = vec![0];
         typed(&mut a, "GetUserText\n");
-        assert_eq!(last(&a), "Text key <All keys>:");
+        assert_eq!(last(&a), "Text key <All keys> ( AttachTo=Attributes ):");
         typed(&mut a, "\n");
         assert_eq!(last(&a), "Part = A1");
         a.scene.selected.clear();

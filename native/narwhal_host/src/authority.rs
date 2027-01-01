@@ -662,7 +662,7 @@ impl Authority {
                         None => self.master_object(source, attributes.layer)?,
                     };
                     new.attributes = attributes;
-                    new
+                    self.doc.with_geometry_user_text_of(new, old).map_err(err)?
                 }
                 (Some(_), Some(m)) => {
                     match moves.iter().position(|(k, t, _)| *k == o.id && *t == m) {
@@ -686,7 +686,7 @@ impl Authority {
                         None => self.master_object(source, attributes.layer)?,
                     };
                     new.attributes = attributes;
-                    new
+                    self.doc.with_geometry_user_text_of(new, old).map_err(err)?
                 }
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
@@ -696,12 +696,9 @@ impl Authority {
                         // A solid copy: its transformed recipe/master, with ITS source's
                         // attributes (not the current layer's defaults).
                         Geometry::Solid(source) => {
-                            let attributes = self
-                                .doc
-                                .object(from)
-                                .ok_or("a copy's source is gone")?
-                                .attributes
-                                .clone();
+                            let original =
+                                self.doc.object(from).ok_or("a copy's source is gone")?;
+                            let attributes = original.attributes.clone();
                             let mut new = match prepared.iter().position(|(s, _)| s == source) {
                                 Some(k) => {
                                     let p = prepared.swap_remove(k).1;
@@ -710,7 +707,9 @@ impl Authority {
                                 None => self.master_object(source, attributes.layer)?,
                             };
                             new.attributes = attributes;
-                            new
+                            self.doc
+                                .with_geometry_user_text_of(new, original)
+                                .map_err(err)?
                         }
                         _ => self.doc.transformed_object(from, &m).map_err(err)?,
                     }
@@ -741,7 +740,7 @@ impl Authority {
                     };
                     let mut new = self.doc.new_object(bytes, attributes.layer).map_err(err)?;
                     new.attributes = attributes;
-                    new
+                    self.doc.with_geometry_user_text_of(new, old).map_err(err)?
                 }
                 _ => {
                     let bytes = match archive.take().or_else(|| queued.pop_front()) {

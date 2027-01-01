@@ -1201,6 +1201,33 @@ impl<'a> Transaction<'a> {
         self.replace_object(o)
     }
 
+    /// Set (Some) or remove (None) user text on an object's GEOMETRY. It is written into the
+    /// stored geometry itself, which is what both file formats save; the exact master, the
+    /// recipe and every other entry stay as they are. openNURBS finds a key without case and
+    /// keeps the old spelling, so an entry spelled another way is removed first.
+    pub fn set_geometry_user_text(&mut self, id: Id, key: &str, value: Option<&str>) -> Result<()> {
+        if key.is_empty() {
+            return Err(Error::new("refused: a user text key cannot be empty"));
+        }
+        let mut o = self
+            .doc
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?
+            .clone();
+        let respelled = o
+            .geometry
+            .user_strings
+            .iter()
+            .any(|(k, _)| k != key && crate::same_text_key(k, key));
+        if respelled {
+            o = self.doc.object_with_geometry_user_string(&o, key, None)?;
+        }
+        if value.is_some() || !respelled {
+            o = self.doc.object_with_geometry_user_string(&o, key, value)?;
+        }
+        self.replace_object(o)
+    }
+
     fn edit_attributes(&mut self, id: Id, edit: impl FnOnce(&mut crate::Attributes)) -> Result<()> {
         let mut o = self
             .doc
