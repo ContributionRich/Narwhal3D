@@ -1328,7 +1328,6 @@ impl Kind {
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
-            Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::ExtractLineTypeSegments => r.ltseg.shown(),
             // MEASURED commands/mergecrv.htm: Tolerance, Roundness (0~1), DeleteInput.
             Kind::MergeCrv => vec![
