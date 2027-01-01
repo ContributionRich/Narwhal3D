@@ -656,6 +656,10 @@ pub struct App {
     /// Objects clicked into the running command's object set, in pick order (the selection
     /// itself is kept sorted): Join's Undo option takes the last one back.
     set_picks: Vec<u32>,
+    /// Where each object in `set_picks` was clicked (screen): Divide measures from the
+    /// end nearer the click (reference help: "Click the curve to start measuring from
+    /// the other end").
+    set_pick_xy: Vec<(u32, [f64; 2])>,
     /// The raised height point of the Box just made (its pick echo).
     box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
@@ -1445,6 +1449,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Paraboloid",
     "Boolean2Objects",
     "HatchBase",
+    // Block, ExplodeBlock: `annot` (host_document create_block / explode).
+    "Block",
+    "ExplodeBlock",
     "Hatch",
     "ImportAnnotationStyles",
     "LayerStateManager",
@@ -1995,6 +2002,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
     "hatchbase",
+    // Block, ExplodeBlock: `annot`.
+    "block",
+    "explodeblock",
     "scaletextheight",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
@@ -3096,6 +3106,7 @@ impl App {
             pick_resumed: false,
             typed_set: Vec::new(),
             set_picks: Vec::new(),
+            set_pick_xy: Vec::new(),
             box_top: None,
             recent_store: None,
             print_settings: None,
@@ -6243,6 +6254,12 @@ impl App {
                     .set_array_polar_pivot([0, 1, 2].map(|i| 0.5 * (lo[i] + hi[i])));
             }
         }
+        if let Some(names) = self.runner.pipe_rails_wanted() {
+            let closed = names
+                .iter()
+                .all(|n| self.curve_data(n).is_curve() && self.curve_data(n).closed());
+            self.runner.set_pipe_closed_rail(closed);
+        }
         if let Some(names) = self.runner.extrude_frame_wanted() {
             let (start, normal) = self.extrude_frame(&names);
             let next = self.runner.feed_extrude_frame(start, normal);
@@ -6252,7 +6269,10 @@ impl App {
         }
         // Divide/Extend ask for the selected curves' exact NURBS data.
         if let Some(name) = self.runner.wanted_curve() {
-            let data = self.curve_data(&name);
+            let mut data = self.curve_data(&name);
+            if self.runner.active_name() == Some("Divide") && self.picked_near_end(&name) {
+                data.flags |= narwhal_command_core::curve_input::CURVE_PICKED_NEAR_END;
+            }
             let next = self.runner.feed_curve(data);
             let more = self.log(next);
             changed.geometry |= more.geometry;
@@ -6337,6 +6357,38 @@ impl App {
         })
     }
 
+    /// Whether the named curve was clicked nearer its end than its start, measured on
+    /// screen in the view that took the click. A preselected or typed curve has no click.
+    fn picked_near_end(&self, name: &str) -> bool {
+        let Some(k) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == name)
+        else {
+            return false;
+        };
+        let Some(&(_, [x, y])) = self.set_pick_xy.iter().find(|p| p.0 as usize == k) else {
+            return false;
+        };
+        let Some(Geometry::Curve(c)) = self.scene.doc.objects.get(k).map(|o| &o.geometry) else {
+            return false;
+        };
+        let n = c.cvs.len() / 4;
+        if n < 2 {
+            return false;
+        }
+        let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let view = self.scene.view_at(x, y).unwrap_or(self.scene.active);
+        let cam = &self.scene.views[view].camera;
+        let d = |p: [f64; 3]| crate::snap::project(cam, p).map(|(u, v)| (u - x).hypot(v - y));
+        match (d(at(&c.cvs[..4])), d(at(&c.cvs[4 * (n - 1)..]))) {
+            (Some(s), Some(e)) => e < s,
+            _ => false,
+        }
+    }
+
     /// The named object's exact NURBS form for command_core (`NOT_A_CURVE` / `MISSING`
     /// when it is none). A synthetic picked-edge name resolves to its cached exact
     /// edge curve first.
@@ -6408,6 +6460,7 @@ impl App {
         // Picked-edge curves belong to the command that picked them.
         self.picked_edge_curves.clear();
         self.set_picks.clear();
+        self.set_pick_xy.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
         let changed = Changed {
@@ -9961,6 +10014,8 @@ impl App {
                         } else {
                             self.scene.selected.push(k);
                             self.set_picks.push(k);
+                            self.set_pick_xy.retain(|p| p.0 != k);
+                            self.set_pick_xy.push((k, [x, y]));
                             self.scene.selected.sort_unstable();
                         }
                         // Keep synthetic picked-edge names alongside whole objects.
@@ -19570,6 +19625,32 @@ mod exact_solids {
         assert_eq!(v["kind"], "pipe");
         assert_eq!(v["radius"], 1.0);
         assert_eq!(faces, 3);
+    }
+
+    /// Reference help (Pipe): "If the curve is closed, pick the radius for the pipe" -- a
+    /// circle rail asks one radius, then the station prompt; no end radius, no seam step.
+    #[test]
+    fn pipe_on_a_closed_rail_asks_one_radius() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n10\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n");
+        assert!(a.prompt().starts_with("Radius <1.000>"), "{}", a.prompt());
+        typed(&mut a, "1\n");
+        assert!(
+            a.prompt().starts_with("Point for next radius"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "\n");
+        let (v, _) = solid(&a);
+        assert_eq!(v["radius"], 1.0, "{v}");
+        // An open rail still asks for the end radius.
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n0,0,6\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n1\n");
+        assert!(a.prompt().starts_with("End radius"), "{}", a.prompt());
     }
 
     /// Pipe of radius 1 along an arc rail: the rail travels as an arc, so the pipe is an

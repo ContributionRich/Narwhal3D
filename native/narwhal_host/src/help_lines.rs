@@ -72,6 +72,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("FlatShade", "Toggle flat shading in the active viewport (display only)."),
     ("GradientView", "Toggle a two-colour gradient background in the viewports (Top= and Bottom= set its colours)."),
     ("HatchScale", "Set the document's model space hatch scale (Scaling=Enabled|Disabled|Toggle)."),
+    ("Block", "Define a block from the selected objects: pick a base point and type a name; the objects are replaced by one instance."),
+    ("ExplodeBlock", "Reduce block instances to their component objects, nested blocks included (AllBlocks, GroupOutput)."),
     ("HatchBase", "Move the pattern base point of the selected hatches to a picked point (on the hatch plane); boundaries, pattern, scale and rotation stay."),
     ("ScaleTextHeight", "Scale the text height of selected text, leaders and dimensions by a factor; anchors stay."),
     ("Lasso", "Select objects inside a freehand loop of points."),

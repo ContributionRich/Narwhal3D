@@ -8699,6 +8699,19 @@ impl Session {
         Some(self.array_polar.snapshot(&self.protocol).names)
     }
 
+    /// The current prompt, as the next reply would show it (after a host report such as
+    /// `set_pipe_closed_rail` relabels a step).
+    pub fn current_prompt(&self) -> String {
+        self.reply(0, Transition::Prompt, None, false).prompt
+    }
+
+    /// `Pipe`: the host reports whether every selected rail is closed (one radius then).
+    pub fn set_pipe_closed_rail(&mut self, closed: bool) {
+        if self.command == Some(CommandId::Pipe) && self.state == State::Active {
+            self.pipe.set_closed_rail(&mut self.protocol, closed);
+        }
+    }
+
     /// The selection's bounding-box centre for `ArrayPolar Rotate=No`.
     pub fn set_array_polar_pivot(&mut self, pivot: [f64; 3]) {
         if self.command == Some(CommandId::ArrayPolar) {
