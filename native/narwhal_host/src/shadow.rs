@@ -36,6 +36,8 @@ pub(crate) struct HullCache {
     /// The last shadow built, reused while no object's hull or z bounds change (the
     /// ground and the rings depend on every owner, but on nothing else).
     last: Option<ShadowBatch>,
+    /// Its vertices by object: (owner, count) in order.
+    runs: Vec<(u32, u32)>,
     /// Shadows built (not reused) since the cache was made (tests).
     pub(crate) shadow_builds: u64,
     /// Owners' shadow triangles made (not reused) since the cache was made (tests).
@@ -69,6 +71,11 @@ impl HullCache {
             alphas: Vec::new(),
         };
         self.last.as_ref().unwrap_or(&NONE)
+    }
+
+    /// The vertices of [`HullCache::last`] by object: (owner, count) in order.
+    pub(crate) fn runs(&self) -> &[(u32, u32)] {
+        &self.runs
     }
 
     /// Updates the per-owner hulls; true when any object's hull or bounds changed (or the
@@ -153,6 +160,7 @@ impl HullCache {
                 }
             })
             .collect();
+        self.runs.clear();
         let Some(z) = scene_ground(&objects) else {
             return ShadowBatch::default();
         };
@@ -164,6 +172,7 @@ impl HullCache {
                 h.rings = Some((z.to_bits(), shadow_triangles(&h.hull, h.low, h.high, z)));
             }
             let (_, sub) = h.rings.as_ref().expect("made above");
+            self.runs.push((*o, sub.positions.len() as u32));
             out.positions.extend_from_slice(&sub.positions);
             out.alphas.extend_from_slice(&sub.alphas);
         }

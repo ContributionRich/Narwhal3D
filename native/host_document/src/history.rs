@@ -1309,6 +1309,16 @@ impl<'a> Transaction<'a> {
         self.edit_attributes(id, |a| a.draw_order = order)
     }
 
+    /// ON_3dmObjectAttributes::m_dmref: the object's own display modes, whole
+    /// ([`crate::Attributes::display_modes`]). Two entries for one viewport are refused.
+    pub fn set_object_display_modes(&mut self, id: Id, modes: Vec<(Id, Id)>) -> Result<()> {
+        let twice = |k: usize| modes[..k].iter().any(|m| m.0 == modes[k].0);
+        if (0..modes.len()).any(twice) {
+            return Err(Error::new("refused: two display modes for one viewport"));
+        }
+        self.edit_attributes(id, |a| a.display_modes = modes)
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {

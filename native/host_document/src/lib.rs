@@ -376,9 +376,17 @@ pub struct Attributes {
     /// ON_3dmObjectAttributes::m_display_order: among curves, hatches and annotations a
     /// higher value draws above a lower one; 0 (the default) draws in creation order.
     pub draw_order: i32,
+    /// ON_3dmObjectAttributes::m_dmref: the object's own display modes, each a viewport id
+    /// (Id::NIL: every viewport not named by another entry) and a display mode id. An
+    /// entry with the mode id [`HIDDEN_IN_DETAIL`] hides the object in a layout's detail.
+    pub display_modes: Vec<(Id, Id)>,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
+
+/// The mode id openNURBS puts in [`Attributes::display_modes`] to hide an object in one
+/// detail of a layout (`ON_DisplayMaterialRef::m_invisible_in_detail_id`): not a display mode.
+pub const HIDDEN_IN_DETAIL: &str = "1403a7e4-e7ad-4a01-a2aa-41dae6be7ecb";
 
 /// ON::object_mode values.
 pub const MODE_NORMAL: u8 = 0;
@@ -1453,6 +1461,7 @@ impl Document {
                 print_width: 0.0,
                 linetype_scale: 1.0,
                 draw_order: 0,
+                display_modes: Vec::new(),
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {

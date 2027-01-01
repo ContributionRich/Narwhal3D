@@ -614,6 +614,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Dimension", "", "setcurrentannotationstyle", "Set Current Annotation Style"),
     ("Edit", "", "repeat", "Repeat Last Command"),
     ("Edit", "", "setlinetype", "Set Linetype"),
+    ("Edit", "Object Data", "setobjectdisplaymode", "Object Display Mode"),
     ("Edit", "Select", "seldupall", "Select All Duplicates"),
     ("Edit", "Select", "selectionfilter", "Selection Filter"),
     ("Edit", "Select", "selleader", "Select Leaders"),

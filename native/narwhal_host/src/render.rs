@@ -1005,9 +1005,146 @@ fn draw_ordered(
     pass.set_viewport(x, y, w, h, 0.0, 1.0);
 }
 
-/// A pane's silhouette buffer slot: its rect and display mode.
+/// The mode a view draws in, and the view itself ([`crate::View::id`]): the objects with
+/// a display mode of their own there ([`OwnModes`]) draw in that one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneMode {
+    pub mode: Mode,
+    pub view: u64,
+}
+
+/// A view that is no viewport of the document (0): only the modes set for all apply.
+impl From<Mode> for PaneMode {
+    fn from(mode: Mode) -> Self {
+        PaneMode { mode, view: 0 }
+    }
+}
+
+/// SetObjectDisplayMode: per object, the display mode it draws in instead of the view's
+/// (None: the view's). Empty lists: no object has one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnModes {
+    /// In a view that `by_view` does not list.
+    pub all: Vec<Option<Mode>>,
+    pub by_view: std::collections::BTreeMap<u64, Vec<Option<Mode>>>,
+}
+
+impl OwnModes {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.by_view.is_empty()
+    }
+
+    pub fn of(&self, view: u64) -> &[Option<Mode>] {
+        self.by_view.get(&view).unwrap_or(&self.all)
+    }
+
+    /// What `pane` draws in which mode: its own mode first, then every other mode an
+    /// object has there. One part when no object differs from the pane.
+    fn parts(&self, pane: PaneMode) -> Vec<ModePart> {
+        let own = self.of(pane.view);
+        let mut parts = vec![ModePart {
+            mode: pane.mode,
+            keep: None,
+            rest: true,
+        }];
+        for mode in Mode::IMPLEMENTED {
+            if mode != pane.mode && own.contains(&Some(mode)) {
+                parts.push(ModePart {
+                    mode,
+                    keep: Some(own.iter().map(|m| *m == Some(mode)).collect()),
+                    rest: false,
+                });
+            }
+        }
+        if parts.len() > 1 {
+            let pane_draws = |m: &Option<Mode>| m.is_none_or(|m| m == pane.mode);
+            parts[0].keep = Some(own.iter().map(pane_draws).collect());
+        }
+        parts
+    }
+}
+
+/// The objects a view draws in one display mode.
+#[derive(Clone, Debug, PartialEq)]
+struct ModePart {
+    mode: Mode,
+    /// Per object index (None: every object).
+    keep: Option<Vec<bool>>,
+    /// Whether an object past the end of `keep` is drawn.
+    rest: bool,
+}
+
+impl ModePart {
+    fn has(&self, owner: u32) -> bool {
+        match &self.keep {
+            Some(k) => k.get(owner as usize).copied().unwrap_or(self.rest),
+            None => true,
+        }
+    }
+}
+
+/// Per vertex buffer, its (object, vertex count) runs in buffer order: what a view needs
+/// to draw some of the objects only. Empty when no object has a display mode of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct OwnerRuns {
+    faces: Vec<(u32, u32)>,
+    /// The owner of each see-through triangle.
+    glass: Vec<u32>,
+    /// `wires` and `wires_wireframe`; the ink lines have a third of the vertices.
+    wires: Vec<(u32, u32)>,
+    rendered: Vec<(u32, u32)>,
+    hidden_selected: Vec<(u32, u32)>,
+}
+
+impl OwnerRuns {
+    fn of_wires(wires: &Wires, keep: impl Fn(u32) -> bool) -> Vec<(u32, u32)> {
+        merged_runs((0..wires.owner.len()).filter_map(|k| {
+            let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+            keep(wires.owner[k]).then_some((wires.owner[k], 6 * b.saturating_sub(a + 1) as u32))
+        }))
+    }
+}
+
+/// `runs` with neighbours of one owner joined.
+fn merged_runs(runs: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (owner, n) in runs {
+        match out.last_mut() {
+            Some(last) if last.0 == owner => last.1 += n,
+            _ => out.push((owner, n)),
+        }
+    }
+    out
+}
+
+/// The vertices of `runs`, inside `within`, whose owner `keep` accepts.
+fn kept_ranges(
+    runs: &[(u32, u32)],
+    within: std::ops::Range<u32>,
+    keep: impl Fn(u32) -> bool,
+) -> Vec<std::ops::Range<u32>> {
+    let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+    let mut at = 0;
+    for &(owner, n) in runs {
+        let r = at.max(within.start)..(at + n).min(within.end);
+        at += n;
+        if r.start >= r.end || !keep(owner) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.end == r.start => last.end = r.end,
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// A pane's silhouette buffer slot: its view, rect and display mode.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SilhouetteKey {
+    view: u64,
+    /// [`RimPass::through`].
+    through: bool,
     rect: [u64; 4],
     mode: u8,
 }
@@ -1022,6 +1159,9 @@ struct SilhouetteSig {
     generation: u64,
     moving: bool,
 }
+
+/// The ground shadow drawn: its plane's height, its vertices and their owners' runs.
+type GroundShadow = (f64, Buffer, Vec<(u32, u32)>);
 
 pub struct Renderer {
     /// Per pane, the last silhouette buffer built and what it was built for.
@@ -1045,7 +1185,7 @@ pub struct Renderer {
     shadow_pipeline: wgpu::RenderPipeline,
     /// The ground shadow's buffer, built on the first Rendered draw after it changed
     /// (only a Rendered pane draws it: the other modes never pay for its vertices).
-    shadow: std::cell::RefCell<Option<(f64, Buffer)>>,
+    shadow: std::cell::RefCell<Option<GroundShadow>>,
     shadow_dirty: std::cell::Cell<bool>,
     /// Per-owner ground-shadow hulls reused across uploads.
     hull_cache: crate::shadow::HullCache,
@@ -1138,6 +1278,14 @@ pub struct Renderer {
     wire_runs: WireRuns,
     /// The last upload's dash patterns (written into every view's uniforms).
     dash_table: [[f32; 4]; 64],
+    /// The display modes the uploaded objects have of their own, and what each buffer
+    /// holds of which object (for a view that draws them in more than one mode).
+    own_modes: OwnModes,
+    owner_runs: OwnerRuns,
+    /// The preview's triangles by object.
+    preview_runs: Vec<(u32, u32)>,
+    /// The line modes' colours, for objects drawn in one in a view of another mode.
+    styles: Vec<(Mode, wgpu::Buffer, wgpu::BindGroup)>,
     /// The shadow hulls are on the display worker ([`Renderer::take_build`]).
     caches_away: bool,
     /// Builds begun (each upload's sequence number).
@@ -1309,6 +1457,26 @@ impl Renderer {
                 resource: moved_uniforms.as_entire_binding(),
             }],
         });
+        let styles = (Mode::IMPLEMENTED.into_iter())
+            .filter(|m| m.line_style().is_some())
+            .map(|m| {
+                let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("line mode"),
+                    size: std::mem::size_of::<Uniforms>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforms.as_entire_binding(),
+                    }],
+                });
+                (m, uniforms, bind)
+            })
+            .collect();
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layout)],
@@ -1839,6 +2007,10 @@ impl Renderer {
             draw_moved_wires: true,
             wire_runs: Default::default(),
             dash_table: [[0.0; 4]; 64],
+            own_modes: Default::default(),
+            owner_runs: Default::default(),
+            preview_runs: Vec::new(),
+            styles,
             caches_away: false,
             build_seq: 0,
             end_moving_at: None,
@@ -1909,7 +2081,7 @@ impl Renderer {
     /// order (none while a Gumball move drag draws the selection moved).
     #[cfg(all(test, feature = "exact"))]
     fn selected_edges(&self) -> impl Iterator<Item = (&OutlineEdge, [f32; 4])> {
-        self.silhouette_groups(false)
+        self.silhouette_groups(&RimPass::default())
             .into_iter()
             .flat_map(|(e, _, _, c, _)| e.iter().filter(|g| !g.crease).map(move |g| (g, c)))
     }
@@ -1918,10 +2090,16 @@ impl Renderer {
     /// `wireframe` every outline edge (unlifted, [`WIREFRAME_SILHOUETTE`]), then the
     /// selection's rims (lifted, in their selection colour).
     /// A pane's silhouette cache slot and what its silhouettes depend on now.
-    fn silhouette_slot(&self, cam: &Camera, mode: Mode) -> (SilhouetteKey, SilhouetteSig) {
+    fn silhouette_slot(
+        &self,
+        cam: &Camera,
+        mode: PaneMode,
+        pass: &RimPass,
+    ) -> (SilhouetteKey, SilhouetteSig) {
         pane_slot(
             cam,
             mode,
+            pass,
             self.origin,
             self.outline_generation,
             self.moving.is_some(),
@@ -1957,18 +2135,18 @@ impl Renderer {
         map.insert(key, (sig, built));
     }
 
-    /// The edges a pane in `mode` searches for silhouettes, or None when it shows none
+    /// The edges a pane searches in `pass` for silhouettes, or None when it shows none
     /// (counted as a build when Some).
-    fn silhouette_groups_for(&self, mode: Mode) -> Option<Vec<SilhouetteGroup<'_>>> {
+    fn silhouette_groups_for(&self, pass: &RimPass) -> Option<Vec<SilhouetteGroup<'_>>> {
         shows_silhouettes(
             &self.outline_cache,
             &self.selected_outline,
             self.moving.is_some(),
-            mode,
+            pass,
         )
         .then(|| {
             self.silhouette_builds.set(self.silhouette_builds.get() + 1);
-            let groups = self.silhouette_groups(mode == Mode::Wireframe);
+            let groups = self.silhouette_groups(pass);
             let edges: usize = groups.iter().map(|g| g.0.len()).sum();
             self.silhouette_edges
                 .set(self.silhouette_edges.get() + edges as u64);
@@ -1980,11 +2158,15 @@ impl Renderer {
     /// [`Renderer::draw_view_grid`] would otherwise rebuild one after another (the frame
     /// an upload lands rebuilds them all). OURS. MEASURED 1000 selected solids: 4-8 ms a
     /// pane, four panes in a row 20+ ms. The buffers are the ones the views build.
-    pub fn prepare_silhouettes(&self, dev: &Gpu, panes: &[(Camera, Mode)]) {
+    pub fn prepare_silhouettes(&self, dev: &Gpu, panes: &[(Camera, PaneMode)]) {
         let _t = crate::perf::span("sil:prepare");
         let mut jobs = Vec::new();
-        for (cam, mode) in panes {
-            let (key, sig) = self.silhouette_slot(cam, *mode);
+        let passes = (panes.iter()).flat_map(|(cam, mode)| {
+            let passes = RimPass::of(&self.own_modes.parts(*mode));
+            passes.into_iter().map(move |p| (cam, mode, p))
+        });
+        for (cam, mode, pass) in passes {
+            let (key, sig) = self.silhouette_slot(cam, *mode, &pass);
             if self.cached_silhouette(&key, &sig).is_some()
                 || jobs
                     .iter()
@@ -1994,7 +2176,7 @@ impl Renderer {
             {
                 continue;
             }
-            let groups = self.silhouette_groups_for(*mode);
+            let groups = self.silhouette_groups_for(&pass);
             let (eye, f) = self.silhouette_eye(cam);
             jobs.push((key, sig, groups, eye, f, cam.parallel));
         }
@@ -2048,12 +2230,12 @@ impl Renderer {
         }
     }
 
-    fn silhouette_groups(&self, wireframe: bool) -> Vec<SilhouetteGroup<'_>> {
+    fn silhouette_groups(&self, pass: &RimPass) -> Vec<SilhouetteGroup<'_>> {
         silhouette_groups_of(
             &self.outline_cache,
             &self.selected_outline,
             self.moving.is_some(),
-            wireframe,
+            pass,
             &self.selected_owner,
         )
     }
@@ -2254,6 +2436,10 @@ impl Renderer {
             }
         }
         self.preview = Self::upload(gpu, &v);
+        self.preview_runs = merged_runs(
+            (0..preview.triangles.len())
+                .map(|k| (preview.owner.get(k).copied().unwrap_or(u32::MAX), 3)),
+        );
         self.preview_is_object = colors.is_some();
     }
 
@@ -2383,12 +2569,13 @@ impl Renderer {
         &self,
         dev: &Gpu,
         cam: &Camera,
-        mode: Mode,
+        mode: impl Into<PaneMode>,
         grid_settings: GridSettings,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear: bool,
     ) {
+        let mode = mode.into();
         self.draw_view_in(dev, cam, mode, grid_settings, target, depth, clear, false);
     }
 
@@ -2401,7 +2588,7 @@ impl Renderer {
         &self,
         dev: &Gpu,
         cam: &Camera,
-        mode: Mode,
+        mode: PaneMode,
         grid_settings: GridSettings,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
@@ -2460,7 +2647,7 @@ impl Renderer {
         &self,
         gpu: &Gpu,
         cam: &Camera,
-        mode: Mode,
+        pane: PaneMode,
         grid_settings: GridSettings,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
@@ -2468,6 +2655,10 @@ impl Renderer {
         clear_rect: bool,
     ) {
         let _t = crate::perf::span("view");
+        // The background, the grid and the ground are the pane's; the objects draw part
+        // by part, each in its own mode.
+        let mode = pane.mode;
+        let parts = self.own_modes.parts(pane);
         self.views_drawn.set(self.views_drawn.get() + 1);
         let o = self.origin;
         let shift = [
@@ -2485,12 +2676,15 @@ impl Renderer {
         let d = [e[0] - t[0], e[1] - t[1], e[2] - t[2]];
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let style = mode.line_style();
-        let (paint, ink) = style.map_or(([0.0; 4], [0.0; 4]), |s| {
-            (
-                [s.paint[0], s.paint[1], s.paint[2], s.grain],
-                [s.ink[0], s.ink[1], s.ink[2], 1.0],
-            )
-        });
+        let colours = |style: Option<LineStyle>| {
+            style.map_or(([0.0; 4], [0.0; 4]), |s| {
+                (
+                    [s.paint[0], s.paint[1], s.paint[2], s.grain],
+                    [s.ink[0], s.ink[1], s.ink[2], 1.0],
+                )
+            })
+        };
+        let (paint, ink) = colours(style);
         let u = Uniforms {
             paint,
             ink,
@@ -2559,6 +2753,17 @@ impl Renderer {
             gpu.queue
                 .write_buffer(buffer, 0, bytemuck::bytes_of(&value));
         }
+        for (m, buffer, _) in &self.styles {
+            if parts[1..].iter().any(|p| p.mode == *m) {
+                let (paint, ink) = colours(m.line_style());
+                let own = Uniforms { paint, ink, ..u };
+                gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&own));
+            }
+        }
+        let bind_of = |m: Mode| match self.styles.iter().find(|s| s.0 == m && m != mode) {
+            Some((_, _, bind)) => bind,
+            None => &self.bind,
+        };
         if let Some(m) = &self.moving {
             let (model, normal_model) = shifted_model(m, o);
             let moved = Uniforms {
@@ -2580,59 +2785,93 @@ impl Renderer {
         } else {
             u32::MAX
         };
-        // Transparent faces back to front from this view's eye (shifted coordinates).
-        let ghosted = matches!(mode, Mode::Ghosted | Mode::XRay);
-        let ghost_alpha = if mode == Mode::XRay {
-            XRAY_ALPHA
-        } else {
-            GHOSTED_ALPHA
-        };
-        let glass_buffer = if ghosted {
+        // Transparent faces back to front from this view's eye (shifted coordinates), each
+        // with the part that draws it; then the see-through faces a line mode paints.
+        let sees_through = |m: Mode| matches!(m, Mode::Ghosted | Mode::XRay);
+        let blends = |m: Mode| sees_through(m) || matches!(m, Mode::Shaded | Mode::Rendered);
+        let glass_buffer = if parts.len() > 1 || sees_through(mode) {
             &self.ghost_buffer
         } else {
             &self.glass_buffer
         };
-        let glass = match (glass_buffer, mode) {
-            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay) => {
-                let eye = [
-                    (e[0] - o[0]) as f32,
-                    (e[1] - o[1]) as f32,
-                    (e[2] - o[2]) as f32,
-                ];
-                let far = |t: &[Vertex; 3]| -> f32 {
-                    if cam.parallel {
-                        let f = cam.forward();
-                        let c = [0, 1, 2].map(|k| (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0);
-                        // Along the view direction: larger is farther.
-                        c[0] * f[0] as f32 + c[1] * f[1] as f32 + c[2] * f[2] as f32
-                    } else {
-                        (0..3)
-                            .map(|k| {
-                                let c = (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0 - eye[k];
-                                c * c
-                            })
-                            .sum()
-                    }
+        let mut glass: Vec<(usize, std::ops::Range<u32>)> = Vec::new();
+        let mut painted: Vec<(usize, std::ops::Range<u32>)> = Vec::new();
+        if let Some(b) = glass_buffer {
+            let eye = [
+                (e[0] - o[0]) as f32,
+                (e[1] - o[1]) as f32,
+                (e[2] - o[2]) as f32,
+            ];
+            let far = |t: &[Vertex; 3]| -> f32 {
+                if cam.parallel {
+                    let f = cam.forward();
+                    let c = [0, 1, 2].map(|k| (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0);
+                    // Along the view direction: larger is farther.
+                    c[0] * f[0] as f32 + c[1] * f[1] as f32 + c[2] * f[2] as f32
+                } else {
+                    (0..3)
+                        .map(|k| {
+                            let c = (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0 - eye[k];
+                            c * c
+                        })
+                        .sum()
+                }
+            };
+            // MEASURED ui.py set_display_mode (Ghosted): `show_xray`, every face at
+            // `xray_alpha` 0.5. OURS: faces blend back to front (sorted per view) and keep
+            // their own lower alpha.
+            let faded = |part: usize, t: &[Vertex; 3]| {
+                let alpha = match parts[part].mode {
+                    Mode::XRay => XRAY_ALPHA,
+                    Mode::Ghosted => GHOSTED_ALPHA,
+                    _ => return *t,
                 };
-                let mut sorted = self.glass_tris.clone();
-                if ghosted {
-                    // MEASURED ui.py set_display_mode (Ghosted): `show_xray`, every
-                    // face at `xray_alpha` 0.5. OURS: faces blend back to front (sorted
-                    // per view) and keep their own lower alpha.
-                    let n = (still as usize / 3).min(self.opaque_tris.len());
-                    sorted.extend_from_slice(&self.opaque_tris[..n]);
-                    for t in &mut sorted {
-                        for v in t.iter_mut() {
-                            v.color[3] = v.color[3].min(ghost_alpha);
-                        }
+                t.map(|mut v| {
+                    v.color[3] = v.color[3].min(alpha);
+                    v
+                })
+            };
+            let part_of = |owner: Option<u32>| match owner {
+                Some(o) => parts.iter().position(|p| p.has(o)).unwrap_or(0),
+                None => 0,
+            };
+            let mut sorted: Vec<(usize, [Vertex; 3])> = Vec::new();
+            let mut lines: Vec<(usize, [Vertex; 3])> = Vec::new();
+            for (k, t) in self.glass_tris.iter().enumerate() {
+                let part = part_of(self.owner_runs.glass.get(k).copied());
+                if blends(parts[part].mode) {
+                    sorted.push((part, faded(part, t)));
+                } else if parts[part].mode.line_style().is_some() {
+                    lines.push((part, *t));
+                }
+            }
+            let last = still.min(self.opaque_tris.len() as u32 * 3);
+            for (part, p) in parts.iter().enumerate() {
+                if sees_through(p.mode) {
+                    for r in self.part_ranges(&self.owner_runs.faces, p, 0..last, 1) {
+                        let tris = &self.opaque_tris[r.start as usize / 3..r.end as usize / 3];
+                        sorted.extend(tris.iter().map(|t| (part, faded(part, t))));
                     }
                 }
-                sorted.sort_by(|a, b| far(b).total_cmp(&far(a)));
-                gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&sorted));
-                Some((b, sorted.len() as u32 * 3))
             }
-            _ => None,
-        };
+            sorted.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)));
+            lines.sort_by_key(|t| t.0);
+            let mut vertices: Vec<[Vertex; 3]> = Vec::with_capacity(sorted.len() + lines.len());
+            for (list, runs) in [(sorted, &mut glass), (lines, &mut painted)] {
+                for (part, t) in list {
+                    let at = vertices.len() as u32 * 3;
+                    match runs.last_mut() {
+                        Some((p, r)) if *p == part => r.end = at + 3,
+                        _ => runs.push((part, at..at + 3)),
+                    }
+                    vertices.push(t);
+                }
+            }
+            if !vertices.is_empty() {
+                gpu.queue
+                    .write_buffer(b, 0, bytemuck::cast_slice(&vertices));
+            }
+        }
         // Multisampled targets for the target's size (the passed depth is single-sampled
         // and not used): every view draws into them and resolves into `target`.
         let size = target.texture().size();
@@ -2667,9 +2906,11 @@ impl Renderer {
         } else {
             (target, None, depth)
         };
-        // This view's silhouettes (facing flips) and creases, for a line mode.
-        let outline = match (&self.outline_buffer, style) {
-            (Some(b), Some(_)) => {
+        // This view's silhouettes (facing flips) and creases, for its line modes.
+        let mut outline: Vec<std::ops::Range<u32>> = vec![0..0; parts.len()];
+        let lined = parts.iter().any(|p| p.mode.line_style().is_some());
+        match &self.outline_buffer {
+            Some(b) if lined => {
                 let eye = [
                     (e[0] - o[0]) as f32,
                     (e[1] - o[1]) as f32,
@@ -2714,62 +2955,68 @@ impl Renderer {
                 // silhouettes, searched cluster by cluster (OURS, #1599: every display
                 // edge was tested each frame -- MEASURED 200 filleted boxes, 0.84
                 // million edges a frame).
-                let creases = self.line_creases();
                 let mut v = Vec::new();
-                for g in creases.iter() {
-                    let silhouette = facing(g.normals[0], g.centres[0])
-                        * facing(g.normals[1], g.centres[1])
-                        < 0.0;
-                    ink(&mut v, g, silhouette);
-                }
-                let rims = self
-                    .outline_cache
-                    .order
-                    .iter()
-                    .map(|o| &self.outline_cache.owners[o].rims)
-                    .chain([&self.outline_cache.across_rims]);
                 let (mut searched, mut tested) = (0, 0);
-                for r in rims {
-                    searched += r.edges.len();
-                    tested += for_each_rim_silhouette(
-                        &r.edges,
-                        &r.planes,
-                        &r.clusters,
-                        eye,
-                        f,
-                        cam.parallel,
-                        |g| ink(&mut v, g, true),
-                    );
+                for (k, p) in parts.iter().enumerate() {
+                    if p.mode.line_style().is_none() {
+                        continue;
+                    }
+                    let start = v.len() as u32;
+                    let creases = match p.keep {
+                        None => self.line_creases(),
+                        Some(_) => std::sync::Arc::new(self.outline_cache.part_creases(p)),
+                    };
+                    for g in creases.iter() {
+                        let silhouette = facing(g.normals[0], g.centres[0])
+                            * facing(g.normals[1], g.centres[1])
+                            < 0.0;
+                        ink(&mut v, g, silhouette);
+                    }
+                    for r in self.outline_cache.part_rims(p, |_| true) {
+                        searched += r.edges.len();
+                        tested += for_each_rim_silhouette(
+                            &r.edges,
+                            &r.planes,
+                            &r.clusters,
+                            eye,
+                            f,
+                            cam.parallel,
+                            |g| ink(&mut v, g, true),
+                        );
+                    }
+                    outline[k] = start..v.len() as u32;
                 }
                 self.silhouette_edges
                     .set(self.silhouette_edges.get() + searched as u64);
                 self.silhouette_tested
                     .set(self.silhouette_tested.get() + tested as u64);
                 gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&v));
-                Some((b, v.len() as u32))
             }
-            _ => None,
-        };
+            _ => {}
+        }
         // MEASURED (parity pair shade/kinds/02-wireframe): today's Wireframe outlines a
         // curved solid by its view silhouette (a sphere's circle, a torus' rims, a cone's
         // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
         // Reused while this pane's eye, direction and the outline data stay the same
         // (a drag in one pane, a Gumball drag or an idle redraw rebuilds nothing).
-        let (sil_key, sil_sig) = self.silhouette_slot(cam, mode);
-        let silhouette = match self.cached_silhouette(&sil_key, &sil_sig) {
-            Some(b) => b,
-            None => {
-                let built = self.silhouette_groups_for(mode).and_then(|groups| {
-                    let (eye, f) = self.silhouette_eye(cam);
-                    let (v, tested) = silhouette_scan(&groups, eye, f, cam.parallel);
-                    self.silhouette_tested
-                        .set(self.silhouette_tested.get() + tested as u64);
-                    Self::upload(gpu, &v)
+        let silhouettes: Vec<(bool, Option<Buffer>)> = RimPass::of(&parts)
+            .iter()
+            .map(|pass| {
+                let (key, sig) = self.silhouette_slot(cam, pane, pass);
+                let buffer = self.cached_silhouette(&key, &sig).unwrap_or_else(|| {
+                    let built = self.silhouette_groups_for(pass).and_then(|groups| {
+                        let (eye, f) = self.silhouette_eye(cam);
+                        let (v, tested) = silhouette_scan(&groups, eye, f, cam.parallel);
+                        self.silhouette_tested
+                            .set(self.silhouette_tested.get() + tested as u64);
+                        Self::upload(gpu, &v)
+                    });
+                    self.store_silhouette(key, sig, built.clone());
+                    built
                 });
-                self.store_silhouette(sil_key, sil_sig, built.clone());
-                built
-            }
-        };
+                (pass.through, buffer)
+            })
+            .collect();
         let view = [
             cam.x0 as f32,
             cam.y0 as f32,
@@ -2863,50 +3110,54 @@ impl Renderer {
                 pass.set_pipeline(&self.paint_fill);
                 pass.draw(0..3, 0..1);
             }
-            match (mode, &self.shaded) {
-                (Mode::Technical | Mode::Pen | Mode::Artistic, Some(s)) => {
-                    pass.set_pipeline(&self.paint_faces);
-                    pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    draw_ordered(&mut pass, view, s, 0..s.count);
-                }
-                (Mode::Shaded, Some(s)) => {
-                    // MEASURED (parity transform/mirror_mouse/02): today shows a selected
-                    // object's edges THROUGH other objects in front of it, dimmed. The
-                    // others' faces first, then those edges where they are hidden (depth
-                    // Greater), then the selected faces (their own back edges stay hidden).
-                    let split = self.shaded_split.min(s.count);
-                    pass.set_pipeline(&self.lit);
-                    pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    draw_ordered(&mut pass, view, s, 0..split);
-                    if self.moving.is_none() {
-                        if let Some(h) = &self.hidden_selected {
-                            pass.set_pipeline(&self.lines_hidden);
-                            pass.set_vertex_buffer(0, h.buffer.slice(..));
-                            pass.draw(0..h.count, 0..1);
-                            pass.set_pipeline(&self.hidden_resolve);
-                            pass.draw(0..3, 0..1);
-                            pass.set_pipeline(&self.lit);
-                            pass.set_vertex_buffer(0, s.buffer.slice(..));
+            let filled = |m: Mode| match m {
+                Mode::Technical | Mode::Pen | Mode::Artistic => Some(&self.paint_faces),
+                Mode::Shaded => Some(&self.lit),
+                Mode::Rendered => Some(&self.white),
+                Mode::Wireframe | Mode::Ghosted | Mode::XRay => None,
+            };
+            if let Some(s) = &self.shaded {
+                let split = self.shaded_split.min(s.count);
+                let faces = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>| {
+                    for p in &parts {
+                        let Some(pipeline) = filled(p.mode) else {
+                            continue;
+                        };
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, bind_of(p.mode), &[]);
+                        pass.set_vertex_buffer(0, s.buffer.slice(..));
+                        for r in self.part_ranges(&self.owner_runs.faces, p, range.clone(), 1) {
+                            draw_ordered(pass, view, s, r);
                         }
-                        draw_ordered(&mut pass, view, s, split..s.count);
                     }
+                    pass.set_bind_group(0, &self.bind, &[]);
+                };
+                // MEASURED (parity transform/mirror_mouse/02): today shows a selected
+                // object's edges THROUGH other objects in front of it, dimmed. The
+                // others' faces first, then those edges where they are hidden (depth
+                // Greater), then the selected faces (their own back edges stay hidden).
+                faces(&mut pass, 0..split);
+                let shaded = parts.iter().find(|p| p.mode == Mode::Shaded);
+                if self.moving.is_none() {
+                    if let (Some(h), Some(p)) = (&self.hidden_selected, shaded) {
+                        let runs = &self.owner_runs.hidden_selected;
+                        pass.set_pipeline(&self.lines_hidden);
+                        pass.set_vertex_buffer(0, h.buffer.slice(..));
+                        for r in self.part_ranges(runs, p, 0..h.count, 1) {
+                            pass.draw(r, 0..1);
+                        }
+                        pass.set_pipeline(&self.hidden_resolve);
+                        pass.draw(0..3, 0..1);
+                    }
+                    faces(&mut pass, split..s.count);
                 }
                 // ShadeSelected (#1796): only the selection's faces (the buffer after the
                 // split), lit; the rest stays wireframe.
-                (Mode::Wireframe, Some(s))
-                    if self.shade_selected.get() && self.moving.is_none() =>
-                {
-                    let split = self.shaded_split.min(s.count);
+                if mode == Mode::Wireframe && self.shade_selected.get() && self.moving.is_none() {
                     pass.set_pipeline(&self.lit);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
                     draw_ordered(&mut pass, view, s, split..s.count);
                 }
-                (Mode::Rendered, Some(s)) => {
-                    pass.set_pipeline(&self.white);
-                    pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    draw_ordered(&mut pass, view, s, 0..s.count.min(still));
-                }
-                _ => {}
             }
             // MEASURED ground shadow: Rendered only, visible from above the shared
             // world ground plane; alpha blended and depth-tested, never depth-writing.
@@ -2927,10 +3178,11 @@ impl Renderer {
                                 render: [0; 4],
                             })
                             .collect();
-                        Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
+                        Self::upload(gpu, &vertices)
+                            .map(|buffer| (p[2], buffer, self.hull_cache.runs().to_vec()))
                     });
                 }
-                if let Some((z, buffer)) = &*self.shadow.borrow() {
+                if let Some((z, buffer, runs)) = &*self.shadow.borrow() {
                     let visible = narwhal_pure_core::ground_shadow::visible_from(
                         *z,
                         (!cam.parallel).then_some(cam.eye()[2]),
@@ -2940,7 +3192,10 @@ impl Renderer {
                     if visible {
                         pass.set_pipeline(&self.shadow_pipeline);
                         pass.set_vertex_buffer(0, buffer.buffer.slice(..));
-                        pass.draw(0..buffer.count, 0..1);
+                        // An object drawn in another mode of its own casts none.
+                        for r in self.part_ranges(runs, &parts[0], 0..buffer.count, 1) {
+                            pass.draw(r, 0..1);
+                        }
                     }
                 }
             }
@@ -2957,14 +3212,15 @@ impl Renderer {
             // MEASURED (parity display_modes/04-ghosted): today's Ghosted shows the hidden
             // edges THROUGH the translucent faces, dimmed by them; the visible edges are
             // drawn at full strength after the faces (below).
-            if mode == Mode::Ghosted {
+            if let Some(p) = parts.iter().find(|p| p.mode == Mode::Ghosted) {
                 if let Some(b) = &self.wires {
                     pass.set_pipeline(&self.lines_through);
-                    pass.set_vertex_buffer(0, b.buffer.slice(..));
-                    self.draw_wires(&mut pass, view, b, &self.wire_runs.wires);
+                    self.draw_wires(&mut pass, view, b, p);
                 }
             }
-            if let Some((b, n)) = glass {
+            for (part, r) in glass {
+                let b = glass_buffer.as_ref().expect("filled above");
+                let mode = parts[part].mode;
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
                 } else if matches!(mode, Mode::XRay | Mode::Ghosted) {
@@ -2975,99 +3231,111 @@ impl Renderer {
                     &self.glass
                 });
                 pass.set_vertex_buffer(0, b.slice(..));
-                pass.draw(0..n, 0..1);
+                pass.draw(r, 0..1);
             }
             // Line modes: see-through faces are painted too (hidden lines stay hidden),
             // then every line in ink at each pixel offset.
-            if let Some(st) = style {
-                if let (Some(b), false) = (&self.glass_buffer, self.glass_tris.is_empty()) {
-                    gpu.queue
-                        .write_buffer(b, 0, bytemuck::cast_slice(&self.glass_tris));
+            for (k, p) in parts.iter().enumerate() {
+                let Some(st) = p.mode.line_style() else {
+                    continue;
+                };
+                pass.set_bind_group(0, bind_of(p.mode), &[]);
+                for (_, r) in painted.iter().filter(|(part, _)| *part == k) {
+                    let b = glass_buffer.as_ref().expect("filled above");
                     pass.set_pipeline(&self.paint_faces);
                     pass.set_vertex_buffer(0, b.slice(..));
-                    pass.draw(0..self.glass_tris.len() as u32 * 3, 0..1);
+                    pass.draw(r.clone(), 0..1);
                 }
                 pass.set_pipeline(&self.ink);
+                let [x, y, w, h] = view;
                 for &(dx, dy) in st.offsets {
-                    pass.set_viewport(
-                        cam.x0 as f32 + dx,
-                        cam.y0 as f32 + dy,
-                        cam.width as f32,
-                        cam.height as f32,
-                        0.0,
-                        1.0,
-                    );
+                    pass.set_viewport(x + dx, y + dy, w, h, 0.0, 1.0);
                     if let Some(b) = &self.wires_ink {
-                        let [x, y, w, h] = view;
                         pass.set_vertex_buffer(0, b.buffer.slice(..));
-                        draw_ordered(&mut pass, [x + dx, y + dy, w, h], b, 0..b.count);
+                        for r in self.part_ranges(&self.owner_runs.wires, p, 0..b.count, 3) {
+                            draw_ordered(&mut pass, [x + dx, y + dy, w, h], b, r);
+                        }
                     }
-                    if let Some((b, n)) = outline {
+                    if let (Some(b), false) = (&self.outline_buffer, outline[k].is_empty()) {
                         pass.set_vertex_buffer(0, b.slice(..));
-                        pass.draw(0..n, 0..1);
+                        pass.draw(outline[k].clone(), 0..1);
                     }
                 }
-                pass.set_viewport(
-                    cam.x0 as f32,
-                    cam.y0 as f32,
-                    cam.width as f32,
-                    cam.height as f32,
-                    0.0,
-                    1.0,
-                );
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                pass.set_bind_group(0, &self.bind, &[]);
             }
             // A moved selection's faces draw as this pane's mode draws faces (none in
             // Wireframe or a line mode, where its moved wires show it); a construction
             // ghost (an extrusion's sides) stays shaded in every mode.
-            let faces = drag_faces(mode);
-            if let Some(p) = &self.preview {
-                let faces = if self.preview_is_object {
-                    faces
-                } else {
-                    DragFaces::Lit
-                };
-                if faces != DragFaces::None {
+            if let Some(b) = &self.preview {
+                let whole = [ModePart {
+                    mode: Mode::Shaded,
+                    keep: None,
+                    rest: true,
+                }];
+                let ghost = !self.preview_is_object;
+                for p in if ghost { &whole[..] } else { &parts[..] } {
+                    let faces = drag_faces(p.mode);
+                    if faces == DragFaces::None {
+                        continue;
+                    }
                     if self.preview_model.is_some() {
                         pass.set_pipeline(self.model_pipeline(faces));
                         pass.set_bind_group(0, &self.preview_bind, &[]);
                     } else {
                         pass.set_pipeline(&self.lit);
                     }
-                    pass.set_vertex_buffer(0, p.buffer.slice(..));
-                    pass.draw(0..p.count, 0..1);
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    for r in self.part_ranges(&self.preview_runs, p, 0..b.count, 1) {
+                        pass.draw(r, 0..1);
+                    }
                     pass.set_bind_group(0, &self.bind, &[]);
                 }
             }
             // A Gumball move drag: the selection's own faces under the drag matrix.
-            if let (Some(_), Some(s), false) =
-                (&self.moving, &self.shaded, faces == DragFaces::None)
-            {
-                let split = self.shaded_split.min(s.count);
-                if split < s.count {
+            if let (Some(_), Some(s)) = (&self.moving, &self.shaded) {
+                for p in &parts {
+                    let faces = drag_faces(p.mode);
+                    if faces == DragFaces::None {
+                        continue;
+                    }
                     pass.set_pipeline(self.model_pipeline(faces));
                     pass.set_bind_group(0, &self.preview_bind, &[]);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(split..s.count, 0..1);
+                    let moved = self.shaded_split.min(s.count)..s.count;
+                    for r in self.part_ranges(&self.owner_runs.faces, p, moved, 1) {
+                        pass.draw(r, 0..1);
+                    }
                     pass.set_bind_group(0, &self.bind, &[]);
                 }
             }
             // NEW X-Ray: every edge and curve shows through every face (Ghosted: only the
             // visible ones here; its hidden ones were drawn under the faces).
-            pass.set_pipeline(if mode == Mode::XRay {
-                &self.lines_through
-            } else {
-                &self.lines
-            });
-            let (wires, runs) = match mode {
-                Mode::Shaded | Mode::Ghosted | Mode::XRay => (&self.wires, &self.wire_runs.wires),
-                Mode::Technical | Mode::Pen | Mode::Artistic => (&None, &self.wire_runs.wires),
-                Mode::Wireframe => (&self.wires_wireframe, &self.wire_runs.wires),
-                Mode::Rendered => (&self.wires_rendered, &self.wire_runs.rendered),
-            };
-            if let Some(b) = wires {
-                self.draw_wires(&mut pass, view, b, runs);
+            for p in &parts {
+                let wires = match p.mode {
+                    Mode::Shaded | Mode::Ghosted | Mode::XRay => &self.wires,
+                    Mode::Technical | Mode::Pen | Mode::Artistic => &None,
+                    Mode::Wireframe => &self.wires_wireframe,
+                    Mode::Rendered => &self.wires_rendered,
+                };
+                pass.set_pipeline(if p.mode == Mode::XRay {
+                    &self.lines_through
+                } else {
+                    &self.lines
+                });
+                if let Some(b) = wires {
+                    self.draw_wires(&mut pass, view, b, p);
+                }
             }
-            if let Some(b) = &silhouette {
+            for (through, b) in &silhouettes {
+                let Some(b) = b else {
+                    continue;
+                };
+                pass.set_pipeline(if *through {
+                    &self.lines_through
+                } else {
+                    &self.lines
+                });
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
@@ -3111,21 +3379,53 @@ impl Renderer {
         }
     }
 
-    /// A wire buffer: whole, or (a Gumball move drag) only the unselected owners' runs.
+    /// The part's vertices of a buffer that holds `runs` (`per` vertices there for each one
+    /// here), inside `range`.
+    fn part_ranges(
+        &self,
+        runs: &[(u32, u32)],
+        part: &ModePart,
+        range: std::ops::Range<u32>,
+        per: u32,
+    ) -> Vec<std::ops::Range<u32>> {
+        if part.keep.is_none() {
+            return vec![range];
+        }
+        let within = range.start * per..range.end.saturating_mul(per);
+        kept_ranges(runs, within, |o| part.has(o))
+            .into_iter()
+            .map(|r| r.start / per..r.end / per)
+            .collect()
+    }
+
+    /// The part's wires of a wire buffer; during a Gumball move drag only those of
+    /// unselected owners.
     fn draw_wires(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         view: [f32; 4],
         b: &Buffer,
-        runs: &[std::ops::Range<u32>],
+        p: &ModePart,
     ) {
         pass.set_vertex_buffer(0, b.buffer.slice(..));
-        if self.moving.is_some() {
-            for r in runs {
-                draw_ordered(pass, view, b, r.start.min(b.count)..r.end.min(b.count));
+        let rendered = p.mode == Mode::Rendered;
+        let moving = self.moving.is_some();
+        let ranges = match (&p.keep, rendered) {
+            (None, _) if !moving => std::iter::once(0..b.count).collect(),
+            (None, false) => self.wire_runs.wires.clone(),
+            (None, true) => self.wire_runs.rendered.clone(),
+            (Some(_), rendered) => {
+                let runs = match rendered {
+                    true => &self.owner_runs.rendered,
+                    false => &self.owner_runs.wires,
+                };
+                let still =
+                    |o: u32| !(moving && self.selected_owner.get(o as usize) == Some(&true));
+                kept_ranges(runs, 0..b.count, |o| p.has(o) && still(o))
             }
-        } else {
-            draw_ordered(pass, view, b, 0..b.count);
+        };
+        for r in ranges {
+            draw_ordered(pass, view, b, r.start.min(b.count)..r.end.min(b.count));
         }
     }
 }
@@ -3401,7 +3701,8 @@ impl Rims {
 /// `origin`, outline `generation` and a running Gumball move (`moving`).
 fn pane_slot(
     cam: &Camera,
-    mode: Mode,
+    PaneMode { mode, view }: PaneMode,
+    pass: &RimPass,
     origin: P3,
     generation: u64,
     moving: bool,
@@ -3409,6 +3710,8 @@ fn pane_slot(
     let (e, o) = (cam.eye(), origin);
     (
         SilhouetteKey {
+            view,
+            through: pass.through,
             rect: [cam.x0, cam.y0, cam.width, cam.height].map(|v| v.to_bits()),
             mode: mode as u8,
         },
@@ -3437,35 +3740,32 @@ struct PaneSilhouette {
 /// side on threads. OURS: the frame an upload lands then rebuilds none (MEASURED 1000
 /// selected solids: 4-8 ms a pane on the event loop, four panes in a row).
 fn pane_silhouettes(
-    panes: &[(Camera, Mode)],
+    panes: &[(Camera, PaneMode)],
+    own_modes: &OwnModes,
     origin: P3,
     outline: &OutlineCache,
     selected: &[SelectedOutline],
     moving: bool,
     selected_owner: &[bool],
 ) -> Vec<PaneSilhouette> {
-    let mut jobs: Vec<(SilhouetteKey, SilhouetteSig, &Camera, Mode)> = Vec::new();
+    let mut jobs: Vec<(SilhouetteKey, SilhouetteSig, &Camera, RimPass)> = Vec::new();
     for (cam, mode) in panes {
-        let (key, sig) = pane_slot(cam, *mode, origin, 0, moving);
-        if !jobs.iter().any(|j| j.0 == key) {
-            jobs.push((key, sig, cam, *mode));
+        for pass in RimPass::of(&own_modes.parts(*mode)) {
+            let (key, sig) = pane_slot(cam, *mode, &pass, origin, 0, moving);
+            if !jobs.iter().any(|j| j.0 == key) {
+                jobs.push((key, sig, cam, pass));
+            }
         }
     }
     let built: Vec<Option<Vec<LineVertex>>> = std::thread::scope(|s| {
         let handles: Vec<_> = jobs
             .iter()
-            .map(|&(_, _, cam, mode)| {
+            .map(|(_, _, cam, pass)| {
                 s.spawn(move || {
-                    shows_silhouettes(outline, selected, moving, mode).then(|| {
+                    shows_silhouettes(outline, selected, moving, pass).then(|| {
                         let e = cam.eye();
                         silhouette_vertices(
-                            &silhouette_groups_of(
-                                outline,
-                                selected,
-                                moving,
-                                mode == Mode::Wireframe,
-                                selected_owner,
-                            ),
+                            &silhouette_groups_of(outline, selected, moving, pass, selected_owner),
                             [0, 1, 2].map(|k| (e[k] - origin[k]) as f32),
                             cam.forward().map(|v| v as f32),
                             cam.parallel,
@@ -3490,15 +3790,62 @@ fn pane_silhouettes(
         .collect()
 }
 
-/// Whether a pane in `mode` shows silhouettes: Wireframe's of every outline, else the
-/// selection's (none while a Gumball move draws the selection moved).
+/// The silhouettes a view draws at one go: Wireframe's outlines, and the selection's rims,
+/// X-Ray's apart (they show through every face, as its edges do).
+#[derive(Clone, Debug, Default)]
+struct RimPass {
+    /// Not depth-tested.
+    through: bool,
+    /// The objects drawn in Wireframe, if any.
+    wireframe: Option<ModePart>,
+    /// The objects drawn in X-Ray: their rims belong to the pass `through`, all others
+    /// to the other one (None: every rim to this pass).
+    xray: Option<ModePart>,
+}
+
+impl RimPass {
+    fn of(parts: &[ModePart]) -> Vec<RimPass> {
+        let part = |mode: Mode| parts.iter().find(|p| p.mode == mode).cloned();
+        let (wireframe, xray) = (part(Mode::Wireframe), part(Mode::XRay));
+        match xray {
+            Some(_) if parts.len() == 1 => vec![RimPass {
+                through: true,
+                ..Default::default()
+            }],
+            Some(_) => vec![
+                RimPass {
+                    through: false,
+                    wireframe,
+                    xray: xray.clone(),
+                },
+                RimPass {
+                    through: true,
+                    wireframe: None,
+                    xray,
+                },
+            ],
+            None => vec![RimPass {
+                through: false,
+                wireframe,
+                xray,
+            }],
+        }
+    }
+
+    fn has_rim(&self, owner: u32) -> bool {
+        (self.xray.as_ref()).is_none_or(|p| p.has(owner) == self.through)
+    }
+}
+
+/// Whether a pane shows silhouettes: Wireframe's of every outline, else the selection's
+/// (none while a Gumball move draws the selection moved).
 fn shows_silhouettes(
     outline: &OutlineCache,
     selected: &[SelectedOutline],
     moving: bool,
-    mode: Mode,
+    pass: &RimPass,
 ) -> bool {
-    (mode == Mode::Wireframe && outline.len() > 0) || (!selected.is_empty() && !moving)
+    (pass.wireframe.is_some() && outline.len() > 0) || (!selected.is_empty() && !moving)
 }
 
 /// The outline edges a pane searches for silhouettes ([`shows_silhouettes`]).
@@ -3506,28 +3853,27 @@ fn silhouette_groups_of<'a>(
     outline: &'a OutlineCache,
     selected: &'a [SelectedOutline],
     moving: bool,
-    wireframe: bool,
+    pass: &RimPass,
     selected_owner: &[bool],
 ) -> Vec<SilhouetteGroup<'a>> {
     let mut groups = Vec::new();
-    if wireframe {
+    if let Some(part) = &pass.wireframe {
         // While a Gumball move draws the selection moved, its outline would stay
         // behind at the old place: the moving objects' silhouettes are left out (their
         // moved wires show them), as the selected silhouettes are. OURS (owner report).
         let moved = |o: u32| moving && selected_owner.get(o as usize).copied().unwrap_or(false);
-        for o in outline.order.iter().filter(|&&o| !moved(o)) {
-            groups.push(outline.owners[o].rims.group(WIREFRAME_SILHOUETTE, false));
+        for r in outline.part_rims(part, |o| !moved(o)) {
+            groups.push(r.group(WIREFRAME_SILHOUETTE, false));
         }
-        groups.push(outline.across_rims.group(WIREFRAME_SILHOUETTE, false));
     }
     let shown = if moving { &[][..] } else { selected };
-    for e in shown {
+    for e in shown.iter().filter(|e| pass.has_rim(e.owner())) {
         groups.push(match e {
             SelectedOutline::Cached(o, c) => match outline.owners.get(o) {
                 Some(w) => w.rims.group(*c, true),
                 None => (&[][..], &[][..], &[][..], *c, true),
             },
-            SelectedOutline::Scanned(v, c) => v.group(*c, true),
+            SelectedOutline::Scanned(_, v, c) => v.group(*c, true),
         });
     }
     groups
@@ -3821,6 +4167,11 @@ struct OutlineCache {
     order: Vec<u32>,
     /// Edges closed across two owners.
     across: Vec<OutlineEdge>,
+    /// The two owners of each `across` edge.
+    across_owner: Vec<[u32; 2]>,
+    /// `across_rims` by pair of owners, for the views that draw some objects in another
+    /// mode ([`OutlineCache::split_across`]).
+    across_pairs: Vec<([u32; 2], Rims)>,
     /// The `across` edges that may be silhouettes ([`OutlineEdge::may_flip`]).
     across_rims: Rims,
     /// Triangles whose edges were (re)built: the work the cache saves (tests).
@@ -3873,17 +4224,63 @@ impl OutlineCache {
         }
         self.owners = keep;
         self.across.clear();
-        let mut open: std::collections::HashMap<EdgeKey, OpenEdge> = Default::default();
+        self.across_owner.clear();
+        self.across_pairs.clear();
+        let mut open: std::collections::HashMap<EdgeKey, (OpenEdge, u32)> = Default::default();
         for owner in &self.order {
             for (k, e) in &self.owners[owner].open {
-                if let Some((ends, n0, c0)) = open.remove(k) {
+                if let Some(((ends, n0, c0), other)) = open.remove(k) {
                     self.across.push(closed_edge(ends, n0, c0, e.1, e.2));
+                    self.across_owner.push([other, *owner]);
                 } else {
-                    open.insert(*k, *e);
+                    open.insert(*k, (*e, *owner));
                 }
             }
         }
         self.across_rims = Rims::new(self.across.iter().cloned());
+    }
+
+    /// Sorts the edges across owners by pair, for [`OutlineCache::part_rims`].
+    fn split_across(&mut self) {
+        let mut pairs: std::collections::BTreeMap<[u32; 2], Vec<OutlineEdge>> = Default::default();
+        for (e, pair) in self.across.iter().zip(&self.across_owner) {
+            pairs.entry(*pair).or_default().push(e.clone());
+        }
+        self.across_pairs = (pairs.into_iter())
+            .map(|(pair, edges)| (pair, Rims::new(edges)))
+            .collect();
+    }
+
+    /// The rims of `part`'s objects that `keep` accepts, then those across its objects.
+    fn part_rims<'a>(&'a self, part: &ModePart, keep: impl Fn(u32) -> bool) -> Vec<&'a Rims> {
+        let mut out: Vec<&Rims> = (self.order.iter())
+            .filter(|&&o| part.has(o) && keep(o))
+            .map(|o| &self.owners[o].rims)
+            .collect();
+        if part.keep.is_none() {
+            out.push(&self.across_rims);
+        } else {
+            out.extend(
+                (self.across_pairs.iter())
+                    .filter(|(pair, _)| pair.iter().all(|&o| part.has(o)))
+                    .map(|(_, r)| r),
+            );
+        }
+        out
+    }
+
+    /// The crease edges of `part`'s objects, then those across its objects.
+    fn part_creases(&self, part: &ModePart) -> Vec<OutlineEdge> {
+        let across = (self.across.iter().zip(&self.across_owner))
+            .filter(|(_, pair)| pair.iter().all(|&o| part.has(o)))
+            .map(|(e, _)| e);
+        (self.order.iter())
+            .filter(|&&o| part.has(o))
+            .flat_map(|o| self.owners[o].closed.iter())
+            .chain(across)
+            .filter(|g| g.crease)
+            .cloned()
+            .collect()
     }
 
     /// Every outline edge: each object's own, then those across owners.
@@ -3907,7 +4304,15 @@ impl OutlineCache {
 /// (an owner the scene upload skipped or split) edges scanned from its triangles.
 enum SelectedOutline {
     Cached(u32, [f32; 4]),
-    Scanned(Rims, [f32; 4]),
+    Scanned(u32, Rims, [f32; 4]),
+}
+
+impl SelectedOutline {
+    fn owner(&self) -> u32 {
+        match self {
+            SelectedOutline::Cached(o, _) | SelectedOutline::Scanned(o, ..) => *o,
+        }
+    }
 }
 
 /// One selected object's non-crease outline edges and its colour.
@@ -4115,7 +4520,9 @@ pub struct UploadInput {
     pub wire_styles: std::sync::Arc<WireStyles>,
     /// The visible panes (camera, display mode): their silhouettes are built with the
     /// upload ([`pane_silhouettes`]).
-    pub panes: Vec<(Camera, Mode)>,
+    pub panes: Vec<(Camera, PaneMode)>,
+    /// The display modes the objects have of their own.
+    pub own_modes: OwnModes,
 }
 
 /// An upload's CPU work, taken from the renderer with the caches it updates
@@ -4145,6 +4552,8 @@ pub struct SceneBuild {
     rendered_buffer: Option<Option<Buffer>>,
     rendered_bands: Option<Bands>,
     silhouettes: Vec<PaneSilhouette>,
+    own_modes: OwnModes,
+    owner_runs: OwnerRuns,
     seq: u64,
     dash: [[f32; 4]; 64],
 }
@@ -4174,6 +4583,19 @@ pub fn build(job: BuildJob) -> SceneBuild {
         &i.ranks,
         &i.analysis,
     );
+    let owner_runs = if i.own_modes.is_empty() {
+        OwnerRuns::default()
+    } else {
+        outline.split_across();
+        let selected = |o: u32| selected_owner.get(o as usize) == Some(&true);
+        OwnerRuns {
+            faces: merged_runs(scene.opaque_owner.iter().map(|&o| (o, 3))),
+            glass: scene.glass_owner.clone(),
+            wires: OwnerRuns::of_wires(&i.wires, |_| true),
+            rendered: OwnerRuns::of_wires(&i.wires, |o| i.curves.get(o as usize) == Some(&true)),
+            hidden_selected: OwnerRuns::of_wires(&i.wires, selected),
+        }
+    };
     let (selected_outline, selected_outline_work) = selected_outline_part(
         &outline,
         &scene.mixed_owner,
@@ -4184,6 +4606,7 @@ pub fn build(job: BuildJob) -> SceneBuild {
     );
     let mut silhouettes = pane_silhouettes(
         &i.panes,
+        &i.own_modes,
         i.origin,
         &outline,
         &selected_outline,
@@ -4240,6 +4663,8 @@ pub fn build(job: BuildJob) -> SceneBuild {
         rendered_buffer,
         rendered_bands,
         silhouettes,
+        own_modes: i.own_modes,
+        owner_runs,
         seq,
         dash: i.wire_styles.table(),
     }
@@ -4291,6 +4716,8 @@ impl Renderer {
             .rendered_buffer
             .unwrap_or_else(|| banded(Self::upload(dev, &b.rendered.0), &b.rendered_bands));
         self.wire_runs.rendered = b.rendered.1;
+        self.own_modes = b.own_modes;
+        self.owner_runs = b.owner_runs;
         self.builds_committed += 1;
         if self.end_moving_at.is_some_and(|s| b.seq >= s) {
             self.moving = None;
@@ -4553,6 +4980,9 @@ pub struct ScenePart {
     split: u32,
     opaque_tris: Vec<[Vertex; 3]>,
     glass_tris: Vec<[Vertex; 3]>,
+    /// The owner of each triangle of `opaque_tris` and `glass_tris`.
+    opaque_owner: Vec<u32>,
+    glass_owner: Vec<u32>,
     mixed_owner: std::collections::HashSet<u32>,
     /// The draw-order bands of `vertices`.
     bands: Option<Bands>,
@@ -4634,7 +5064,8 @@ fn scene_part(
         .collect();
     v_owner.extend(sel_owner);
     let bands = depth_bands(ranks, v_owner.iter().map(|&o| (o, 3)));
-    v_owner.extend(glass_owner);
+    let opaque_owner = v_owner.clone();
+    v_owner.extend(&glass_owner);
     {
         let _o = crate::perf::span("sc:outline");
         let (opaque, glass) = (&opaque_tris, &glass_tris);
@@ -4649,6 +5080,8 @@ fn scene_part(
         split,
         opaque_tris,
         glass_tris,
+        opaque_owner,
+        glass_owner,
         mixed_owner,
         bands,
         buffers: None,
@@ -4678,7 +5111,7 @@ fn selected_outline_part(
             out.push(SelectedOutline::Cached(o, color));
         } else {
             scan.push(o);
-            out.push(SelectedOutline::Scanned(Rims::default(), color));
+            out.push(SelectedOutline::Scanned(o, Rims::default(), color));
         }
     }
     if scan.is_empty() {
@@ -4687,7 +5120,7 @@ fn selected_outline_part(
     let (groups, work) = selected_outline_groups(shaded, &scan, colors, origin);
     let mut groups = groups.into_iter();
     for e in &mut out {
-        if let SelectedOutline::Scanned(edges, _) = e {
+        if let SelectedOutline::Scanned(_, edges, _) = e {
             *edges = Rims::new(groups.next().map(|(g, _)| g).unwrap_or_default());
         }
     }

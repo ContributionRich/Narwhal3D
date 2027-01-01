@@ -470,6 +470,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetLayerToObject", "Make the layer of a picked object the current layer."),
     ("OneView", "The CPlane snaps to the world plane the view looks down (Enabled, Angle, UpdateCPlane, ReturnCPlaneToTop, MaximizePerspective)."),
     ("SetMaximizedViewport", "Maximize the viewport with a typed name."),
+    ("SetObjectDisplayMode", "Draw the selected objects in a display mode of their own, in one viewport or in all."),
     ("SetObjectName", "Assign a name to selected objects."),
     ("SetOrtho", "Turn ortho mode on, off, or toggle it."),
     ("SetPlanar", "Turn planar mode on, off, or toggle it."),

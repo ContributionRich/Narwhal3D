@@ -2121,6 +2121,7 @@ pub fn display_cache_of(
     out.render_colors = render_colors(doc, &out);
     out.draw_order = draw_orders(doc, &out);
     crate::special::collect(doc, &mut out);
+    out.display_modes = display_modes(doc, &out);
     Ok(out)
 }
 
@@ -2332,6 +2333,7 @@ pub fn refresh_changed(
     shown.render_colors = render_colors(doc, shown);
     shown.draw_order = draw_orders(doc, shown);
     crate::special::collect(doc, shown);
+    shown.display_modes = display_modes(doc, shown);
     Ok(())
 }
 
@@ -2346,6 +2348,20 @@ pub fn draw_orders(
         .filter_map(|o| {
             let order = doc.object(hd::Id(o.id))?.attributes.draw_order;
             (order != 0).then_some((o.id, order))
+        })
+        .collect()
+}
+
+/// The display modes of each shown object that has any of its own.
+pub fn display_modes(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+) -> std::collections::BTreeMap<[u8; 16], Vec<crate::document::ViewMode>> {
+    (shown.objects.iter())
+        .filter_map(|o| {
+            let modes = &doc.object(hd::Id(o.id))?.attributes.display_modes;
+            let modes: Vec<_> = modes.iter().map(|(v, m)| (v.0, m.0)).collect();
+            (!modes.is_empty()).then_some((o.id, modes))
         })
         .collect()
 }

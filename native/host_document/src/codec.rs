@@ -230,6 +230,9 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             print_width: r.f64()?,
             linetype_scale: r.f64()?,
             draw_order: r.i32()?,
+            display_modes: (0..r.u32()?)
+                .map(|_| Ok((r.id()?, r.id()?)))
+                .collect::<Result<_>>()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -681,6 +684,11 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             w.f64(a.print_width);
             w.f64(a.linetype_scale);
             w.i32(a.draw_order);
+            w.u32(a.display_modes.len() as u32);
+            for (view, mode) in &a.display_modes {
+                w.id(*view);
+                w.id(*mode);
+            }
         }
     }
     // the hatch scaling is saved in the annotation settings (below), never as document text

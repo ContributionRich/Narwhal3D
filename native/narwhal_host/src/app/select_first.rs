@@ -38,6 +38,11 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "ClearDrawOrder",
         "Select objects to clear the draw order of:",
     ),
+    // OURS prompt (#1757).
+    (
+        "SetObjectDisplayMode",
+        "Select objects to set the display mode of:",
+    ),
     // OURS prompt (#1224).
     ("UnifyMeshNormals", "Select meshes to unify normals:"),
     // MEASURED prompts (#1390, #1391).

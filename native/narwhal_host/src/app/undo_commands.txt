@@ -611,6 +611,8 @@ edit +Circle1;SendToBack
 edit +Line1;BringForward
 edit +Circle1;SendBackward
 edit +Circle1;BringToFront >> +Circle1;ClearDrawOrder
+edit +Circle1;SetObjectDisplayMode;Wireframe
+edit +Circle1;SetObjectDisplayMode Ghosted Viewport=All >> +Circle1;SetObjectDisplayMode UseViewport
 edit Import $DIR/plate.obj >> CollapseMeshFace;@0.5,0.5,0;
 edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByArea;MaximumArea=2;
 edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByEdgeLength;EdgeLength=0.5;
