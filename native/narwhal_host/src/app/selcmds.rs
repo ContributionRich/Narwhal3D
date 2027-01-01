@@ -674,9 +674,26 @@ fn class_match(command: u32, g: &Geometry, args: &[String], tol: f64) -> bool {
 
 impl App {
     /// The fact rows (aligned with `scene.doc.objects`), each named by its document name.
+    /// A SubD is drawn as a mesh, but it is no mesh: its row is a SubD, so the mesh
+    /// filters skip it and the SubD filters count it.
+    pub(super) fn mark_subds(&self, facts: &mut [ObjectFacts]) {
+        let Some(doc) = self.history.authority.as_ref().map(|a| &a.doc) else {
+            return;
+        };
+        for (f, o) in facts.iter_mut().zip(&self.scene.doc.objects) {
+            if doc
+                .object(hd::Id(o.id))
+                .is_some_and(|x| x.geometry.class == "ON_SubD")
+            {
+                f.kind = sel::OBJECT_SUBD;
+            }
+        }
+    }
+
     fn selc_facts(&self, command: u32) -> (Vec<ObjectFacts>, Vec<String>, Vec<String>) {
         let locked: Vec<[u8; 16]> = self.pick_blocked();
         let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        self.mark_subds(&mut facts);
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let layers: Vec<hd::Id> =
             doc.map_or(Vec::new(), |d| d.layers().iter().map(|l| l.id).collect());
@@ -1248,10 +1265,6 @@ impl App {
                 // A hatch is drawn as a face, but the report must not call it a surface.
                 if command == sel::SELECT_HATCHES {
                     f.kind = sel::OBJECT_OTHER;
-                }
-                // A SubD is drawn as a mesh, but the report counts SubDs.
-                if (sel::SELECT_SUBDS..=sel::SELECT_CLOSED_SUBDS).contains(&command) {
-                    f.kind = sel::OBJECT_SUBD;
                 }
             }
         }
@@ -2400,6 +2413,28 @@ mod tests {
         assert_eq!(run(&mut a, "SelOpenSubD\n"), Vec::<u32>::new());
         assert_eq!(last(&a), "No objects added to selection.");
         assert_eq!(undos(&a), before + 1, "only Hide is an Undo step");
+    }
+
+    /// A SubD is drawn as a mesh but is no mesh: SelMesh, SelOpenMesh and SelClosedMesh
+    /// take only the real meshes, and SelSubD still takes the SubDs.
+    #[test]
+    fn mesh_filters_skip_subds() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let q = [[5., 0., 0.], [6., 0., 0.], [6., 1., 0.], [5., 1., 0.]];
+        let subd = add_subd(&mut a, &q, &[[0, 1, 2, 3]]);
+        add_mesh(
+            &mut a,
+            (
+                vec![[9., 0., 0.], [10., 0., 0.], [10., 1., 0.]],
+                vec![[0, 1, 2]],
+            ),
+        );
+        let mesh = newest(&a);
+        assert_eq!(run(&mut a, "SelMesh\n"), [mesh], "{}", last(&a));
+        assert_eq!(run(&mut a, "SelOpenMesh\n"), [mesh], "{}", last(&a));
+        assert_eq!(run(&mut a, "SelClosedMesh\n"), Vec::<u32>::new());
+        assert_eq!(run(&mut a, "SelSubD\n"), [subd], "{}", last(&a));
     }
 
     /// #1832: a dimension, a text and a curve: the two annotations; a locked one stays out.

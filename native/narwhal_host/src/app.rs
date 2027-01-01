@@ -7652,9 +7652,10 @@ impl App {
         }
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.pick_blocked();
-        let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
+        let mut facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
             self.brep_airtight(id)
         });
+        self.mark_subds(&mut facts);
         self.apply_filter(&name, command, &facts)
     }
 
