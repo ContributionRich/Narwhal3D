@@ -2640,3 +2640,31 @@ fn solid_annotation_non_planar_and_kinked_filters_take_only_flagged_rows() {
         );
     }
 }
+
+/// #1923-#1925: the SubD filters add the rows the host flagged, visible and unlocked, and
+/// the report counts them as SubDs.
+#[test]
+fn subd_filters_take_only_flagged_rows_and_count_subds() {
+    let f = [
+        obj("a", OBJECT_SUBD, OBJECT_MATCHED, 0),
+        obj("mesh", OBJECT_MESH, 0, 0),
+        obj("locked", OBJECT_SUBD, OBJECT_MATCHED | OBJECT_LOCKED, 0),
+        obj("hidden", OBJECT_SUBD, OBJECT_MATCHED | OBJECT_HIDDEN, 0),
+        obj("b", OBJECT_SUBD, OBJECT_MATCHED, 0),
+    ];
+    for command in [SELECT_SUBDS, SELECT_OPEN_SUBDS, SELECT_CLOSED_SUBDS] {
+        assert!(command >= 92, "new ids start at 92");
+        assert!(is_type_filter(command) && is_host_matched(command));
+        let (rows, apply) = select(command, &f, &[]).unwrap();
+        assert_eq!(rows, [0, 4], "command {command}");
+        assert_eq!(apply, APPLY_ADD);
+        assert_eq!(
+            report(command, &f, &[], &rows, &[]).unwrap(),
+            "2 SubDs added to selection."
+        );
+        assert_eq!(
+            report(command, &f, &[], &[0], &[]).unwrap(),
+            "1 SubD added to selection."
+        );
+    }
+}

@@ -3112,6 +3112,16 @@ impl Document {
         })
     }
 
+    /// Whether SubD object `id` is closed: its active level is a closed oriented manifold
+    /// (openNURBS `ON_SubD::IsSolid`). An object that is no SubD is an error. Read-only
+    /// (narwhal_host SelOpenSubD / SelClosedSubD, #1923, #1924).
+    pub fn subd_is_solid(&self, id: Id) -> Result<bool> {
+        match ffi::subd_is_solid(&self.geometry_archive(id)?)?.as_slice() {
+            [b] => Ok(*b == 1),
+            _ => Err(Error::new("unreadable SubD closure")),
+        }
+    }
+
     /// The object without its face colours: a brep's or SubD's, or a mesh's vertex
     /// colours where every face has a single one. Geometry, attributes and user strings
     /// stay. Additive (narwhal_host RemovePerFaceColors, #1795).

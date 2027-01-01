@@ -186,9 +186,11 @@ mod var_srf;
 pub(crate) mod view_capture;
 mod view_session;
 mod view_tools;
+// WalkAbout (#1889).
 mod viewcmds;
 mod viewhist;
 mod viewport_cmds;
+mod walkabout;
 mod zoom_edges;
 pub use ai_panel::service_ai_capture;
 /// `native_master` of an exact shape (its bytes as a recipe).
@@ -441,6 +443,8 @@ pub struct App {
     rotate_view_angle: f64,
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
+    /// WalkAbout (#1889): the walking pane and its step.
+    walk: Option<walkabout::Walk>,
     dragmode_wait: bool,
     /// A command waiting for a typed value (ExtrudeMesh's distance): its line so far.
     line_ask: Option<String>,
@@ -1463,6 +1467,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelAnnotation",
     "SelNonPlanarSrf",
     "SelKinked",
+    // SelSubD, SelOpenSubD, SelClosedSubD (#1923-#1925): `selcmds`.
+    "SelSubD",
+    "SelOpenSubD",
+    "SelClosedSubD",
     // ZoomWindow (#1821): `select_region`.
     "ZoomWindow",
     "SelWindow",
@@ -1553,6 +1561,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LockViewport",
     "FlatShade",
     "ShadeSelected",
+    // WalkAbout (#1889): `walkabout`.
+    "WalkAbout",
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
@@ -1880,6 +1890,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selannotation",
     "selnonplanarsrf",
     "selkinked",
+    "selsubd",
+    "selopensubd",
+    "selclosedsubd",
     "selopenmesh",
     "selclosedmesh",
     // SelRectangular, SelCircular, SelFence, Lasso (#1729-#1732): `select_region`.
@@ -2204,6 +2217,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "clearallmeshes",
     "flatshade",
     "shadeselected",
+    "walkabout",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
@@ -2870,6 +2884,7 @@ impl App {
             auto_cplane: Default::default(),
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
+            walk: None,
             dragmode_wait: false,
             line_ask: None,
             extrude_mesh_base: String::new(),
@@ -5143,6 +5158,10 @@ impl App {
             // The title follows the camera (see `Camera::label`).
             let v = &self.scene.views[k];
             slot.1 = v.camera.label().to_string();
+            // WalkAbout (#1889): MEASURED (help) the title changes to "WalkAbout".
+            if self.walking(k) {
+                slot.1 = walkabout::NAME.to_string();
+            }
             if v.locked {
                 // LockViewport (#1527): the title says so.
                 slot.1.push_str(" (Locked)");
@@ -7960,6 +7979,9 @@ impl App {
             };
         }
         if let Some(c) = self.layer_book_key(key, mods) {
+            return c;
+        }
+        if let Some(c) = self.walk_key(key, mods) {
             return c;
         }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {

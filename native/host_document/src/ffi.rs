@@ -277,6 +277,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_subd_is_solid_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_remove_face_colors_v1(
             bytes: *const u8,
             n: usize,
@@ -1027,6 +1033,9 @@ mod imp {
             rgb.len()
         ))
     }
+    pub fn subd_is_solid(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_subd_is_solid_v1(bytes.as_ptr(), bytes.len()))
+    }
     pub fn remove_face_colors(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_remove_face_colors_v1(bytes.as_ptr(), bytes.len()))
     }
@@ -1540,6 +1549,9 @@ mod imp {
         no()
     }
     pub fn mesh_set_colors(_: &[u8], _: &[[u8; 3]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn subd_is_solid(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn remove_face_colors(_: &[u8]) -> Result<Vec<u8>, Error> {

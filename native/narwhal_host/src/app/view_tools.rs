@@ -19,6 +19,7 @@
 //!   the render mesh is lit by its own plane. Display only. OURS: per pane, not saved.
 //! * `ShadeSelected` (#1796) -- toggles, in the active pane, shading of the selected
 //!   objects while the pane is Wireframe. Display only. OURS: per pane, not saved.
+//! * `WalkAbout` (#1889) -- see `walkabout`.
 //! * `ClearAllMeshes` -- every exact display tessellation is dropped and every pane not
 //!   in Wireframe switches to Wireframe (MEASURED); a shaded mode tessellates again.
 use super::{App, Changed};
@@ -26,7 +27,7 @@ use crate::camera::Camera;
 use crate::render::Mode;
 use crate::tess::P3;
 
-pub(super) fn names() -> [&'static str; 6] {
+pub(super) fn names() -> [&'static str; 7] {
     [
         "LockViewport",
         "DragMode",
@@ -34,6 +35,7 @@ pub(super) fn names() -> [&'static str; 6] {
         "ClearAllMeshes",
         "FlatShade",
         "ShadeSelected",
+        "WalkAbout",
     ]
 }
 
@@ -162,6 +164,7 @@ impl App {
             "RefreshShade" => self.refresh_shade(),
             "FlatShade" => self.flat_shade(),
             "ShadeSelected" => self.shade_selected(),
+            "WalkAbout" => self.walk_about(),
             _ => self.clear_all_meshes(),
         })
     }
