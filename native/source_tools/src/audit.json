@@ -2673,6 +2673,7 @@
       "scripts/ui_bundle/references/workspace-light.png",
       "artwork/icons/*.png",
       "artwork/Logo/narwhal.png",
+      "artwork/Logo/narwhal_n_logo.png",
       "artwork/Logo/narwhal_vector.svg",
       "narwhal3d/icons/narwhal-*.png",
       "packaging/windows/*.ico",
