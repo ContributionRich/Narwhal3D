@@ -10,21 +10,24 @@
 use super::effects_surfaces::typed_profile;
 use crate::document::{Document, Geometry, NurbsCurve};
 use narwhal_command_core::surface_cmds::SurfaceRequest;
+use narwhal_pure_core::nearest::Nurbs;
 use serde_json::{json, Value};
 
 type P3 = [f64; 3];
 
-fn curve<'a>(
-    doc: &'a Document,
-    name: &str,
-    picked: &'a std::collections::HashMap<String, NurbsCurve>,
-) -> Result<&'a NurbsCurve, String> {
+pub(super) type Picked = std::collections::HashMap<String, NurbsCurve>;
+
+/// The named curve, or the exact join of the surface edges a ChainEdges rail names.
+pub(super) fn curve(doc: &Document, name: &str, picked: &Picked) -> Result<NurbsCurve, String> {
     if let Some(c) = picked.get(name) {
-        return Ok(c);
+        return Ok(c.clone());
+    }
+    if name.contains("#edge") {
+        return super::sweep_chain::joined(name, picked);
     }
     match doc.objects.iter().find(|o| o.id_string() == name) {
         Some(o) => match &o.geometry {
-            Geometry::Curve(c) => Ok(c),
+            Geometry::Curve(c) => Ok(c.clone()),
             _ => Err(format!("{name}: not a curve")),
         },
         None => Err(format!("{name}: no longer in the document")),
@@ -32,12 +35,12 @@ fn curve<'a>(
 }
 
 /// The curve's exact end points (first and last samples are the domain ends).
-fn ends(c: &NurbsCurve) -> (P3, P3) {
+pub(super) fn ends(c: &NurbsCurve) -> (P3, P3) {
     let p = crate::tess::sample_curve(c, 0.0);
     (p[0], p[p.len() - 1])
 }
 
-fn is_closed(c: &NurbsCurve) -> bool {
+pub(super) fn is_closed(c: &NurbsCurve) -> bool {
     let (a, b) = ends(c);
     let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
     d <= 1e-9 * (1.0 + (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt())
@@ -193,7 +196,7 @@ fn station_parameters(_: &[u8], _: &[P3], _: f64) -> Result<Vec<f64>, String> {
 pub(super) fn sweep1_freeform(
     doc: &Document,
     r: &SurfaceRequest,
-    picked: &std::collections::HashMap<String, NurbsCurve>,
+    picked: &Picked,
 ) -> Result<Geometry, String> {
     let names: Vec<&String> = std::iter::once(&r.names[0]).chain(&r.sections).collect();
     let curves = names
@@ -201,7 +204,7 @@ pub(super) fn sweep1_freeform(
         .map(|n| curve(doc, n, picked))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("Sweep1: {e}. Nothing was created."))?;
-    if curves.iter().any(|c| is_closed(c)) {
+    if curves.iter().any(is_closed) {
         return Err(
             "Sweep1: multi-section closed/periodic sources are not implemented yet. Nothing \
              was created."
@@ -217,7 +220,7 @@ pub(super) fn sweep1_freeform(
     }
     // MEASURED: tolerance = min(1e-7, the document's absolute tolerance).
     let tolerance = 1e-7f64.min(crate::commands::DOCUMENT_TOLERANCE);
-    let recipes: Vec<Value> = curves.iter().map(|c| typed_profile(c)).collect();
+    let recipes: Vec<Value> = curves.iter().map(typed_profile).collect();
     let inputs = freeform_inputs(&recipes).map_err(fail)?;
     // Points default to each section's start (no reversal on the typed route).
     let points: Vec<P3> = curves[1..].iter().map(|c| ends(c).0).collect();
@@ -263,9 +266,14 @@ fn cross(a: P3, b: P3) -> P3 {
     ]
 }
 
+pub(super) fn nurbs(c: &NurbsCurve) -> Result<Nurbs<'_>, String> {
+    Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+        .ok_or_else(|| "a rail is not a valid curve".to_string())
+}
+
 /// MEASURED `sweep.sweep2_sections`: `PlaneToPlane(plane0, frame) * Scale`, the scale
 /// uniform about the section start, or (MaintainHeight) `Scale(plane0, sx, 1, 1)`.
-fn place_section(
+pub(super) fn place_section(
     c: &NurbsCurve,
     base: &narwhal_pure_core::sweep_frames::Frame,
     to: &narwhal_pure_core::sweep_frames::Frame,
@@ -295,7 +303,7 @@ fn place_section(
 }
 
 /// MEASURED `native_sweep_frames._raise_error`.
-fn frames_error(code: i32) -> String {
+pub(super) fn frames_error(code: i32) -> String {
     match code {
         -5 => "sweep: the rail has no tangent at a station".into(),
         -8 => "sweep2: the section's endpoints coincide, so it cannot span two rails (its \
@@ -372,9 +380,8 @@ pub(super) fn sweep2(
     doc: &Document,
     r: &SurfaceRequest,
     tolerance: f64,
-    picked: &std::collections::HashMap<String, NurbsCurve>,
+    picked: &Picked,
 ) -> Result<Geometry, String> {
-    use narwhal_pure_core::nearest::Nurbs;
     use narwhal_pure_core::sweep_frames::compute_sweep2;
     let which = ["First rail curve", "Second rail curve"];
     let mut rails = Vec::new();
@@ -386,40 +393,37 @@ pub(super) fn sweep2(
             )
         })?);
     }
-    let section = curve(doc, &r.sections[0], picked)
+    let section = &curve(doc, &r.sections[0], picked)
         .map_err(|e| format!("Sweep2: Shape curve 1 is invalid ({e}). Nothing was created."))?;
     let fail = |e: String| format!("Sweep2 failed: {e}");
     // OURS: RefitRails=Yes refits both rails to a cubic NURBS within the document's
     // absolute tolerance before the sweep. Like the Python twin (`bridge.refit_rail_curve`
     // rebinds its local `rail`), the document's rail objects are never rewritten -- the
     // sweep consumes the refitted copies and the user's curves stay theirs.
-    let refitted: Vec<NurbsCurve>;
-    let rails: Vec<&NurbsCurve> = if r.flag(narwhal_command_core::surface_cmds::SURFACE_REFIT_RAILS)
-    {
-        refitted = vec![
-            refit_rail(rails[0], tolerance)
-                .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
-            refit_rail(rails[1], tolerance)
-                .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
-        ];
-        refitted.iter().collect()
+    let rails = if r.flag(narwhal_command_core::surface_cmds::SURFACE_REFIT_RAILS) {
+        rails
+            .iter()
+            .map(|c| refit_rail(c, tolerance))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?
     } else {
         rails
     };
-    fn nurbs(c: &NurbsCurve) -> Result<Nurbs<'_>, String> {
-        Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
-            .ok_or_else(|| "a rail is not a valid curve".to_string())
+    if let Some(point) = r.point {
+        let maintain = r.flag(narwhal_command_core::surface_cmds::SURFACE_MAINTAIN_HEIGHT);
+        return super::sweep_ends::sweep2_to_point(&rails, section, point, maintain, tolerance)
+            .map_err(|e| format!("Sweep2: {e}. Nothing was created."));
     }
     let (a, b) = (
-        nurbs(rails[0]).map_err(fail)?,
-        nurbs(rails[1]).map_err(fail)?,
+        nurbs(&rails[0]).map_err(fail)?,
+        nurbs(&rails[1]).map_err(fail)?,
     );
     let (p0, p1) = ends(section);
     let res = compute_sweep2(
         &a,
-        is_linear(rails[0]),
+        is_linear(&rails[0]),
         &b,
-        is_linear(rails[1]),
+        is_linear(&rails[1]),
         p0,
         p1,
         0,

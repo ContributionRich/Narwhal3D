@@ -6098,6 +6098,22 @@ impl Session {
         }
     }
 
+    /// Sweep1 / Sweep2 while ChainEdges collects a rail: tangent edges only, and whether the
+    /// chain leaves the picked edge at its start and at its end.
+    pub fn sweep_chain(&self) -> Option<(bool, [bool; 2])> {
+        self.surface.chain_for?;
+        let word = |name: &str| match self.protocol.option_value(name) {
+            Some(Value::Text(t)) => t.as_str(),
+            _ => "",
+        };
+        let leave = match word("Direction") {
+            "Forward" => [false, true],
+            "Backward" => [true, false],
+            _ => [true, true],
+        };
+        Some((word("ChainContinuity") == "Tangency", leave))
+    }
+
     fn loft_point_active(&self) -> bool {
         self.loft_start.is_some() || self.loft_end.is_some() || self.loft_picking.is_some()
     }
@@ -7142,8 +7158,8 @@ impl Session {
                 .feed_move_part(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
-        if self.command == Some(CommandId::Sweep1) {
-            let step = next.surface.feed_sweep(&mut next.protocol, input, ctx)?;
+        if let Some(c @ (CommandId::Sweep1 | CommandId::Sweep2)) = self.command {
+            let step = next.surface.feed_sweep(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::SrfPt) {

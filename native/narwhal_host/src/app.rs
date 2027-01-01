@@ -62,6 +62,8 @@ mod object_display_mode;
 mod one_view;
 mod paraboloid;
 mod planar_bool;
+mod sweep_chain;
+mod sweep_ends;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -9729,6 +9731,9 @@ impl App {
                     if let Some((synthetic, shown, curve)) = self.edge_curve_at(x, y) {
                         if let Some(c) = self.consumed_pick_refused(&synthetic, &shown) {
                             return c;
+                        }
+                        if let Some(choice) = self.runner.sweep_chain() {
+                            return self.pick_edge_chain(synthetic, curve, choice);
                         }
                         self.picked_edge_curves.insert(synthetic.clone(), curve);
                         if self.runner.step_kind() == Some(StepKind::ObjectsMulti) {

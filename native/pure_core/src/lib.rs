@@ -38,6 +38,7 @@ pub mod catenary;
 pub mod center_mark;
 pub mod check_report;
 pub mod circle_modes;
+pub mod closed_sweep;
 pub mod coil;
 pub mod command_search;
 pub mod conic_modes;

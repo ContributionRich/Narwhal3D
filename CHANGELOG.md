@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Sweep1 and Sweep2:** `Point` ends the surface exactly in a point at the end of the rail (a circle along a straight line becomes a cone). `ChainEdges` takes several connected surface edges as one rail: a click takes the edge and those that go on from it smoothly (`ChainContinuity`, `Direction`), Enter ends the rail. On Sweep1, `ClosedSweep` goes on from the last cross-section to the first round a closed rail (two to 32 cross-sections). Sweep2 `ClosedSweep` is not implemented yet.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

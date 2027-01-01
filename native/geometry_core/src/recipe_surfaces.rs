@@ -47,7 +47,12 @@ extern "C" {
         blend: u32,
         cap_mode: u32,
     ) -> i32;
-    fn narwhal_occt_adapter_replay_sweep1(context: *mut c_void, binormal: *const f64) -> i32;
+    fn narwhal_occt_adapter_replay_sweep1(
+        context: *mut c_void,
+        binormal: *const f64,
+        start: *const f64,
+        end: *const f64,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_edge_surface(
         context: *mut c_void,
         count: usize,
@@ -904,6 +909,135 @@ fn loft(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
     loft_status(replay, kind, status, cap)
 }
 
+/// `sweep1_closed_approx` version 1 (Sweep1 `ClosedSweep`, #55): one surface along a closed
+/// NURBS rail through two or more sections and on from the last to the first
+/// (`narwhal_pure_core::closed_sweep`). `parameters` are the sections' places on the rail.
+/// The sections are on the surface; between them it is within `tolerance` of the sweep.
+fn closed_sweep(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    use narwhal_pure_core::closed_sweep as sweep;
+    let need = |key: &str| {
+        recipe
+            .get(key)
+            .ok_or_else(|| refuse(format!("the {kind:?} recipe is missing '{key}'")))
+    };
+    if need("version")?.as_i64() != Some(1) {
+        return Err(refuse("unsupported closed sweep recipe version"));
+    }
+    let numbers = |value: &Value, what: &str| {
+        list(value, what)?
+            .iter()
+            .map(|v| number(v, what))
+            .collect::<Result<Vec<f64>, _>>()
+    };
+    let rail = need("rail")?;
+    let part = |key: &str| {
+        rail.get(key)
+            .filter(|_| rail["ctype"] == "nurbs")
+            .ok_or_else(|| refuse("a closed sweep needs a NURBS rail"))
+    };
+    let degree = integer(part("degree")?, "the rail's degree")?;
+    let knots = numbers(part("knots")?, "the rail's knots")?;
+    let weights = numbers(part("weights")?, "the rail's weights")?;
+    let poles = list(part("poles")?, "the rail's poles")?;
+    if poles.len() != weights.len() {
+        return Err(refuse("the rail's poles and weights do not match"));
+    }
+    let mut cvs = Vec::with_capacity(4 * poles.len());
+    for (p, w) in poles.iter().zip(&weights) {
+        let p = vec3(Some(p), "a pole of the rail")?;
+        cvs.extend([p[0] * w, p[1] * w, p[2] * w, *w]);
+    }
+    let order = usize::try_from(degree).map_or(0, |d| d.saturating_add(1));
+    let curve = narwhal_pure_core::nearest::Nurbs::new(order, &knots, &cvs, true)
+        .ok_or_else(|| refuse("the rail is not a valid NURBS curve"))?;
+    let sections = list(need("sections")?, "the sections")?;
+    let at = numbers(need("parameters")?, "the sections' rail parameters")?;
+    let tolerance = number(need("tolerance")?, "the tolerance")?;
+    let n = sections.len();
+    if !(2..=sweep::MAX_SECTIONS).contains(&n) || at.len() != n {
+        return Err(refuse(format!(
+            "a closed sweep takes two to {} sections, each with one rail parameter",
+            sweep::MAX_SECTIONS
+        )));
+    }
+    for section in sections {
+        push_curve(replay, section)?;
+    }
+    let (mut info, mut flags) = ([0u64; 5], vec![0u8; n]);
+    let mut read = |info: &mut [u64; 5], poles: &mut [f64], knots: &mut [f64]| {
+        let status = unsafe {
+            narwhal_occt_adapter_loft_sections(
+                replay.context(),
+                n,
+                info.as_mut_ptr(),
+                poles.as_mut_ptr(),
+                poles.len(),
+                knots.as_mut_ptr(),
+                knots.len(),
+                flags.as_mut_ptr(),
+            )
+        };
+        replay.check(status, kind)
+    };
+    read(&mut info, &mut [], &mut [])?;
+    let width = info[1] as usize;
+    let (mut poles, mut flat_u) = (vec![0.0; n * width * 4], vec![0.0; info[2] as usize]);
+    read(&mut info, &mut poles, &mut flat_u)?;
+    if info[3] != 1 {
+        return Err(refuse("the sections could not be read back"));
+    }
+    if flags.iter().any(|f| *f != flags[0]) {
+        return Err(refuse("the sections must be all open or all closed"));
+    }
+    // As in a smooth loft: one weight pattern, or the skin would miss a section.
+    let weights: Vec<f64> = poles[..width * 4].chunks_exact(4).map(|p| p[3]).collect();
+    if poles
+        .chunks_exact(4)
+        .zip(weights.iter().cycle())
+        .any(|(p, w)| (p[3] - w).abs() > 1e-9)
+    {
+        return Err(refuse(
+            "a closed sweep needs sections that share one control-point weight pattern; these do not",
+        ));
+    }
+    let points: Vec<[f64; 3]> = poles.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
+    let skin = sweep::closed_sweep(&curve, &at, &points, width, tolerance).map_err(|e| {
+        refuse(match e {
+            sweep::Refusal::Open => "the rail is not closed".to_string(),
+            sweep::Refusal::Corner => "the rail has a corner; it must be smooth".into(),
+            sweep::Refusal::SamePlace => "two sections stand at the same place of the rail".into(),
+            sweep::Refusal::Tolerance(d) => {
+                format!("the surface stays {d:.3e} off the sweep, more than the tolerance")
+            }
+            sweep::Refusal::Input => "the rail and sections cannot be swept".into(),
+        })
+    })?;
+    let rows = skin.stations + 3;
+    let net: Vec<f64> = skin
+        .net
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| [p[0], p[1], p[2], weights[i / rows]])
+        .collect();
+    let status = unsafe {
+        narwhal_occt_adapter_replay_loft_net(
+            replay.context(),
+            n,
+            info[0] as u32,
+            3,
+            width,
+            rows,
+            net.as_ptr(),
+            flat_u.as_ptr(),
+            flat_u.len(),
+            skin.knots.as_ptr(),
+            skin.knots.len(),
+            0,
+        )
+    };
+    replay.check(status, kind)
+}
+
 /// Width-major Euclidean control points, flat V knots and the V degree.
 type SkinNet = (Vec<[f64; 3]>, Vec<f64>, u32);
 
@@ -995,16 +1129,34 @@ fn eval_kind(
     match kind {
         "pipe" => pipe(replay, kind, recipe)?,
         "loft" => loft(replay, kind, recipe)?,
+        "sweep1_closed_approx" => closed_sweep(replay, kind, recipe)?,
         "sweep1" => {
             let (rail, section) = (need("rail")?, need("section")?);
             let binormal = match recipe.get("binormal") {
                 None | Some(Value::Null) => None,
                 Some(b) => Some(vec3(Some(b), "binormal")?),
             };
+            let apex = |key: &str| match recipe.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => vec3(Some(v), key).map(Some),
+            };
+            let (start, end) = (apex("start_point")?, apex("end_point")?);
+            if start.is_some() && end.is_some() {
+                return Err(refuse(
+                    "a sweep along one rail ends in a point at one end only, not at both",
+                ));
+            }
             push_curve(replay, rail)?;
             push_curve(replay, section)?;
-            let pointer = binormal.as_ref().map_or(ptr::null(), |b| b.as_ptr());
-            let status = unsafe { narwhal_occt_adapter_replay_sweep1(replay.context(), pointer) };
+            let pointer = |p: &Option<[f64; 3]>| p.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+            let status = unsafe {
+                narwhal_occt_adapter_replay_sweep1(
+                    replay.context(),
+                    pointer(&binormal),
+                    pointer(&start),
+                    pointer(&end),
+                )
+            };
             replay.check(status, kind)?;
         }
         "edge_surface" => {
