@@ -2657,12 +2657,9 @@ impl HostUi {
                     &tri_list(&crate::viewchrome::round_rect_tris(ctl.chip, rad)),
                     chip_fill,
                 )?;
-                let mag: Vec<f32> = ctl
-                    .magnifier()
-                    .iter()
-                    .flat_map(|g| [g[0], h - g[1], g[2], h - g[3]].map(|v| v as f32))
-                    .collect();
-                l.lines(&mag, token("CHIP_TEXT"))?;
+                // A filled, smooth magnifier (ring, handle and round cap) instead
+                // of 1 px strokes, centred in its square like the corner icon.
+                l.tris(&tri_list(&ctl.magnifier_tris()), token("CHIP_TEXT"))?;
                 let label = if self.marks.parallel.get(i).copied().unwrap_or(false) {
                     "ORTHO"
                 } else {
@@ -2683,17 +2680,35 @@ impl HostUi {
                     chip_text,
                     label.as_bytes(),
                 )?;
+                // A hairline separates the projection toggle from its menu
+                // chevron, so the split between the chip's two zones is visible.
+                let hair = (1.0 * s).max(1.0);
+                let inset = 4.0 * s;
+                l.rect(
+                    flip([
+                        ctl.menu[0] - hair / 2.0,
+                        ctl.chip[1] + inset,
+                        ctl.menu[0] + hair / 2.0,
+                        ctl.chip[3] - inset,
+                    ]),
+                    [chip_text[0], chip_text[1], chip_text[2], 0.3],
+                )?;
                 l.tris(&tri_list(&ctl.chevron()), chip_text)?;
                 if let Some((_, hit)) = self.hover_pane_control.filter(|(hi, _)| *hi == i) {
-                    let r = match hit {
-                        crate::viewchrome::ControlHit::Zoom => ctl.zoom,
-                        crate::viewchrome::ControlHit::Projection => {
-                            [ctl.chip[0], ctl.chip[1], ctl.menu[0], ctl.chip[3]]
+                    // Each half of the chip highlights in its own shape: left
+                    // corners rounded for the label, right for the chevron zone.
+                    let (r, corners) = match hit {
+                        crate::viewchrome::ControlHit::Zoom => (ctl.zoom, [true; 4]),
+                        crate::viewchrome::ControlHit::Projection => (
+                            [ctl.chip[0], ctl.chip[1], ctl.menu[0], ctl.chip[3]],
+                            [true, false, false, true],
+                        ),
+                        crate::viewchrome::ControlHit::Menu => {
+                            (ctl.menu, [false, true, true, false])
                         }
-                        crate::viewchrome::ControlHit::Menu => ctl.menu,
                     };
                     l.tris(
-                        &tri_list(&crate::viewchrome::round_rect_tris(r, rad)),
+                        &tri_list(&crate::viewchrome::round_rect_corners_tris(r, rad, corners)),
                         [1.0, 1.0, 1.0, 0.16],
                     )?;
                 }

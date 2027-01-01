@@ -125,10 +125,11 @@ pub enum ControlHit {
 }
 
 /// The controls' fixed logical sizes at interface scale `s`: the zoom square matches
-/// the corner button, the chip fits `PERSP`/`ORTHO` plus its chevron.
+/// the corner button, the chip fits `PERSP`/`ORTHO` plus its chevron with room to
+/// breathe (a little padding each side of the label and the chevron zone).
 pub const CONTROL_GAP: f64 = 4.0;
-pub const CONTROL_CHIP_W: f64 = 54.0;
-pub const CONTROL_MENU_W: f64 = 16.0;
+pub const CONTROL_CHIP_W: f64 = 66.0;
+pub const CONTROL_MENU_W: f64 = 18.0;
 
 /// The controls for a pane whose corner button is `corner`, when the pane is wide
 /// enough that they clear `title_end` (the title chip + arrow's right edge) by
@@ -169,41 +170,71 @@ impl PaneControls {
         }
     }
 
-    /// The magnifier glyph inside `zoom` (window px, y down): a 12-segment circle
-    /// and its handle, as line segments `[ax, ay, bx, by]`.
-    pub fn magnifier(&self) -> Vec<[f64; 4]> {
+    /// The magnifier glyph inside `zoom` (window px, y down) as filled triangles:
+    /// a smooth ring (24 segments, so it stays round at HiDPI), a thick 45-degree
+    /// handle and its round end cap -- drawn with `tris` rather than 1 px line
+    /// segments, so it reads as an icon instead of a jagged outline.
+    pub fn magnifier_tris(&self) -> Vec<[f64; 2]> {
+        let side = (self.zoom[2] - self.zoom[0]).min(self.zoom[3] - self.zoom[1]);
         let (cx, cy) = (
             (self.zoom[0] + self.zoom[2]) / 2.0,
             (self.zoom[1] + self.zoom[3]) / 2.0,
         );
         // Centre the lens a touch up-left so its handle lands bottom-right.
-        let r = (self.zoom[2] - self.zoom[0]) * 0.26;
-        let (lx, ly) = (cx - r * 0.45, cy - r * 0.45);
-        let mut segs = Vec::new();
-        let n = 12;
+        let d = side * 0.06;
+        let (lx, ly) = (cx - d, cy - d);
+        let r_out = side * 0.24;
+        let r_in = side * 0.16;
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        let at = |a: f64, r: f64| [lx + r * a.cos(), ly + r * a.sin()];
+        let n = 24;
         for k in 0..n {
             let a = (k as f64 / n as f64) * std::f64::consts::TAU;
             let b = ((k + 1) as f64 / n as f64) * std::f64::consts::TAU;
-            segs.push([
-                lx + r * a.cos(),
-                ly + r * a.sin(),
-                lx + r * b.cos(),
-                ly + r * b.sin(),
+            let (oa, ob) = (at(a, r_out), at(b, r_out));
+            let (ia, ib) = (at(a, r_in), at(b, r_in));
+            out.extend_from_slice(&[oa, ob, ib, oa, ib, ia]);
+        }
+        // Handle: a thick stroke along the 45-degree diagonal with a round cap.
+        let e = std::f64::consts::FRAC_1_SQRT_2;
+        let half = side * 0.045;
+        let start = r_in * 0.55;
+        let end = r_out + side * 0.17;
+        let (p0, p1) = (
+            [lx + e * start, ly + e * start],
+            [lx + e * end, ly + e * end],
+        );
+        let nrm = [-e * half, e * half];
+        out.extend_from_slice(&[
+            [p0[0] + nrm[0], p0[1] + nrm[1]],
+            [p1[0] + nrm[0], p1[1] + nrm[1]],
+            [p1[0] - nrm[0], p1[1] - nrm[1]],
+            [p0[0] + nrm[0], p0[1] + nrm[1]],
+            [p1[0] - nrm[0], p1[1] - nrm[1]],
+            [p0[0] - nrm[0], p0[1] - nrm[1]],
+        ]);
+        let cap = 10;
+        for k in 0..cap {
+            let a = (k as f64 / cap as f64) * std::f64::consts::TAU;
+            let b = ((k + 1) as f64 / cap as f64) * std::f64::consts::TAU;
+            out.extend_from_slice(&[
+                p1,
+                [p1[0] + half * a.cos(), p1[1] + half * a.sin()],
+                [p1[0] + half * b.cos(), p1[1] + half * b.sin()],
             ]);
         }
-        let e = std::f64::consts::FRAC_1_SQRT_2;
-        segs.push([lx + r * e, ly + r * e, lx + r * e * 1.9, ly + r * e * 1.9]);
-        segs
+        out
     }
 
-    /// The chip's down chevron (window px, y down) as a triangle.
+    /// The chip's down chevron (window px, y down) as a triangle, centred in its
+    /// menu zone with a little air around it.
     pub fn chevron(&self) -> [[f64; 2]; 3] {
         let (cx, cy) = (
             (self.menu[0] + self.menu[2]) / 2.0,
             (self.menu[1] + self.menu[3]) / 2.0,
         );
         let w = (self.menu[2] - self.menu[0]) * 0.22;
-        let h = (self.menu[3] - self.menu[1]) * 0.14;
+        let h = (self.menu[3] - self.menu[1]) * 0.145;
         [[cx - w, cy - h], [cx + w, cy - h], [cx, cy + h]]
     }
 }
@@ -227,21 +258,35 @@ impl PaneChrome {
 /// Triangles filling the rounded rect `r` (window pixels, y down) with corner radius
 /// `rad` (MEASURED design.py `CHIP_RADIUS`).
 pub fn round_rect_tris(r: [f64; 4], rad: f64) -> Vec<[f64; 2]> {
+    round_rect_corners_tris(r, rad, [true, true, true, true])
+}
+
+/// [`round_rect_tris`] with each corner rounded or square: `corners` is
+/// `[top-left, top-right, bottom-right, bottom-left]`. Used for hover highlights on
+/// one half of a split control (the projection chip's left label and right chevron
+/// zone), so the highlight follows the chip's own outline instead of drawing a
+/// rounded pill inside it.
+pub fn round_rect_corners_tris(r: [f64; 4], rad: f64, corners: [bool; 4]) -> Vec<[f64; 2]> {
     let rad = rad
         .min((r[2] - r[0]) / 2.0)
         .min((r[3] - r[1]) / 2.0)
         .max(0.0);
-    let corners = [
-        ([r[2] - rad, r[1] + rad], -90.0f64),
-        ([r[2] - rad, r[3] - rad], 0.0),
-        ([r[0] + rad, r[3] - rad], 90.0),
-        ([r[0] + rad, r[1] + rad], 180.0),
+    // Clockwise: top-right, bottom-right, bottom-left, top-left.
+    let arcs = [
+        ([r[2] - rad, r[1] + rad], -90.0f64, [r[2], r[1]], corners[1]),
+        ([r[2] - rad, r[3] - rad], 0.0, [r[2], r[3]], corners[2]),
+        ([r[0] + rad, r[3] - rad], 90.0, [r[0], r[3]], corners[3]),
+        ([r[0] + rad, r[1] + rad], 180.0, [r[0], r[1]], corners[0]),
     ];
     let mut ring = Vec::new();
-    for (c, start) in corners {
-        for k in 0..=4 {
-            let a = (start + k as f64 * 22.5).to_radians();
-            ring.push([c[0] + rad * a.cos(), c[1] + rad * a.sin()]);
+    for (c, start, square, rounded) in arcs {
+        if rounded {
+            for k in 0..=4 {
+                let a = (start + k as f64 * 22.5).to_radians();
+                ring.push([c[0] + rad * a.cos(), c[1] + rad * a.sin()]);
+            }
+        } else {
+            ring.push(square);
         }
     }
     let centre = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
@@ -520,22 +565,44 @@ mod tests {
         let corner = [474.0, 56.0, 494.0, 76.0];
         let c = pane_controls(corner, 216.0, 1.0).unwrap();
         assert_eq!(c.zoom, [450.0, 56.0, 470.0, 76.0]);
-        assert_eq!(c.chip, [392.0, 56.0, 446.0, 76.0]);
-        assert_eq!(c.menu, [430.0, 56.0, 446.0, 76.0]);
+        assert_eq!(c.chip, [380.0, 56.0, 446.0, 76.0]);
+        assert_eq!(c.menu, [428.0, 56.0, 446.0, 76.0]);
         assert_eq!(c.hit(460.0, 66.0), Some(ControlHit::Zoom));
         assert_eq!(c.hit(400.0, 66.0), Some(ControlHit::Projection));
         assert_eq!(c.hit(440.0, 66.0), Some(ControlHit::Menu));
         assert_eq!(c.hit(472.0, 66.0), None, "the gap is not a control");
         assert_eq!(c.hit(460.0, 80.0), None, "below the strip is not a control");
-        // The glyphs stay inside their buttons.
-        for g in c.magnifier() {
-            for v in [g[0], g[2]] {
-                assert!((c.zoom[0]..=c.zoom[2]).contains(&v), "{g:?}");
-            }
-            for v in [g[1], g[3]] {
-                assert!((c.zoom[1]..=c.zoom[3]).contains(&v), "{g:?}");
-            }
+        // The glyphs stay inside their buttons; the magnifier is filled triangles.
+        let mag = c.magnifier_tris();
+        assert!(
+            mag.len() >= 3 * 24 && mag.len().is_multiple_of(3),
+            "{}",
+            mag.len()
+        );
+        for p in &mag {
+            assert!((c.zoom[0]..=c.zoom[2]).contains(&p[0]), "{p:?}");
+            assert!((c.zoom[1]..=c.zoom[3]).contains(&p[1]), "{p:?}");
         }
+        // The lens is round (24 outer points at the same distance from its centre)
+        // and the handle reaches the lens's bottom-right inside the button.
+        let centre = [
+            (c.zoom[0] + c.zoom[2]) / 2.0 - 1.2,
+            (c.zoom[1] + c.zoom[3]) / 2.0 - 1.2,
+        ];
+        let r: Vec<f64> = mag[..3 * 24]
+            .chunks(3)
+            .flat_map(|t| t.iter())
+            .map(|p| ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)).sqrt())
+            .collect();
+        let outer = r.iter().cloned().fold(f64::MIN, f64::max);
+        let inner = r.iter().cloned().fold(f64::MAX, f64::min);
+        assert!((outer - 4.8).abs() < 1e-9, "outer radius {outer}");
+        assert!((inner - 3.2).abs() < 1e-9, "inner radius {inner}");
+        assert!(
+            mag.iter()
+                .any(|p| p[0] > centre[0] + 5.0 && p[1] > centre[1] + 5.0),
+            "a handle leaves the lens to the bottom-right"
+        );
         for p in c.chevron() {
             assert!(
                 (c.menu[0]..=c.menu[2]).contains(&p[0]) && (c.menu[1]..=c.menu[3]).contains(&p[1])
