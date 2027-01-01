@@ -91,6 +91,8 @@ pub struct Scene {
     pub maximized: bool,
     /// The viewport area in window pixels: `[x0, y0, width, height]`.
     pub area: [f64; 4],
+    /// GradientView (#1868): the background of the panes that show the theme's.
+    pub gradient: render::Gradient,
     /// Selected object indices (sorted, unique).
     pub selected: Vec<u32>,
     /// Objects an earlier step of the running command took (Sweep1's rail at its
@@ -393,6 +395,7 @@ impl Scene {
             moving: None,
             moving_dirty: false,
             background_builds: false,
+            gradient: Default::default(),
             display_wanted: None,
             display_in_flight: false,
             asked_ppu: None,
@@ -1204,6 +1207,7 @@ impl Scene {
             renderer.flat_shade.set(v.flat);
             self.view_extras(renderer, k);
             renderer.shade_selected.set(v.shade_selected);
+            renderer.gradient.set(self.gradient.colors());
             renderer.draw_view_grid(
                 dev,
                 &v.camera,
@@ -1242,6 +1246,7 @@ impl Scene {
             renderer.flat_shade.set(v.flat);
             self.view_extras(renderer, k);
             renderer.shade_selected.set(v.shade_selected);
+            renderer.gradient.set(self.gradient.colors());
             renderer.redraw_view_grid(
                 dev,
                 &v.camera,
@@ -1254,7 +1259,7 @@ impl Scene {
     }
 
     /// Per visible view, what its pane's pixels depend on besides the renderer's uploads
-    /// and the frame size (its camera, display mode and grid): [`SceneCache`] redraws
+    /// and the frame size (its camera, display mode, grid and gradient): [`SceneCache`] redraws
     /// only the panes whose key changed.
     pub fn pane_keys(&self) -> Vec<u64> {
         use std::hash::{Hash, Hasher};
@@ -1265,6 +1270,7 @@ impl Scene {
                 let v = &self.views[k];
                 (
                     k,
+                    format!("{:?}", self.gradient.colors()),
                     format!("{:?}{:?}{:?}", v.camera, v.pane_mode(), v.grid_render()),
                 )
                     .hash(&mut h);
@@ -1274,12 +1280,13 @@ impl Scene {
     }
 
     /// What [`Scene::draw`] depends on besides the renderer's uploads: every visible
-    /// view's camera, display mode and grid, and the frame size. Hover and menu frames
+    /// view's camera, display mode and grid, the gradient and the frame size. Hover and menu frames
     /// leave it unchanged, so the cached viewport image is reused ([`SceneCache`]).
     pub fn draw_key(&self, generation: u64, width: u32, height: u32) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (generation, width, height).hash(&mut h);
+        format!("{:?}", self.gradient.colors()).hash(&mut h);
         for k in self.visible_views() {
             let v = &self.views[k];
             format!("{:?}{:?}{:?}", v.camera, v.pane_mode(), v.grid_render()).hash(&mut h);
@@ -1367,6 +1374,7 @@ impl Scene {
         self.upload(graphics, &mut renderer);
         renderer.flat_shade.set(v.flat);
         renderer.shade_selected.set(v.shade_selected);
+        renderer.gradient.set(self.gradient.colors());
         let t = render::Offscreen::new(graphics, width, height);
         self.view_extras(&renderer, k);
         let mut drawn = Vec::with_capacity(backdrops.len());
@@ -1415,6 +1423,7 @@ impl Scene {
         self.upload(gpu, &mut renderer);
         renderer.flat_shade.set(v.flat);
         renderer.shade_selected.set(v.shade_selected);
+        renderer.gradient.set(self.gradient.colors());
         let t = render::Offscreen::new(gpu, w, h);
         self.view_extras(&renderer, k);
         renderer.draw_view_grid(
@@ -1676,6 +1685,7 @@ impl Scene {
 
     /// The file preview: the Perspective view (layout slot 1) rendered alone into a
     /// `width` x `height` offscreen frame in display `mode`. RGBA8 rows, top to bottom.
+    /// Without GradientView: a file's preview does not depend on this user's settings.
     pub fn thumbnail(&self, gpu: &Gpu, mode: render::Mode, width: u32, height: u32) -> Vec<u8> {
         let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = mode;

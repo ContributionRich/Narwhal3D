@@ -57,6 +57,47 @@ pub fn pane_background(mode: Mode) -> [f64; 4] {
         background()
     }
 }
+
+/// GradientView (#1868): the two-colour viewport background. An application setting
+/// (never in the document), for every pane that shows the theme background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gradient {
+    pub on: bool,
+    /// The chosen colours (sRGB); None follows the theme ([`theme_gradient`]).
+    pub top: Option<[u8; 3]>,
+    pub bottom: Option<[u8; 3]>,
+}
+
+impl Gradient {
+    /// The top and bottom colours as displayed, while the gradient is on.
+    pub fn colors(&self) -> Option<[[f32; 4]; 2]> {
+        let theme = theme_gradient();
+        let pick = |own: Option<[u8; 3]>, theme: [f32; 4]| match own {
+            Some([r, g, b]) => [r, g, b, 255].map(|v| v as f32 / 255.0),
+            None => theme,
+        };
+        self.on
+            .then(|| [pick(self.top, theme[0]), pick(self.bottom, theme[1])])
+    }
+}
+
+/// OURS: the gradient's colours when none are chosen: the theme background at the top,
+/// and at the bottom that colour away from the grid's (lighter in a light theme, darker
+/// in a dark one), so the grid stays as visible as on the solid background.
+fn theme_gradient() -> [[f32; 4]; 2] {
+    let bg = theme_f32("VIEWPORT_BG");
+    let (end, part) = if grid_multiply(theme_f32("GRID_MINOR"), bg) {
+        (1.0, 0.7)
+    } else {
+        (0.0, 0.5)
+    };
+    let mut bottom = bg;
+    for c in &mut bottom[..3] {
+        *c += (end - *c) * part;
+    }
+    [bg, bottom]
+}
+
 fn theme_f32(name: &str) -> [f32; 4] {
     crate::ui::token(name).map(|v| v as f32)
 }
@@ -341,6 +382,10 @@ struct Uniforms {
     lcol: [[f32; 4]; MAX_LIGHTS],
     /// Dash patterns ([`crate::linetype::WireStyles::table`]), screen px.
     dash: [[f32; 4]; 64],
+    /// GradientView: the top colour (sRGB) and the pane's top edge in pixels, the bottom
+    /// colour and the pane's height.
+    grad_top: [f32; 4],
+    grad_bottom: [f32; 4],
 }
 
 /// Clipping planes one view clips by (more are refused by name when drawn: the first
@@ -388,7 +433,7 @@ const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, clip: array<vec4<f32>, 8>, counts: vec4<f32>, lpos: array<vec4<f32>, 8>, ldir: array<vec4<f32>, 8>, lcol: array<vec4<f32>, 8>, dash: array<vec4<f32>, 64> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32>, model: mat4x4<f32>, normal_model: mat4x4<f32>, clip: array<vec4<f32>, 8>, counts: vec4<f32>, lpos: array<vec4<f32>, 8>, ldir: array<vec4<f32>, 8>, lcol: array<vec4<f32>, 8>, dash: array<vec4<f32>, 64>, grad_top: vec4<f32>, grad_bottom: vec4<f32> };
 // Clipping planes (special.rs): the signed distances of `p` to the first eight planes
 // (-1 for unused ones); a fragment with any above 0 is discarded.
 struct CD { a: vec4<f32>, b: vec4<f32> };
@@ -611,6 +656,11 @@ fn lit(v: V) -> vec4<f32> {
   if (clipped(v.ca, v.cb)) { discard; }
   return out(to_linear(u.ink.rgb), 1.0);
 }
+// GradientView: even steps of the displayed (sRGB) colour from the pane's top edge down.
+@fragment fn fs_gradient(v: V) -> @location(0) vec4<f32> {
+  let t = clamp((v.pos.y - u.grad_top.w) / u.grad_bottom.w, 0.0, 1.0);
+  return out(to_linear(mix(u.grad_top.rgb, u.grad_bottom.rgb, t)), 1.0);
+}
 // A pane's own background: a full-view triangle in the given colour.
 @vertex fn vs_fill(@builtin(vertex_index) i: u32) -> V {
   var o: V;
@@ -661,6 +711,7 @@ const GRID_SHADER: &str = r#"
 struct G {
   m: mat4x4<f32>, params: vec4<f32>, bg: vec4<f32>, minor: vec4<f32>, major: vec4<f32>,
   xaxis: vec4<f32>, yaxis: vec4<f32>, flags: vec4<f32>,
+  bg2: vec4<f32>, pane: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: G;
 struct V { @builtin(position) pos: vec4<f32>, @location(0) plane: vec2<f32> };
@@ -690,13 +741,21 @@ fn target_color(c: vec3<f32>) -> vec3<f32> {
   if (g.flags.w < 0.5) { return c; }
   return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c < vec3<f32>(0.04045));
 }
-fn blend_ink(line: vec3<f32>) -> vec3<f32> {
-  let bg = target_color(g.bg.rgb);
+// The background behind this pixel (sRGB): GradientView's (`fs_gradient`), else bg.
+fn background_at(y: f32) -> vec3<f32> {
+  if (g.pane.y <= 0.0) { return g.bg.rgb; }
+  return mix(g.bg.rgb, g.bg2.rgb, clamp((y - g.pane.x) / g.pane.y, 0.0, 1.0));
+}
+fn blend_ink(line: vec3<f32>, behind: vec3<f32>, multiply: bool) -> vec3<f32> {
+  let bg = target_color(behind);
   let fg = target_color(line);
-  if (g.flags.z > 0.5) { return min(vec3<f32>(1.0), fg / max(bg, vec3<f32>(1e-20))); }
+  if (multiply) { return min(vec3<f32>(1.0), fg / max(bg, vec3<f32>(1e-20))); }
   return max(vec3<f32>(0.0), fg - bg);
 }
-@fragment fn fs(v: V) -> @location(0) vec4<f32> {
+@fragment fn fs_multiply(v: V) -> @location(0) vec4<f32> { return grid(v, true); }
+@fragment fn fs_additive(v: V) -> @location(0) vec4<f32> { return grid(v, false); }
+fn grid(v: V, multiply: bool) -> vec4<f32> {
+  let behind = background_at(v.pos.y);
   let q = v.plane / g.params.x;
   let footprint = max(fwidth(q), vec2<f32>(1e-8));
   let dx = dpdx(q);
@@ -737,14 +796,14 @@ fn blend_ink(line: vec3<f32>) -> vec3<f32> {
   let hide_v = select(pos_v, 0.0, show_axes);
   let origin_cov = 1.0 - (1.0 - v_line * (neg_u + hide)) * (1.0 - u_line * (neg_v + hide_v));
   major_cov = 1.0 - (1.0 - major_cov) * (1.0 - origin_cov);
-  var ink = select(vec3<f32>(0.0), vec3<f32>(1.0), g.flags.z > 0.5);
+  var ink = select(vec3<f32>(0.0), vec3<f32>(1.0), multiply);
   if (show_grid) {
-    ink = mix(ink, blend_ink(g.minor.rgb), minor_cov);
-    ink = mix(ink, blend_ink(g.major.rgb), major_cov);
+    ink = mix(ink, blend_ink(g.minor.rgb, behind, multiply), minor_cov);
+    ink = mix(ink, blend_ink(g.major.rgb, behind, multiply), major_cov);
   }
   if (show_axes) {
-    ink = mix(ink, blend_ink(g.xaxis.rgb), x_cov);
-    ink = mix(ink, blend_ink(g.yaxis.rgb), y_cov);
+    ink = mix(ink, blend_ink(g.xaxis.rgb, behind, multiply), x_cov);
+    ink = mix(ink, blend_ink(g.yaxis.rgb, behind, multiply), y_cov);
   }
   if (any(abs(v.plane) > vec2<f32>(g.params.x * n))) { discard; }
   return vec4<f32>(ink, 1.0);
@@ -761,8 +820,12 @@ struct GridUniforms {
     major: [f32; 4],
     xaxis: [f32; 4],
     yaxis: [f32; 4],
-    /// show_grid, show_axes, multiply blend, sRGB target (1 = true).
+    /// show_grid, show_axes, unused, sRGB target (1 = true).
     flags: [f32; 4],
+    /// GradientView: the bottom colour (`bg` is the top one), and the pane's top edge
+    /// and height in pixels (height 0: the background is `bg` alone).
+    bg2: [f32; 4],
+    pane: [f32; 4],
 }
 
 /// MEASURED narwhal3d/grid_render.py `draw` defaults: a 1 px stroke, and the grid pushed
@@ -1232,6 +1295,8 @@ pub struct Renderer {
     white: wgpu::RenderPipeline,
     white_glass: wgpu::RenderPipeline,
     fill: wgpu::RenderPipeline,
+    /// GradientView's background over the clear colour.
+    gradient_fill: wgpu::RenderPipeline,
     /// One pane's own clear (its rect only): the background as the blend constant and
     /// the far depth, for a frame that redraws only the panes whose view changed.
     pane_clear: wgpu::RenderPipeline,
@@ -1334,6 +1399,8 @@ pub struct Renderer {
     /// Draw over this grey (0 black, 1 white) instead of the pane's background, paper and
     /// grid (a capture with a transparent background).
     pub backdrop: std::cell::Cell<Option<f64>>,
+    /// GradientView (#1868): the top and bottom colours of the next panes drawn.
+    pub gradient: std::cell::Cell<Option<[[f32; 4]; 2]>>,
 }
 
 const IDENTITY_COLS: [f32; 16] = [
@@ -1851,6 +1918,7 @@ impl Renderer {
             cache: None,
         });
         let paint_fill = fill_with("fs_paint");
+        let gradient_fill = fill_with("fs_gradient");
         let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("picture"),
@@ -1971,6 +2039,7 @@ impl Renderer {
             hidden_selected: None,
             xray_glass,
             paint_faces,
+            gradient_fill,
             paint_fill,
             ink,
             outline_cache: OutlineCache::default(),
@@ -2030,6 +2099,7 @@ impl Renderer {
             flat_shade: Default::default(),
             shade_selected: Default::default(),
             backdrop: Default::default(),
+            gradient: Default::default(),
         }
     }
 
@@ -2685,6 +2755,14 @@ impl Renderer {
             })
         };
         let (paint, ink) = colours(style);
+        // Only over the theme background: not a mode's own white or paper, nor a
+        // capture's transparent one.
+        let gradient = self.gradient.get().filter(|_| {
+            mode != Mode::Rendered
+                && !style.is_some_and(|s| s.paper)
+                && self.backdrop.get().is_none()
+        });
+        let [top, bottom] = gradient.unwrap_or_default();
         let u = Uniforms {
             paint,
             ink,
@@ -2732,6 +2810,8 @@ impl Renderer {
             ldir: [[0.0; 4]; MAX_LIGHTS],
             lcol: [[0.0; 4]; MAX_LIGHTS],
             dash: self.dash_table,
+            grad_top: [top[0], top[1], top[2], cam.y0 as f32],
+            grad_bottom: [bottom[0], bottom[1], bottom[2], cam.height as f32],
         };
         let mut u = u;
         self.fill_extras(&mut u, o, cam);
@@ -3028,7 +3108,7 @@ impl Renderer {
         let backdrop = self.backdrop.get();
         let grid =
             (mode != Mode::Rendered && !style.is_some_and(|s| s.paper) && backdrop.is_none())
-                .then(|| self.write_grid(gpu, cam, cols, grid_settings))
+                .then(|| self.write_grid(gpu, cam, cols, grid_settings, gradient))
                 .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
@@ -3099,6 +3179,10 @@ impl Renderer {
             if clear_rect {
                 pass.set_pipeline(&self.pane_clear);
                 pass.set_blend_constant(wgpu::Color { r, g, b, a });
+                pass.draw(0..3, 0..1);
+            }
+            if gradient.is_some() {
+                pass.set_pipeline(&self.gradient_fill);
                 pass.draw(0..3, 0..1);
             }
             // A Rendered pane paints its own white background over the clear colour.
@@ -3342,12 +3426,18 @@ impl Renderer {
             // MEASURED ui.py grid draw handler: the grid draws AFTER the scene, depth-tested
             // (LESS_EQUAL, no depth write) so objects in front hide it, and see-through
             // (ALWAYS) only in a Wireframe view.
-            if let Some((multiply, n)) = grid {
+            if let Some((passes, n)) = grid {
                 let see_through = matches!(mode, Mode::Wireframe);
-                pass.set_pipeline(&self.grid_pipelines[see_through as usize][!multiply as usize]);
                 pass.set_bind_group(0, &self.grid_bind, &[]);
                 pass.set_vertex_buffer(0, self.grid_quad.slice(..));
-                pass.draw(0..n, 0..1);
+                for (pipeline, _) in self.grid_pipelines[see_through as usize]
+                    .iter()
+                    .zip(passes)
+                    .filter(|(_, on)| *on)
+                {
+                    pass.set_pipeline(pipeline);
+                    pass.draw(0..n, 0..1);
+                }
             }
             if let Some((_, buffer, bind)) = &self.picture_preview {
                 pass.set_pipeline(&self.picture_preview_pipeline);
@@ -5316,7 +5406,7 @@ fn grid_resources(
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     };
-    let make = |see_through: bool, color: wgpu::BlendComponent| {
+    let make = |see_through: bool, fragment: &str, color: wgpu::BlendComponent| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid"),
             layout: Some(&pl),
@@ -5332,7 +5422,7 @@ fn grid_resources(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs"),
+                entry_point: Some(fragment),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(wgpu::BlendState {
@@ -5369,28 +5459,42 @@ fn grid_resources(
         })
     };
     let pipelines = [
-        [make(false, multiply), make(false, additive)],
-        [make(true, multiply), make(true, additive)],
+        [
+            make(false, "fs_multiply", multiply),
+            make(false, "fs_additive", additive),
+        ],
+        [
+            make(true, "fs_multiply", multiply),
+            make(true, "fs_additive", additive),
+        ],
     ];
     (pipelines, uniforms, bind, quad)
 }
 
 impl Renderer {
     /// Writes the grid's uniforms and quad for `cam`; `None` when the grid is hidden
-    /// (grid_render.py `grid_parameters` returned None), else (multiply, vertex count).
+    /// (grid_render.py `grid_parameters` returned None), else which pipelines draw it
+    /// ([multiply, additive]) and the vertex count. `gradient`: the pane's GradientView
+    /// colours.
     fn write_grid(
         &self,
         dev: &Gpu,
         cam: &Camera,
         view_proj: [f32; 16],
         settings: GridSettings,
-    ) -> Option<(bool, u32)> {
+        gradient: Option<[[f32; 4]; 2]>,
+    ) -> Option<([bool; 2], u32)> {
         let p = narwhal_ui_core::grid_render::grid_parameters(settings, GRID_LINE_WIDTH)
             .ok()
             .flatten()?;
-        let bg = background().map(|v| v as f32);
+        let [bg, bg2] = gradient.unwrap_or([theme_f32("VIEWPORT_BG"); 2]);
         let minor = theme_f32("GRID_MINOR");
-        let multiply = grid_multiply(minor, bg);
+        // A gradient can run from darker to lighter than the grid. Multiply darkens and
+        // additive lightens a channel to the line's colour, else leaves it: both draw it.
+        let passes = match gradient {
+            Some(_) => [true; 2],
+            None => [grid_multiply(minor, bg), !grid_multiply(minor, bg)],
+        };
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let u = GridUniforms {
             m: view_proj,
@@ -5408,16 +5512,21 @@ impl Renderer {
             flags: [
                 flag(settings.show_grid),
                 flag(settings.show_axes),
-                flag(multiply),
+                0.0,
                 flag(self.format.is_srgb()),
             ],
+            bg2,
+            pane: match gradient {
+                Some(_) => [cam.y0 as f32, cam.height as f32, 0.0, 0.0],
+                None => [0.0; 4],
+            },
         };
         dev.queue
             .write_buffer(&self.grid_uniforms, 0, bytemuck::bytes_of(&u));
         let quad = grid_quad(cam, p.spacing * p.line_count, self.origin);
         dev.queue
             .write_buffer(&self.grid_quad, 0, bytemuck::cast_slice(&quad));
-        Some((multiply, 6))
+        Some((passes, 6))
     }
 }
 

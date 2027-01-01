@@ -695,6 +695,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Dimension", "", "dimvolume", "Volume Dimension"),
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),
     ("View", "Camera and Viewports", "shadeselected", "Shade Selected Objects Only"),
+    ("View", "Camera and Viewports", "gradientview", "Gradient Background"),
     ("Edit", "Select", "selboundary", "Select with Boundary Curve"),
     ("Dimension", "", "convertdots", "Convert Dots"),
     ("Drafting", "", "matchannotation", "Match Annotation"),
