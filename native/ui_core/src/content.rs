@@ -882,6 +882,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Transform", "Deform", "softmove", "Soft Move"),
     ("Transform", "Deform", "maelstrom", "Maelstrom"),
     ("Transform", "Deform", "flowalongsrf", "Flow Along Surface"),
+    ("Transform", "Deform", "softtransform", "Soft Transform"),
     ("Analyze", "Measure", "evaluateuvpt", "Evaluate UV Point"),
     ("Analyze", "Inspect", "gcon", "Geometric Continuity"),
     ("Analyze", "Inspect", "edgecontinuity", "Edge Continuity"),

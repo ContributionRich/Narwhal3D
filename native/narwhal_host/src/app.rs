@@ -65,6 +65,7 @@ mod paraboloid;
 mod planar_bool;
 mod sel_uv;
 mod text_mask;
+mod soft_transform;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -587,6 +588,8 @@ pub struct App {
     pub hidden_points: Vec<([u8; 16], usize, usize)>,
     /// CullControlPolygon (#1538): the points on the far side of surfaces are hidden.
     cull: cull_points::Cull,
+    /// SoftTransform (#1874): moved points take their neighbours along.
+    soft: soft_transform::Soft,
     /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
     auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
     /// A running direct grip drag (`grips`).
@@ -1753,6 +1756,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ProjectOsnap",
     "SnapToLocked",
     "CullControlPolygon",
+    "SoftTransform",
     "Rename",
     "SetUserText",
     "SetDocumentUserText",
@@ -2409,6 +2413,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "snaptolocked",
     // CullControlPolygon (#1538): `cull_points`.
     "cullcontrolpolygon",
+    // SoftTransform (#1874): `soft_transform`.
+    "softtransform",
     "splitdisjointmesh",
     // ExtrudeMesh, MeshIntersect, MeshRepair (#1743, #1745, #1748), ConvertDots (#1754).
     "extrudemesh",
@@ -3026,6 +3032,7 @@ impl App {
             picked_edge_curves: Default::default(),
             hidden_points: Vec::new(),
             cull: Default::default(),
+            soft: Default::default(),
             auto_points_off: Default::default(),
             grip_drag: None,
             gum_follow: None,
@@ -5142,16 +5149,24 @@ impl App {
         }
         // Control points (PointsOn): the control polygon and the points, selected ones
         // in the selection colour.
-        let shown_points = self.shown_points();
+        let shown_points: Vec<_> = self
+            .shown_points()
+            .into_iter()
+            .map(|id| {
+                let p = self.control_points(&id);
+                let hidden = self.hidden_mask(&id, &p);
+                (id, p, hidden)
+            })
+            .collect();
+        let picked: std::collections::HashSet<_> = self.sel_points.iter().copied().collect();
         for cam in &cams {
-            for id in &shown_points {
-                let p = self.control_points(id);
+            for (id, p, hidden) in &shown_points {
                 // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
                 // that lie on the curve are not drawn (all of a degree-1 curve's, those
                 // inside a polycurve's degree-1 segments), the rest in runs
                 // (pure_core split_polygon_runs).
                 let flat = self.flat_polygon_spans(id);
-                let culled = self.culled_points(cam, id, &p);
+                let culled = self.culled_points(cam, id, p);
                 for line in self.polygon_rows(id, p.len()) {
                     let runs = match &flat {
                         None => vec![[0, line.len() as u32]],
@@ -5170,13 +5185,13 @@ impl App {
                     }
                 }
                 for (k, q) in p.iter().enumerate() {
-                    if culled.contains(&k) || self.point_hidden(id, k) {
+                    if hidden[k] || culled.contains(&k) {
                         continue;
                     }
                     if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
                         // MEASURED ui.py: ControlPoint in CONTROL_POINT, a selected one
                         // ActivePoint in ACTIVE_CONTROL_POINT_COLOR.
-                        let (c, st) = if self.sel_points.contains(&(*id, k)) {
+                        let (c, st) = if picked.contains(&(*id, k)) {
                             (crate::ui::ACTIVE_CONTROL_POINT, pd::Style::ActivePoint)
                         } else {
                             (crate::ui::token("CONTROL_POINT"), pd::Style::ControlPoint)
@@ -6761,6 +6776,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.exc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.soft_transform_command(line) {
             return c;
         }
         if let Some(c) = self.nzc_command(word) {
@@ -10201,28 +10219,12 @@ impl App {
 
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
         let mut p = self.document_control_points(id);
-        if self.grip_drag.is_some() {
-            for (k, q) in p.iter_mut().enumerate() {
-                if let Some(d) = self.grip_offset(id, k) {
-                    *q = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
-                }
-            }
-        }
-        if let Some(m) = self.gumball_live_transform(id) {
-            let apply = |q: &mut P3| {
-                *q = [0, 1, 2].map(|r| {
-                    m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3]
-                });
-            };
-            if self.sel_points.is_empty() {
+        if let Some(m) = self.live_points_transform() {
+            self.move_by_shares(id, &mut p, &m);
+        } else if self.sel_points.is_empty() {
+            if let Some(m) = self.gumball_live_transform(id) {
                 for q in p.iter_mut() {
-                    apply(q);
-                }
-            } else {
-                for (k, q) in p.iter_mut().enumerate() {
-                    if self.point_picked(id, k) {
-                        apply(q);
-                    }
+                    *q = geom::apply(&m, *q);
                 }
             }
         }
@@ -10282,16 +10284,22 @@ impl App {
                     .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
                     .collect()
             }
+            // A mesh: its vertices, in the stored order.
+            Some(Geometry::Mesh { vertices, .. }) => vertices.clone(),
             _ => Vec::new(),
         }
     }
 
     /// The control polygon as the numbers of its `n` control points: a curve's one
-    /// polyline; a surface's rows and columns.
+    /// polyline; a surface's rows and columns; a mesh's vertices have none (its edges are
+    /// drawn already).
     fn polygon_rows(&self, id: &[u8; 16], n: usize) -> Vec<Vec<usize>> {
         // SolidPtOn: the solid's edges between its vertex grips.
         if let Some(g) = self.solid_grips(id) {
             return g.edges.iter().map(|e| e.to_vec()).collect();
+        }
+        if self.shown_mesh(id) {
+            return Vec::new();
         }
         let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
             self.scene
@@ -10381,9 +10389,14 @@ impl App {
     }
 
     fn selected_point_positions(&self) -> Vec<P3> {
+        // Each object's points once: every vertex of a mesh can be picked.
+        let mut points: std::collections::HashMap<[u8; 16], Vec<P3>> = Default::default();
         self.sel_points
             .iter()
-            .filter_map(|(id, k)| self.control_points(id).get(*k).copied())
+            .filter_map(|(id, k)| {
+                let p = points.entry(*id).or_insert_with(|| self.control_points(id));
+                p.get(*k).copied()
+            })
             .collect()
     }
 
@@ -10412,6 +10425,8 @@ impl App {
                     }
                     // A trimmed single surface (one exact face): its surface's points.
                     Some(o) if self.trimmed_surface(&o.id).is_some() => ids.push(o.id),
+                    // A mesh: its vertices (#1874). Not the picture of another kind.
+                    Some(o) if self.stored_mesh(o) => ids.push(o.id),
                     // MEASURED (help: PointsOn): "polysurface control points cannot be
                     // turned on" -- Explode or ExtractSrf first. Solids are polysurfaces.
                     Some(o)
@@ -10431,8 +10446,8 @@ impl App {
             }
             if skipped > 0 {
                 self.hud.cmd.message(format!(
-                    "PointsOn: {skipped} object(s) skipped (mesh and other \
-                     control points are not implemented in the native host yet)"
+                    "PointsOn: {skipped} object(s) skipped (control points of \
+                     objects of this kind are not implemented in the native host yet)"
                 ));
             }
             for id in ids {
@@ -10497,8 +10512,9 @@ impl App {
         for id in &self.shown_points() {
             let points = self.control_points(id);
             let culled = self.culled_points(&cam, id, &points);
+            let hidden = self.hidden_mask(id, &points);
             for (k, p) in points.iter().enumerate() {
-                if culled.contains(&k) || self.point_hidden(id, k) {
+                if hidden[k] || culled.contains(&k) {
                     continue;
                 }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
@@ -10557,38 +10573,44 @@ impl App {
         if !geom::is_affine(m) {
             return Err("only affine transforms are supported".into());
         }
-        // A closed curve's wrap CVs move with their grip, so it stays closed (bug #1).
-        let picked = self.picked_with_twins();
-        if picked.iter().any(|(id, _)| self.solid_points.contains(id)) {
-            return self.move_solid_points(&picked, m);
+        if self
+            .sel_points
+            .iter()
+            .any(|(id, _)| self.solid_points.contains(id))
+        {
+            let n = self.move_solid_points(&self.picked_with_twins(), m)?;
+            self.soft_note();
+            return Ok(n);
         }
-        let trimmed: Vec<[u8; 16]> = {
-            let mut v: Vec<[u8; 16]> = picked
-                .iter()
-                .map(|(id, _)| *id)
-                .filter(|id| self.trimmed_surface(id).is_some())
-                .collect();
-            v.dedup();
-            v
-        };
+        // What moves, and how far: the picked points the whole way; a closed curve's wrap CVs
+        // with their grip, so it stays closed (bug #1); a mesh's other vertices at the same
+        // place; and with SoftTransform on the points around them.
+        let shares = self.point_shares();
+        let trimmed: Vec<[u8; 16]> = shares
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| self.trimmed_surface(id).is_some())
+            .collect();
         if !trimmed.is_empty() {
-            return self.move_trimmed_points(&picked, &trimmed, m);
+            return self.move_trimmed_points(&shares, &trimmed, m);
         }
+        let meshes = self.moved_meshes(&shares, m)?;
         // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
         // in the same Undo step.
         let cagecmds::Follow {
             geoms: follow,
-            edits,
+            mut edits,
             note,
             ..
-        } = self.cage_follow(&picked, m)?;
+        } = self.cage_follow(&shares, m)?;
+        edits.extend(meshes.iter().map(|(id, _, b)| (*id, b.clone())));
         let names: Vec<String> = self
             .scene
             .doc
             .objects
             .iter()
             .filter(|o| {
-                picked.iter().any(|(id, _)| id == &o.id) || follow.iter().any(|(id, _)| id == &o.id)
+                shares.iter().any(|(id, _)| id == &o.id) || follow.iter().any(|(id, _)| id == &o.id)
             })
             .map(|o| o.id_string())
             .collect();
@@ -10602,6 +10624,10 @@ impl App {
                     *g = f.clone();
                     return Ok(());
                 }
+                if let Some((_, f, _)) = meshes.iter().find(|(k, ..)| k == id) {
+                    g.clone_from(f);
+                    return Ok(());
+                }
                 let cvs = match g {
                     Geometry::Curve(c) => &mut c.cvs,
                     Geometry::Brep { faces, edges }
@@ -10611,19 +10637,11 @@ impl App {
                     }
                     _ => return Err("control points of this object cannot be moved yet".into()),
                 };
-                for (pid, k) in &picked {
-                    if pid != id {
-                        continue;
-                    }
-                    let h = cvs
-                        .get_mut(4 * k..4 * k + 4)
-                        .ok_or("no such control point")?;
-                    let w = h[3];
-                    let p = geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
-                    h[0] = p[0] * w;
-                    h[1] = p[1] * w;
-                    h[2] = p[2] * w;
+                let (_, shares) = shares.iter().find(|(k, _)| k == id).ok_or("lost")?;
+                if shares.len() != cvs.len() / 4 {
+                    return Err("no such control point".into());
                 }
+                soft_transform::move_cvs(cvs, shares, m);
                 Ok(())
             });
         if let Some(a) = self.history.authority.as_mut() {
@@ -10633,6 +10651,7 @@ impl App {
         if let Some(note) = note {
             self.hud.cmd.message(note);
         }
+        self.soft_note();
         self.scene.rebuild();
         Ok(n)
     }
@@ -10644,22 +10663,24 @@ impl App {
     /// its refusals pass through by name. Mixed with other objects' points: refused.
     fn move_trimmed_points(
         &mut self,
-        picked: &[([u8; 16], usize)],
+        shares: &soft_transform::Shares,
         trimmed: &[[u8; 16]],
         m: &[f64; 16],
     ) -> Result<usize, String> {
-        if picked.iter().any(|(id, _)| !trimmed.contains(id)) {
+        if shares.len() != trimmed.len() {
             return Err(
                 "move trimmed-surface points on their own (not with other objects' points)".into(),
             );
         }
         let mut edits = Vec::new();
-        for id in trimmed {
+        for (id, share) in shares {
             let (p, [_, nv]) = self.trimmed_surface(id).ok_or("no such surface")?;
             let mut moves = Vec::new();
-            for (_, k) in picked.iter().filter(|(i, _)| i == id) {
-                let q = *p.get(*k).ok_or("no such control point")?;
-                let r = geom::apply(m, q);
+            for (k, (q, s)) in p.iter().zip(share.iter()).enumerate() {
+                if *s == 0.0 {
+                    continue;
+                }
+                let r = narwhal_pure_core::soft_transform::follow(*q, geom::apply(m, *q), *s);
                 moves.push([
                     (k / nv) as f64,
                     (k % nv) as f64,

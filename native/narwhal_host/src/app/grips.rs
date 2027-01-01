@@ -103,8 +103,9 @@ impl App {
         for id in self.shown_points() {
             let points = self.control_points(&id);
             let culled = self.culled_points(&cam, &id, &points);
+            let hidden = self.hidden_mask(&id, &points);
             for (k, p) in points.iter().enumerate() {
-                if culled.contains(&k) || self.point_hidden(&id, k) {
+                if hidden[k] || culled.contains(&k) {
                     continue;
                 }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
@@ -216,11 +217,14 @@ impl App {
         true
     }
 
-    /// The live drag offset applied to the selected grips (display only).
-    pub(super) fn grip_offset(&self, id: &[u8; 16], k: usize) -> Option<P3> {
-        let g = self.grip_drag.as_ref().filter(|g| g.moved)?;
-        self.point_picked(id, k)
-            .then(|| [0, 1, 2].map(|i| g.now[i] - g.start[i]))
+    /// The running drag of the selected grips as a matrix (display only): a direct grip
+    /// drag, or a Gumball drag of grips.
+    pub(super) fn live_points_transform(&self) -> Option<[f64; 16]> {
+        if let Some(g) = self.grip_drag.as_ref().filter(|g| g.moved) {
+            let d = [0, 1, 2].map(|i| g.now[i] - g.start[i]);
+            return Some(crate::geom::translation(d));
+        }
+        self.gumball_points_transform()
     }
 
     /// The running Gumball drag's matrix when it moves the selected GRIPS (not their
@@ -236,49 +240,26 @@ impl App {
         .then_some(g.total)
     }
 
-    /// Where the grip `(id, k)` at `p` is drawn while a direct grip drag or a Gumball
-    /// drag of grips runs; None when it is not being moved (display only).
-    pub(super) fn live_grip(&self, id: &[u8; 16], k: usize, p: P3) -> Option<P3> {
-        if let Some(d) = self.grip_offset(id, k) {
-            return Some([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
-        }
-        let m = self.gumball_points_transform()?;
-        self.point_picked(id, k).then(|| {
-            [0, 1, 2]
-                .map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
-        })
-    }
-
-    /// The dragged curves and surfaces as they would be after the release (display
-    /// only): a direct grip drag, or a Gumball drag of picked grips (owner bug
-    /// 2026-12-30 -- the curve must deform live, not slide or stay put).
+    /// The dragged curves, surfaces and mesh edges as they would be after the release
+    /// (display only; SoftTransform's neighbours included): a direct grip drag, or a Gumball
+    /// drag of picked grips (owner bug 2026-12-30 -- the curve must deform live, not slide
+    /// or stay put).
     pub(super) fn grip_ghost_wires(&self) -> Vec<Vec<P3>> {
-        if self.grip_drag.as_ref().is_none_or(|g| !g.moved)
-            && self.gumball_points_transform().is_none()
-        {
+        let Some(m) = self.live_points_transform() else {
             return Vec::new();
-        }
-        let moved = |id: &[u8; 16], k: usize, h: &mut [f64], w: f64| {
-            let p = [h[0] / w, h[1] / w, h[2] / w];
-            if let Some(q) = self.live_grip(id, k, p) {
-                for i in 0..3 {
-                    h[i] = q[i] * w;
-                }
-            }
         };
+        let all = self.point_shares();
+        let shares = |id: &[u8; 16]| all.iter().find(|(k, _)| k == id).map(|(_, s)| s);
         let mut out = Vec::new();
         for o in &self.scene.doc.objects {
             let Geometry::Curve(c) = &o.geometry else {
                 continue;
             };
-            if !self.sel_points.iter().any(|(id, _)| *id == o.id) {
+            let Some(shares) = shares(&o.id) else {
                 continue;
-            }
+            };
             let mut c = c.clone();
-            for (k, h) in c.cvs.chunks_exact_mut(4).enumerate() {
-                let w = h[3];
-                moved(&o.id, k, h, w);
-            }
+            super::soft_transform::move_cvs(&mut c.cvs, shares, &m);
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
         // A one-face surface: its moved surface's boundary and mid isocurves (OURS:
@@ -289,18 +270,14 @@ impl App {
                 continue;
             };
             let [f] = faces.as_slice() else { continue };
-            if !self.sel_points.iter().any(|(id, _)| *id == o.id)
-                || self.document_control_points(&o.id).len() != f.surface.cvs.len() / 4
-            {
+            let Some(shares) = shares(&o.id).filter(|s| s.len() == f.surface.cvs.len() / 4) else {
                 continue;
-            }
+            };
             let mut srf = f.surface.clone();
-            for (k, h) in srf.cvs.chunks_exact_mut(4).enumerate() {
-                let w = if srf.rational { h[3] } else { 1.0 };
-                moved(&o.id, k, h, w);
-            }
+            super::soft_transform::move_cvs(&mut srf.cvs, shares, &m);
             out.extend(surface_ghost(&srf));
         }
+        out.extend(self.mesh_ghost(&all, &m));
         out
     }
 }
@@ -350,24 +327,6 @@ impl App {
         }
     }
 
-    /// Control point `k` of `id` is a closed curve's repeated (wrap) CV: neither drawn
-    /// nor pickable; it moves with its twin.
-    pub(super) fn point_is_twin(&self, id: &[u8; 16], k: usize) -> bool {
-        self.closed_grips(id).is_some_and(|m| k >= m)
-    }
-
-    /// Control point `k` of `id` moves with the picked grips: it, or its closed-curve
-    /// twin, is picked.
-    pub(super) fn point_picked(&self, id: &[u8; 16], k: usize) -> bool {
-        match self.closed_grips(id) {
-            Some(m) => self
-                .sel_points
-                .iter()
-                .any(|(sid, sk)| sid == id && sk % m == k % m),
-            None => self.sel_points.contains(&(*id, k)),
-        }
-    }
-
     /// The picked control points with every closed-curve twin added (the edit set).
     pub(super) fn picked_with_twins(&self) -> Vec<([u8; 16], usize)> {
         let mut out: Vec<([u8; 16], usize)> = Vec::new();
@@ -393,15 +352,30 @@ impl App {
 /// count; an edit that changes the count (InsertControlPoint, Rebuild) voids the entry,
 /// as do PointsOff and ShowPt. It is not saved with the document.
 impl App {
-    /// The control point is hidden by HidePt (so it is neither drawn nor pickable).
-    pub(super) fn point_hidden(&self, id: &[u8; 16], k: usize) -> bool {
-        // A closed curve's wrap CV is its twin's grip, never a second (stray) point.
-        if self.point_is_twin(id, k) {
-            return true;
+    /// Which of the control points `p` of `id` are neither drawn nor pickable: those HidePt
+    /// hides, and those that stand where another one is drawn and move with it -- a closed
+    /// curve's wrap CVs (never a second, stray point) and a mesh's repeated vertices.
+    pub(super) fn hidden_mask(&self, id: &[u8; 16], p: &[P3]) -> Vec<bool> {
+        let mut out = vec![false; p.len()];
+        if self.shown_mesh(id) {
+            let mut seen = std::collections::HashSet::with_capacity(p.len());
+            for (q, hide) in p.iter().zip(&mut out) {
+                *hide = !seen.insert(super::soft_transform::place(q));
+            }
+        } else if let Some(m) = self.closed_grips(id) {
+            out[m.min(p.len())..].fill(true);
         }
-        self.hidden_points
-            .iter()
-            .any(|(h, i, n)| h == id && *i == k && *n == self.control_points(id).len())
+        for (h, k, n) in &self.hidden_points {
+            if h == id && *n == p.len() && *k < p.len() {
+                out[*k] = true;
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(super) fn point_hidden(&self, id: &[u8; 16], k: usize) -> bool {
+        self.hidden_mask(id, &self.control_points(id))[k]
     }
 
     /// Starts HidePt, ShowPt or InvertPt by name; `None` for any other word.
@@ -430,10 +404,15 @@ impl App {
                      first (picking them inside HidePt is not implemented yet)"
                         .to_string()
                 } else {
+                    let mut masks = std::collections::HashMap::new();
                     for (id, k) in &picked {
-                        let n = self.control_points(id).len();
-                        if !self.point_hidden(id, *k) && *k < n {
-                            self.hidden_points.push((*id, *k, n));
+                        let hidden = masks.entry(*id).or_insert_with(|| {
+                            let p = self.control_points(id);
+                            self.hidden_mask(id, &p)
+                        });
+                        if hidden.get(*k) == Some(&false) {
+                            hidden[*k] = true;
+                            self.hidden_points.push((*id, *k, hidden.len()));
                         }
                     }
                     format!(
@@ -453,14 +432,17 @@ impl App {
                 if shown.is_empty() {
                     "InvertPt: no control points are on".to_string()
                 } else {
+                    let picked: std::collections::HashSet<_> = self.sel_points.iter().collect();
                     let mut next = Vec::new();
                     for id in &shown {
-                        for k in 0..self.control_points(id).len() {
-                            if !self.point_hidden(id, k) && !self.sel_points.contains(&(*id, k)) {
-                                next.push((*id, k));
-                            }
-                        }
+                        let hidden = self.hidden_mask(id, &self.control_points(id));
+                        next.extend(
+                            (0..hidden.len())
+                                .filter(|k| !hidden[*k] && !picked.contains(&(*id, *k)))
+                                .map(|k| (*id, k)),
+                        );
                     }
+                    drop(picked);
                     self.sel_points = next;
                     let n = self.sel_points.len();
                     format!("InvertPt: {n} control point{} selected", plural(n))
