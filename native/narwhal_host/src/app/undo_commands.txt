@@ -521,6 +521,7 @@ edit ExtractSubCrv;Rectangle1;-8,7.5,0;-7,7.5,0
 edit Line;-5,-6,0;-9,-6,0 >> MatchCrvDir;Line1;Line3
 edit Line;-5,1,0;0,1,0 >> Symmetry;Line3;0,1,0;0,0,0;0,5,0
 edit Line;-9,1,0;-12,3,0 >> BlendCrv;@-9.2,1.13,0;@-3.05,1.85,0
+edit Line;-9,1,0;-12,3,0 >> BlendCrv;SubCrv;-9.3,1.2,0;-11.4,2.6,0;-9.9,1.6,0;Point;-3,-3,0
 edit +Point1;Hide >> ShowSelected;Point1;
 edit +Sheet2;Rotate3D;6,10,1;6,13,1;90 >> Connect;#Sheet1;2.9,11,0;#Sheet2;6,11,1
 view UndoView

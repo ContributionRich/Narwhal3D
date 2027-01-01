@@ -11,7 +11,8 @@
 //!   FILTER over the picked objects ([`ObjectClass`], [`admit`]) that names every object
 //!   it refuses, exactly as each Python `execute` does;
 //! * the command hooks (ProjectToCPlane's Delete-input question, TweenCurves' accept step,
-//!   Flip and SampleNumber, BlendCrv's Point mode and sticky continuity);
+//!   Flip and SampleNumber, BlendCrv's Point mode, surface edges, part of a curve and
+//!   sticky continuity);
 //! * the exact math the host needs to build each result from document NURBS:
 //!   [`derivatives`] (rational NURBS derivatives of any order, as `DerivativeAt`),
 //!   [`plane_rectangle`], [`project_cvs`], [`tween_controls`] and [`blend`].
@@ -127,13 +128,26 @@ pub struct Sticky {
     pub blend: Option<(String, String)>,
 }
 
-/// One BlendCrv curve pick: where the user clicked.
+/// What one BlendCrv pick is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BlendFrom {
+    #[default]
+    Curve,
+    /// `Edges=Yes`: a surface edge.
+    Edge,
+    /// `SubCrv`: the part of the picked curve from `start` to `end`.
+    Part { start: P3, end: P3 },
+}
+
+/// The BlendCrv picks: where the user clicked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlendPicks {
     pub first: P3,
-    /// The second curve pick, or the Point-mode target point.
+    /// The second pick, or the Point-mode target point.
     pub second: P3,
     pub point_mode: bool,
+    /// What each pick is on (the second unused in Point mode).
+    pub from: [BlendFrom; 2],
 }
 
 /// The collected request the host performs.
@@ -175,6 +189,8 @@ pub enum Request {
         join: bool,
         /// `CurveEnd` or `PickPoint`.
         blend_start: String,
+        /// Turn the curvature graph of the result on (display only).
+        show_curvature: bool,
     },
 }
 
@@ -215,6 +231,12 @@ pub const DELETE_PROMPT: &str = "Delete input objects? <No>:";
 /// `TweenCurvesCmd.ACCEPT_PROMPT`.
 pub const ACCEPT_PROMPT: &str = "Press Enter to accept options:";
 const BLEND_PICK: &str = "Select curve to blend:";
+/// The three picks of BlendCrv's `SubCrv`, asked as Intersect's.
+const PART_PICKS: [&str; 3] = [
+    "Select curve to temporarily shorten:",
+    "Start of curve:",
+    "End of curve:",
+];
 const TWEEN_SAMPLE: &str = "SampleNumber";
 
 pub fn descriptor(kind: Kind) -> Descriptor {
@@ -297,10 +319,10 @@ pub fn descriptor(kind: Kind) -> Descriptor {
                         toggle("Trim", false),
                         toggle("Join", false),
                         enumerated("BlendStart", &["CurveEnd", "PickPoint"], "CurveEnd"),
-                        mode("Edges"),
+                        toggle("Edges", false),
                         mode("Point"),
                         mode("SubCrv"),
-                        mode("ShowCurvature"),
+                        toggle("ShowCurvature", false),
                     ],
                     0,
                     false,
@@ -329,6 +351,10 @@ pub struct Session {
     flip: bool,
     /// BlendCrv `Point` mode (`self._point_mode`).
     point_mode: bool,
+    /// BlendCrv `SubCrv`: the picks so far (the curve, then the start).
+    part: Option<Vec<P3>>,
+    /// What each finished BlendCrv pick is on.
+    from: [BlendFrom; 2],
 }
 
 fn yes_no(v: bool) -> &'static str {
@@ -353,7 +379,18 @@ impl Session {
             proto,
             flip: false,
             point_mode: false,
+            part: None,
+            from: Default::default(),
         }
+    }
+
+    /// BlendCrv waits for a surface edge (the host picks and highlights edges).
+    pub fn wants_edge(&self) -> bool {
+        self.kind == Kind::BlendCrv
+            && self.part.is_none()
+            && self.bool_option("Edges")
+            && !(self.point_mode && self.proto.step_index == 1)
+            && self.step_kind() == Some(StepKind::Point)
     }
 
     pub fn name(&self) -> &'static str {
@@ -398,9 +435,17 @@ impl Session {
                 "Delete input objects? <{}> ( No  Yes ):",
                 yes_no(self.bool_option("DeleteInput"))
             ),
+            Kind::BlendCrv if self.part.is_some() && !pending => {
+                let n = self.part.as_ref().map_or(0, Vec::len);
+                self.proto
+                    .prompt_with_base_and_options(Some(PART_PICKS[n]), Some(&[]))
+            }
             Kind::BlendCrv if self.point_mode && self.proto.step_index == 1 && !pending => {
                 self.proto.prompt_with_base(Some("Point to blend to:"))
             }
+            Kind::BlendCrv if self.wants_edge() => self
+                .proto
+                .prompt_with_base(Some("Select surface edge to blend:")),
             Kind::TweenCurves | Kind::TweenSurfaces if !self.sample_shown() => {
                 let options = &self.proto.descriptor().options;
                 let shown: Vec<usize> = (0..options.len())
@@ -468,7 +513,15 @@ impl Session {
                 return self.proto.advance_arg(Arg::Text(raw.to_string()));
             }
         }
+        let before = self.proto.clone();
         let (mut out, event) = self.proto.feed_text_with_option_event(line, ctx);
+        if self.kind == Kind::BlendCrv && self.proto.args.len() > before.args.len() {
+            // A typed point is a pick like a clicked one.
+            if let Some(Arg::Point(p)) = self.proto.args.last().cloned() {
+                self.proto = before;
+                return self.feed_point(p).expect("a point step");
+            }
+        }
         if let Some(event) = event {
             if let Some(m) = self.option_event(event) {
                 out.message = Some(m);
@@ -487,7 +540,17 @@ impl Session {
                 // OURS (Python): Point mode keeps step 0 as the curve pick and makes step
                 // 1 a 3D target point.
                 self.point_mode = true;
+                self.part = None;
                 Some("BlendCrv: Point mode -- pick a point to blend to".into())
+            }
+            (Kind::BlendCrv, OptionEvent::Mode(m)) if m == "SubCrv" => {
+                if self.point_mode && self.proto.step_index == 1 {
+                    return Some(
+                        "BlendCrv: SubCrv takes a curve, and Point asks for a point".into(),
+                    );
+                }
+                self.part = Some(Vec::new());
+                Some("BlendCrv: SubCrv -- the blend goes on from the end of the part".into())
             }
             (Kind::BlendCrv, OptionEvent::Set(o, Value::Bool(true))) if o == "Trim" => {
                 (self.text_option("BlendStart") != "PickPoint")
@@ -521,7 +584,25 @@ impl Session {
 
     /// A located WORLD point (a click or a snapped point) at a point step.
     pub fn feed_point(&mut self, point: P3) -> Option<Step> {
-        self.proto.feed_point(point)
+        if self.kind != Kind::BlendCrv || self.step_kind() != Some(StepKind::Point) {
+            return self.proto.feed_point(point);
+        }
+        let edge = self.wants_edge();
+        let from = match &mut self.part {
+            Some(picks) if picks.len() < 2 => {
+                picks.push(point);
+                return Some(Step::stay(None));
+            }
+            Some(picks) => BlendFrom::Part {
+                start: picks[1],
+                end: point,
+            },
+            None if edge => BlendFrom::Edge,
+            None => BlendFrom::Curve,
+        };
+        let pick = self.part.take().map_or(point, |picks| picks[0]);
+        self.from[self.proto.step_index.min(1)] = from;
+        self.proto.feed_point(pick)
     }
 
     fn names(&self, index: usize) -> Vec<String> {
@@ -578,6 +659,7 @@ impl Session {
                     first: self.point(0)?,
                     second: self.point(1)?,
                     point_mode: self.point_mode,
+                    from: self.from,
                 },
                 cont: [
                     self.text_option("Continuity1"),
@@ -587,6 +669,7 @@ impl Session {
                 trim: self.bool_option("Trim"),
                 join: self.bool_option("Join"),
                 blend_start: self.text_option("BlendStart"),
+                show_curvature: self.bool_option("ShowCurvature"),
             },
         })
     }
@@ -1140,21 +1223,33 @@ pub fn blend(
         })
     };
     let k0 = order(cont[0])?;
-    let raw = |c: &Curve, t: f64, k: usize| -> Result<Vec<f64>, String> {
-        derivatives(c, t, k)
-            .map(|d| d.into_iter().flatten().collect())
-            .ok_or_else(|| "the curve cannot be evaluated".to_string())
+    let raw = |c: &Curve, t: f64, k: usize| {
+        derivatives(c, t, k).ok_or_else(|| "the curve cannot be evaluated".to_string())
     };
     let (c1, t1, sign1) = first;
     let raw0 = raw(c1, t1, k0)?;
-    let s0 = if flip[0] { -sign1 } else { sign1 };
-    let (raw1, k1, s1) = match second {
-        Some((c2, t2, sign2)) => {
-            let k1 = order(cont[1])?;
-            (raw(c2, t2, k1)?, k1, if flip[1] { -sign2 } else { sign2 })
-        }
-        None => (target.to_vec(), 0, 1.0),
+    let (raw1, s1) = match second {
+        Some((c2, t2, sign2)) => (raw(c2, t2, order(cont[1])?)?, sign2),
+        None => (vec![target], 1.0),
     };
+    let flip = [flip[0], flip[1] && second.is_some()];
+    blend_ends((&raw0, sign1), (&raw1, s1), flip)
+}
+
+/// [`blend`] from the ends themselves: the point and as many derivatives as the
+/// continuity asks, and the sign of the direction the blend runs in.
+pub fn blend_ends(
+    first: (&[P3], f64),
+    second: (&[P3], f64),
+    flip: [bool; 2],
+) -> Result<Vec<P3>, String> {
+    let sign = |s: f64, flip: bool| if flip { -s } else { s };
+    let (raw0, raw1) = (first.0.concat(), second.0.concat());
+    let (k0, k1) = (
+        first.0.len().saturating_sub(1),
+        second.0.len().saturating_sub(1),
+    );
+    let (s0, s1) = (sign(first.1, flip[0]), sign(second.1, flip[1]));
     use narwhal_pure_core::blend_crv as bc;
     let (pts, needed, _, _) = bc::solve_blend_pure(&raw0, &raw1, k0, k1, s0, s1).map_err(|rc| {
         if rc == bc::BLEND_CRV_ERR_DEGENERATE {
@@ -1397,6 +1492,70 @@ mod tests {
             "{}",
             s.prompt()
         );
+    }
+
+    #[test]
+    fn blend_crv_edges_and_sub_crv_say_what_each_pick_is_on() {
+        let start = || {
+            let mut s = Session::new(Kind::BlendCrv, &Sticky::default());
+            s.begin(&ctx());
+            s
+        };
+        let picks = |s: &Session| match s.request() {
+            Some(Request::BlendCrv {
+                picks,
+                show_curvature,
+                ..
+            }) => (picks, show_curvature),
+            r => panic!("{r:?}"),
+        };
+        // An edge, then (Edges typed again) a part of a curve, by typed points.
+        let mut s = start();
+        s.feed_text("ShowCurvature", &ctx());
+        s.feed_text("Edges", &ctx());
+        assert!(s.wants_edge());
+        assert!(
+            s.prompt()
+                .starts_with("Select surface edge to blend ( Continuity1=Curvature"),
+            "{}",
+            s.prompt()
+        );
+        s.feed_text("1,0,0", &ctx());
+        s.feed_text("Edges", &ctx());
+        assert!(!s.wants_edge());
+        assert_eq!(
+            s.feed_text("SubCrv", &ctx()).message.as_deref(),
+            Some("BlendCrv: SubCrv -- the blend goes on from the end of the part")
+        );
+        assert_eq!(s.prompt(), "Select curve to temporarily shorten:");
+        s.feed_text("5,0,0", &ctx());
+        assert_eq!(s.prompt(), "Start of curve:");
+        assert_eq!(s.feed_point([6.0, 0.0, 0.0]).unwrap().next, Next::Continue);
+        assert_eq!(s.prompt(), "End of curve:");
+        assert_eq!(s.feed_text("7,0,0", &ctx()).next, Next::Execute);
+        let (p, graph) = picks(&s);
+        assert!(graph);
+        assert_eq!((p.first, p.second), ([1.0, 0.0, 0.0], [5.0, 0.0, 0.0]));
+        let part = BlendFrom::Part {
+            start: [6.0, 0.0, 0.0],
+            end: [7.0, 0.0, 0.0],
+        };
+        assert_eq!(p.from, [BlendFrom::Edge, part]);
+        // Point asks for a point: no edge, and no part of a curve.
+        let mut s = start();
+        s.feed_text("Edges", &ctx());
+        s.feed_point([1.0, 0.0, 0.0]);
+        s.feed_text("SubCrv", &ctx());
+        s.feed_text("Point", &ctx());
+        assert!(!s.wants_edge() && s.prompt().starts_with("Point to blend to"));
+        assert_eq!(
+            s.feed_text("SubCrv", &ctx()).message.as_deref(),
+            Some("BlendCrv: SubCrv takes a curve, and Point asks for a point")
+        );
+        assert_eq!(s.feed_point([2.0, 2.0, 0.0]).unwrap().next, Next::Execute);
+        let (p, graph) = picks(&s);
+        assert!(p.point_mode && !graph);
+        assert_eq!(p.from, [BlendFrom::Edge, BlendFrom::Curve]);
     }
 
     #[test]

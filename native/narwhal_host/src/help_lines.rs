@@ -22,7 +22,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ArrayLinear", "Linear array of selected objects along a reference vector."),
     ("ArrayPolar", "Polar array of selected objects about the CPlane normal."),
     ("Bend", "Bend objects along a spine into a circular arc of the same length."),
-    ("BlendCrv", "Blend two curve ends with Position/Tangency/Curvature/G3/G4 continuity."),
+    ("BlendCrv", "Blend two curve ends, surface edges (Edges) or parts of curves (SubCrv) with Position/Tangency/Curvature continuity; curves also G3/G4."),
     ("BlendSrf", "Blend two surface edges with an exact NURBS surface (Position, Tangency or Curvature at each edge)."),
     ("Boolean2Objects", "Combine two solids exactly; click (or type Next) to cycle Union, A-B, B-A, Intersection and the inverse intersection, Enter accepts."),
     ("BooleanDifference", "Subtract solids from others. Select what to subtract FROM, press Enter, then what to subtract WITH, press Enter."),

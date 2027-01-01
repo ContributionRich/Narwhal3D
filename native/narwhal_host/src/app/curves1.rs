@@ -39,7 +39,7 @@ mod srf_pt_grid;
 pub(crate) mod mesh_prims;
 // PointsFromUV (#1463): a child module, so it shares this module's running-tool state.
 #[path = "points_uv.rs"]
-mod points_uv;
+pub(super) mod points_uv;
 // DraftAnglePoint (#1900): a child module, as PointsFromUV.
 #[path = "draft_angle_point.rs"]
 mod draft_angle_point;

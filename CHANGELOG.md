@@ -120,6 +120,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **RemoveAllNakedMicroEdges (native host):** removes naked edges shorter than the absolute tolerance from surfaces and polysurfaces in one Undo step; all other edges stay exactly as they are, and an object with nothing to remove is left unchanged.
 - **New commands:** Fullscreen fills the screen with the viewports (Esc returns); DragCopy leaves a copy behind while dragging objects with the Gumball, in the same Undo step as the drag; Balloon adds a numbered balloon leader, numbered in turn through the document.
 - **Radius and Diameter:** `SubCrv` measures only a part of a curve: choose the curve, then the start and the end of the part. The curve itself stays as it is. On a closed curve the part follows the curve's own direction.
+- **BlendCrv:** blends now also start at surface edges and at parts of curves (#44). `Edges` picks a surface edge: the blend leaves it square to the edge and follows the surface in tangent and curvature; typing it again goes back to curves. `SubCrv` picks a curve and the start and end of a part of it, and the blend goes on from that end; the curve is not changed. `ShowCurvature` turns the curvature graph of the result on. An edge shared by two faces, a seam, and G3 or G4 at an edge are refused by name.
 
 ## 0.5.2
 

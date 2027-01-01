@@ -27,6 +27,7 @@ mod ai_panel;
 mod annot;
 mod apply_crv;
 pub(crate) mod auto_cplane;
+mod blend_ends;
 mod boolean2;
 mod cagecmds;
 mod clipboard;
@@ -11574,7 +11575,7 @@ impl App {
                 }
                 None => {}
             }
-        } else if self.curve_pick_wanted() {
+        } else if self.curve_pick_wanted() || self.objc_wants_edge() {
             // Hover feedback for command-driven edge picking: highlight the exact
             // edge under the cursor before it is clicked as a curve.
             let Some((x, y)) = self.cursor else { return };
