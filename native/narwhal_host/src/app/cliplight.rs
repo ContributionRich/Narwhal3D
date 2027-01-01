@@ -21,12 +21,19 @@
 //! DirectionalLight Steps): the target ("a location at which to aim") is picked first,
 //! then the light's location. MEASURED (help: commands/clippingplane): 3Point,
 //! EdgeMidpoint, Vertical and Center draw the rectangle as the Rectangle command's options
-//! do (see `ClipMode`); AroundCurve and CustomDepth are not implemented yet and say so.
+//! do (see `ClipMode`). AroundCurve "Draws a rectangle perpendicular to a curve. Select a
+//! curve and pick the center of the rectangle on the curve"; CustomDepth "Clips objects
+//! beyond the depth point", Depth "The thickness of the visible portion" (saved in
+//! openNURBS ON_ClippingPlane Depth / DepthEnabled).
 //!
 //! OURS (flagged):
 //! * `Viewports=` is not in the help's option list: it takes `All` (the default, not
 //!   measured), `Active` or view names separated by commas.
 //! * A 3Point, EdgeMidpoint or Vertical plane's normal faces the viewer.
+//! * AroundCurve: after the centre, a corner gives the size (the rectangle is centred on
+//!   the curve, framed as Picture AroundCurve with the CPlane Z as up); its normal is the
+//!   curve tangent there, so what lies ahead along the curve is clipped. The depth point
+//!   is typed (`Depth=`), not dragged. CustomDepth and Depth are remembered (off, 1).
 //! * PointLight: a location. Spotlight: the centre of the cone's base, its radius (a point
 //!   or a typed number), then the light's location (the cone's apex). New lights are
 //!   white, on, at full intensity.
@@ -95,31 +102,42 @@ pub(super) fn first_ask(name: &str) -> Ask {
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
     let k = match st.ask {
         Ask::Special(k) => k,
+        Ask::ClipCurve => return "Select a curve".into(),
         _ if name == "SetSpotlightToView" => {
             return "Select a spotlight ( NewSpotlight )".into();
         }
         _ => return "Select a spotlight".into(),
     };
     match (name, k) {
-        ("ClippingPlane", k) => match (s.clip_mode, k) {
-            (ClipMode::Corners, 0) => format!(
+        ("ClippingPlane", k) => {
+            match (s.clip_mode, k) {
+                (ClipMode::Corners, 0) => format!(
                 "First corner of clipping plane ( Viewports={}  3Point  EdgeMidpoint  Vertical  \
-                 Center  AroundCurve  CustomDepth )",
-                s.clip_views.word()
+                 Center  AroundCurve  CustomDepth={}{} )",
+                s.clip_views.word(),
+                if s.clip_depth_on { "Yes" } else { "No" },
+                if s.clip_depth_on {
+                    format!("  Depth={}", narwhal_command_core::text::format_num(s.clip_depth))
+                } else {
+                    String::new()
+                }
             ),
-            (ClipMode::Corners, _) => "Other corner".into(),
-            (ClipMode::Center, 0) => "Center of clipping plane".into(),
-            (ClipMode::Center, _) => "Corner".into(),
-            (ClipMode::ThreePoint, 0) => "Corner 1".into(),
-            (ClipMode::ThreePoint, 1) => "Corner 2".into(),
-            (ClipMode::ThreePoint, _) => "Opposite side".into(),
-            (ClipMode::EdgeMidpoint, 0) => "Midpoint of first edge".into(),
-            (ClipMode::EdgeMidpoint, 1) => "End of first edge".into(),
-            (ClipMode::EdgeMidpoint, _) => "Opposite side".into(),
-            (ClipMode::Vertical, 0) => "Start of edge".into(),
-            (ClipMode::Vertical, 1) => "End of edge".into(),
-            (ClipMode::Vertical, _) => "Height".into(),
-        },
+                (ClipMode::Corners, _) => "Other corner".into(),
+                (ClipMode::Center, 0) => "Center of clipping plane".into(),
+                (ClipMode::Center, _) => "Corner".into(),
+                (ClipMode::ThreePoint, 0) => "Corner 1".into(),
+                (ClipMode::ThreePoint, 1) => "Corner 2".into(),
+                (ClipMode::ThreePoint, _) => "Opposite side".into(),
+                (ClipMode::EdgeMidpoint, 0) => "Midpoint of first edge".into(),
+                (ClipMode::EdgeMidpoint, 1) => "End of first edge".into(),
+                (ClipMode::EdgeMidpoint, _) => "Opposite side".into(),
+                (ClipMode::Vertical, 0) => "Start of edge".into(),
+                (ClipMode::Vertical, 1) => "End of edge".into(),
+                (ClipMode::Vertical, _) => "Height".into(),
+                (ClipMode::AroundCurve, 0) => "Center of clipping plane on the curve".into(),
+                (ClipMode::AroundCurve, _) => "Corner".into(),
+            }
+        }
         ("PointLight", _) => "Light location".into(),
         // MEASURED (help: commands/lights, DirectionalLight Steps): "Pick a location at
         // which to aim the directional light", then "Pick a location for the directional
@@ -167,10 +185,23 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
                     return Ok(true);
                 }
             }
-            for o in ["AroundCurve", "CustomDepth", "Depth"] {
-                if key.eq_ignore_ascii_case(o) {
-                    return Err(format!("ClippingPlane: {o} is not implemented yet"));
-                }
+            if key.eq_ignore_ascii_case("CustomDepth") {
+                s.clip_depth_on = match value {
+                    None => !s.clip_depth_on,
+                    Some(v) if v.eq_ignore_ascii_case("Yes") => true,
+                    Some(v) if v.eq_ignore_ascii_case("No") => false,
+                    Some(_) => return Err("ClippingPlane: CustomDepth is Yes or No".into()),
+                };
+                return Ok(true);
+            }
+            if key.eq_ignore_ascii_case("Depth") {
+                let d = value
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|d| d.is_finite() && *d >= 0.0)
+                    .ok_or("ClippingPlane: Depth is a distance of 0 or more")?;
+                s.clip_depth = d;
+                s.clip_depth_on = true;
+                return Ok(true);
             }
             Ok(false)
         }
@@ -234,6 +265,8 @@ pub(super) fn rectangle(a: P3, b: P3, cplane: [P3; 4]) -> Option<ClippingPlane> 
         extents: [u.min(0.0), u.max(0.0), v.min(0.0), v.max(0.0)],
         enabled: true,
         viewports: Vec::new(),
+        depth_enabled: false,
+        depth: 0.0,
     })
 }
 
@@ -251,13 +284,15 @@ pub(super) enum ClipMode {
     ThreePoint,
     EdgeMidpoint,
     Vertical,
+    /// A curve, the centre on it, then a corner (see the module notes).
+    AroundCurve,
 }
 
 impl ClipMode {
     /// The picks the mode takes.
     fn picks(self) -> usize {
         match self {
-            ClipMode::Corners | ClipMode::Center => 2,
+            ClipMode::Corners | ClipMode::Center | ClipMode::AroundCurve => 2,
             _ => 3,
         }
     }
@@ -294,6 +329,27 @@ fn three_point(a: P3, b: P3, s: P3, forward: P3) -> Option<ClippingPlane> {
         extents: [0.0, l, v[0], v[1]],
         enabled: true,
         viewports: Vec::new(),
+        depth_enabled: false,
+        depth: 0.0,
+    })
+}
+
+/// AroundCurve: the rectangle centred at `c`, perpendicular to `tangent` (its normal),
+/// sized by `corner` taken into that plane (see the module notes, OURS).
+fn around_curve(c: P3, tangent: P3, corner: P3, up: P3) -> Option<ClippingPlane> {
+    let [x, y, z] = narwhal_pure_core::picture_frame::perpendicular_curve_basis(tangent, up)?;
+    let d = sub(corner, c);
+    let (u, v) = (dot(d, x).abs(), dot(d, y).abs());
+    if u < 1e-12 || v < 1e-12 {
+        return None;
+    }
+    Some(ClippingPlane {
+        plane: [c, x, y, z],
+        extents: [-u, u, -v, v],
+        enabled: true,
+        viewports: Vec::new(),
+        depth_enabled: false,
+        depth: 0.0,
     })
 }
 
@@ -335,6 +391,8 @@ pub(super) fn mode_rectangle(
             let s = [0, 1, 2].map(|i| b[i] + cz[i] * hgt);
             three_point(p[0], b, s, forward)
         }
+        // The centre (on the curve) and a corner; `p[2]` is the curve tangent there.
+        ClipMode::AroundCurve => around_curve(p[0], p[2], p[1], cz),
     }
 }
 
@@ -530,6 +588,66 @@ impl App {
         self.special_done("DisableClippingPlane", made, &msg)
     }
 
+    /// A clipping plane Properties row clicked: `Flip Direction` swaps the clipped side
+    /// of every selected plane (help: "Swaps the clipped and unclipped directions"),
+    /// `Custom Depth` turns custom depth on or off; one Undo step.
+    pub(super) fn edit_selected_clips(&mut self, what: &'static str) -> Changed {
+        let ids = self.selected_ids();
+        let names = self.selection_names();
+        let Some(a) = self.history.authority.as_ref() else {
+            return Changed::default();
+        };
+        let clips: Vec<(hd::Id, ClippingPlane)> = ids
+            .iter()
+            .filter_map(|id| a.doc.clipping_plane(*id).map(|c| (*id, c)))
+            .collect();
+        if clips.is_empty() {
+            self.hud
+                .cmd
+                .message("Properties: no clipping plane selected");
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let flip = what == "Flip Direction";
+        let on = !clips.iter().any(|(_, c)| c.depth_enabled);
+        let n = clips.len();
+        let made = self.special_commit(what, |t, _| {
+            for (id, mut c) in clips {
+                if flip {
+                    // The y axis and normal reversed: the same rectangle, the other side.
+                    let [o, x, y, z] = c.plane;
+                    c.plane = [o, x, y.map(|v| -v), z.map(|v| -v)];
+                    let [x0, x1, y0, y1] = c.extents;
+                    c.extents = [x0, x1, -y1, -y0];
+                } else {
+                    c.depth_enabled = on;
+                }
+                let o = t
+                    .document()
+                    .object_with_clipping_plane(id, &c)
+                    .map_err(|e| e.message().to_string())?;
+                t.replace_object(o).map_err(|e| e.message().to_string())?;
+            }
+            Ok(n)
+        });
+        let s = if n == 1 { "" } else { "s" };
+        let done = made
+            .map(|n| match (flip, on) {
+                (true, _) => format!("Properties: flipped {n} clipping plane{s}"),
+                (false, true) => format!("Properties: custom depth on for {n} clipping plane{s}"),
+                (false, false) => {
+                    format!("Properties: custom depth off for {n} clipping plane{s}")
+                }
+            })
+            .map_err(|e| format!("Properties: {e}"));
+        let c = self.after_layer_edit(Ok(done.unwrap_or_else(|e| e)));
+        self.select_names(&names);
+        self.sync();
+        c
+    }
+
     /// The viewport ids ClippingPlane's `Viewports=` names.
     fn clip_view_ids(&self, views: &Views) -> Result<Vec<hd::Id>, String> {
         let ids = |k: usize| hd::Id(crate::special::view_id(k));
@@ -552,9 +670,34 @@ impl App {
         })
     }
 
+    /// ClippingPlane AroundCurve: the curve picked (or named).
+    pub(super) fn cliplight_curve(&mut self, id: String) -> Changed {
+        let Some(o) = self.scene.doc.objects.iter().find(|o| o.id_string() == id) else {
+            return Changed::default();
+        };
+        let label = self.label_of(hd::Id(o.id));
+        let crate::document::Geometry::Curve(c) = &o.geometry else {
+            return self.step_say(format!("ClippingPlane: '{label}' is not a curve"));
+        };
+        let c = c.clone();
+        self.scene.selected.clear();
+        let st = self.special_state().expect("running").1;
+        st.clip_curve = Some(c);
+        st.ask = Ask::Special(0);
+        self.step_say(String::new())
+    }
+
     /// A number typed at a step (Spotlight's radius); `None`: not handled here.
     pub(super) fn cliplight_input(&mut self, word: &str) -> Option<Changed> {
         let (name, st) = self.special_state()?;
+        if name == "ClippingPlane"
+            && st.ask == Ask::Special(0)
+            && word.trim().eq_ignore_ascii_case("AroundCurve")
+        {
+            st.ask = Ask::ClipCurve;
+            self.shapec_sticky.step.clip_mode = ClipMode::AroundCurve;
+            return Some(self.step_say(String::new()));
+        }
         if name == "Spotlight" && st.ask == Ask::Special(1) {
             if let Ok(r) = word.trim().parse::<f64>() {
                 if !(r.is_finite() && r > 0.0) {
@@ -575,9 +718,28 @@ impl App {
         let forward = self.scene.camera().forward();
         let mode = self.shapec_sticky.step.clip_mode;
         let (name, st) = self.special_state().expect("running");
+        if name == "ClippingPlane" && mode == ClipMode::AroundCurve && st.points.is_empty() {
+            // The centre: the curve's exact closest point, and its tangent there.
+            let Some(curve) = st.clip_curve.clone() else {
+                return self.step_say(String::new());
+            };
+            return match super::picture::around_point(&curve, p) {
+                Ok((at, tangent)) => {
+                    let st = self.special_state().expect("running").1;
+                    st.points.push(at);
+                    st.clip_tangent = tangent;
+                    st.ask = Ask::Special(1);
+                    self.step_say(String::new())
+                }
+                Err(e) => self.step_say(format!("ClippingPlane: {e}")),
+            };
+        }
         st.points.push(p);
         let k = st.points.len();
-        let pts = st.points.clone();
+        let mut pts = st.points.clone();
+        if mode == ClipMode::AroundCurve {
+            pts.push(st.clip_tangent);
+        }
         match (name, k) {
             ("ClippingPlane", k) if k == mode.picks() => {
                 let Some(mut c) = mode_rectangle(mode, &pts, cplane, forward) else {
@@ -587,6 +749,8 @@ impl App {
                         "ClippingPlane: those points make no rectangle; pick another".into(),
                     );
                 };
+                c.depth_enabled = self.shapec_sticky.step.clip_depth_on;
+                c.depth = self.shapec_sticky.step.clip_depth;
                 let views = self.shapec_sticky.step.clip_views.clone();
                 c.viewports = match self.clip_view_ids(&views) {
                     Ok(v) => v,
@@ -803,13 +967,57 @@ mod tests {
         assert!(crate::special::view_clips(&a.scene.doc, (k + 1) % 4).is_empty());
         typed(&mut a, "Undo\n");
         assert!(doc(&a).clipping_planes().is_empty());
-        // Esc adds nothing; an unimplemented option says so.
+        // Esc adds nothing.
         typed(&mut a, "ClippingPlane\n0,0,0\n\n");
         assert!(doc(&a).clipping_planes().is_empty());
-        typed(&mut a, "ClippingPlane\nAroundCurve\n\n");
-        assert!(said(&a, "AroundCurve is not implemented yet"));
-        typed(&mut a, "ClippingPlane\nCustomDepth\n\n");
-        assert!(said(&a, "CustomDepth is not implemented yet"));
+    }
+
+    /// AroundCurve: the centre snaps onto the curve, the rectangle stands perpendicular to
+    /// its tangent, sized by the corner; one Undo step.
+    #[test]
+    fn clipping_plane_around_curve() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let line = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "ClippingPlane\nAroundCurve\n");
+        assert!(said(&a, "Select a curve"), "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, &format!("{line}\n4,1,0\n4,2,3\n"));
+        let planes = doc(&a).clipping_planes();
+        assert_eq!(planes.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let c = &planes[0].1;
+        assert!(close(c.plane[0], [4.0, 0.0, 0.0]), "{c:?}");
+        assert!(close(c.plane[3], [1.0, 0.0, 0.0]), "{c:?}");
+        assert!((c.extents[1] - c.extents[0]) * (c.extents[3] - c.extents[2]) > 23.99);
+        assert!(c.clips([5.0, 0.0, 0.0]) && !c.clips([3.0, 0.0, 0.0]));
+        typed(&mut a, "Undo\n");
+        assert!(doc(&a).clipping_planes().is_empty());
+    }
+
+    /// CustomDepth and Depth= are saved on the plane and clip beyond the depth in the
+    /// views it clips; both are remembered for the next run.
+    #[test]
+    fn clipping_plane_custom_depth() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "ClippingPlane\nViewports=Perspective\nDepth=2.5\n-5,-5,0\n5,5,0\n",
+        );
+        let c = doc(&a).clipping_planes()[0].1.clone();
+        assert!(c.depth_enabled && (c.depth - 2.5).abs() < 1e-12, "{c:?}");
+        let k = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap();
+        assert_eq!(crate::special::view_clips(&a.scene.doc, k).len(), 2);
+        typed(&mut a, "ClippingPlane\n");
+        let p = a.prompt();
+        assert!(p.contains("CustomDepth=Yes  Depth=2.5"), "{p}");
+        typed(&mut a, "CustomDepth\n0,0,1\n1,1,1\n");
+        assert!(!doc(&a).clipping_planes()[1].1.depth_enabled);
+        typed(&mut a, "ClippingPlane\nDepth=-1\n");
+        assert!(said(&a, "Depth is a distance of 0 or more"));
     }
 
     /// The four drawing options, each through the command line in the Perspective view

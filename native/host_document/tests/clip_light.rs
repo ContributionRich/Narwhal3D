@@ -19,6 +19,9 @@ fn plane() -> ClippingPlane {
         extents: [-4.0, 5.0, -2.0, 3.0],
         enabled: true,
         viewports: vec![Id([7; 16]), Id([9; 16])],
+        // Custom depth is kept through save and reopen (ON_ClippingPlane Depth).
+        depth_enabled: true,
+        depth: 2.5,
     }
 }
 
@@ -48,6 +51,7 @@ fn same_plane(a: &ClippingPlane, b: &ClippingPlane) {
     assert!(close(&a.extents, &b.extents), "{a:?} vs {b:?}");
     assert_eq!(a.enabled, b.enabled);
     assert_eq!(a.viewports, b.viewports);
+    assert_eq!((a.depth_enabled, a.depth), (b.depth_enabled, b.depth));
 }
 
 fn same_light(a: &Light, b: &Light) {
@@ -200,4 +204,28 @@ fn what_names_them() {
     assert_eq!(doc.what(c).unwrap().type_name, "clipping plane");
     assert_eq!(doc.what(s).unwrap().type_name, "spot light");
     assert_eq!(doc.what(p).unwrap().type_name, "point light");
+}
+
+/// Custom depth keeps only a slab `depth` thick behind the plane visible: the plane's own
+/// side and everything beyond the depth are clipped (help: commands/clippingplane).
+#[test]
+fn custom_depth_clips_beyond_the_depth() {
+    let mut c = plane(); // normal -y through y = 2, depth 2.5
+    let clipped = |c: &ClippingPlane, y: f64| {
+        c.equations()
+            .iter()
+            .any(|e| e[0] * 1.0 + e[1] * y + e[2] * 3.0 + e[3] > 0.0)
+    };
+    assert!(clipped(&c, 1.0), "the normal side is clipped");
+    assert!(
+        !clipped(&c, 3.0) && !clipped(&c, 4.4),
+        "inside the slab stays"
+    );
+    assert!(clipped(&c, 4.6), "beyond the depth is clipped");
+    c.depth_enabled = false;
+    assert_eq!(c.equations().len(), 1);
+    assert!(
+        !clipped(&c, 40.0),
+        "no custom depth: all of the far side stays"
+    );
 }

@@ -77,6 +77,8 @@ pub(super) enum Ask {
     /// `cliplight`: its point steps, numbered, and a spotlight pick.
     Special(u8),
     Light,
+    /// ClippingPlane AroundCurve: the curve.
+    ClipCurve,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +102,9 @@ pub(super) struct State {
     layers: Vec<Option<hd::Id>>,
     /// FilletSrfCrv: where the surface was picked.
     near: Option<P3>,
+    /// ClippingPlane AroundCurve: the curve, then the tangent at the picked centre.
+    pub(super) clip_curve: Option<crate::document::NurbsCurve>,
+    pub(super) clip_tangent: P3,
 }
 
 impl Default for State {
@@ -121,6 +126,8 @@ impl Default for State {
             face: None,
             layers: Vec::new(),
             near: None,
+            clip_curve: None,
+            clip_tangent: [0.0; 3],
         }
     }
 }
@@ -140,6 +147,9 @@ pub(super) struct Sticky {
     pub(super) clip_views: super::cliplight::Views,
     /// ClippingPlane 3Point, EdgeMidpoint, Vertical or Center (one run).
     pub(super) clip_mode: super::cliplight::ClipMode,
+    /// ClippingPlane CustomDepth and Depth (sticky between runs; OURS).
+    pub(super) clip_depth_on: bool,
+    pub(super) clip_depth: f64,
     pub(super) new_spot: bool,
     count_u: usize,
     count_v: usize,
@@ -190,6 +200,9 @@ impl Default for Sticky {
             ball: Default::default(),
             clip_views: Default::default(),
             clip_mode: Default::default(),
+            // OURS: custom depth starts off, 1 unit thick.
+            clip_depth_on: false,
+            clip_depth: 1.0,
             new_spot: false,
         }
     }
@@ -351,15 +364,19 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         ),
         Ask::From => format!("Point to move from {}", move_opts()),
         Ask::To => format!("Point to move to {}", move_opts()),
-        Ask::Special(_) | Ask::Light => String::new(),
+        Ask::Special(_) | Ask::Light | Ask::ClipCurve => String::new(),
     }
 }
 
 pub(super) fn kind(ask: &Ask) -> StepKind {
     match ask {
-        Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face | Ask::Light => {
-            StepKind::Objects
-        }
+        Ask::Surface
+        | Ask::Curve
+        | Ask::Second
+        | Ask::EdgeSrf
+        | Ask::Face
+        | Ask::Light
+        | Ask::ClipCurve => StepKind::Objects,
         Ask::CountU | Ask::CountV => StepKind::Number,
         Ask::Preview => StepKind::Name,
         _ => StepKind::Point,
@@ -656,7 +673,13 @@ impl App {
                     None => format!("{name}: no point to undo"),
                 })
             }
-            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Face | Ask::Light => {
+            Ask::Surface
+            | Ask::Curve
+            | Ask::Second
+            | Ask::EdgeSrf
+            | Ask::Face
+            | Ask::Light
+            | Ask::ClipCurve => {
                 if word.is_empty() {
                     return self.shapec_end(format!("{name} cancelled"), false);
                 }
@@ -707,7 +730,12 @@ impl App {
             return Changed::default();
         };
         match ask {
-            Ask::Surface | Ask::Curve | Ask::Second | Ask::EdgeSrf | Ask::Light => {
+            Ask::Surface
+            | Ask::Curve
+            | Ask::Second
+            | Ask::EdgeSrf
+            | Ask::Light
+            | Ask::ClipCurve => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
                 };
@@ -757,6 +785,9 @@ impl App {
         let ask = st.ask.clone();
         if ask == Ask::Light {
             return self.cliplight_light(id);
+        }
+        if ask == Ask::ClipCurve {
+            return self.cliplight_curve(id);
         }
         if ask == Ask::EdgeSrf {
             return self.orient_edge_surface(id, near);

@@ -334,7 +334,7 @@ fn picture_corners(corner: P3, x: P3, y: P3) -> [P3; 4] {
 
 /// `PictureCmd._around_curve_point_and_tangent`: the exact closest point of `c` to
 /// `pick` and the curve's tangent there, or today's refusal text.
-fn around_point(c: &crate::document::NurbsCurve, pick: P3) -> Result<(P3, P3), String> {
+pub(super) fn around_point(c: &crate::document::NurbsCurve, pick: P3) -> Result<(P3, P3), String> {
     use narwhal_pure_core::nearest;
     let bad = || "cannot evaluate point on curve (the curve cannot be evaluated)".to_string();
     let n = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).ok_or_else(bad)?;

@@ -18,7 +18,7 @@
 //! ray hit of a click); the surface preview is drawn as isocurves.
 //!
 //! Exact NURBS edit, never a refit: `Continuity1`/`Continuity2` (each end's own
-//! `Position|Tangency|Curvature`; typed `Continuity` sets both) keep the
+//! `Position|Tangency|Curvature`; a bare `Continuity` is not an option) keep the
 //! first 1, 2 or 3 control points at that end where they are (with the knots unchanged
 //! that keeps the end point, end derivative and end second derivative exactly), and the
 //! first free control point `P_k` moves by `(target - C(t)) / R_k(t)` -- `R_k` the curve's
@@ -108,7 +108,9 @@ impl Session {
         self.at.is_some() || self.uv.is_some()
     }
 
-    /// `Continuity1` / `Continuity2`; a typed `Continuity` sets both (OURS, flagged).
+    /// `Continuity1` / `Continuity2` (MEASURED, help EndBulge: "the continuity for each
+    /// end"). Any other name, such as a bare `Continuity`, is not an option: the command
+    /// line answers `Unknown answer` and keeps the values (as every curve tool does).
     pub(super) fn set(&mut self, opt: &str, value: Option<String>) -> Result<(), String> {
         if opt.eq_ignore_ascii_case("PreserveOtherEnd") {
             self.preserve = match &value {
@@ -125,7 +127,6 @@ impl Session {
         let ends: &[usize] = match opt.to_ascii_lowercase().as_str() {
             "continuity1" => &[0],
             "continuity2" => &[1],
-            "continuity" => &[0, 1],
             _ => return Err(format!("{opt} is not an option here")),
         };
         for &e in ends {
@@ -1127,7 +1128,13 @@ mod tests {
         typed(&mut a, "EndBulge\n");
         let p = a.curve_tool_prompt().unwrap();
         assert!(p.starts_with("Select curve or surface"), "{p}");
-        typed(&mut a, &format!("{name}\nContinuity=Curvature\n"));
+        // The real options (MEASURED, help EndBulge: "the continuity for each end").
+        typed(
+            &mut a,
+            &format!("{name}\nContinuity1=Curvature\nContinuity2=Curvature\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(!t.contains("Unknown answer"), "{t}");
         let p = a.curve_tool_prompt().unwrap();
         assert!(p.starts_with("Point on surface near the edge"), "{p}");
         let on = srf_point(&before, 0.4, 1.1).unwrap();
@@ -1173,7 +1180,15 @@ mod tests {
         let (mut a, name) = app_with_surface(surface_geometry(wavy()));
         a.scene.active = 0; // Top
         let (before, n) = (srf(&a), undos(&a));
-        typed(&mut a, &format!("EndBulge\nContinuity=Position\n{name}\n"));
+        typed(
+            &mut a,
+            &format!("EndBulge\n{name}\nContinuity1=Position\nContinuity2=Position\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            !t.contains("Unknown answer") && !t.contains("No object named"),
+            "{t}"
+        );
         let on = srf_point(&before, 0.3, 1.0).unwrap();
         let cam = a.scene.views[0].camera;
         let (x0, y0) = crate::snap::project(&cam, on).unwrap();
@@ -1193,6 +1208,8 @@ mod tests {
         typed(&mut a, "\n");
         assert_eq!(undos(&a), n + 1);
         assert_eq!(srf(&a).cvs[..4 * 5], before.cvs[..4 * 5]);
+        // Position keeps only the edge row: the next row moves (Curvature would keep it).
+        assert_ne!(srf(&a).cvs[4 * 5..4 * 10], before.cvs[4 * 5..4 * 10]);
         assert_ne!(srf(&a), before);
     }
 
@@ -1271,6 +1288,22 @@ mod tests {
             "only row 1's middle control point: {}",
             said(&a)
         );
+    }
+
+    /// A bare `Continuity` is not an EndBulge option: the answer is reported as unknown and
+    /// neither end changes (OURS: the curve tools' `Unknown answer`).
+    #[test]
+    fn a_bare_continuity_is_an_unknown_answer() {
+        let (mut a, name) = app_with_surface(surface_geometry(wavy()));
+        typed(&mut a, &format!("EndBulge\n{name}\nContinuity1=Tangency\n"));
+        typed(&mut a, "Continuity=Position\n");
+        assert!(
+            said(&a).contains("Unknown answer \"Continuity=Position\""),
+            "{}",
+            said(&a)
+        );
+        let opts = a.crv_tool.as_ref().unwrap().end_bulge.options().join(" ");
+        assert_eq!(opts, "Continuity1=Tangency Continuity2=Curvature");
     }
 
     /// Polysurfaces, trimmed surfaces and too-small surfaces are refused by name.
