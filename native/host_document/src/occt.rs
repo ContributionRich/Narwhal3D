@@ -916,6 +916,7 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             13 => "that edge cannot be unjoined: pick an edge shared by two faces (a naked edge, a seam, or an edge whose unjoining would cut a face loose is refused)",
             10 => "there are no edges to merge (only edges that continue each other exactly on the same faces merge)",
             5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
+            14 => "its trims cannot be carried onto the rebuilt surface (a closed surface, a changed domain, or trims that would not bound a valid face)",
             11 | 12 => "that face already has the natural boundary of its surface (or cannot be rebuilt on it)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
         }));

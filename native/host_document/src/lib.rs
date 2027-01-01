@@ -2370,6 +2370,24 @@ impl Document {
         self.with_new_shape(source, ffi::build_surface_grid(&plan)?.into())
     }
 
+    /// RebuildUV ReTrim=Yes: object `id`, ONE trimmed face (a trimmed surface, or a
+    /// single-face master), with `surface` (same domain) in place of its surface and its
+    /// trim loops kept in (u, v) (geometry_core face edit op 14): the edges lie on the new
+    /// surface. The result is an exact master; give it to [`Self::place_replacement`] or
+    /// place it as a new object. Refused by name when the face's trims cannot be carried.
+    pub fn retrimmed_surface(
+        &self,
+        id: Id,
+        surface: &display::NurbsSurface,
+    ) -> Result<PreparedObject> {
+        let shape = self.exact_shape_of(id)?;
+        let fresh = build::brep_from_surface(&surface_archive(surface)?)?;
+        let fresh = occt::exact_shape_from_nhf2(&ffi::nhf_topology(&fresh)?, self.units().1)?;
+        let both = occt::compound(&[&shape[..], &fresh[..]])?;
+        let out = occt::face_edit(&both, 14, &[0, 1], 0.0, occt::DEFAULT_BINTOOLS_FORMAT)?;
+        Self::prepare_master_object(Master::measure(out.into())?, None)
+    }
+
     /// Object `id`, a single untrimmed surface, with a NURBS surface of another shape or
     /// knots (`RemoveKnot`) in its place, stored as given. The object keeps its id and
     /// attributes, a brep stays a brep on the same side, a master is measured again from the
@@ -3335,6 +3353,15 @@ pub mod build {
     }
     /// The same with face and vertex normals computed from the faces and stored. Additive
     /// (narwhal_host MeshPolyline and MeshTorus).
+    /// The mesh archive `mesh` with one vertex colour per vertex (`rgb`, vertex order).
+    pub fn mesh_with_vertex_colors(mesh: &[u8], rgb: &[[u8; 3]]) -> Result<Arc<[u8]>> {
+        Ok(ffi::mesh_set_colors(mesh, rgb)?.into())
+    }
+    /// The vertex colours of the mesh archive `mesh` (none: empty).
+    pub fn mesh_vertex_colors(mesh: &[u8]) -> Result<Vec<[u8; 3]>> {
+        let b = ffi::mesh_colors(mesh)?;
+        Ok(b.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+    }
     pub fn mesh_with_vertex_normals(
         vertices: &[[f64; 3]],
         faces: &[[u32; 4]],

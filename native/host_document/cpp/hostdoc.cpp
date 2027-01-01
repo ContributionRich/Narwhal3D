@@ -1379,6 +1379,40 @@ uint8_t* nhd_mesh_rebuild_normals_v1(const uint8_t* bytes, size_t n, size_t* siz
     return r;
 }
 
+// Heightfield vertex colours: `rgb` (3 bytes per vertex, vertex order) as the mesh's m_C.
+uint8_t* nhd_mesh_set_colors_v1(const uint8_t* bytes, size_t n, const uint8_t* rgb, size_t count,
+                                size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (count != static_cast<size_t>(m->VertexCount()))
+            throw std::runtime_error("one colour per vertex");
+        m->m_C.Destroy();
+        m->m_C.Reserve(static_cast<int>(count));
+        for (size_t i = 0; i < count; ++i)
+            m->m_C.Append(ON_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2]));
+        m->DestroyRuntimeCache();
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
+// The mesh's vertex colours (m_C), 3 bytes each; empty when it has none.
+uint8_t* nhd_mesh_colors_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        Bytes out;
+        for (int i = 0; i < m->m_C.Count(); ++i) {
+            out.push_back(static_cast<uint8_t>(m->m_C[i].Red()));
+            out.push_back(static_cast<uint8_t>(m->m_C[i].Green()));
+            out.push_back(static_cast<uint8_t>(m->m_C[i].Blue()));
+        }
+        r = give(out, size);
+    });
+    return r;
+}
+
 // RebuildMesh (#1591): the texture coordinates (m_T, m_TC and the deprecated tag; kept when
 // bit 0 of `keep`), vertex colours (m_C; kept when bit 1), surface parameters (m_S) and
 // principal curvatures (m_K) removed, then face and vertex normals computed again from the

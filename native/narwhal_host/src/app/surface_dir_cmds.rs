@@ -14,7 +14,7 @@
 //! and the direction point instead (B38.14, MEASURED). Heightfield with no typed corner
 //! chooses the image and picks the two corners on the CPlane (B38.15, MEASURED); Output=Mesh
 //! makes a quad mesh with its vertices at the samples, and a surface takes at most 10000
-//! samples (MEASURED); Interpolate, texture and vertex colours are not implemented yet. Trimmed surfaces, polysurfaces, solids, curves and meshes refuse the
+//! samples (MEASURED); Output=Interpolate passes the surface through the samples and VertexColors=Yes colours the mesh's vertices from the image (B38.15, MEASURED; typed names OURS); the image as a texture is not implemented yet. Trimmed surfaces, polysurfaces, solids, curves and meshes refuse the
 //! whole run by name and nothing changes.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsSurface};
@@ -31,6 +31,33 @@ fn to_srf(s: &NurbsSurface) -> Srf {
         cvs: s.cvs.clone(),
         rational: s.rational,
     }
+}
+
+/// RebuildUV's rebuild of `s` in the chosen directions, with its largest deviation.
+fn rebuilt(o: &Opts, s: &Srf) -> Result<(Srf, f64), String> {
+    let mut cur = s.clone();
+    let mut worst: f64 = 0.0;
+    for &d in &o.dirs {
+        let n = o.point_count.unwrap_or(cur.count[d]);
+        // MEASURED (rebuild.htm#RebuildUV): "to degree 3". DERIVED: fewer
+        // points than 4 take the highest degree they allow.
+        let p = o.degree.unwrap_or(3.min(n.saturating_sub(1)).max(1));
+        let (r, dev) = sd::rebuild_one_direction(&cur, d, n, p)?;
+        worst = worst.max(dev);
+        cur = r;
+    }
+    Ok((cur, worst))
+}
+
+fn rebuilt_line(label: &str, cur: &Srf, worst: f64) -> String {
+    format!(
+        "RebuildUV: {label}: {} x {} control points, degree {} x {}; largest deviation {}",
+        cur.count[0],
+        cur.count[1],
+        cur.order[0] - 1,
+        cur.order[1] - 1,
+        g(worst)
+    )
 }
 
 fn from_srf(s: Srf) -> NurbsSurface {
@@ -185,6 +212,11 @@ pub(super) struct HeightOpts {
     mesh: bool,
     /// A corner was typed: the surface is made at once, with no picks.
     typed_corner: bool,
+    /// Output=Interpolate (MEASURED "Interpolate surface through samples": the surface
+    /// passes through each sample; the typed name is OURS).
+    interpolate: bool,
+    /// VertexColors=Yes (MEASURED "Create vertex colors (mesh only)"; the typed name OURS).
+    colors: bool,
 }
 
 fn triple(v: &str, what: &str) -> Result<[f64; 3], String> {
@@ -213,6 +245,8 @@ fn parse_height(words: &[&str]) -> Result<HeightOpts, String> {
         points: false,
         mesh: false,
         typed_corner: false,
+        interpolate: false,
+        colors: false,
     };
     let mut path = Vec::new();
     for w in words {
@@ -243,16 +277,23 @@ fn parse_height(words: &[&str]) -> Result<HeightOpts, String> {
                     _ => return Err("SamplePoints is U,V, each at least 2".into()),
                 }
             }
-            "output" => match v.to_ascii_lowercase().as_str() {
-                "controlpoints" => (o.points, o.mesh) = (false, false),
-                "points" => (o.points, o.mesh) = (true, false),
-                "mesh" => (o.points, o.mesh) = (false, true),
-                _ => return Err("Output is ControlPoints, Points or Mesh".into()),
-            },
+            "output" => {
+                (o.points, o.mesh, o.interpolate) = match v.to_ascii_lowercase().as_str() {
+                    "controlpoints" => (false, false, false),
+                    "points" => (true, false, false),
+                    "mesh" => (false, true, false),
+                    "interpolate" => (false, false, true),
+                    _ => return Err("Output is ControlPoints, Interpolate, Points or Mesh".into()),
+                }
+            }
+            "vertexcolors" => o.colors = yes_no(v).map_err(|e| format!("VertexColors {e}"))?,
             _ => return Err(format!("\"{w}\" is not an option")),
         }
     }
     o.path = path.join(" ").trim_matches('"').to_string();
+    if o.colors && !o.mesh {
+        return Err("VertexColors=Yes is for Output=Mesh only".into());
+    }
     // MEASURED (heightfield.htm): "Sample count is ___ of 10000 (surface only)".
     let count = o.samples[0] * o.samples[1];
     if !o.mesh && !o.points && count > SURFACE_SAMPLES {
@@ -342,11 +383,17 @@ impl App {
                         .map(move |j| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)])
                 })
                 .collect();
-            let (archive, shown) = super::curves1::mesh_prims::Mesh {
+            let (mut archive, shown) = super::curves1::mesh_prims::Mesh {
                 vertices: pts,
                 faces,
             }
             .stored()?;
+            if o.colors {
+                let (w, h, rgba) = heightfield_image(o)?;
+                let rgb = hf::sample_colors(w as usize, h as usize, &rgba, nu, nv);
+                archive = hd::build::mesh_with_vertex_colors(&archive, &rgb)
+                    .map_err(|e| e.message().trim().to_string())?;
+            }
             if let Some(a) = self.history.authority.as_mut() {
                 a.pending_archives = vec![archive].into();
             }
@@ -361,12 +408,39 @@ impl App {
             ));
         }
         let (pu, pv) = ((nu - 1).min(3), (nv - 1).min(3));
-        let surface = NurbsSurface {
-            order: [pu + 1, pv + 1],
-            count: [nu, nv],
-            knots: [hf::clamped_knots(nu, pu), hf::clamped_knots(nv, pv)],
-            cvs: pts.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
-            rational: false,
+        let surface = if o.interpolate {
+            // interpolate_grid takes point (i, j) at j * nu + i.
+            let rows: Vec<[f64; 3]> = (0..nv)
+                .flat_map(|j| (0..nu).map(move |i| (i, j)))
+                .map(|(i, j)| pts[i * nv + j])
+                .collect();
+            let g = narwhal_pure_core::srf_pt_grid::interpolate_grid(
+                &rows,
+                [nu, nv],
+                [pu, pv],
+                [false; 2],
+            )
+            .map_err(|e| format!("the surface through the samples cannot be made ({e:?})"))?;
+            NurbsSurface {
+                order: [g.degree[0] + 1, g.degree[1] + 1],
+                count: g.count,
+                // openNURBS form: without the first and last knot.
+                knots: g.knots.map(|k| k[1..k.len() - 1].to_vec()),
+                cvs: g
+                    .poles
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                    .collect(),
+                rational: false,
+            }
+        } else {
+            NurbsSurface {
+                order: [pu + 1, pv + 1],
+                count: [nu, nv],
+                knots: [hf::clamped_knots(nu, pu), hf::clamped_knots(nv, pv)],
+                cvs: pts.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+                rational: false,
+            }
         };
         let face = crate::document::Face {
             surface,
@@ -382,8 +456,13 @@ impl App {
         self.add_named("Surface", vec![g], Vec::new())?;
         self.scene.selected.clear();
         Ok(format!(
-            "Heightfield: a {nu} x {nv} control point surface from a {w} x {h} image (sample \
+            "Heightfield: a {nu} x {nv} {} surface from a {w} x {h} image (sample \
              count {} of {SURFACE_SAMPLES})",
+            if o.interpolate {
+                "interpolated"
+            } else {
+                "control point"
+            },
             nu * nv
         ))
     }
@@ -423,6 +502,103 @@ impl App {
         })
     }
 
+    /// RebuildUV ReTrim=Yes (MEASURED rebuild.htm#RebuildUV "Trims the rebuilt surface with
+    /// the original trimming curves"): when the selection holds trimmed surfaces or
+    /// single-face masters, each is rebuilt and keeps its trims in (u, v) on the rebuilt
+    /// surface (OURS: the edges move with the surface, by at most the deviation reported),
+    /// all in ONE Undo record. None: nothing selected is trimmed (the ordinary run).
+    fn rebuild_uv_retrim(&mut self, o: &Opts, ids: &[hd::Id]) -> Option<Result<String, String>> {
+        use hd::display::DisplayGeometry as D;
+        let a = self.history.authority.as_ref()?;
+        let mut trimmed = Vec::new();
+        for id in ids {
+            let untrimmed = match self.geometry_of(*id) {
+                Some(Geometry::Brep { faces, edges }) => {
+                    crate::authority::surface_object(&faces, &edges) || faces.len() != 1
+                }
+                Some(Geometry::Solid(_)) => false,
+                _ => true,
+            };
+            if untrimmed {
+                continue;
+            }
+            match a.doc.display(*id) {
+                Ok(D::Brep { faces, .. }) if faces.len() == 1 => {
+                    trimmed.push((*id, faces[0].surface.clone()))
+                }
+                _ => {}
+            }
+        }
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some((|| {
+            if trimmed.len() != ids.len() {
+                return Err("select the trimmed surfaces on their own -- rebuilding trimmed                      and untrimmed surfaces in one ReTrim=Yes run is not implemented yet"
+                    .into());
+            }
+            let mut lines = Vec::new();
+            let mut new = Vec::new();
+            for (id, surface) in &trimmed {
+                let label = self.label_of(*id);
+                let s = Srf {
+                    order: surface.order,
+                    count: surface.count,
+                    knots: surface.knots.clone(),
+                    cvs: surface.cvs.clone(),
+                    rational: surface.rational,
+                };
+                let (r, worst) = rebuilt(o, &s).map_err(|e| format!("'{label}' {e}"))?;
+                lines.push(rebuilt_line(&label, &r, worst) + "; trims kept");
+                let r = hd::display::NurbsSurface {
+                    order: r.order,
+                    count: r.count,
+                    knots: r.knots,
+                    cvs: r.cvs,
+                    rational: r.rational,
+                };
+                let a = self.history.authority.as_ref().ok_or("no document")?;
+                let p = a
+                    .doc
+                    .retrimmed_surface(*id, &r)
+                    .map_err(|e| format!("'{label}' {}", e.message().trim()))?;
+                new.push((*id, p));
+            }
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let err = |e: hd::Error| e.message().trim().to_string();
+            let current = a.layer()?;
+            let mut placed = Vec::new();
+            for (id, p) in new {
+                placed.push(if o.delete_input {
+                    a.doc.place_replacement(id, p).map_err(err)?
+                } else {
+                    let layer = match (o.current_layer, a.doc.object(id)) {
+                        (false, Some(s)) => s.attributes.layer,
+                        _ => current,
+                    };
+                    a.doc.place_prepared(p, layer).map_err(err)?
+                });
+            }
+            let replace = o.delete_input;
+            a.step("RebuildUV", |t| {
+                for p in placed {
+                    if replace {
+                        t.replace_object(p)?;
+                    } else {
+                        t.add_object(p)?;
+                    }
+                }
+                Ok(())
+            })?;
+            self.history.refresh_all(&mut self.scene.doc)?;
+            self.scene.rebuild();
+            if !replace {
+                self.scene.selected.clear();
+            }
+            Ok(lines.join("\n"))
+        })())
+    }
+
     fn surface_dir_run(&mut self, name: &str, words: &[&str]) -> Result<String, String> {
         let o = parse(name, words)?;
         if name == "FitSrf" && o.tolerance.is_none() {
@@ -447,6 +623,11 @@ impl App {
             .collect();
         if ids.is_empty() {
             return Err("select untrimmed surfaces first".into());
+        }
+        if name == "RebuildUV" && o.retrim {
+            if let Some(r) = self.rebuild_uv_retrim(&o, &ids) {
+                return r;
+            }
         }
         let mut made: Vec<([u8; 16], Geometry)> = Vec::new();
         let mut lines = Vec::new();
@@ -489,25 +670,8 @@ impl App {
             let at = |e: String| format!("'{label}' {e}");
             let new = match name {
                 "RebuildUV" => {
-                    let mut cur = s.clone();
-                    let mut worst: f64 = 0.0;
-                    for &d in &o.dirs {
-                        let n = o.point_count.unwrap_or(cur.count[d]);
-                        // MEASURED (rebuild.htm#RebuildUV): "to degree 3". DERIVED: fewer
-                        // points than 4 take the highest degree they allow.
-                        let p = o.degree.unwrap_or(3.min(n.saturating_sub(1)).max(1));
-                        let (r, dev) = sd::rebuild_one_direction(&cur, d, n, p).map_err(at)?;
-                        worst = worst.max(dev);
-                        cur = r;
-                    }
-                    lines.push(format!(
-                        "RebuildUV: {label}: {} x {} control points, degree {} x {}; largest deviation {}",
-                        cur.count[0],
-                        cur.count[1],
-                        cur.order[0] - 1,
-                        cur.order[1] - 1,
-                        g(worst)
-                    ));
+                    let (cur, worst) = rebuilt(&o, &s).map_err(at)?;
+                    lines.push(rebuilt_line(&label, &cur, worst));
                     if cur == s && !untrim {
                         continue;
                     }
@@ -900,6 +1064,60 @@ mod tests {
             log(&a)
         );
         assert_eq!(undos(&a), n + 2);
+        // B38.15 (MEASURED "Interpolate surface through samples"): the surface passes
+        // through every sample exactly (at the interpolation parameters).
+        typed(
+            &mut a,
+            &format!(
+                "Heightfield {} SamplePoints=4,4 Height=2.5 Corner2=3,3 Output=Interpolate\n",
+                file.display()
+            ),
+        );
+        assert!(said(&a, "4 x 4 interpolated surface"), "{}", log(&a));
+        let k = a.scene.doc.objects.len() - 1;
+        let srf = surface(&a, k);
+        let samples: Vec<[f64; 3]> = s.cvs.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect();
+        assert_ne!(srf, s, "not the control point surface");
+        let rows: Vec<[f64; 3]> = (0..16).map(|k| samples[(k % 4) * 4 + k / 4]).collect();
+        let g = narwhal_pure_core::srf_pt_grid::interpolate_grid(&rows, [4, 4], [3, 3], [false; 2])
+            .unwrap();
+        let on = crate::tess::surface_grid(&srf, &g.params[0], &g.params[1]).unwrap();
+        for i in 0..4 {
+            for j in 0..4 {
+                let (p, q) = (on[i][j], samples[i * 4 + j]);
+                let d = (0..3).map(|c| (p[c] - q[c]).powi(2)).sum::<f64>().sqrt();
+                assert!(d < 1e-9, "sample {i},{j} missed by {d}");
+            }
+        }
+        // MEASURED "Create vertex colors (mesh only)": each vertex takes its sample's colour.
+        typed(
+            &mut a,
+            &format!(
+                "Heightfield {} SamplePoints=4,4 Height=2.5 Corner2=3,3 VertexColors=Yes\n",
+                file.display()
+            ),
+        );
+        assert!(
+            said(&a, "VertexColors=Yes is for Output=Mesh only"),
+            "{}",
+            log(&a)
+        );
+        typed(
+            &mut a,
+            &format!(
+                "Heightfield {} SamplePoints=4,4 Height=2.5 Corner2=3,3 Output=Mesh VertexColors=Yes\n",
+                file.display()
+            ),
+        );
+        let k = a.scene.doc.objects.len() - 1;
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let rgb = hd::build::mesh_vertex_colors(&doc.geometry_archive(id).unwrap()).unwrap();
+        let want: Vec<[u8; 3]> = samples
+            .iter()
+            .map(|p| if p[2] > 1.0 { [255; 3] } else { [0; 3] })
+            .collect();
+        assert_eq!(rgb, want);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1334,5 +1552,75 @@ impl Pick {
     pub(super) fn edge_name(&self) -> Option<&'static str> {
         let (_, e) = self.edge?;
         Edge::ALL.iter().find(|(_, x)| *x == e).map(|(n, _)| *n)
+    }
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod retrim_tests {
+    use super::super::boolean_bg_tests::doc;
+    use super::super::facecmds::tests::with_fixture;
+    use super::super::tests::typed;
+    use super::*;
+    use hd::display::DisplayGeometry as D;
+
+    extern "C" {
+        fn narwhal_geometry_core_surface_properties_v1(
+            input: *const u8,
+            length: usize,
+            epsilon: f64,
+            output: *mut f64,
+        ) -> i32;
+    }
+
+    fn area(a: &App, id: hd::Id) -> f64 {
+        let b = doc(a).object(id).unwrap().master.clone().unwrap().bintools;
+        let mut out = [0.0; 5];
+        let p = out.as_mut_ptr();
+        let s =
+            unsafe { narwhal_geometry_core_surface_properties_v1(b.as_ptr(), b.len(), 1e-9, p) };
+        assert_eq!(s, 0);
+        out[0]
+    }
+
+    fn face(a: &App, id: hd::Id) -> hd::display::Face {
+        match doc(a).display(id).unwrap() {
+            D::Brep { mut faces, .. } if faces.len() == 1 => faces.remove(0),
+            g => panic!("{g:?}"),
+        }
+    }
+
+    /// B38.16 (MEASURED rebuild.htm#RebuildUV ReTrim "Trims the rebuilt surface with the
+    /// original trimming curves"): a single-face master (a bicubic B-spline face with a
+    /// round hole, an exact solid in the document) is rebuilt to 6 points in U and keeps
+    /// its outer boundary and its hole, in ONE Undo record; Undo restores it.
+    #[test]
+    fn rebuild_uv_retrim_keeps_the_hole_of_a_single_face_master() {
+        let (mut a, id) = with_fixture(20, false);
+        let before = face(&a, id);
+        assert_eq!((before.surface.count, before.loops.len()), ([5, 4], 2));
+        let (a0, n) = (area(&a, id), doc(&a).undo_count());
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id == id.0)
+            .unwrap();
+        a.scene.selected = vec![k as u32];
+        typed(&mut a, "RebuildUV PointCount=6\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("6 x 4 control points") && t.contains("trims kept"),
+            "{t}"
+        );
+        assert_eq!(doc(&a).undo_count(), n + 1, "{t}");
+        let after = face(&a, id);
+        assert_eq!(after.surface.count, [6, 4]);
+        assert_eq!(after.loops.len(), 2, "outer boundary and hole kept");
+        let a1 = area(&a, id);
+        // The hole (area about 7) is still out of it; the rebuild moves the rest little.
+        assert!((a1 - a0).abs() < 0.02 * a0, "area {a0} -> {a1}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(face(&a, id).surface, before.surface);
     }
 }

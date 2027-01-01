@@ -63,6 +63,12 @@ pub(super) struct Session {
     srf_work: Option<NurbsSurface>,
     /// The picked place's (u, v) on the surface, once picked.
     uv: Option<[f64; 2]>,
+    /// The area along the edge (MEASURED endbulge.htm "Pick the start of the area on the
+    /// edge to edit, or press Enter to edit entire edge. Pick the end of the area."):
+    /// `Some(picks)` while it is being picked (edge parameters so far), `None` once
+    /// decided; `range` is the decided area (none: the entire edge).
+    area: Option<Vec<f64>>,
+    range: Option<[f64; 2]>,
 }
 
 impl Default for Session {
@@ -77,6 +83,8 @@ impl Default for Session {
             srf: false,
             srf_work: None,
             uv: None,
+            area: None,
+            range: None,
         }
     }
 }
@@ -288,6 +296,7 @@ pub(super) fn srf_end_bulged(
     target: P3,
     keep: usize,
     other: usize,
+    range: Option<[f64; 2]>,
 ) -> Result<NurbsSurface, String> {
     let (dir, end) = srf_edge(s, uv);
     let n = s.count[dir];
@@ -310,11 +319,12 @@ pub(super) fn srf_end_bulged(
         return Err("is closed across that edge; EndBulge needs an open edge".into());
     }
     let row = srf_row(s, dir, if end == 0 { keep } else { n - 1 - keep });
+    let taper = srf_taper(s, 1 - dir, uv[1 - dir], range);
     let from = srf_point(s, uv[0], uv[1]).ok_or("is not a valid surface")?;
-    // sum_j R_j(u, v): how far the place moves when the whole row moves by 1 along x.
+    // sum_j f_j R_j(u, v): how far the place moves when the row moves by f_j along x.
     let mut probe = s.clone();
-    for &k in &row {
-        probe.cvs[4 * k] += probe.cvs[4 * k + 3];
+    for (&k, f) in row.iter().zip(&taper) {
+        probe.cvs[4 * k] += f * probe.cvs[4 * k + 3];
     }
     let r = srf_point(&probe, uv[0], uv[1]).ok_or("is not a valid surface")?[0] - from[0];
     if r.abs() < 1e-9 {
@@ -325,13 +335,45 @@ pub(super) fn srf_end_bulged(
         );
     }
     let mut out = s.clone();
-    for &k in &row {
+    for (&k, f) in row.iter().zip(&taper) {
         let w = out.cvs[4 * k + 3];
         for c in 0..3 {
-            out.cvs[4 * k + c] += w * (target[c] - from[c]) / r;
+            out.cvs[4 * k + c] += f * w * (target[c] - from[c]) / r;
         }
     }
     Ok(out)
+}
+
+/// How much each control point along the edge (direction `along`) moves: 1 everywhere for
+/// the entire edge; for an area `[a, b]` a hat in the control point's Greville abscissa,
+/// 1 at the picked parameter `t` and tapering linearly to zero at each end of the area,
+/// zero outside it (MEASURED endbulge.htm "the effect of the editing will taper off to
+/// zero at each end of the region"; the linear hat in Greville abscissae is OURS). Only
+/// control points move, so the result stays an exact NURBS surface.
+pub(super) fn srf_taper(
+    s: &NurbsSurface,
+    along: usize,
+    t: f64,
+    range: Option<[f64; 2]>,
+) -> Vec<f64> {
+    let n = s.count[along];
+    let Some([a, b]) = range else {
+        return vec![1.0; n];
+    };
+    let p = s.order[along] - 1;
+    let k = &s.knots[along];
+    (0..n)
+        .map(|i| {
+            let g = k[i..i + p].iter().sum::<f64>() / p as f64;
+            if g <= a || g >= b {
+                0.0
+            } else if g <= t {
+                (g - a) / (t - a)
+            } else {
+                (b - g) / (b - t)
+            }
+        })
+        .collect()
 }
 
 /// Isocurves of `s` for the preview (display only), with the two through `through` (the
@@ -403,9 +445,11 @@ impl App {
             return s.wires(self.end_bulge_base(), cursor);
         }
         if let (Some(uv), Some(q), Some((_, base))) = (s.uv, cursor, self.end_bulge_surface()) {
-            if let Ok(e) =
-                srf_end_bulged(&base, uv, q, s.keep(srf_edge(&base, uv).1 == 1), s.preserve)
-            {
+            let keep = s.keep(srf_edge(&base, uv).1 == 1);
+            if let (None, Ok(e)) = (
+                &s.area,
+                srf_end_bulged(&base, uv, q, keep, s.preserve, s.range),
+            ) {
                 return srf_wires(&e, Some(uv));
             }
         }
@@ -448,17 +492,57 @@ impl App {
                 let e = format!("EndBulge: no closest point on '{}'", self.label_of(id));
                 return self.curve_tool_say(e, false);
             };
-            self.crv_tool.as_mut().expect("running").end_bulge.uv = Some([c.u, c.v]);
+            let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
+            s.uv = Some([c.u, c.v]);
+            s.area = Some(Vec::new());
+            s.range = None;
             self.ask_curve_tool();
             return quiet();
         };
+        if let Some(mut picks) = r.end_bulge.area.clone() {
+            // The start or end of the area: the edge parameter of the closest point.
+            let found = narwhal_pure_core::nearest::closest_on_nurbs_surface(
+                srf.order,
+                srf.count,
+                srf.knots.clone(),
+                &srf.cvs,
+                srf.rational,
+                q,
+                1e-9,
+            );
+            let Ok(c) = found else {
+                let e = format!("EndBulge: no closest point on '{}'", self.label_of(id));
+                return self.curve_tool_say(e, false);
+            };
+            let along = 1 - srf_edge(&srf, uv).0;
+            picks.push([c.u, c.v][along]);
+            let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
+            if picks.len() == 2 {
+                let (a, b) = (picks[0].min(picks[1]), picks[0].max(picks[1]));
+                if !(a < uv[along] && uv[along] < b) {
+                    s.area = Some(Vec::new());
+                    return self.curve_tool_say(
+                        "EndBulge: the area must contain the picked place; pick its start again"
+                            .into(),
+                        false,
+                    );
+                }
+                s.range = Some([a, b]);
+                s.area = None;
+            } else {
+                s.area = Some(picks);
+            }
+            self.ask_curve_tool();
+            return quiet();
+        }
         let keep = r.end_bulge.keep(srf_edge(&srf, uv).1 == 1);
         let other = r.end_bulge.preserve;
         let from = srf_point(&srf, uv[0], uv[1]).unwrap_or(q);
         let s = &mut self.crv_tool.as_mut().expect("running").end_bulge;
         s.uv = None;
         s.press = None;
-        match srf_end_bulged(&srf, uv, q, keep, other) {
+        let range = s.range.take();
+        match srf_end_bulged(&srf, uv, q, keep, other, range) {
             Ok(e) => {
                 s.srf_work = Some(e);
                 s.edits += 1;
@@ -489,6 +573,8 @@ impl App {
         if !r.end_bulge.picked() || (x - px).hypot(y - py) <= 3.0 {
             return Some(quiet());
         }
+        // A drag edits the entire edge (OURS: no area is picked mid-drag).
+        r.end_bulge.area = None;
         let Some(s) = self.snapped(x, y) else {
             return Some(quiet());
         };
@@ -520,6 +606,10 @@ impl App {
                 "Point on surface near the edge to edit. Press Enter when done:"
             }
             (true, false) => "Point on curve to edit. Press Enter when done:",
+            (true, true) if r.end_bulge.area.as_ref().is_some_and(Vec::is_empty) => {
+                "Pick the start of the area on the edge to edit, or press Enter to edit entire edge:"
+            }
+            (true, true) if r.end_bulge.area.is_some() => "Pick the end of the area:",
             (true, true) => "New location for the point:",
         }
     }
@@ -616,7 +706,13 @@ impl App {
 
     /// Enter: the session's edits go into the document as ONE Undo step.
     pub(super) fn end_bulge_finish(&mut self) -> Changed {
-        let r = self.crv_tool.as_ref().expect("running");
+        let r = self.crv_tool.as_mut().expect("running");
+        if r.end_bulge.area.as_ref().is_some_and(Vec::is_empty) {
+            // Enter at the area's start: the entire edge (MEASURED).
+            r.end_bulge.area = None;
+            self.ask_curve_tool();
+            return quiet();
+        }
         if r.end_bulge.srf {
             let (Some(id), Some(work)) = (r.first, r.end_bulge.srf_work.clone()) else {
                 return self.curve_tool_end("EndBulge: nothing changed".into(), false);
@@ -971,7 +1067,7 @@ mod tests {
         let uv = [0.4, 1.1];
         let target = [1.0, 2.0, 5.0];
         for keep in 1..=3 {
-            let e = srf_end_bulged(&s, uv, target, keep, 1).unwrap();
+            let e = srf_end_bulged(&s, uv, target, keep, 1, None).unwrap();
             assert!(dist(srf_point(&e, uv[0], uv[1]).unwrap(), target) < 1e-9);
             assert_eq!((&e.knots, e.order, e.count), (&s.knots, s.order, s.count));
             for k in 0..30 {
@@ -987,7 +1083,7 @@ mod tests {
             );
         }
         // The v-end edge: rows across v.
-        let e = srf_end_bulged(&s, [1.5, 1.9], target, 2, 1).unwrap();
+        let e = srf_end_bulged(&s, [1.5, 1.9], target, 2, 1, None).unwrap();
         assert!(dist(srf_point(&e, 1.5, 1.9).unwrap(), target) < 1e-9);
         for i in 0..6 {
             for j in 3..5 {
@@ -996,12 +1092,12 @@ mod tests {
             }
         }
         // Too few rows across the edge is refused by name.
-        let e = srf_end_bulged(&s, [1.5, 1.9], target, 4, 1).unwrap_err();
+        let e = srf_end_bulged(&s, [1.5, 1.9], target, 4, 1, None).unwrap_err();
         assert!(e.contains("too few"), "{e}");
         // B38.27: 5 rows across v; Tangency here and Curvature kept at the other edge
         // need 3 + 3, too many; with PreserveOtherEnd=Tangency (2) it fits.
-        assert!(srf_end_bulged(&s, [1.5, 1.9], target, 2, 3).is_err());
-        assert!(srf_end_bulged(&s, [1.5, 1.9], target, 2, 2).is_ok());
+        assert!(srf_end_bulged(&s, [1.5, 1.9], target, 2, 3, None).is_err());
+        assert!(srf_end_bulged(&s, [1.5, 1.9], target, 2, 2, None).is_ok());
     }
 
     fn app_with_surface(g: Geometry) -> (App, String) {
@@ -1036,6 +1132,9 @@ mod tests {
         assert!(p.starts_with("Point on surface near the edge"), "{p}");
         let on = srf_point(&before, 0.4, 1.1).unwrap();
         typed(&mut a, &format!("{},{},{}\n", on[0], on[1], on[2]));
+        let p = a.curve_tool_prompt().unwrap();
+        assert!(p.starts_with("Pick the start of the area"), "{p}");
+        typed(&mut a, "\n");
         let target = [1.0, 2.0, 5.0];
         let w = a.curve_tool_wires(Some(target));
         let near = w
@@ -1048,7 +1147,10 @@ mod tests {
         typed(&mut a, "1,2,5\n");
         assert!(said(&a).contains("EndBulge: moved by"), "{}", said(&a));
         let on = srf_point(&before, 0.6, 1.0).unwrap();
-        typed(&mut a, &format!("{},{},{}\n2,2,3\n\n", on[0], on[1], on[2]));
+        typed(
+            &mut a,
+            &format!("{},{},{}\n\n2,2,3\n\n", on[0], on[1], on[2]),
+        );
         assert!(
             said(&a).contains("EndBulge: the surface changed (2 edits)"),
             "{}",
@@ -1094,6 +1196,83 @@ mod tests {
         assert_ne!(srf(&a), before);
     }
 
+    /// B38.27 (MEASURED endbulge.htm: the area's effect "will taper off to zero at each
+    /// end of the region"): with an area the edge outside it stays exactly, the change
+    /// tapers, the picked place still lands exactly on the target; without one every
+    /// point of the row moves alike.
+    #[test]
+    fn surface_end_bulge_area_tapers_to_zero() {
+        let s = wavy(); // u-start edge: rows across u, the edge runs along v (0..2)
+        let (uv, target) = ([0.3, 1.0], [0.5, 4.0, 4.0]);
+        let whole = srf_end_bulged(&s, uv, target, 1, 1, None).unwrap();
+        let part = srf_end_bulged(&s, uv, target, 1, 1, Some([0.5, 1.6])).unwrap();
+        for e in [&whole, &part] {
+            assert!(dist(srf_point(e, uv[0], uv[1]).unwrap(), target) < 1e-9);
+        }
+        let moved = |e: &NurbsSurface, j: usize| {
+            let k = 4 * (5 + j); // row 1 (first free), CV j along v
+            dist(
+                e.cvs[k..k + 3].try_into().unwrap(),
+                s.cvs[k..k + 3].try_into().unwrap(),
+            )
+        };
+        let w: Vec<f64> = (0..5).map(|j| moved(&whole, j)).collect();
+        let p: Vec<f64> = (0..5).map(|j| moved(&part, j)).collect();
+        assert!(w.iter().all(|&d| d > 1e-3), "{w:?}");
+        // Greville v: 0, 1/3, 1, 5/3, 2 -- only 1 inside (0.5, 1.6), so only CV 2 moves.
+        assert_eq!(
+            srf_taper(&s, 1, 1.0, Some([0.5, 1.6])),
+            vec![0., 0., 1., 0., 0.]
+        );
+        assert!(
+            p[2] > 1e-3 && [0, 1, 3, 4].iter().all(|&j| p[j] == 0.0),
+            "{p:?}"
+        );
+        // Outside the area the surface is exactly unchanged.
+        for k in 0..=10 {
+            let u = 0.3 * f64::from(k);
+            assert_eq!(srf_point(&part, u, 0.0), srf_point(&s, u, 0.0));
+            assert_eq!(srf_point(&part, u, 2.0), srf_point(&s, u, 2.0));
+        }
+        // A wide area tapers: the hat is 1 at the place, less towards the area's ends.
+        let t = srf_taper(&s, 1, 1.0, Some([-0.5, 2.5]));
+        assert!(
+            t[2] == 1.0 && t[1] < 1.0 && t[0] < t[1] && t[0] > 0.0,
+            "{t:?}"
+        );
+    }
+
+    /// In the app: the place, the area's start and end, then the new location.
+    #[test]
+    fn surface_end_bulge_area_in_the_app() {
+        let (mut a, name) = app_with_surface(surface_geometry(wavy()));
+        let before = srf(&a);
+        typed(&mut a, &format!("EndBulge\n{name}\nContinuity1=Position\n"));
+        let at = |u: f64, v: f64| {
+            let p = srf_point(&before, u, v).unwrap();
+            format!("{},{},{}\n", p[0], p[1], p[2])
+        };
+        typed(&mut a, &(at(0.3, 1.0) + &at(0.0, 0.5)));
+        let p = a.curve_tool_prompt().unwrap();
+        assert!(p.starts_with("Pick the end of the area"), "{p}");
+        typed(&mut a, &(at(0.0, 1.6) + "0.5,4,4\n\n"));
+        assert!(
+            said(&a).contains("the surface changed (1 edit)"),
+            "{}",
+            said(&a)
+        );
+        let after = srf(&a);
+        let changed: Vec<usize> = (0..30)
+            .filter(|k| after.cvs[4 * k..4 * k + 4] != before.cvs[4 * k..4 * k + 4])
+            .collect();
+        assert_eq!(
+            changed,
+            vec![7],
+            "only row 1's middle control point: {}",
+            said(&a)
+        );
+    }
+
     /// Polysurfaces, trimmed surfaces and too-small surfaces are refused by name.
     #[test]
     fn surface_end_bulge_refusals() {
@@ -1117,7 +1296,7 @@ mod tests {
         };
         let (mut a, name) = app_with_surface(surface_geometry(plane));
         let n = undos(&a);
-        typed(&mut a, &format!("EndBulge\n{name}\n0.1,1,0\n0.1,1,2\n"));
+        typed(&mut a, &format!("EndBulge\n{name}\n0.1,1,0\n\n0.1,1,2\n"));
         let t = said(&a);
         assert!(t.contains("too few to keep it like this"), "{t}");
         typed(&mut a, "\n");

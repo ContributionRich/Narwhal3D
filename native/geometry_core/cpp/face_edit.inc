@@ -51,6 +51,12 @@
 #include <Geom2dConvert.hxx>
 #include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_Ellipse.hxx>
+#include <Geom2d_Circle.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <TColgp_Array2OfPnt.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <BRepLib.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <ShapeBuild_Edge.hxx>
 #include <TopTools_MapOfShape.hxx>
@@ -475,6 +481,62 @@ TopoDS_Shape face_edit_untrim_outer(const TopTools_IndexedMapOfShape& faces,
   return out;
 }
 
+// op 14 RETRIM (RebuildUV ReTrim=Yes): face `picks[0]`'s trim loops, unchanged in (u, v),
+// on the surface of face `picks[1]` (an untrimmed face; its surface must have the same
+// domain, as a rebuild in place keeps it). Each edge is the old trim's own 2-D curve on the
+// new surface, its 3-D curve built from that (BRepLib::BuildCurves3d), so the edges lie on
+// the new surface and move off the old edges by at most the two surfaces' same-parameter
+// deviation. Refused: seams (a closed surface), a domain change, an invalid result.
+TopoDS_Shape face_edit_retrim(const TopTools_IndexedMapOfShape& faces,
+                              const std::vector<std::uint32_t>& picks) {
+  if (picks.size() != 2 || picks[0] == picks[1]) throw FaceEditRefusal{};
+  const TopoDS_Face source = TopoDS::Face(faces(static_cast<int>(picks[0]) + 1));
+  const TopoDS_Face face = TopoDS::Face(source.Oriented(TopAbs_FORWARD));
+  const TopoDS_Face to = TopoDS::Face(faces(static_cast<int>(picks[1]) + 1));
+  TopLoc_Location l0, l1;
+  const Handle(Geom_Surface) s0 = BRep_Tool::Surface(face, l0);
+  const Handle(Geom_Surface) s1 = BRep_Tool::Surface(to, l1);
+  if (s0.IsNull() || s1.IsNull() || !l0.IsIdentity() || !l1.IsIdentity())
+    throw FaceEditRefusal{};
+  double a[4], b[4];
+  s0->Bounds(a[0], a[1], a[2], a[3]);
+  s1->Bounds(b[0], b[1], b[2], b[3]);
+  for (int i = 0; i < 4; ++i)
+    if (Precision::IsInfinite(a[i]) || std::abs(a[i] - b[i]) > 1e-9 * std::max(1.0, std::abs(a[i])))
+      throw FaceEditRefusal{};
+  auto carry = [&](const TopoDS_Wire& wire) {
+    BRepBuilderAPI_MakeWire make;
+    for (BRepTools_WireExplorer ex(wire, face); ex.More(); ex.Next()) {
+      const TopoDS_Edge& e = ex.Current();
+      if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) throw FaceEditRefusal{};
+      double first, last;
+      const Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(e, face, first, last);
+      if (c.IsNull()) throw FaceEditRefusal{};
+      BRepBuilderAPI_MakeEdge edge(c, s1, first, last);
+      if (!edge.IsDone()) throw FaceEditRefusal{};
+      TopoDS_Edge made = edge.Edge();
+      BRepLib::BuildCurves3d(made);
+      made.Orientation(e.Orientation());
+      make.Add(made);
+      if (!make.IsDone()) throw FaceEditRefusal{};
+    }
+    return make.Wire();
+  };
+  const TopoDS_Wire outer = BRepTools::OuterWire(face);
+  if (outer.IsNull()) throw FaceEditRefusal{};
+  BRepBuilderAPI_MakeFace make(s1, carry(outer), true);
+  if (!make.IsDone()) throw FaceEditRefusal{};
+  for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next())
+    if (!ex.Current().IsSame(outer)) make.Add(carry(TopoDS::Wire(ex.Current())));
+  if (!make.IsDone()) throw FaceEditRefusal{};
+  TopoDS_Face out = make.Face();
+  BRepLib::BuildCurves3d(out);
+  if (!(face_edit_area(out) > 0) || !BRepCheck_Analyzer(out, true).IsValid())
+    throw FaceEditRefusal{};
+  out.Orientation(source.Orientation());
+  return out;
+}
+
 // The edges of `wire` of `face` as a compound, without seams and degenerate edges.
 TopoDS_Shape face_edit_wire_edges(const TopoDS_Face& face, const TopoDS_Wire& wire) {
   BRep_Builder builder;
@@ -795,6 +857,7 @@ TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
     case 8: return face_edit_merge_picked(source, faces, picks, limit > 0.0);
     case 11: return face_edit_untrim_outer(faces, picks);
     case 12: return face_edit_outer_edges(faces, picks);
+    case 14: return face_edit_retrim(faces, picks);
     default: throw std::invalid_argument("face edit op");
   }
 }
@@ -941,7 +1004,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 13)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 14)
     return kInvalidArgument;
   *required = 0;
   try {
@@ -1316,6 +1379,28 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
         sew.Add(triangle(gp_Pln(gp::ZOX()), gp_Pnt(1, 0, 1)));
         sew.Perform();
         shape = sew.SewedShape();
+        break;
+      }
+      case 20: {  // a wavy bicubic B-spline face over [0, 9] x [0, 6] with a uv-circle hole
+        TColgp_Array2OfPnt poles(1, 5, 1, 4);
+        for (int i = 1; i <= 5; ++i)
+          for (int j = 1; j <= 4; ++j)
+            poles(i, j) = gp_Pnt(9.0 * (i - 1) / 4.0, 6.0 * (j - 1) / 3.0,
+                                 0.7 * ((i * 3 + j * 5) % 4));
+        TColStd_Array1OfReal uk(1, 3), vk(1, 2);
+        TColStd_Array1OfInteger um(1, 3), vm(1, 2);
+        uk(1) = 0; uk(2) = 4.5; uk(3) = 9; um(1) = 4; um(2) = 1; um(3) = 4;
+        vk(1) = 0; vk(2) = 6; vm(1) = 4; vm(2) = 4;
+        const Handle(Geom_BSplineSurface) srf = new Geom_BSplineSurface(poles, uk, vk, um, vm, 3, 3);
+        TopoDS_Face face = BRepBuilderAPI_MakeFace(srf, 0, 9, 0, 6, 1e-7).Face();
+        const Handle(Geom2d_Circle) c = new Geom2d_Circle(gp_Ax2d(gp_Pnt2d(4.0, 3.0), gp_Dir2d(1, 0)), 1.5);
+        TopoDS_Edge e = BRepBuilderAPI_MakeEdge(c, srf).Edge();
+        BRepLib::BuildCurves3d(e);
+        TopoDS_Wire hole = BRepBuilderAPI_MakeWire(e).Wire();
+        hole.Reverse();
+        BRepBuilderAPI_MakeFace add(face);
+        add.Add(hole);
+        shape = add.Face();
         break;
       }
       default: return kInvalidArgument;

@@ -55,6 +55,9 @@ pub const OP_OUTER_EDGES: u32 = 12;
 /// UnjoinEdge: each picked EDGE (0-based edge order) shared by two faces split into two
 /// naked edges, one per face; nothing moves. A solid comes back as its open shell.
 pub const OP_UNJOIN_EDGES: u32 = 13;
+/// RebuildUV ReTrim=Yes: face `faces[0]`'s trim loops, unchanged in (u, v), on the surface of
+/// the untrimmed face `faces[1]` (same domain); the edges are built on the new surface.
+pub const OP_RETRIM: u32 = 14;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -89,7 +92,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_UNJOIN_EDGES).contains(&op)
+        || !(OP_BORDER..=OP_RETRIM).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -419,7 +422,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 19 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 20 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
