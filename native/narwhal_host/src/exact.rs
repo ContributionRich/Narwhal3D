@@ -321,6 +321,50 @@ pub fn edge_curves_of(bytes: &[u8]) -> Result<Vec<crate::document::NurbsCurve>, 
         .collect())
 }
 
+/// ExtractWireframe's isocurves of a solid: on every non-planar face, the
+/// [`ISOS_PER_DIRECTION`] isocurves per direction the display draws, as the surface's own
+/// EXACT isocurves clipped to the face (geometry_core `wireframe_isocurves_v1`).
+#[cfg(feature = "exact")]
+pub fn wireframe_isocurves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    let bytes = brep_bytes(source)?;
+    count_tessellation();
+    extern "C" {
+        fn narwhal_geometry_core_wireframe_isocurves_v1(
+            data: *const u8,
+            length: usize,
+            count: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+    let call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_wireframe_isocurves_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            ISOS_PER_DIRECTION,
+            out,
+            cap,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(format!("the solid's isocurves cannot be read ({n})"));
+    }
+    let mut out = vec![0u8; n as usize];
+    if call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the isocurve query changed size".into());
+    }
+    Ok(edge_curves_indexed_of(&out)?
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn wireframe_isocurves(_source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 /// Every unique edge of a solid as `(edge id, exact curve)`: the id is the edge's 1-based
 /// unique-map position, the same id [`face_edges`] reports (DupBorder's naked edges).
 #[cfg(feature = "exact")]

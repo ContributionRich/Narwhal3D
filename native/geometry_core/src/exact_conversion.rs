@@ -185,6 +185,14 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_wireframe_isocurves(
+        data: *const u8,
+        length: usize,
+        count: u32,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_brep_description(
         data: *const u8,
         length: usize,
@@ -835,6 +843,31 @@ pub unsafe extern "C" fn narwhal_geometry_core_extrusion_creases_v1(
     unsafe {
         edge_records_json(data, length, output, capacity, |out, room, required| {
             narwhal_occt_adapter_extrusion_creases(data, length, out, room, required)
+        })
+    }
+}
+
+/// ExtractWireframe's isocurves of caller-owned BinTools bytes: on every non-planar face,
+/// `count` (1..=16) isocurves per direction at the fractions k/(count+1) of the face's UV
+/// bounds -- the parameters the display draws -- as the surface's own exact isocurves
+/// clipped to the face's trims. UTF-8 JSON in the `edge_curves_v1` record format; returns
+/// its byte length (writing it when `capacity` suffices) or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_wireframe_isocurves_v1(
+    data: *const u8,
+    length: usize,
+    count: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if !(1..=16).contains(&count) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    unsafe {
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_wireframe_isocurves(data, length, count, out, room, required)
         })
     }
 }
@@ -2266,6 +2299,96 @@ mod tests {
         let mut out = vec![0u8; n as usize];
         assert_eq!(call(&mut out), n);
         serde_json::from_slice(&out).expect("creases are JSON")
+    }
+
+    fn isocurves(bytes: &[u8], count: u32) -> Vec<serde_json::Value> {
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_wireframe_isocurves_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                count,
+                ptr,
+                out.len(),
+            )
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        serde_json::from_slice(&out).expect("isocurves are JSON")
+    }
+
+    /// The euclidean points of an isocurve record's poles.
+    fn record_poles(c: &serde_json::Value) -> Vec<[f64; 3]> {
+        c["poles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| [0, 1, 2].map(|k| p[k].as_f64().unwrap()))
+            .collect()
+    }
+
+    /// ExtractWireframe's isocurves are the surfaces' own exact isocurves at the display's
+    /// parameters, clipped to the face, and planar faces have none.
+    #[test]
+    fn wireframe_isocurves_are_exact_and_clipped_to_the_face() {
+        assert!(
+            isocurves(&box_bytes(1., 1., 1.), 1).is_empty(),
+            "planes: none"
+        );
+        // Cylinder r=1 h=2: one vertical line over the full height, one circle at z=1.
+        let cyl = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        let found = isocurves(&cyl, 1);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let (mut lines, mut circles) = (0, 0);
+        for c in &found {
+            let poles = record_poles(c);
+            let weights: Vec<f64> = c["weights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_f64().unwrap())
+                .collect();
+            if c["degree"] == 1 {
+                lines += 1;
+                let mut z: Vec<f64> = poles.iter().map(|p| p[2]).collect();
+                z.sort_by(f64::total_cmp);
+                assert!((z[0]).abs() < 1e-9 && (z[z.len() - 1] - 2.0).abs() < 1e-9);
+                let r = poles[0][0].hypot(poles[0][1]);
+                assert!((r - 1.0).abs() < 1e-9, "on the wall: {poles:?}");
+            } else {
+                circles += 1;
+                assert_eq!(c["degree"], 2, "a rational circle, not a polygon");
+                assert!(weights.iter().any(|w| (w - 1.0).abs() > 1e-6));
+                assert!(poles.iter().all(|p| (p[2] - 1.0).abs() < 1e-9), "{poles:?}");
+            }
+        }
+        assert_eq!((lines, circles), (1, 1));
+        // Sphere r=2: the equator (z=0) and a half meridian, both rational degree 2.
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        let found = isocurves(&sphere, 1);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|c| c["degree"] == 2));
+        assert!(found
+            .iter()
+            .any(|c| record_poles(c).iter().all(|p| p[2].abs() < 1e-9)));
+        // Two per direction: four.
+        assert_eq!(isocurves(&cyl, 2).len(), 4);
+        let n = unsafe {
+            narwhal_geometry_core_wireframe_isocurves_v1(
+                cyl.as_ptr(),
+                cyl.len(),
+                0,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(n, ERROR_INVALID_ARGUMENT);
     }
 
     #[test]
