@@ -50,6 +50,9 @@ pub const SURFACE_CUT_THROUGH: u32 = 4096;
 pub const SURFACE_DIRECTION: u32 = 16384;
 /// WireCut KeepAll=Yes: every piece stays; without it `picks[0]` is on the part to cut away.
 pub const SURFACE_KEEP_ALL: u32 = 8192;
+/// ExtrudeSrfAlongCrv: the path was picked nearer its end, so it runs from there
+/// (reference help: "Select the path curve near the start").
+pub const SURFACE_PATH_REVERSED: u32 = 32768;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";

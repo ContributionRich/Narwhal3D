@@ -342,6 +342,9 @@ pub struct App {
     pub(crate) chrome_click: (f64, String),
     /// (time, pixel) of the last viewport pick click (double-click on an annotation).
     last_pick: (f64, [f64; 2]),
+    /// ExtrudeSrfAlongCrv: the path curve's name and the viewport pixel it was clicked at
+    /// (which end of the path the extrusion starts from).
+    path_pick: Option<(String, (f64, f64))>,
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// What the Properties selection rows were last built for (ids, document revision):
@@ -2928,6 +2931,7 @@ impl App {
             layer_click: (0.0, -1),
             chrome_click: (0.0, String::new()),
             last_pick: (0.0, [f64::NAN; 2]),
+            path_pick: None,
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
@@ -6153,6 +6157,7 @@ impl App {
         }
         if let Some(effect) = step.effect {
             let effect = self.edge_owners(effect);
+            let effect = self.path_from_picked_end(effect);
             // A live session computes a heavy exact effect on a worker; the command stays
             // running until exact_jobs_poll commits (or Esc discards) it.
             let effect = match self.start_exact_job(effect) {
@@ -7423,13 +7428,20 @@ impl App {
         let ids = a.doc.object_ids().to_vec();
         let mode =
             |id: &narwhal_host_document::Id| a.doc.object(*id).map_or(0, |o| o.attributes.mode);
+        let layer_on = |id: &narwhal_host_document::Id| {
+            a.doc
+                .object(*id)
+                .is_some_and(|o| crate::authority::layer_shown(&a.doc, o.attributes.layer))
+        };
         let mut isolated = Vec::new();
         let map: Vec<(narwhal_host_document::Id, u8)> = ids
             .iter()
             .filter_map(|id| {
                 let m = mode(id);
                 match name {
-                    "HideSwap" if m == 0 => Some((*id, 1)),
+                    // DOCS (reference help HideSwap: "conceals all visible objects"): an
+                    // object on a layer that is off is not visible, so it stays as it is.
+                    "HideSwap" if m == 0 && layer_on(id) => Some((*id, 1)),
                     "HideSwap" if m == 1 => Some((*id, 0)),
                     "LockSwap" if m == 0 => Some((*id, 2)),
                     "LockSwap" if m == 2 => Some((*id, 0)),
@@ -9994,6 +10006,9 @@ impl App {
                         let name = self.scene.doc.objects[k as usize].id_string();
                         let shown = self.object_display_name(k as usize);
                         self.hud.cmd.message(format!("> {shown}"));
+                        if self.runner.active_name() == Some("ExtrudeSrfAlongCrv") {
+                            self.path_pick = Some((name.clone(), (x, y)));
+                        }
                         let step = self.runner.feed(Input::Text(&name));
                         let mut c = self.log(step);
                         c.upload = true;
