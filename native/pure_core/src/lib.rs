@@ -109,6 +109,7 @@ pub mod gridsnap;
 pub mod ground_shadow;
 pub mod gumball_extrude;
 pub mod gumball_frame;
+pub mod handlebar;
 pub mod handlecurve;
 pub mod handlecurve_spec;
 pub mod hatch;

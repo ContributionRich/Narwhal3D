@@ -72,7 +72,7 @@ impl Session {
 }
 
 /// The parameters of the point nearest to `q`.
-fn nearest(g: &Geometry, q: P3) -> Option<[f64; 2]> {
+pub(super) fn nearest(g: &Geometry, q: P3) -> Option<[f64; 2]> {
     match g {
         Geometry::Curve(c) => Some([search(&nurbs(c)?, q, is_closed(c)).t, 0.0]),
         Geometry::Brep { faces, .. } => {
@@ -96,7 +96,7 @@ fn point(g: &Geometry, [u, v]: [f64; 2]) -> Option<P3> {
 
 impl App {
     /// The curve or surface and its numbers, or why it is not taken.
-    fn soft_move_net(&self, id: hd::Id) -> Result<(Geometry, Net), &'static str> {
+    pub(super) fn soft_move_net(&self, id: hd::Id) -> Result<(Geometry, Net), &'static str> {
         if self.cage_binding_of(id.0).is_some() {
             return Err("is a cage, whose objects would not follow");
         }
@@ -148,7 +148,7 @@ impl App {
 
     /// Where a click takes hold: what was snapped to, else the place of the curve or surface
     /// that is seen there, however far it is from the construction plane.
-    pub(super) fn soft_move_place(&self, x: f64, y: f64) -> Option<P3> {
+    pub(super) fn seen_place(&self, x: f64, y: f64) -> Option<P3> {
         let snapped = self.snapped(x, y);
         if let Some(s) = snapped.as_ref().filter(|s| s.kind.is_some()) {
             return Some(s.point);
@@ -450,7 +450,7 @@ mod tests {
             typed(&mut a, &format!("ZE\nSoftMove\n{}\n", id.to_uuid_string()));
             let cam = *a.view_camera(400., 300.).expect("a view");
             let (x, y) = crate::snap::project(&cam, place).unwrap();
-            let q = a.soft_move_place(x, y).unwrap();
+            let q = a.seen_place(x, y).unwrap();
             assert!(dist(q, place) < 1e-6, "{q:?} {place:?}");
             a.curve_tool_click(x, y);
             let at = a.crv_tool.as_ref().unwrap().soft_move.at.unwrap();

@@ -152,6 +152,7 @@ edit AlignProfiles;#Rectangle1;#Circle1
 edit SoftEditCrv;#Curve1;-7,1,0;-7,3,0
 edit SoftMove;#Curve1;-7,1,0;-7,3,0
 edit SoftMove;#Sheet1;Radius=3;1.5,11.5,0;1.5,11.5,2
+edit HBar;#Curve1;-7,1,0;-7,1,0;-7,3,0;
 edit EndBulge;#Curve1;-7,1,0;-7,3,0;
 edit +Curve1;FitCrv;
 edit +Curve1;RebuildCrvNonUniform;
