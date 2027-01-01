@@ -64,9 +64,10 @@ fn move_picks_toggle_and_never_print_ids() {
     );
 }
 
-/// #3: "E" completes to EdgeSrf (today's alphabetical prefix order), never Exit.
+/// #3: "E" completes to the first command in alphabetical prefix order, never Exit:
+/// EdgeSrf in the measured app, EdgeContinuity (#1560) since it is a command.
 #[test]
-fn a_bare_e_runs_edgesrf_not_exit() {
+fn a_bare_e_runs_the_first_e_command_not_exit() {
     let mut a = app();
     box1(&mut a);
     typed(&mut a, "Zoom\n");
@@ -75,9 +76,12 @@ fn a_bare_e_runs_edgesrf_not_exit() {
     assert!(!a.exit_approved());
     let t = transcript(&a).join("\n");
     assert!(!t.contains("Save changes"), "{t}");
-    assert!(t.contains("> EdgeSrf") && !t.contains("> E\n"), "{t}");
     assert!(
-        t.contains("EdgeSrf: Create a surface from 2, 3 or 4 edge curves."),
+        t.contains("> EdgeContinuity") && !t.contains("> E\n"),
+        "{t}"
+    );
+    assert!(
+        t.contains("EdgeContinuity: Measure how two faces meet along an edge"),
         "{t}"
     );
 }
@@ -500,8 +504,9 @@ fn autocomplete_list_scales_rows_and_font_and_keeps_native_extras() {
 }
 
 /// QA console log (the parity harness's append-only stream) carries each line once, in
-/// its final text: a typed "E" accepted as EdgeSrf logs "> EdgeSrf" (never "> E"), and a
-/// Box height pick logs only the raised point (never the raw pick a second time).
+/// its final text: a typed "E" accepted as EdgeContinuity logs "> EdgeContinuity" (never
+/// "> E"), and a Box height pick logs only the raised point (never the raw pick a second
+/// time).
 #[test]
 fn qa_console_log_matches_the_final_transcript() {
     let mut a = app();
@@ -512,7 +517,7 @@ fn qa_console_log_matches_the_final_transcript() {
     typed(&mut a, "Zoom\nE\n");
     let t = transcript(&a);
     assert_eq!(a.hud.cmd.qa_emitted, t, "QA log must equal the transcript");
-    assert!(t.iter().any(|l| l == "> EdgeSrf"), "{t:?}");
+    assert!(t.iter().any(|l| l == "> EdgeContinuity"), "{t:?}");
 }
 
 /// The first pick of a transform command (Move/Copy/Mirror/Rotate/Scale) on a selected

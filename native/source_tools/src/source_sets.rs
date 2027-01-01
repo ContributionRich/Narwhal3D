@@ -579,6 +579,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/crease_split.rs",
             "native/pure_core/src/crv_seam.rs",
             "native/pure_core/src/planar_union.rs",
+            "native/pure_core/src/edge_continuity.rs",
             "native/pure_core/src/make_uniform.rs",
             "native/pure_core/src/surface_dir.rs",
             "native/pure_core/src/heightfield.rs",

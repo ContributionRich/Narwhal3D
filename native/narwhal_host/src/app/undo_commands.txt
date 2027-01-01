@@ -469,6 +469,7 @@ edit ExtendSrf;@0.1,11,0;1
 edit +Pipe1;SrfSeam;12,1,0
 edit +Pipe1;DivideAlongCreases;SplitAtTangents=Yes;
 edit =Top;+MeshBox1;MeshOutline
+exact-view EdgeContinuity;@0.5,-3,3;;
 edit +Sheet1;Smash
 exact +Circle1;PlanarSrf >> +*;DupEdge
 exact +Circle1;PlanarSrf >> +*;DupBorder

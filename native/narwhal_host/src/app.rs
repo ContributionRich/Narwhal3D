@@ -77,6 +77,7 @@ mod curv_graph;
 mod cut_plane;
 mod display_cmds;
 mod draft_angle;
+mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
@@ -1274,6 +1275,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "PushPull",
     // RebuildEdges (#1557): `rebuild_edges`.
     "RebuildEdges",
+    "EdgeContinuity",
     "DupFaceBorder",
     "UntrimAll",
     "UntrimHoles",
@@ -1906,6 +1908,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "pushpull",
     // RebuildEdges (#1557): `rebuild_edges`.
     "rebuildedges",
+    // EdgeContinuity (#1560): `edge_continuity`.
+    "edgecontinuity",
     "dupfaceborder",
     "untrimall",
     "untrimholes",
@@ -5289,6 +5293,7 @@ impl App {
         let mut tool_wires = self.showdir.wires.clone();
         tool_wires.extend(self.show_edges.wires.iter().cloned());
         tool_wires.extend(self.curv_graph.wires.iter().cloned());
+        tool_wires.extend(self.edge_continuity_wires());
         tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
         for line in tool_wires {
             for cam in &cams {
@@ -7860,7 +7865,7 @@ impl App {
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
         self.settle_views();
         // One key is one QA console event: an echo it resolves (Enter accepting a
-        // completion, "> E" -> "> EdgeSrf") is logged once, in its final text.
+        // completion, "> E" -> "> EdgeContinuity") is logged once, in its final text.
         self.hud.cmd.qa_hold();
         // Repeat (#1611): Esc stops repeating and cancels the running command as usual.
         let stopped = key == Key::Esc && self.repeat_stop_on_esc();

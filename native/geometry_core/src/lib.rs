@@ -15,6 +15,7 @@ pub mod connect_srf;
 pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;
+pub mod edge_continuity;
 pub mod face_edit;
 pub mod inside_solid;
 pub mod join_edges;

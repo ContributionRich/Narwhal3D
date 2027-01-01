@@ -224,6 +224,16 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_edge_continuity_v1(
+            input: *const u8,
+            length: usize,
+            a: u32,
+            b: u32,
+            shared: i32,
+            samples: u32,
+            output: *mut f64,
+            reason: *mut u32,
+        ) -> i32;
         pub fn narwhal_geometry_core_join_edges_v1(
             input: *const u8,
             length: usize,
@@ -824,6 +834,51 @@ pub fn rebuild_edges(bytes: &[u8], tolerance: f64, format: u32) -> Result<Rebuil
 }
 #[cfg(not(has_geometry_core))]
 pub fn rebuild_edges(_: &[u8], _: f64, _: u32) -> Result<RebuiltEdges> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// EdgeContinuity (OURS): the two faces at edge `a` of the only one of `parts` (`shared`), or
+/// those at naked edge `a` of the first and `b` of the last (0-based OCCT edge order),
+/// compared at `samples` places along edge `a`: 11 values each, as geometry_core
+/// `edge_continuity_v1` tells. Counted as a measure on this thread (the UI thread must not
+/// run it).
+#[cfg(has_geometry_core)]
+pub fn edge_continuity(
+    parts: &[&[u8]],
+    a: u32,
+    b: u32,
+    shared: bool,
+    samples: u32,
+) -> Result<Vec<f64>> {
+    count_measure();
+    let input = compound(parts)?;
+    let mut out = vec![0.0f64; samples as usize * 11];
+    let mut reason = 0;
+    let status = unsafe {
+        sys::narwhal_geometry_core_edge_continuity_v1(
+            input.as_ptr(),
+            input.len(),
+            a,
+            b,
+            i32::from(shared),
+            samples,
+            out.as_mut_ptr(),
+            &mut reason,
+        )
+    };
+    match status {
+        0 => Ok(out),
+        -7 => Err(Error::new(match reason {
+            1 => "there is no such edge",
+            2 => "the edge is not between exactly two faces",
+            3 => "both edges must be naked",
+            _ => "the edge has no exact curve on its faces",
+        })),
+        n => Err(core_error(i64::from(n))),
+    }
+}
+#[cfg(not(has_geometry_core))]
+pub fn edge_continuity(_: &[&[u8]], _: u32, _: u32, _: bool, _: u32) -> Result<Vec<f64>> {
     Err(Error::new(NOT_BUILT))
 }
 

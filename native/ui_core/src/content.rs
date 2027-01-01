@@ -825,6 +825,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Transform", "Deform", "stretch", "Stretch"),
     ("Analyze", "Measure", "evaluateuvpt", "Evaluate UV Point"),
     ("Analyze", "Inspect", "gcon", "Geometric Continuity"),
+    ("Analyze", "Inspect", "edgecontinuity", "Edge Continuity"),
     ("Analyze", "Inspect", "intersectself", "Self Intersection"),
     ("Analyze", "Inspect", "intersecttwosets", "Intersect Two Sets"),
     ("Analyze", "Inspect", "curvaturegraphoff", "Curvature Graph Off"),

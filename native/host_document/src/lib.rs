@@ -2117,6 +2117,20 @@ impl Document {
         occt::rebuild_edges(bytes, tolerance, format)
     }
 
+    /// EdgeContinuity's exact work, which needs no document (a WORKER runs it): how the faces
+    /// at edge `a` of the first and edge `b` of the last of `parts` (one or two masters;
+    /// 0-based OCCT edge order), or the two faces at the one `shared` edge `a`, meet at
+    /// `samples` places along edge `a`; `pure_core::edge_continuity` reads the values.
+    pub fn edge_continuity(
+        parts: &[&[u8]],
+        a: u32,
+        b: u32,
+        shared: bool,
+        samples: u32,
+    ) -> Result<Vec<f64>> {
+        occt::edge_continuity(parts, a, b, shared, samples)
+    }
+
     /// JoinEdge's exact work, which needs no document (a WORKER runs it): naked edge `a` of
     /// the first and `b` of the last of `parts` (one or two masters; 0-based OCCT edge
     /// order) as one shared edge whose tolerance covers their separation. Give the result

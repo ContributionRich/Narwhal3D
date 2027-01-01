@@ -106,6 +106,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("DupMeshHoleBoundary", "Copy the open boundary of a mesh at a picked edge as a closed polyline."),
     ("DupLayer", "Duplicate a layer with its settings and a copy of every object on it."),
     ("DupMeshEdge", "Copy picked mesh edges, or every naked edge (All), out as polylines or lines."),
+    ("EdgeContinuity", "Measure how two faces meet along an edge: distance, angle, curvature and the class reached (G0, G1, G2)."),
     ("EdgeSrf", "Create a surface from 2, 3 or 4 edge curves."),
     ("EditText", "Change the text of the selected text, leader or dimension (double-click one to edit it)."),
     ("Ellipse", "Draw an ellipse. Pick the center, then the end of the first axis, then the end of the second axis."),
