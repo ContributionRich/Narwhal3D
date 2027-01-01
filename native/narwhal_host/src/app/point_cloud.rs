@@ -188,7 +188,6 @@ impl App {
         let a = self.history.authority.as_ref().ok_or("no document")?;
         a.doc
             .geometry_archive(id)
-            .map(Into::into)
             .map_err(|e| e.message().to_string())
     }
 

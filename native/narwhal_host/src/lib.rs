@@ -1242,7 +1242,14 @@ impl Scene {
             renderer.flat_shade.set(v.flat);
             self.view_extras(renderer, k);
             renderer.shade_selected.set(v.shade_selected);
-            renderer.redraw_view_grid(dev, &v.camera, v.pane_mode(), v.grid_render(), target, depth);
+            renderer.redraw_view_grid(
+                dev,
+                &v.camera,
+                v.pane_mode(),
+                v.grid_render(),
+                target,
+                depth,
+            );
         }
     }
 
