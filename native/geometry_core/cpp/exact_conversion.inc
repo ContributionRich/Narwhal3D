@@ -1749,18 +1749,13 @@ extern "C" std::int32_t narwhal_occt_adapter_face_normal_samples(
   }
 }
 
-// DraftAngleAnalysis: the exact outward unit normal of face i < nf (TopExp::MapShapes order, as
-// displayed) at each of its counts[i] points (the face's display vertices, on the surface):
-// the point's (u, v) by ShapeAnalysis_Surface, then D1. At a pole or apex, where D1 is
-// degenerate, (u, v) steps 1e-6 of the face's UV range toward its middle; a normal that is
-// still undefined is written as (0, 0, 0). out holds 3 * points values.
-extern "C" std::int32_t narwhal_occt_adapter_face_point_normals(
-    const std::uint8_t* data, std::size_t length, const std::uint64_t* counts, std::size_t nf,
-    const double* points, std::size_t n, double* out) noexcept {
-  if (data == nullptr || length == 0 || counts == nullptr || nf == 0 || points == nullptr ||
-      n == 0 || out == nullptr) {
-    return kInvalidArgument;
-  }
+// Runs `visit(surface, u, v, middle_u, middle_v, reversed, k)` at point k of every face i < nf
+// (TopExp::MapShapes order, as displayed; counts[i] points of face i, on the surface): (u, v)
+// by ShapeAnalysis_Surface, the middle of the face's UV range for a step off a pole or apex.
+template <typename Visit>
+std::int32_t visit_face_points(const std::uint8_t* data, std::size_t length,
+                               const std::uint64_t* counts, std::size_t nf, const double* points,
+                               std::size_t n, const Visit& visit) noexcept {
   TopoDS_Shape shape;
   try {
     shape = decoded_distance_shape(data, length);
@@ -1790,25 +1785,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_point_normals(
         const gp_Pnt2d uv = locate.ValueOfUV(
             gp_Pnt(points[3 * at], points[3 * at + 1], points[3 * at + 2]),
             Precision::Confusion());
-        double u = uv.X(), v = uv.Y();
-        gp_Vec normal(0.0, 0.0, 0.0);
-        for (int attempt = 0; attempt < 2; ++attempt) {
-          gp_Pnt p;
-          gp_Vec du, dv;
-          surf.D1(u, v, p, du, dv);
-          const gp_Vec cross = du.Crossed(dv);
-          const double size = std::max(du.Magnitude(), dv.Magnitude());
-          if (cross.Magnitude() > 1e-9 * size * size && cross.Magnitude() > 1e-12) {
-            normal = cross.Normalized();
-            break;
-          }
-          u += ((u0 + u1) / 2.0 - u) * 1e-6;
-          v += ((v0 + v1) / 2.0 - v) * 1e-6;
-        }
-        if (reversed) normal.Reverse();
-        out[3 * at] = normal.X();
-        out[3 * at + 1] = normal.Y();
-        out[3 * at + 2] = normal.Z();
+        visit(surf, uv.X(), uv.Y(), (u0 + u1) / 2.0, (v0 + v1) / 2.0, reversed, at);
       }
     }
     return kOk;
@@ -1817,6 +1794,100 @@ extern "C" std::int32_t narwhal_occt_adapter_face_point_normals(
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+// The unit normal du x dv, or false where the parametrization is degenerate.
+bool regular_normal(const gp_Vec& du, const gp_Vec& dv, gp_Vec& normal) {
+  const gp_Vec cross = du.Crossed(dv);
+  const double size = std::max(du.Magnitude(), dv.Magnitude());
+  if (!(cross.Magnitude() > 1e-9 * size * size && cross.Magnitude() > 1e-12)) return false;
+  normal = cross.Normalized();
+  return true;
+}
+
+// DraftAngleAnalysis: the exact outward unit normal at each point (visit_face_points), by D1.
+// At a pole or apex, where D1 is degenerate, (u, v) steps 1e-6 of the face's UV range toward
+// its middle; a normal that is still undefined is written as (0, 0, 0). out holds 3 * n values.
+extern "C" std::int32_t narwhal_occt_adapter_face_point_normals(
+    const std::uint8_t* data, std::size_t length, const std::uint64_t* counts, std::size_t nf,
+    const double* points, std::size_t n, double* out) noexcept {
+  if (data == nullptr || length == 0 || counts == nullptr || nf == 0 || points == nullptr ||
+      n == 0 || out == nullptr) {
+    return kInvalidArgument;
+  }
+  return visit_face_points(
+      data, length, counts, nf, points, n,
+      [out](const BRepAdaptor_Surface& surf, double u, double v, double mu, double mv,
+            bool reversed, std::size_t at) {
+        gp_Vec normal(0.0, 0.0, 0.0);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+          gp_Pnt p;
+          gp_Vec du, dv;
+          surf.D1(u, v, p, du, dv);
+          if (regular_normal(du, dv, normal)) break;
+          u += (mu - u) * 1e-6;
+          v += (mv - v) * 1e-6;
+        }
+        if (reversed) normal.Reverse();
+        out[3 * at] = normal.X();
+        out[3 * at + 1] = normal.Y();
+        out[3 * at + 2] = normal.Z();
+      });
+}
+
+// The two principal curvatures at (u, v) along the natural normal du x dv, from the exact
+// first and second derivatives; false where the parametrization is degenerate. `k[0]` is the
+// one with the larger size. Flat (a radius over 1e12) is exactly 0.
+bool principal_curvatures(const BRepAdaptor_Surface& surf, double u, double v, double k[2]) {
+  gp_Pnt p;
+  gp_Vec du, dv, duu, dvv, duv, normal;
+  surf.D2(u, v, p, du, dv, duu, dvv, duv);
+  if (!regular_normal(du, dv, normal)) return false;
+  const double e = du.Dot(du), f = du.Dot(dv), g = dv.Dot(dv);
+  const double l = duu.Dot(normal), m = duv.Dot(normal), nn = dvv.Dot(normal);
+  const double det = e * g - f * f;
+  const double gauss = (l * nn - m * m) / det;
+  const double mean = (e * nn - 2.0 * f * m + g * l) / (2.0 * det);
+  const double root = std::sqrt(std::max(0.0, mean * mean - gauss));
+  // The smaller one as K over the larger, which keeps a cylinder's 0 free of cancellation.
+  k[0] = mean < 0.0 ? mean - root : mean + root;
+  k[1] = k[0] == 0.0 ? 0.0 : gauss / k[0];
+  if (std::abs(k[0]) < 1e-12) k[0] = 0.0;
+  if (std::abs(k[1]) < 1e-12 || std::abs(k[1]) < 1e-9 * std::abs(k[0])) k[1] = 0.0;
+  return std::isfinite(k[0]) && std::isfinite(k[1]);
+}
+
+// CurvatureAnalysis: the exact principal curvatures at each point (visit_face_points), the
+// larger first, positive where the surface bends away from its outward normal (a convex
+// solid). At a pole they are read a small step inside the face, and only kept when a step
+// twice as long agrees: at the apex of a cone they grow without bound, so there, and wherever
+// else they are undefined, both are NaN. out holds 2 * n values.
+extern "C" std::int32_t narwhal_occt_adapter_face_point_curvatures(
+    const std::uint8_t* data, std::size_t length, const std::uint64_t* counts, std::size_t nf,
+    const double* points, std::size_t n, double* out) noexcept {
+  if (data == nullptr || length == 0 || counts == nullptr || nf == 0 || points == nullptr ||
+      n == 0 || out == nullptr) {
+    return kInvalidArgument;
+  }
+  return visit_face_points(
+      data, length, counts, nf, points, n,
+      [out](const BRepAdaptor_Surface& surf, double u, double v, double mu, double mv,
+            bool reversed, std::size_t at) {
+        double k[2], far[2];
+        bool found = principal_curvatures(surf, u, v, k);
+        if (!found) {
+          const double step = 1e-4;
+          found = principal_curvatures(surf, u + (mu - u) * step, v + (mv - v) * step, k) &&
+                  principal_curvatures(surf, u + (mu - u) * 2.0 * step,
+                                       v + (mv - v) * 2.0 * step, far) &&
+                  std::abs(k[0] - far[0]) <= 1e-2 * std::abs(k[0]) &&
+                  std::abs(k[1] - far[1]) <= 1e-2 * std::abs(k[0]);
+        }
+        const double sign = reversed ? 1.0 : -1.0;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        out[2 * at] = found ? std::max(sign * k[0], sign * k[1]) : nan;
+        out[2 * at + 1] = found ? std::min(sign * k[0], sign * k[1]) : nan;
+      });
 }
 
 // occt_backend.edge_chain's per-edge facts, in the unique-edge map order (edge k = row k-1):

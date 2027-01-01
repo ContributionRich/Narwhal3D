@@ -129,33 +129,49 @@ impl App {
         Ok(())
     }
 
+    /// The object named `n` when its faces can be false-coloured, or the message why not.
+    pub(super) fn analysis_target(&self, name: &str, n: &str) -> Result<hd::Id, String> {
+        let Some(o) = self.scene.doc.objects.iter().find(|o| o.id_string() == n) else {
+            return Err(format!("{name}: {n} is no longer in the document"));
+        };
+        let id = hd::Id(o.id);
+        let why = match o.geometry {
+            Geometry::Solid(_) => self.exact_shape(id).err(),
+            Geometry::Mesh { .. } => Some("is a mesh; meshes are not implemented yet".into()),
+            Geometry::Brep { .. } => {
+                Some("has no exact display; this surface form is not implemented yet".into())
+            }
+            _ => Some("is not a surface or polysurface".into()),
+        };
+        match why {
+            Some(why) => Err(format!("{name}: '{}' {why}", self.label_of(id))),
+            None => Ok(id),
+        }
+    }
+
+    /// Another analysis takes `ids` over.
+    pub(super) fn draft_angle_leave(&mut self, ids: &[hd::Id]) {
+        self.draft_angle.ids.retain(|id| !ids.contains(id));
+        self.draft_angle.stamp = None;
+        self.draft_angle_refresh();
+    }
+
     /// The analysis on `names` (added to those already shown), or why not: any object
     /// that cannot be analysed refuses the whole run by name. The message.
     pub(super) fn draft_angle_add(&mut self, names: &[String]) -> String {
         let mut added = Vec::new();
         for n in names {
-            let Some(o) = self.scene.doc.objects.iter().find(|o| &o.id_string() == n) else {
-                return format!("{NAME}: {n} is no longer in the document");
-            };
-            let id = hd::Id(o.id);
-            let why = match o.geometry {
-                Geometry::Solid(_) => self.exact_shape(id).err(),
-                Geometry::Mesh { .. } => Some("is a mesh; meshes are not implemented yet".into()),
-                Geometry::Brep { .. } => {
-                    Some("has no exact display; this surface form is not implemented yet".into())
-                }
-                _ => Some("is not a surface or polysurface".into()),
-            };
-            if let Some(why) = why {
-                return format!("{NAME}: '{}' {why}", self.label_of(id));
+            match self.analysis_target(NAME, n) {
+                Ok(id) => added.push(id),
+                Err(e) => return e,
             }
-            added.push(id);
         }
         // OURS: one analysis at a time; the draft angle replaces EMap's colours.
         if self.draft_angle.emap {
             self.draft_angle.emap = false;
             self.draft_angle.ids.clear();
         }
+        self.curvature_analysis_leave(&added);
         for id in added {
             if !self.draft_angle.ids.contains(&id) {
                 self.draft_angle.ids.push(id);

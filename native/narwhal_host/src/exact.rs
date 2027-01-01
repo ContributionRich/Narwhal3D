@@ -666,6 +666,50 @@ pub fn draft_angle_point(_: &[u8], _: P3, _: P3, _: f64) -> Result<(P3, usize), 
     Err("exact solids need the exact build".into())
 }
 
+/// The exact principal curvatures at points on the faces of a solid, given as for
+/// [`face_point_normals`] (geometry_core `face_point_curvatures_v1`): the larger first,
+/// positive where a solid is convex; NaN where the surface has none.
+#[cfg(feature = "exact")]
+pub fn face_point_curvatures(
+    bytes: &[u8],
+    counts: &[u64],
+    points: &[P3],
+) -> Result<Vec<[f64; 2]>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_face_point_curvatures_v1(
+            data: *const u8,
+            length: usize,
+            counts: *const u64,
+            nf: usize,
+            points: *const f64,
+            n: usize,
+            out: *mut f64,
+        ) -> i64;
+    }
+    count_measure();
+    let mut out = vec![[f64::NAN; 2]; points.len()];
+    let status = unsafe {
+        narwhal_geometry_core_face_point_curvatures_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            counts.as_ptr(),
+            counts.len(),
+            points.as_ptr().cast(),
+            points.len(),
+            out.as_mut_ptr().cast(),
+        )
+    };
+    if status != 0 {
+        return Err(format!("native face curvatures refused ({status})"));
+    }
+    Ok(out)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn face_point_curvatures(_: &[u8], _: &[u64], _: &[P3]) -> Result<Vec<[f64; 2]>, String> {
+    Err("exact solids need the exact build".into())
+}
+
 /// The face of a solid nearest `point`, read as Python `occt_backend.nearest_face_radius`
 /// (geometry_core `nearest_face_v1` mode 0): the face's surface type code (the
 /// `shape_facts` order: plane, cylinder, cone, sphere, torus, ...), the distance, the foot

@@ -141,6 +141,15 @@ extern "C" {
         n: usize,
         out: *mut f64,
     ) -> i32;
+    fn narwhal_occt_adapter_face_point_curvatures(
+        data: *const u8,
+        length: usize,
+        counts: *const u64,
+        nf: usize,
+        points: *const f64,
+        n: usize,
+        out: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_compound(
         blobs: *const *const u8,
         lengths: *const usize,
@@ -1495,6 +1504,50 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_point_normals_v1(
     catch_unwind(AssertUnwindSafe(|| {
         let status = unsafe {
             narwhal_occt_adapter_face_point_normals(data, length, counts, nf, points, n, out)
+        };
+        if status == ADAPTER_OK {
+            0
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact principal curvatures at points on the faces of caller-owned BinTools bytes
+/// (CurvatureAnalysis), with the points given as for
+/// [`narwhal_geometry_core_face_point_normals_v1`]: `out` gets 2 * n values, the larger
+/// curvature first, positive where a solid is convex; both NaN where they are undefined.
+/// Returns 0, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `counts` for `nf` u64s, `points` for 3 * `n` f64s,
+/// `out` writable for 2 * `n` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_point_curvatures_v1(
+    data: *const u8,
+    length: usize,
+    counts: *const u64,
+    nf: usize,
+    points: *const f64,
+    n: usize,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || n > MAX_NORMAL_POINTS || nf > MAX_NORMAL_POINTS {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(counts, nf)
+        || !span_metadata_is_valid(points, 3 * n)
+        || !span_metadata_is_valid(out.cast_const(), 2 * n)
+        || !unsafe { std::slice::from_raw_parts(points, 3 * n) }
+            .iter()
+            .all(|c| c.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let status = unsafe {
+            narwhal_occt_adapter_face_point_curvatures(data, length, counts, nf, points, n, out)
         };
         if status == ADAPTER_OK {
             0
@@ -3134,5 +3187,99 @@ mod tests {
             let t = (r[9] * r[9] + r[10] * r[10] + r[11] * r[11]).sqrt();
             assert!((t - 1.).abs() < 1e-12, "{r:?}");
         }
+    }
+
+    /// The principal curvatures of face `face` of `brep` at `point`.
+    fn curvatures(brep: &[u8], face: usize, point: [f64; 3]) -> [f64; 2] {
+        let mut counts = vec![0u64; face + 1];
+        counts[face] = 1;
+        let mut out = [7.0; 2];
+        let status = unsafe {
+            narwhal_geometry_core_face_point_curvatures_v1(
+                brep.as_ptr(),
+                brep.len(),
+                counts.as_ptr(),
+                counts.len(),
+                point.as_ptr(),
+                1,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    fn as_nurbs(brep: &[u8]) -> Vec<u8> {
+        let convert = |out: *mut u8, capacity| unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                brep.as_ptr(),
+                brep.len(),
+                out,
+                capacity,
+            )
+        };
+        let n = convert(ptr::null_mut(), 0);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0; n as usize];
+        assert_eq!(convert(out.as_mut_ptr(), out.len()), n);
+        out
+    }
+
+    /// Radius 2: 1/2 both ways on a sphere, at the equator, the seam and both poles, and as
+    /// a rational NURBS surface too; the wall of a round hole bends the other way.
+    #[test]
+    fn face_point_curvatures_of_known_radii() {
+        let near = |got: [f64; 2], want: [f64; 2]| {
+            (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6
+        };
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        for brep in [as_nurbs(&sphere), sphere] {
+            for p in [[2., 0., 0.], [0., -2., 0.], [0., 0., 2.], [0., 0., -2.]] {
+                let k = curvatures(&brep, 0, p);
+                assert!(near(k, [0.5, 0.5]), "{p:?}: {k:?}");
+            }
+        }
+        let hole = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":8,"dy":8,"dz":1},"b":{"kind":"cylinder","radius":2,"height":3,"xform":[1,0,0,4, 0,1,0,4, 0,0,1,-1, 0,0,0,1]}}"#,
+        );
+        let faces: Vec<_> = (0..7)
+            .map(|f| curvatures(&hole, f, [4., 6., 0.5]))
+            .collect();
+        let walls = faces.iter().filter(|k| near(**k, [0., -0.5])).count();
+        let flat = faces.iter().filter(|k| **k == [0., 0.]).count();
+        assert_eq!((walls, flat), (1, 6), "{faces:?}");
+    }
+
+    /// The side of a cone bends with cos / r; its tip has no curvature. Bad spans are
+    /// refused before the kernel reads them.
+    #[test]
+    fn face_point_curvatures_stop_at_a_tip_and_refuse_bad_spans() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":4}"#);
+        let want = 4.0 / 20.0_f64.sqrt();
+        let side = (0..2)
+            .find(|&f| curvatures(&cone, f, [1., 0., 2.]) != [0., 0.])
+            .expect("a side");
+        let k = curvatures(&cone, side, [1., 0., 2.]);
+        assert!((k[0] - want).abs() < 1e-9 && k[1] == 0.0, "{k:?}");
+        assert!(curvatures(&cone, side, [0., 0., 4.])
+            .iter()
+            .all(|k| k.is_nan()));
+
+        let mut out = [7.0; 2];
+        let mut call = |counts: &[u64], point: [f64; 3]| unsafe {
+            narwhal_geometry_core_face_point_curvatures_v1(
+                cone.as_ptr(),
+                cone.len(),
+                counts.as_ptr(),
+                counts.len(),
+                point.as_ptr(),
+                1,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(call(&[1], [f64::NAN, 0., 0.]), ERROR_INVALID_ARGUMENT);
+        assert!(call(&[2], [1., 0., 2.]) < 0, "more points than given");
+        assert!(call(&[0, 0, 0, 1], [1., 0., 2.]) < 0, "no such face");
+        assert_eq!(out, [7.0; 2]);
     }
 }
