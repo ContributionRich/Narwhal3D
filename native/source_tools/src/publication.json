@@ -1421,6 +1421,7 @@
       "native/pure_core/src/offset.rs",
       "native/pure_core/src/offset_boundary.rs",
       "native/pure_core/src/nurbs_trim.rs",
+      "native/pure_core/src/soft_move.rs",
       "native/pure_core/src/stretch.rs",
       "native/pure_core/src/subcrv.rs",
       "native/pure_core/src/surface_intersect_policy.rs",
