@@ -256,6 +256,22 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_unroll_v1(
+            input: *const u8,
+            length: usize,
+            faces: *const u32,
+            count: usize,
+            carry: *const u8,
+            carry_length: usize,
+            points: *const f64,
+            point_count: usize,
+            gap: f64,
+            joined: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            points_out: *mut f64,
+        ) -> i64;
         pub fn narwhal_geometry_core_polyhedron_edit_v1(
             input: *const u8,
             length: usize,
@@ -1007,6 +1023,75 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
 }
 #[cfg(not(has_geometry_core))]
 pub fn face_edit(_: &[u8], _: u32, _: &[u32], _: f64, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// UnrollSrf with what goes along (geometry_core `unroll_v1`): the BinTools compound
+/// `[flat result, carried curves]` and each point's place (None: on no picked face).
+/// Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+#[allow(clippy::type_complexity)]
+pub fn unroll(
+    bytes: &[u8],
+    faces: &[u32],
+    carry: &[u8],
+    points: &[[f64; 3]],
+    gap: f64,
+    joined: bool,
+    format: u32,
+) -> Result<(Vec<u8>, Vec<Option<[f64; 3]>>)> {
+    count_measure();
+    let flat_in: Vec<f64> = points.iter().flatten().copied().collect();
+    let mut moved = vec![0.0; flat_in.len()];
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_unroll_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            faces.as_ptr(),
+            faces.len(),
+            carry.as_ptr(),
+            carry.len(),
+            flat_in.as_ptr(),
+            points.len(),
+            gap,
+            u32::from(joined),
+            format,
+            out,
+            capacity,
+            moved.as_mut_ptr(),
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(
+            "not developable exactly (or the joined pieces would not make one valid polysurface)",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let places = moved
+        .chunks(3)
+        .map(|c| c.iter().all(|v| v.is_finite()).then(|| [c[0], c[1], c[2]]))
+        .collect();
+    Ok((out, places))
+}
+#[cfg(not(has_geometry_core))]
+#[allow(clippy::type_complexity)]
+pub fn unroll(
+    _: &[u8],
+    _: &[u32],
+    _: &[u8],
+    _: &[[f64; 3]],
+    _: f64,
+    _: bool,
+    _: u32,
+) -> Result<(Vec<u8>, Vec<Option<[f64; 3]>>)> {
     Err(Error::new(NOT_BUILT))
 }
 

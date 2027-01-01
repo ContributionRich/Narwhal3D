@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **UnrollSrf:** a second step now takes curves and points lying on the surface and carries them exactly onto the flat result (any curve on a plane; rings and rulings on a cylinder or cone; text dots not implemented yet), and Explode=No keeps faces joined where they were joined, as one flat polysurface.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

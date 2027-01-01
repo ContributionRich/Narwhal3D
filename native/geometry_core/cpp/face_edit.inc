@@ -28,7 +28,9 @@
 //   about its apex (rho = slant distance, phi = u |sin a|): its iso-lines become exact
 //   radial lines and circular arcs, any other trim is refused. Every other surface is
 //   refused (double curvature: sphere, torus; free-form developables: not implemented yet).
-//   Each developed face must keep its area (1e-9 relative) and be valid.
+//   Each developed face must keep its area (1e-9 relative) and be valid. op 15 UNROLL_JOINED
+//   (Explode=No): the same faces kept joined along the edges they shared (see
+//   face_edit_unroll_layout); narwhal_occt_adapter_unroll also carries curves and points.
 // * op 8 MERGE_PICKED (MergeCoplanarFace): two picked adjacent faces on one plane merged,
 //   or (limit > 0) the connected same-plane region of one picked face; see below.
 // * op 9 REMOVE_EDGE (RemoveEdge): the picked EDGE (0-based edge order) between two faces on
@@ -49,6 +51,7 @@
 #include <gp_Sphere.hxx>
 #include <gp_Torus.hxx>
 #include <Geom2dConvert.hxx>
+#include <GeomAPI.hxx>
 #include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_Ellipse.hxx>
 #include <Geom2d_Circle.hxx>
@@ -280,25 +283,313 @@ TopoDS_Face face_edit_unroll_face(const TopoDS_Face& source_face) {
   return out;
 }
 
-TopoDS_Shape face_edit_unroll(const TopTools_IndexedMapOfShape& faces,
-                              const std::vector<std::uint32_t>& picks, double gap) {
+// How a developable face's (u, v) maps into its development (see face_edit_developed).
+struct UnrollFrame {
+  int kind = 0;
+  double r = 0, sin_a = 0;
+};
+
+UnrollFrame face_edit_unroll_frame(const TopoDS_Face& face) {
+  const BRepAdaptor_Surface adaptor(face, false);
+  UnrollFrame f;
+  switch (adaptor.GetType()) {
+    case GeomAbs_Plane: break;
+    case GeomAbs_Cylinder: f.kind = 1; f.r = adaptor.Cylinder().Radius(); break;
+    case GeomAbs_Cone:
+      f.kind = 2;
+      f.r = adaptor.Cone().RefRadius();
+      f.sin_a = std::sin(adaptor.Cone().SemiAngle());
+      break;
+    default: throw FaceEditRefusal{};
+  }
+  return f;
+}
+
+// The surface point (u, v) in the development: a plane's (u, v) as is, a cylinder's
+// (R u, v), a cone's polar (rho = slant distance from the apex, phi = k u).
+gp_Pnt face_edit_unroll_uv(const UnrollFrame& f, double u, double v) {
+  if (f.kind == 0) return gp_Pnt(u, v, 0.0);
+  if (f.kind == 1) return gp_Pnt(f.r * u, v, 0.0);
+  const double sign = (f.sin_a > 0) ? 1.0 : -1.0;
+  const double k = -sign * std::abs(f.sin_a);
+  const double rho = sign * (v + f.r / f.sin_a);
+  return gp_Pnt(rho * std::cos(k * u), rho * std::sin(k * u), 0.0);
+}
+
+// The proper rigid motion of the XY plane taking q[i] to p[i] for every sample, or false
+// when none does within `tol` (the two developments of the edge differ in shape).
+bool face_edit_unroll_match(const std::vector<gp_Pnt>& p, const std::vector<gp_Pnt>& q,
+                            double tol, gp_Trsf& out) {
+  std::size_t b = 0;
+  for (std::size_t i = 1; i < p.size(); ++i)
+    if (p[i].Distance(p[0]) > p[b].Distance(p[0])) b = i;
+  if (p[b].Distance(p[0]) <= tol) return false;
+  const double ap = std::atan2(p[b].Y() - p[0].Y(), p[b].X() - p[0].X());
+  const double aq = std::atan2(q[b].Y() - q[0].Y(), q[b].X() - q[0].X());
+  gp_Trsf rotate;
+  rotate.SetRotation(gp::OZ(), ap - aq);
+  const gp_Pnt q0 = q[0].Transformed(rotate);
+  gp_Trsf move;
+  move.SetTranslation(gp_Vec(q0, p[0]));
+  out = move * rotate;
+  for (std::size_t i = 0; i < p.size(); ++i)
+    if (q[i].Transformed(out).Distance(p[i]) > tol) return false;
+  return true;
+}
+
+// Which picked face (index into `all`) a point lies on, -1 when none; `uv` its parameters.
+int face_edit_unroll_on(const TopTools_IndexedMapOfShape& faces,
+                        const std::vector<std::uint32_t>& all, const gp_Pnt& point,
+                        double tol, gp_Pnt2d& uv) {
+  for (std::size_t k = 0; k < all.size(); ++k) {
+    const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(all[k]) + 1));
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+    GeomAPI_ProjectPointOnSurf project(point, surface);
+    if (project.NbPoints() < 1 || project.LowerDistance() > tol) continue;
+    double u, v;
+    project.LowerDistanceParameters(u, v);
+    BRepClass_FaceClassifier inside(face, gp_Pnt2d(u, v), tol);
+    if (inside.State() == TopAbs_OUT) continue;
+    uv.SetCoord(u, v);
+    return static_cast<int>(k);
+  }
+  return -1;
+}
+
+// The curve `c` [first, last] lying on face `face` carried exactly into its development,
+// or null (refused) when its development is not exact: on a plane any curve (a rigid
+// motion of it); on a cylinder a curve whose trace is straight in (u, v) (a ring, a
+// ruling, a helix: a straight line flat); on a cone only a ring (an arc about the apex)
+// or a ruling (a radial line).
+Handle(Geom_Curve) face_edit_unroll_curve(const TopoDS_Face& face, const UnrollFrame& f,
+                                          const Handle(Geom_Curve)& c, double first,
+                                          double last, double tol) {
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+  if (f.kind == 0) {
+    const Handle(Geom_Plane) plane = Handle(Geom_Plane)::DownCast(surface);
+    if (plane.IsNull()) return nullptr;
+    gp_Trsf local;
+    local.SetTransformation(plane->Position());
+    const Handle(Geom_Curve) moved = Handle(Geom_Curve)::DownCast(c->Transformed(local));
+    return new Geom_TrimmedCurve(moved, first, last);
+  }
+  // The curve's trace in (u, v), u unwrapped round a closed surface: it must be one
+  // straight segment there (a cylinder: any, a helix included, develops to a line; a cone:
+  // only a ring or a ruling develops exactly) -- whatever form the curve has in 3D (a
+  // document circle is a rational B-spline).
+  const int n = 32;
+  std::vector<gp_Pnt2d> uv;
+  for (int i = 0; i <= n; ++i) {
+    const gp_Pnt p = c->Value(first + (last - first) * i / n);
+    GeomAPI_ProjectPointOnSurf project(p, surface);
+    if (project.NbPoints() < 1 || project.LowerDistance() > tol) return nullptr;
+    double u, v;
+    project.LowerDistanceParameters(u, v);
+    if (!uv.empty() && surface->IsUPeriodic()) {
+      const double period = surface->UPeriod();
+      // u continues the way it went (a closed ring ends one period on).
+      while (u - uv.back().X() > period / 2) u -= period;
+      while (uv.back().X() - u > period / 2) u += period;
+    }
+    uv.emplace_back(u, v);
+  }
+  // Straight in the development: for a cylinder that is straight in (R u, v).
+  std::vector<gp_Pnt> flat;
+  for (const gp_Pnt2d& q : uv) flat.push_back(gp_Pnt(f.kind == 1 ? f.r * q.X() : q.X(), q.Y(), 0));
+  const gp_Vec along(flat.front(), flat.back());
+  const double length = along.Magnitude();
+  if (length <= tol) return nullptr;
+  const gp_Dir dir(along);
+  double before = -tol;
+  for (const gp_Pnt& q : flat) {
+    const gp_Vec w(flat.front(), q);
+    const double t = w.Dot(dir);
+    if (w.Crossed(gp_Vec(dir)).Magnitude() > tol || t < before) return nullptr;
+    before = t;
+  }
+  const gp_Pnt a = face_edit_unroll_uv(f, uv.front().X(), uv.front().Y());
+  const gp_Pnt b = face_edit_unroll_uv(f, uv.back().X(), uv.back().Y());
+  if (f.kind == 2 && std::abs(uv.front().Y() - uv.back().Y()) <= tol) {
+    // A ring of the cone: an arc about the apex (the origin of the development).
+    const double rho = gp_Pnt(0, 0, 0).Distance(a);
+    if (rho <= tol) return nullptr;
+    const double sign = (f.sin_a > 0) ? 1.0 : -1.0;
+    const double k = -sign * std::abs(f.sin_a);
+    double p0 = k * uv.front().X(), p1 = k * uv.back().X();
+    const Handle(Geom_Circle) circle =
+        new Geom_Circle(gp_Ax2(gp::Origin(), p1 >= p0 ? gp::DZ() : -gp::DZ(), gp::DX()), rho);
+    if (p1 < p0) {
+      p0 = -p0;
+      p1 = -p1;
+    }
+    return new Geom_TrimmedCurve(circle, p0, p1);
+  }
+  if (f.kind == 2 && std::abs(uv.front().X() - uv.back().X()) > tol) return nullptr;
+  return new Geom_TrimmedCurve(new Geom_Line(a, gp_Dir(gp_Vec(a, b))), 0.0, a.Distance(b));
+}
+
+// op 7 / op 15 UNROLL and the unroll entry (UnrollSrf): the picked faces developed and
+// laid out side by side along +x, `gap` apart. `joined` (Explode=No, reference help:
+// "re-join along originally joined edges"): a face is attached to an already placed face
+// across an edge the two shared in the source whenever the edge's two developments
+// coincide under a proper rigid motion (a reversed face developed mirrored, so every
+// outward side faces +z), the pieces of each connected set sewn into one shell; faces with
+// no such edge stay separate pieces. `carry` (curves, as edges) and `points` lying on a
+// picked face go along with it exactly into `carried` (the curves carried, in order; a
+// curve on no picked face or not exactly developable is left out) and `points_out` (NaN
+// for a point on no picked face).
+TopoDS_Shape face_edit_unroll_layout(const TopoDS_Shape& source,
+                                     const TopTools_IndexedMapOfShape& faces,
+                                     const std::vector<std::uint32_t>& picks, double gap,
+                                     bool joined, const TopoDS_Shape* carry,
+                                     const std::vector<gp_Pnt>& points, TopoDS_Compound* carried,
+                                     std::vector<gp_Pnt>* points_out) {
   std::vector<std::uint32_t> all = picks;
   if (all.empty())
     for (int i = 0; i < faces.Extent(); ++i) all.push_back(static_cast<std::uint32_t>(i));
+  const std::size_t n = all.size();
+  Bnd_Box whole;
+  BRepBndLib::Add(source, whole);
+  const double size = whole.IsVoid() ? 1.0 : std::sqrt(whole.SquareExtent());
+  const double tol = 1e-7 * std::max(1.0, size);
+  std::vector<TopoDS_Face> flat(n);
+  std::vector<UnrollFrame> frame(n);
+  std::vector<gp_Trsf> local(n);
+  std::vector<int> piece(n, -1);
+  for (std::size_t k = 0; k < n; ++k) {
+    const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(all[k]) + 1));
+    flat[k] = face_edit_unroll_face(face);
+    frame[k] = face_edit_unroll_frame(face);
+    if (joined && face.Orientation() == TopAbs_REVERSED)
+      local[k].SetMirror(gp_Ax2(gp::Origin(), gp::DY()));
+  }
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  if (joined) TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  auto slot = [&](const TopoDS_Shape& face) -> int {
+    for (std::size_t k = 0; k < n; ++k)
+      if (faces(static_cast<int>(all[k]) + 1).IsSame(face)) return static_cast<int>(k);
+    return -1;
+  };
+  // The edge's developed samples on face k, with face k's placement.
+  auto samples = [&](const TopoDS_Edge& e, std::size_t k, std::vector<gp_Pnt>& out) {
+    const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(all[k]) + 1));
+    double first, last;
+    const Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(e, face, first, last);
+    if (c.IsNull()) return false;
+    out.clear();
+    for (int i = 0; i <= 4; ++i) {
+      const gp_Pnt2d uv = c->Value(first + (last - first) * i / 4.0);
+      out.push_back(face_edit_unroll_uv(frame[k], uv.X(), uv.Y()).Transformed(local[k]));
+    }
+    return true;
+  };
+  int pieces = 0;
+  for (std::size_t start = 0; start < n; ++start) {
+    if (piece[start] >= 0) continue;
+    piece[start] = pieces;
+    std::vector<std::size_t> queue{start};
+    for (std::size_t at = 0; joined && at < queue.size(); ++at) {
+      const std::size_t f = queue[at];
+      const TopoDS_Face ff = TopoDS::Face(faces(static_cast<int>(all[f]) + 1));
+      for (TopExp_Explorer ex(ff, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+        if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, ff)) continue;
+        for (TopTools_ListIteratorOfListOfShape it(edge_faces.FindFromKey(e)); it.More();
+             it.Next()) {
+          const int g = slot(it.Value());
+          if (g < 0 || piece[g] >= 0) continue;
+          if (BRep_Tool::IsClosed(e, TopoDS::Face(it.Value()))) continue;
+          std::vector<gp_Pnt> p, q;
+          gp_Trsf move;
+          if (!samples(e, f, p) || !samples(e, static_cast<std::size_t>(g), q) ||
+              !face_edit_unroll_match(p, q, tol, move))
+            continue;
+          local[g] = move * local[g];
+          piece[g] = pieces;
+          queue.push_back(static_cast<std::size_t>(g));
+        }
+      }
+    }
+    ++pieces;
+  }
   BRep_Builder builder;
   TopoDS_Compound out;
   builder.MakeCompound(out);
+  std::vector<gp_Trsf> placed(n);
   double x = 0.0;
-  for (const std::uint32_t k : all) {
-    const TopoDS_Face face = face_edit_unroll_face(TopoDS::Face(faces(static_cast<int>(k) + 1)));
+  for (int c = 0; c < pieces; ++c) {
+    std::vector<std::size_t> members;
+    for (std::size_t k = 0; k < n; ++k)
+      if (piece[k] == c) members.push_back(k);
+    TopoDS_Shape shape;
+    if (members.size() == 1) {
+      const std::size_t k = members[0];
+      shape = BRepBuilderAPI_Transform(flat[k], local[k], true).Shape();
+    } else {
+      BRepBuilderAPI_Sewing sew(10.0 * tol);
+      for (const std::size_t k : members)
+        sew.Add(BRepBuilderAPI_Transform(flat[k], local[k], true).Shape());
+      sew.Perform();
+      shape = sew.SewedShape();
+      TopTools_IndexedMapOfShape shells;
+      TopExp::MapShapes(shape, TopAbs_SHELL, shells);
+      if (shells.Extent() != 1 || count_sub(shape, TopAbs_FACE) != static_cast<int>(members.size()) ||
+          !BRepCheck_Analyzer(shape, true).IsValid())
+        throw FaceEditRefusal{};
+      shape = shells(1);
+    }
     Bnd_Box box;
-    BRepBndLib::AddOptimal(face, box, false, false);
+    BRepBndLib::AddOptimal(shape, box, false, false);
     double x0, y0, z0, x1, y1, z1;
     box.Get(x0, y0, z0, x1, y1, z1);
     gp_Trsf move;
     move.SetTranslation(gp_Vec(x - x0, -y0, 0.0));
-    builder.Add(out, BRepBuilderAPI_Transform(face, move, true).Shape());
+    builder.Add(out, BRepBuilderAPI_Transform(shape, move, true).Shape());
+    for (const std::size_t k : members) placed[k] = move * local[k];
     x += (x1 - x0) + gap;
+  }
+  if (carried != nullptr) {
+    builder.MakeCompound(*carried);
+    if (carry != nullptr)
+      for (TopExp_Explorer ex(*carry, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+        double first, last;
+        const Handle(Geom_Curve) c = BRep_Tool::Curve(e, first, last);
+        if (c.IsNull()) continue;
+        int on = -1;
+        for (int i = 0; i <= 4; ++i) {
+          gp_Pnt2d uv;
+          const int k = face_edit_unroll_on(faces, all, c->Value(first + (last - first) * i / 4.0),
+                                            10.0 * tol, uv);
+          if (k < 0 || (on >= 0 && k != on)) {
+            on = -2;
+            break;
+          }
+          on = k;
+        }
+        if (on < 0) continue;
+        const std::size_t k = static_cast<std::size_t>(on);
+        Handle(Geom_Curve) d = face_edit_unroll_curve(
+            TopoDS::Face(faces(static_cast<int>(all[k]) + 1)), frame[k], c, first, last,
+            10.0 * tol);
+        if (d.IsNull()) continue;
+        d = Handle(Geom_Curve)::DownCast(d->Transformed(placed[k]));
+        const Handle(Geom_BSplineCurve) nurbs = GeomConvert::CurveToBSplineCurve(d);
+        BRepBuilderAPI_MakeEdge edge(nurbs);
+        if (!edge.IsDone()) continue;
+        builder.Add(*carried, edge.Edge());
+      }
+  }
+  if (points_out != nullptr) {
+    points_out->clear();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const gp_Pnt& p : points) {
+      gp_Pnt2d uv;
+      const int k = face_edit_unroll_on(faces, all, p, 10.0 * tol, uv);
+      points_out->push_back(
+          k < 0 ? gp_Pnt(nan, nan, nan)
+                : face_edit_unroll_uv(frame[k], uv.X(), uv.Y()).Transformed(placed[k]));
+    }
   }
   return out;
 }
@@ -853,7 +1144,10 @@ TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
     case 2: return face_edit_untrim(faces, picks);
     case 3: return face_edit_merge_coplanar(source, faces);
     case 4: return face_edit_remove_holes(source, faces, picks, limit);
-    case 7: return face_edit_unroll(faces, picks, limit);
+    case 7:
+    case 15:
+      return face_edit_unroll_layout(source, faces, picks, limit, op == 15, nullptr, {},
+                                     nullptr, nullptr);
     case 8: return face_edit_merge_picked(source, faces, picks, limit > 0.0);
     case 11: return face_edit_untrim_outer(faces, picks);
     case 12: return face_edit_outer_edges(faces, picks);
@@ -1004,7 +1298,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 14)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 15)
     return kInvalidArgument;
   *required = 0;
   try {
@@ -1014,6 +1308,61 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
     return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// OURS: UnrollSrf with what it carries (see face_edit_unroll_layout): the compound
+// [flat result, carried curves] as BinTools at `format`; `points_out` (3 per point, NaN: on
+// no picked face) is written when the result fits.
+extern "C" std::int32_t narwhal_occt_adapter_unroll(
+    const std::uint8_t* input, std::size_t length, const std::uint32_t* picked,
+    std::size_t count, const std::uint8_t* carry, std::size_t carry_length,
+    const double* points, std::size_t point_count, double gap, std::uint32_t joined,
+    std::uint32_t format, std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    double* points_out) noexcept {
+  if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
+      (carry_length != 0 && carry == nullptr) || (point_count != 0 && points == nullptr) ||
+      (point_count != 0 && capacity != 0 && points_out == nullptr) ||
+      (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const TopoDS_Shape source = deserialize_shape(input, length);
+    exact_shape_budget(source);
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(source, TopAbs_FACE, faces);
+    if (faces.Extent() == 0) throw FaceEditRefusal{};
+    const std::vector<std::uint32_t> picks = face_edit_picks(picked, count, faces.Extent());
+    TopoDS_Shape carry_shape;
+    if (carry_length != 0) carry_shape = deserialize_shape(carry, carry_length);
+    std::vector<gp_Pnt> in;
+    for (std::size_t i = 0; i < point_count; ++i)
+      in.emplace_back(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+    TopoDS_Compound carried;
+    std::vector<gp_Pnt> moved;
+    const TopoDS_Shape flat =
+        face_edit_unroll_layout(source, faces, picks, gap, joined != 0,
+                                carry_length != 0 ? &carry_shape : nullptr, in, &carried, &moved);
+    BRep_Builder builder;
+    TopoDS_Compound out;
+    builder.MakeCompound(out);
+    builder.Add(out, flat);
+    builder.Add(out, carried);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    const std::int32_t status = copy_serialized(stream.str(), output, capacity, required);
+    if (status == kOk)
+      for (std::size_t i = 0; i < moved.size(); ++i) {
+        points_out[3 * i] = moved[i].X();
+        points_out[3 * i + 1] = moved[i].Y();
+        points_out[3 * i + 2] = moved[i].Z();
+      }
+    return status;
   } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
   } catch (const FaceEditRefusal&) { return kPolicyRefused;
   } catch (const std::invalid_argument&) { return kMalformedBrep;

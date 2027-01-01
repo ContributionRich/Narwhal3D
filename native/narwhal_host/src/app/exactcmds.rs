@@ -348,6 +348,8 @@ pub(super) struct Running {
     pub(super) limit: f64,
     /// UnrollSrf: Explode.
     pub(super) explode: bool,
+    /// UnrollSrf: the curves and points picked to go along (the second step).
+    pub(super) carry: Vec<hd::Id>,
     /// MergeCoplanarFace: MergeAllCoplanar.
     pub(super) all_coplanar: bool,
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
@@ -515,6 +517,7 @@ impl App {
             limit: 0.0,
             // OURS: UnrollSrf Explode=Yes.
             explode: true,
+            carry: Vec::new(),
             all_coplanar: false,
             direction: 0,
             delete_input: true,
@@ -614,6 +617,12 @@ impl App {
             // `solid_edits` answers its own steps above.
             Step::InsetDistance(..) | Step::ReplaceCurve(..) | Step::BasePoint => String::new(),
             Step::Volume => "Select a closed surface or polysurface to select inside:".into(),
+            // Reference help: UnrollSrf's second step.
+            Step::Objects if r.kind == Kind::UnrollSrf => format!(
+                "Select curves, text dots, or points on the surface to unroll. Press Enter \
+                 when done ( Explode={} ):",
+                yn(r.explode)
+            ),
             Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
                 "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
             }
@@ -1031,7 +1040,7 @@ impl App {
                 if r.kind == Kind::RebuildEdges {
                     return self.rebuild_edges_input(text);
                 }
-                if r.kind.objects_only() {
+                if r.kind.objects_only() || r.kind == Kind::UnrollSrf {
                     return self.face_edit_input(text);
                 }
                 if r.kind == Kind::Make2D {
