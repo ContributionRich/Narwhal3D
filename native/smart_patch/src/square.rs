@@ -1448,6 +1448,11 @@ pub struct LoftSolution {
     pub degree_v: usize,
     /// Largest deviation from the resampled section points, in model units.
     pub max_section_dev: f64,
+    /// Blend fits (blend_loft only): max boundary gap, max tangency angle
+    /// (deg), max curvature mismatch (relative) at the two sides.
+    pub gap: f64,
+    pub angle_deg: f64,
+    pub curv_rel: f64,
 }
 
 fn resample_open(sd: &Side, m: usize) -> Vec<Vec3> {
@@ -1628,6 +1633,253 @@ pub fn loft_sections(sides: &[Side]) -> SquareResult<LoftSolution> {
         degree_u,
         degree_v,
         max_section_dev,
+        gap: 0.0,
+        angle_deg: 0.0,
+        curv_rel: 0.0,
+    })
+}
+
+/// Blend loft between two sides (upstream Loft's two-edge case,
+/// `geom.blend_loft`): CV rows stacked across — boundary, tangent row at
+/// `scale/n_deg` along the neighbour's cross direction, curvature row from
+/// the neighbour's normal curvature — single span across (degree
+/// `1 + ka + kb`), fitted along the edges. `cont_a`/`cont_b` are 0 (G0),
+/// 1 (G1) or 2 (G2) per side (ignored without a neighbour surface).
+pub fn blend_loft(
+    a_in: &Side,
+    b_in: &Side,
+    cont_a: usize,
+    cont_b: usize,
+) -> SquareResult<LoftSolution> {
+    // Resample both sides to a common count by arc length, aligned.
+    let m = a_in.points.len().max(b_in.points.len()).clamp(9, 97);
+    let resample = |sd: &Side| -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec3>, Vec<f64>) {
+        let (pts, closed) = resample_section(sd, if sd.points.len() > 3 && sd.points[0].distance(*sd.points.last().unwrap()) < 1e-9 * bbox_size(std::slice::from_ref(sd)) { m } else { m });
+        let _ = closed;
+        let at = |t: f64| point_at(sd, t);
+        let lerp_v = |v: &[Vec3], t: f64| -> Vec3 {
+            if v.is_empty() {
+                return Vec3::zero();
+            }
+            let param = &sd.param;
+            let k = param.partition_point(|&x| x < t).clamp(1, param.len() - 1);
+            let f = if param[k] > param[k - 1] {
+                ((t - param[k - 1]) / (param[k] - param[k - 1])).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            v[k - 1].lerp(v[k], f)
+        };
+        let ts: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+        let points: Vec<Vec3> = ts.iter().map(|&t| at(t)).collect();
+        let _ = pts;
+        let normals: Vec<Vec3> = sd
+            .normals
+            .as_ref()
+            .map(|v| {
+                ts.iter()
+                    .map(|&t| lerp_v(v, t).normalized().unwrap_or(Vec3::zero()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cross: Vec<Vec3> = sd
+            .cross
+            .as_ref()
+            .map(|v| {
+                ts.iter()
+                    .map(|&t| lerp_v(v, t).normalized().unwrap_or(Vec3::zero()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let curv: Vec<f64> = sd
+            .curvature
+            .as_ref()
+            .map(|v| {
+                ts.iter()
+                    .map(|&t| {
+                        let k = sd.param.partition_point(|&x| x < t).clamp(1, sd.param.len() - 1);
+                        let f = if sd.param[k] > sd.param[k - 1] {
+                            ((t - sd.param[k - 1]) / (sd.param[k] - sd.param[k - 1])).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        v[k - 1] + (v[k] - v[k - 1]) * f
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (points, normals, cross, curv)
+    };
+    let (mut pa, na, ba, ka_curv) = resample(a_in);
+    let (mut pb, nb, bb, kb_curv) = resample(b_in);
+    // Align b to a (flip when crossed ends are nearer).
+    let direct = pa[0].distance(pb[0]) + pa[m - 1].distance(pb[m - 1]);
+    let crossed = pa[0].distance(pb[m - 1]) + pa[m - 1].distance(pb[0]);
+    let (mut nb, mut bb, mut kb_curv) = (nb, bb, kb_curv);
+    if crossed < direct {
+        pb.reverse();
+        nb.reverse();
+        bb.reverse();
+        kb_curv.reverse();
+    }
+    let ka = if a_in.has_surface() { cont_a.min(2) } else { 0 };
+    let kb = if b_in.has_surface() { cont_b.min(2) } else { 0 };
+    let n_deg = 1 + ka + kb;
+    let scale: f64 = pa
+        .iter()
+        .zip(&pb)
+        .map(|(x, y)| x.distance(*y))
+        .sum::<f64>()
+        / m as f64;
+    let scale = scale.max(1e-300);
+
+    let side_rows = |pts: &[Vec3],
+                     normals: &[Vec3],
+                     cross: &[Vec3],
+                     curv: &[f64],
+                     k: usize|
+     -> Vec<Vec<Vec3>> {
+        let mut rows: Vec<Vec<Vec3>> = vec![pts.to_vec()];
+        if k == 0 {
+            return rows;
+        }
+        let th: Vec<Vec3> = cross.to_vec();
+        let p1: Vec<Vec3> = pts
+            .iter()
+            .zip(&th)
+            .map(|(p, t)| *p + *t * (scale / n_deg as f64))
+            .collect();
+        rows.push(p1.clone());
+        if k >= 2 {
+            // S''(0) = scale^2 * (K * N) (normal part; arc-length cross curve).
+            let p2: Vec<Vec3> = pts
+                .iter()
+                .zip(&p1)
+                .zip(normals)
+                .zip(curv)
+                .map(|(((p, p1), nn), kv)| {
+                    let s2 = *nn * (kv * scale * scale);
+                    *p1 * 2.0 - *p + (s2 / (n_deg as f64 * (n_deg - 1) as f64))
+                })
+                .collect();
+            rows.push(p2);
+        }
+        rows
+    };
+    let rows_a = side_rows(&pa, &na, &ba, &ka_curv, ka);
+    let mut rows_b = side_rows(&pb, &nb, &bb, &kb_curv, kb);
+    rows_b.reverse();
+    let rows: Vec<Vec<Vec3>> = rows_a.into_iter().chain(rows_b).collect();
+    debug_assert_eq!(rows.len(), n_deg + 1);
+
+    // Fit along the edges: degree 1 when both rails are straight, else 3;
+    // fewest spans whose boundary rows stay within 1e-5 of the size.
+    let straight = |pts: &[Vec3]| -> bool {
+        if pts.len() < 3 {
+            return true;
+        }
+        let first = pts[0];
+        let last = pts[pts.len() - 1];
+        let len = first.distance(last).max(1e-300);
+        pts.iter().all(|p| {
+            // Distance from the chord line.
+            let d = *p - first;
+            let along = d.dot(last - first) / (len * len);
+            (d - (last - first) * along.clamp(0.0, 1.0)).norm() < 1e-9 * len
+        })
+    };
+    let t_along: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let size = bbox_size(std::slice::from_ref(a_in)).max(bbox_size(std::slice::from_ref(b_in)));
+    let (degree_v, knots_v, fitted) = if straight(&pa) && straight(&pb) {
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        let fitted = fit_rows(&rows, &knots, 1, 2, &t_along);
+        (1usize, knots, fitted)
+    } else {
+        let mut chosen: Option<(Vec<f64>, Vec<Vec<Vec3>>)> = None;
+        for spans in 1..=12usize {
+            let nv = spans + 3;
+            let knots = uniform_clamped_knots(3, spans);
+            let f = fit_rows(&rows, &knots, 3, nv, &t_along);
+            // Boundary-row deviation (rows 0 and last).
+            let mut worst = 0.0f64;
+            for (ri, row) in [&rows[0], &rows[rows.len() - 1]].iter().enumerate() {
+                let fr = if ri == 0 { &f[0] } else { &f[f.len() - 1] };
+                for (j, p) in row.iter().enumerate() {
+                    // Evaluate the fitted row curve at t_along[j].
+                    let span = find_span(3, &knots, nv, t_along[j]);
+                    let b = basis_derivs(span, t_along[j], 3, 0, &knots);
+                    let mut on = Vec3::zero();
+                    for (jj, v) in b[0].iter().enumerate() {
+                        on += fr[span - 3 + jj] * *v;
+                    }
+                    worst = worst.max(on.distance(*p));
+                }
+            }
+            chosen = Some((knots, f));
+            if worst <= 1e-5 * size {
+                break;
+            }
+        }
+        let (knots, f) = chosen.unwrap();
+        (3usize, knots, f)
+    };
+    let nv = fitted[0].len();
+    let cvs: Vec<Vec<Vec3>> = fitted.clone();
+    let knots_u: Vec<f64> = {
+        let mut k = vec![0.0; n_deg + 1];
+        k.extend(vec![1.0; n_deg + 1]);
+        k
+    };
+    // Achieved fits at the rails (boundary gap / angle / curvature).
+    let mut gap = 0.0f64;
+    let mut angle_deg = 0.0f64;
+    let mut curv_rel = 0.0f64;
+    let eval_at = |u: f64, v: f64| eval6(&cvs, &knots_u, n_deg, &knots_v, degree_v, u, v);
+    for (side_pts, normals, cross, curv, k, reverse_u) in [
+        (&pa, &na, &ba, &ka_curv, ka, false),
+        (&pb, &nb, &bb, &kb_curv, kb, true),
+    ] {
+        for j in 0..m {
+            let v = t_along[j];
+            let u = if reverse_u { 1.0 } else { 0.0 };
+            let (s, su, sv, suu, suv, svv) = eval_at(u, v);
+            gap = gap.max(s.distance(side_pts[j]));
+            if k >= 1 && !normals.is_empty() {
+                if let Some(nrm) = su.cross(sv).normalized() {
+                    angle_deg = angle_deg.max(
+                        nrm.dot(normals[j])
+                            .abs()
+                            .clamp(0.0, 1.0)
+                            .acos()
+                            .to_degrees(),
+                    );
+                    if k >= 2 {
+                        let bdir = cross[j];
+                        let ac = lstsq2_local(&[su], &[sv], &[bdir])[0];
+                        let (aa, cc) = (ac[0], ac[1]);
+                        let sw = su * aa + sv * cc;
+                        let q = sw.norm_sq().max(1e-300);
+                        let sww = suu * (aa * aa) + suv * (2.0 * aa * cc) + svv * (cc * cc);
+                        let kp = nrm.dot(sww) / q * nrm.dot(normals[j]).signum();
+                        let refer = curv.iter().fold(0.0f64, |x, c| x.max(c.abs())).max(1e-300);
+                        curv_rel = curv_rel.max((kp - curv[j]).abs() / refer);
+                    }
+                }
+            }
+        }
+    }
+    // Silence unused warnings for the aligned clones.
+    let _ = (&mut pa, &mut pb, &mut nb, &mut bb, &mut kb_curv);
+    Ok(LoftSolution {
+        cvs,
+        knots_u,
+        knots_v,
+        degree_u: n_deg,
+        degree_v,
+        max_section_dev: gap,
+        gap,
+        angle_deg,
+        curv_rel,
     })
 }
 
@@ -1837,6 +2089,116 @@ mod tests {
             .0;
             assert!((p.x - x).abs() < 0.05, "section {si}: {p:?}");
         }
+    }
+
+    /// A rail on a cylinder (axis X): points, outward normals, the
+    /// circumferential direction toward `toward`, and K = -1/R.
+    fn cylinder_rail(
+        center_yz: [f64; 2],
+        r: f64,
+        ang_deg: f64,
+        toward: Vec3,
+        x0: f64,
+        x1: f64,
+    ) -> Side {
+        let a = ang_deg.to_radians();
+        let radial = Vec3::new(0.0, a.cos(), a.sin());
+        let circ = Vec3::new(0.0, -a.sin(), a.cos());
+        let bdir = if circ.dot(toward) < 0.0 { -circ } else { circ };
+        let n = 17;
+        let mk = |i: usize| {
+            let x = x0 + (x1 - x0) * i as f64 / (n - 1) as f64;
+            Vec3::new(x, center_yz[0] + r * a.cos(), center_yz[1] + r * a.sin())
+        };
+        Side::surface(
+            (0..n).map(mk).collect(),
+            vec![radial; n],
+            vec![bdir; n],
+            vec![-1.0 / r; n],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn blend_loft_g0_g1_g2_between_cylinder_rails() {
+        let a = cylinder_rail([0.0, 0.0], 20.0, 80.0, Vec3::new(0.0, 1.0, -1.0), -10.0, 10.0);
+        let b = cylinder_rail([5.0, 2.0], 10.0, -40.0, Vec3::new(0.0, -1.0, 1.0), -10.0, 10.0);
+        let g0 = blend_loft(&a, &b, 0, 0).unwrap();
+        assert_eq!(g0.degree_u, 1);
+        assert!(g0.gap < 1e-6, "G0 gap {}", g0.gap);
+        let g1 = blend_loft(&a, &b, 1, 1).unwrap();
+        assert_eq!(g1.degree_u, 3);
+        assert!(g1.gap < 1e-6, "G1 gap {}", g1.gap);
+        assert!(g1.angle_deg < 0.05, "G1 angle {}", g1.angle_deg);
+        let g2 = blend_loft(&a, &b, 2, 2).unwrap();
+        assert_eq!(g2.degree_u, 5);
+        assert!(g2.gap < 1e-6, "G2 gap {}", g2.gap);
+        assert!(g2.angle_deg < 0.05, "G2 angle {}", g2.angle_deg);
+        assert!(g2.curv_rel < 0.01, "G2 curv_rel {}", g2.curv_rel);
+        // Per-edge settings: G2 on A, G0 on B (degree across = 1 + 2 + 0).
+        let mixed = blend_loft(&a, &b, 2, 0).unwrap();
+        assert_eq!(mixed.degree_u, 3);
+        assert!(mixed.gap < 1e-6, "mixed gap {}", mixed.gap);
+        assert!(mixed.angle_deg < 0.05, "mixed angle {}", mixed.angle_deg);
+        assert!(mixed.curv_rel < 0.01, "mixed curv_rel {}", mixed.curv_rel);
+    }
+
+    /// Harness for tuning against reference blends (STEP files from
+    /// NURBS Proto's Loft): reads NW_BLEND_JSON {sides:[{points,normals,
+    /// cross,curv} x2], cont_a, cont_b}, runs blend_loft, writes
+    /// NW_BLEND_OUT {cvs,knots_u,knots_v,degree_u,degree_v,gap,angle_deg,
+    /// curv_rel}. Skipped unless NW_BLEND_JSON is set.
+    #[test]
+    fn blend_loft_harness() {
+        let Ok(path) = std::env::var("NW_BLEND_JSON") else {
+            return;
+        };
+        let text = std::fs::read_to_string(&path).expect("read NW_BLEND_JSON");
+        let v: serde_json::Value = serde_json::from_str(&text).expect("parse NW_BLEND_JSON");
+        let side = |s: &serde_json::Value| -> Side {
+            let get = |k: &str| -> Vec<Vec3> {
+                s[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| {
+                        let a = p.as_array().unwrap();
+                        Vec3::new(a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap())
+                    })
+                    .collect()
+            };
+            let curv: Vec<f64> = s["curv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect();
+            Side::surface(get("points"), get("normals"), get("cross"), curv).unwrap()
+        };
+        let a = side(&v["sides"][0]);
+        let b = side(&v["sides"][1]);
+        let sol = blend_loft(
+            &a,
+            &b,
+            v["cont_a"].as_u64().unwrap() as usize,
+            v["cont_b"].as_u64().unwrap() as usize,
+        )
+        .expect("blend_loft");
+        let out = serde_json::json!({
+            "cvs": sol
+                .cvs
+                .iter()
+                .map(|row| row.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            "knots_u": sol.knots_u,
+            "knots_v": sol.knots_v,
+            "degree_u": sol.degree_u,
+            "degree_v": sol.degree_v,
+            "gap": sol.gap,
+            "angle_deg": sol.angle_deg,
+            "curv_rel": sol.curv_rel,
+        });
+        let out_path = std::env::var("NW_BLEND_OUT").expect("NW_BLEND_OUT");
+        std::fs::write(&out_path, serde_json::to_string(&out).unwrap()).expect("write NW_BLEND_OUT");
     }
 
     #[test]

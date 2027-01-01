@@ -49,6 +49,10 @@ pub(super) struct Sticky {
     pub method: u8,
     /// Continuity for XNURBS surface sides: 0 = G0, 1 = G1, 2 = G2.
     pub continuity: u8,
+    /// Per-edge continuity overrides for the two-edge blend (None = Auto,
+    /// i.e. use `continuity`): first/second picked edge.
+    pub cont_a: Option<u8>,
+    pub cont_b: Option<u8>,
 }
 
 impl Default for Sticky {
@@ -65,6 +69,8 @@ impl Default for Sticky {
             preserve: false,
             method: 0,
             continuity: 1,
+            cont_a: None,
+            cont_b: None,
         }
     }
 }
@@ -81,7 +87,7 @@ fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
          AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
-         Continuity={} )",
+         Continuity={} ContinuityA={} ContinuityB={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
@@ -94,7 +100,9 @@ fn options(s: &Sticky) -> String {
         yes(s.preserve),
         yes(s.delete),
         ["Plate", "XNurbs", "Square"][s.method as usize],
-        ["G0", "G1", "G2"][s.continuity as usize]
+        ["G0", "G1", "G2"][s.continuity as usize],
+        s.cont_a.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
+        s.cont_b.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize])
     )
 }
 
@@ -178,6 +186,28 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             _ => {
                 return Err(format!(
                     "Patch: {word}: Continuity must be G0, G1 or G2"
+                ))
+            }
+        },
+        "continuitya" => match v.as_deref() {
+            Some("g0") => s.cont_a = Some(0),
+            Some("g1") => s.cont_a = Some(1),
+            Some("g2") => s.cont_a = Some(2),
+            Some("auto") => s.cont_a = None,
+            _ => {
+                return Err(format!(
+                    "Patch: {word}: ContinuityA must be G0, G1, G2 or Auto"
+                ))
+            }
+        },
+        "continuityb" => match v.as_deref() {
+            Some("g0") => s.cont_b = Some(0),
+            Some("g1") => s.cont_b = Some(1),
+            Some("g2") => s.cont_b = Some(2),
+            Some("auto") => s.cont_b = None,
+            _ => {
+                return Err(format!(
+                    "Patch: {word}: ContinuityB must be G0, G1, G2 or Auto"
                 ))
             }
         },
@@ -485,6 +515,7 @@ impl App {
     /// `None` lets the caller fall back to picking whole objects (curves).
     pub(super) fn patch_edge_click(&mut self, x: f64, y: f64) -> Option<Changed> {
         let (name, line) = self.edge_at(x, y)?;
+
         let k = self
             .scene
             .doc
@@ -689,7 +720,7 @@ impl App {
             }
             let has_surfaces = !surfaces.is_empty();
             let cont = ["G0", "G1", "G2"][s.continuity as usize];
-            let input = if s.method == 2 {
+            let mut input = if s.method == 2 {
                 // Square: spans/degree auto from the continuity (USpans and
                 // VSpans do not apply).
                 json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
@@ -699,6 +730,12 @@ impl App {
                     "tol": tol, "cvs_u": s.u + 5, "cvs_v": s.v + 5, "degree": 5,
                     "continuity": cont, "fair": 1.0})
             };
+            if let Some(ca) = s.cont_a {
+                input["continuity_a"] = json!(["G0", "G1", "G2"][ca as usize]);
+            }
+            if let Some(cb) = s.cont_b {
+                input["continuity_b"] = json!(["G0", "G1", "G2"][cb as usize]);
+            }
             let target = names
                 .first()
                 .cloned()
@@ -939,6 +976,13 @@ mod tests {
         assert!(prompt(&s, true).contains("Continuity=G1 "));
         option("Continuity=G2", &mut s).unwrap();
         assert_eq!(s.continuity, 2);
+        option("ContinuityA=G0", &mut s).unwrap();
+        option("ContinuityB=G2", &mut s).unwrap();
+        assert_eq!((s.cont_a, s.cont_b), (Some(0), Some(2)));
+        assert!(prompt(&s, true).contains("ContinuityA=G0 "));
+        assert!(prompt(&s, true).contains("ContinuityB=G2 "));
+        option("ContinuityA=Auto", &mut s).unwrap();
+        assert_eq!(s.cont_a, None);
         assert!(option("Continuity=G9", &mut s).is_err());
         assert_eq!(s.continuity, 2, "a refusal changes nothing");
         option("Method=Plate", &mut s).unwrap();

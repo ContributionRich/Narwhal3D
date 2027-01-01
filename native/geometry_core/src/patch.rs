@@ -482,6 +482,22 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         },
         Some(_) => return Err(refuse("the patch continuity must be G0, G1 or G2")),
     };
+    let cont_override = |key: &str| -> Result<Option<Continuity>, Refusal> {
+        match input.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) => match v.to_ascii_lowercase().as_str() {
+                "g0" => Ok(Some(Continuity::G0)),
+                "g1" => Ok(Some(Continuity::G1)),
+                "g2" => Ok(Some(Continuity::G2)),
+                _ => Err(refuse(format!(
+                    "the patch '{key}' must be G0, G1 or G2"
+                ))),
+            },
+            Some(_) => Err(refuse(format!("the patch '{key}' must be G0, G1 or G2"))),
+        }
+    };
+    let continuity_a = cont_override("continuity_a")?;
+    let continuity_b = cont_override("continuity_b")?;
     let mut guides: Vec<Vec<Xyz>> = Vec::new();
     for g in list("guides")? {
         let arr = g
@@ -528,69 +544,39 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         let tol_loop = 1e-3 * loop_size(&only);
         let (order, internal, closing) = chain_gaps(&only);
         if only.len() == 2 && closing > tol_loop {
-            let (a, b) = (&only[0], &only[1]);
-            let (b_start, b_end) = if connector_reversed(a, b) {
-                (*b.points.last().unwrap(), b.points[0])
-            } else {
-                (b.points[0], *b.points.last().unwrap())
-            };
-            let a_end = *a.points.last().unwrap();
-            let a_start = a.points[0];
-            push_line_curve(
-                &replay,
-                [a_end.x, a_end.y, a_end.z],
-                [b_end.x, b_end.y, b_end.z],
-            )?;
-            push_line_curve(
-                &replay,
-                [b_start.x, b_start.y, b_start.z],
-                [a_start.x, a_start.y, a_start.z],
-            )?;
-            sampled_sides = sample_loop_sides(
-                &replay,
-                curves.len() + 2,
-                surfaces.len(),
-                &edge_indices,
-            )?;
-            let sides2: Vec<patch_core::xnurbs::Side> =
-                sampled_sides.iter().map(|(side, _)| side.clone()).collect();
-            let conts2: Vec<patch_core::square::SquareCont> = sampled_sides
-                .iter()
-                .map(|(_, has)| {
-                    if *has {
-                        match continuity {
-                            Continuity::G0 => patch_core::square::SquareCont::G0,
-                            Continuity::G2 | Continuity::G3 => patch_core::square::SquareCont::G2,
-                            _ => patch_core::square::SquareCont::G1,
-                        }
-                    } else {
-                        patch_core::square::SquareCont::G0
+            // Two disjoint edges: loft between them (upstream Loft's
+            // two-edge blend), per-edge continuity from the option.
+            let (has_a, has_b) = (sampled_sides[0].1, sampled_sides[1].1);
+            let ord = |has: bool, ov: Option<Continuity>| {
+                if !has {
+                    0
+                } else {
+                    match ov.unwrap_or(continuity) {
+                        Continuity::G0 => 0,
+                        Continuity::G2 | Continuity::G3 => 2,
+                        _ => 1,
                     }
-                })
-                .collect();
-            let sol2 = patch_core::square::square_surface(
-                &sides2,
-                &conts2,
-                &patch_core::square::SquareOptions::default(),
+                }
+            };
+            let sol2 = patch_core::square::blend_loft(
+                &only[0],
+                &only[1],
+                ord(has_a, continuity_a),
+                ord(has_b, continuity_b),
             )
             .map_err(|e| refuse(format!("the XNURBS patch failed: {e}")))?;
-            let lead = [
-                sol2.fits.iter().map(|f| f.gap).fold(0.0f64, f64::max),
-                sol2.fits.iter().map(|f| f.angle_deg).fold(0.0f64, f64::max),
-                sol2.fits.iter().map(|f| f.curv_rel).fold(0.0f64, f64::max),
-            ];
             return finish_untrimmed(
                 &replay,
-                curves.len() + 2,
+                curves.len(),
                 surfaces.len(),
                 &edge_indices,
                 &sol2.cvs,
                 &sol2.knots_u,
                 &sol2.knots_v,
-                sol2.degree.0,
-                sol2.degree.1,
-                lead,
-                sides2.len(),
+                sol2.degree_u,
+                sol2.degree_v,
+                [sol2.gap, sol2.angle_deg, sol2.curv_rel],
+                only.len(),
             );
         } else if closing > tol_loop
             && internal.iter().all(|g| *g <= tol_loop)
@@ -814,6 +800,23 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 .ok_or_else(|| refuse(format!("the Square '{k}' must be an integer {lo}..{hi}"))),
         }
     };
+    let cont_override_sq = |key: &str| -> Result<Option<SquareCont>, Refusal> {
+        match input.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) => match v.to_ascii_lowercase().as_str() {
+                "free" => Ok(Some(SquareCont::Free)),
+                "g0" => Ok(Some(SquareCont::G0)),
+                "g1" => Ok(Some(SquareCont::G1)),
+                "g2" => Ok(Some(SquareCont::G2)),
+                _ => Err(refuse(format!(
+                    "the Square '{key}' must be Free, G0, G1 or G2"
+                ))),
+            },
+            Some(_) => Err(refuse(format!("the Square '{key}' must be Free, G0, G1 or G2"))),
+        }
+    };
+    let continuity_a = cont_override_sq("continuity_a")?;
+    let continuity_b = cont_override_sq("continuity_b")?;
     let degree_u = opt_int("degree_u", 1, 7)?;
     let degree_v = opt_int("degree_v", 1, 7)?;
     let spans_u = opt_int("spans_u", 0, 20)?.unwrap_or(0);
@@ -832,44 +835,70 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     let edge_indices: Vec<i32> = edge_specs.iter().map(|(_, i)| *i).collect();
     let sampled_sides = sample_loop_sides(&replay, curves.len(), surfaces.len(), &edge_indices)?;
     let mut sampled_sides = sampled_sides;
-    // Two disjoint edges: loft between them with straight connectors.
+    // Two disjoint edges: loft between them (blend_loft, as in Patch).
     if sampled_sides.len() == 2 {
         let only: Vec<patch_core::xnurbs::Side> =
             sampled_sides.iter().map(|(side, _)| side.clone()).collect();
         let tol_loop = 1e-3 * loop_size(&only);
         let (_, _, closing) = chain_gaps(&only);
         if closing > tol_loop {
-            let (a, b) = (&only[0], &only[1]);
-            let (b_start, b_end) = if connector_reversed(a, b) {
-                (*b.points.last().unwrap(), b.points[0])
-            } else {
-                (b.points[0], *b.points.last().unwrap())
+            let ord = |has: bool, ov: Option<SquareCont>| {
+                if !has {
+                    0
+                } else {
+                    match ov.unwrap_or(continuity) {
+                        SquareCont::G2 => 2,
+                        SquareCont::G1 => 1,
+                        _ => 0,
+                    }
+                }
             };
-            let a_end = *a.points.last().unwrap();
-            let a_start = a.points[0];
-            push_line_curve(
-                &replay,
-                [a_end.x, a_end.y, a_end.z],
-                [b_end.x, b_end.y, b_end.z],
-            )?;
-            push_line_curve(
-                &replay,
-                [b_start.x, b_start.y, b_start.z],
-                [a_start.x, a_start.y, a_start.z],
-            )?;
-            sampled_sides = sample_loop_sides(
-                &replay,
-                curves.len() + 2,
-                surfaces.len(),
-                &edge_indices,
-            )?;
+            let sol2 = patch_core::square::blend_loft(
+                &only[0],
+                &only[1],
+                ord(sampled_sides[0].1, continuity_a),
+                ord(sampled_sides[1].1, continuity_b),
+            )
+            .map_err(|e| refuse(format!("the Square patch failed: {e}")))?;
+            let poles: Vec<f64> = sol2
+                .cvs
+                .iter()
+                .flatten()
+                .flat_map(|pt| [pt.x, pt.y, pt.z])
+                .collect();
+            let status = unsafe {
+                narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
+                    replay.context(),
+                    curves.len(),
+                    surfaces.len(),
+                    sol2.degree_u as i32,
+                    sol2.degree_v as i32,
+                    sol2.cvs.len() as i32,
+                    sol2.cvs[0].len() as i32,
+                    poles.as_ptr(),
+                    sol2.knots_u.as_ptr(),
+                    sol2.knots_u.len(),
+                    sol2.knots_v.as_ptr(),
+                    sol2.knots_v.len(),
+                    edge_indices.len(),
+                    edge_indices.as_ptr(),
+                )
+            };
+            replay.check(status, "square patch")?;
+            let spans_v = sol2.cvs[0].len() - sol2.degree_v;
+            let report = [
+                sol2.gap,
+                sol2.angle_deg,
+                sol2.curv_rel,
+                1.0,
+                spans_v as f64,
+                0.0,
+                sol2.degree_u as f64,
+                sol2.degree_v as f64,
+                2.0,
+            ];
+            return Ok((crate::recipe::serialize_top(&replay)?, report));
         }
-    }
-    if sampled_sides.len() != 3 && sampled_sides.len() != 4 {
-        return Err(refuse(format!(
-            "Square needs 4 boundaries (or 3: one corner collapses to a point), got {} sampled sides",
-            sampled_sides.len()
-        )));
     }
     let conts: Vec<SquareCont> = sampled_sides
         .iter()
