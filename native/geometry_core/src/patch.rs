@@ -25,16 +25,21 @@ extern "C" {
         flags: u32,
         tolerance: f64,
         stiffness: f64,
+        sample_spacing: f64,
         report: *mut f64,
     ) -> i32;
 }
 
 /// `report` entries returned by [`patch`].
-pub const REPORT_LEN: usize = 8;
+pub const REPORT_LEN: usize = 9;
 
 /// The patch face (BinTools) and its report: curve deviation, point deviation, max angle
 /// (degrees) to the surfaces along naked edges, spans u, spans v, trimmed (0/1), the plate's
-/// own G0 error, and the number of constraints.
+/// own G0 error, the number of constraints, and the total curve/edge sample points.
+///
+/// Options: `sample_spacing` (> 0: one plate sample every that distance along each curve or
+/// edge, at least 8 per curve, MEASURED help; absent: OURS default), `preserve` (the
+/// starting surface's outer boundary edges are held as G0 constraints; needs `start`).
 pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
     let value: Value = serde_json::from_slice(json)
         .map_err(|e| refuse(format!("the patch input is not JSON: {e}")))?;
@@ -71,7 +76,16 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
     };
     let (su, sv) = (int("spans_u", 10)?, int("spans_v", 10)?);
     let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let flags = u32::from(flag("tangency")) | (u32::from(flag("trim")) << 1);
+    let flags = u32::from(flag("tangency"))
+        | (u32::from(flag("trim")) << 1)
+        | (u32::from(flag("preserve")) << 2);
+    let spacing = match input.get("sample_spacing") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && *x > 0.0)
+            .ok_or_else(|| refuse("the patch sample point spacing must be a positive number"))?,
+    };
     let tol = input.get("tol").and_then(Value::as_f64).unwrap_or(1e-3);
     if !(tol > 0.0 && tol.is_finite()) {
         return Err(refuse("the patch tolerance must be positive"));
@@ -96,6 +110,9 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
         crate::recipe::eval(&replay, s, 0)?;
     }
     let start = input.get("start").filter(|v| !v.is_null());
+    if flag("preserve") && start.is_none() {
+        return Err(refuse("PreserveEdges needs a starting surface"));
+    }
     if let Some(s) = start {
         crate::recipe::eval(&replay, s, 0)?;
     }
@@ -113,6 +130,7 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
             flags,
             tol,
             stiffness,
+            spacing,
             report.as_mut_ptr(),
         )
     };
@@ -272,6 +290,44 @@ mod tests {
         v["trim"] = json!(false);
         let (_, r) = patch(v.to_string().as_bytes()).unwrap();
         assert_eq!(r[5], 0.0);
+    }
+
+    /// SamplePointSpacing reaches the plate: 10-long lines sampled every 0.5 are 21 points
+    /// each, every 100 the 8-point minimum (MEASURED help), (the sloped sides, 14.1 long, 30), every 100 the minimum.
+    #[test]
+    fn sample_point_spacing_sets_the_samples_per_curve() {
+        let at = |d: Value| {
+            let mut v = saddle();
+            v["sample_spacing"] = d;
+            patch(v.to_string().as_bytes())
+        };
+        // Two lines 10 long (21 samples), two 10*sqrt(2) long (30).
+        assert_eq!(at(json!(0.5)).unwrap().1[8], 102.0);
+        assert_eq!(at(json!(100.0)).unwrap().1[8], 32.0);
+        assert_eq!(at(Value::Null).unwrap().1[8], 4.0 * 40.0);
+        let e = at(json!(-1.0)).unwrap_err();
+        assert!(e.detail.contains("spacing"), "{}", e.detail);
+    }
+
+    /// PreserveEdges holds the starting surface's boundary: a flat 10x10 start, one raised
+    /// point in the middle. Preserved, the boundary stays within tolerance; the 4 clamped
+    /// edges count as constraints.
+    #[test]
+    fn preserve_edges_holds_the_starting_boundary() {
+        let start = quad([[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]);
+        let run = |preserve: bool| {
+            let v = json!({"points": [[5.,5.,3.],[2.,2.,0.],[8.,2.,0.],[5.,8.,0.]],
+                "start": start, "preserve": preserve, "tol": 1e-3});
+            patch(v.to_string().as_bytes())
+        };
+        let (bytes, r) = run(true).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[7], 8.0, "4 points + 4 clamped edges: {r:?}");
+        assert!(r[0] < 1e-2, "boundary held: {r:?}");
+        assert_eq!(run(false).unwrap().1[7], 4.0);
+        let v = json!({"points": [[0,0,0],[10,0,0],[0,10,0]], "preserve": true});
+        let e = patch(v.to_string().as_bytes()).unwrap_err();
+        assert!(e.detail.contains("starting surface"), "{}", e.detail);
     }
 
     fn quad(p: [[f64; 3]; 4]) -> Value {

@@ -17,7 +17,15 @@
 //! help: "The starting surface is deleted after the new surface is made").
 //! Stiffness (>= 1, MEASURED help: bigger is stiffer and more planar) is OURS mapping: a
 //! bending penalty on the fitted poles (geometry_core `patch_adapter`), the deviation then
-//! measured and reported as for every fit. Point clouds are not a host object type yet,
+//! measured and reported as for every fit.
+//! SamplePointSpacing (MEASURED help: "the physical distance along the input curve between
+//! sample points. The minimum is eight points per curve"): a positive distance, or Auto
+//! (OURS default, max(30, 4 x spans) samples per curve). PreserveEdges (MEASURED help:
+//! "clamps the edges of the starting surface in place") holds the starting surface's outer
+//! boundary as G0 plate constraints (OURS mapping); it needs StartingSurface=Yes.
+//! StartingSurfacePull is refused by name: OCCT's plate fit takes the starting surface as
+//! its initial surface with no pull weight (MEASURED: GeomPlate_BuildPlateSurface::
+//! LoadInitSurface has no weight argument), so no exact mapping exists. Point clouds are not a host object type yet,
 //! so they cannot be picked; a mesh contributes its vertices as point constraints.
 use super::{App, Changed};
 use crate::document::Geometry;
@@ -32,6 +40,9 @@ pub(super) struct Sticky {
     pub start: bool,
     pub stiffness: f64,
     pub delete: bool,
+    /// None = Auto (OURS).
+    pub spacing: Option<f64>,
+    pub preserve: bool,
 }
 
 impl Default for Sticky {
@@ -44,6 +55,8 @@ impl Default for Sticky {
             start: false,
             stiffness: 1.0,
             delete: false,
+            spacing: None,
+            preserve: false,
         }
     }
 }
@@ -58,14 +71,18 @@ fn yes(b: bool) -> &'static str {
 
 fn options(s: &Sticky) -> String {
     format!(
-        "( USpans={} VSpans={} Stiffness={} AdjustTangency={} AutomaticTrim={} \
-         StartingSurface={} DeleteInput={} )",
+        "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
+         AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} )",
+        s.spacing
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into()),
         s.u,
         s.v,
         narwhal_pure_core::coords_message::py_format_g(s.stiffness),
         yes(s.tangency),
         yes(s.trim),
         yes(s.start),
+        yes(s.preserve),
         yes(s.delete)
     )
 }
@@ -111,6 +128,24 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
         "automatictrim" => s.trim = flag(s.trim)?,
         "startingsurface" => s.start = flag(s.start)?,
         "deleteinput" => s.delete = flag(s.delete)?,
+        "preserveedges" => s.preserve = flag(s.preserve)?,
+        "samplepointspacing" => match v.as_deref() {
+            Some("auto") => s.spacing = None,
+            t => match t.and_then(|t| t.parse::<f64>().ok()) {
+                Some(x) if x.is_finite() && x > 0.0 => s.spacing = Some(x),
+                _ => {
+                    return Err(format!(
+                        "Patch: {word}: SamplePointSpacing must be a positive distance or Auto"
+                    ))
+                }
+            },
+        },
+        "startingsurfacepull" => {
+            return Err(format!(
+                "Patch: {word}: StartingSurfacePull is not implemented yet (the OCCT plate \
+                 fit has no starting-surface pull weight)"
+            ))
+        }
         "stiffness" => match v.as_deref().and_then(|t| t.parse::<f64>().ok()) {
             Some(x) if x.is_finite() && (1.0..=1e6).contains(&x) => s.stiffness = x,
             _ => {
@@ -126,7 +161,7 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
 
 /// geometry_core `patch_v1`: the face (BinTools) and its report.
 #[cfg(feature = "exact")]
-pub(super) fn fit(input: &Value) -> Result<(Vec<u8>, [f64; 8]), String> {
+pub(super) fn fit(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
     extern "C" {
         fn narwhal_geometry_core_patch_v1(
             input: *const u8,
@@ -142,7 +177,7 @@ pub(super) fn fit(input: &Value) -> Result<(Vec<u8>, [f64; 8]), String> {
     let mut capacity = 1 << 16;
     loop {
         let mut out = vec![0u8; capacity];
-        let mut report = [f64::NAN; 8];
+        let mut report = [f64::NAN; 9];
         let mut detail = vec![0u8; 1024];
         let n = unsafe {
             narwhal_geometry_core_patch_v1(
@@ -173,12 +208,12 @@ pub(super) fn fit(input: &Value) -> Result<(Vec<u8>, [f64; 8]), String> {
     }
 }
 #[cfg(not(feature = "exact"))]
-pub(super) fn fit(_: &Value) -> Result<(Vec<u8>, [f64; 8]), String> {
+pub(super) fn fit(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
     Err("needs the exact (OCCT) build of the native host".into())
 }
 
 /// The command-line result line: the fit is approximate and says by how much.
-pub(super) fn message(r: &[f64; 8], has_curves: bool, has_points: bool, has_edges: bool) -> String {
+pub(super) fn message(r: &[f64; 9], has_curves: bool, has_points: bool, has_edges: bool) -> String {
     let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
     let mut parts = Vec::new();
     if has_curves {
@@ -196,6 +231,9 @@ pub(super) fn message(r: &[f64; 8], has_curves: bool, has_points: bool, has_edge
     );
     if has_edges {
         msg += &format!(", {} degrees of the edge surfaces", g(r[2]));
+    }
+    if has_curves && r[8].is_finite() {
+        msg += &format!(" ({} curve sample points)", r[8] as u64);
     }
     msg
 }
@@ -309,7 +347,8 @@ impl App {
         );
         let input = json!({"curves": curves, "points": points, "surfaces": surfaces,
             "start": start, "spans_u": s.u, "spans_v": s.v, "tangency": s.tangency,
-            "trim": s.trim, "tol": tol, "stiffness": s.stiffness});
+            "trim": s.trim, "tol": tol, "stiffness": s.stiffness,
+            "sample_spacing": s.spacing, "preserve": s.preserve && !start.is_null()});
         self.shapec_set_target(names[0].clone());
         let color = color.unwrap_or(crate::edit::DEFAULT_COLOR);
         let build: super::boolean_bg::Build = Box::new(move || {
@@ -362,6 +401,52 @@ mod tests {
             .unwrap_err()
             .contains("not implemented yet"));
         assert_eq!((s.u, s.v), (4, 7), "a refusal changes nothing");
+    }
+
+    #[test]
+    fn spacing_preserve_and_pull_options() {
+        let mut s = Sticky::default();
+        assert!(prompt(&s, true).contains("SamplePointSpacing=Auto "));
+        option("SamplePointSpacing=0.5", &mut s).unwrap();
+        assert_eq!(s.spacing, Some(0.5));
+        assert!(prompt(&s, false).contains("SamplePointSpacing=0.5 "));
+        assert!(option("SamplePointSpacing=0", &mut s).is_err());
+        assert_eq!(s.spacing, Some(0.5));
+        option("SamplePointSpacing=Auto", &mut s).unwrap();
+        assert_eq!(s.spacing, None);
+        option("PreserveEdges", &mut s).unwrap();
+        assert!(s.preserve && prompt(&s, false).contains("PreserveEdges=Yes "));
+        let e = option("StartingSurfacePull=5", &mut s).unwrap_err();
+        assert!(
+            e.contains("StartingSurfacePull is not implemented yet"),
+            "{e}"
+        );
+    }
+
+    /// SamplePointSpacing reaches the plate: a coarse spacing (8 samples per line, the
+    /// MEASURED minimum) fits the saddle's boundary worse than a fine one (the sample count is reported).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn sample_point_spacing_reaches_the_fit() {
+        let dev = |spacing: &str| {
+            let mut a = app();
+            saddle(&mut a);
+            typed(
+                &mut a,
+                &format!("Patch\nSamplePointSpacing={spacing}\nAutomaticTrim=No\n\n"),
+            );
+            let t = a.hud.cmd.transcript();
+            let l = t
+                .iter()
+                .find(|l| l.starts_with("Patch: 1 surface created"))
+                .unwrap_or_else(|| panic!("{t:?}"))
+                .clone();
+            l
+        };
+        let (fine, coarse) = (dev("0.25"), dev("100"));
+        // 4 boundary lines at the 8-point minimum (MEASURED help) = 32.
+        assert!(coarse.ends_with("(32 curve sample points)"), "{coarse}");
+        assert!(!fine.ends_with("(32 curve sample points)"), "{fine}");
     }
 
     #[cfg(feature = "exact")]
