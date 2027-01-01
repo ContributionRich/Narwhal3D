@@ -430,6 +430,33 @@ impl Transaction<'_> {
         self.replace_geometry(id, bytes)
     }
 
+    /// MatchAnnotation (#1862): `id` takes the dimension style and the own text height
+    /// (or none) of the annotation `source`; its points and text stay. `false`: they
+    /// already match and nothing changed. Text dots and hatches are refused.
+    pub fn match_annotation(&mut self, id: Id, source: Id) -> Result<bool> {
+        let doc = self.document();
+        let (from, to) = (doc.annotation_info(source)?, doc.annotation_info(id)?);
+        let not = |i: &AnnotationInfo| {
+            i.kind == AnnotationKind::Hatch
+                || doc
+                    .object(i.id)
+                    .is_some_and(|o| o.geometry.class == "ON_TextDot")
+        };
+        if not(&from) || not(&to) {
+            return Err(Error::new(
+                "only texts, leaders and dimensions have annotation properties",
+            ));
+        }
+        if from.dim_style == to.dim_style && from.text_height_override == to.text_height_override {
+            return Ok(false);
+        }
+        let (style, h, a) = doc.style_of(from.dim_style);
+        let height = from.text_height_override.unwrap_or(0.0);
+        let bytes = ffi::match_annotation(&doc.geometry_archive(id)?, (&style, h, a), height)?;
+        self.replace_geometry(id, bytes)?;
+        Ok(true)
+    }
+
     /// Put a dimension's text back at its default point (DimRecenterText). `false`:
     /// it was already there and nothing changed. Measurements are untouched.
     pub fn recenter_dimension_text(&mut self, id: Id) -> Result<bool> {

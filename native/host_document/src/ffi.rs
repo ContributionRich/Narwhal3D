@@ -64,6 +64,16 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_match_annotation(
+            bytes: *const u8,
+            nb: usize,
+            style16: *const u8,
+            text_height: f64,
+            arrow_size: f64,
+            height: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_dim_text_point(
             bytes: *const u8,
             nb: usize,
@@ -842,6 +852,22 @@ mod imp {
             text.len()
         ))
     }
+    /// MatchAnnotation: the annotation on `style` (id, text height, arrow size) with its
+    /// own text height `height` (0: the style's).
+    pub fn match_annotation(
+        bytes: &[u8],
+        style: (&[u8; 16], f64, f64),
+        height: f64,
+    ) -> Result<Vec<u8>, Error> {
+        call!(nhd_match_annotation(
+            bytes.as_ptr(),
+            bytes.len(),
+            style.0.as_ptr(),
+            style.1,
+            style.2,
+            height
+        ))
+    }
     /// A dimension's text back at its default point (`None`) or at a plane point.
     pub fn dim_text_point(bytes: &[u8], at: Option<[f64; 2]>) -> Result<Vec<u8>, Error> {
         let (mode, [x, y]) = at.map_or((0, [0.0, 0.0]), |p| (1, p));
@@ -1390,6 +1416,9 @@ mod imp {
         no()
     }
     pub fn edit_text(_: &[u8], _: (f64, f64), _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn match_annotation(_: &[u8], _: (&[u8; 16], f64, f64), _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn dim_text_point(_: &[u8], _: Option<[f64; 2]>) -> Result<Vec<u8>, Error> {

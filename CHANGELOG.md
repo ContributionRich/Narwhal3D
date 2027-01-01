@@ -172,6 +172,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **ZoomWindow:** zoom the view to a rectangle picked in it; under View > Camera and Viewports (#1821).
 - **SelVolumeObject (native host):** selects the objects completely inside a closed surface or polysurface. Every object is decided on its exact geometry; what touches the boundary from inside counts as inside, and objects without an exact form are left out by name.
 - **Dashed linetypes and print widths in the viewports:** curves draw their linetype pattern (by layer, by parent or their own, as set in Properties), with dashes measured along the curve on screen so they stay put while you pan and zoom. `LinetypeDisplay` turns dashes off and on, and `PrintDisplay` (State=On/Off/Toggle, Thickness) draws print widths. Both are display only, record no Undo step and are saved with the file. The PrintDisplay Color option is not implemented yet.
+- **CurvatureCircle and ShowKnots:** CurvatureCircle reports the radius of curvature at a picked point on a curve, from the exact curve; `MarkCurvature=Yes` adds the point and the exact curvature circle as one Undo step, and where the radius is infinite (a straight part) it reports that and marks only the point. ShowKnots shows a marker at every knot of the selected curves, re-made whenever they change; `Off` hides them. Both are under Analyze > Inspect; surfaces are not implemented yet and say so (#1849, #1850).
+- **MatchAnnotation:** gives the selected texts, leaders and dimensions the annotation style and text height of another annotation, in one Undo step; their points and text stay, and other objects are skipped and counted. Under Drafting (#1862).
+- **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 
 ## 0.5.1
 
