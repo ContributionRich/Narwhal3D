@@ -84,6 +84,7 @@ mod face_edges;
 mod show_knots;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
+mod face_colors;
 mod face_split_merge;
 mod facecmds;
 mod fillet_srf_crv;
@@ -1414,6 +1415,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CullDegenerateMeshFaces",
     "RebuildMeshNormals",
     "RebuildMesh",
+    // Face colours (#1795): `face_colors`.
+    "RemovePerFaceColors",
     "TriangulateMesh",
     "SplitDisjointMesh",
     "ExtrudeMesh",
@@ -1846,6 +1849,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
     "rebuildmesh",
+    "removeperfacecolors",
     "dupmeshedge",
     "extractmeshfaces",
     "swapmeshedge",
@@ -6477,6 +6481,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mode_command(word) {
+            return c;
+        }
+        if let Some(c) = self.remove_face_colors_command(word) {
             return c;
         }
         if let Some(c) = self.rebuild_mesh_command(line) {

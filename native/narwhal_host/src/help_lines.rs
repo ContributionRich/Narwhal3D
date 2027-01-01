@@ -387,6 +387,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SplitKink", "Split curves at their kinks (sharper than AngleTolerance); every piece is the exact part of the curve."),
     ("EqualizeKnots", "Renumber equally spaced curve knots 0, 1, 2, ...; the shape stays exactly the same, unequal spacing is refused."),
     ("ChamferCorners", "Chamfer every corner of polylines with exact straight segments (Distance1 in, Distance2 out)."),
+    ("RemovePerFaceColors", "Remove the face colours of solids, surfaces, SubDs and meshes; they keep their object colour."),
     ("RemoveMultiKnot", "Take repeated knots out of curves where the shape does not need them."),
     ("MakeNonPeriodic", "Give periodic curves and surfaces clamped end knots without changing their shape."),
     ("MakeUniformUV", "Give untrimmed surfaces a uniform knot vector in U, V or both; control points are kept."),

@@ -1483,6 +1483,51 @@ uint8_t* nhd_mesh_rebuild_v1(const uint8_t* bytes, size_t n, uint32_t keep, size
     return r;
 }
 
+// RemovePerFaceColors (#1795): the object without its face colours. A brep and a SubD keep
+// one colour per face (PerFaceColor). A mesh has none of its own in openNURBS: its faces
+// are coloured where the corners of every face share one vertex colour (m_C); colours that
+// blend across a face are vertex colours and stay. All else stays. u8 0: no face colours;
+// u8 1, u32 the coloured faces, then the archive; u8 2: a mesh with blended vertex colours.
+uint8_t* nhd_remove_face_colors_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        uint8_t state = 0;
+        uint32_t faces = 0;
+        if (const ON_Brep* b = ON_Brep::Cast(g.get())) {
+            faces = b->ClearPerFaceColors();
+            state = faces > 0 ? 1 : 0;
+        } else if (ON_Mesh* m = ON_Mesh::Cast(g.get()); m && m->HasVertexColors()) {
+            state = 1;
+            for (int f = 0; state == 1 && f < m->m_F.Count(); ++f) {
+                const int* v = m->m_F[f].vi;
+                for (int k = 0; k < 4; ++k) {
+                    if (v[k] < 0 || v[k] >= m->m_C.Count())
+                        throw std::runtime_error("a mesh face has a vertex that does not exist");
+                    if (m->m_C[v[k]] != m->m_C[v[0]]) state = 2;
+                }
+            }
+            if (state == 1) {
+                faces = static_cast<uint32_t>(m->m_F.Count());
+                m->m_C.Destroy();
+                m->m_Ctag = ON_MappingTag();
+            }
+        } else if (const ON_SubD* d = ON_SubD::Cast(g.get())) {
+            faces = d->ClearPerFaceColors();
+            state = faces > 0 ? 1 : 0;
+        }
+        Out o;
+        o.u8(state);
+        if (state == 1) {
+            o.u32(faces);
+            const Bytes a = archive_of(*g);
+            o.bytes(a.data(), a.size());
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // SplitMeshEdge (#1592): the mesh with one vertex appended at (1 - t) a + t b of its vertices
 // `a` and `b`, 0 < t < 1, its normal, colour, texture coordinates, surface parameter,
 // curvature and hidden flag interpolated (or taken) from the two ends. Faces stay: the

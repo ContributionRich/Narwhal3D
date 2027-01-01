@@ -826,6 +826,67 @@ extern "C" uint8_t* nhd_testing_mesh_painted(const uint8_t* bytes, size_t n, siz
     return r;
 }
 
+// Test support: the brep or mesh with a colour per face, `colors` 0xRRGGBB, one per face, or
+// 0xFFFFFFFF for none (a brep's face only). A mesh's face gives its colour to its corners.
+extern "C" uint8_t* nhd_testing_set_face_colors(const uint8_t* bytes, size_t n, const uint32_t* colors,
+                                                uint32_t count, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        auto of = [&](uint32_t i) { return ON_Color(colors[i] >> 16 & 255, colors[i] >> 8 & 255, colors[i] & 255); };
+        if (const ON_Brep* b = ON_Brep::Cast(g.get()); b && b->m_F.UnsignedCount() == count) {
+            for (uint32_t i = 0; i < count; ++i)
+                if (colors[i] != 0xFFFFFFFFu) b->m_F[i].SetPerFaceColor(of(i));
+        } else if (ON_Mesh* m = ON_Mesh::Cast(g.get()); m && m->m_F.UnsignedCount() == count) {
+            m->m_C.SetCount(0);
+            for (int i = 0; i < m->VertexCount(); ++i) m->m_C.Append(ON_Color(1, 2, 3));
+            for (uint32_t i = 0; i < count; ++i)
+                for (int v : m->m_F[i].vi) m->m_C[v] = of(i);
+        } else {
+            throw std::runtime_error("not a brep or mesh of that many faces");
+        }
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
+// Test support: the SubD of a mesh, its first face coloured 0xFF0000 when `red`.
+extern "C" uint8_t* nhd_testing_subd(const uint8_t* bytes, size_t n, int red, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        std::unique_ptr<ON_SubD> d(ON_SubD::CreateFromMesh(m.get(), nullptr, nullptr));
+        if (!d) throw std::runtime_error("no SubD of that mesh");
+        ON_SubDFaceIterator faces(*d);
+        if (red) faces.FirstFace()->SetPerFaceColor(ON_Color(255, 0, 0));
+        r = give(archive_of(*d), size);
+    });
+    return r;
+}
+
+// Test support: a brep's or SubD's face colours as `nhd_testing_set_face_colors` takes them, u32 each.
+extern "C" uint8_t* nhd_testing_face_colors(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        auto put = [&](ON_Color c) {
+            o.u32(c == ON_Color::UnsetColor ? 0xFFFFFFFFu
+                                            : static_cast<uint32_t>(c.Red() << 16 | c.Green() << 8 | c.Blue()));
+        };
+        if (const ON_Brep* b = ON_Brep::Cast(g.get())) {
+            for (int i = 0; i < b->m_F.Count(); ++i) put(b->m_F[i].PerFaceColor());
+        } else if (const ON_SubD* d = ON_SubD::Cast(g.get())) {
+            ON_SubDFaceIterator faces(*d);
+            for (const ON_SubDFace* f = faces.FirstFace(); f; f = faces.NextFace()) put(f->PerFaceColor());
+        } else {
+            throw std::runtime_error("not a brep or SubD");
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // Test support: the red of a valid mesh's vertex colours, then its texture coordinates, each a
 // counted u32 list.
 extern "C" uint8_t* nhd_testing_mesh_paint(const uint8_t* bytes, size_t n, size_t* size, char** error) {

@@ -470,6 +470,18 @@ pub struct Geometry {
     /// A block instance: its definition and placement.
     pub instance: Option<Instance>,
 }
+/// [`Document::without_face_colors`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FaceColors {
+    None,
+    /// `object` without them; `faces` were coloured.
+    Removed {
+        faces: u32,
+        object: Box<Object>,
+    },
+    /// A mesh whose vertex colours blend across its faces: not face colours.
+    Blended,
+}
 /// [`Document::surface_snapshot`]: the exact source surface and its domains.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceSnapshot {
@@ -3075,6 +3087,28 @@ impl Document {
         })
     }
 
+    /// The object without its face colours: a brep's or SubD's, or a mesh's vertex
+    /// colours where every face has a single one. Geometry, attributes and user strings
+    /// stay. Additive (narwhal_host RemovePerFaceColors, #1795).
+    pub fn without_face_colors(&self, id: Id) -> Result<FaceColors> {
+        let object = (self.objects.get(&id)).ok_or_else(|| Error::new("no such object"))?;
+        let b = ffi::remove_face_colors(&self.geometry_archive(id)?)?;
+        Ok(match b.split_first() {
+            Some((0, _)) => FaceColors::None,
+            Some((1, rest)) if rest.len() > 4 => {
+                let (count, archive) = rest.split_at(4);
+                let mut object = object.clone();
+                object.geometry = geometry_from(archive.into())?;
+                FaceColors::Removed {
+                    faces: u32::from_le_bytes(count.try_into().expect("four bytes")),
+                    object: Box::new(object),
+                }
+            }
+            Some((2, _)) => FaceColors::Blended,
+            _ => return Err(Error::new("unreadable face colours")),
+        })
+    }
+
     /// The exact archive of a mesh object with a vertex added at `(1 - t) a + t b` of its
     /// vertices `a` and `b` (its normal, colour and texture data interpolated; index = the
     /// old vertex count) and its faces replaced by `faces`, which use it. Additive
@@ -3654,6 +3688,21 @@ pub mod testing {
     /// A mesh archive with single-precision vertices only, as older files store it.
     pub fn mesh_single(mesh: &[u8]) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_mesh_single(mesh)?.into())
+    }
+    /// A brep or mesh archive with these face colours (0xRRGGBB, one per face; `u32::MAX`:
+    /// none, breps only). A mesh's face gives its colour to its corners.
+    pub fn set_face_colors(archive: &[u8], colors: &[u32]) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_set_face_colors(archive, colors)?.into())
+    }
+    /// The SubD archive of a mesh, its first face coloured 0xFF0000 when `red`.
+    pub fn subd(mesh: &[u8], red: bool) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_subd(mesh, red)?.into())
+    }
+    /// The face colours a brep or SubD archive stores, as [`set_face_colors`] takes them.
+    pub fn face_colors(brep: &[u8]) -> Result<Vec<u32>> {
+        let b = ffi::testing_face_colors(brep)?;
+        let word = |c: &[u8]| u32::from_le_bytes(c.try_into().expect("four bytes"));
+        Ok(b.chunks_exact(4).map(word).collect())
     }
     /// A mesh archive with the colour (i, 0, 0) and the texture coordinate (i, 2 i) at
     /// vertex i.

@@ -178,6 +178,7 @@ edit +Circle1;DimArea;-7,-3,0
 edit +Circle1;DimCurveLength;-7,-3,0;-8,-8,0;
 edit +MeshBox1;RebuildMeshNormals
 edit +MeshBox1;RebuildMesh
+view +MeshBox1;RemovePerFaceColors
 edit +MeshBox1;TriangulateMesh
 edit Import $DIR/pair.obj >> +*;AddNgonsToMesh
 edit Import $DIR/pair.obj;+*;AddNgonsToMesh >> +*;DeleteMeshNgons

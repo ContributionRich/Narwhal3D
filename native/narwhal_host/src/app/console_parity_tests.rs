@@ -225,6 +225,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "MeshIntersect" => "select two or more meshes; nothing added",
             "ConvertDots" => "select text dots; nothing changed",
             "SelBoundary" => "the boundary curve is not closed",
+            "RemovePerFaceColors" => "'Line1' has no face colors; not changed",
             "RefreshShade" => "Refreshed the shading of 1 object",
             "MoveTargetToObjects" => "View target moved to 2.5,0,0",
             "Group" => "Grouped 1 objects as Group01",

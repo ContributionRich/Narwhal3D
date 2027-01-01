@@ -56,6 +56,11 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ),
     // OURS prompt (#1591).
     ("RebuildMesh", "Select mesh objects to rebuild:"),
+    // OURS prompt (#1795).
+    (
+        "RemovePerFaceColors",
+        "Select objects to remove face colors from:",
+    ),
     // OURS prompt (#1384).
     ("TriangulateMesh", "Select meshes to triangulate:"),
     // OURS prompt (#1386).
