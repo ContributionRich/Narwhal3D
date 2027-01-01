@@ -50,7 +50,7 @@ pub(crate) struct Axis {
 }
 
 impl Axis {
-    fn of(net: &Net, d: usize) -> Option<Self> {
+    pub(crate) fn of(net: &Net, d: usize) -> Option<Self> {
         let (order, count, k) = (net.order[d], net.count[d], &net.knots[d]);
         if order == 1 {
             // A curve has one row.
@@ -87,7 +87,7 @@ impl Axis {
     }
 
     /// The span of `t` in the domain, the one before a knot only at the end.
-    fn span(&self, t: f64) -> usize {
+    pub(crate) fn span(&self, t: f64) -> usize {
         let last = self.count() - 1;
         let mut j = self.knots[..=last].partition_point(|k| *k <= t);
         j = j.max(self.degree + 1) - 1;
@@ -115,7 +115,7 @@ impl Axis {
     }
 
     /// The basis functions of `basis`, their first and their second derivatives.
-    fn jet(&self, span: usize, t: f64) -> [Vec<f64>; 3] {
+    pub(crate) fn jet(&self, span: usize, t: f64) -> [Vec<f64>; 3] {
         let u = &self.knots;
         let mut c = [vec![1.0], vec![0.0], vec![0.0]];
         for d in 1..=self.degree {

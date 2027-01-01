@@ -1770,6 +1770,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AlignProfiles",
     "SoftEditCrv",
     "SoftMove",
+    "HBar",
     "EndBulge",
     "Bend",
     "Maelstrom",
@@ -2524,6 +2525,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "fair",
     "softeditcrv",
     "softmove",
+    "hbar",
     "endbulge",
     "ribbon",
     "ribbonoffset",
@@ -9691,6 +9693,9 @@ impl App {
         }
         if self.clip_depth_drag.is_some() {
             return self.clip_depth_release(x, y);
+        }
+        if let Some(c) = self.hbar_release(x, y) {
+            return c;
         }
         if let Some(c) = self.end_bulge_release(x, y) {
             return c;

@@ -229,6 +229,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Gumball", "Turn the Gumball transform widget on or off."),
     ("GumballAlignment", "Set which frame the Gumball's axes follow."),
     ("HandleCurve", "Draw a chained Bézier handle curve."),
+    ("HBar", "Edit a curve or surface with a handlebar: drag the picked place or the ends of its tangent."),
     ("Helix", "Draw a helical NURBS curve from an axis and radius."),
     ("About", "Show the version, license and source of Narwhal 3D."),
     ("Help", "List all commands."),
