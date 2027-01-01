@@ -504,7 +504,7 @@ enum Plan {
 fn extent(d: &Drawing) -> Option<[f64; 4]> {
     let mut b: Option<[f64; 4]> = None;
     for c in d.visible.iter().chain(&d.hidden) {
-        for p in points(c) {
+        for p in points(&c.curve) {
             let e = b.get_or_insert([p[0], p[1], p[0], p[1]]);
             *e = [
                 e[0].min(p[0]),
@@ -520,7 +520,7 @@ fn extent(d: &Drawing) -> Option<[f64; 4]> {
 /// Moves a drawing in its plane (exact: the homogeneous points shift with their weights).
 fn moved(mut d: Drawing, by: [f64; 2]) -> Drawing {
     for c in d.visible.iter_mut().chain(d.hidden.iter_mut()) {
-        for h in c.cvs.chunks_exact_mut(4) {
+        for h in c.curve.cvs.chunks_exact_mut(4) {
             h[0] += by[0] * h[3];
             h[1] += by[1] * h[3];
         }
@@ -570,9 +570,8 @@ fn four_views(views: [Drawing; 4], first: bool) -> Drawing {
 
 fn made(
     inputs: Vec<hd::ShapeInput>,
-    plan: Plan,
     sources: Vec<Source>,
-    view: View,
+    plan: Plan,
     s: Session,
     touch: f64,
     mut left_out: Vec<String>,
@@ -613,7 +612,7 @@ fn made(
             )
         }
     };
-    report(d, &s, left_out)
+    report(d, &s, &sources, left_out)
 }
 
 /// One view's drawing, its origin at the drawing's.
@@ -642,7 +641,12 @@ fn view_drawing(
     Ok(drawing(lines, s, shift, touch))
 }
 
-fn report(d: Drawing, s: &Session, left_out: Vec<String>) -> Result<FaceEditMade, String> {
+fn report(
+    d: Drawing,
+    s: &Session,
+    sources: &[Source],
+    left_out: Vec<String>,
+) -> Result<FaceEditMade, String> {
     let tail = if left_out.is_empty() {
         String::new()
     } else {

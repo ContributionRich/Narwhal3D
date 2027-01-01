@@ -2678,7 +2678,7 @@ impl Renderer {
         clear: bool,
     ) {
         let mode = mode.into();
-        let masks = self.pane_masks(&dev.device, cam, mode);
+        let masks = self.pane_masks(&dev.device, cam, mode.mode);
         let masks = masks.as_ref();
         self.draw_view_in(
             dev,
@@ -2707,7 +2707,7 @@ impl Renderer {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
-        let masks = self.pane_masks(&dev.device, cam, mode);
+        let masks = self.pane_masks(&dev.device, cam, mode.mode);
         let masks = masks.as_ref();
         self.draw_view_in(
             dev,

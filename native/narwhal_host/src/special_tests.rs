@@ -120,7 +120,7 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
 /// the per-object exemption or applies it to every object.
 #[test]
 fn a_clipping_plane_spares_the_objects_its_lists_leave_out() {
-    let Some(g) = gpu() else { return };
+    let Some(g) = gfx() else { return };
     let clip = |spares: Vec<[u8; 16]>| Clip {
         id: [2; 16],
         equation: [1.0, 0.0, 0.0, 0.0],

@@ -148,6 +148,7 @@ impl Renderer {
                     normal: [0.0; 3],
                     color,
                     render: rgba8(color),
+                    exempt: 0,
                 });
             }
             let first = at;
@@ -172,7 +173,7 @@ impl Renderer {
             fill: upload_on(device, &fill)?,
             text: upload_on(
                 device,
-                &aa_wire_vertices_where(&wires, &colors, self.origin, &styles, |_| true),
+                &aa_wire_vertices_where(&wires, &colors, self.origin, &styles, &[], |_| true),
             )?,
             ink: lines
                 .then(|| upload_on(device, &wire_vertices(&wires, &colors, self.origin)))

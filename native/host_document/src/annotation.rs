@@ -299,7 +299,6 @@ impl crate::Document {
         let (mut hatch, mut loop_classes) = (None, Vec::new());
         let (mut plane, mut points) = (AnnotationPlane::WORLD_XY, Vec::new());
         let (mut text_height, mut arrow_size, mut model_scale) = (0.0, 0.0, 1.0);
-        let (mut text_height, mut arrow_size) = (0.0, 0.0);
         let mut mask = TextMask::default();
         let p3 = |r: &mut Reader| -> Result<[f64; 3]> { Ok([r.f64()?, r.f64()?, r.f64()?]) };
         if kind != AnnotationKind::Hatch {

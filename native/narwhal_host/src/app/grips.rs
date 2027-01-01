@@ -373,9 +373,12 @@ impl App {
         out
     }
 
-    #[cfg(test)]
+    /// Control point `k` of `id` is in [`Self::hidden_mask`].
     pub(super) fn point_hidden(&self, id: &[u8; 16], k: usize) -> bool {
-        self.hidden_mask(id, &self.control_points(id))[k]
+        self.hidden_mask(id, &self.control_points(id))
+            .get(k)
+            .copied()
+            .unwrap_or(true)
     }
 
     /// Starts HidePt, ShowPt or InvertPt by name; `None` for any other word.
@@ -541,7 +544,7 @@ impl App {
                 let Some(q) = self.point_neighbour(&id, k, dir, step) else {
                     continue;
                 };
-                if !self.point_hidden(&id, q) && !self.point_picked(&id, q) {
+                if !self.point_hidden(&id, q) && !self.sel_points.contains(&(id, q)) {
                     self.sel_points.push((id, q));
                     added += 1;
                 }

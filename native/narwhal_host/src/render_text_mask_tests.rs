@@ -285,7 +285,7 @@ fn a_clipping_plane_clips_the_mask() {
     let mut r = Renderer::new(&dev, viewport_format(&dev));
     a.scene.upload(&dev, &mut r);
     // Left of x 2.25, the middle of the text, is clipped.
-    r.set_view_extras(&[[-1.0, 0.0, 0.0, 2.25]], &[]);
+    r.set_view_extras(&[[-1.0, 0.0, 0.0, 2.25]], !0, &[]);
     let cam = Camera {
         x0: 0.0,
         y0: 0.0,
@@ -341,6 +341,7 @@ fn the_text_on_a_mask_keeps_its_print_width() {
         let style = crate::linetype::OwnerStyle {
             pattern: 0,
             half_width_px,
+            print_color: None,
         };
         a.scene.wire_styles = std::sync::Arc::new(WireStyles {
             per_owner: vec![style; 2],

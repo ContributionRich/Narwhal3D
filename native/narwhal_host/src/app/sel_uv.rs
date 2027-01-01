@@ -19,7 +19,7 @@ use crate::document::Geometry;
 impl App {
     /// The surface point grid `[count_u, count_v]` of a shown object, or None for a curve
     /// and anything that has no u/v rows (solid vertex grips).
-    fn point_grid(&self, id: &[u8; 16]) -> Option<[usize; 2]> {
+    fn sel_uv_grid(&self, id: &[u8; 16]) -> Option<[usize; 2]> {
         if self.solid_grips(id).is_some() {
             return None;
         }
@@ -65,7 +65,7 @@ impl App {
             let mut add: Vec<([u8; 16], usize)> = Vec::new();
             for (id, k) in picked {
                 let n = self.control_points(&id).len();
-                match self.point_grid(&id) {
+                match self.sel_uv_grid(&id) {
                     Some([nu, nv]) if nu * nv == n && nv > 0 => {
                         let (i, j) = (k / nv, k % nv);
                         if u {
