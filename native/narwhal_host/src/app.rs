@@ -6186,6 +6186,15 @@ impl App {
             self.history.set_label(&name);
             self.hud.cmd.message(help);
         }
+        // Delete with control points picked removes only those points (owner bug
+        // 2026-12-31: it deleted the whole curve). An object with its points on stays
+        // selected, so the picked points must win here, before the object Delete.
+        if first.eq_ignore_ascii_case("Delete")
+            && line.split_whitespace().count() == 1
+            && !self.sel_points.is_empty()
+        {
+            return self.delete_selected_points();
+        }
         if let Some(c) = self.repeat_info_command(line) {
             return c;
         }
