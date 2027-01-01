@@ -775,7 +775,12 @@ impl App {
                 d.groups().iter().map(|g| g.name.clone()).collect()
             }),
             sel::SELECT_LAYER => doc.map_or(Vec::new(), |d| {
-                d.layers().iter().map(|l| l.name.clone()).collect()
+                // Full paths ("Parent::Child") so a typed sublayer path matches
+                // (reference help: -SelLayer accepts A::B and A::*).
+                d.layers()
+                    .iter()
+                    .map(|l| d.layer_full_path(l.id).unwrap_or_else(|| l.name.clone()))
+                    .collect()
             }),
             _ => Vec::new(),
         };

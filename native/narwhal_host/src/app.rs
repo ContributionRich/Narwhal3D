@@ -610,6 +610,9 @@ pub struct App {
     sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
+    /// The object ids present when `note_created` last looked (SelLast: whatever
+    /// appears after a fresh Undo step -- Paste, Import, host-module commands).
+    created_seen: std::collections::HashSet<[u8; 16]>,
     /// After a Gumball drag in a live session: the moved selection (ids), the document
     /// revision the drag left and the box centre the drag's transform carried. While a
     /// moved solid's display facts are still on the worker, the Gumball stays there
@@ -3072,6 +3075,7 @@ impl App {
             part_kinds: [true; 3],
             sel_type_filter: None,
             last_created: Vec::new(),
+            created_seen: std::collections::HashSet::new(),
             gum_carry: None,
             prev_selection: Vec::new(),
             seen_selection: Vec::new(),
@@ -5392,7 +5396,9 @@ impl App {
                     }
                 }
             }
-            if snapped.is_some() {
+            if let Some(s) = snapped {
+                // Reference help (ArrayLinear Preview=Yes): the copies follow the cursor.
+                wires.extend(self.array_linear_ghost_wires(s.point));
                 wires.extend(self.array_ghost_wires());
                 wires.extend(self.array_polar_ghost_wires());
             }
@@ -5526,6 +5532,20 @@ impl App {
         let Some((names, offsets)) = self.runner.array_preview_offsets() else {
             return Vec::new();
         };
+        self.offset_ghost_wires(&names, &offsets)
+    }
+
+    /// `ArrayLinear` at "Second reference point" with Preview=Yes: the selection's
+    /// wireframes at every copy offset for the cursor `at` (display only).
+    fn array_linear_ghost_wires(&self, at: P3) -> Vec<Vec<P3>> {
+        let Some((names, offsets)) = self.runner.array_linear_preview(at) else {
+            return Vec::new();
+        };
+        self.offset_ghost_wires(&names, &offsets)
+    }
+
+    /// The wireframes of the objects named `names`, once per offset.
+    fn offset_ghost_wires(&self, names: &[String], offsets: &[[f64; 3]]) -> Vec<Vec<P3>> {
         let w = &self.scene.wires;
         let mut out = Vec::new();
         for (k, owner) in w.owner.iter().enumerate() {
@@ -5536,7 +5556,7 @@ impl App {
                 continue;
             }
             let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
-            for d in &offsets {
+            for d in offsets {
                 out.push(
                     w.points[a..b]
                         .iter()
@@ -6388,9 +6408,39 @@ impl App {
     fn run_name(&mut self, line: &str) -> Changed {
         // NoEcho (#1798): the command started here runs with its echo muted.
         let armed = self.noecho_before();
+        self.note_created();
         let c = self.run_name_inner(line);
+        self.note_created();
         self.noecho_after(armed);
         c
+    }
+
+    /// Records objects that appeared since the last look as SelLast's "last created
+    /// objects" (reference help: SelLast selects the last created or changed objects),
+    /// whichever route made them: Paste, Import, host-module commands, runner effects.
+    /// Only a fresh Undo step counts -- after Undo (a Redo is pending) or an Open (no
+    /// history) the objects that reappear were not created by a command.
+    pub fn note_created(&mut self) {
+        let fresh = self
+            .history
+            .authority
+            .as_ref()
+            .is_none_or(|a| a.doc.redo_count() == 0 && a.doc.undo_count() > 0);
+        let objects = &self.scene.doc.objects;
+        if objects.len() == self.created_seen.len()
+            && objects.iter().all(|o| self.created_seen.contains(&o.id))
+        {
+            return;
+        }
+        let made: Vec<String> = objects
+            .iter()
+            .filter(|o| !self.created_seen.contains(&o.id))
+            .map(|o| o.id_string())
+            .collect();
+        self.created_seen = objects.iter().map(|o| o.id).collect();
+        if fresh && !made.is_empty() {
+            self.last_created = made;
+        }
     }
 
     fn run_name_inner(&mut self, line: &str) -> Changed {
@@ -7510,6 +7560,7 @@ impl App {
         let facts = crate::select::facts(&self.scene.doc, &locked);
         let before = self.selection_names();
         let history = if command == sel::SELECT_LAST {
+            self.note_created();
             self.last_created.clone()
         } else {
             self.prev_selection.clone()
@@ -15722,6 +15773,32 @@ mod command_breadth {
         assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
+    /// Reference help (ArrayLinear Preview=Yes, the default): at "Second reference
+    /// point" the copies follow the cursor; Preview=No draws only the rubber band.
+    #[test]
+    fn array_linear_previews_the_copies() {
+        let (mut a, l) = with_line();
+        typed(&mut a, &format!("ArrayLinear\n{l}\n\n3\n0,0,0\n"));
+        assert!(
+            a.prompt().starts_with("Second reference point"),
+            "{}",
+            a.prompt()
+        );
+        let (x, y) = snap::project(a.scene.camera(), [0.0, 4.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        let with = a.hud.marks.preview.len();
+        assert_eq!(
+            a.array_linear_ghost_wires([0.0, 4.0, 0.0]).len(),
+            2,
+            "two ghost copies"
+        );
+        typed(&mut a, "Preview=No\n");
+        a.cursor(x, y);
+        let without = a.hud.marks.preview.len();
+        assert!(a.array_linear_ghost_wires([0.0, 4.0, 0.0]).is_empty());
+        assert!(with >= without + 2, "copies drawn: {with} vs {without}");
+    }
+
     #[test]
     fn arrays_copy_exactly_with_one_undo() {
         let (mut a, l) = with_line();
@@ -20844,6 +20921,61 @@ mod typed_selection {
             vec![0],
             "SelPrev replaces, it does not add"
         );
+    }
+
+    /// Reference help (-SelLayer A::B): a sublayer path names that sublayer only, not
+    /// another layer with the same leaf name.
+    #[test]
+    fn sellayer_takes_a_sublayer_path() {
+        let mut a = two_lines();
+        a.ensure_authority().unwrap();
+        let ids: Vec<narwhal_host_document::Id> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect();
+        let auth = a.history.authority.as_mut().unwrap();
+        let base = auth.doc.layers()[0].clone();
+        let ab = auth
+            .step("layer", |t| t.add_layer_path("A::B", &base))
+            .unwrap();
+        let cb = auth
+            .step("layer", |t| t.add_layer_path("C::B", &base))
+            .unwrap();
+        auth.set_properties(&ids[1..2], None, Some(ab)).unwrap();
+        auth.set_properties(&ids[0..1], None, Some(cb)).unwrap();
+        a.sync();
+        typed(&mut a, "SelLayer\nA::B\n");
+        assert_eq!(a.scene.selected, vec![1], "only A::B");
+    }
+
+    /// SelLast after Paste selects the pasted object (reference help: the last created
+    /// objects), not the last line drawn; Paste runs outside the command runner.
+    #[test]
+    fn sellast_selects_pasted_objects() {
+        let mut a = two_lines();
+        a.clipboard = Box::new(crate::app::MemoryClipboard(None));
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "CopyToClipboard\n");
+        typed(&mut a, "Paste\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .last()
+                .cloned()
+                .unwrap_or_default()
+                .starts_with("Pasted"),
+            "{}",
+            a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        typed(&mut a, "SelNone\n");
+        typed(&mut a, "SelLast\n");
+        assert_eq!(a.scene.selected, vec![2], "the pasted copy, not line 2");
     }
 }
 

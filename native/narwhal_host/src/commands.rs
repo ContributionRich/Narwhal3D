@@ -588,6 +588,15 @@ impl Runner {
         self.active.as_ref()?.session.array_preview_offsets()
     }
 
+    /// `ArrayLinear` at its second reference point (Preview=Yes): the names and the
+    /// copies' offsets for the cursor `at`.
+    pub fn array_linear_preview(&self, at: [f64; 3]) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        self.active
+            .as_ref()?
+            .session
+            .array_linear_preview_copies(at)
+    }
+
     /// `ArrayPolar` at its accept step (Preview=Yes): the names and every copy's transform.
     pub fn array_polar_preview(&self) -> Option<(Vec<String>, Vec<[f64; 16]>)> {
         let (names, rows) = self.active.as_ref()?.session.array_polar_preview()?;

@@ -973,6 +973,19 @@ pub fn select_property(
 /// (`APPLY_NONE` + line), or nothing more to do (`APPLY_NONE`, no line: Select's Enter).
 pub type Outcome = (Vec<usize>, u32, Option<String>);
 
+/// Whether a layer-table entry (a full path, "Parent::Child") matches a lower-cased
+/// SelLayer pattern. A pattern holding "::" is matched against the full path
+/// (reference help: `-SelLayer A::B`, `A::*`); a plain name matches the leaf name.
+fn layer_entry_matches(entry: &str, pattern: &[char]) -> bool {
+    let has_path = pattern.windows(2).any(|w| w == [':', ':']);
+    let subject = if has_path {
+        entry
+    } else {
+        entry.rsplit("::").next().unwrap_or(entry)
+    };
+    fnmatch(&lower_chars(subject), pattern)
+}
+
 /// SelLayer, SelLast, SelPrev, SelDup, SelDupAll and Select's typed word.
 pub fn select_more(
     command: u32,
@@ -999,7 +1012,7 @@ pub fn select_more(
                 .filter(|&i| {
                     table
                         .get(i as usize)
-                        .is_some_and(|entry| fnmatch(&lower_chars(entry), &pattern))
+                        .is_some_and(|entry| layer_entry_matches(entry, &pattern))
                 })
                 .collect();
             let shown = |i: usize| {
