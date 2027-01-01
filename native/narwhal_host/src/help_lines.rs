@@ -70,6 +70,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("PlanarIntersection", "Make the exact region common to two sets of closed curves or planar surfaces, on the first object's attributes."),
     ("ShadeSelected", "Toggle shading of the selected objects in a wireframe viewport (display only)."),
     ("FlatShade", "Toggle flat shading in the active viewport (display only)."),
+    ("GradientView", "Toggle a two-colour gradient background in the viewports (Top= and Bottom= set its colours)."),
     ("HatchScale", "Set the document's model space hatch scale (Scaling=Enabled|Disabled|Toggle)."),
     ("ScaleTextHeight", "Scale the text height of selected text, leaders and dimensions by a factor; anchors stay."),
     ("Lasso", "Select objects inside a freehand loop of points."),

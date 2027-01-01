@@ -550,6 +550,8 @@ view +Line1;LayerBook;Next;
 view LockViewport
 view FlatShade
 view ShadeSelected
+view GradientView
+view GradientView Top=10,20,30 Bottom=#ffffff
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;

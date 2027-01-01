@@ -51,6 +51,7 @@ mod extract;
 mod file_dialogs;
 mod file_entry;
 mod gizmo_input;
+mod gradient_view;
 mod grips;
 mod gumball_follow;
 mod gumball_menu;
@@ -1512,6 +1513,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LockViewport",
     "FlatShade",
     "ShadeSelected",
+    // #1868 (`gradient_view`).
+    "GradientView",
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
@@ -2131,6 +2134,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "clearallmeshes",
     "flatshade",
     "shadeselected",
+    "gradientview",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
@@ -4604,6 +4608,7 @@ impl App {
         let (compact, labels) = crate::prefs::layout_preset(&path);
         self.hud.chrome_state.compact = compact;
         self.hud.chrome_state.toolbar_labels = labels;
+        self.scene.gradient = crate::prefs::gradient_view(&path);
         self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),
@@ -6193,6 +6198,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.view_tools_command(line) {
+            return c;
+        }
+        if let Some(c) = self.gradient_view_command(line) {
             return c;
         }
         if let Some(c) = self.view_session_command(line) {
