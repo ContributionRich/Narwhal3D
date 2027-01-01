@@ -170,6 +170,9 @@ mod mesh_merge_faces;
 // RepairMesh (#1792): a child module, for the same reason.
 #[path = "repair_mesh.rs"]
 mod repair_mesh;
+// BoxEdit (#1841): a child module, for the same reason.
+#[path = "box_edit.rs"]
+mod box_edit;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -281,6 +284,8 @@ pub(super) enum Kind {
     Distribute,
     Dir,
     ScaleNU,
+    /// BoxEdit (#1841; `box_edit`).
+    BoxEdit,
     /// ScalePositions (NEW, #94; `scale_positions`).
     ScalePositions,
     ScaleByPlane,
@@ -492,6 +497,7 @@ const NAMES: &[(&str, Kind)] = &[
         "ExtractNonManifoldMeshEdges",
         Kind::ExtractNonManifoldMeshEdges,
     ),
+    ("BoxEdit", Kind::BoxEdit),
     ("AlignVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TextObject", Kind::TextObject),
@@ -742,6 +748,8 @@ pub(super) struct Running {
     repair_mesh: Option<repair_mesh::Session>,
     /// SelMeshEdges' options.
     sel_mesh_edges: sel_mesh_edges::Session,
+    /// BoxEdit's measured box and options.
+    box_edit: box_edit::Session,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
     /// MatchMeshEdge's options.
@@ -1317,6 +1325,7 @@ impl Kind {
             Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::SelMeshEdges => r.sel_mesh_edges.options(),
+            Kind::BoxEdit if r.first.is_some() => r.box_edit.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
@@ -1556,6 +1565,9 @@ impl Kind {
                 "Offset distance. Press Enter to offset the mesh:"
             }
             Kind::OffsetMesh => "Select mesh to offset:",
+            // OURS prompts (#1841).
+            Kind::BoxEdit if r.first.is_some() => box_edit::READY,
+            Kind::BoxEdit => box_edit::SELECT,
             // OURS prompts (#1518).
             Kind::AlignVertices if r.first.is_some() => {
                 "Distance to adjust. Press Enter to align the vertices:"
@@ -2065,6 +2077,7 @@ impl App {
             one_view: (kind == Kind::OneView).then(|| self.one_view_start()),
             mesh_edges: Default::default(),
             sel_mesh_edges: Default::default(),
+            box_edit: Default::default(),
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
             text_object: Default::default(),
@@ -2244,6 +2257,10 @@ impl App {
             Kind::RepairMesh if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.repair_mesh_begin(&ids));
+            }
+            Kind::BoxEdit if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.box_edit_begin(ids));
             }
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2481,6 +2498,9 @@ impl App {
         if let Some(s) = &r.repair_mesh {
             return Some(prompt(&s.prompt(), &s.options()));
         }
+        if r.kind == Kind::BoxEdit && r.first.is_some() {
+            return Some(prompt(&r.box_edit.prompt(), &r.kind.options(r)));
+        }
         if r.kind == Kind::Weight {
             return Some(self.weight_prompt());
         }
@@ -2678,6 +2698,7 @@ impl App {
             r.kind,
             Kind::Mesh
                 | Kind::ReduceMesh
+                | Kind::BoxEdit
                 | Kind::AlignVertices
                 | Kind::MatchMeshEdge
                 | Kind::OffsetMesh
@@ -3058,6 +3079,7 @@ impl App {
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
             Kind::SelMeshEdges => self.sel_mesh_edges(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
+            Kind::BoxEdit => self.box_edit_begin(ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             Kind::MatchMeshEdge => self.match_mesh_edge(&ids),
             Kind::OffsetMesh => self.offset_mesh_begin(&ids),
@@ -3262,6 +3284,12 @@ impl App {
             }
             return self.curve_tool_option("Units", Some(text));
         }
+        if kind == Kind::BoxEdit {
+            if let Some(done) = self.box_edit_answer(&text) {
+                return done;
+            }
+        }
+        let r = self.crv_tool.as_mut().expect("running");
         if kind == Kind::Distribute && r.asking_spacing {
             return match text.parse::<f64>() {
                 Ok(v) if v.is_finite() && v >= 0.0 => {
@@ -3307,6 +3335,9 @@ impl App {
         }
         if kind == Kind::RepairMesh && r.first.is_some() {
             return self.repair_mesh_input(&text);
+        }
+        if kind == Kind::BoxEdit && r.first.is_some() {
+            return self.box_edit_input(&text);
         }
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
@@ -3549,6 +3580,7 @@ impl App {
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
             (Kind::SelMeshEdges, _) => self.sel_mesh_edges_option(opt, value),
             (Kind::OffsetMesh, _) => self.offset_mesh_option(opt, value),
+            (Kind::BoxEdit, _) => self.box_edit_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
             (Kind::TextObject, _) => self.text_object_option(opt, value),

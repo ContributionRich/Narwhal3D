@@ -82,6 +82,8 @@ edit +Line1;Mirror;0,0,0;0,1,0
 edit +Line1;ScaleNU;0,0,0;2;3;1
 edit +Line1 Box1;ScalePositions;0,0,0;2
 edit +Line1;ScaleByPlane;0,0,0;2;3;1
+edit +Line1 Box1;BoxEdit;SizeX=20;Rotation=30;
+view +Box1;BoxEdit;Copy=Yes;
 edit +Line1;Shear;0,0,0;1,0,0;30
 edit +Point1;Flow;@-7,-9,0;@-5,-7,0
 edit Point;1.5,11.5,1 >> +*;FlowAlongSrf;#Sheet1;#Pipe1

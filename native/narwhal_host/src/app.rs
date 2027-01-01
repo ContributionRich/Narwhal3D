@@ -1617,6 +1617,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Pan",
     "ExtractMeshEdges",
     "ExtractNonManifoldMeshEdges",
+    "BoxEdit",
     "AlignVertices",
     "MatchMeshEdge",
     "TextObject",
@@ -2119,6 +2120,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "distribute",
     // Transform > Scale > Non-uniform scale (#94).
     "scalenu",
+    // Transform > Box Edit (#1841): `curves1::box_edit`.
+    "boxedit",
     // Transform > Scale > Scale positions (#94).
     "scalepositions",
     "scalebyplane",

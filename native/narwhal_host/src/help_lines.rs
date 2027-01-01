@@ -31,6 +31,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Boss", "Extrude closed planar curves to a boundary solid and join them exactly; a curve inside the solid cuts a hole."),
     ("BoundingBox", "Create and report bounding boxes for selected objects."),
     ("Box", "Draw a box. Two base corners then height."),
+    ("BoxEdit", "Resize, move and turn the selected objects by the box around them (exact)."),
     ("BringForward", "Draw the selected curves, hatches and annotations one step higher."),
     ("BringToFront", "Draw the selected curves, hatches, annotations and points above all others."),
     ("CPlane", "Set the origin and orientation of the active viewport's construction plane. Pick a new origin point or choose an option."),

@@ -410,7 +410,9 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
             // Bounce (#1524): a host-run command since c-cmds-34.
             "Bounce",
             "BoundingBox",
-            "Box"
+            "Box",
+            // BoxEdit (#1841).
+            "BoxEdit"
         ]
     );
     assert!(
@@ -458,7 +460,7 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
         Some(rows[divider + 1].as_str())
     );
     a.key(Key::Up, 0, "");
-    assert_eq!(a.hud.selected_completion(), Some("Box"));
+    assert_eq!(a.hud.selected_completion(), Some("BoxEdit"));
 }
 
 /// MEASURED run6 cmdline_editing 12/13 (2560 x 1348, interface scale 1.3): today's
