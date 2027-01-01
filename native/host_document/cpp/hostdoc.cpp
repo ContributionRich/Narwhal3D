@@ -535,6 +535,9 @@ Bytes export_model(const ONX_Model& m) {
             ++nhp;
         }
     o.u32(nhp); o.bytes(hps.b.data(), hps.b.size());
+    // annotation settings: hatch scaling enabled, model space hatch scale
+    o.u8(m.m_settings.m_AnnotationSettings.IsHatchScalingEnabled() ? 1 : 0);
+    o.f64(m.m_settings.m_AnnotationSettings.WorldViewHatchScale());
     return o.b;
 }
 
@@ -2096,6 +2099,14 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
             v.m_display_mode_id = in.id();
         }
         fresh.m_settings.m_views = panes;
+        // annotation settings: hatch scaling enabled, model space hatch scale
+        {
+            const bool hatch_on = in.u8() != 0;
+            const double hatch_scale = in.f64();
+            if (!(hatch_scale > 0.0) || !ON_IsValid(hatch_scale)) throw std::runtime_error("the hatch scale must be above zero");
+            fresh.m_settings.m_AnnotationSettings.EnableHatchScaling(hatch_on);
+            fresh.m_settings.m_AnnotationSettings.SetWorldViewHatchScale(hatch_scale);
+        }
         if (in.at != n) throw std::runtime_error("host plan has trailing bytes");
 
         // Every object is re-added in the plan's (the document's) order: an edited object

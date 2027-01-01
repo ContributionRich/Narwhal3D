@@ -152,6 +152,8 @@ pub(crate) struct Export {
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
     pub hatch_patterns: Vec<HatchPattern>,
+    /// openNURBS `ON_3dmAnnotationSettings`: (hatch scaling enabled, model space hatch scale).
+    pub hatch_scaling: (bool, f64),
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -347,6 +349,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let hatch_scaling = (r.u8()? != 0, r.f64()?);
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
@@ -372,6 +375,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         dim_styles,
         current_dim_style,
         hatch_patterns,
+        hatch_scaling,
     })
 }
 
@@ -679,12 +683,18 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             w.i32(a.draw_order);
         }
     }
-    if doc.document_text == doc.base.document_text {
+    // the hatch scaling is saved in the annotation settings (below), never as document text
+    let text: Vec<&(String, String)> = doc
+        .document_text
+        .iter()
+        .filter(|(k, _)| k != crate::HATCH_SCALING_KEY)
+        .collect();
+    if text.iter().copied().eq(doc.base.document_text.iter()) {
         w.u8(0);
     } else {
         w.u8(1);
-        w.u32(doc.document_text.len() as u32);
-        for (k, v) in &doc.document_text {
+        w.u32(text.len() as u32);
+        for (k, v) in text {
             w.str(k);
             w.str(v);
         }
@@ -739,6 +749,9 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.p3(&v.target);
         w.id(v.display_mode);
     }
+    let (hatch_on, hatch_scale) = doc.hatch_scaling();
+    w.u8(hatch_on as u8);
+    w.f64(hatch_scale);
     w.0
 }
 

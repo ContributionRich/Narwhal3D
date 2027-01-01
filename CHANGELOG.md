@@ -20,6 +20,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **RebuildCrvNonUniform:** the tolerance option is now called `RequestedTolerance` (the old name still works when typed).
 - **ConvertDots:** the point output choice is shown as `Output=Point`.
 - **HatchScale:** now sets the document's model space hatch scale (`Scaling=Enabled|Disabled|Toggle`), as in document properties, instead of editing each hatch. Every patterned hatch redraws at that scale; the hatch objects and their exact boundaries are unchanged. One Undo step.
+- **HatchScale:** the document hatch scale and its Enable hatch scaling switch are now saved in the .3dm annotation settings, where other programs that read 3dm files see them. Files saved by the earlier build keep their setting and are moved to the new place on the next save.
 - **OneView:** turns on single-window modelling: the Perspective view is maximized and its CPlane snaps to the World Top, Bottom, Front, Back, Right or Left plane as you rotate toward it. Options `Enabled`, `Angle` (1-44), `UpdateCPlane`, `ReturnCPlaneToTop` and `MaximizePerspective`; `OneView Enabled=No` turns it off. ViewLabel and Named CPlane snapping are not implemented yet.
 - **PointGrid:** a rectangular grid or 3-D matrix of points on the construction plane, with X, Y and Z point counts; one Undo removes every point.
 - **ScaleByPlane:** scale selected objects by separate factors along the axes of the active construction plane or a world plane; curves and solids stay exact (a scaled circle is an exact ellipse).

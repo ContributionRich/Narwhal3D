@@ -124,8 +124,10 @@ pub const MODEL_BASE_POINT_KEY: &str = "Narwhal3D:ModelBasePoint";
 
 /// Document text holding the document hatch scaling (HatchScale): "Enabled,<scale>" or
 /// "Disabled,<scale>". MEASURED (commands/hatch.htm#HatchScale, documentproperties/hatch.htm):
-/// a document property, "Enable hatch scaling" and "Model space hatch scale". OURS: kept as
-/// reserved document text (like the base point), not yet in openNURBS' annotation settings.
+/// a document property, "Enable hatch scaling" and "Model space hatch scale". Saved in openNURBS'
+/// `ON_3dmAnnotationSettings` (EnableHatchScaling / WorldViewHatchScale), which other programs
+/// read; this text is only the in-memory form (Undo) and the migration source of older saves
+/// that stored it as document text. It is never written to a file.
 pub const HATCH_SCALING_KEY: &str = "Narwhal3D:HatchScaling";
 
 /// Millimetres per custom unit, or the app's refusal text for a bad scale.
@@ -993,6 +995,19 @@ impl Document {
                 .insert(object.id, object.attributes.clone());
             doc.order.push(object.id);
             doc.objects.insert(object.id, object);
+        }
+        // The hatch scaling lives in openNURBS' annotation settings. A save older than that
+        // kept it as reserved document text (HATCH_SCALING_KEY): that text, when present, is
+        // the setting (the old save wrote the annotation default beside it), and the next save
+        // moves it into the annotation settings. Otherwise the annotation settings are read
+        // into the same in-memory entry Undo and HatchScale already use.
+        if doc.reserved_text(HATCH_SCALING_KEY).is_none() {
+            let (on, scale) = export.hatch_scaling;
+            if scale.is_finite() && scale > 0.0 && !(on && scale == 1.0) {
+                let on = if on { "Enabled" } else { "Disabled" };
+                doc.document_text
+                    .push((HATCH_SCALING_KEY.to_owned(), format!("{on},{scale}")));
+            }
         }
         Ok(doc)
     }

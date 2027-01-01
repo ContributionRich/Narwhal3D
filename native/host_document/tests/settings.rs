@@ -587,3 +587,90 @@ fn a_new_document_is_millimeters_at_today_s_tolerance() {
     let doc = Document::new().unwrap();
     assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.01));
 }
+
+/// The bytes of `text` as UTF-8 or as openNURBS' UTF-16LE strings.
+fn holds_text(bytes: &[u8], text: &str) -> bool {
+    let utf16: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
+    has(text.as_bytes()) || has(&utf16)
+}
+
+#[test]
+fn hatch_scaling_saves_in_the_annotation_settings_and_reopens() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("hatch-scaling");
+    let mut doc = Document::new().unwrap();
+    assert_eq!(doc.hatch_scaling(), (true, 1.0));
+    let mut t = doc.begin("HatchScale");
+    t.set_hatch_scaling(false, 2.5).unwrap();
+    assert!(t.commit());
+    let out = s.file("hatch.3dm");
+    doc.save_3dm(&out).unwrap();
+    // no reserved document text in the file: the value can only come back from openNURBS'
+    // ON_3dmAnnotationSettings, which every openNURBS reader sees
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(!holds_text(
+        &bytes,
+        narwhal_host_document::HATCH_SCALING_KEY
+    ));
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.hatch_scaling(), (false, 2.5));
+    assert!(again.document_user_text().is_empty());
+    // a plain openNURBS read + write (another program) keeps the fields
+    let other = s.file("other.3dm");
+    narwhal_host_document::testing::reference_resave(&out, &other).unwrap();
+    assert_eq!(
+        Document::open_3dm(&other).unwrap().hatch_scaling(),
+        (false, 2.5)
+    );
+    // an unedited resave of the reopened file keeps them; an edit back to the default saves it
+    let mut again = again;
+    let kept = s.file("kept.3dm");
+    again.save_3dm(&kept).unwrap();
+    assert_eq!(
+        Document::open_3dm(&kept).unwrap().hatch_scaling(),
+        (false, 2.5)
+    );
+    let mut t = again.begin("HatchScale");
+    t.set_hatch_scaling(true, 1.0).unwrap();
+    assert!(t.commit());
+    let reset = s.file("reset.3dm");
+    again.save_3dm(&reset).unwrap();
+    assert_eq!(
+        Document::open_3dm(&reset).unwrap().hatch_scaling(),
+        (true, 1.0)
+    );
+}
+
+#[test]
+fn an_old_save_with_reserved_hatch_text_migrates_to_the_annotation_settings() {
+    if !require_opennurbs() {
+        return;
+    }
+    // written by the save before the annotation settings (c-par-b38c): "Disabled,2.5" as
+    // reserved document text, the annotation settings left at their default
+    let old = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hatch_scaling/legacy_reserved_text.3dm");
+    assert!(holds_text(
+        &std::fs::read(&old).unwrap(),
+        narwhal_host_document::HATCH_SCALING_KEY
+    ));
+    let mut doc = Document::open_3dm(&old).unwrap();
+    assert_eq!(doc.hatch_scaling(), (false, 2.5));
+    assert!(!doc.is_modified());
+    let s = Scratch::new("hatch-legacy");
+    let out = s.file("migrated.3dm");
+    doc.save_3dm(&out).unwrap();
+    assert!(!holds_text(
+        &std::fs::read(&out).unwrap(),
+        narwhal_host_document::HATCH_SCALING_KEY
+    ));
+    let other = s.file("other.3dm");
+    narwhal_host_document::testing::reference_resave(&out, &other).unwrap();
+    assert_eq!(
+        Document::open_3dm(&other).unwrap().hatch_scaling(),
+        (false, 2.5)
+    );
+}
