@@ -2786,7 +2786,7 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     fn draw_view_in(
         &self,
-        gpu: &Gpu,
+        graphics: &Gpu,
         cam: &Camera,
         pane: PaneMode,
         grid_settings: GridSettings,
@@ -2902,14 +2902,17 @@ impl Renderer {
         let writes =
             std::iter::once((&self.uniforms, u)).chain(moved.map(|m| (&self.preview_uniforms, m)));
         for (buffer, value) in writes {
-            gpu.queue
+            graphics
+                .queue
                 .write_buffer(buffer, 0, bytemuck::bytes_of(&value));
         }
         for (m, buffer, _) in &self.styles {
             if parts[1..].iter().any(|p| p.mode == *m) {
                 let (paint, ink) = colours(m.line_style());
                 let own = Uniforms { paint, ink, ..u };
-                gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&own));
+                graphics
+                    .queue
+                    .write_buffer(buffer, 0, bytemuck::bytes_of(&own));
             }
         }
         let bind_of = |m: Mode| match self.styles.iter().find(|s| s.0 == m && m != mode) {
@@ -2923,12 +2926,14 @@ impl Renderer {
                 normal_model,
                 ..u
             };
-            gpu.queue
+            graphics
+                .queue
                 .write_buffer(&self.preview_uniforms, 0, bytemuck::bytes_of(&moved));
             // The moved wires are 1 physical px (the overlay band they replace).
             let mut thin = moved;
             thin.viewport[2] = 0.5;
-            gpu.queue
+            graphics
+                .queue
                 .write_buffer(&self.moved_uniforms, 0, bytemuck::bytes_of(&thin));
         }
         // A Gumball move drag: the selection's faces (after the split) draw moved only.
@@ -3020,7 +3025,8 @@ impl Renderer {
                 }
             }
             if !vertices.is_empty() {
-                gpu.queue
+                graphics
+                    .queue
                     .write_buffer(b, 0, bytemuck::cast_slice(&vertices));
             }
         }
@@ -3030,7 +3036,8 @@ impl Renderer {
         let mut msaa = self.msaa.borrow_mut();
         if msaa.as_ref().is_none_or(|(s, _, _)| *s != size) {
             let make = |format, label| {
-                gpu.device
+                graphics
+                    .device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some(label),
                         size,
@@ -3148,7 +3155,7 @@ impl Renderer {
                     .set(self.silhouette_edges.get() + searched as u64);
                 self.silhouette_tested
                     .set(self.silhouette_tested.get() + tested as u64);
-                gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&v));
+                graphics.queue.write_buffer(b, 0, bytemuck::cast_slice(&v));
             }
             _ => {}
         }
@@ -3166,7 +3173,10 @@ impl Renderer {
                     let built = self.silhouette_groups_for(pass).and_then(|mut groups| {
                         groups.iter_mut().for_each(|g| g.4 = false);
                         let (eye, f) = self.silhouette_eye(cam);
-                        Self::upload(gpu, &silhouette_vertices(&groups, eye, f, cam.parallel))
+                        Self::upload(
+                            graphics,
+                            &silhouette_vertices(&groups, eye, f, cam.parallel),
+                        )
                     });
                     return (pass.through, built);
                 }
@@ -3177,7 +3187,7 @@ impl Renderer {
                         let (v, tested) = silhouette_scan(&groups, eye, f, cam.parallel);
                         self.silhouette_tested
                             .set(self.silhouette_tested.get() + tested as u64);
-                        Self::upload(gpu, &v)
+                        Self::upload(graphics, &v)
                     });
                     self.store_silhouette(key, sig, built.clone());
                     built
@@ -3196,9 +3206,9 @@ impl Renderer {
         let backdrop = self.backdrop.get();
         let grid =
             (mode != Mode::Rendered && !style.is_some_and(|s| s.paper) && backdrop.is_none())
-                .then(|| self.write_grid(gpu, cam, cols, grid_settings, gradient))
+                .then(|| self.write_grid(graphics, cam, cols, grid_settings, gradient))
                 .flatten();
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let mut enc = graphics.device.create_command_encoder(&Default::default());
         {
             let [r, g, b, a] = if let Some(grey) = backdrop {
                 [grey, grey, grey, 1.0]
@@ -3351,7 +3361,7 @@ impl Renderer {
                                 exempt: 0,
                             })
                             .collect();
-                        Self::upload(gpu, &vertices)
+                        Self::upload(graphics, &vertices)
                             .map(|buffer| (p[2], buffer, self.hull_cache.runs().to_vec()))
                     });
                 }
@@ -3560,10 +3570,10 @@ impl Renderer {
                 clip: (!cam.parallel).then(|| cam.clip()),
             };
             self.depth_image
-                .get_or_init(|| crate::depth_image::DepthImage::new(gpu, self.format))
-                .paint(gpu, &mut enc, pane, color_view, resolve, depth_view);
+                .get_or_init(|| crate::depth_image::DepthImage::new(graphics, self.format))
+                .paint(graphics, &mut enc, pane, color_view, resolve, depth_view);
         }
-        gpu.queue.submit([enc.finish()]);
+        graphics.queue.submit([enc.finish()]);
     }
 
     /// The moved-faces pipeline for `faces` (not [`DragFaces::None`]).

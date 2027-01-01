@@ -1154,9 +1154,8 @@ impl Runner {
                     self.sticky.retain(|(c, _)| *c != id);
                     self.sticky.push((id, v));
                 }
-                match (a.id, a.rotation.as_deref()) {
-                    (CommandId::Rotate, Some([c])) => self.last_center = Some(*c),
-                    _ => {}
+                if let (CommandId::Rotate, Some([c])) = (a.id, a.rotation.as_deref()) {
+                    self.last_center = Some(*c);
                 }
                 if let Some(axis) = a.remember_axis {
                     let id = a.id;

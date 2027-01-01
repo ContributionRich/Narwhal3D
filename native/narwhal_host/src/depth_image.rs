@@ -156,8 +156,8 @@ fn fill(
 
 impl DepthImage {
     /// For targets of `format`, multisampled as the views are.
-    pub(crate) fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> DepthImage {
-        let device = &gpu.device;
+    pub(crate) fn new(graphics: &Gpu, format: wgpu::TextureFormat) -> DepthImage {
+        let device = &graphics.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("depth picture"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -246,7 +246,7 @@ impl DepthImage {
     /// greys of `depth`, the depth buffer it was drawn with ([`DEPTH`]).
     pub(crate) fn paint(
         &self,
-        gpu: &Gpu,
+        graphics: &Gpu,
         enc: &mut wgpu::CommandEncoder,
         pane: DepthPane,
         color: &wgpu::TextureView,
@@ -254,7 +254,7 @@ impl DepthImage {
         depth: &wgpu::TextureView,
     ) {
         debug_assert_eq!(depth.texture().format(), DEPTH);
-        let device = &gpu.device;
+        let device = &graphics.device;
         let [x, y, w, h] = pane.rect;
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("depth picture pane"),

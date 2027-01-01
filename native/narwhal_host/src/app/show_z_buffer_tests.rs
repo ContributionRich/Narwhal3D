@@ -7,12 +7,12 @@ use crate::document::Geometry;
 use crate::render::{self, Gpu, Mode, Renderer};
 use crate::tess::P3;
 
-fn gpu() -> Option<Gpu> {
-    let gpu = Gpu::new(None, Gpu::instance());
-    if gpu.is_err() {
+fn graphics() -> Option<Gpu> {
+    let graphics = Gpu::new(None, Gpu::instance());
+    if graphics.is_err() {
         eprintln!("no GPU: skipped");
     }
-    gpu.ok()
+    graphics.ok()
 }
 
 /// The boxes `(lo, hi)` as meshes, nothing selected.
@@ -70,10 +70,10 @@ fn look_down(a: &mut App, parallel: bool) {
 }
 
 /// The active pane's picture: the colour where the world point `p` is seen.
-fn seen(a: &App, gpu: &Gpu, p: P3) -> [u8; 3] {
+fn seen(a: &App, graphics: &Gpu, p: P3) -> [u8; 3] {
     let k = a.scene.active;
     let c = a.scene.views[k].camera;
-    let (w, _, px) = a.scene.capture(gpu, k).unwrap();
+    let (w, _, px) = a.scene.capture(graphics, k).unwrap();
     let (x, y) = crate::snap::project(&c, p).unwrap();
     let i = ((y - c.y0) as usize * w as usize + (x - c.x0) as usize) * 4;
     [px[i], px[i + 1], px[i + 2]]
@@ -86,13 +86,13 @@ fn near(got: [u8; 3], want: f64) -> bool {
 /// Acceptance: the nearer box is brighter; toggling off restores the normal picture.
 #[test]
 fn the_nearer_box_is_brighter_and_twice_restores_the_picture() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     let mut a = with_boxes(&[
         ([-6.0, -6.0, 0.0], [-3.0, -3.0, 3.0]),
         ([3.0, 3.0, 0.0], [6.0, 6.0, 3.0]),
     ]);
     let k = a.scene.active;
-    let before = a.scene.capture(&gpu, k).unwrap();
+    let before = a.scene.capture(&graphics, k).unwrap();
     typed(&mut a, "ShowZBuffer\n");
     let e = a.scene.views[k].camera.eye();
     let away = |p: P3| (0..3).map(|i| (p[i] - e[i]).powi(2)).sum::<f64>();
@@ -102,14 +102,14 @@ fn the_nearer_box_is_brighter_and_twice_restores_the_picture() {
     } else {
         (tops[1], tops[0])
     };
-    let (near, far) = (seen(&a, &gpu, near), seen(&a, &gpu, far));
+    let (near, far) = (seen(&a, &graphics, near), seen(&a, &graphics, far));
     assert!(near[0] > far[0] + 40, "nearer {near:?}, farther {far:?}");
     for c in [near, far] {
         assert!(c[0] == c[1] && c[1] == c[2], "not a grey: {c:?}");
     }
     typed(&mut a, "ShowZBuffer\n");
     assert!(
-        a.scene.capture(&gpu, k).unwrap() == before,
+        a.scene.capture(&graphics, k).unwrap() == before,
         "twice is not the normal picture"
     );
 }
@@ -118,7 +118,7 @@ fn the_nearer_box_is_brighter_and_twice_restores_the_picture() {
 /// evenly with the distance, in a perspective and in a parallel view.
 #[test]
 fn the_grey_falls_evenly_with_the_distance() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     // The farthest point seen: a perspective view also sees the walls down to -1.
     for (parallel, floor) in [(false, -1.0), (true, 0.0)] {
         let mut a = steps();
@@ -126,20 +126,20 @@ fn the_grey_falls_evenly_with_the_distance() {
         typed(&mut a, "ShowZBuffer\n");
         for p in [[7.5, 0.6, 15.0], [0.5, 0.6, 5.0], [-7.5, 0.6, 0.0]] {
             let want = (p[2] - floor) / (15.0 - floor) * 255.0;
-            let got = seen(&a, &gpu, p);
+            let got = seen(&a, &graphics, p);
             assert!(
                 near(got, want),
                 "parallel {parallel}, {p:?}: {got:?}, not {want}"
             );
         }
-        assert_eq!(seen(&a, &gpu, [3.0, 3.0, 0.0]), [0; 3], "empty");
+        assert_eq!(seen(&a, &graphics, [3.0, 3.0, 0.0]), [0; 3], "empty");
     }
 }
 
 /// A parallel view stores its depths evenly: no bend, however deep the scene is.
 #[test]
 fn a_very_deep_parallel_view_stays_even() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     let mut a = with_boxes(&[
         ([-9.0, -2.0, -1.0], [-5.0, 2.0, 0.0]),
         ([-2.0, -2.0, -1.0], [2.0, 2.0, 10000.0]),
@@ -147,30 +147,30 @@ fn a_very_deep_parallel_view_stays_even() {
     ]);
     look_down(&mut a, true);
     typed(&mut a, "ShowZBuffer\n");
-    let got = seen(&a, &gpu, [0.5, 0.6, 10000.0]);
+    let got = seen(&a, &graphics, [0.5, 0.6, 10000.0]);
     assert!(near(got, 127.5), "halfway: {got:?}");
 }
 
 /// One distance only: white, not black or undefined. And an empty pane is black.
 #[test]
 fn a_single_distance_is_white_and_an_empty_pane_black() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     let mut a = with_boxes(&[([-50.0, -50.0, -1.0], [50.0, 50.0, 5.0])]);
     look_down(&mut a, true);
     typed(&mut a, "ShowZBuffer\n");
     let k = a.scene.active;
-    let (_, _, px) = a.scene.capture(&gpu, k).unwrap();
+    let (_, _, px) = a.scene.capture(&graphics, k).unwrap();
     assert!(px.chunks_exact(4).all(|p| p == [255; 4]), "not all white");
     let mut a = app();
     typed(&mut a, "ShowZBuffer\n");
-    let (_, _, px) = a.scene.capture(&gpu, k).unwrap();
+    let (_, _, px) = a.scene.capture(&graphics, k).unwrap();
     assert!(px.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
 }
 
 /// Every display mode has a depth picture; Wireframe's holds the edges only.
 #[test]
 fn each_display_mode_shows_its_own_depth() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     let mut a = steps();
     look_down(&mut a, true);
     typed(&mut a, "ShowZBuffer\n");
@@ -185,11 +185,11 @@ fn each_display_mode_shows_its_own_depth() {
         Mode::Artistic,
     ] {
         a.scene.views[k].mode = mode;
-        let got = seen(&a, &gpu, [0.5, 0.6, 5.0]);
+        let got = seen(&a, &graphics, [0.5, 0.6, 5.0]);
         assert!(near(got, 85.0), "{mode:?}: {got:?}");
     }
     a.scene.views[k].mode = Mode::Wireframe;
-    let (_, _, px) = a.scene.capture(&gpu, k).unwrap();
+    let (_, _, px) = a.scene.capture(&graphics, k).unwrap();
     let lit = px.chunks_exact(4).filter(|p| p[0] > 0).count();
     assert!(lit > 0 && lit < px.len() / 4 / 10, "{lit} pixels");
 }
@@ -233,7 +233,7 @@ fn ball() -> App {
 /// picture shows it where it is, so selecting changes nothing there.
 #[test]
 fn a_selected_outline_keeps_its_own_depth() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     let mut a = ball();
     look_down(&mut a, true);
     let k = a.scene.active;
@@ -241,7 +241,7 @@ fn a_selected_outline_keeps_its_own_depth() {
     let mut shot = |selected: Vec<u32>, depth: bool| {
         a.scene.selected = selected;
         a.scene.views[k].z_buffer = depth;
-        a.scene.capture(&gpu, k).unwrap().2
+        a.scene.capture(&graphics, k).unwrap().2
     };
     let apart = |a: &[u8], b: &[u8]| (0..a.len()).filter(|&i| a[i].abs_diff(b[i]) > 20).count();
     assert!(
@@ -256,17 +256,18 @@ fn a_selected_outline_keeps_its_own_depth() {
 /// in a whole draw and when only that pane is drawn again.
 #[test]
 fn the_other_panes_keep_their_pictures() {
-    let Some(gpu) = gpu() else { return };
+    let Some(graphics) = graphics() else { return };
     let mut a = steps();
     a.scene.maximize(false);
     let [x, y, w, h] = a.scene.area;
     let (w, h) = ((x + w).ceil() as u32, (y + h).ceil() as u32);
-    let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
-    a.scene.upload(&gpu, &mut renderer);
-    let t = render::Offscreen::new(&gpu, w, h);
+    let mut renderer = Renderer::new(&graphics, render::viewport_format(&graphics));
+    a.scene.upload(&graphics, &mut renderer);
+    let t = render::Offscreen::new(&graphics, w, h);
     let whole = |a: &App| {
-        a.scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
-        t.read(&gpu)
+        a.scene
+            .draw(&graphics, &renderer, &t.color_view, &t.depth_view);
+        t.read(&graphics)
     };
     let cams: Vec<Camera> = a.scene.views.iter().map(|v| v.camera).collect();
     let pane = |px: &[u8], k: usize| -> Vec<u8> {
@@ -292,8 +293,8 @@ fn the_other_panes_keep_their_pictures() {
         }
         assert_ne!(keys.1, now.1, "the frame is not drawn again");
         a.scene
-            .redraw_panes(&gpu, &renderer, &t.color_view, &t.depth_view, &[k]);
-        let again = t.read(&gpu);
+            .redraw_panes(&graphics, &renderer, &t.color_view, &t.depth_view, &[k]);
+        let again = t.read(&graphics);
         let px = whole(&a);
         assert!(again == px, "pane {k} drawn alone differs");
         for i in 0..4 {
@@ -311,7 +312,7 @@ fn the_other_panes_keep_their_pictures() {
         assert!(&pane(&all, k) == want, "pane {k} with every depth on");
         // The same greys as in a picture of that pane only: its own range (the edges
         // may fall on other pixels).
-        let (_, _, picture) = a.scene.capture(&gpu, k).unwrap();
+        let (_, _, picture) = a.scene.capture(&graphics, k).unwrap();
         assert_eq!(picture.len(), want.len(), "pane {k}");
         let off = (0..want.len())
             .filter(|&i| want[i].abs_diff(picture[i]) > 3)

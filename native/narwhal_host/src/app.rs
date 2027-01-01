@@ -15583,7 +15583,8 @@ mod command_breadth {
         }
         // Refused by name, nothing built; Esc builds nothing.
         // (Tube WallThickness is built now -- B41 item 12 -- and tested in primitives.)
-        for (script, needle) in [("Torus\n0,0,0\n2\n3\n", "spindle or horn")] {
+        {
+            let (script, needle) = ("Torus\n0,0,0\n2\n3\n", "spindle or horn");
             let mut a = app();
             typed(&mut a, script);
             assert!(

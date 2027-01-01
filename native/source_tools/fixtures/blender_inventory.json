@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 478,
+  "count": 465,
   "sites": [
     {
       "file": "native/automation_core/src/host_service.rs",
@@ -1384,26 +1384,6 @@
     },
     {
       "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu",
-      "occurrence": 22
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu",
-      "occurrence": 23
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu",
-      "occurrence": 24
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu",
-      "occurrence": 25
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
       "symbol": "gpu.adapter.get_downlevel_capabilities",
       "occurrence": 1
     },
@@ -1429,11 +1409,6 @@
     },
     {
       "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.device.create_command_encoder",
-      "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
       "symbol": "gpu.device.create_texture",
       "occurrence": 1
     },
@@ -1444,48 +1419,8 @@
     },
     {
       "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.device.create_texture",
-      "occurrence": 3
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.submit",
-      "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
       "symbol": "gpu.queue.write_buffer",
       "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.write_buffer",
-      "occurrence": 2
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.write_buffer",
-      "occurrence": 3
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.write_buffer",
-      "occurrence": 4
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.write_buffer",
-      "occurrence": 5
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.write_buffer",
-      "occurrence": 6
-    },
-    {
-      "file": "native/narwhal_host/src/render.rs",
-      "symbol": "gpu.queue.write_buffer",
-      "occurrence": 7
     },
     {
       "file": "native/narwhal_host/src/render.rs",

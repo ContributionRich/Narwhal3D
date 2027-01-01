@@ -1699,7 +1699,7 @@ mod tests {
     #[test]
     fn section_fill_is_drawn_only_where_its_plane_clips() {
         use narwhal_host_chrome::PropField as F;
-        let Ok(gpu) = crate::render::Gpu::new(None, crate::render::Gpu::instance()) else {
+        let Ok(graphics) = crate::render::Gpu::new(None, crate::render::Gpu::instance()) else {
             eprintln!("no GPU: skipped");
             return;
         };
@@ -1722,7 +1722,7 @@ mod tests {
         }
         // The pixels in a 7 x 7 window about `q` in view `k`.
         let window = |a: &App, k: usize, q: P3| {
-            let (w, h, px, _) = a.scene.render_readback(&gpu, k).unwrap();
+            let (w, h, px, _) = a.scene.render_readback(&graphics, k).unwrap();
             let mut cam = a.scene.views[k].camera;
             cam.x0 = 0.0;
             cam.y0 = 0.0;
