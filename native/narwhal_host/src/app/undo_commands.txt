@@ -438,7 +438,7 @@ view SaveAs $DIR/a.3dm >> IncrementalSave
 view +Line1;Export $DIR/b.3dm
 view Print $DIR/c.pdf
 edit Line;2,0,0;3,0,0;Circle;0,0,0;2 >> RailRevolve;Line3;Circle2;0,0,0;0,0,9
-exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf
+exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf;
 edit +Disc1;ShrinkTrimmedSrf
 edit +Disc1;ShrinkTrimmedSrfToEdge
 exact Line;0.5,9,0;2.5,14,0;+Sheet1;Split;#Line3; >> RefitTrim;@1.5,11.5,0

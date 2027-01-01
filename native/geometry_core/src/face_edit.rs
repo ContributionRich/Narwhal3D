@@ -58,6 +58,11 @@ pub const OP_UNJOIN_EDGES: u32 = 13;
 /// RebuildUV ReTrim=Yes: face `faces[0]`'s trim loops, unchanged in (u, v), on the surface of
 /// the untrimmed face `faces[1]` (same domain); the edges are built on the new surface.
 pub const OP_RETRIM: u32 = 14;
+/// UnrollSrf Explode=No: as [`OP_UNROLL`], but a face is kept joined to a face it shared an
+/// edge with in the source wherever the edge's two developments coincide under a rigid
+/// motion (reference help: "re-join along originally joined edges"); each connected set is
+/// one shell, the sets laid out side by side `limit` apart.
+pub const OP_UNROLL_JOINED: u32 = 15;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -92,7 +97,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_RETRIM).contains(&op)
+        || !(OP_BORDER..=OP_UNROLL_JOINED).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -112,6 +117,138 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
                 output,
                 capacity,
                 &mut required,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+extern "C" {
+    fn narwhal_occt_adapter_unroll(
+        input: *const u8,
+        length: usize,
+        faces: *const u32,
+        count: usize,
+        carry: *const u8,
+        carry_length: usize,
+        points: *const f64,
+        point_count: usize,
+        gap: f64,
+        joined: u32,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+        points_out: *mut f64,
+    ) -> i32;
+}
+
+/// UnrollSrf with what goes along (OURS, `cpp/face_edit.inc` `face_edit_unroll_layout`):
+/// the faces `faces[..count]` (all when none) of the master `input` developed flat
+/// ([`OP_UNROLL`], or [`OP_UNROLL_JOINED`] with `joined != 0`), `gap` apart, written as the
+/// BinTools compound `[flat result, carried curves]` at `format`. The curves of the BinTools
+/// shape `carry` (`carry_length` 0: none) that lie on one picked face go with it exactly (a
+/// plane: any curve; a cylinder or cone: rings and rulings), in order; any other is left out.
+/// Each of the `point_count` points (`points`, 3 values each) lying on a picked face lands
+/// at its place in `points_out` (NaN: on no picked face), written only when the result fits.
+/// Two-pass buffer contract as [`narwhal_geometry_core_face_edit_v1`].
+/// # Safety
+/// `input` readable for `length` bytes, `faces` for `count` u32, `carry` for `carry_length`
+/// bytes, `points` for `3 * point_count` f64 (each may be null when its count is 0);
+/// `output` writable for `capacity` bytes and `points_out` for `3 * point_count` f64; the
+/// output spans must not overlap the inputs or each other.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_unroll_v1(
+    input: *const u8,
+    length: usize,
+    faces: *const u32,
+    count: usize,
+    carry: *const u8,
+    carry_length: usize,
+    points: *const f64,
+    point_count: usize,
+    gap: f64,
+    joined: u32,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+    points_out: *mut f64,
+) -> i64 {
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || carry_length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || count > crate::delete_faces::MAX_FACES
+        || point_count > MAX_BUFFER_BYTES / 24
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (count != 0 && !span_metadata_is_valid(faces, count))
+        || (carry_length != 0 && !span_metadata_is_valid(carry, carry_length))
+        || (point_count != 0 && !span_metadata_is_valid(points, 3 * point_count))
+        || (point_count != 0 && !span_metadata_is_valid(points_out, 3 * point_count))
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
+        || (carry_length != 0 && spans_overlap(carry, carry_length, output, capacity))
+        || (point_count != 0
+            && (spans_overlap(points_out.cast::<u8>(), point_count * 24, output, capacity)
+                || spans_overlap(
+                    points_out.cast::<u8>(),
+                    point_count * 24,
+                    points.cast::<u8>(),
+                    point_count * 24,
+                )
+                || spans_overlap(points_out.cast::<u8>(), point_count * 24, input, length)))
+        || !(1..=4).contains(&format)
+        || !gap.is_finite()
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if point_count != 0 && (0..3 * point_count).any(|i| !unsafe { *points.add(i) }.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let nil = |n: usize, p: *const u8| if n == 0 { std::ptr::null() } else { p };
+        let status = unsafe {
+            narwhal_occt_adapter_unroll(
+                input,
+                length,
+                if count == 0 { std::ptr::null() } else { faces },
+                count,
+                nil(carry_length, carry),
+                carry_length,
+                if point_count == 0 {
+                    std::ptr::null()
+                } else {
+                    points
+                },
+                point_count,
+                gap,
+                joined,
+                format,
+                output,
+                capacity,
+                &mut required,
+                if point_count == 0 {
+                    std::ptr::null_mut()
+                } else {
+                    points_out
+                },
             )
         };
         if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
@@ -1345,6 +1482,247 @@ mod tests {
             edit(&sphere, OP_UNROLL, &[], 0.0),
             Err(ERROR_POLICY_REFUSED)
         );
+    }
+
+    /// UnrollSrf through `narwhal_geometry_core_unroll_v1`: (flat result, carried curves,
+    /// points out).
+    #[allow(clippy::type_complexity)]
+    fn unroll(
+        b: &[u8],
+        faces: &[u32],
+        carry: &[u8],
+        points: &[f64],
+        joined: bool,
+    ) -> Result<(Vec<u8>, Vec<u8>, Vec<f64>), i64> {
+        let mut moved = vec![0.0; points.len()];
+        let mut call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_unroll_v1(
+                b.as_ptr(),
+                b.len(),
+                faces.as_ptr(),
+                faces.len(),
+                carry.as_ptr(),
+                carry.len(),
+                points.as_ptr(),
+                points.len() / 3,
+                1.0,
+                u32::from(joined),
+                3,
+                out,
+                cap,
+                moved.as_mut_ptr(),
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        let both = parts(&out);
+        assert_eq!(both.len(), 2, "[flat, carried]");
+        Ok((both[0].clone(), both[1].clone(), moved))
+    }
+
+    /// Each face's own summary bounds [15..21).
+    fn face_bounds(b: &[u8]) -> Vec<[f64; 6]> {
+        let n = summary(b)[FACES] as u32;
+        (0..n)
+            .map(|k| {
+                let others: Vec<u32> = (0..n).filter(|j| *j != k).collect();
+                let call = |out: *mut u8, cap: usize| unsafe {
+                    crate::delete_faces::narwhal_geometry_core_delete_faces_v1(
+                        b.as_ptr(),
+                        b.len(),
+                        others.as_ptr(),
+                        others.len(),
+                        3,
+                        out,
+                        cap,
+                    )
+                };
+                let size = call(ptr::null_mut(), 0);
+                assert!(size > 0, "{size}");
+                let mut one = vec![0u8; size as usize];
+                call(one.as_mut_ptr(), one.len());
+                let s = summary(&one);
+                [s[15], s[16], s[17], s[18], s[19], s[20]]
+            })
+            .collect()
+    }
+
+    /// The top-level children of a BinTools compound.
+    fn parts(b: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for index in 0.. {
+            let call = |o: *mut u8, cap: usize| unsafe {
+                crate::surface_split::narwhal_geometry_core_compound_part_v1(
+                    b.as_ptr(),
+                    b.len(),
+                    index,
+                    3,
+                    o,
+                    cap,
+                )
+            };
+            let n = call(ptr::null_mut(), 0);
+            if n <= 0 {
+                break;
+            }
+            let mut part = vec![0u8; n as usize];
+            assert_eq!(call(part.as_mut_ptr(), part.len()), n);
+            out.push(part);
+        }
+        out
+    }
+
+    /// Explode=No keeps faces joined along the edges they shared: a box (with faces of both
+    /// orientations, so a development that forgot to mirror a reversed face cannot match)
+    /// stays one six-face net, exact area, in z = 0; Explode=Yes gives six pieces.
+    #[test]
+    fn unroll_joined_keeps_a_box_one_flat_net() {
+        let box6 = replayed(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#);
+        let joined = edit(&box6, OP_UNROLL_JOINED, &[], 1.0).unwrap();
+        let pieces = parts(&joined);
+        assert_eq!(pieces.len(), 1, "one joined net");
+        let s = summary(&pieces[0]);
+        assert_eq!((s[FACES], s[PLANE]), (6.0, 6.0));
+        assert!((area(&joined) - 52.0).abs() < 1e-9, "{}", area(&joined));
+        assert!(
+            s[17].abs() < 1e-9 && s[20].abs() < 1e-9,
+            "flat in z = 0: {s:?}"
+        );
+        // Laid out, not stacked: no two faces' (axis-aligned) rectangles overlap, and the
+        // net spans more than its largest face.
+        let rects = face_bounds(&pieces[0]);
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let w = a[3].min(b[3]) - a[0].max(b[0]);
+                let h = a[4].min(b[4]) - a[1].max(b[1]);
+                assert!(w <= 1e-9 || h <= 1e-9, "faces overlap: {a:?} {b:?}");
+            }
+        }
+        assert!((s[18] - s[15]).max(s[19] - s[16]) > 4.0 + 1e-9, "{s:?}");
+        let (same, _, _) = unroll(&box6, &[], &[], &[], true).unwrap();
+        assert_eq!(parts(&same).len(), 1);
+        let exploded = edit(&box6, OP_UNROLL, &[], 1.0).unwrap();
+        assert_eq!(parts(&exploded).len(), 6);
+        // Two joined planar faces (the holed square beside a plain one): one polysurface.
+        let two = fixture(15);
+        let flat = edit(&two, OP_UNROLL_JOINED, &[], 1.0).unwrap();
+        let p = parts(&flat);
+        assert_eq!(p.len(), 1);
+        assert_eq!(summary(&p[0])[FACES], 2.0);
+        // A cylinder's wall and caps share circles that develop as a line and a circle:
+        // they cannot rejoin flat, so three pieces; a sphere is still refused.
+        let cyl = replayed(r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        assert_eq!(
+            parts(&edit(&cyl, OP_UNROLL_JOINED, &[], 1.0).unwrap()).len(),
+            3
+        );
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        assert_eq!(
+            edit(&sphere, OP_UNROLL_JOINED, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    /// Curves and points on the surface go along: a cylinder's two rim circles become two
+    /// straight lines of the exact arc length 2 pi R, a point on the wall lands on the flat
+    /// rectangle, a point off it is NaN; on a plane any curve is carried by a rigid motion.
+    #[test]
+    fn unroll_carries_curves_and_points_on_the_surface() {
+        let cyl = replayed(r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        let wall = face_of(&cyl, CYLINDER);
+        let rims = edit(&cyl, OP_BORDER, &[wall], 0.0).unwrap();
+        // The bottom cap first: the wall (and all it carries) is placed after it, past
+        // x = 4. A curve on two picked faces goes with the first: the bottom rim stays a
+        // circle on the cap, the top rim becomes a line on the wall.
+        let cap = face_where(&cyl, |s| s[PLANE] == 1.0 && s[20] == 0.0);
+        let points = [0.0, 2.0, 1.0, 10.0, 10.0, 10.0];
+        let (flat, carried, moved) = unroll(&cyl, &[cap, wall], &rims, &points, false).unwrap();
+        let tau = 4.0 * std::f64::consts::PI;
+        let e = ends(&carried);
+        assert_eq!(e.len(), 2, "both rims: {e:?}");
+        let lines: Vec<_> = e.iter().filter(|(d, _, _)| *d == 1).collect();
+        assert_eq!(lines.len(), 1, "{e:?}");
+        let (_, a, b) = lines[0];
+        let len = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        assert!((len - tau).abs() < 1e-9, "arc length {len}");
+        assert!(a[2].abs() < 1e-12 && b[2].abs() < 1e-12);
+        assert!(
+            a[0].min(b[0]) >= 5.0 - 1e-9,
+            "on the placed wall: {a:?} {b:?}"
+        );
+        assert!(
+            (a[1] - 2.0).abs() < 1e-9 && (b[1] - 2.0).abs() < 1e-9,
+            "{a:?}"
+        );
+        let circle: Vec<_> = e.iter().filter(|(d, _, _)| *d == 2).collect();
+        assert_eq!(circle.len(), 1, "the bottom rim, still exact: {e:?}");
+        assert!(circle[0].1[0] <= 4.0 + 1e-9 && circle[0].1[2].abs() < 1e-12);
+        // (0, 2, 1) is a quarter turn round the wall: R u = pi along it, 1 up.
+        let wall_x = a[0].min(b[0]);
+        let q = (moved[0] - wall_x).min(wall_x + tau - moved[0]);
+        assert!(
+            (q - std::f64::consts::PI).abs() < 1e-9,
+            "{moved:?} {wall_x}"
+        );
+        assert!(
+            (moved[1] - 1.0).abs() < 1e-9 && moved[2].abs() < 1e-12,
+            "{moved:?}"
+        );
+        assert_eq!(summary(&flat)[FACES], 2.0);
+        assert!(moved[3..].iter().all(|v| v.is_nan()), "{moved:?}");
+        // A cone's base ring goes along as an exact arc (rational, degree 2).
+        let cone2 = replayed(r#"{"kind":"cone","radius":2,"height":5}"#);
+        let side = face_of(&cone2, CONE);
+        let ring = edit(&cone2, OP_BORDER, &[side], 0.0).unwrap();
+        let (_, arc, _) = unroll(&cone2, &[side], &ring, &[], false).unwrap();
+        let c = curves(&arc);
+        assert!(c.len() == 1 && c[0].0 == 2, "{c:?}");
+        // A curve on no picked face (a wider cone's rim) is left out.
+        let cone = replayed(r#"{"kind":"cone","radius":5,"height":5}"#);
+        let far = edit(&cone, OP_BORDER, &[face_of(&cone, CONE)], 0.0).unwrap();
+        let (_, none, _) = unroll(&cyl, &[wall], &far, &[], false).unwrap();
+        assert!(curves_or_none(&none).is_empty());
+        // A plane face and its own border: four lines, the same lengths as before.
+        let box6 = replayed(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#);
+        let top = face_where(&box6, |s| s[PLANE] == 1.0 && s[17] == 4.0 && s[20] == 4.0);
+        let border = edit(&box6, OP_BORDER, &[top], 0.0).unwrap();
+        let (flat_top, lines, _) = unroll(&box6, &[top], &border, &[], false).unwrap();
+        let t = summary(&flat_top);
+        for (_, a, b) in ends(&lines) {
+            for p in [a, b] {
+                assert!(p[2].abs() < 1e-9, "on the flat face: {p:?} {t:?}");
+                assert!((0..2).all(|k| p[k] >= t[15 + k] - 1e-9 && p[k] <= t[18 + k] + 1e-9));
+            }
+        }
+        let mut lens: Vec<f64> = ends(&lines)
+            .iter()
+            .map(|(_, a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt())
+            .collect();
+        lens.sort_by(f64::total_cmp);
+        for (got, want) in lens.iter().zip([2.0, 2.0, 3.0, 3.0]) {
+            assert!((got - want).abs() < 1e-9, "{lens:?}");
+        }
+        assert_eq!(lens.len(), 4);
+    }
+
+    fn curves_or_none(b: &[u8]) -> Vec<(u32, usize)> {
+        let n = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_edge_curves_v1(
+                b.as_ptr(),
+                b.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if n <= 2 {
+            Vec::new()
+        } else {
+            curves(b)
+        }
     }
 
     extern "C" {

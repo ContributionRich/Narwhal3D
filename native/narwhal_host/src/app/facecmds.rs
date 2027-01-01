@@ -25,9 +25,10 @@
 //! OURS (intended, reported): the prompts; DupFaceBorder `OutputLayer=Current`; new faces
 //! and kept trims on the source's layer; whole selected objects mean all their faces;
 //! UntrimHoles `All=No` (picking single hole edges) and `KeepTrimObjects=Yes` are not
-//! implemented yet and say so; meshes are refused by name. UnrollSrf: Explode=Yes (each face its own surface; Explode=No rejoining a
-//! polysurface along its original edges, Labels and the curves/points to unroll with it
-//! are not implemented yet and say so); a surface with double curvature (sphere, torus)
+//! implemented yet and say so; meshes are refused by name. UnrollSrf: Explode=Yes (each face its own surface); Explode=No keeps faces joined
+//! where their developments meet exactly; the second step carries curves (exact: any on
+//! a plane, rings and rulings on a cylinder or cone) and points on the surface; Labels
+//! and text dots are not implemented yet and say so; a surface with double curvature (sphere, torus)
 //! or a free-form surface is refused by name; the layout is OURS (see
 //! `hd::Document::faces_unrolled`).
 use super::exactcmds::{face_count, quiet, Kind, Running, Step};
@@ -142,6 +143,19 @@ impl FaceEditMade {
     }
 }
 
+/// UnrollSrf's second step: the curves (exact shape inputs, converted on the worker) and
+/// points to carry onto the flat result.
+#[derive(Default)]
+pub(super) struct Carry {
+    curves: Vec<hd::ShapeInput>,
+    points: Vec<[f64; 3]>,
+}
+
+/// The edges of a BinTools shape (the curves to carry).
+fn carry_curve_count(bytes: &[u8]) -> usize {
+    crate::exact::edge_curves_of(bytes).map_or(0, |c| c.len())
+}
+
 const OP_BORDER: u32 = 1;
 const OP_UNTRIM: u32 = 2;
 const OP_MERGE_COPLANAR: u32 = 3;
@@ -179,9 +193,24 @@ impl App {
             Step::Faces
         };
         self.exc = Some(r);
+        if ready && self.exc.as_ref().is_some_and(|r| r.kind == Kind::UnrollSrf) {
+            return self.unroll_carry_step();
+        }
         if ready {
             return self.face_edit_run();
         }
+        self.sync();
+        quiet()
+    }
+
+    /// UnrollSrf's second step (reference help): the curves, text dots and points on the
+    /// surface to unroll with it, picked fresh (the surfaces are deselected).
+    fn unroll_carry_step(&mut self) -> Changed {
+        if let Some(r) = self.exc.as_mut() {
+            r.step = Step::Objects;
+        }
+        self.scene.selected.clear();
+        self.sel_parts.clear();
         self.sync();
         quiet()
     }
@@ -235,6 +264,15 @@ impl App {
                 .face_pick_advance()
                 .unwrap_or_else(|| self.exc_end(format!("{name} cancelled"), false));
         }
+        if text.is_empty() && r.kind == Kind::UnrollSrf && r.step == Step::Objects {
+            let ids = self.selected_ids();
+            let r = self.exc.as_mut().expect("running");
+            r.carry = ids
+                .into_iter()
+                .filter(|id| !r.set.contains(id) && !r.faces.iter().any(|(f, _)| f == id))
+                .collect();
+            return self.face_edit_run();
+        }
         if text.is_empty() {
             if r.kind.objects_only() {
                 let ids = self.selected_ids();
@@ -243,6 +281,9 @@ impl App {
             let r = self.exc.as_ref().expect("running");
             if r.faces.is_empty() && r.set.is_empty() {
                 return self.exc_end(format!("{name} cancelled"), false);
+            }
+            if r.kind == Kind::UnrollSrf {
+                return self.unroll_carry_step();
             }
             return self.face_edit_run();
         }
@@ -349,8 +390,23 @@ impl App {
             let ids: Vec<hd::Id> = wanted.iter().map(|(i, _)| *i).collect();
             return self.extract_piped_curve_run(&ids);
         }
-        let mut inputs = Vec::new();
         let mut skipped = Vec::new();
+        let mut carry = Carry::default();
+        for &id in &r.carry {
+            let label = self.label_of(id);
+            match (self.geometry_of(id), a.doc.object(id)) {
+                (Some(Geometry::Point(p)), _) => carry.points.push(p),
+                (_, Some(o)) if o.geometry.class == "ON_TextDot" => {
+                    skipped.push(format!("{label} (text dots are not implemented yet)"))
+                }
+                (Some(Geometry::Curve(_)), _) => match a.doc.exact_shape_input(id) {
+                    Ok(s) => carry.curves.push(s),
+                    Err(e) => skipped.push(format!("{label} ({})", e.message())),
+                },
+                _ => skipped.push(format!("{label} (not a curve, text dot or point)")),
+            }
+        }
+        let mut inputs = Vec::new();
         for (id, faces) in wanted {
             let label = self.label_of(id);
             if let Some(Geometry::Mesh { .. }) = self.geometry_of(id) {
@@ -385,7 +441,7 @@ impl App {
             return self.exc_end(format!("{name}: {why}"), false);
         }
         self.face_edit_spawn(kind, move || {
-            face_edit_made(kind, inputs, keep, limit, skipped)
+            face_edit_made(kind, inputs, keep, limit, skipped, carry)
         })
     }
 
@@ -903,10 +959,26 @@ fn face_edit_made(
     keep_trims: bool,
     limit: f64,
     mut notes: Vec<String>,
+    carry: Carry,
 ) -> Result<FaceEditMade, String> {
     let name = kind.name();
     let err = |e: hd::Error| e.message().to_string();
     let mut m = FaceEditMade::default();
+    // UnrollSrf: the curves to carry as exact shapes, and what went along.
+    let carry_shapes = carry
+        .curves
+        .into_iter()
+        .map(|s| s.shape())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    let carry_refs: Vec<&[u8]> = carry_shapes.iter().map(|s| &s[..]).collect();
+    let curves_in = carry_refs
+        .iter()
+        .map(|s| carry_curve_count(s))
+        .sum::<usize>();
+    let mut carried_curves = 0usize;
+    let mut point_placed = vec![false; carry.points.len()];
+    let mut pieces = 0usize;
     let mut count = 0usize;
     let mut kept_trims = 0usize;
     let mut faces_before = 0u32;
@@ -968,20 +1040,36 @@ fn face_edit_made(
                 }
             }
             Kind::UnrollSrf => {
-                let explode = limit > 0.5;
-                if !explode && all.len() > 1 {
-                    notes.push(format!(
-                        "{}: Explode=No (rejoining the faces along their edges) is not \
-                         implemented yet",
-                        i.label
-                    ));
-                    continue;
-                }
-                match hd::Document::faces_unrolled(&i.bytes, &all, i.format) {
-                    Ok(parts) => {
-                        for p in parts {
+                // Explode=No keeps the faces joined where their developments meet exactly.
+                let joined = limit < 0.5;
+                match hd::Document::faces_unrolled_with(
+                    &i.bytes,
+                    &all,
+                    i.format,
+                    joined,
+                    &carry_refs,
+                    &carry.points,
+                ) {
+                    Ok(u) => {
+                        count += all.len();
+                        for p in u.parts {
                             m.add.push((i.id, prepared(p)?.0));
-                            count += 1;
+                            pieces += 1;
+                        }
+                        if let Some(c) = u.curves {
+                            // Each carried curve stays its own exact NURBS curve.
+                            for curve in crate::exact::edge_curves_of(&c)? {
+                                let g = Geometry::Curve(curve);
+                                m.curves.push((i.id, crate::authority::encode(&g)?));
+                                carried_curves += 1;
+                            }
+                        }
+                        for (k, p) in u.points.iter().enumerate() {
+                            if let (Some(p), false) = (p, point_placed[k]) {
+                                point_placed[k] = true;
+                                let g = Geometry::Point(*p);
+                                m.curves.push((i.id, crate::authority::encode(&g)?));
+                            }
                         }
                     }
                     Err(_) => {
@@ -1059,7 +1147,26 @@ fn face_edit_made(
         ),
         Kind::UntrimAll => format!("{name}: untrimmed {count} face(s){tail}"),
         Kind::UnrollSrf if count == 0 => format!("{name}: nothing was unrolled{tail}"),
-        Kind::UnrollSrf => format!("{name}: unrolled {count} face(s) flat{tail}"),
+        Kind::UnrollSrf => {
+            let placed = point_placed.iter().filter(|p| **p).count();
+            let mut with = String::new();
+            if pieces != count {
+                with.push_str(&format!(" as {pieces} joined piece(s)"));
+            }
+            if carried_curves + placed > 0 {
+                with.push_str(&format!(
+                    ", carried {carried_curves} curve(s) and {placed} point(s)"
+                ));
+            }
+            let left = curves_in.saturating_sub(carried_curves) + point_placed.len() - placed;
+            if left > 0 {
+                with.push_str(&format!(
+                    ", {left} not on the surface (or not exactly developable: on a cylinder or \
+                     cone only rings and rulings) left out"
+                ));
+            }
+            format!("{name}: unrolled {count} face(s) flat{with}{tail}")
+        }
         Kind::UntrimHoles if count == 0 => format!("{name}: no holes were removed{tail}"),
         Kind::UntrimHoles => format!(
             "{name}: removed holes from {count} object(s), {faces_before} faces to {faces_after}{tail}"
@@ -1691,6 +1798,12 @@ pub(super) mod tests {
         select(&mut a, id);
         let undos = doc(&a).undo_count();
         typed(&mut a, "UnrollSrf\n");
+        assert!(
+            a.prompt().contains("points on the surface"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "\n");
         assert_eq!(
             last(&a),
             "UnrollSrf: unrolled 3 face(s) flat",
@@ -1731,6 +1844,7 @@ pub(super) mod tests {
             last(&a)
         );
         a.exc_pick_face(s, 1);
+        typed(&mut a, "\n");
         typed(&mut a, "\n");
         assert!(last(&a).contains("needs Smash"), "{}", last(&a));
         assert_eq!(doc(&a).undo_count(), undos);
@@ -1781,6 +1895,94 @@ pub(super) mod tests {
             }
             typed(&mut a, "Undo\n");
             assert_eq!(a.scene.doc.objects.len(), 1);
+        }
+    }
+
+    /// Reference help: the second step carries curves and points on the surface. A circle
+    /// round a radius-2 cylinder's wall becomes a straight line of the exact arc length
+    /// 4 pi, a point on the wall lands on the flat rectangle, a point off it is left out
+    /// and said; all in ONE Undo record.
+    #[test]
+    fn unroll_srf_carries_a_circle_and_a_point_on_the_surface() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let cyl = replayed(&mut a, r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        typed(&mut a, "Circle\n0,0,1\n2\n");
+        typed(&mut a, "Point\n0,2,1\n");
+        typed(&mut a, "Point\n10,10,10\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        let wall = face_where(&a, cyl, |s| s["face_types"] == json!({"CYLINDER": 1}));
+        a.scene.selected.clear();
+        pick_face(&mut a, cyl, wall);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "UnrollSrf\n");
+        assert!(
+            a.prompt()
+                .starts_with("Select curves, text dots, or points on the surface to unroll"),
+            "{}",
+            a.prompt()
+        );
+        a.scene.selected = vec![1, 2, 3];
+        typed(&mut a, "\n");
+        let said = last(&a);
+        assert!(
+            said.starts_with("UnrollSrf: unrolled 1 face(s) flat, carried 1 curve(s) and 1 point(s), 1 not on the surface"),
+            "{said}"
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1, "one Undo record");
+        let tau = 4.0 * std::f64::consts::PI;
+        let (mut lines, mut points) = (0, 0);
+        for o in &a.scene.doc.objects[4..] {
+            match a.geometry_of(hd::Id(o.id)) {
+                Some(Geometry::Curve(c)) => {
+                    let n = c.cvs.len();
+                    let (p, q) = (&c.cvs[..3], &c.cvs[n - 4..n - 1]);
+                    let len = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                    assert_eq!(c.order, 2, "a straight line");
+                    assert!((len - tau).abs() < 1e-9, "exact arc length: {len}");
+                    assert!(p[2].abs() < 1e-12 && q[2].abs() < 1e-12);
+                    // The layout starts level with the solid's lowest y (-2).
+                    assert!((p[1] + 1.0).abs() < 1e-9, "1 up the wall: {p:?}");
+                    lines += 1;
+                }
+                Some(Geometry::Point(p)) => {
+                    assert!(p[2].abs() < 1e-12 && (p[1] + 1.0).abs() < 1e-9, "{p:?}");
+                    points += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((lines, points), (1, 1));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+    }
+
+    /// Explode=No keeps two joined planar faces one flat polysurface (reference help:
+    /// re-joined along the originally joined edges); Explode=Yes gives two surfaces.
+    #[test]
+    fn unroll_srf_explode_no_keeps_joined_faces_joined() {
+        for (explode, pieces) in [("No", 1usize), ("Yes", 2)] {
+            let (mut a, id) = with_fixture(15, false);
+            select(&mut a, id);
+            typed(&mut a, "UnrollSrf\n");
+            typed(&mut a, &format!("Explode={explode}\n"));
+            typed(&mut a, "\n");
+            assert!(
+                last(&a).starts_with("UnrollSrf: unrolled 2 face(s) flat"),
+                "{}",
+                last(&a)
+            );
+            let made = &a.scene.doc.objects[1..];
+            assert_eq!(made.len(), pieces, "Explode={explode}");
+            let planes: u64 = made
+                .iter()
+                .map(|o| {
+                    summary(&a, hd::Id(o.id))["face_types"]["PLANE"]
+                        .as_u64()
+                        .unwrap()
+                })
+                .sum();
+            assert_eq!(planes, 2);
         }
     }
 

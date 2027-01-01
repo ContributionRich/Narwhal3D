@@ -2447,29 +2447,55 @@ impl Document {
     /// bounds, level with its lowest y, a gap apart. OURS: the gap is a tenth of the
     /// source's largest extent.
     pub fn faces_unrolled(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<Vec<u8>>> {
+        Ok(Self::faces_unrolled_with(bytes, faces, format, false, &[], &[])?.parts)
+    }
+
+    /// UnrollSrf in full ([`Document::faces_unrolled`]'s layout): `joined` (Explode=No)
+    /// keeps faces joined where the source joined them and their developments meet
+    /// exactly (geometry_core op 15: each joined set one polysurface); the curves (exact
+    /// BinTools shapes) `carry` and the `points` lying on a picked face go along with it
+    /// exactly (reference help: "Select curves, text dots, or points on the surface").
+    pub fn faces_unrolled_with(
+        bytes: &[u8],
+        faces: &[u32],
+        format: u32,
+        joined: bool,
+        carry: &[&[u8]],
+        points: &[[f64; 3]],
+    ) -> Result<Unrolled> {
+        let carry = if carry.is_empty() {
+            Vec::new()
+        } else {
+            occt::compound(carry)?
+        };
         let b = occt::bounds(bytes)?;
         let gap = 0.1 * (b[3] - b[0]).max(b[4] - b[1]).max(b[5] - b[2]);
-        let flat = occt::face_edit(bytes, 7, faces, gap, format)?;
-        let m = [
-            1.0,
-            0.0,
-            0.0,
-            b[3] + gap,
-            0.0,
-            1.0,
-            0.0,
-            b[1],
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-        ];
-        let placed = occt::transform(&flat, &m, format)?;
-        occt::compound_parts(&placed, format)
+        let (both, places) = occt::unroll(bytes, faces, &carry, points, gap, joined, format)?;
+        let mut m = [0.0; 16];
+        for k in 0..4 {
+            m[5 * k] = 1.0;
+        }
+        m[3] = b[3] + gap;
+        m[7] = b[1];
+        let halves = occt::compound_parts(&both, format)?;
+        let [flat, carried] = halves.as_slice() else {
+            return Err(Error::new("unroll: the result is not [flat, carried]"));
+        };
+        let parts = occt::compound_parts(&occt::transform(flat, &m, format)?, format)?;
+        let curves = if occt::compound_parts(carried, format)?.is_empty() {
+            None
+        } else {
+            Some(occt::transform(carried, &m, format)?)
+        };
+        let points = places
+            .into_iter()
+            .map(|p| p.map(|p| [p[0] + m[3], p[1] + m[7], p[2]]))
+            .collect();
+        Ok(Unrolled {
+            parts,
+            curves,
+            points,
+        })
     }
 
     /// The top-level children of the BinTools compound `bytes` (a Boolean's separate
@@ -4181,6 +4207,16 @@ fn bounds_of(m: &Master) -> Result<[f64; 6]> {
         out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
     }
     Ok(out)
+}
+
+/// UnrollSrf's result ([`Document::faces_unrolled_with`]): the flat pieces (each a
+/// BinTools shape), the carried curves (one placed BinTools compound; None: none carried)
+/// and where each point went (None: on no picked face).
+#[derive(Clone, Debug, Default)]
+pub struct Unrolled {
+    pub parts: Vec<Vec<u8>>,
+    pub curves: Option<Vec<u8>>,
+    pub points: Vec<Option<[f64; 3]>>,
 }
 
 /// An object's exact-shape input ([`Document::exact_shape_input`]): owned, so its OCCT
