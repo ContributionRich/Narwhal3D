@@ -1700,6 +1700,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshSplit",
     // IntersectTwoSets (#91): `intersect_two_sets`.
     "IntersectTwoSets",
+    // CSec (#1869): `csec`.
+    "CSec",
     // MeshTrim (#1744): `mesh_trim`.
     "MeshTrim",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
@@ -1900,6 +1902,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // Curve > Curve from objects > Intersect self (#1462).
     "intersectself",
     "intersecttwosets",
+    "csec",
     "simplifycrv",
     "movehole",
     "filletsrf",

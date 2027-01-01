@@ -693,6 +693,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Derive and Extract", "interpcrvonsrf", "Interpolate on Surface"),
     ("Curve", "Derive and Extract", "contour", "Contour"),
     ("Curve", "Derive and Extract", "section", "Section"),
+    ("Curve", "Derive and Extract", "csec", "Cross-Section Curves"),
     ("Curve", "Derive and Extract", "silhouette", "Silhouette"),
     ("Curve", "Derive and Extract", "make2d", "Make 2D Drawing"),
     ("Curve", "Derive and Extract", "pull", "Pull"),

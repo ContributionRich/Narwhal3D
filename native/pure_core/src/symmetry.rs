@@ -292,6 +292,24 @@ fn meets(c: &Net, plane: &Plane) -> Result<Vec<f64>, Refused> {
     Ok(merged.iter().map(|m| m.0 + (m.1 - m.0) / 2.0).collect())
 }
 
+/// The parameters where a curve meets `plane`, in ascending order, each once: every root of
+/// the curve's own polynomial pieces. `Refused::InPlane` when part of it lies in the plane.
+pub fn crossings(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+    plane: &Plane,
+) -> Result<Vec<f64>, Refused> {
+    Nurbs::new(order, knots, cvs, rational).ok_or(Refused::Invalid)?;
+    let net = Net {
+        order,
+        knots: knots.to_vec(),
+        rows: rows_of(cvs, rational).map(|h| vec![h]).collect(),
+    };
+    meets(&net.clamped().ok_or(Refused::Invalid)?, plane)
+}
+
 /// The part of the clamped curve from its start to the plane, for its end to be joined, and
 /// whether something was cut off.
 fn cut(c: Net, plane: &Plane, tolerance: f64) -> Result<(Net, bool), Refused> {
@@ -474,6 +492,34 @@ mod tests {
             .flat_map(|p| [p[0], p[1], p[2], 1.0])
             .collect();
         (4, vec![0., 0., 0., 1., 2., 2., 2.], cvs)
+    }
+
+    #[test]
+    fn crossings_are_every_place_on_the_plane_once() {
+        let (order, knots, cvs) = cubic();
+        let c = Nurbs::new(order, &knots, &cvs, false).unwrap();
+        let on = |plane: &Plane| crossings(order, &knots, &cvs, false, plane);
+        // y = 3 on the way up and on the way down, in order.
+        let level = Plane::through([0., 3., 0.], [1., 3., 0.], UP).unwrap();
+        let ts = on(&level).unwrap();
+        assert!(ts.len() == 2 && ts[0] < ts[1], "{ts:?}");
+        assert!(ts.iter().all(|t| (c.point(*t)[1] - 3.0).abs() < 1e-12));
+        let end = on(&at_x(0.0)).unwrap();
+        assert!(
+            end.len() == 1 && end[0].abs() < 1e-11,
+            "an end counts: {end:?}"
+        );
+        assert_eq!(on(&at_x(7.0)).unwrap(), []);
+        let flat = Plane::through([0.; 3], [1., 0., 0.], UP).unwrap();
+        let line = [0., 0., 0., 1., 2., 0., 1., 1.];
+        assert_eq!(
+            crossings(2, &[0., 1.], &line, false, &flat),
+            Err(Refused::InPlane)
+        );
+        assert_eq!(
+            crossings(2, &[0.], &line, false, &flat),
+            Err(Refused::Invalid)
+        );
     }
 
     #[test]
