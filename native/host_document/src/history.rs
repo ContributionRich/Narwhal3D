@@ -1607,6 +1607,7 @@ impl<'a> Transaction<'a> {
                 id,
                 name: name.to_owned(),
                 segments,
+                model_distances: false,
             });
             Ok(())
         })?;

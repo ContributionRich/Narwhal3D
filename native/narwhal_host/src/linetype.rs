@@ -145,6 +145,64 @@ pub fn dash_intervals(pattern: &[f32], length: f64) -> Vec<(f64, f64)> {
     out
 }
 
+/// The most pieces one curve may give ExtractLineTypeSegments (OURS: a guard against a
+/// pattern far finer than the curve, refused by name rather than run for minutes).
+pub const MAX_EXTRACTED: usize = 100_000;
+
+/// ExtractLineTypeSegments: the dashes `[a, b]` (MODEL arc length from the curve's start)
+/// of the pattern `segments` (length, is a dash), whose lengths are `unit` model units
+/// each, along a curve `length` long. The pattern starts at the curve's start, as drawn; a
+/// dash cut by the end is kept to the end; a zero-length dash is a dot (`a == b`); a dash
+/// that runs on into the next one is one dash. `Ok(None)`: continuous (no gap).
+pub fn model_dashes(
+    segments: &[(f64, bool)],
+    unit: f64,
+    length: f64,
+) -> Result<Option<Vec<(f64, f64)>>, String> {
+    if !(unit.is_finite() && unit > 0.0) {
+        return Err(format!(
+            "the linetype scale {unit} is not a positive number"
+        ));
+    }
+    if !(length.is_finite() && length > 0.0) {
+        return Err("the curve has no length".into());
+    }
+    let pattern: Vec<(f64, bool)> = segments
+        .iter()
+        .map(|&(l, on)| (l.abs() * unit, on))
+        .collect();
+    if pattern.iter().any(|(l, _)| !l.is_finite()) {
+        return Err("the linetype has a length that is not a number".into());
+    }
+    if pattern.iter().all(|&(l, on)| on || l <= 0.0) {
+        return Ok(None);
+    }
+    let eps = 1e-12 * length.max(1.0);
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut s = 0.0;
+    'walk: loop {
+        for &(len, on) in &pattern {
+            if s >= length - eps {
+                break 'walk;
+            }
+            if on {
+                let e = (s + len).min(length);
+                match out.last_mut() {
+                    Some(last) if len > 0.0 && last.1 > last.0 && last.1 >= s - eps => last.1 = e,
+                    _ => out.push((s, e)),
+                }
+                if out.len() > MAX_EXTRACTED {
+                    return Err(format!(
+                        "the linetype would cut the curve into more than {MAX_EXTRACTED} pieces"
+                    ));
+                }
+            }
+            s += len;
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Cumulative arc length at each point of a polyline (0 at its first point).
 pub fn arc_lengths<const N: usize>(points: &[[f64; N]]) -> Vec<f64> {
     let mut out = Vec::with_capacity(points.len());
@@ -244,6 +302,45 @@ mod tests {
         let at = s.iter().position(|&v| v >= 15.0).unwrap();
         assert!((at as f64 / n as f64 * std::f64::consts::FRAC_PI_2 - 0.15).abs() < 1e-3);
         assert!(!dash_on(&pattern, s[at]));
+    }
+
+    #[test]
+    fn model_dashes_follow_the_pattern_in_model_units() {
+        let one = [(1.0, true), (1.0, false)];
+        // A 10 long line, 1 on 1 off: five dashes of length 1.
+        let d = model_dashes(&one, 1.0, 10.0).unwrap().unwrap();
+        assert_eq!(
+            d,
+            vec![(0.0, 1.0), (2.0, 3.0), (4.0, 5.0), (6.0, 7.0), (8.0, 9.0)]
+        );
+        // The unit scales every length: 0.5 gives ten dashes of 0.5.
+        let h = model_dashes(&one, 0.5, 10.0).unwrap().unwrap();
+        assert_eq!(h.len(), 10);
+        assert!(h
+            .iter()
+            .enumerate()
+            .all(|(k, &(a, b))| a == k as f64 && b == a + 0.5));
+        // A dash cut by the end runs to the end.
+        let t = model_dashes(&[(2.0, true), (1.0, false)], 1.0, 10.5)
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.last(), Some(&(9.0, 10.5)));
+        // A zero dash is a dot; a dash running into the next period's is one dash.
+        let dots = model_dashes(&[(0.0, true), (1.0, false)], 1.0, 3.5)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dots, vec![(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]);
+        let run = [(1.0, true), (1.0, false), (1.0, true)];
+        let r = model_dashes(&run, 1.0, 7.0).unwrap().unwrap();
+        assert_eq!(r, vec![(0.0, 1.0), (2.0, 4.0), (5.0, 7.0)]);
+        // Continuous: no gap.
+        assert_eq!(model_dashes(&[(5.0, true)], 1.0, 10.0).unwrap(), None);
+        assert_eq!(model_dashes(&[], 1.0, 10.0).unwrap(), None);
+        // Refused by name: too many pieces, a bad scale.
+        assert!(model_dashes(&one, 1e-9, 10.0)
+            .unwrap_err()
+            .contains("more than"));
+        assert!(model_dashes(&one, 0.0, 10.0).is_err());
     }
 
     #[test]

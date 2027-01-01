@@ -502,12 +502,27 @@ pub struct PurgeReport {
     pub linetypes: Vec<Id>,
 }
 
-/// A linetype: its pattern as (length in mm, line or space) segments.
+/// A linetype: its pattern as (length, line or space) segments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Linetype {
     pub id: Id,
     pub name: String,
     pub segments: Vec<(f64, bool)>,
+    /// openNURBS `ON_Linetype::AlwaysModelDistances`: the lengths are model units; when
+    /// false (the default, and every file written before it existed) they are millimetres.
+    pub model_distances: bool,
+}
+
+impl Linetype {
+    /// The unit system its pattern lengths are in (ON::LengthUnitSystem): millimetres, or
+    /// the model's `model_units` when [`Self::model_distances`].
+    pub fn pattern_units(&self, model_units: u32) -> u32 {
+        if self.model_distances {
+            model_units
+        } else {
+            UNITS_MILLIMETERS
+        }
+    }
 }
 
 /// A dimension style (the settings host_document edits; every other setting is kept).
@@ -764,6 +779,8 @@ pub struct Document {
     pub(crate) linetypes: Vec<Linetype>,
     pub(crate) base_linetypes: HashMap<Id, Linetype>,
     pub(crate) layer_linetypes: HashMap<Id, Id>,
+    /// The model space linetype scale (ON_3dmSettings::m_linetype_display_scale), as read.
+    linetype_scale: f64,
     pub(crate) dim_styles: Vec<DimStyle>,
     pub(crate) current_dim_style: Id,
     hatch_patterns: Vec<HatchPattern>,
@@ -956,6 +973,7 @@ impl Document {
             linetypes: export.linetypes.clone(),
             base_linetypes: export.linetypes.iter().map(|l| (l.id, l.clone())).collect(),
             layer_linetypes: export.layer_linetypes.clone(),
+            linetype_scale: export.linetype_scale,
             dim_styles: export.dim_styles.clone(),
             current_dim_style: export.current_dim_style,
             hatch_patterns: export.hatch_patterns.clone(),
@@ -1502,6 +1520,27 @@ impl Document {
                 .unwrap_or(Id::NIL),
         };
         Ok(self.linetypes.iter().find(|l| l.id == lt && lt != Id::NIL))
+    }
+    /// The model space linetype scale (ON_3dmSettings::m_linetype_display_scale; 1 in a
+    /// new document).
+    pub fn linetype_scale(&self) -> f64 {
+        self.linetype_scale
+    }
+    /// Model units per unit of `lt`'s pattern lengths ([`Linetype::pattern_units`] to the
+    /// model's unit system; a custom unit through its stored scale). Refused for a model
+    /// without units, or a custom unit with no stored scale.
+    pub fn linetype_to_model(&self, lt: &Linetype) -> Result<f64> {
+        let from = lt.pattern_units(self.units);
+        if from == self.units {
+            return Ok(1.0);
+        }
+        if self.units == CUSTOM_UNITS {
+            let metres = self.custom_unit_scale()?.ok_or_else(|| {
+                Error::new("refused: the custom unit has no stored scale to convert linetypes")
+            })?;
+            return Ok(Self::unit_scale(from, UNITS_METERS)? / metres);
+        }
+        Self::unit_scale(from, self.units)
     }
     pub fn dim_styles(&self) -> &[DimStyle] {
         &self.dim_styles
@@ -3316,6 +3355,17 @@ pub mod testing {
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
     }
+    /// Write a `.3dm` in `units` holding one 10 long line on the X axis whose object
+    /// linetype "Dash1" is 1 line, 1 space (AlwaysModelDistances `model_distances`), with
+    /// model space linetype scale `scale`.
+    pub fn write_linetype_fixture(
+        path: &Path,
+        units: u32,
+        model_distances: bool,
+        scale: f64,
+    ) -> Result<()> {
+        ffi::write_linetype_fixture(path, units, model_distances, scale)
+    }
     /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
     /// them: the necessary work of a save, for timing (#1263).
     pub fn save_bytes(doc: &super::Document, path: &Path) -> Result<Vec<u8>> {
@@ -3537,6 +3587,7 @@ mod settings_unit_tests {
             linetypes: Vec::new(),
             base_linetypes: HashMap::new(),
             layer_linetypes: HashMap::new(),
+            linetype_scale: 1.0,
             dim_styles: Vec::new(),
             current_dim_style: Id::NIL,
             hatch_patterns: Vec::new(),

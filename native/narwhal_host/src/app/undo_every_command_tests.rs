@@ -266,6 +266,11 @@ fn sheets(a: &mut App) {
         object.attributes.name = name.into();
         auth.step("Test", |t| t.add_object(object)).unwrap();
     }
+    // A dashed linetype (ExtractLineTypeSegments' row sets it on a line).
+    auth.step("Test", |t| {
+        t.add_linetype("Dash1", vec![(1.0, true), (1.0, false)])
+    })
+    .unwrap();
 }
 
 const FIXTURE: &str = include_str!("undo_fixture.txt");

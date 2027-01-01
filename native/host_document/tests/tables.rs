@@ -3,8 +3,10 @@
 //! transactions (one Undo record), save, reopen.
 mod common;
 use common::{require_opennurbs, Scratch};
-use narwhal_host_document::testing::{records, write_structures_fixture};
-use narwhal_host_document::{Document, Id, MAX_PREVIEW_SIDE, SOURCE_OBJECT};
+use narwhal_host_document::testing::{records, write_linetype_fixture, write_structures_fixture};
+use narwhal_host_document::{
+    Document, Id, MAX_PREVIEW_SIDE, SOURCE_OBJECT, UNITS_INCHES, UNITS_MILLIMETERS,
+};
 use std::path::PathBuf;
 
 fn tid(kind: u8, tag: u8) -> Id {
@@ -243,4 +245,58 @@ fn preview_is_written_on_save_and_read_from_the_opened_file() {
         "the host's image: {:?}",
         &px[mid..mid + 4]
     );
+}
+
+/// A linetype's pattern units come from openNURBS: millimetres unless the linetype says
+/// AlwaysModelDistances, so a 1 mm dash is 1/25.4 of an inch model's unit and a model
+/// distance dash is one unit. An old-style file (the structures fixture, written without
+/// the flag) reads as millimetres; the model space scale is read; both survive a save.
+#[test]
+fn linetype_pattern_units_and_model_scale_are_read() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-ltunits");
+    let old = Document::open_3dm(&fixture(&s)).unwrap();
+    assert!(!old.linetypes()[0].model_distances);
+    assert_eq!(
+        old.linetypes()[0].pattern_units(UNITS_INCHES),
+        UNITS_MILLIMETERS
+    );
+    assert_eq!(old.linetype_scale(), 1.0);
+    for (model, want) in [(false, 1.0 / 25.4), (true, 1.0)] {
+        let p = s.file(&format!("lt-{model}.3dm"));
+        write_linetype_fixture(&p, UNITS_INCHES, model, 2.5).unwrap();
+        let mut doc = Document::open_3dm(&p).unwrap();
+        let lt = doc.linetypes()[0].clone();
+        assert_eq!(lt.model_distances, model);
+        assert_eq!(
+            lt.pattern_units(UNITS_INCHES),
+            if model {
+                UNITS_INCHES
+            } else {
+                UNITS_MILLIMETERS
+            }
+        );
+        let f = doc.linetype_to_model(&lt).unwrap();
+        assert!((f - want).abs() < 1e-15, "{model}: {f}");
+        assert_eq!(doc.linetype_scale(), 2.5);
+        // A save keeps the file's flag and scale (a new linetype is millimetres).
+        let mut tx = doc.begin("lt");
+        tx.add_linetype("New", vec![(1.0, true), (1.0, false)])
+            .unwrap();
+        tx.commit();
+        let out = s.file(&format!("lt-{model}-saved.3dm"));
+        doc.save_3dm(&out).unwrap();
+        let back = Document::open_3dm(&out).unwrap();
+        let by = |n: &str| {
+            back.linetypes()
+                .iter()
+                .find(|l| l.name == n)
+                .unwrap()
+                .model_distances
+        };
+        assert_eq!((by("Dash1"), by("New")), (model, false));
+        assert_eq!(back.linetype_scale(), 2.5);
+    }
 }

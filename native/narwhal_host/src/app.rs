@@ -1441,6 +1441,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExtractSubCrv",
     "RemoveKnot",
     "RemoveMultiKnot",
+    // ExtractLineTypeSegments (#1888): `curves1::ltseg`.
+    "ExtractLineTypeSegments",
     "RemoveControlPoint",
     "Weight",
     "MoveUVN",
@@ -2060,6 +2062,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "removecontrolpoint",
     "removeknot",
     "removemultiknot",
+    "extractlinetypesegments",
     "rename",
     "selchain",
     "centermark",

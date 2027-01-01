@@ -118,6 +118,7 @@ edit -Layer;L2 >> Purge
 edit -Layer;L2 >> +Point1;ChangeLayer;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
 edit +Point1;SetLinetype;ByParent
+edit +Line1;SetLinetype;Dash1 >> +Line1;ExtractLineTypeSegments
 edit -Layer;L2 >> +Point1;CopyToLayer;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;OneLayerOff
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2

@@ -684,6 +684,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Derive and Extract", "bounce", "Bounce Path"),
     ("Curve", "Derive and Extract", "applycrv", "Apply Curves to Surface"),
     ("Curve", "Derive and Extract", "meshoutline", "Mesh Outline"),
+    ("Curve", "Derive and Extract", "extractlinetypesegments", "Extract Linetype Segments"),
     ("Curve", "Modify", "extendcrvonsrf", "Extend on Surface"),
     ("Curve", "Modify", "insertkink", "Insert Kink"),
     ("Curve", "Modify", "inserteditpoint", "Insert Edit Point"),

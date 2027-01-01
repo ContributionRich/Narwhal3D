@@ -106,6 +106,9 @@ mod show_ends;
 // RemoveMultiKnot (#91): a child module, so it shares this module's running-tool state.
 #[path = "remove_line.rs"]
 mod remove_line;
+// ExtractLineTypeSegments (#1888): a child module, so it shares this module's running-tool state.
+#[path = "ltseg.rs"]
+mod ltseg;
 
 #[path = "remove_multi_knot.rs"]
 mod remove_multi_knot;
@@ -192,6 +195,7 @@ pub(super) enum Kind {
     InsertEditPoint,
     RemoveKnot,
     RemoveMultiKnot,
+    ExtractLineTypeSegments,
     RemoveControlPoint,
     ExtractSubCrv,
     DeleteSubCrv,
@@ -316,6 +320,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("InsertEditPoint", Kind::InsertEditPoint),
     ("RemoveKnot", Kind::RemoveKnot),
     ("RemoveMultiKnot", Kind::RemoveMultiKnot),
+    ("ExtractLineTypeSegments", Kind::ExtractLineTypeSegments),
     ("RemoveControlPoint", Kind::RemoveControlPoint),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
@@ -570,6 +575,8 @@ pub(super) struct Running {
     show_ends: show_ends::Session,
     /// CenterMark's options.
     cmark: center_mark_cmd::Options,
+    /// ExtractLineTypeSegments' options.
+    ltseg: ltseg::Options,
     /// MergeSrf: its options and the document's tolerance.
     merge_srf: super::merge_srf::Session,
     document_tolerance: f64,
@@ -1068,6 +1075,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            Kind::ExtractLineTypeSegments => r.ltseg.shown(),
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
@@ -1218,6 +1226,7 @@ impl Kind {
             }
             Kind::RemoveKnot => "Select curve or surface for knot removal:",
             Kind::RemoveMultiKnot => "Select curves to simplify by their repeated knots:",
+            Kind::ExtractLineTypeSegments => "Select curves to extract linetype segments from:",
             // NEW (OURS prompts, #1291).
             Kind::RemoveControlPoint if r.first.is_some() => {
                 "Control point to remove. Press Enter when done:"
@@ -1679,6 +1688,7 @@ impl App {
             symmetry: Default::default(),
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
+            ltseg: Default::default(),
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
@@ -1833,6 +1843,9 @@ impl App {
                 return Some(self.extract_render_meshes(&ids))
             }
             Kind::RemoveMultiKnot if !ids.is_empty() => return Some(self.remove_multi_knots(&ids)),
+            Kind::ExtractLineTypeSegments if !ids.is_empty() => {
+                return Some(self.extract_linetype_segments(&ids, r.ltseg))
+            }
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -2508,6 +2521,10 @@ impl App {
             Kind::MeshToNURB => self.mesh_to_nurb(&ids),
             Kind::ExtractRenderMesh => self.extract_render_meshes(&ids),
             Kind::RemoveMultiKnot => self.remove_multi_knots(&ids),
+            Kind::ExtractLineTypeSegments => {
+                let options = r.ltseg;
+                self.extract_linetype_segments(&ids, options)
+            }
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
@@ -2944,6 +2961,13 @@ impl App {
                     None => {
                         return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::ExtractLineTypeSegments, _) => {
+                if let Err(e) = r.ltseg.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
                 quiet()

@@ -618,7 +618,9 @@ mod flat_shade_tests {
             .position(|v| v.name == "Perspective")
             .unwrap();
         a.scene.active = k;
-        typed(&mut a, "Zoom\nExtents\n");
+        // Zoom frames the extents at once; a trailing "Extents" would be typed as a
+        // command of its own (and fuzzy-completes to ExtractLineTypeSegments).
+        typed(&mut a, "Zoom\n");
         // Rendered: no grid and no edges, so the colours are the faces' own.
         a.scene.views[k].mode = Mode::Rendered;
         let colours = |a: &super::App| {
