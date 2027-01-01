@@ -5108,6 +5108,27 @@ impl App {
                 }
             }
         }
+        // CrvDeviation's marks until Enter: minimum green, maximum red, the interval
+        // ends in the point colour, each pair joined by an indicator line.
+        let deviation = self.runner.deviation_marks();
+        for cam in &cams {
+            for &(a, b, kind) in &deviation {
+                let c = match kind {
+                    1 => [0.0, 0.8, 0.0, 1.0],
+                    2 => [0.9, 0.0, 0.0, 1.0],
+                    _ => crate::ui::token("POINT"),
+                };
+                let (sa, sb) = (snap::project(cam, a), snap::project(cam, b));
+                for s in [sa, sb].into_iter().flatten() {
+                    if inside(cam, s) {
+                        marks.points.push((s, c, pd::Style::RoundSimple as u32));
+                    }
+                }
+                if let (Some(sa), Some(sb)) = (sa, sb) {
+                    marks.preview.push([sa, sb]);
+                }
+            }
+        }
         // Annotation text, in every view (anchors inside the view only).
         for cam in &cams {
             let mut drawn: Vec<usize> = (0..self.scene.doc.objects.len()).collect();
