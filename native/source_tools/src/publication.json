@@ -1449,6 +1449,7 @@
       "native/pure_core/src/polyline_helpers.rs",
       "native/pure_core/src/blend.rs",
       "native/pure_core/src/bend.rs",
+      "native/pure_core/src/closed_sweep.rs",
       "native/pure_core/src/flow_surface.rs",
       "native/pure_core/src/flow_surface.rs",
       "native/pure_core/src/maelstrom.rs",

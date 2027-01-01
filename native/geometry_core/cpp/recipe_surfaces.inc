@@ -1414,12 +1414,96 @@ extern "C" std::int32_t narwhal_occt_adapter_pipeshell_section_witness(
   } catch (...) { return kUnexpectedFailure; }
 }
 
+namespace {
+// Every pole of every edge lies on the chord of the spine: the sweep to a point is then a
+// cone over the section, which ruled mode builds exactly.
+bool sweep_spine_straight(const TopoDS_Wire& spine, const gp_Pnt& from, const gp_Pnt& to) {
+  if (from.Distance(to) <= 1e-9) return false;
+  const gp_Lin chord(from, gp_Dir(gp_Vec(from, to)));
+  for (TopExp_Explorer it(spine, TopAbs_EDGE); it.More(); it.Next()) {
+    double first = 0.0;
+    double last = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(TopoDS::Edge(it.Current()), first, last);
+    if (curve.IsNull()) return false;
+    const Handle(Geom_BSplineCurve) poles =
+        GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+    for (int i = 1; i <= poles->NbPoles(); ++i) {
+      if (chord.Distance(poles->Pole(i)) > 1e-9) return false;
+    }
+  }
+  return true;
+}
+
+// How far `shape` is from the apex and from points on the section it starts with.
+double sweep_point_residual(const TopoDS_Shape& shape, const TopoDS_Wire& section,
+                            const gp_Pnt& apex) {
+  std::vector<gp_Pnt> points{apex};
+  for (TopExp_Explorer it(section, TopAbs_EDGE); it.More(); it.Next()) {
+    const BRepAdaptor_Curve curve(TopoDS::Edge(it.Current()));
+    for (int i = 0; i <= 16; ++i) {
+      points.push_back(curve.Value(curve.FirstParameter() +
+                                   (curve.LastParameter() - curve.FirstParameter()) * i / 16.0));
+    }
+  }
+  double worst = 0.0;
+  for (const gp_Pnt& p : points) {
+    BRepExtrema_DistShapeShape gap(BRepBuilderAPI_MakeVertex(p).Vertex(), shape);
+    if (!gap.IsDone()) throw SurfaceKernelFailure{};
+    worst = std::max(worst, gap.Value());
+  }
+  return worst;
+}
+}  // namespace
+
 // sweep1 (retired Python make_sweep1): pops section then rail. binormal null = CorrectedFrenet.
+// `start` / `end` (at most one): the surface ends in that point, which is the rail's own start
+// or end. OCCT takes a vertex as the last section; on a straight rail the result is the exact
+// ruled surface (a true cone for a circle).
 extern "C" std::int32_t narwhal_occt_adapter_replay_sweep1(void* const context,
-                                                           const double* const binormal) noexcept {
+                                                           const double* const binormal,
+                                                           const double* const start,
+                                                           const double* const end) noexcept {
+  if (start != nullptr && end != nullptr) return kInvalidArgument;
   return surface_guard(context, [&](RecipeReplay& replay) {
     const TopoDS_Wire profile = pop_wire(replay);
     const TopoDS_Wire spine = pop_wire(replay);
+    if (start != nullptr || end != nullptr) {
+      const double* const at = start != nullptr ? start : end;
+      const gp_Pnt apex(at[0], at[1], at[2]);
+      const BRepAdaptor_CompCurve path(spine);
+      const gp_Pnt first = path.Value(path.FirstParameter());
+      const gp_Pnt last = path.Value(path.LastParameter());
+      if (apex.Distance(start != nullptr ? first : last) > 1e-6) throw SurfaceRefusal{};
+      const TopoDS_Vertex tip = BRepBuilderAPI_MakeVertex(apex).Vertex();
+      TopoDS_Shape out;
+      if (sweep_spine_straight(spine, first, last)) {
+        BRepOffsetAPI_ThruSections maker(false, /*ruled=*/true, 1e-6);
+        maker.CheckCompatibility(false);
+        maker.AddWire(profile);
+        maker.AddVertex(tip);
+        maker.Build();
+        if (!maker.IsDone()) return kKernelFailure;
+        out = maker.Shape();
+      } else {
+        BRepOffsetAPI_MakePipeShell ps(spine);
+        if (binormal == nullptr) {
+          ps.SetMode(false);
+        } else {
+          ps.SetMode(gp_Dir(binormal[0], binormal[1], binormal[2]));
+        }
+        ps.SetTolerance(1e-7, 1e-7, 1e-4);
+        ps.Add(profile);
+        ps.Add(tip);
+        ps.Build();
+        if (!ps.IsDone()) return kKernelFailure;
+        out = ps.Shape();
+      }
+      if (!replay_valid(out) || sweep_point_residual(out, profile, apex) > 1e-6) {
+        throw SurfaceRefusal{};
+      }
+      replay.stack.push_back(out);
+      return kOk;
+    }
     BRepOffsetAPI_MakePipeShell ps(spine);
     if (binormal == nullptr) {
       ps.SetMode(false);

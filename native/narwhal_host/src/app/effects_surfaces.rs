@@ -625,11 +625,16 @@ impl App {
                 let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
                 vec![super::effects_sweeps::sweep2(doc, &r, tol, picked)?]
             }
+            CommandId::Sweep1 if r.point.is_some() || r.flag(sc::SURFACE_CLOSED_SWEEP) => {
+                let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
+                vec![super::sweep_ends::sweep1(doc, &r, picked, tol)?]
+            }
             CommandId::Sweep1 if r.sections.len() > 1 => {
                 vec![super::effects_sweeps::sweep1_freeform(doc, &r, picked)?]
             }
             CommandId::Sweep1 => {
-                let rail = curve_named(doc, &r.names[0], picked).map(typed_profile)?;
+                let rail = super::effects_sweeps::curve(doc, &r.names[0], picked)?;
+                let rail = typed_profile(&rail);
                 let section = curve_named(doc, &r.sections[0], picked).map(typed_profile)?;
                 vec![exact_solid(
                     "Sweep1",

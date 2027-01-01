@@ -504,7 +504,8 @@ curve-driven `extrusion` (untapered), `prism`, `revolve` and `planar_face`. Prof
 circle, trimmed-circle arc, line, polyline, rational NURBS (rhino3dm knots, optional exact G1
 kink splitting) and flat polycurves. `src/recipe_composite.rs` composes existing native
 operations: `cap` (historical and versioned snapshot-bound), `join_exact` verification,
-`sweep1_parallel`, `sweep1_freeform_approx`, tapered `extrusion` (`BRepOffsetAPI_MakeDraft`
+`sweep1_parallel`, `sweep1_freeform_approx`, `sweep1_closed_approx` (Sweep1 ClosedSweep:
+within its recorded tolerance, through its sections), tapered `extrusion` (`BRepOffsetAPI_MakeDraft`
 then exact Cap), and checked `native_master` wrapper types. Exact Cap closure decodes
 untrusted data, so it runs only with `NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED` (the
 caller is a memory/time-supervised worker); otherwise it is refused by name. A cap with no

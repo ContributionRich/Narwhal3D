@@ -57,6 +57,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "split_isocurve_piece",
     "split_piece",
     "sweep1",
+    "sweep1_closed_approx",
     "sweep1_freeform_approx",
     "sweep1_parallel",
     "thick_surface",
@@ -417,6 +418,18 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             req("rail", Dict),
             req("section", Dict),
             opt("binormal", ListOrNull),
+            opt("start_point", ListOrNull),
+            opt("end_point", ListOrNull),
+        ],
+    ),
+    (
+        "sweep1_closed_approx",
+        &[
+            req("version", Integer),
+            req("rail", Dict),
+            req("sections", List),
+            req("parameters", List),
+            req("tolerance", Number),
         ],
     ),
     (

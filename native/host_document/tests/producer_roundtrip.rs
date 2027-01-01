@@ -637,6 +637,43 @@ fn cases() -> Vec<Case> {
         None,
         None,
     );
+    // A closed sweep through two equal circles on a ring: the torus.
+    let ring = |cx: f64, x: f64, up: bool, r: f64| {
+        let poles: Vec<[f64; 3]> = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ]
+        .iter()
+        .map(|q| {
+            let (s, t) = (cx + r * x * q[0], r * q[1]);
+            if up {
+                [s, 0.0, t]
+            } else {
+                [s, t, 0.0]
+            }
+        })
+        .collect();
+        json!({"ctype": "nurbs", "degree": 2, "poles": poles,
+            "weights": [1.0, across, 1.0, across, 1.0, across, 1.0, across, 1.0],
+            "knots": [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]})
+    };
+    add(
+        "sweep1_closed_approx",
+        json!({"kind": "sweep1_closed_approx", "version": 1, "rail": ring(0.0, 1.0, false, 10.0),
+            "sections": [ring(10.0, 1.0, true, 1.0), ring(-10.0, -1.0, true, 1.0)],
+            "parameters": [0.0, 2.0], "tolerance": 1e-6}),
+        json!({"BSPLINE": 1}),
+        false,
+        None,
+        None,
+    );
     let f = &fixture["false"];
     add(
         "sweep1_freeform_approx",

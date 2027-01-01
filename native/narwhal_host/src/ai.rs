@@ -79,7 +79,7 @@ impl narwhal_host_automation::Inspector for HostInspector {
     }
 }
 mod pinned;
-mod reads;
+pub(crate) mod reads;
 mod resume;
 mod sections;
 mod surfaces;

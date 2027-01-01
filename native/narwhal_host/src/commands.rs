@@ -460,6 +460,13 @@ impl Runner {
         }
     }
 
+    /// Sweep1 / Sweep2 ChainEdges collecting a rail: whether only edges without a corner
+    /// follow, and whether the chain goes on from the start and from the end of the edge.
+    pub fn sweep_chain(&self) -> Option<(bool, [bool; 2])> {
+        let session = &self.active.as_ref()?.session;
+        session.sweep_chain()
+    }
+
     /// The running command's prompt, or `None` when idle.
     pub fn prompt(&self) -> Option<&str> {
         self.active.as_ref().map(|a| a.prompt.as_str())

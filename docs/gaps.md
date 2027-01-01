@@ -74,7 +74,7 @@ Remaining work includes:
 |---|---|---|
 | Planar/edge surfaces | Partial | Wider boundary/topology cases and diagnostics |
 | Loft | Partial | Multiple sections in UI, closed lofts, seams, alignment, style controls, recipes |
-| Sweep | Partial | Multi-section Sweep2, ClosedSweep, Point apexes, ShapeBlending, ChainEdges, UntrimmedMiters (`MaintainHeight` and `RefitRail`/`RefitRails` are implemented) |
+| Sweep | Partial | Multi-section Sweep2 (and with it its ClosedSweep), ShapeBlending, UntrimmedMiters (`MaintainHeight`, `RefitRail`/`RefitRails`, `Point`, `ChainEdges` and Sweep1 `ClosedSweep` are implemented) |
 | Revolve | Partial | Complete angle/output/input options, durable exact recipe |
 | Extrusion | Partial | Remaining output (`Output=SubD`) and tapered smooth-corner (`Corners=Smooth`) options |
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |

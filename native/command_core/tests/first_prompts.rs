@@ -26,13 +26,27 @@ fn join_names_what_can_be_joined() {
 }
 
 #[test]
-fn sweep1_rail_prompt_lists_chain_edges_and_refuses_it_by_name() {
-    let (s, p) = first(CommandId::Sweep1);
-    assert_eq!(p, "Select rail ( ChainEdges ):");
-    let (_, r) = s
-        .feed(1, 0, Input::Text("ChainEdges"), &Context::default())
-        .unwrap();
-    assert_eq!(r.transition, Transition::Prompt);
-    assert_eq!(r.message, "Sweep1: ChainEdges is not implemented yet");
-    assert_eq!(r.prompt, p);
+fn sweep_rail_prompts_list_chain_edges_and_it_collects_edges() {
+    for (id, prompt) in [
+        (CommandId::Sweep1, "Select rail ( ChainEdges ):"),
+        (CommandId::Sweep2, "Select first rail ("),
+    ] {
+        let (s, p) = first(id);
+        assert!(p.starts_with(prompt) && p.contains("ChainEdges"), "{p}");
+        let (_, r) = s
+            .feed(1, 0, Input::Text("ChainEdges"), &Context::default())
+            .unwrap();
+        assert_eq!(r.transition, Transition::Prompt);
+        assert!(
+            r.prompt
+                .starts_with("Select edges for the rail. Press Enter when done ("),
+            "{}",
+            r.prompt
+        );
+        assert!(
+            r.prompt.contains("ChainContinuity=Tangency") && r.prompt.contains("Direction=Both"),
+            "{}",
+            r.prompt
+        );
+    }
 }
