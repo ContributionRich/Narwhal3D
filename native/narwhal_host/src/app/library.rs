@@ -973,6 +973,9 @@ impl App {
     /// worker finished, never waiting for one. A job waits while a command runs; one the
     /// worker refused to prepare inserts synchronously.
     pub fn library_jobs_poll(&mut self) -> Changed {
+        if self.closed {
+            return Changed::default();
+        }
         let mut changed = false;
         while let Some(job) = self.library_jobs.front() {
             if self.runner.active_name().is_some() {

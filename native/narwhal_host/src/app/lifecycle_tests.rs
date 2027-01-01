@@ -401,3 +401,86 @@ fn main_thread_kernel_work_during_a_heavy_open_is_unchanged() {
 
 #[cfg(feature = "exact")]
 const HEAVY_SOLIDS: usize = 60;
+
+/// #233: closing while a load's reader is still running exits within the wait limit;
+/// the reader is left behind and its result is never committed.
+#[test]
+fn closing_while_a_load_runs_exits_within_the_wait_limit() {
+    let mut a = app();
+    a.shutdown_wait = Duration::from_millis(200);
+    let (tx, rx) = std::sync::mpsc::channel::<super::lifecycle::TestHydrateResult>();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30)); // a reader stuck in the kernel
+        let _ = tx.send(Err("LATE".into()));
+    });
+    a.set_hydrating_for_test(super::lifecycle::Hydrating::for_test(rx, "slow.3dm".into()));
+    assert!(a.loading());
+    let t = Instant::now();
+    let errors = a.shutdown();
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "exit waited {:?}",
+        t.elapsed()
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!a.loading(), "the load is cancelled");
+}
+
+/// #233: a result arriving after shutdown is dropped, and no job starts after it.
+#[test]
+fn a_late_result_after_shutdown_is_dropped() {
+    let mut a = app();
+    a.shutdown_wait = Duration::from_millis(20);
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    let before = a.scene.doc.objects.len();
+    let (tx, rx) = std::sync::mpsc::channel::<super::lifecycle::TestHydrateResult>();
+    a.set_hydrating_for_test(super::lifecycle::Hydrating::for_test(rx, "late.3dm".into()));
+    a.shutdown();
+    assert!(
+        tx.send(Err("LATE RESULT".into())).is_err(),
+        "the late result has no receiver"
+    );
+    a.async_open = true;
+    a.queue_startup(vec![StartupJob::Open(public_fixture(
+        "dxf_export/curves.3dm",
+    ))]);
+    a.service_jobs();
+    assert!(!a.loading(), "no job starts after shutdown");
+    assert!(!last(&a).contains("LATE RESULT"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), before, "document untouched");
+    assert!(a.shutdown().is_empty(), "a second shutdown does nothing");
+}
+
+/// #233: shutdown keeps the exit order: a running Save completes first (the document
+/// is saved), then preferences are written and autosave finishes.
+#[test]
+fn shutdown_finishes_a_running_save_before_prefs_and_autosave() {
+    let dir = scratch("save").parent().unwrap().to_path_buf();
+    let settings = AutosaveSettings::resolve(None, &dir.join("as-save"), Some("0.000001"));
+    let mut a = app();
+    a.background_saves = true;
+    a.autosave_settings = Some(settings.clone());
+    a.autosave_tick(Instant::now()).unwrap();
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(a.autosave_tick(Instant::now()).unwrap());
+    let prefs = dir.join("prefs-save.json");
+    a.load_prefs(prefs.clone());
+    a.hud.toggle("ortho");
+    let file = dir.join("shutdown-save.narwhal");
+    typed(&mut a, &format!("SaveAs {}\n", file.display()));
+    assert!(a.save_busy(), "{}", last(&a));
+    let errors = a.shutdown();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!a.save_busy(), "the Save finished first");
+    assert!(file.exists(), "the Save was written");
+    assert!(
+        !a.history.authority.as_ref().unwrap().doc.is_modified(),
+        "the document reads saved"
+    );
+    assert!(prefs.exists(), "preferences written");
+    assert!(
+        pending_recoveries(&settings.folder).unwrap().is_empty(),
+        "clean exit deletes the recovery file"
+    );
+}

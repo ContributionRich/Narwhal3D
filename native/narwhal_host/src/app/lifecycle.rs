@@ -10,8 +10,9 @@
 //! untouched) and the queue moves on. Any typed command first settles a load in flight,
 //! so command order is exactly that of a blocking Open.
 //!
-//! Shutdown ([`App::shutdown`]) runs in a fixed order: drop queued startup jobs, cancel
-//! a load in flight (its stage is drained), write preferences, finish autosave (a write
+//! Shutdown ([`App::shutdown`], the one exit routine, #233) runs in a fixed order: finish a
+//! running Save, drop queued startup jobs, cancel work in flight with a bounded wait (a
+//! load, exact job, Library insert, AI turn), write preferences, finish autosave (a write
 //! in flight completes, then the recovery file is deleted: a clean exit, as today).
 //!
 //! OURS: the native host has no plug-in system, so no plug-in initialisation job exists.
@@ -215,6 +216,9 @@ impl App {
     /// The event loop's job turn: polls a load in flight (committing it when ready)
     /// and otherwise starts the next startup job. Never waits for a worker.
     pub fn service_jobs(&mut self) -> Changed {
+        if self.closed {
+            return Changed::default();
+        }
         let mut c = Changed::default();
         loop {
             if let Some(h) = &self.hydrating {
@@ -390,15 +394,51 @@ impl App {
         true
     }
 
-    /// A clean exit, in order: queued startup jobs dropped, a load in flight cancelled
-    /// (stage drained), preferences written, autosave finished (recovery file deleted).
-    /// Returns one line per step that failed; every step runs regardless.
+    /// The one exit routine (window close and every other exit, #233), in order: a
+    /// running Save finishes, queued startup jobs are dropped, work in flight (a load,
+    /// an exact job, Library inserts, an AI turn or model discovery) is cancelled and its
+    /// late result dropped, preferences are written, autosave finishes (recovery file
+    /// deleted). A cancelled worker is waited for at most [`App::shutdown_wait`] in all,
+    /// so exit never hangs on one. Returns one line per step that failed; every step
+    /// runs regardless. After it, no job is started or committed; a second call does
+    /// nothing.
     pub fn shutdown(&mut self) -> Vec<String> {
+        if self.closed {
+            return Vec::new(); // already ran (approved close, then loop end)
+        }
         let mut errors = Vec::new();
+        self.drain_save();
+        self.closed = true;
+        let deadline = std::time::Instant::now() + self.shutdown_wait;
         self.startup.clear();
-        self.hydrating = None;
+        if let Some(h) = self.hydrating.take() {
+            // Give the reader a bounded chance to finish (it drains its own stage); its
+            // result is dropped either way. A stage left behind is swept next start.
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let _ = h.result.recv_timeout(left);
+        }
         if let Some((pending, _)) = self.loading.take() {
-            pending.cancel();
+            // Draining the executor may wait: do it on a thread, waited for up to the
+            // deadline.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("narwhal-cancel".into())
+                .spawn(move || {
+                    pending.cancel();
+                    let _ = tx.send(());
+                });
+            if spawned.is_ok() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let _ = rx.recv_timeout(left);
+            }
+        }
+        self.exact_job = None;
+        self.library_jobs.clear();
+        self.ai_discovery = None;
+        if let Some(a) = self.assistant.as_mut() {
+            if a.busy() {
+                let _ = a.cancel();
+            }
         }
         if let Err(e) = self.save_prefs() {
             errors.push(format!("Preferences: {e}"));
@@ -408,7 +448,36 @@ impl App {
         }
         errors
     }
+
+    /// [`App::shutdown`] ran.
+    pub fn is_shut_down(&self) -> bool {
+        self.closed
+    }
 }
+
+/// The default bound on waiting for cancelled workers at exit.
+pub const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(test)]
+impl Hydrating {
+    /// A load in flight whose reader answers on `result` (tests).
+    pub(crate) fn for_test(
+        result: std::sync::mpsc::Receiver<HydrateResult>,
+        path: PathBuf,
+    ) -> Self {
+        Self { result, path }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn set_hydrating_for_test(&mut self, h: Hydrating) {
+        self.hydrating = Some(h);
+    }
+}
+
+#[cfg(test)]
+pub(crate) type TestHydrateResult = HydrateResult;
 
 fn merge(a: Changed, b: Changed) -> Changed {
     Changed {

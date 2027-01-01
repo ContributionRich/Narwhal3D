@@ -482,6 +482,9 @@ impl App {
     /// The event loop's turn for an exact effect on its worker: commits the finished
     /// result as ONE Undo step (never waits), then replays the input held meanwhile.
     pub fn exact_jobs_poll(&mut self) -> Changed {
+        if self.closed {
+            return Changed::default();
+        }
         let Some(job) = &self.exact_job else {
             return Changed::default();
         };
