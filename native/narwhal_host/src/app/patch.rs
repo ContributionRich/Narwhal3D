@@ -337,6 +337,20 @@ pub(super) fn fit_xnurbs(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
 /// The XNURBS result line: the loop fit and tangency achieved, reported.
 pub(super) fn message_xnurbs(r: &[f64; 9], has_surfaces: bool, continuity: u8) -> String {
     let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
+    if r[5] == 0.0 {
+        // Untrimmed loft (2 edges, or sections): report slots carry CV
+        // counts and both degrees.
+        let deg_v = if r[7] > 0.0 { r[7] as u64 } else { r[6] as u64 };
+        return format!(
+            "Patch (XNURBS): 1 surface created ({} x {} CVs, degree {} x {}); \
+             boundary fit within {}",
+            r[3] as u64,
+            r[4] as u64,
+            r[6] as u64,
+            deg_v,
+            g(r[0])
+        );
+    }
     let mut msg = format!(
         "Patch (XNURBS): 1 trimmed surface created ({} x {} CVs, degree {}); \
          loop fit within {}",
@@ -1033,6 +1047,28 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 2);
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Two picked edges with Method=XNurbs loft between them (untrimmed),
+    /// instead of refusing the open loop.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn xnurbs_two_edges_loft_between_them() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        line(&mut a, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        line(&mut a, [0.0, 10.0, 0.0], [10.0, 10.0, 0.0]);
+        a.sync();
+        a.scene.selected = (0..2).collect();
+        typed(&mut a, "Patch\nMethod=XNurbs\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch (XNURBS): 1 surface created")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
     /// Method=XNurbs refuses picked points by name and changes nothing.

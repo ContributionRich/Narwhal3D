@@ -1437,6 +1437,200 @@ pub fn square_surface(
     })
 }
 
+/// A loft through section sides: CV grid, knots and degrees. U runs across
+/// the sections, V along them.
+#[derive(Clone, Debug)]
+pub struct LoftSolution {
+    pub cvs: Vec<Vec<Vec3>>,
+    pub knots_u: Vec<f64>,
+    pub knots_v: Vec<f64>,
+    pub degree_u: usize,
+    pub degree_v: usize,
+    /// Largest deviation from the resampled section points, in model units.
+    pub max_section_dev: f64,
+}
+
+fn resample_open(sd: &Side, m: usize) -> Vec<Vec3> {
+    (0..m)
+        .map(|i| point_at(sd, i as f64 / (m - 1) as f64))
+        .collect()
+}
+
+/// Resample a (possibly closed) section to `m` arc-length points; a closed
+/// section (first ~ last sample) resamples cyclically without the duplicate
+/// end point.
+fn resample_section(sd: &Side, m: usize) -> (Vec<Vec3>, bool) {
+    let size = bbox_size(std::slice::from_ref(sd));
+    let closed = sd.points.len() > 3
+        && sd.points[0].distance(*sd.points.last().unwrap()) < 1e-6 * size;
+    if !closed {
+        return (resample_open(sd, m), false);
+    }
+    // Cumulative over the cycle (including the closing segment).
+    let pts = &sd.points[..sd.points.len() - 1];
+    let n = pts.len();
+    let mut cum = vec![0.0];
+    for i in 1..=n {
+        cum.push(cum[i - 1] + pts[i - 1].distance(pts[i % n]));
+    }
+    let total = *cum.last().unwrap();
+    let at = |s: f64| -> Vec3 {
+        let k = cum.partition_point(|&c| c < s).clamp(1, n);
+        let seg = (cum[k] - cum[k - 1]).max(1e-300);
+        let f = ((s - cum[k - 1]) / seg).clamp(0.0, 1.0);
+        pts[k - 1].lerp(pts[k % n], f)
+    };
+    (
+        (0..m).map(|i| at(total * i as f64 / m as f64)).collect(),
+        true,
+    )
+}
+
+/// Loft through section sides (2+), in the given order: sections are
+/// resampled evenly, aligned (flipped / rotated to match the previous
+/// section), fitted along each section (degree 3), then interpolated
+/// exactly across the sections (one CV row per section, knots at the
+/// section parameters). This is the user-visible behaviour of the upstream
+/// Loft for 3+ sections (kernel skinning), at sampled-section fidelity.
+pub fn loft_sections(sides: &[Side]) -> SquareResult<LoftSolution> {
+    if sides.len() < 2 {
+        return Err("a loft needs at least 2 sections".into());
+    }
+    let max_len = sides.iter().map(|s| s.points.len()).max().unwrap_or(0);
+    let m = max_len.clamp(9, 33);
+    let mut grid_pts: Vec<Vec<Vec3>> = Vec::with_capacity(sides.len());
+    let mut prev: Option<Vec<Vec3>> = None;
+    for sd in sides {
+        let (mut pts, closed) = resample_section(sd, m);
+        if let Some(pv) = &prev {
+            if closed {
+                // Rotate (and optionally reverse) to match the previous section.
+                let score = |cand: &[Vec3]| -> f64 {
+                    cand.iter()
+                        .zip(pv.iter())
+                        .map(|(a, b)| a.distance(*b))
+                        .sum()
+                };
+                let mut best = pts.clone();
+                let mut best_s = score(&pts);
+                let rev: Vec<Vec3> = pts.iter().rev().copied().collect();
+                for base in [pts.clone(), rev] {
+                    for rot in 0..base.len() {
+                        let cand: Vec<Vec3> = (0..base.len())
+                            .map(|i| base[(i + rot) % base.len()])
+                            .collect();
+                        let sc = score(&cand);
+                        if sc < best_s {
+                            best_s = sc;
+                            best = cand;
+                        }
+                    }
+                }
+                pts = best;
+            } else {
+                let direct: f64 = pts[0].distance(pv[0])
+                    + pts[pts.len() - 1].distance(pv[pv.len() - 1]);
+                let flipped: f64 = pts[pts.len() - 1].distance(pv[0])
+                    + pts[0].distance(pv[pv.len() - 1]);
+                if flipped < direct {
+                    pts.reverse();
+                }
+            }
+        }
+        prev = Some(pts.clone());
+        grid_pts.push(pts);
+    }
+    let s_count = grid_pts.len();
+    // Along-section fit: degree 3, nv CVs (fewest that keep the samples).
+    let degree_v = 3usize.min(m - 1).max(1);
+    let nv = m;
+    let knots_v = uniform_clamped_knots(degree_v, nv - degree_v);
+    let t_along: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let mut fitted: Vec<Vec<Vec3>> = Vec::with_capacity(s_count); // [section][j CV]
+    for sec in &grid_pts {
+        let rows = fit_rows(&[sec.clone()], &knots_v, degree_v, nv, &t_along);
+        fitted.push(rows[0].clone());
+    }
+    // Across-section interpolation at the section parameters (cumulative
+    // centroid chord length, normalised).
+    let centroids: Vec<Vec3> = grid_pts
+        .iter()
+        .map(|sec| sec.iter().fold(Vec3::zero(), |a, p| a + *p) / sec.len() as f64)
+        .collect();
+    let mut uparams = vec![0.0];
+    for i in 1..s_count {
+        uparams.push(uparams[i - 1] + centroids[i - 1].distance(centroids[i]));
+    }
+    let total = *uparams.last().unwrap();
+    if !(total > 0.0) {
+        return Err("loft sections coincide".into());
+    }
+    for x in &mut uparams {
+        *x /= total;
+    }
+    let degree_u = 3usize.min(s_count - 1).max(1);
+    let nu = s_count;
+    // Clamped knots with de Boor averaged interior knots (interpolation at
+    // the section parameters): U[du+j] = mean(t_j..t_{j+du-1}).
+    let mut knots_u: Vec<f64> = Vec::new();
+    for _ in 0..=degree_u {
+        knots_u.push(0.0);
+    }
+    let spans = nu - degree_u;
+    for j in 1..spans {
+        let avg: f64 = (0..degree_u).map(|k| uparams[j + k]).sum::<f64>() / degree_u as f64;
+        knots_u.push(avg);
+    }
+    for _ in 0..=degree_u {
+        knots_u.push(1.0);
+    }
+    // Collocation across: A (S x S) at the section parameters, all CV columns.
+    let mut amat = vec![vec![0.0; nu]; nu];
+    for (i, &uu) in uparams.iter().enumerate() {
+        let u = uu.clamp(0.0, 1.0);
+        let span = find_span(degree_u, &knots_u, nu, u);
+        let b = basis_derivs(span, u, degree_u, 0, &knots_u);
+        for (j, v) in b[0].iter().enumerate() {
+            amat[i][span - degree_u + j] = *v;
+        }
+    }
+    let mut cvs = vec![vec![Vec3::zero(); nv]; nu];
+    for j in 0..nv {
+        let mut b: Vec<Vec<f64>> = (0..nu)
+            .map(|i| {
+                vec![
+                    fitted[i][j].x,
+                    fitted[i][j].y,
+                    fitted[i][j].z,
+                ]
+            })
+            .collect();
+        let mut a2 = amat.clone();
+        crate::math::solve_dense_multi(&mut a2, &mut b)
+            .ok_or("loft section interpolation is singular")?;
+        for i in 0..nu {
+            cvs[i][j] = Vec3::new(b[i][0], b[i][1], b[i][2]);
+        }
+    }
+    // Largest deviation at the section parameters, against the resamples.
+    let mut max_section_dev = 0.0f64;
+    for (si, sec) in grid_pts.iter().enumerate() {
+        for (j, p) in sec.iter().enumerate() {
+            let t = j as f64 / (sec.len() - 1) as f64;
+            let on = eval6(&cvs, &knots_u, degree_u, &knots_v, degree_v, uparams[si], t).0;
+            max_section_dev = max_section_dev.max(on.distance(*p));
+        }
+    }
+    Ok(LoftSolution {
+        cvs,
+        knots_u,
+        knots_v,
+        degree_u,
+        degree_v,
+        max_section_dev,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1595,6 +1789,54 @@ mod tests {
         let bl = eval_pt(&sol, 0.0, 0.0);
         let tl = eval_pt(&sol, 0.0, 1.0);
         assert!(bl.distance(tl) < 1e-6, "collapsed corners {bl:?} {tl:?}");
+    }
+
+    #[test]
+    fn loft_through_three_sections_passes_through_them() {
+        // Three half-circle sections (radius 5) at x = 0, 5, 10.
+        let sides: Vec<Side> = [0.0, 5.0, 10.0]
+            .iter()
+            .map(|&x| {
+                let pts: Vec<Vec3> = (0..17)
+                    .map(|i| {
+                        let t = i as f64 / 16.0 * std::f64::consts::PI;
+                        Vec3::new(x, 5.0 * t.cos(), 5.0 * t.sin())
+                    })
+                    .collect();
+                Side::curve(pts).unwrap()
+            })
+            .collect();
+        let sol = loft_sections(&sides).unwrap();
+        let flat: Vec<[f64; 2]> = vec![];
+        let _ = flat;
+        // At the middle section's parameter the surface is on its points.
+        let mid = eval6(
+            &sol.cvs,
+            &sol.knots_u,
+            sol.degree_u,
+            &sol.knots_v,
+            sol.degree_v,
+            0.5,
+            0.5,
+        )
+        .0;
+        assert!((mid.x - 5.0).abs() < 0.05, "mid {mid:?}");
+        assert!((mid.y * mid.y + mid.z * mid.z - 25.0).abs() < 0.5, "mid {mid:?}");
+        // Every section's midpoint is on the loft.
+        for (si, &x) in [0.0f64, 5.0, 10.0].iter().enumerate() {
+            let u = si as f64 / 2.0;
+            let p = eval6(
+                &sol.cvs,
+                &sol.knots_u,
+                sol.degree_u,
+                &sol.knots_v,
+                sol.degree_v,
+                u,
+                0.5,
+            )
+            .0;
+            assert!((p.x - x).abs() < 0.05, "section {si}: {p:?}");
+        }
     }
 
     #[test]
