@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **SoftTransform:** while it is on, moving mesh vertices or control points takes the points around them along, fading to nothing at a radius (`Enable`, `Radius`, `Shape=Smooth|Linear|Sphere|Sharp`). PointsOn now shows the vertices of meshes, and they can be dragged or moved with the Gumball, Move, Rotate and Scale in one Undo step. The corners of exact solids and the points of cages take nothing along. Under Transform > Deform.
 - **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.
 - **Fix:** the Windows (MinGW) build of the geometry kernel compiles again.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).

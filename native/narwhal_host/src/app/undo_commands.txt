@@ -568,6 +568,7 @@ view NamedView;List
 view OrthoAngle;45
 view SetPlanar;On
 view CullControlPolygon;Toggle
+view SoftTransform;Enable=Yes;
 view MoveUVN
 edit +Circle1 Arc1;OffsetMultiple;0.5;-7,-3,0;-7,5,0
 edit +Curve1;Stretch;-9,0,0;-3,0,0;-1,0,0

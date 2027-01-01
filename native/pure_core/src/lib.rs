@@ -245,6 +245,7 @@ pub mod show_edges;
 pub mod simplify_crv;
 pub mod single_span;
 pub mod smash;
+pub mod soft_transform;
 pub mod solid_constraints;
 pub mod split_isocurve;
 pub mod srf_extend;

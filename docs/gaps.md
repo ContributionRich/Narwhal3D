@@ -105,6 +105,7 @@ Missing or incomplete:
 
 - explicit exact-geometry-to-mesh conversion controls;
 - validity/manifold inspection and weld/unweld;
+- soft moves (SoftTransform) measure a straight line, not along the surface;
 - mesh booleans, reduce, remesh, smoothing, and quad workflows;
 - print-preparation checks;
 - analytic recognition only with measured deviation and user confirmation.

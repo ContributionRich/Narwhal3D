@@ -2267,22 +2267,20 @@ impl App {
         ))
     }
 
-    /// What editing the picked cage points `picked` by `m` does to the captives
+    /// What moving the cage points by their shares `picked` of `m` does to the captives
     /// (`ui._refresh_cage_captives` -> `cage.refresh`): each captive is rebuilt from its
     /// rest copy by the route the module doc describes. Err refuses the whole edit by
     /// name (nothing moves).
     pub(super) fn cage_follow(
         &self,
-        picked: &[([u8; 16], usize)],
+        picked: &super::soft_transform::Shares,
         m: &[f64; 16],
     ) -> Result<Follow, String> {
         use narwhal_host_document as hd;
         let mut out = Follow::default();
-        let mut cages: Vec<[u8; 16]> = picked.iter().map(|(id, _)| *id).collect();
-        cages.sort_unstable();
-        cages.dedup();
         let tol = self.model_tolerance();
-        for id in cages {
+        for (id, shares) in picked {
+            let id = *id;
             let Some(b) = self.cage_binding_of(id) else {
                 continue;
             };
@@ -2292,17 +2290,7 @@ impl App {
             let mut nc = o.geometry.clone();
             let ncv = cage_cvs_mut(&mut nc)
                 .ok_or("CageEdit: the cage is no longer a polyline or a surface")?;
-            for (pid, k) in picked {
-                if *pid == id {
-                    if let Some(h) = ncv.get_mut(4 * k..4 * k + 4) {
-                        let w = h[3];
-                        let p = crate::geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
-                        h[0] = p[0] * w;
-                        h[1] = p[1] * w;
-                        h[2] = p[2] * w;
-                    }
-                }
-            }
+            super::soft_transform::move_cvs(ncv, shares, m);
             let cage = &b.cage;
             let set = &b.settings;
             let lat = cage_lattice(cage, &nc)?;
@@ -2658,10 +2646,19 @@ mod tests {
         close(hi, [6.0, 5.0, 2.0]);
         // One cage point alone: not affine. The curve takes the control-point route and
         // the solids the exact OCCT route: still exact, closed, same faces.
+        // SoftTransform would change the solids through the cage: it says it is left out.
+        typed(&mut a, "SoftTransform Enable=Yes Radius=100\n");
         a.sel_points = vec![(cage_id, 0)];
         a.move_points(&crate::geom::translation([0.0, 0.0, 3.0]))
             .expect("a non-affine edit deforms solids by the exact OCCT route");
         close(cvs(&a, &line)[0], [0.0, 0.0, 3.0]);
+        close(*cvs(&a, &line).last().unwrap(), [8.0, 2.0, 1.0]);
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("not applied to the corners of solids and the points of cages")));
         for (name, faces) in [(&bx, "6 faces"), (&cyl, "3 faces")] {
             let o = a.scene.doc.objects.iter().find(|o| &o.id_string() == name);
             let summary = a
