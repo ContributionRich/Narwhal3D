@@ -19,6 +19,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Ellipsoid:** the Diameter, Corner, FromFoci and Vertical options now work, each making an exact NURBS ellipsoid. MarkFoci and AroundCurve are still refused by name.
 - **BoundingBox:** Output=None reports the box's size at the command line and adds nothing.
 - **AreaCentroid / VolumeCentroid:** meshes are measured too (a closed mesh for VolumeCentroid) instead of being refused.
+- **ArrayLinear:** with Preview=Yes (the default) the copies now follow the cursor at "Second reference point".
+- **SelLast:** now selects what Paste, Import and every other command last created, not only drawing commands; objects brought back by Undo or Open do not count.
+- **SelLayer:** accepts sublayer paths such as `Parent::Child` and `Parent::*`; a plain name still matches the layer's own name.
+- **ProjectToCPlane:** block instances are now projected: the insertion point moves onto the construction plane and the instance moves with it. Surfaces and polysurfaces are still refused by name with the reason.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

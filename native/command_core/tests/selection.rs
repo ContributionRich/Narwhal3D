@@ -436,6 +436,27 @@ fn on_layer(name: &str, layer: u32, flags: u32) -> ObjectFacts {
 }
 
 /// Expectations are the retired Python SelLayer/SelLast/SelPrev/SelDup/Select rules.
+/// Reference help: -SelLayer takes a sublayer path "A::B" and "A::*"; a plain name
+/// still matches the leaf name of a sublayer.
+#[test]
+fn sellayer_accepts_sublayer_paths() {
+    let table = ["Default", "A", "A::B", "C::B"];
+    let f = vec![
+        on_layer("x", 2, 0),
+        on_layer("y", 3, 0),
+        on_layer("z", 1, 0),
+    ];
+    let r = more(SELECT_LAYER, &f, &[], &table, &["A::B"]);
+    assert_eq!(r.0, vec!["x".to_string()]);
+    assert_eq!(r.2.unwrap(), "SelLayer: 1 object selected on A::B");
+    let r = more(SELECT_LAYER, &f, &[], &table, &["a::*"]);
+    assert_eq!(r.0, vec!["x".to_string()]);
+    let r = more(SELECT_LAYER, &f, &[], &table, &["B"]);
+    assert_eq!(r.0, vec!["x".to_string(), "y".to_string()]);
+    let r = more(SELECT_LAYER, &f, &[], &table, &["A"]);
+    assert_eq!(r.0, vec!["z".to_string()]);
+}
+
 #[test]
 fn sellayer_matches_layer_patterns_and_reports_the_layers() {
     let table = ["Default", "Parts A", "parts b", ""];
