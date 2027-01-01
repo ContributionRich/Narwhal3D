@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **OffsetMultiple:** one click sets the side for every curve: open curves offset toward the click, closed curves go inside when the click is inside one, and islands go the opposite way. New Corner, Loose and OffsetCount options; the offsets stay exact.
+- **RemapCPlane:** Copy=Yes copies keep the colour and name of their originals.
+- **CopyHole:** the prompt no longer offers FromLastPoint, UseLastDistance and UseLastDirection, which are not implemented yet.
+- **CreateSolid:** now accepts ordinary NURBS surfaces and polysurfaces, rebuilt exactly (never faceted); faces that cannot be rebuilt exactly are refused with the reason.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

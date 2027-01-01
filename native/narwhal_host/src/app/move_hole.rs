@@ -16,8 +16,9 @@
 //! perpendicular to the hole axis (it stays in the face plane of a straight hole); a
 //! MoveHole that changes the volume or face count (the hole would leave the face, notch
 //! an edge or meet another feature) is refused and nothing changes; a CopyHole that cuts
-//! nothing is refused; CopyHole's copies are committed together at Enter; its
-//! FromLastPoint / UseLastDistance / UseLastDirection options are not implemented yet.
+//! nothing is refused; CopyHole's copies are committed together at Enter. The reference
+//! help's FromLastPoint / UseLastDistance / UseLastDirection are not implemented yet, so
+//! the prompt does not offer them (typed, they are refused by name).
 //!
 //! MirrorHole and RotateHole (NEW, OURS): the picked holes (Enter ends the picking), then
 //! the mirror axis start and end, or the rotation centre and an angle (typed degrees, or
@@ -605,14 +606,7 @@ pub(super) fn prompt(name: &str, s: &State) -> String {
         if s.holes.is_empty() {
             return format!("Select the hole to {verb} (click its edge or centre)");
         }
-        return format!(
-            "Select another hole, or the point to {verb} from{}",
-            if name == "CopyHole" {
-                " ( FromLastPoint  UseLastDistance  UseLastDirection )"
-            } else {
-                ""
-            }
-        );
+        return format!("Select another hole, or the point to {verb} from");
     }
     if name == "CopyHole" && !s.to.is_empty() {
         return "Point to copy to. Press Enter when done".into();
@@ -1341,6 +1335,11 @@ mod app_tests {
         assert!(said(&a, "MoveHole: no recorded round hole there"));
         typed(&mut a, "FromLastPoint\n");
         assert!(said(&a, "MoveHole: FromLastPoint: not implemented yet"));
+        // CopyHole offers no option it does not implement.
+        let mut s = State::default();
+        s.holes.push(0);
+        let copy = prompt("CopyHole", &s);
+        assert_eq!(copy, "Select another hole, or the point to copy from");
         typed(&mut a, "\n");
         assert_eq!((summary(&a), undos(&a)), (before, n));
         let mut b = app();
