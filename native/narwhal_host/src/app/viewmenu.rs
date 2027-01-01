@@ -61,6 +61,8 @@ pub(super) const ROWS: &[Row] = &[
     Row::Display("Pen"),
     Row::Display("Arctic"),
     Row::Display("Raytraced"),
+    // OURS (#65): the newest of the built modes, after the measured rows.
+    Row::Display("Monochrome"),
     Row::Separator,
     Row::Todo("Print Preview"),
     Row::Command("Flat Shade", "FlatShade"),
@@ -652,7 +654,7 @@ mod tests {
         open(&mut a, 0);
         let rows = a.hud.choose_popup.clone().unwrap().1;
         assert_eq!(
-            rows[4..14],
+            rows[4..15],
             [
                 "  Wireframe",
                 "* Shaded",
@@ -664,6 +666,7 @@ mod tests {
                 "  Pen",
                 "~  Arctic",
                 "~  Raytraced",
+                "  Monochrome",
             ]
         );
         pick(&mut a, Row::Display("Ghosted"));
@@ -679,7 +682,8 @@ mod tests {
                 "X-Ray",
                 "Technical",
                 "Pen",
-                "Artistic"
+                "Artistic",
+                "Monochrome"
             ]
         );
         assert_eq!(a.hud.chrome_state.display.viewports[0].1, "Ghosted");
@@ -694,6 +698,7 @@ mod tests {
             ("Technical", Mode::Technical),
             ("Pen", Mode::Pen),
             ("Artistic", Mode::Artistic),
+            ("Monochrome", Mode::Monochrome),
         ] {
             open(&mut a, 0);
             pick(&mut a, Row::Display(n));
@@ -733,6 +738,7 @@ mod tests {
             "Pen",
             "Arctic",
             "Raytraced",
+            "Monochrome",
             "-",
             "Print Preview",
             "Flat Shade",
@@ -762,10 +768,10 @@ mod tests {
         ];
         assert_eq!(plain, today);
         assert!(rows[2].starts_with('~'), "Restore Named View is greyed");
-        assert!(!rows[23].starts_with('~'), "Set View opens its submenu");
-        assert!(!rows[24].starts_with('~'), "Set CPlane runs");
+        assert!(!rows[24].starts_with('~'), "Set View opens its submenu");
+        assert!(!rows[25].starts_with('~'), "Set CPlane runs");
         assert_eq!(
-            rows[31].starts_with('~'),
+            rows[32].starts_with('~'),
             crate::commands::refusal("grid").is_some()
         );
         // A greyed row reports by name and changes nothing.

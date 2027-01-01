@@ -3387,9 +3387,11 @@ impl App {
 
     /// A toolbar button with macro / preset answers (`ui.sidebar_click`): a prompting
     /// command starts and each answer is typed at its prompt while it runs; a one-line
-    /// host command (`SetView World Top`) takes the answers on its line.
+    /// host command (`SetView World Top`) takes the answers on its line, and so does
+    /// SetDisplayMode, which the catalog knows but the host runs without a prompt.
     fn run_toolbar(&mut self, command: &str, answers: &[String], has_rest: bool) -> Changed {
-        let mut changed = if self.runner.resolve(command).is_some() {
+        let prompts = !command.eq_ignore_ascii_case("SetDisplayMode");
+        let mut changed = if prompts && self.runner.resolve(command).is_some() {
             let mut c = self.run_chrome_command(command);
             for answer in answers {
                 if self.runner.active_name().is_none() {

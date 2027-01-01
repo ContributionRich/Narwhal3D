@@ -456,6 +456,7 @@ mod tests {
             Mode::Ghosted,
             Mode::Pen,
             Mode::Artistic,
+            Mode::Monochrome,
         ] {
             a.scene.views[0].mode = mode;
             let shot = dir.join(format!("{mode:?}.png"));
@@ -499,7 +500,7 @@ mod tests {
                 Mode::Ghosted => assert!((1..255).contains(&inside[3]), "{inside:?}"),
                 _ => assert_eq!(inside[3], 255, "{mode:?}"),
             }
-            if matches!(mode, Mode::Shaded | Mode::Rendered) {
+            if matches!(mode, Mode::Shaded | Mode::Rendered | Mode::Monochrome) {
                 assert_eq!(inside[..3], at(&opaque, 190, 80)[..3], "{mode:?}");
             }
             let both = [Some(0.0), Some(1.0)];

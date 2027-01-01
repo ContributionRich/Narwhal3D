@@ -517,7 +517,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Select", "Select objects: All, None, or object names; Enter when done."),
     ("SetActiveViewport", "Make the viewport with a typed name the active one."),
     ("NextViewport", "Make the next viewport in order the active one, wrapping from the last to the first."),
-    ("SetDisplayMode", "Set the viewport display mode: Wireframe, Shaded, Rendered, Ghosted or X-Ray."),
+    ("SetDisplayMode", "Set the viewport display mode: Wireframe, Shaded, Rendered, Ghosted, X-Ray, Technical, Pen, Artistic or Monochrome."),
     ("SetDocumentUserText", "Attach or remove a key/value string on the current document."),
     ("SetCurrentAnnotationStyle", "Choose the annotation style new texts, dimensions and leaders use."),
     ("SetGroupName", "Name the selected group, combining selected groups when needed."),
