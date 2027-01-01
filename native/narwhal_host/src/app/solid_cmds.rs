@@ -129,13 +129,18 @@ pub(super) fn separated(cmd: &str, result: Source) -> Result<Vec<Source>, String
 
 /// BooleanSplit's exact result (the synchronous path and the worker both run this):
 /// each object to split, minus the cutters, and its common part with them, each
-/// separated into solids. A cutter that is also an object to split never cuts itself. An
+/// separated into solids. A cutter that is also an object to split never cuts itself, and
+/// the common part of two such objects is made once (MEASURED commands/booleansplit.htm:
+/// the cutting objects and the objects to split can be the same). An
 /// object no cutter overlaps stays as it is; when none is overlapped nothing changes.
 pub(super) fn boolean_split_built(doc: &Document, r: &SurfaceRequest) -> Result<Built, String> {
     const CMD: &str = "BooleanSplit";
     let mut made: Vec<Geometry> = Vec::new();
     let mut remove: Vec<String> = Vec::new();
     let mut color = None;
+    // Objects already split that also cut: their common part with a later object was
+    // made with them, so it is not made again (no coincident duplicate solids).
+    let mut done: Vec<Source> = Vec::new();
     for name in &r.names {
         let (target, c) = solid_named(doc, CMD, name)?;
         closed(CMD, name, &crate::exact::brep_bytes(&target)?)?;
@@ -165,12 +170,41 @@ pub(super) fn boolean_split_built(doc: &Document, r: &SurfaceRequest) -> Result<
         if !near {
             continue;
         }
-        let inside = separated(
-            CMD,
-            crate::exact::boolean("INTERSECTION", &[&target, &tool])?,
-        )?;
-        if inside.is_empty() {
+        let common = crate::exact::boolean("INTERSECTION", &[&target, &tool])?;
+        if separated(CMD, common.clone())?.is_empty() {
             continue;
+        }
+        let inside = if done.is_empty() {
+            separated(CMD, common)?
+        } else {
+            let mut operands = vec![&common];
+            operands.extend(done.iter());
+            match crate::exact::boolean("DIFFERENCE", &operands)
+                .and_then(|rest| separated(CMD, rest))
+            {
+                Ok(rest) => rest,
+                // No solid left only when the whole common part was already made: measured,
+                // not assumed (any other failure is reported).
+                Err(e) => {
+                    let made = if done.len() == 1 {
+                        done[0].clone()
+                    } else {
+                        crate::exact::boolean("UNION", &done.iter().collect::<Vec<_>>())?
+                    };
+                    let made = crate::exact::boolean("INTERSECTION", &[&common, &made])?;
+                    let volume = |s: &Source| -> Result<f64, String> {
+                        Ok(crate::exact::inspect_brep(&crate::exact::brep_bytes(s)?)?.volume)
+                    };
+                    let (whole, made) = (volume(&common)?, volume(&made)?);
+                    if (whole - made).abs() > 1e-9 * whole.abs().max(1.0) {
+                        return Err(format!("{CMD}: {e}"));
+                    }
+                    Vec::new()
+                }
+            }
+        };
+        if r.sections.contains(name) {
+            done.push(target.clone());
         }
         let mut operands = vec![&target];
         operands.extend(cutters.iter());
@@ -294,6 +328,7 @@ pub(super) fn create_solid_built(doc: &Document, r: &SurfaceRequest) -> Result<B
 mod tests {
     use super::super::tests::{app, last, solid, typed};
     use super::super::*;
+    use super::{boolean_split_built, sc, SurfaceRequest};
     use crate::exact::{inspect_brep, Inspection};
 
     fn inspect(a: &App, i: usize) -> Inspection {
@@ -349,6 +384,55 @@ mod tests {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects, before, "ONE Undo step");
+    }
+
+    /// The same two overlapping boxes in both sets: A-B, B-A and ONE common part, their
+    /// volumes summing to the union's (the common part is not made twice).
+    #[test]
+    fn the_same_objects_in_both_sets_make_the_common_part_once() {
+        let mut a = app();
+        let bx = solid(&mut a, BOX10);
+        let other = solid(
+            &mut a,
+            r#"{"kind":"box","dx":10,"dy":10,"dz":10,"xform":[1,0,0,4,0,1,0,0,0,0,1,0,0,0,0,1]}"#,
+        );
+        // The pick steps refuse an earlier pick (a reported bug, 2026-12-30), so the request is
+        // the one a script or the worker would send.
+        let r = SurfaceRequest {
+            command: narwhal_command_core::engine::CommandId::BooleanSplit,
+            names: vec![bx.clone(), other.clone()],
+            sections: vec![bx, other],
+            point: None,
+            distance: 0.0,
+            draft_deg: 0.0,
+            corners: String::new(),
+            flags: sc::SURFACE_DELETE_INPUT,
+            faces: vec![],
+            picks: vec![],
+            boundary: None,
+            cplane_z: [0.0, 0.0, 1.0],
+        };
+        let built = boolean_split_built(&a.scene.doc, &r).unwrap();
+        assert_eq!(built.remove.len(), 2);
+        let pieces: Vec<Inspection> = built
+            .made
+            .iter()
+            .map(|g| {
+                let Geometry::Solid(s) = g else {
+                    panic!("{g:?}")
+                };
+                inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap()
+            })
+            .collect();
+        assert_eq!(pieces.len(), 3, "{pieces:?}");
+        assert!(pieces.iter().all(|p| p.airtight == 1 && p.face_count == 6));
+        let mut v: Vec<f64> = pieces.iter().map(|p| p.volume).collect();
+        v.sort_by(f64::total_cmp);
+        assert!(
+            close(v[0], 400.0) && close(v[1], 400.0) && close(v[2], 600.0),
+            "{v:?}"
+        );
+        assert!(close(v.iter().sum(), 1400.0), "union volume");
     }
 
     /// A cylinder through a box: the drilled box and the slug keep their CYLINDER faces.

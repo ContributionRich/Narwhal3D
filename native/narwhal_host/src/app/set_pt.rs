@@ -11,52 +11,71 @@
 use super::*;
 use narwhal_pure_core::set_coordinates::{spread, Place};
 
-/// The options, and whether the selected control points are set and not whole objects.
-pub(super) struct Session {
+/// The options, remembered for the session: the next run offers the last run's
+/// (MEASURED commands/setpt.htm: repeat the command and press Enter to accept the current
+/// settings).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Options {
     set: [bool; 3],
     world: bool,
     copy: bool,
-    picked: Vec<([u8; 16], usize)>,
 }
 
-impl Default for Session {
+impl Default for Options {
     fn default() -> Self {
         Self {
             set: [true; 3],
             world: true,
             copy: false,
-            picked: Vec::new(),
         }
     }
 }
 
+/// The options, and whether the selected control points are set and not whole objects.
+#[derive(Default)]
+pub(super) struct Session {
+    o: Options,
+    picked: Vec<([u8; 16], usize)>,
+}
+
 impl Session {
+    pub(super) fn new(o: Options) -> Self {
+        Self {
+            o,
+            picked: Vec::new(),
+        }
+    }
+
+    pub(super) fn remembered(&self) -> Options {
+        self.o
+    }
+
     pub(super) fn options(&self) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
         vec![
-            format!("SetX={}", yn(self.set[0])),
-            format!("SetY={}", yn(self.set[1])),
-            format!("SetZ={}", yn(self.set[2])),
-            format!("Align={}", if self.world { "World" } else { "CPlane" }),
-            format!("Copy={}", yn(self.copy)),
+            format!("SetX={}", yn(self.o.set[0])),
+            format!("SetY={}", yn(self.o.set[1])),
+            format!("SetZ={}", yn(self.o.set[2])),
+            format!("Align={}", if self.o.world { "World" } else { "CPlane" }),
+            format!("Copy={}", yn(self.o.copy)),
         ]
     }
 
     pub(super) fn set(&mut self, option: &str, value: Option<String>) -> Result<(), String> {
         if option == "Align" {
-            self.world = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            self.o.world = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
                 Some("world") => true,
                 Some("cplane") => false,
-                None => !self.world,
+                None => !self.o.world,
                 Some(v) => return Err(format!("Align: answer World or CPlane, not \"{v}\"")),
             };
             return Ok(());
         }
         let flag = match option {
-            "SetX" => &mut self.set[0],
-            "SetY" => &mut self.set[1],
-            "SetZ" => &mut self.set[2],
-            _ => &mut self.copy,
+            "SetX" => &mut self.o.set[0],
+            "SetY" => &mut self.o.set[1],
+            "SetZ" => &mut self.o.set[2],
+            _ => &mut self.o.copy,
         };
         *flag = yes(value, *flag).ok_or(format!("{option} must be Yes or No"))?;
         Ok(())
@@ -181,12 +200,12 @@ impl App {
     pub(super) fn set_pt_run(&mut self, to: P3) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
         let (ids, s) = (r.set.clone(), &r.set_pt);
-        let (copy, picked) = (s.copy, s.picked.clone());
+        let (copy, picked) = (s.o.copy, s.picked.clone());
         let [_, x, y, z] = self.scene.camera().cplane;
         let place = Place {
-            set: s.set,
+            set: s.o.set,
             to,
-            axes: (!s.world).then_some([x, y, z]),
+            axes: (!s.o.world).then_some([x, y, z]),
         };
         if place.set == [false; 3] {
             let e = "SetPt: turn on SetX, SetY or SetZ first";
@@ -518,7 +537,11 @@ mod tests {
         let (before, n) = (cvs(&a, c), undos(&a));
         let mut refused = |ids: &[hd::Id], input: &str, why: &str| {
             select(&mut a, ids);
-            typed(&mut a, &format!("SetPt\n{input}\n"));
+            // The options are remembered between runs: each case starts from all Yes.
+            typed(
+                &mut a,
+                &format!("SetPt\nSetX=Yes\nSetY=Yes\nSetZ=Yes\n{input}\n"),
+            );
             assert!(said(&a).ends_with(why), "{why}: {}", said(&a));
             assert!(a.crv_tool.is_some(), "{why}");
             a.escape_for_test();
@@ -581,6 +604,22 @@ mod tests {
         select(&mut a, &[cage]);
         typed(&mut a, "SetPt\nSetX=No\n1,2,3\n");
         assert!(said(&a).ends_with("is a cage, whose objects would not follow; nothing changed"));
+    }
+
+    /// The options are remembered for the session: the next run offers the last run's.
+    #[test]
+    fn set_pt_remembers_its_options() {
+        let mut a = app();
+        let c = bent(&mut a);
+        select(&mut a, &[c]);
+        typed(&mut a, "SetPt\nSetX=No\nSetY=No\nAlign=CPlane\n0,0,3\n");
+        assert!(a.crv_tool.is_none(), "{}", said(&a));
+        select(&mut a, &[c]);
+        typed(&mut a, "SetPt\n");
+        assert_eq!(
+            a.prompt(),
+            "Location to match ( SetX=No  SetY=No  SetZ=Yes  Align=CPlane  Copy=No ):"
+        );
     }
 
     impl App {
