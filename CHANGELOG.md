@@ -4,7 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
-- New app icon and logo.
+- New app icon and logo: the final narwhal N icon with an icy blue edge, used for the app, window, desktop and Windows icons and the README.
 
 ## 0.5.2
 
