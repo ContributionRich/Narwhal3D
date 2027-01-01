@@ -793,6 +793,13 @@ mod window {
                 }
                 self.refocus_until = Some(Instant::now() + std::time::Duration::from_secs(10));
             }
+            if let Some(on) = self.app.window_fullscreen.take() {
+                // Fullscreen (#1865): borderless on the current monitor, or back.
+                if let Some(live) = &self.live {
+                    live.window
+                        .set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                }
+            }
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
                 narwhal_host::app::service_capture(&mut self.app, &live.gpu);

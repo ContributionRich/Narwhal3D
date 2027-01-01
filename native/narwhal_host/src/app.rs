@@ -93,9 +93,13 @@ mod fillet_srf_crv;
 mod fillet_to_rail;
 mod fillet_two_points;
 mod fillholes;
+// DragCopy (#1860).
+mod drag_copy;
 mod fin;
 mod fit_crv;
 mod frame_boxes;
+// Fullscreen (#1865).
+mod fullscreen;
 mod graph_uv;
 mod help_options;
 #[cfg(all(test, feature = "exact"))]
@@ -442,6 +446,11 @@ pub struct App {
     /// DragMode (#1528): the plane control-point drags move in, and its prompt waiting.
     drag_plane: view_tools::DragPlane,
     dragmode_wait: bool,
+    /// Fullscreen (#1865): the chrome put away while the viewports fill the screen.
+    fullscreen: Option<fullscreen::Full>,
+    /// Fullscreen (#1865): the window should go fullscreen (`true`) or back; the
+    /// windowing loop takes it.
+    pub window_fullscreen: Option<bool>,
     /// A command waiting for a typed value (ExtrudeMesh's distance): its line so far.
     line_ask: Option<String>,
     /// ExtrudeMesh (B38.22): the line that started a face/edge pick, and the parts picked.
@@ -701,6 +710,9 @@ struct GumDrag {
     total: [f64; 16],
     /// Alt-copy: the drag leaves the originals and transforms copies.
     copy: bool,
+    /// DragCopy (#1860): the drag's transform each time the command ran during it; a
+    /// copy is left at each when the drag ends.
+    stamps: Vec<[f64; 16]>,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
     /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
@@ -1374,6 +1386,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Help",
     "Text",
     "Leader",
+    // Balloon (#1843): `annot`.
+    "Balloon",
     "Dim",
     "DimAligned",
     "DimRadius",
@@ -1554,6 +1568,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "FlatShade",
     "ShadeSelected",
     "DragMode",
+    // Fullscreen (#1865), DragCopy (#1860): `fullscreen`, `drag_copy`.
+    "Fullscreen",
+    "DragCopy",
     "RefreshShade",
     "ClearAllMeshes",
     // #1577-#1579 (`view_session`).
@@ -2098,6 +2115,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "joincopy",
     "layerstatemanager",
     "leader",
+    "balloon",
     "length",
     "lines",
     "lockswap",
@@ -2200,6 +2218,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",
+    "fullscreen",
+    "dragcopy",
     "refreshshade",
     "clearallmeshes",
     "flatshade",
@@ -2871,6 +2891,8 @@ impl App {
             rotate_view_angle: viewport_cmds::ROTATE_STEP,
             drag_plane: Default::default(),
             dragmode_wait: false,
+            fullscreen: None,
+            window_fullscreen: None,
             line_ask: None,
             extrude_mesh_base: String::new(),
             extrude_mesh_parts: None,
@@ -6329,6 +6351,12 @@ impl App {
         if let Some(c) = self.view_tools_command(line) {
             return c;
         }
+        if let Some(c) = self.fullscreen_command(line) {
+            return c;
+        }
+        if let Some(c) = self.drag_copy_command(line) {
+            return c;
+        }
         if let Some(c) = self.view_session_command(line) {
             return c;
         }
@@ -7977,6 +8005,11 @@ impl App {
                 redraw: true,
                 ..Default::default()
             };
+        }
+        if key == Key::Esc {
+            if let Some(c) = self.fullscreen_escape() {
+                return c;
+            }
         }
         if key == Key::Esc && self.cancel_load() {
             return Changed {
@@ -10729,6 +10762,7 @@ impl App {
                     moved: false,
                     total: narwhal_host_gumball::IDENTITY,
                     copy: false,
+                    stamps: Vec::new(),
                     extrude: None,
                     label,
                 });
@@ -10980,7 +11014,11 @@ impl App {
         let o = self.gum_menu.offset;
         let start = g.widget.frame.origin;
         let carried = narwhal_host_gumball::apply(&g.total, [0, 1, 2].map(|i| start[i] - o[i]));
-        let c = self.gumball_apply(g.total, copy, made);
+        let c = if g.stamps.is_empty() {
+            self.gumball_apply(g.total, copy, made)
+        } else {
+            self.drag_copy_apply(g.total, copy, &g.stamps)
+        };
         if let Some(l) = previous {
             self.history.set_label(&l);
         }
