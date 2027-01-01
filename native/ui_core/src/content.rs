@@ -647,6 +647,9 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "selannotation", "Select Annotations"),
     ("Edit", "Select", "selnonplanarsrf", "Select Non-Planar Surfaces"),
     ("Edit", "Select", "selkinked", "Select Kinked Curves"),
+    ("Edit", "Select", "selsubd", "Select SubDs"),
+    ("Edit", "Select", "selopensubd", "Select Open SubDs"),
+    ("Edit", "Select", "selclosedsubd", "Select Closed SubDs"),
     (
         "Edit",
         "Select",
@@ -701,6 +704,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),
     ("View", "Camera and Viewports", "shadeselected", "Shade Selected Objects Only"),
     ("View", "Camera and Viewports", "gradientview", "Gradient Background"),
+    ("View", "Camera and Viewports", "walkabout", "Walk About"),
     ("Edit", "Select", "selboundary", "Select with Boundary Curve"),
     ("Dimension", "", "convertdots", "Convert Dots"),
     ("Drafting", "", "matchannotation", "Match Annotation"),

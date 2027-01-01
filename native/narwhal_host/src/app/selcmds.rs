@@ -2,7 +2,7 @@
 //! The prompted and measured selection commands (#1303): SelName, SelID, SelGroup,
 //! SelKey, SelValue, SelKeyValue, SelLayer, SelDup, SelDupAll, SelBadObjects,
 //! SelNonManifold, SelShortCrv and SelSmall, SelOpenMesh and SelClosedMesh (#1684, #1685),
-//! and FindText (#1227), which looks for a typed text.
+//! SelSubD, SelOpenSubD and SelClosedSubD (#1923-#1925), and FindText (#1227), which looks for a typed text.
 //!
 //! The rules, prompts, refusals and report lines are command_core's `selection` (the
 //! same policy today's `_NativeSelectCmd` family calls); this module only asks the
@@ -107,6 +107,10 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelAnnotation", sel::SELECT_ANNOTATIONS, &[]),
     ("SelNonPlanarSrf", sel::SELECT_NON_PLANAR_SURFACES, &[]),
     ("SelKinked", sel::SELECT_KINKED, &[]),
+    // #1925, #1923, #1924.
+    ("SelSubD", sel::SELECT_SUBDS, &[]),
+    ("SelOpenSubD", sel::SELECT_OPEN_SUBDS, &[]),
+    ("SelClosedSubD", sel::SELECT_CLOSED_SUBDS, &[]),
 ];
 
 #[cfg(test)]
@@ -1190,6 +1194,23 @@ impl App {
                 // #1855: the exact curve (`has_kink`).
                 (sel::SELECT_KINKED, Geometry::Curve(c)) => has_kink(c, limit),
                 (sel::SELECT_KINKED, _) => false,
+                // #1923-#1925: the stored object's class; open / closed by openNURBS
+                // `ON_SubD::IsSolid` (a closed oriented manifold). MEASURED (help): "selects
+                // all (open / closed) subdivision objects". OURS: a SubD whose closure
+                // cannot be read is told and not selected.
+                (sel::SELECT_SUBDS..=sel::SELECT_CLOSED_SUBDS, _)
+                    if class_of(id) == Some("ON_SubD") =>
+                {
+                    match (command, doc.map(|d| d.subd_is_solid(id))) {
+                        (sel::SELECT_SUBDS, _) => true,
+                        (_, Some(Ok(solid))) => solid == (command == sel::SELECT_CLOSED_SUBDS),
+                        _ => {
+                            unread += 1;
+                            false
+                        }
+                    }
+                }
+                (sel::SELECT_SUBDS..=sel::SELECT_CLOSED_SUBDS, _) => false,
                 (sel::SELECT_DIMENSIONS..=sel::SELECT_HATCHES, _) => {
                     class_of(id).is_some_and(|c| drafting_class(command, c))
                 }
@@ -1242,6 +1263,10 @@ impl App {
                 // A hatch is drawn as a face, but the report must not call it a surface.
                 if command == sel::SELECT_HATCHES {
                     f.kind = sel::OBJECT_OTHER;
+                }
+                // A SubD is drawn as a mesh, but the report counts SubDs.
+                if (sel::SELECT_SUBDS..=sel::SELECT_CLOSED_SUBDS).contains(&command) {
+                    f.kind = sel::OBJECT_SUBD;
                 }
             }
         }
@@ -2402,6 +2427,65 @@ mod tests {
         a.sel_parts.clear();
         assert_eq!(run(&mut a, "SelSolid\n"), Vec::<u32>::new(), "{}", last(&a));
         assert_eq!(last(&a), "No objects added to selection.");
+    }
+
+    /// A SubD object of the quads `f` on vertices `v`, drawn as their triangles.
+    fn add_subd(a: &mut App, v: &[[f64; 3]], f: &[[u32; 4]]) -> u32 {
+        a.ensure_authority().unwrap();
+        let mesh = hd::build::mesh(v, f).unwrap();
+        a.history.authority.as_mut().unwrap().pending_archive =
+            Some(hd::testing::subd(&mesh, false).unwrap());
+        let g = Geometry::Mesh {
+            vertices: v.to_vec(),
+            triangles: crate::app::meshcmds::drawn(f),
+        };
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        newest(a)
+    }
+
+    /// #1923-#1925: a closed SubD (a box cage), an open one (one quad), a mesh and a
+    /// surface. SelSubD takes both SubDs, SelClosedSubD the box, SelOpenSubD the quad; a
+    /// hidden SubD stays out. A selection is no Undo step.
+    #[test]
+    fn subd_filters_take_subds_by_closure() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let c = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let v: Vec<[f64; 3]> = (0..8)
+            .map(|i| [c[i % 4][0], c[i % 4][1], if i < 4 { 0.0 } else { 1.0 }])
+            .collect();
+        let cage = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        let closed = add_subd(&mut a, &v, &cage);
+        let q = [[5., 0., 0.], [6., 0., 0.], [6., 1., 0.], [5., 1., 0.]];
+        let open = add_subd(&mut a, &q, &[[0, 1, 2, 3]]);
+        add_mesh(
+            &mut a,
+            (
+                vec![[9., 0., 0.], [10., 0., 0.], [10., 1., 0.]],
+                vec![[0, 1, 2]],
+            ),
+        );
+        typed(&mut a, "SrfPt\n20,0,0\n24,0,0\n24,3,0\n20,3,0\n");
+        let before = undos(&a);
+        assert_eq!(run(&mut a, "SelSubD\n"), [closed, open], "{}", last(&a));
+        assert_eq!(last(&a), "2 SubDs added to selection.");
+        assert_eq!(run(&mut a, "SelClosedSubD\n"), [closed], "{}", last(&a));
+        assert_eq!(last(&a), "1 SubD added to selection.");
+        assert_eq!(run(&mut a, "SelOpenSubD\n"), [open], "{}", last(&a));
+        a.scene.selected = vec![open];
+        typed(&mut a, "Hide\n");
+        assert_eq!(run(&mut a, "SelSubD\n"), [closed], "{}", last(&a));
+        assert_eq!(run(&mut a, "SelOpenSubD\n"), Vec::<u32>::new());
+        assert_eq!(last(&a), "No objects added to selection.");
+        assert_eq!(undos(&a), before + 1, "only Hide is an Undo step");
     }
 
     /// #1832: a dimension, a text and a curve: the two annotations; a locked one stays out.

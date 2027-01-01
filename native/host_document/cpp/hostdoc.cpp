@@ -1613,6 +1613,19 @@ uint8_t* nhd_remove_face_colors_v1(const uint8_t* bytes, size_t n, size_t* size,
     return r;
 }
 
+// SelOpenSubD, SelClosedSubD (#1923, #1924): one byte, 1 when the SubD's active level is a
+// solid (ON_SubD::IsSolid: a closed oriented manifold), else 0. Not a SubD is an error.
+uint8_t* nhd_subd_is_solid_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto d = typed_from<ON_SubD>(Bytes(bytes, bytes + n), "SubD");
+        Out o;
+        o.u8(d->IsSolid() ? 1 : 0);
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // SplitMeshEdge (#1592): the mesh with one vertex appended at (1 - t) a + t b of its vertices
 // `a` and `b`, 0 < t < 1, its normal, colour, texture coordinates, surface parameter,
 // curvature and hidden flag interpolated (or taken) from the two ends. Faces stay: the

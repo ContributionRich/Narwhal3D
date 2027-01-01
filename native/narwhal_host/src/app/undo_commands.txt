@@ -279,6 +279,9 @@ view SelSolid
 view SelAnnotation
 view SelNonPlanarSrf;
 view SelKinked;
+view SelSubD
+view SelOpenSubD
+view SelClosedSubD
 view SelWindow;-1,-1,0;1,1,0
 view SelCrossing;-1,-1,0;1,1,0
 view SelRectangular;-1,-1,0;1,1,0
@@ -606,6 +609,7 @@ view FlatShade
 view ShadeSelected
 view GradientView
 view GradientView Top=10,20,30 Bottom=#ffffff
+view WalkAbout
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;
