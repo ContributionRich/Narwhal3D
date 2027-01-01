@@ -18,6 +18,7 @@ impl App {
         &self,
         id: hd::Id,
         gone: &[usize],
+        cmd: &str,
     ) -> Result<(NurbsCurve, String), (String, bool)> {
         let name = self.label_of(id);
         let c = match self.geometry_of(id) {
@@ -25,7 +26,7 @@ impl App {
             None => return Err((format!("No object named '{name}'"), false)),
             _ => {
                 return Err((
-                    format!("{NAME}: '{name}' is not a curve; nothing changed"),
+                    format!("{cmd}: '{name}' is not a curve; nothing changed"),
                     false,
                 ))
             }
@@ -53,7 +54,7 @@ impl App {
                     Refused::Invalid => format!("'{name}' has invalid curve data"),
                 };
                 let more = matches!(e, Refused::End | Refused::Needed(_));
-                (format!("{NAME}: {why}; nothing changed"), more)
+                (format!("{cmd}: {why}; nothing changed"), more)
             })?;
         let said = format!(
             "{name}: {} removed; {} left; the curve moved by {} at most",
@@ -93,6 +94,19 @@ impl App {
 
     /// The control points that were selected when the command started: all or none.
     pub(super) fn remove_selected_points(&mut self) -> Changed {
+        self.points_removed(NAME)
+    }
+
+    /// Delete (or Backspace) with control points picked (owner bug 2026-12-31): MEASURED
+    /// vendor/rhino-help removecontrolpoint.htm "You can also select an existing control
+    /// points and press Delete" and pointson.htm "they can be selected and deleted".
+    /// Only the picked points go, the curve is rebuilt without them as ONE Undo step;
+    /// the owning curve is never deleted. Non-curves are refused by name.
+    pub(crate) fn delete_selected_points(&mut self) -> Changed {
+        self.points_removed("Delete")
+    }
+
+    fn points_removed(&mut self, cmd: &str) -> Changed {
         let mut picked: Vec<(hd::Id, Vec<usize>)> = Vec::new();
         for (id, k) in &self.sel_points {
             match picked.iter_mut().find(|(p, _)| p.0 == *id) {
@@ -102,7 +116,7 @@ impl App {
         }
         let made: Result<Vec<_>, _> = picked
             .iter()
-            .map(|(id, gone)| Ok((*id, self.without_points(*id, gone)?)))
+            .map(|(id, gone)| Ok((*id, self.without_points(*id, gone, cmd)?)))
             .collect();
         let made = match made {
             Ok(made) => made,
@@ -136,7 +150,7 @@ impl App {
             .map(away)
             .enumerate()
             .min_by(|(_, a), (_, b)| a.total_cmp(b));
-        let (c, said) = match self.without_points(id, &[nearest.map_or(0, |n| n.0)]) {
+        let (c, said) = match self.without_points(id, &[nearest.map_or(0, |n| n.0)], NAME) {
             Ok(made) => made,
             Err((e, true)) => return self.curve_tool_say(e, false),
             Err((e, false)) => return self.curve_tool_end(e, false),

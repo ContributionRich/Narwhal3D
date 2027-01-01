@@ -877,6 +877,25 @@ mod tests {
         a
     }
 
+    /// Delete with a SURFACE control point picked: removing a surface point exactly is not
+    /// implemented, so it is refused by name and the surface is NOT deleted (owner bug
+    /// 2026-12-31: Delete on a picked point took the whole object).
+    #[test]
+    fn delete_on_a_picked_surface_point_is_refused_by_name_and_keeps_the_surface() {
+        let mut a = top_surface();
+        let id = a.scene.doc.objects[0].id;
+        let before = a.scene.doc.objects[0].geometry.clone();
+        a.sel_points = vec![(id, 4)];
+        typed(&mut a, "Delete\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "the surface was deleted");
+        assert_eq!(a.scene.doc.objects[0].geometry, before);
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains("Delete: '") && said.contains("is not a curve; nothing changed"),
+            "{said}"
+        );
+    }
+
     /// Item 4: dragging a SURFACE grip ghosts the moved surface (its boundary and mid
     /// isocurves follow the grip), not only curves.
     #[test]
