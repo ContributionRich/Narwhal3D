@@ -89,6 +89,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **Fix:** the Properties panel scrolls. When an object has more rows than fit (for example a clipping plane or a long details list), the mouse wheel over the panel scrolls it and a scrollbar appears. A new selection starts back at the top.
 
+## Unreleased
+
+- **Fix:** messages from openNURBS (audit, named views, failed reads and writes) no longer come out as random characters now and then.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
