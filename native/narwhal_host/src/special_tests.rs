@@ -234,9 +234,13 @@ fn a_clipping_plane_clips_pictures() {
     );
     // A view the plane does not clip shows the whole picture (the plane is still one of
     // the document's clipping slots there, masked off for that view).
-    let (_, _, b2, _) = drawn(&plain, &g, 2);
-    let (_, _, a2, _) = drawn(&clipped, &g, 2);
-    assert_eq!(b2, a2, "Front's picture is not clipped");
+    let (_, _, b1, _) = drawn(&plain, &g, 1);
+    let (_, _, a1, _) = drawn(&clipped, &g, 1);
+    assert!(
+        b1.iter().filter(|b| **b).count() > 2000,
+        "Perspective shows it"
+    );
+    assert_eq!(b1, a1, "Perspective's picture is not clipped");
 }
 
 /// Rendered uses the document's lights: a light straight down onto the square lights it

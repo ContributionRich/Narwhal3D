@@ -1572,6 +1572,10 @@ mod tests {
         assert!(a.clip_depth_drag.is_none(), "Esc abandons the drag");
         a.release(mx, my);
         assert_eq!(doc(&a).undo_count(), u0, "nothing applied");
+        // A click on the point (no move) changes nothing.
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert_eq!(doc(&a).undo_count(), u0, "a click is not a drag");
         // A drag to 3 below the plane.
         a.press_with(x, y, false, false);
         assert!(a.clip_depth_drag.is_some(), "{:?}", a.hud.cmd.transcript());
