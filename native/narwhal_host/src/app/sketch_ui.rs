@@ -35,46 +35,6 @@ fn norm(v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Quaternion `(w, x, y, z)` mapping view-local basis vectors to world
-/// `x` (screen right), `y` (screen up) and `z` (toward the eye).
-fn quat_from_basis(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [f64; 4] {
-    let m = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
-    let tr = m[0][0] + m[1][1] + m[2][2];
-    if tr > 0.0 {
-        let s = (tr + 1.0).sqrt() * 2.0;
-        [
-            0.25 * s,
-            (m[2][1] - m[1][2]) / s,
-            (m[0][2] - m[2][0]) / s,
-            (m[1][0] - m[0][1]) / s,
-        ]
-    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
-        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
-        [
-            (m[2][1] - m[1][2]) / s,
-            0.25 * s,
-            (m[0][1] + m[1][0]) / s,
-            (m[0][2] + m[2][0]) / s,
-        ]
-    } else if m[1][1] > m[2][2] {
-        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
-        [
-            (m[0][2] - m[2][0]) / s,
-            (m[0][1] + m[1][0]) / s,
-            0.25 * s,
-            (m[1][2] + m[2][1]) / s,
-        ]
-    } else {
-        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
-        [
-            (m[1][0] - m[0][1]) / s,
-            (m[0][2] + m[2][0]) / s,
-            (m[1][2] + m[2][1]) / s,
-            0.25 * s,
-        ]
-    }
-}
-
 /// 2D point-in-polygon (ray casting, `poly` in (u, v)).
 fn point_in_poly(u: f64, v: f64, poly: &[[f64; 2]]) -> bool {
     if poly.len() < 3 {
@@ -571,10 +531,6 @@ impl App {
         Some(c)
     }
 
-    fn apply_picked_sketch_plane(&mut self, plane: CPlane) {
-        let _ = self.confirm_sketch_plane(plane);
-    }
-
     /// Half-extent of the drawn origin datum planes while picking a
     /// sketch plane (MitCad draws the origin planes in the view for the
     /// pick): sized to the model, with a sane empty-document size.
@@ -661,10 +617,6 @@ impl App {
             (_, Some((_, fp))) => Some(fp),
             (None, None) => None,
         }
-    }
-
-    pub(super) fn planar_face_plane_at(&self, x: f64, y: f64) -> Option<CPlane> {
-        self.planar_face_plane_at_with_depth(x, y).map(|(_, p)| p)
     }
 
     fn planar_face_plane_at_with_depth(&self, x: f64, y: f64) -> Option<(f64, CPlane)> {

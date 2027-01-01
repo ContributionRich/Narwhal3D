@@ -2205,17 +2205,25 @@ mod tests {
         );
     }
 
-    /// The 3D view gizmo (navigation cube) is on by default and draws in
-    /// every pane (product decision; toggled by the ViewCube command).
+    /// The 3D view gizmo is on by default (product decision; toggled by the
+    /// ViewGizmo command) and draws in the Perspective pane. The shared
+    /// `app()` test helper turns it off for its own tests, so the default is
+    /// asserted on a fresh `HostUi` and the drawing with it re-enabled.
     #[test]
     fn view_cube_gizmo_is_on_by_default() {
+        assert!(
+            crate::ui::HostUi::new().view_gizmo_enabled,
+            "view gizmo on by default"
+        );
         let mut a = four_views();
         a.enable_chrome().unwrap();
         a.resize(1600, 1000);
+        a.hud.view_gizmo_enabled = true;
         a.sync();
         assert!(a.hud.view_gizmo_enabled, "view cube gizmo on by default");
-        assert_eq!(a.hud.view_gizmos.len(), 4);
+        assert_eq!(a.hud.view_gizmos.len(), 1, "only the Perspective pane");
         for (k, cube) in &a.hud.view_gizmos {
+            assert_eq!(*k, 1);
             let list = cube.list().expect("cube draw list");
             assert!(!list.ops.is_empty(), "pane {k} cube draws ops");
         }

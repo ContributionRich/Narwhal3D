@@ -17,6 +17,7 @@ edit +Line1 Line2;TweenCurves;
 edit Box;0,0,0;2,2,0;3
 edit Rectangle;0,0,0;3,2,0
 edit Plane;0,0,0;3,2,0
+edit Sketch;;Line;@0,0,0;@5,0,0;;Finish
 edit Ellipse;0,0,0;3,0,0;0,2,0
 edit Polygon;0,0,0;2,0,0
 edit Arc;0,0,0;2,0,0;90

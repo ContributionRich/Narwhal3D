@@ -195,7 +195,8 @@ pub fn menus(registered: &BTreeSet<String>) -> Result<Vec<(String, Vec<MenuRow>)
     let registered = &registered;
     let keys: Vec<&String> = registered.iter().collect();
     let v = read(OP_EXPANDED_MENUS, &json!({ "registered": keys }))?;
-    Ok(v.as_array()
+    let mut out: Vec<(String, Vec<MenuRow>)> = v
+        .as_array()
         .ok_or("menus: not a list")?
         .iter()
         .map(|pair| {
@@ -204,7 +205,61 @@ pub fn menus(registered: &BTreeSet<String>) -> Result<Vec<(String, Vec<MenuRow>)
                 rows_from(&pair[1], registered),
             )
         })
-        .collect())
+        .collect();
+    // OURS: the Sketch session's commands (the Sketch tab's ribbon keys) also
+    // live on the menubar, so every registered sketch key is menu-reachable.
+    // Rows are enabled exactly when the key is registered, like ui_core's.
+    let item = |label: &str, command: &str| MenuRow::Item {
+        label: label.to_string(),
+        command: Some(command.to_string()),
+        enabled: registered.contains(command),
+    };
+    let sep = MenuRow::Separator;
+    out.push((
+        "Sketch".to_string(),
+        vec![
+            item("Create Sketch", "sketch"),
+            sep.clone(),
+            item("XY Plane", "sketchxy"),
+            item("XZ Plane", "sketchxz"),
+            item("YZ Plane", "sketchyz"),
+            item("Face / Plane", "sketchplane"),
+            item("Face", "sketchface"),
+            sep.clone(),
+            item("Line", "sketchline"),
+            item("Point", "sketchpoint"),
+            item("Rectangle", "sketchrectangle"),
+            item("Circle", "sketchcircle"),
+            item("Arc", "sketcharc"),
+            item("Ellipse", "sketchellipse"),
+            item("Polygon", "sketchpolygon"),
+            item("Slot", "sketchslot"),
+            item("Spline", "sketchspline"),
+            sep.clone(),
+            item("Dimension", "sketchdimension"),
+            item("Drag", "sketchdrag"),
+            item("Measure", "sketchmeasure"),
+            item("Fillet", "sketchfillet"),
+            item("Trim", "sketchtrim"),
+            item("Offset", "sketchoffset"),
+            sep.clone(),
+            item("Coincident", "sketchcoincident"),
+            item("Tangent", "sketchtangent"),
+            item("Equal", "sketchequal"),
+            item("Parallel", "sketchparallel"),
+            item("Perpendicular", "sketchperpendicular"),
+            item("Horizontal / Vertical", "sketchhorizvert"),
+            item("Fix / Unfix", "sketchfix"),
+            sep.clone(),
+            item("AutoConstrain", "sketchautoconstrain"),
+            item("Filter", "sketchfilter"),
+            item("DXF", "sketchdxf"),
+            sep.clone(),
+            item("Finish Sketch", "sketchfinish"),
+            item("Cancel Sketch", "sketchcancel"),
+        ],
+    ));
+    Ok(out)
 }
 
 /// One toolbar button (`toolbar_data` record), as today's app presents it

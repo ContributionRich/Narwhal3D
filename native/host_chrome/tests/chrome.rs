@@ -216,7 +216,10 @@ fn menus_come_from_ui_core_content() {
             "Render",
             "Tools",
             "Window",
-            "Help"
+            "Help",
+            // OURS: the Sketch session's menu (host_chrome appends it after
+            // ui_core's menus; see content::menus).
+            "Sketch"
         ]
     );
     let file = &c.menus()[0].1;
