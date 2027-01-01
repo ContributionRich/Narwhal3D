@@ -4,18 +4,19 @@
 //!
 //! MEASURED (help): select text objects, then enter a scale factor; the relative sizes
 //! between them are kept and the space between them is not scaled. Each annotation's
-//! plane (its anchor), points and text stay; only its own text height changes (host_document
-//! `set_text_height`). One Undo step for every object changed; a run that changes nothing
-//! records none.
+//! plane (its anchor), points and text stay. MEASURED (help): the command "changes the
+//! Model space scale value in text properties" -- so the text height property stays and
+//! the annotation's model space scale (openNURBS DimScale, host_document
+//! `set_model_scale`) is multiplied; the drawn text and arrowheads are their sizes times
+//! it. One Undo step for every object changed; a run that changes nothing records none.
 //!
-//! OURS: the drawn text height is scaled (the help speaks of the model-space scale, which
-//! would also scale arrowheads); objects that are not texts, leaders or dimensions among
-//! the picks are left out and counted; the wording.
+//! OURS: objects that are not texts, leaders or dimensions among the picks are left out
+//! and counted; the wording.
 use super::*;
 use narwhal_host_document::annotation::AnnotationKind;
 
 impl App {
-    /// The texts, leaders and dimensions among `ids`, with their drawn text heights.
+    /// The texts, leaders and dimensions among `ids`, with their model space scales.
     fn texts_of(&self, ids: &[hd::Id]) -> Vec<(hd::Id, f64)> {
         let Some(a) = self.history.authority.as_ref() else {
             return Vec::new();
@@ -23,7 +24,7 @@ impl App {
         ids.iter()
             .filter_map(|&id| {
                 let info = a.doc.annotation_info(id).ok()?;
-                (info.kind != AnnotationKind::Hatch).then_some((id, info.text_height))
+                (info.kind != AnnotationKind::Hatch).then_some((id, info.model_scale))
             })
             .collect()
     }
@@ -67,8 +68,8 @@ impl App {
         let edits = self.texts_of(&ids);
         let a = self.history.authority.as_mut().expect("authority");
         let mut t = a.doc.begin("ScaleTextHeight");
-        for (id, h) in &edits {
-            if let Err(e) = t.set_text_height(*id, h * factor) {
+        for (id, s) in &edits {
+            if let Err(e) = t.set_model_scale(*id, s * factor) {
                 t.cancel();
                 return self.curve_tool_end(format!("ScaleTextHeight: {}", e.message()), false);
             }
@@ -95,12 +96,21 @@ mod tests {
             .filter_map(|o| d.annotation_info(o.id).ok())
             .collect()
     }
+    /// The drawn text's extent across its strokes (the Text, object `k`).
+    fn drawn_height(a: &App, k: usize) -> f64 {
+        let Geometry::Annotation { strokes, .. } = &a.scene.doc.objects[k].geometry else {
+            panic!("not an annotation")
+        };
+        let ys: Vec<f64> = strokes.iter().flatten().map(|p| p[1]).collect();
+        assert!(!ys.is_empty());
+        ys.iter().cloned().fold(f64::MIN, f64::max) - ys.iter().cloned().fold(f64::MAX, f64::min)
+    }
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
     }
 
-    /// Factor 2 doubles the height of a text, a leader and a dimension; anchors, points and
-    /// text stay; a line among the picks is counted and left out; one Undo restores all.
+    /// Factor 2 doubles the model space scale of a text, a leader and a dimension (the
+    /// text height property stays, as the help says); anchors, points and text stay; a line among the picks is counted and left out; one Undo restores all.
     #[test]
     fn scale_text_height_doubles_keeps_anchors_and_is_one_undo() {
         if !narwhal_host_document::opennurbs_available() {
@@ -114,6 +124,7 @@ mod tests {
         let was = infos(&a);
         assert_eq!(was.len(), 3, "{:?}", a.hud.cmd.transcript());
         let n = undos(&a);
+        let drawn = drawn_height(&a, 1);
         typed(&mut a, "SelAll\nScaleTextHeight\n");
         let t = a.hud.cmd.transcript().join("\n");
         assert!(
@@ -126,18 +137,29 @@ mod tests {
         let now = infos(&a);
         for (w, b) in was.iter().zip(&now) {
             assert!(
-                (b.text_height - 2.0 * w.text_height).abs() < 1e-12,
+                (b.model_scale - 2.0 * w.model_scale).abs() < 1e-12,
                 "{w:?} -> {b:?}"
+            );
+            assert_eq!(
+                b.text_height, w.text_height,
+                "the text height property stays"
             );
             assert_eq!(b.plane, w.plane, "the anchor stays");
             assert_eq!(b.points, w.points);
             assert_eq!(b.text, w.text);
         }
-        assert_eq!(now[0].text_height, 3.0);
-        typed(&mut a, "Undo\n");
+        assert_eq!(now[0].text_height, 1.5);
+        assert_eq!(now[0].model_scale, 2.0);
+        // The display draws the text at height times model space scale.
+        assert!((drawn_height(&a, 1) - 2.0 * drawn).abs() < 1e-9);
+        // Twice more: the scales compose (2 x 3).
+        typed(&mut a, "SelAll\nScaleTextHeight\n3\n");
+        assert_eq!(infos(&a)[0].model_scale, 6.0);
+        typed(&mut a, "Undo\nUndo\n");
         let back = infos(&a);
         for (w, b) in was.iter().zip(&back) {
-            assert_eq!(b.text_height, w.text_height, "Undo restores");
+            assert_eq!(b.model_scale, w.model_scale, "Undo restores");
+            assert_eq!(w.model_scale, 1.0);
         }
     }
 

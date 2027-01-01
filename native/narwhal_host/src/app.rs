@@ -418,7 +418,7 @@ pub struct App {
     /// ShowEdges' persistent edge display.
     show_edges: show_edges::ShowEdges,
     /// What the wire styles were last resolved from (`display_toggles`).
-    wire_styles_key: Option<(u64, u64, bool, bool, u64)>,
+    wire_styles_key: Option<(u64, u64, bool, bool, u64, bool)>,
     /// DraftAngleAnalysis' objects and options.
     draft_angle: draft_angle::DraftAngle,
     /// ShowOsnap hid the Osnap panel (#1797).
@@ -3496,6 +3496,11 @@ impl App {
         // OneView (#1755): the CPlane follows the view (`one_view`).
         if name.eq_ignore_ascii_case("OneView") {
             let args: Vec<&str> = words.collect();
+            if args.is_empty() {
+                // The option prompt (`one_view`, a curve tool); Enter applies.
+                let _ = self.curve_tool_command("OneView");
+                return Some(Ok(()));
+            }
             return Some(self.one_view_command(&args));
         }
         if name.eq_ignore_ascii_case("MaxViewport") {
@@ -12735,7 +12740,7 @@ pub(crate) mod tests {
         // OneView (#1755): the Perspective view maximized; Enabled=No brings the others
         // back with the views unchanged (the CPlane snapping is tested in `one_view`).
         let before: Vec<_> = a.scene.views.iter().map(|v| v.camera.rotation).collect();
-        typed(&mut a, "OneView\n");
+        typed(&mut a, "OneView\n\n");
         assert!(a.scene.maximized);
         assert_eq!(a.scene.visible_views(), vec![1], "the Perspective view");
         typed(&mut a, "OneView Enabled=No\n");
@@ -17048,6 +17053,7 @@ mod structures {
             plane: AnnotationPlane::WORLD_XY,
             text_height: 0.5,
             arrow_size: 2.5,
+            model_scale: 1.0,
             points,
         };
         let draw = |i: AnnotationInfo| {

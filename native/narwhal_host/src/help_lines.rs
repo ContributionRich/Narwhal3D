@@ -377,7 +377,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("DeleteMeshNgons", "Remove the n-gon grouping from meshes; faces and vertices stay."),
     ("Polyline", "Draw a polyline. Enter points; empty input finishes."),
     ("Print", "Print the active viewport as vectors to PDF, AI, SVG, DXF, or CDR. Press Enter to choose the file."),
-    ("PrintDisplay", "Show print widths in the viewports (State=On/Off/Toggle, Scale scales them)."),
+    ("PrintDisplay", "Show print widths and print colours in the viewports (State=On/Off/Toggle, Color=Print/Display, Scale scales the widths)."),
     ("Project", "Project the selected curve or point onto the active construction plane or a target surface."),
     ("Properties", "Show the Properties panel for the selected objects."),
     ("ProjectOsnap", "Project object snaps to the construction plane."),

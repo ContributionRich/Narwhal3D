@@ -98,6 +98,15 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_set_model_scale_v1(
+            bytes: *const u8,
+            nb: usize,
+            text_height: f64,
+            arrow_size: f64,
+            scale: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_set_text_height_v1(
             bytes: *const u8,
             nb: usize,
@@ -932,6 +941,15 @@ mod imp {
             p[2]
         ))
     }
+    pub fn set_model_scale(bytes: &[u8], style: (f64, f64), scale: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_set_model_scale_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            style.0,
+            style.1,
+            scale
+        ))
+    }
     pub fn set_text_height(bytes: &[u8], style: (f64, f64), height: f64) -> Result<Vec<u8>, Error> {
         call!(nhd_set_text_height_v1(
             bytes.as_ptr(),
@@ -1527,6 +1545,9 @@ mod imp {
         no()
     }
     pub fn hatch_base(_: &[u8], _: [f64; 3]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn set_model_scale(_: &[u8], _: (f64, f64), _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> {

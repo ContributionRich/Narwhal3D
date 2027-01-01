@@ -566,7 +566,7 @@ view NextViewport
 view SetMaximizedViewport Right
 exact SplitFace;@0,-2,3;0.5,-1.5,3
 view 4View >> SwapView;Top
-view OneView
+view OneView;
 edit +MeshBox1;ExtractMeshEdges
 view +MeshBox1;ExtractNonManifoldMeshEdges
 view Isometric SE

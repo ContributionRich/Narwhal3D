@@ -119,6 +119,9 @@ pub struct AnnotationInfo {
     pub text_height: f64,
     /// The style's arrowhead size.
     pub arrow_size: f64,
+    /// The model space scale (openNURBS DimScale): text and arrowheads are drawn at their
+    /// sizes times this (1 unless the annotation overrides it; ScaleTextHeight).
+    pub model_scale: f64,
     /// Definition points in world coordinates (a hatch: its pattern base point):
     /// linear/aligned: extension 1, extension 2, arrow 1, arrow 2, dimension line, text;
     /// angular: centre, ray point 1, ray point 2, arrow 1, arrow 2, dimension line, text;
@@ -206,7 +209,7 @@ impl crate::Document {
         let text_height_override = (own_height > 0.0).then_some(own_height);
         let (mut hatch, mut loop_classes) = (None, Vec::new());
         let (mut plane, mut points) = (AnnotationPlane::WORLD_XY, Vec::new());
-        let (mut text_height, mut arrow_size) = (0.0, 0.0);
+        let (mut text_height, mut arrow_size, mut model_scale) = (0.0, 0.0, 1.0);
         let p3 = |r: &mut Reader| -> Result<[f64; 3]> { Ok([r.f64()?, r.f64()?, r.f64()?]) };
         if kind != AnnotationKind::Hatch {
             plane = AnnotationPlane {
@@ -218,6 +221,7 @@ impl crate::Document {
             for _ in 0..r.u32()? {
                 points.push(p3(&mut r)?);
             }
+            model_scale = r.f64()?;
             let (_, h, a) = self.style_of(dim_style);
             text_height = text_height_override.unwrap_or(if h > 0.0 { h } else { default_h });
             arrow_size = if a > 0.0 { a } else { default_a };
@@ -248,6 +252,7 @@ impl crate::Document {
             plane,
             text_height,
             arrow_size,
+            model_scale,
             points,
         })
     }
@@ -490,6 +495,19 @@ impl Transaction<'_> {
         }
         let (_, h, a) = doc.style_of(info.dim_style);
         let bytes = ffi::set_text_height(&doc.geometry_archive(id)?, (h, a), height)?;
+        self.replace_geometry(id, bytes)
+    }
+
+    /// Give a text, leader or dimension its own model space scale (ScaleTextHeight,
+    /// #1226); its text height, plane, points and text stay.
+    pub fn set_model_scale(&mut self, id: Id, scale: f64) -> Result<()> {
+        let doc = self.document();
+        let info = doc.annotation_info(id)?;
+        if info.kind == AnnotationKind::Hatch {
+            return Err(Error::new("a hatch has no model space scale"));
+        }
+        let (_, h, a) = doc.style_of(info.dim_style);
+        let bytes = ffi::set_model_scale(&doc.geometry_archive(id)?, (h, a), scale)?;
         self.replace_geometry(id, bytes)
     }
 

@@ -14,6 +14,9 @@ pub struct DisplayToggles {
     pub print_widths: bool,
     /// PrintDisplay's Thickness: the drawn width is the print width times this.
     pub print_thickness: f64,
+    /// PrintDisplay's Color: Print (true) draws objects in their print colours while print
+    /// display is on; Display (false) keeps the normal colours.
+    pub print_colors: bool,
 }
 
 impl Default for DisplayToggles {
@@ -22,6 +25,7 @@ impl Default for DisplayToggles {
             linetypes: true,
             print_widths: false,
             print_thickness: 1.0,
+            print_colors: true,
         }
     }
 }
@@ -32,6 +36,7 @@ impl DisplayToggles {
             "linetypes": self.linetypes,
             "print_widths": self.print_widths,
             "print_thickness": self.print_thickness,
+            "print_colors": self.print_colors,
         })
         .to_string()
     }
@@ -42,6 +47,7 @@ impl DisplayToggles {
         Some(Self {
             linetypes: v["linetypes"].as_bool().unwrap_or(d.linetypes),
             print_widths: v["print_widths"].as_bool().unwrap_or(d.print_widths),
+            print_colors: v["print_colors"].as_bool().unwrap_or(d.print_colors),
             print_thickness: if t.is_finite() && t > 0.0 {
                 t
             } else {
