@@ -341,6 +341,19 @@ uint8_t* nhd_edit_hatch(const void* model, const uint8_t* bytes, size_t nb, cons
     return r;
 }
 
+// HatchBase (#1902): the hatch with its pattern base point at world point (x, y, z),
+// projected to the hatch plane (ON_Hatch::SetBasePoint). Boundaries are unchanged.
+uint8_t* nhd_hatch_base_v1(const uint8_t* bytes, size_t nb, double x, double y, double z, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) throw std::runtime_error("the base point is not finite");
+        auto h = typed_from<ON_Hatch>(Bytes(bytes, bytes + nb), "a hatch");
+        h->SetBasePoint(ON_3dPoint(x, y, z));
+        r = give(archive_of(*h), size);
+    });
+    return r;
+}
+
 // kind u8 (1 text, 2 leader, 3 linear, 4 aligned, 5 radius, 6 diameter, 7 angular,
 // 8 hatch, 9 ordinate); plain text; style id; measurement; horizontal and vertical
 // alignment (u8); own text height (0: none); then for annotations: the annotation plane
@@ -351,7 +364,8 @@ uint8_t* nhd_edit_hatch(const void* model, const uint8_t* bytes, size_t nb, cons
 //   radius/diameter: centre, radius point, dimension line, knee;
 //   ordinate: base, defining point, leader point, kink 1, kink 2;
 //   leader: its points; text: none.
-// hatch: pattern id, rotation, scale, loop count, then per loop the curve class name.
+// hatch: pattern id, rotation, scale, loop count, then per loop the curve class name,
+// then u32 1 and the pattern base point (world x y z).
 uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, uint32_t units, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
@@ -366,6 +380,9 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
                 const ON_Curve* c = h->Loop(i) ? h->Loop(i)->Curve() : nullptr;
                 out.str(c ? ON_wString(c->ClassId()->ClassName()) : ON_wString(L""));
             }
+            // The pattern base point (world), as the one definition point.
+            const ON_3dPoint b = h->BasePoint();
+            out.u32(1); out.f64(b.x); out.f64(b.y); out.f64(b.z);
             r = give(out.b, size);
             return;
         }

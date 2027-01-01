@@ -388,9 +388,67 @@ pub fn unweld(vertices: usize, faces: &[Face], cut: &BTreeSet<[u32; 2]>) -> Opti
     (!copies.is_empty()).then_some(Unwelded { copies, faces: out })
 }
 
+/// UnweldVertex (#1914): each `picked` vertex gets one copy per face round it after the
+/// first, so no two faces share it any more; the other vertices stay welded. `None` when
+/// no picked vertex is shared by two faces.
+pub fn unweld_vertices(
+    vertices: usize,
+    faces: &[Face],
+    picked: &BTreeSet<u32>,
+) -> Option<Unwelded> {
+    let mut out = faces.to_vec();
+    let mut copies = Vec::new();
+    for &k in picked {
+        let mut seen = false;
+        for (i, f) in faces.iter().enumerate() {
+            if !corners(f).contains(&k) {
+                continue;
+            }
+            if !seen {
+                seen = true;
+                continue;
+            }
+            copies.push(k);
+            let n = (vertices + copies.len() - 1) as u32;
+            for at in 0..4 {
+                if f[at] == k {
+                    out[i][at] = n;
+                }
+            }
+        }
+    }
+    (!copies.is_empty()).then_some(Unwelded { copies, faces: out })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The centre vertex 5 of the grid is shared by four quads: unwelded, it becomes four
+    /// (three copies), each face its own, and its neighbours stay shared.
+    #[test]
+    fn unweld_vertices_gives_each_face_its_own() {
+        let (_, f) = grid();
+        let u = unweld_vertices(16, &f, &BTreeSet::from([5])).expect("split");
+        assert_eq!(u.copies, vec![5, 5, 5]);
+        let holders: Vec<u32> = u
+            .faces
+            .iter()
+            .flat_map(|g| corners(g).iter().copied())
+            .filter(|&k| k == 5 || k >= 16)
+            .collect();
+        assert_eq!(holders.len(), 4);
+        let distinct: BTreeSet<u32> = holders.iter().copied().collect();
+        assert_eq!(distinct.len(), 4, "{holders:?}");
+        let uses = |k: u32| u.faces.iter().filter(|g| corners(g).contains(&k)).count();
+        assert_eq!(
+            [uses(1), uses(4), uses(6), uses(9)],
+            [2, 2, 4, 4],
+            "the neighbours stay shared"
+        );
+        // A corner vertex on one face splits nothing.
+        assert_eq!(unweld_vertices(16, &f, &BTreeSet::from([0])), None);
+    }
 
     /// A 3 by 3 grid of unit quads on 16 vertices.
     fn grid() -> (Vec<P3>, Vec<Face>) {

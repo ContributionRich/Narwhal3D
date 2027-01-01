@@ -369,6 +369,7 @@ pub(super) enum Kind {
     Heightfield,
     MergeFaces,
     UnweldEdge,
+    UnweldVertex,
     WeldEdge,
     CollapseMeshFacesByArea,
     CollapseMeshFacesByEdgeLength,
@@ -525,6 +526,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Heightfield", Kind::Heightfield),
     ("MergeFaces", Kind::MergeFaces),
     ("UnweldEdge", Kind::UnweldEdge),
+    ("UnweldVertex", Kind::UnweldVertex),
     ("WeldEdge", Kind::WeldEdge),
     ("CollapseMeshFacesByArea", Kind::CollapseMeshFacesByArea),
     (
@@ -1602,6 +1604,7 @@ impl Kind {
             | Kind::ExtrudeMesh
             | Kind::MergeFaces
             | Kind::UnweldEdge
+            | Kind::UnweldVertex
             | Kind::WeldEdge => "",
             Kind::SetSurfaceTangent | Kind::Heightfield => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
@@ -1651,6 +1654,7 @@ impl Kind {
                 | Kind::ExtrudeMesh
                 | Kind::MergeFaces
                 | Kind::UnweldEdge
+                | Kind::UnweldVertex
                 | Kind::WeldEdge
         )
     }
@@ -1886,6 +1890,15 @@ impl App {
             mesh: kind.is_mesh_pick().then(|| {
                 let mut s = meshpick::Session::new(kind);
                 s.connected = self.mesh_extract.connected;
+                if kind == Kind::UnweldVertex {
+                    // Ctrl+Shift picked mesh vertices answer the prompt.
+                    s.vertices = self
+                        .sel_parts
+                        .iter()
+                        .filter(|p| p.1 == narwhal_host_select::PartKind::Vertex)
+                        .map(|p| (hd::Id(p.0.to_le_bytes()), p.2))
+                        .collect();
+                }
                 Box::new(s)
             }),
             mx: mesh_extract_cmds::Session::new(self.mesh_extract),
@@ -1973,6 +1986,10 @@ impl App {
                 }
                 self.ask_curve_tool();
                 return Some(quiet());
+            }
+            Kind::UnweldVertex if r.mesh.as_ref().is_some_and(|s| s.has_vertices()) => {
+                self.crv_tool = Some(r);
+                return Some(self.mesh_pick_input(""));
             }
             Kind::SetPt => return Some(self.set_pt_begin(r, ids)),
             Kind::HatchScale => return Some(self.hatch_scale_begin(r)),

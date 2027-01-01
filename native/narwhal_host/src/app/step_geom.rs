@@ -445,6 +445,142 @@ pub(super) fn continue_curve(c: &NurbsCurve, at_start: bool, points: &[P3]) -> N
     }
 }
 
+/// ContinueInterpCrv (#1899): the curve continued past its end (or before its start)
+/// by an exact cubic interpolant through the end and `points` (pure_core
+/// `solve_open_tangents`, chord knots as InterpCrv's default), its start derivative along
+/// the curve's end tangent, joined to the curve at a full-multiplicity knot: the old part
+/// is unchanged, the joint is tangent (G1), the result one NURBS curve through every
+/// picked point. OURS: the new part's domain has the old curve's domain length.
+/// Rational curves, degrees other than 3 and unclamped ends are refused by name.
+pub(super) fn continue_interp(
+    c: &NurbsCurve,
+    at_start: bool,
+    points: &[P3],
+    end_tangent: Option<P3>,
+) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::interpolate as ip;
+    let mut base = if at_start { reversed(c) } else { c.clone() };
+    // Unit weights everywhere are a non-rational curve stored as rational.
+    if base.rational && base.cvs.chunks_exact(4).all(|h| h[3] == 1.0) {
+        base.rational = false;
+    }
+    let p = base.order - 1;
+    // MEASURED (help ContinueInterpCrv): "works best with curves that were drawn with the
+    // InterpCrv command" -- others are allowed. OURS: an exact continuation needs an odd
+    // degree (the interpolation is odd-degree, as InterpCrv's) or degree 1 (straight
+    // segments through the points); an even degree is refused by name.
+    if p != 1 && p % 2 == 0 {
+        return Err(format!(
+            "continuing a degree {p} curve is not implemented yet (an exact interpolated continuation needs degree 1 or an odd degree{})",
+            if base.rational { "; this one is rational" } else { "" }
+        ));
+    }
+    let k = &base.knots;
+    let b = k[k.len() - 1];
+    if k[k.len() - p..].iter().any(|&t| t != b) || k[..p].iter().any(|&t| t != k[0]) {
+        return Err(
+            "the curve's ends are not clamped; continuing it is not implemented yet".into(),
+        );
+    }
+    // A rational curve is the same curve with every homogeneous point scaled alike: make
+    // the end weight 1 so the appended non-rational part meets it exactly (the joint knot
+    // has full multiplicity, so the old part is untouched).
+    let wend = base.cvs[base.cvs.len() - 1];
+    if base.rational {
+        if !(wend > 0.0 && wend.is_finite()) {
+            return Err("the curve has an invalid end weight".into());
+        }
+        for v in base.cvs.iter_mut() {
+            *v /= wend;
+        }
+    }
+    let cv: Vec<P3> = base
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let (end, before) = (cv[cv.len() - 1], cv[cv.len() - 2]);
+    let t = sub(end, before);
+    if len(t) == 0.0 {
+        return Err("the curve has no tangent at that end".into());
+    }
+    let mut pts = vec![end];
+    pts.extend_from_slice(points);
+    let mut knots = base.knots.clone();
+    let mut cvs = base.cvs.clone();
+    let last = b;
+    if p == 1 {
+        if end_tangent.is_some() {
+            return Err("EndTangent needs a curve of degree 3 or more".into());
+        }
+        // Degree 1: the straight segments through the points are the exact interpolant.
+        for (i, q) in points.iter().enumerate() {
+            knots.push(last + (i + 1) as f64);
+            cvs.extend_from_slice(&[q[0], q[1], q[2], 1.0]);
+        }
+    } else {
+        let (mut ctrl, full, got) = ip::solve_open_tangents(&pts, p, 1, Some(t), end_tangent)
+            .map_err(|e| format!("the points cannot be interpolated (code {e})"))?;
+        let mut inner: Vec<f64> = full[got + 1..full.len() - got - 1].to_vec();
+        // Too few points for degree p: one Bezier segment of lower degree, raised exactly.
+        let mut d = got;
+        while d < p {
+            let mut q = vec![ctrl[0]];
+            for i in 1..=d {
+                let a = i as f64 / (d + 1) as f64;
+                q.push([0, 1, 2].map(|j| a * ctrl[i - 1][j] + (1.0 - a) * ctrl[i][j]));
+            }
+            q.push(ctrl[d]);
+            ctrl = q;
+            d += 1;
+        }
+        let (s0, s1) = (full[0], full[full.len() - 1]);
+        // OURS: the new part's parameter length is the old domain's (as before).
+        let scale = (b - k[p - 1]) / (s1 - s0);
+        inner.extend(std::iter::repeat_n(s1, p));
+        knots.extend(inner.iter().map(|&s| b + (s - s0) * scale));
+        for q in &ctrl[1..] {
+            cvs.extend_from_slice(&[q[0], q[1], q[2], 1.0]);
+        }
+    }
+    let out = NurbsCurve {
+        order: p + 1,
+        knots,
+        cvs,
+        rational: base.rational,
+    };
+    Ok(if at_start { reversed(&out) } else { out })
+}
+
+/// ContinueInterpCrv Close (MEASURED help ContinueCurve: "Closes the curve smoothly,
+/// creating a periodic curve"): the periodic degree-3 interpolant through the old curve's
+/// knot points (points ON the old curve, including both ends) and the picked points.
+/// OURS: the old span is re-fitted through those points, not kept. Only a
+/// non-rational degree-3 curve; others are refused by name.
+pub(super) fn close_interp(
+    c: &NurbsCurve,
+    at_start: bool,
+    points: &[P3],
+) -> Result<NurbsCurve, String> {
+    let base = if at_start { reversed(c) } else { c.clone() };
+    let rational = base.rational && base.cvs.chunks_exact(4).any(|h| h[3] != 1.0);
+    if rational || base.order != 4 {
+        return Err(format!(
+            "Close on a curve that is not a non-rational degree 3 curve is not implemented yet (this one: degree {}{})",
+            base.order - 1,
+            if rational { ", rational" } else { "" }
+        ));
+    }
+    let n = narwhal_pure_core::nearest::Nurbs::new(base.order, &base.knots, &base.cvs, false)
+        .ok_or("the curve has invalid data")?;
+    let mut ks: Vec<f64> = base.knots.clone();
+    ks.dedup();
+    let mut pts: Vec<P3> = ks.iter().map(|&u| n.point(u)).collect();
+    pts.extend_from_slice(points);
+    pts.push(pts[0]);
+    super::curve_cmds::interpolated_curve(&pts, 3, 1, true)
+}
+
 /// ContinueCurve Close: the periodic curve of `c`'s control points, same degree.
 pub(super) fn close_smoothly(c: &NurbsCurve) -> Result<NurbsCurve, String> {
     if c.rational {

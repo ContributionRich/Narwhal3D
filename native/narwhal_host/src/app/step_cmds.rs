@@ -23,6 +23,7 @@ pub(super) const NAMES: &[&str] = &[
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
+    "ContinueInterpCrv",
     "MoveCrv",
     "Crv2View",
     "Match",
@@ -105,6 +106,8 @@ pub(super) struct State {
     /// ClippingPlane AroundCurve: the curve, then the tangent at the picked centre.
     pub(super) clip_curve: Option<crate::document::NurbsCurve>,
     pub(super) clip_tangent: P3,
+    /// ContinueInterpCrv EndTangent: the direction's picked start (None: not asked).
+    end_tan: Option<Vec<P3>>,
 }
 
 impl Default for State {
@@ -128,6 +131,7 @@ impl Default for State {
             near: None,
             clip_curve: None,
             clip_tangent: [0.0; 3],
+            end_tan: None,
         }
     }
 }
@@ -356,11 +360,22 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
             }
         ),
         Ask::Curve => "Select an open curve near an end ( SubCrv )".into(),
+        // MEASURED (help ContinueInterpCrv EndTangent): "tangent to a direction shown by
+        // picking a start and end direction".
+        Ask::Next if st.end_tan.as_ref().is_some_and(|v| v.is_empty()) => {
+            "Start of end tangent direction".into()
+        }
+        Ask::Next if st.end_tan.is_some() => "End of end tangent direction".into(),
         Ask::Next => format!(
-            "Next point ( Sharp  Close  AutoClose={}  PersistentClose={}  Undo ). Press Enter \
-             when done",
+            "Next point ( Sharp  Close  AutoClose={}  PersistentClose={}{}  Undo ). Press \
+             Enter when done",
             yes(s.auto_close),
-            yes(s.persistent_close)
+            yes(s.persistent_close),
+            if name == "ContinueInterpCrv" {
+                "  EndTangent"
+            } else {
+                ""
+            }
         ),
         Ask::From => format!("Point to move from {}", move_opts()),
         Ask::To => format!("Point to move to {}", move_opts()),
@@ -443,7 +458,11 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
                 return Ok(true);
             }
         }
-        "ContinueCurve" => {
+        "ContinueCurve" | "ContinueInterpCrv" => {
+            if name == "ContinueInterpCrv" && is("EndTangent") {
+                // Handled at the step (it needs the run's points): see `step_input`.
+                return Ok(false);
+            }
             let flag = |cur: bool| value.map_or(!cur, |v| v.eq_ignore_ascii_case("Yes"));
             if is("AutoClose") {
                 s.auto_close = flag(s.auto_close);
@@ -705,6 +724,14 @@ impl App {
                     self.continue_finish(Close::Open)
                 }
             }
+            Ask::Next if name == "ContinueInterpCrv" && word.eq_ignore_ascii_case("EndTangent") => {
+                let st = self.step_state().expect("running").1;
+                if st.points.is_empty() {
+                    return self.step_say(format!("{name}: EndTangent: place a point first"));
+                }
+                st.end_tan = Some(Vec::new());
+                self.step_say(String::new())
+            }
             Ask::Next if word.eq_ignore_ascii_case("Sharp") => self.continue_finish(Close::Sharp),
             Ask::Next if word.eq_ignore_ascii_case("Close") => self.continue_finish(Close::Smooth),
             Ask::Next if word.eq_ignore_ascii_case("Undo") => {
@@ -712,7 +739,7 @@ impl App {
                 let msg = if st.points.pop().is_some() {
                     String::new()
                 } else {
-                    "ContinueCurve: no point to undo".to_string()
+                    format!("{name}: no point to undo")
                 };
                 self.step_say(msg)
             }
@@ -860,7 +887,11 @@ impl App {
                 _ => self.match_run(id, c),
             };
         }
-        if matches!(name, "ContinueCurve" | "Match" | "RevolvedHole") && sg::is_closed(&c) {
+        if matches!(
+            name,
+            "ContinueCurve" | "ContinueInterpCrv" | "Match" | "RevolvedHole"
+        ) && sg::is_closed(&c)
+        {
             return self.step_say(format!("{name}: '{label}' is closed; select an open curve"));
         }
         if name == "MoveCrv" && c.order != 2 {
@@ -969,6 +1000,13 @@ impl App {
                     }
                 }
                 let st = self.step_state().expect("running").1;
+                if let Some(v) = st.end_tan.as_mut() {
+                    v.push(p);
+                    if v.len() < 2 {
+                        return self.step_say(String::new());
+                    }
+                    return self.continue_finish(Close::Open);
+                }
                 st.points.push(p);
             }
             Ask::From if name == "RevolvedHole" => {
@@ -1220,37 +1258,59 @@ impl App {
 
     fn continue_make(&mut self, close: Close) -> Result<String, String> {
         let sharp = close == Close::Sharp;
-        const CMD: &str = "ContinueCurve";
-        let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
+        let run = self.shapec.as_ref().ok_or("not running")?;
+        let interp = run.name == "ContinueInterpCrv";
+        let cmd: &str = if interp {
+            "ContinueInterpCrv"
+        } else {
+            "ContinueCurve"
+        };
+        let st = run.step.clone();
         let (id, c) = st.curve.clone().ok_or("no curve")?;
         let mut points = st.points.clone();
         if sharp {
             let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
-                .ok_or(format!("{CMD}: the curve has invalid data"))?;
+                .ok_or(format!("{cmd}: the curve has invalid data"))?;
             let (a, b) = n.domain();
             // The far end of the continued curve meets the other end with a kink.
             points.push(n.point(if st.at_start { b } else { a }));
         }
         if points.is_empty() {
-            return Err(format!("{CMD}: no point was added"));
+            return Err(format!("{cmd}: no point was added"));
         }
-        let mut out = sg::continue_curve(&c, st.at_start, &points);
-        if close == Close::Smooth {
-            out = sg::close_smoothly(&out).map_err(|e| format!("{CMD}: {e}"))?;
+        let tangent = match st.end_tan.as_deref() {
+            Some([p, q]) => Some([q[0] - p[0], q[1] - p[1], q[2] - p[2]]),
+            _ => None,
+        };
+        if tangent.is_some_and(|t| t.iter().all(|&x| x == 0.0)) {
+            return Err(format!("{cmd}: EndTangent: the direction has no length"));
+        }
+        let mut out = if interp && close == Close::Smooth {
+            sg::close_interp(&c, st.at_start, &points).map_err(|e| format!("{cmd}: {e}"))?
+        } else if interp {
+            sg::continue_interp(&c, st.at_start, &points, tangent)
+                .map_err(|e| format!("{cmd}: {e}"))?
+        } else {
+            sg::continue_curve(&c, st.at_start, &points)
+        };
+        if close == Close::Smooth && !interp {
+            out = sg::close_smoothly(&out).map_err(|e| format!("{cmd}: {e}"))?;
         }
         self.history
             .modify(&mut self.scene.doc, std::slice::from_ref(&id), |g| {
                 *g = Geometry::Curve(out.clone());
                 Ok(())
             })
-            .map_err(|e| format!("{CMD}: {e}"))?;
+            .map_err(|e| format!("{cmd}: {e}"))?;
         Ok(format!(
-            "{CMD}: {} control point{} added{}",
+            "{cmd}: {} {}point{} added{}",
             points.len(),
+            if interp { "" } else { "control " },
             if points.len() == 1 { "" } else { "s" },
             match close {
                 Close::Sharp => "; the curve is closed",
                 Close::Smooth => "; the curve is closed smoothly (periodic)",
+                Close::Open if tangent.is_some() => "; the end is tangent to the picked direction",
                 Close::Open => "",
             }
         ))
@@ -1690,6 +1750,197 @@ mod tests {
             "Bounce: the ray hits no selected surface; nothing changed"
         ));
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// ContinueInterpCrv (#1899): an InterpCrv through (0,0) (1,1) (2,0) (2.5,-0.5) continued
+    /// from that end through (3,1) and (4,0): still degree 3, the old control points
+    /// unchanged, the curve passes exactly through all six points and the joint is
+    /// tangent (the first new control point on the old end tangent); ONE Undo step on the
+    /// same object. A rational arc is refused by name and left unchanged.
+    #[test]
+    fn continue_interp_crv_passes_through_the_picked_points() {
+        use narwhal_pure_core::nearest::{search, Nurbs};
+        let mut a = app();
+        let old = super::super::curves3::interpolated(
+            &[[0.0; 3], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.5, -0.5, 0.0]],
+            false,
+        )
+        .unwrap();
+        let l = add(&mut a, Geometry::Curve(old.clone()));
+        let steps = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{l} 2.4,-0.5,0\n3,1,0\n4,0,0\n\n"),
+        );
+        assert!(
+            said(&a, "ContinueInterpCrv: 2 points added"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve(&a, &l);
+        assert_eq!((c.order, c.rational), (4, false));
+        let (o, n) = (cvs(&old), cvs(&c));
+        assert_eq!(&n[..o.len()], &o[..], "the old part is unchanged");
+        let n3 = |p: P3, q: P3, r: P3| {
+            let (u, v) = (
+                [q[0] - p[0], q[1] - p[1], q[2] - p[2]],
+                [r[0] - q[0], r[1] - q[1], r[2] - q[2]],
+            );
+            let x = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+        };
+        let j = o.len() - 1;
+        assert!(n3(n[j - 1], n[j], n[j + 1]) < 1e-9, "tangent joint: {n:?}");
+        let e = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        for p in [
+            [0.0; 3],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.5, -0.5, 0.0],
+            [3.0, 1.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ] {
+            let d = search(&e, p, false).distance;
+            assert!(d < 1e-9, "{p:?} is {d} off");
+        }
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            steps + 1
+        );
+        let arc = add(
+            &mut a,
+            Geometry::Curve(
+                crate::geom::arc3([1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [0.0, 1.0, 0.0]).unwrap(),
+            ),
+        );
+        let before = curve(&a, &arc);
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{arc} 0,1,0\n0,3,0\n\n"),
+        );
+        assert!(said(
+            &a,
+            "ContinueInterpCrv: continuing a degree 2 curve is not implemented yet"
+        ));
+        assert_eq!(curve(&a, &arc), before);
+    }
+
+    /// B40.9 ContinueInterpCrv: MEASURED help "works best with curves that were drawn with
+    /// the InterpCrv command" (others allowed), Close "creating a periodic curve" and
+    /// EndTangent "tangent to a direction shown by picking a start and end direction".
+    /// A RATIONAL cubic keeps its old shape exactly and passes through the picks; a degree-1
+    /// polyline gains straight segments; Close is periodic (closed, C2 seam) through the
+    /// old curve's ends and knot points and the picks; EndTangent ends along the picked direction.
+    #[test]
+    fn continue_interp_crv_close_end_tangent_and_other_curves() {
+        use narwhal_pure_core::nearest::{search, Nurbs};
+        fn ev(c: &NurbsCurve) -> Nurbs<'_> {
+            Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap()
+        }
+        let on = |c: &NurbsCurve, p: P3| search(&ev(c), p, false).distance < 1e-9;
+        let pts = [[0.0; 3], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.5, -0.5, 0.0]];
+        let interp = super::super::curves3::interpolated(&pts, false).unwrap();
+        // Rational: weight 2 on an interior control point.
+        let mut rat = interp.clone();
+        for v in &mut rat.cvs[4..8] {
+            *v *= 2.0;
+        }
+        // The same curve with every homogeneous point scaled by 3: the end weight is 3.
+        for v in &mut rat.cvs {
+            *v *= 3.0;
+        }
+        rat.rational = true;
+        let mut a = app();
+        let r = add(&mut a, Geometry::Curve(rat.clone()));
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{r} 2.4,-0.5,0\n3,1,0\n4,0,0\n\n"),
+        );
+        assert!(
+            said(&a, "ContinueInterpCrv: 2 points added"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve(&a, &r);
+        assert!(c.rational && c.order == 4);
+        let (old, new) = (ev(&rat), ev(&c));
+        let (d0, d1) = old.domain();
+        for i in 0..=20 {
+            let p = old.point(d0 + (d1 - d0) * i as f64 / 20.0);
+            let q = new.point(d0 + (d1 - d0) * i as f64 / 20.0);
+            assert!(
+                (0..3).all(|j| (p[j] - q[j]).abs() < 1e-12),
+                "old part moved"
+            );
+        }
+        assert!(on(&c, [3.0, 1.0, 0.0]) && on(&c, [4.0, 0.0, 0.0]));
+        let [_, t0] = old.point_and_tangent(d1);
+        let [_, t1] = new.point_and_tangent(d1 + 1e-9);
+        let x = t0[0] * t1[1] - t0[1] * t1[0];
+        assert!(
+            x.abs() < 1e-6 * (t0[0].hypot(t0[1]) * t1[0].hypot(t1[1])),
+            "tangent joint"
+        );
+        // Degree 1.
+        let l = add(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[[0.0; 3], [1.0, 0.0, 0.0]])),
+        );
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{l} 0.9,0,0\n2,1,0\n3,1,0\n\n"),
+        );
+        assert_eq!(
+            cvs(&curve(&a, &l)),
+            vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0], [3.0, 1.0, 0.0]]
+        );
+        assert_eq!(curve(&a, &l).order, 2);
+        // Close: periodic through the old knot points and the pick.
+        let k = add(&mut a, Geometry::Curve(interp.clone()));
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{k} 2.4,-0.5,0\n1,-2,0\nClose\n"),
+        );
+        assert!(
+            said(
+                &a,
+                "ContinueInterpCrv: 1 points added; the curve is closed smoothly (periodic)"
+            ) || said(
+                &a,
+                "ContinueInterpCrv: 1 point added; the curve is closed smoothly (periodic)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve(&a, &k);
+        let e = ev(&c);
+        let (a0, b0) = e.domain();
+        let [p, u] = e.point_and_tangent(a0);
+        let [q, w] = e.point_and_tangent(b0);
+        assert!((0..3).all(|i| (p[i] - q[i]).abs() < 1e-9 && (u[i] - w[i]).abs() < 1e-7));
+        for p in [pts[0], pts[3], [1.0, -2.0, 0.0]] {
+            assert!(on(&c, p), "{p:?}");
+        }
+        // EndTangent: the end runs along +Y.
+        let m = add(&mut a, Geometry::Curve(interp.clone()));
+        typed(
+            &mut a,
+            &format!("ContinueInterpCrv\n{m} 2.4,-0.5,0\n4,0,0\nEndTangent\n0,0,0\n0,5,0\n"),
+        );
+        assert!(
+            said(&a, "the end is tangent to the picked direction"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve(&a, &m);
+        let e = ev(&c);
+        let [p, t] = e.point_and_tangent(e.domain().1);
+        assert!((p[0] - 4.0).abs() < 1e-9 && p[1].abs() < 1e-9);
+        assert!(t[0].abs() < 1e-9 * t[1].abs() && t[1] > 0.0, "{t:?}");
     }
 
     #[test]

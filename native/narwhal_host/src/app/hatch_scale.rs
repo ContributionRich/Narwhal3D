@@ -139,6 +139,54 @@ mod tests {
         a
     }
 
+    /// HatchBase (#1902): the selected Grid hatch's pattern base moves to the picked
+    /// point projected to the hatch plane (z dropped), its settings and boundary stay,
+    /// its drawn pattern lines move with it; ONE Undo step that restores it. With nothing
+    /// selected, Enter at the hatch prompt cancels without a step.
+    #[test]
+    fn hatch_base_moves_the_pattern_origin_in_one_undo() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let mut a = grid_hatch();
+        let base = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            let o = d.objects().last().unwrap().id;
+            d.annotation_info(o).unwrap().points
+        };
+        let drawn = |a: &App| format!("{:?}", a.scene.doc.objects.last().unwrap().geometry);
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let (was, lines, steps) = (hatch_settings(&a), drawn(&a), undos(&a));
+        assert_eq!(
+            base(&a),
+            vec![[0.0, 0.0, 0.0]],
+            "openNURBS default: the plane origin"
+        );
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        typed(&mut a, "HatchBase\n");
+        assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Base point:");
+        typed(&mut a, "0.3,0.2,5\n");
+        assert_eq!(undos(&a), steps + 1, "{:?}", a.hud.cmd.transcript());
+        let b = base(&a);
+        assert!(
+            (b[0][0] - 0.3).abs() < 1e-12 && (b[0][1] - 0.2).abs() < 1e-12 && b[0][2].abs() < 1e-12,
+            "{b:?}"
+        );
+        assert_eq!(hatch_settings(&a), was, "pattern, rotation and scale stay");
+        assert_ne!(drawn(&a), lines, "the pattern lines moved");
+        typed(&mut a, "Undo\n");
+        assert_eq!(base(&a), vec![[0.0, 0.0, 0.0]]);
+        assert_eq!(drawn(&a), lines);
+        a.scene.selected.clear();
+        typed(&mut a, "HatchBase\n");
+        assert_eq!(
+            a.hud.cmd.transcript().last().unwrap(),
+            "Select hatches. Press Enter when done:"
+        );
+        typed(&mut a, "\n");
+        assert_eq!(undos(&a), steps, "cancelled: no step");
+    }
+
     #[test]
     fn hatch_scale_sets_the_document_scale_and_redraws_patterns_in_one_undo() {
         if !narwhal_host_document::opennurbs_available() {

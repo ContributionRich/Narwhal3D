@@ -323,6 +323,43 @@ impl App {
         self.mesh_edit_done(NAME, done)
     }
 
+    /// UnweldVertex (#1914): every face round each picked vertex gets its own copy of it
+    /// (pure_core `unweld_vertices`); ONE Undo step for all the meshes.
+    pub(super) fn unweld_picked_vertices(
+        &mut self,
+        picks: &[(hd::Id, u32)],
+        normals: bool,
+    ) -> Changed {
+        const NAME: &str = "UnweldVertex";
+        let by = by_object(picks);
+        let ids: Vec<hd::Id> = by.iter().map(|o| o.0).collect();
+        let done = self.edit_meshes_of(NAME, &ids, |doc, id, mesh| {
+            let mine: std::collections::BTreeSet<u32> = by
+                .iter()
+                .find(|o| o.0 == id)
+                .expect("picked")
+                .1
+                .iter()
+                .copied()
+                .collect();
+            let (v, f) = doc.mesh_faces(id).map_err(|e| read_error(mesh, e))?;
+            let Some(u) = mesh_collapse::unweld_vertices(v.len(), &f, &mine) else {
+                return Ok(Edit::Unchanged(format!(
+                    "no picked vertex of '{mesh}' is shared by two faces; not changed"
+                )));
+            };
+            let archive = doc
+                .mesh_archive_unwelded(id, &u.copies, &u.faces, normals)
+                .map_err(|e| read_error(mesh, e))?;
+            let line = format!(
+                "added {} to '{mesh}'",
+                plural(u.copies.len(), "vertex", "vertices")
+            );
+            stored(mesh, line, archive, &u.faces, v.len() + u.copies.len())
+        });
+        self.mesh_edit_done(NAME, done)
+    }
+
     pub(super) fn weld_picked_edges(&mut self, picks: &[(hd::Id, [u32; 2])]) -> Changed {
         const NAME: &str = "WeldEdge";
         let by = by_object(picks);

@@ -58,6 +58,10 @@ pub(super) struct Session {
     measuring: Option<Vec<(hd::Id, usize)>>,
     /// ExtrudeMesh `EdgeLoop`: the next boundary edge picked takes its whole loop.
     edge_loop: bool,
+    /// UnweldVertex (#1914): the picked vertices and `ModifyNormals` (OURS default Yes,
+    /// the first the help lists).
+    pub(super) vertices: Vec<(hd::Id, u32)>,
+    modify_normals: bool,
 }
 
 impl Session {
@@ -81,7 +85,13 @@ impl Session {
             whole: false,
             to_non_manifold: false,
             measuring: None,
+            vertices: Vec::new(),
+            modify_normals: true,
         }
+    }
+
+    pub(super) fn has_vertices(&self) -> bool {
+        !self.vertices.is_empty()
     }
 
     pub(super) fn prompt(&self) -> String {
@@ -119,6 +129,8 @@ impl Session {
             // OURS prompt (#1790).
             Kind::MergeFaces => "Select mesh faces to merge. Press Enter when done:",
             Kind::UnweldEdge => "Select mesh edges to unweld. Press Enter when done:",
+            // DERIVED (help step "Select mesh or SubD vertices"), OURS words.
+            Kind::UnweldVertex => "Select mesh vertices to unweld. Press Enter when done:",
             Kind::WeldEdge => "Select unwelded mesh edges to weld. Press Enter when done:",
             // MEASURED (extrudemesh.htm step).
             Kind::ExtrudeMesh => {
@@ -156,6 +168,7 @@ impl Session {
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
             // MEASURED (extrudemesh.htm): EdgeLoop.
             Kind::ExtrudeMesh => vec!["EdgeLoop".into()],
+            Kind::UnweldVertex => vec![format!("ModifyNormals={}", yn(self.modify_normals))],
             Kind::ExtractConnectedMeshFaces => self.connected.options(),
             // The angle only: selecting deletes nothing.
             Kind::SelConnectedMeshFaces => self.connected.options().into_iter().take(1).collect(),
@@ -282,6 +295,21 @@ impl App {
                 ),
             };
         }
+        if kind == Kind::UnweldVertex {
+            let Some(hit) = self.mesh_vertex_at(x, y) else {
+                return quiet();
+            };
+            let s = self.mesh_session();
+            match s.vertices.iter().position(|v| *v == hit) {
+                Some(k) => {
+                    s.vertices.remove(k);
+                }
+                None => s.vertices.push(hit),
+            }
+            let n = s.vertices.len();
+            let word = if n == 1 { "vertex" } else { "vertices" };
+            return self.curve_tool_say(format!("{n} {word} picked"), false);
+        }
         if kind == Kind::CollapseMeshVertex {
             return match self.mesh_vertex_at(x, y) {
                 Some((id, k)) => self.collapse_mesh_vertex(id, k),
@@ -373,6 +401,7 @@ impl App {
             Kind::CollapseMeshFace => "CollapseMeshFace",
             Kind::MergeFaces => "MergeFaces",
             Kind::UnweldEdge => "UnweldEdge",
+            Kind::UnweldVertex => "UnweldVertex",
             Kind::WeldEdge => "WeldEdge",
             Kind::ExtrudeMesh => "ExtrudeMesh",
             _ => "SwapMeshEdge",
@@ -437,6 +466,10 @@ impl App {
                 let edges = s.edges.clone();
                 self.unweld_picked_edges(&edges)
             }
+            Kind::UnweldVertex if !s.vertices.is_empty() => {
+                let (picks, normals) = (s.vertices.clone(), s.modify_normals);
+                self.unweld_picked_vertices(&picks, normals)
+            }
             Kind::WeldEdge if !s.edges.is_empty() => {
                 let edges = s.edges.clone();
                 self.weld_picked_edges(&edges)
@@ -480,6 +513,15 @@ impl App {
                     false,
                 )
             }
+            "ModifyNormals" if s.kind == Kind::UnweldVertex => match yes(value, s.modify_normals) {
+                Some(b) => {
+                    s.modify_normals = b;
+                    self.mesh_ask()
+                }
+                None => {
+                    self.curve_tool_say(format!("{name}: ModifyNormals must be Yes or No"), false)
+                }
+            },
             "JoinMesh" => match yes(value, s.join) {
                 Some(b) => {
                     s.join = b;

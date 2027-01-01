@@ -167,6 +167,7 @@ edit +Circle1;AreaCentroid
 edit +Line1 Line2;Intersect
 edit +Circle1;Hatch;
 edit +Circle1;Hatch; >> +*;HatchScale;2
+edit +Circle1;Hatch; >> +*;HatchBase;1,1,0
 edit Text;1,1,0;abc >> +*;ScaleTextHeight;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc
@@ -180,6 +181,7 @@ edit DimRadius;@-5.5,-3,0;-4,-2,0
 edit DimDiameter;@-5.5,-3,0;-4,-2,0
 edit +Circle1;DimArea;-7,-3,0
 edit +Circle1;DimCurveLength;-7,-3,0;-8,-8,0;
+exact +Box1;DimVolume;Type=Text;-7,-3,0
 edit +MeshBox1;RebuildMeshNormals
 edit +MeshBox1;RebuildMesh
 view +MeshBox1;RemovePerFaceColors
@@ -568,6 +570,7 @@ edit +Curve1 Point1;ApplyCrv;#Sheet1
 edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
 edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
 edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;
+edit ContinueInterpCrv;#Curve1;-9,5,0;-8,6,0;
 edit Polyline;40,0,0;41,0,0;42,0,0; >> MoveCrv;#*;41.4,0,0;41.4,2,0
 edit Match;#Curve1;#Arc1
 edit OrientCrvToEdge;#Curve1;@1.5,10.05,0;1,10,0;2,10,0;
@@ -634,6 +637,7 @@ edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByEdgeLength;EdgeLength=0.5;
 edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByAspectRatio;
 edit +MeshBox1;Unweld;
 edit Import $DIR/pair.obj >> UnweldEdge;@0.5,0.5,0;
+edit Import $DIR/pair.obj >> UnweldVertex;@0,0,0;
 edit Import $DIR/seam.obj >> WeldEdge;@0.5,0.5,0;
 edit +MeshBox1;OffsetMesh;0.5;
 edit +MeshBox1;OffsetMesh;Solid=Yes;BothSides=Yes;DeleteInput=Yes;
