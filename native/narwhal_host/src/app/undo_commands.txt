@@ -84,6 +84,7 @@ edit +Line1 Box1;ScalePositions;0,0,0;2
 edit +Line1;ScaleByPlane;0,0,0;2;3;1
 edit +Line1;Shear;0,0,0;1,0,0;30
 edit +Point1;Flow;@-7,-9,0;@-5,-7,0
+edit Point;1.5,11.5,1 >> +*;FlowAlongSrf;#Sheet1;#Pipe1
 edit +Line1 Line2 Curve1;Align;Bottom;0,0,0
 edit +Line1;RemapCPlane;Front
 edit +Point1;Cut

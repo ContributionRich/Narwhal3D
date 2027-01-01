@@ -102,6 +102,7 @@ pub mod fillet_to_rail;
 pub mod fit;
 pub mod fit_crv;
 pub mod fit_patch;
+pub mod flow_surface;
 pub mod gridsnap;
 pub mod ground_shadow;
 pub mod gumball_extrude;

@@ -77,7 +77,7 @@ mod soft_edit_crv;
 mod end_bulge;
 // Bend (#1437): a child module, so it shares this module's running-tool state.
 #[path = "bend.rs"]
-mod bend;
+pub(in crate::app) mod bend;
 // OffsetMultiple (#1532): the same.
 #[path = "offset_multiple.rs"]
 mod offset_multiple;
@@ -334,6 +334,7 @@ pub(super) enum Kind {
     Connect,
     Smash,
     Flow,
+    FlowAlongSrf,
     Reparameterize,
     MakeUniformUV,
     MeshPlane,
@@ -487,6 +488,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Connect", Kind::Connect),
     ("Smash", Kind::Smash),
     ("Flow", Kind::Flow),
+    ("FlowAlongSrf", Kind::FlowAlongSrf),
     ("Reparameterize", Kind::Reparameterize),
     ("MakeUniformUV", Kind::MakeUniformUV),
     ("MeshPlane", Kind::MeshPlane),
@@ -1561,6 +1563,7 @@ impl Kind {
             | Kind::ArrayCrv
             | Kind::ArrayCrvOnSrf
             | Kind::Flow
+            | Kind::FlowAlongSrf
             | Kind::Reparameterize
             | Kind::MakeUniformUV
             | Kind::ScalePositions
@@ -1679,6 +1682,7 @@ impl Kind {
                 | Kind::ArrayCrv
                 | Kind::ArrayCrvOnSrf
                 | Kind::Flow
+                | Kind::FlowAlongSrf
                 | Kind::Reparameterize
                 | Kind::MakeUniformUV
                 | Kind::ScalePositions

@@ -191,6 +191,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Fin", "Sweep curves lying on a surface along its normal or tangent to a height, exactly."),
     ("RebuildCrvNonUniform", "Rebuild curves with knots where they bend most, within a tolerance or up to a point count (an approximation)."),
     ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
+    ("FlowAlongSrf", "Carry objects from a base surface to a target surface, each picked near the matching corner."),
     ("Flow", "Carry objects from a base curve to a target curve, exactly (straight curves or Rigid)."),
     ("FoldFace", "Fold a planar face of a solid about an axis through two points: the face splits into A and B, each turned by its angle (Symmetrical: one angle); its neighbours follow, exactly."),
     ("Flip", "Reverse the direction of curves, or the normal direction of open surfaces."),

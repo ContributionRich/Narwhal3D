@@ -3072,6 +3072,17 @@ impl Document {
         Ok(ffi::mesh_move_vertices(&self.geometry_archive(id)?, points)?.into())
     }
 
+    /// [`Self::mesh_archive_with_vertices`] with the face and vertex normals recomputed, for
+    /// vertices that did not move alike. Additive (narwhal_host FlowAlongSrf, #94).
+    pub fn mesh_archive_deformed(&self, id: Id, points: &[[f64; 3]]) -> Result<Arc<[u8]>> {
+        let moved = ffi::mesh_move_vertices(&self.geometry_archive(id)?, points)?;
+        let b = ffi::mesh_rebuild_normals(&moved)?;
+        Ok(match b.split_first() {
+            Some((1, rest)) => rest.into(),
+            _ => moved.into(),
+        })
+    }
+
     /// The exact archive of a mesh object with its face and vertex normals recomputed from
     /// its faces, or `None` when the stored vertex normals agree already. Additive
     /// (narwhal_host RebuildMeshNormals).
