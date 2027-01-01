@@ -3,11 +3,11 @@
 //! transactions (one Undo record), save, reopen.
 mod common;
 use common::{require_opennurbs, Scratch};
-use narwhal_host_document::testing::{records, write_linetype_fixture, write_structures_fixture};
 use narwhal_host_document::testing::{
     dim_style_in_words, records, write_linetype_fixture, write_structures_fixture,
     write_styles_fixture,
 };
+use narwhal_host_document::{
     Document, Id, MAX_PREVIEW_SIDE, SOURCE_OBJECT, UNITS_INCHES, UNITS_MILLIMETERS,
 };
 use std::path::PathBuf;

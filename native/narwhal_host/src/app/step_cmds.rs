@@ -4,8 +4,8 @@
 //! RevolvedHole (#1640, `revolved_hole`), FilletSrfToRail (#1639, `fillet_to_rail`),
 //! FilletSrfCrv (#1695, `fillet_srf_crv`), ExtrudeSrfToBoundary (#1842, `srf_to_boundary`) and
 //! FitCurveToSurface (#1887, `fit_crv_to_srf`): stepped commands run by the host inside
-
 //! `shape_cmds` (its `Stage::Step`); the exact geometry is `step_geom`. Every run that
+//! changes the document is ONE Undo record.
 //!
 //! OURS (flagged): ArraySrf's source X is the CPlane X made perpendicular to the up
 //! direction; Bounce's Reflections start at 10 and ArrowLength at 0; ContinueCurve and
