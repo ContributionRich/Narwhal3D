@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Flow:** curves and untrimmed surfaces now deform along a curved base or target curve (Rigid=No), refitted as smooth NURBS within the model tolerance and reporting the largest deviation measured; a result that cannot be fitted is refused by name. Solids along a curved curve still need Rigid=Yes.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

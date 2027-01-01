@@ -284,7 +284,7 @@ pub fn placements(
 
 /// [`placements`]' frames: the start frame (origin `base` or the curve start) and the
 /// absolute frame at each station.
-fn frames(
+pub(crate) fn frames(
     curve: &Nurbs<'_>,
     lengths: &[f64],
     reversed: bool,
