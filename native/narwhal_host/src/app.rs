@@ -57,9 +57,11 @@ mod gumball_menu;
 mod gumball_object_frame;
 mod hatch_regions;
 mod input;
+// SelControlPointRegion (#1935).
 mod one_view;
 mod paraboloid;
 mod planar_bool;
+mod sel_cp_region;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -202,12 +204,14 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 mod make2d;
+// PointCloudContour (#1930).
 #[cfg(test)]
 mod menu_reach_tests;
 #[cfg(test)]
 mod open_display_tests;
 #[cfg(test)]
 mod open_save_tests;
+mod pc_contour;
 #[cfg(test)]
 mod pick_latency;
 #[cfg(test)]
@@ -1234,6 +1238,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "PrintDisplay",
     "SelNakedMeshEdgePt",
     "SelConnectedMeshFaces",
+    // SelMeshPart, SelControlPointRegion (#1931, #1935).
+    "SelMeshPart",
+    "SelControlPointRegion",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1245,6 +1252,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MoveCrv",
     "ExtractSrf",
     "Contour",
+    // PointCloudContour (#1930): `pc_contour`.
+    "PointCloudContour",
     "Section",
     "MergeEdge",
     "JoinEdge",
@@ -1547,6 +1556,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "EndBulge",
     "Bend",
     "Ribbon",
+    // RibbonOffset (#1910): `ribbon`.
+    "RibbonOffset",
     "DevLoft",
     "Taper",
     "OffsetMultiple",
@@ -1795,6 +1806,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "printdisplay",
     "selnakedmeshedgept",
     "selconnectedmeshfaces",
+    "selmeshpart",
+    "selcontrolpointregion",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1845,6 +1858,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "planarunion",
     "extractsrf",
     "contour",
+    "pointcloudcontour",
     "section",
     "mergeedge",
     // JoinEdge (#1545): `join_edge`.
@@ -2198,6 +2212,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "softeditcrv",
     "endbulge",
     "ribbon",
+    "ribbonoffset",
     "devloft",
     "getdocumentusertext",
     "setcurrentannotationstyle",

@@ -51,6 +51,8 @@ pub(super) const MAX_PLANES: i64 = 1000;
 pub(super) enum Kind {
     ExtractSrf,
     Contour,
+    // PointCloudContour (#1930): `pc_contour`.
+    PointCloudContour,
     Section,
     MergeEdge,
     JoinEdge,
@@ -87,6 +89,7 @@ pub(super) enum Kind {
 const NAMES: &[(&str, Kind)] = &[
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
+    ("PointCloudContour", Kind::PointCloudContour),
     ("Section", Kind::Section),
     ("MergeEdge", Kind::MergeEdge),
     ("JoinEdge", Kind::JoinEdge),
@@ -332,7 +335,10 @@ pub(super) struct Running {
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both).
     pub(super) direction: u32,
     /// Contour: Range -- only the planes from the base point to the direction point.
-    range: bool,
+    pub(super) range: bool,
+    /// PointCloudContour: MaxDistanceToPlane and MinDistanceBetweenPoints.
+    pub(super) slab: f64,
+    pub(super) min_gap: f64,
     /// Inset: Depth (its distance is `limit`).
     pub(super) depth: f64,
 }
@@ -487,6 +493,9 @@ impl App {
             all_coplanar: false,
             direction: 0,
             range: false,
+            // OURS defaults (the help gives none).
+            slab: super::pc_contour::DEFAULT_SLAB,
+            min_gap: 0.0,
             depth: 0.0,
         };
         match kind {
@@ -540,7 +549,7 @@ impl App {
             }
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
-            Kind::Contour | Kind::Section => {
+            Kind::Contour | Kind::Section | Kind::PointCloudContour => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
                     r.set = ids;
@@ -612,9 +621,13 @@ impl App {
             Step::Objects if r.kind == Kind::Section => {
                 "Select objects for section creation. Press Enter when done:".into()
             }
+            Step::Objects if r.kind == Kind::PointCloudContour => {
+                "Select points or point clouds for contours. Press Enter when done:".into()
+            }
             Step::Objects | Step::Tolerance => {
                 "Select objects for contours. Press Enter when done:".into()
             }
+            Step::Base if r.kind == Kind::PointCloudContour => super::pc_contour::base_prompt(r),
             Step::Base => format!(
                 "Base point for contours ( {}  Range={} ):",
                 section_opts_text(r.sec, CONTOUR_GROUP),
@@ -873,6 +886,14 @@ impl App {
             .as_ref()
             .is_some_and(|r| r.range)
             .then(|| dot(sub(d, b), n));
+        if let Some(r) = self
+            .exc
+            .as_ref()
+            .filter(|r| r.kind == Kind::PointCloudContour)
+        {
+            let (slab, gap) = (r.slab, r.min_gap);
+            return self.pc_contour_run(&set, b, n, dist, range, slab, gap);
+        }
         self.contour_run(&set, b, n, dist, range, opts)
     }
 
@@ -996,6 +1017,13 @@ impl App {
                 };
                 self.sync();
                 quiet()
+            }
+            Step::Base
+                if r.kind == Kind::PointCloudContour
+                    && typed_point(text).is_none()
+                    && !text.is_empty() =>
+            {
+                self.pc_contour_option(text)
             }
             Step::Base if typed_point(text).is_none() && !text.is_empty() => {
                 let (opt, val) = match text.split_once('=') {

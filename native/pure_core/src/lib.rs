@@ -186,6 +186,7 @@ pub mod pipe_options;
 pub mod planar_area;
 pub mod planar_union;
 pub mod plane_fit;
+pub mod point_contour;
 pub mod pointdisplay;
 pub mod polycurve_breaks;
 pub mod polyline_helpers;

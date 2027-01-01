@@ -2,6 +2,10 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **New commands:** SelMeshPart selects the mesh faces connected to a picked face up to naked or unwelded edges; SelControlPointRegion selects every control point between the selected or picked limits; PointCloudContour makes planar contour polylines through points and point clouds; RibbonOffset offsets a closed curve and makes an exact ruled surface between the curve and its offset.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

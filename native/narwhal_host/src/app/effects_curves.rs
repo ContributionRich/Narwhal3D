@@ -67,7 +67,7 @@ impl Made {
     }
 }
 
-fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
+pub(super) fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
     let shown = Geometry::Curve(c.clone());
     let archive = crate::authority::encode(&shown)?;
     Ok(Made { shown, archive })

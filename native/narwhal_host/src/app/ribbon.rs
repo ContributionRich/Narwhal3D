@@ -13,7 +13,7 @@ use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::offset_corners::{
     CORNER_CHAMFER, CORNER_ROUND, CORNER_SHARP, CORNER_SMOOTH,
 };
-use narwhal_pure_core::ribbon::{ribbon, Request, Ribbon};
+use narwhal_pure_core::ribbon::{ribbon, ribbon_closed, Request, Ribbon};
 
 const CORNERS: [(&str, u32); 4] = [
     ("Sharp", CORNER_SHARP),
@@ -67,6 +67,47 @@ fn above_zero(option: &str, value: Option<String>) -> Result<f64, String> {
 }
 
 impl Session {
+    /// RibbonOffset (#1910): MEASURED help options "Offset distance" (positive only), "Blend
+    /// radius", the offset curve kept, rebuilt or refitted, and the surface method None /
+    /// Sweep 2 / Mixed Sweep2 / NetworkSrf, Align cross sections. OURS (flagged): the
+    /// implemented subset is Distance, BlendRadius=0 (sharp corners) and SurfaceType=Ruled
+    /// (the ruled surface the help says the extra curves come from); every other choice is
+    /// refused by name. OutputLayer is Ribbon's.
+    pub(super) fn offset_options(&self) -> Vec<String> {
+        let layer = if self.input_layer { "Input" } else { "Current" };
+        vec![
+            format!("Distance={}", py_format_g(self.distance)),
+            "BlendRadius=0".to_string(),
+            "SurfaceType=Ruled".to_string(),
+            format!("OutputLayer={layer}"),
+        ]
+    }
+
+    pub(super) fn set_offset(&mut self, option: &str, value: Option<String>) -> Result<(), String> {
+        let v = value.clone().unwrap_or_default();
+        match option {
+            "Distance" | "OutputLayer" => self.set(option, value),
+            "BlendRadius" => match v.parse::<f64>() {
+                Ok(0.0) => Ok(()),
+                Ok(x) if x > 0.0 => Err("a blend radius above 0 is not implemented yet; \
+                                         BlendRadius=0 keeps the corners sharp"
+                    .into()),
+                _ => Err("BlendRadius needs a number, 0 or above".into()),
+            },
+            "SurfaceType" => match v.to_ascii_lowercase().as_str() {
+                "" | "ruled" => Ok(()),
+                "none" | "sweep2" | "addslash" | "mixed" | "aligncrosssections" => {
+                    Err(format!("SurfaceType={v} is not implemented yet; Ruled is"))
+                }
+                _ => Err("SurfaceType is Ruled, None or Sweep2".into()),
+            },
+            "Rebuild" | "Refit" | "Preview" | "OutputCrossSections" | "OutputCurveSegments" => {
+                Err(format!("{option} is not implemented yet"))
+            }
+            _ => Err(format!("unknown option {option}")),
+        }
+    }
+
     pub(super) fn options(&self, tolerance: f64) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
         let mut out = Vec::new();
@@ -130,10 +171,21 @@ impl App {
     /// The curve is chosen: the side is next.
     pub(super) fn ribbon_begin(&mut self, ids: &[hd::Id]) -> Changed {
         self.scene.selected.clear();
+        let offset = self
+            .crv_tool
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::RibbonOffset);
+        let cmd = if offset { "RibbonOffset" } else { "Ribbon" };
         let [id] = ids else {
-            return self.curve_tool_say("Ribbon: select one curve".into(), false);
+            return self.curve_tool_say(format!("{cmd}: select one curve"), false);
         };
         let what = match self.geometry_of(*id) {
+            Some(Geometry::Curve(c)) if offset && is_closed(&c) => {
+                self.crv_tool.as_mut().expect("running").first = Some(*id);
+                self.ask_curve_tool();
+                return quiet();
+            }
+            Some(Geometry::Curve(_)) if offset => "is open; RibbonOffset takes a closed curve",
             Some(Geometry::Curve(c)) if !is_closed(&c) => {
                 self.crv_tool.as_mut().expect("running").first = Some(*id);
                 self.ask_curve_tool();
@@ -143,7 +195,7 @@ impl App {
             _ => "is not a curve",
         };
         let name = self.label_of(*id);
-        self.curve_tool_say(format!("Ribbon: '{name}' {what}"), false)
+        self.curve_tool_say(format!("{cmd}: '{name}' {what}"), false)
     }
 
     /// A number at the side prompt.
@@ -177,6 +229,9 @@ impl App {
             tolerance: s.tolerance.unwrap_or(r.document_tolerance),
             normal: s.in_cplane.then(|| self.scene.camera().cplane[3]),
         };
+        if r.kind == Kind::RibbonOffset {
+            return ribbon_closed(&nc_of(&c), at, &request);
+        }
         ribbon(&nc_of(&c), at, &request)
     }
 
@@ -194,7 +249,10 @@ impl App {
         let made = self.ribbon_at(r, at);
         match made.and_then(|b| self.ribbon_add(b)) {
             Ok(said) => self.curve_tool_end(said, true),
-            Err(e) => self.curve_tool_say(format!("Ribbon: {e}. Nothing was created."), false),
+            Err(e) => {
+                let cmd = self.crv_tool.as_ref().map_or("Ribbon", |r| r.kind.name());
+                self.curve_tool_say(format!("{cmd}: {e}. Nothing was created."), false)
+            }
         }
     }
 
@@ -211,7 +269,8 @@ impl App {
             .iter()
             .map(|s| Ok((brep_made(&s.describe(BREP_TOLERANCE))?, layer)))
             .collect::<Result<Vec<_>, String>>()?;
-        let names = self.commit_exact_layered("Ribbon", &[], made)?;
+        let cmd = r.kind.name();
+        let names = self.commit_exact_layered(cmd, &[], made)?;
         let one = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
         let mut said = format!(
             "Created {} of {}, {} wide",
@@ -296,6 +355,103 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    /// RibbonOffset (#1910) acceptance: a circle of radius 10 offset outward by 2 is one
+    /// exact flat face whose edges are the circles of radius 10 and 12 (openNURBS reads the
+    /// closed face back as valid), ONE Undo step; a zero or negative distance is refused.
+    #[test]
+    fn ribbon_offset_of_a_circle_is_an_exact_annulus() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n10\n");
+        let c = a.scene.doc.objects[0].id_string();
+        let before = undos(&a);
+        typed(&mut a, &format!("RibbonOffset\n{c}\n"));
+        let ask = a.curve_tool_prompt().unwrap();
+        for w in [
+            "Side to offset",
+            "Distance=1",
+            "BlendRadius=0",
+            "SurfaceType=Ruled",
+        ] {
+            assert!(ask.contains(w), "{ask}");
+        }
+        for (line, answer) in [
+            ("-2", "Distance needs a number above 0"),
+            ("0", "Distance needs a number above 0"),
+            ("Distance=0", "Distance needs a number above 0"),
+            ("BlendRadius=1", "not implemented yet"),
+            (
+                "SurfaceType=Sweep2",
+                "SurfaceType=Sweep2 is not implemented yet",
+            ),
+        ] {
+            typed(&mut a, &format!("{line}\n"));
+            assert!(said(&a).contains(answer), "{line}: {}", said(&a));
+        }
+        assert_eq!(undos(&a), before);
+        typed(&mut a, "2\n20,0,0\n");
+        assert_eq!(said(&a), "Created 1 ribbon of 1 face, 2 wide");
+        let (faces, _) = brep(&a, 1);
+        assert_eq!(faces.len(), 1);
+        let s = &faces[0].surface;
+        assert!(s.rational);
+        for j in 0..2 {
+            for i in 0..s.count[0] {
+                let p = &s.cvs[4 * (2 * i + j)..];
+                assert_eq!(p[2], 0.0, "flat");
+            }
+        }
+        // Both rows lie on their circles: the edges are exact circles of 10 and 12.
+        let edges: Vec<NurbsCurve> = match &a.scene.doc.objects[1].geometry {
+            Geometry::Brep { edges, .. } => edges.clone(),
+            g => panic!("{g:?}"),
+        };
+        let mut radii: Vec<f64> = edges
+            .iter()
+            .filter(|e| e.rational)
+            .map(|e| {
+                // The circle form: points of weight 1 on the circle, of weight sqrt(1/2)
+                // at the corners of its square (radius r sqrt 2), all in z = 0.
+                let w = 0.5f64.sqrt();
+                let mut r = f64::NAN;
+                for q in e.cvs.chunks(4) {
+                    let p = [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+                    let d = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                    assert_eq!(p[2], 0.0);
+                    if (q[3] - 1.0).abs() < 1e-12 {
+                        r = d;
+                    } else {
+                        assert!((q[3] - w).abs() < 1e-12, "{q:?}");
+                        assert!((d - r * 2f64.sqrt()).abs() < 1e-9, "{q:?} {r}");
+                    }
+                }
+                r
+            })
+            .collect();
+        radii.sort_by(f64::total_cmp);
+        assert_eq!(radii.len(), 2);
+        assert!(
+            (radii[0] - 10.0).abs() < 1e-9 && (radii[1] - 12.0).abs() < 1e-9,
+            "{radii:?}"
+        );
+        assert_eq!(undos(&a), before + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// RibbonOffset takes a closed curve only.
+    #[test]
+    fn ribbon_offset_refuses_an_open_curve() {
+        let mut a = app();
+        let c = line(&mut a);
+        typed(&mut a, &format!("RibbonOffset\n{c}\n"));
+        assert!(
+            said(&a).contains("is open; RibbonOffset takes a closed curve"),
+            "{}",
+            said(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
     #[test]

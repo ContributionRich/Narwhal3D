@@ -250,6 +250,8 @@ view SelDegree;3
 view SelLinetype;Continuous
 view Import $DIR/two.obj >> +*;SelNakedMeshEdgePt
 view Import $DIR/two.obj >> SelConnectedMeshFaces;@0.5,0.5,0
+view Import $DIR/two.obj >> SelMeshPart;@0.5,0.5,0
+view +Curve1;PointsOn >> SelControlPointRegion;#Curve1;-9,0,0;-6,-1,0
 view SelControls
 view SelDim
 view SelDot
@@ -404,6 +406,7 @@ edit Spotlight;0,0,0;3;0,0,4 >> +*;SetSpotlightToView
 exact ExtractSrf;@0,-2,3;
 exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1
+edit +Point1 Point2 Point3;PointCloudContour;0,0,0;0,0,1;1
 exact SplitFace;@0,-2,3;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> Untrim;@8,-6.5,0
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
@@ -521,6 +524,7 @@ edit RevCloud;0,0,0;4,0,0;4,4,0;0,4,0;
 view Revert
 edit Line;-9,-8,1;-5,-8,1 >> DevLoft;#Line1;#*;
 edit Ribbon;#Line1;Distance=1;-7,-8,0
+edit RibbonOffset;#Circle1;Distance=1;-3,-3,0
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.5,-1.5,3;90
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3;;0.5,-2,3;2;
 view SetActiveViewport Top
