@@ -1471,18 +1471,11 @@ mod tests {
             .unwrap();
         let line_id = a.scene.doc.objects[line].id;
         let (x, y) = crate::snap::project(a.scene.camera(), [0.0, 1.0, -1.0]).unwrap();
-        eprintln!(
-            "DBG xy {x} {y} pick {:?} view {:?} cam {:?}",
-            a.pick_object(x, y),
-            a.scene.view_at(x, y),
-            (
-                a.scene.active,
-                a.scene.camera().x0,
-                a.scene.camera().y0,
-                a.scene.camera().width
-            )
-        );
         a.click(x, y);
+        // The plane itself (its edge) is picked too; it never joins its own list.
+        let (ex, ey) = crate::snap::project(a.scene.camera(), [5.0, 0.0, 0.0]).unwrap();
+        a.click(ex, ey);
+        assert_eq!(a.scene.selected.len(), 2, "both picked");
         typed(&mut a, "\n");
         let p = clip(&a).participation;
         assert_eq!(

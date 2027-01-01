@@ -232,6 +232,11 @@ fn a_clipping_plane_clips_pictures() {
         kept_right as f64 <= 0.02 * right as f64,
         "+x clipped: {kept_right}/{right}"
     );
+    // A view the plane does not clip shows the whole picture (the plane is still one of
+    // the document's clipping slots there, masked off for that view).
+    let (_, _, b2, _) = drawn(&plain, &g, 2);
+    let (_, _, a2, _) = drawn(&clipped, &g, 2);
+    assert_eq!(b2, a2, "Front's picture is not clipped");
 }
 
 /// Rendered uses the document's lights: a light straight down onto the square lights it
