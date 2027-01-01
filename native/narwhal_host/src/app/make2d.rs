@@ -12,6 +12,16 @@
 //! - a line that lies on another one is drawn once, the visible one before the hidden one;
 //! - outlines of free-form surfaces and of a torus are fitted by OCCT, and the report says so;
 //! - perspective views, meshes, curves and other objects say "not implemented yet".
+//!
+//! MEASURED (help `Make2D`, Projection): "Third angle projection: Creates four views with US
+//! (third angle) layout, using world-coordinate orthographic projections ... from World Top,
+//! World Front and World Right views"; "First angle projection" the same with World Left, in
+//! the European layout. `Layout=ThirdAngle` / `Layout=FirstAngle` (OURS: the value names):
+//! Front at the world origin, Top above it (third angle) or below it (first angle), Right
+//! (third) or Left (first) to its right; the fourth view is the active view when it is a
+//! parallel one, beside the side view and level with Top -- a perspective fourth view is
+//! left out and the report says "not implemented yet". OURS: the views stand apart by a
+//! fifth of the largest drawing's size. Each move is a translation: every line stays exact.
 use super::exactcmds::{quiet, Kind, Running};
 use super::facecmds::FaceEditMade;
 use super::{App, Changed};
@@ -31,6 +41,8 @@ pub(super) struct Session {
     tangent: bool,
     own_layer: bool,
     cplane: bool,
+    /// Four views: `Some(first_angle)`.
+    four: Option<bool>,
 }
 
 impl Default for Session {
@@ -40,6 +52,7 @@ impl Default for Session {
             tangent: false,
             own_layer: true,
             cplane: false,
+            four: None,
         }
     }
 }
@@ -52,8 +65,17 @@ impl Session {
             yn(self.hidden),
             yn(self.tangent),
             yn(self.own_layer),
-            if self.cplane { "CPlane" } else { "CurrentView" }
+            self.layout()
         )
+    }
+
+    fn layout(&self) -> &'static str {
+        match (self.four, self.cplane) {
+            (Some(true), _) => "FirstAngle",
+            (Some(false), _) => "ThirdAngle",
+            (None, true) => "CPlane",
+            (None, false) => "CurrentView",
+        }
     }
 
     fn set(&mut self, text: &str) -> Result<(), String> {
@@ -63,12 +85,14 @@ impl Session {
         };
         let is = |name: &str| option.eq_ignore_ascii_case(name);
         if is("Layout") {
-            self.cplane = match value.as_deref() {
-                None => !self.cplane,
-                Some("cplane") => true,
-                Some("currentview") => false,
-                Some(_) => return Err("Layout is CurrentView or CPlane".into()),
+            const ALL: [&str; 4] = ["CurrentView", "CPlane", "ThirdAngle", "FirstAngle"];
+            let at = match value.as_deref() {
+                None => (ALL.iter().position(|n| *n == self.layout()).unwrap_or(0) + 1) % 4,
+                Some(v) => (ALL.iter().position(|n| n.eq_ignore_ascii_case(v)))
+                    .ok_or("Layout is CurrentView, CPlane, ThirdAngle or FirstAngle")?,
             };
+            self.cplane = at == 1;
+            self.four = (at >= 2).then_some(at == 3);
             return Ok(());
         }
         let flag = if is("ShowHiddenLines") {
@@ -243,19 +267,143 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// The whole exact work (the worker's in a live session).
+/// The world views of a four-view layout (toward the eye, right, up).
+const TOP: [P3; 3] = [[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]];
+const FRONT: [P3; 3] = [[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]];
+const RIGHT: [P3; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+const LEFT: [P3; 3] = [[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]];
+
+/// What is drawn from.
+#[derive(Clone, Copy)]
+enum Plan {
+    One(View),
+    /// First angle?, and the fourth view (`None`: a perspective one, left out).
+    Four(bool, Option<View>),
+}
+
+/// The drawing's extent [min x, min y, max x, max y], from its control points.
+fn extent(d: &Drawing) -> Option<[f64; 4]> {
+    let mut b: Option<[f64; 4]> = None;
+    for c in d.visible.iter().chain(&d.hidden) {
+        for p in points(c) {
+            let e = b.get_or_insert([p[0], p[1], p[0], p[1]]);
+            *e = [
+                e[0].min(p[0]),
+                e[1].min(p[1]),
+                e[2].max(p[0]),
+                e[3].max(p[1]),
+            ];
+        }
+    }
+    b
+}
+
+/// Moves a drawing in its plane (exact: the homogeneous points shift with their weights).
+fn moved(mut d: Drawing, by: [f64; 2]) -> Drawing {
+    for c in d.visible.iter_mut().chain(d.hidden.iter_mut()) {
+        for h in c.cvs.chunks_exact_mut(4) {
+            h[0] += by[0] * h[3];
+            h[1] += by[1] * h[3];
+        }
+    }
+    d
+}
+
+/// The four views, placed: Front at the origin, Top above (third angle) or below (first
+/// angle), the side view to the right, the fourth view beside it level with Top.
+fn four_views(views: [Drawing; 4], first: bool) -> Drawing {
+    let boxes: Vec<Option<[f64; 4]>> = views.iter().map(extent).collect();
+    let size = (boxes.iter().flatten())
+        .map(|b| (b[2] - b[0]).max(b[3] - b[1]))
+        .fold(0.0, f64::max);
+    let gap = size / 5.0;
+    let front = boxes[1].unwrap_or([0.0; 4]);
+    let right = |b: [f64; 4]| front[2] + gap - b[0];
+    let above = |b: [f64; 4]| match first {
+        false => front[3] + gap - b[1],
+        true => front[1] - gap - b[3],
+    };
+    let [top, front_d, side, fourth] = views;
+    let mut shifts = [[0.0; 2]; 4];
+    if let Some(b) = boxes[0] {
+        shifts[0] = [0.0, above(b)];
+    }
+    if let Some(b) = boxes[2] {
+        shifts[2] = [right(b), 0.0];
+    }
+    if let Some(b) = boxes[3] {
+        let side_w = boxes[2].map_or(0.0, |s| s[2] - s[0]);
+        shifts[3] = [front[2] + 2.0 * gap + side_w - b[0], above(b)];
+    }
+    let mut out = Drawing {
+        visible: Vec::new(),
+        hidden: Vec::new(),
+        fitted: 0,
+    };
+    for (d, by) in [top, front_d, side, fourth].into_iter().zip(shifts) {
+        let d = moved(d, by);
+        out.visible.extend(d.visible);
+        out.hidden.extend(d.hidden);
+        out.fitted += d.fitted;
+    }
+    out
+}
+
 fn made(
     inputs: Vec<hd::ShapeInput>,
-    view: View,
+    plan: Plan,
     s: Session,
     touch: f64,
-    left_out: Vec<String>,
+    mut left_out: Vec<String>,
 ) -> Result<FaceEditMade, String> {
     let err = |e: hd::Error| e.message().to_string();
     let shapes = (inputs.into_iter())
         .map(hd::ShapeInput::shape)
         .collect::<Result<Vec<Arc<[u8]>>, _>>()
         .map_err(err)?;
-    let json = hd::Document::view_lines(&shapes, view.axes).map_err(err)?;
+    let d = match plan {
+        Plan::One(view) => view_drawing(&shapes, view, s, touch)?,
+        Plan::Four(first, fourth) => {
+            let world = |axes| View {
+                origin: [0.0; 3],
+                axes,
+            };
+            let side = if first { LEFT } else { RIGHT };
+            let empty = || Drawing {
+                visible: Vec::new(),
+                hidden: Vec::new(),
+                fitted: 0,
+            };
+            let last = match fourth {
+                Some(v) => view_drawing(&shapes, v, s, touch)?,
+                None => {
+                    left_out.push("the fourth view (perspective: not implemented yet)".into());
+                    empty()
+                }
+            };
+            four_views(
+                [
+                    view_drawing(&shapes, world(TOP), s, touch)?,
+                    view_drawing(&shapes, world(FRONT), s, touch)?,
+                    view_drawing(&shapes, world(side), s, touch)?,
+                    last,
+                ],
+                first,
+            )
+        }
+    };
+    report(d, s, left_out)
+}
+
+/// One view's drawing, its origin at the drawing's.
+fn view_drawing(
+    shapes: &[Arc<[u8]>],
+    view: View,
+    s: Session,
+    touch: f64,
+) -> Result<Drawing, String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let json = hd::Document::view_lines(shapes, view.axes).map_err(err)?;
     let value: serde_json::Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
     let lines = (super::print_out::edge_records(&value).into_iter())
         .map(|(index, c)| {
@@ -270,7 +418,10 @@ fn made(
         .collect();
     let [_, right, up] = view.axes;
     let shift = [dot(view.origin, right), dot(view.origin, up)];
-    let d = drawing(lines, s, shift, touch);
+    Ok(drawing(lines, s, shift, touch))
+}
+
+fn report(d: Drawing, s: Session, left_out: Vec<String>) -> Result<FaceEditMade, String> {
     let tail = if left_out.is_empty() {
         String::new()
     } else {
@@ -379,9 +530,10 @@ impl App {
 
     fn make2d_run(&mut self, ids: &[hd::Id]) -> Changed {
         let s = self.exc.as_ref().expect("running").make2d;
-        let view = match self.make2d_view(s.cplane) {
-            Ok(v) => v,
-            Err(e) => return self.exc_say(format!("Make2D: {e}")),
+        let plan = match (s.four, self.make2d_view(s.cplane)) {
+            (Some(first), v) => Plan::Four(first, v.ok()),
+            (None, Ok(v)) => Plan::One(v),
+            (None, Err(e)) => return self.exc_say(format!("Make2D: {e}")),
         };
         let touch = 1e-3 * self.model_tolerance();
         let Some(a) = self.history.authority.as_ref() else {
@@ -411,7 +563,7 @@ impl App {
             let e = format!("Make2D: nothing to draw: {}", left_out.join(", "));
             return self.exc_end(e, false);
         }
-        self.face_edit_spawn(Kind::Make2D, move || made(inputs, view, s, touch, left_out))
+        self.face_edit_spawn(Kind::Make2D, move || made(inputs, plan, s, touch, left_out))
     }
 }
 
@@ -498,8 +650,20 @@ mod tests {
         assert!(!s.cplane);
         assert_eq!(
             s.set("Layout=4").unwrap_err(),
-            "Layout is CurrentView or CPlane"
+            "Layout is CurrentView, CPlane, ThirdAngle or FirstAngle"
         );
+        for (t, want) in [
+            ("Layout", "CPlane"),
+            ("Layout", "ThirdAngle"),
+            ("Layout", "FirstAngle"),
+            ("Layout", "CurrentView"),
+            ("Layout=thirdangle", "ThirdAngle"),
+            ("Layout=CPlane", "CPlane"),
+        ] {
+            s.set(t).unwrap();
+            assert_eq!(s.layout(), want, "{t}");
+        }
+        s.set("Layout=CurrentView").unwrap();
         let e = s.set("ShowHiddenLines=2").unwrap_err();
         assert_eq!(e, "ShowHiddenLines must be Yes or No");
         assert_eq!(s.set("Scale=2").unwrap_err(), "unknown option Scale=2");
@@ -651,6 +815,54 @@ mod exact_tests {
         assert_eq!(last(&a), "Make2D: 4 visible lines");
         let b = bounds(&on(&a, VISIBLE));
         assert!(near(b, [-2., -3., 0., 8., 1., 0.]), "{b:?}");
+    }
+
+    /// MEASURED Third / First angle projection: World Top, Front and Right (Left), in the US
+    /// or European layout; a perspective fourth view is left out by name.
+    #[test]
+    fn make2d_four_view_layouts() {
+        let b10x6x4 = r#"{"kind":"box","dx":10,"dy":6,"dz":4}"#;
+        let within = |cs: &[NurbsCurve], r: [f64; 4]| {
+            cs.iter()
+                .filter(|c| {
+                    let b = bounds(std::slice::from_ref(c));
+                    b[0] >= r[0] - 1e-9
+                        && b[1] >= r[1] - 1e-9
+                        && b[3] <= r[2] + 1e-9
+                        && b[4] <= r[3] + 1e-9
+                })
+                .count()
+        };
+        for (layout, top, side) in [
+            ("ThirdAngle", [0., 6., 10., 12.], [12., 0., 18., 4.]),
+            ("FirstAngle", [0., -8., 10., -2.], [12., 0., 18., 4.]),
+        ] {
+            let (mut a, ids) = with(&[b10x6x4]);
+            view(&mut a, "Perspective");
+            select(&mut a, ids[0]);
+            let undos = doc(&a).undo_count();
+            typed(&mut a, &format!("Make2D\nLayout={layout}\n\n"));
+            assert_eq!(
+                last(&a),
+                "Make2D: 12 visible lines; left out: the fourth view (perspective: not implemented yet)",
+                "{layout}"
+            );
+            assert_eq!(doc(&a).undo_count(), undos + 1);
+            let c = on(&a, VISIBLE);
+            assert_eq!(within(&c, [0., 0., 10., 4.]), 4, "{layout}: front");
+            assert_eq!(within(&c, top), 4, "{layout}: top");
+            assert_eq!(within(&c, side), 4, "{layout}: side");
+            assert!(c
+                .iter()
+                .all(|l| l.order == 2 && bounds(std::slice::from_ref(l))[2] == 0.0));
+        }
+        // A parallel active view is the fourth: beside the side view, level with Top.
+        let (mut a, ids) = with(&[b10x6x4]);
+        view(&mut a, "Top");
+        select(&mut a, ids[0]);
+        typed(&mut a, "Make2D\nLayout=ThirdAngle\n\n");
+        assert_eq!(last(&a), "Make2D: 16 visible lines");
+        assert_eq!(within(&on(&a, VISIBLE), [20., 6., 30., 12.]), 4);
     }
 
     #[test]

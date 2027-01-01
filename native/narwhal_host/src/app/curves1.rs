@@ -182,9 +182,6 @@ mod scale_text_height;
 mod chamfer_corners;
 #[path = "split_kink.rs"]
 mod split_kink;
-// TCone (#1829): the same.
-#[path = "tcone.rs"]
-mod tcone;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
@@ -237,7 +234,6 @@ pub(super) enum Kind {
     SplitKink,
     EqualizeKnots,
     ChamferCorners,
-    TCone,
     RemoveControlPoint,
     ExtractSubCrv,
     DeleteSubCrv,
@@ -380,7 +376,6 @@ const NAMES: &[(&str, Kind)] = &[
     ("SplitKink", Kind::SplitKink),
     ("EqualizeKnots", Kind::EqualizeKnots),
     ("ChamferCorners", Kind::ChamferCorners),
-    ("TCone", Kind::TCone),
     ("RemoveControlPoint", Kind::RemoveControlPoint),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
@@ -646,8 +641,6 @@ pub(super) struct Running {
     split_kink: split_kink::Session,
     /// ChamferCorners' distances and step.
     chamfer: chamfer_corners::Session,
-    /// TCone's options and answers.
-    tcone: tcone::Session,
     symmetry: super::symmetry::Session,
     extend_srf: super::extend_srf::Session,
     /// ExtractMeshEdges' options.
@@ -1186,7 +1179,6 @@ impl Kind {
             Kind::DivideAlongCreases => r.divide_creases.options(),
             Kind::SplitKink => r.split_kink.options(),
             Kind::ChamferCorners => r.chamfer.options(),
-            Kind::TCone => r.tcone.options(),
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             Kind::PointGrid => r.point_grid.options(),
             k if k.is_region() => r.select_region.options(k),
@@ -1340,7 +1332,6 @@ impl Kind {
             Kind::SplitKink => "Select curves to split at kinks:",
             Kind::EqualizeKnots => "Select curves to equalize knots:",
             Kind::ChamferCorners => r.chamfer.prompt(!r.set.is_empty()),
-            Kind::TCone => r.tcone.prompt(),
             // NEW (OURS prompts, #1291).
             Kind::RemoveControlPoint if r.first.is_some() => {
                 "Control point to remove. Press Enter when done:"
@@ -1667,7 +1658,6 @@ impl Kind {
                 | Kind::SelBox
                 | Kind::PointGrid
                 | Kind::SelVolumeSphere
-                | Kind::TCone
         ) || self.is_region()
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
@@ -1796,7 +1786,6 @@ impl App {
             hatch_scaling: false,
             split_kink: Default::default(),
             chamfer: Default::default(),
-            tcone: Default::default(),
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
@@ -1874,7 +1863,7 @@ impl App {
             Kind::MoveUVN => return Some(self.move_uvn_begin(r)),
             Kind::LayerBook => {
                 self.crv_tool = Some(r);
-                return Some(self.layer_book_turn("First"));
+                return Some(self.layer_book_turn("Resume"));
             }
             Kind::DeleteFaces => {
                 self.crv_tool = Some(r);
@@ -2519,7 +2508,6 @@ impl App {
             }
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
             Kind::PointGrid => self.point_grid_point(q),
-            Kind::TCone => self.tcone_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
@@ -2976,9 +2964,6 @@ impl App {
         if kind == Kind::PointGrid {
             return self.point_grid_input(&text);
         }
-        if kind == Kind::TCone && !text.contains('=') {
-            return self.tcone_input(&text);
-        }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
         }
@@ -3231,13 +3216,6 @@ impl App {
             }
             (Kind::SplitKink, _) => {
                 if let Err(e) = r.split_kink.set(opt, value) {
-                    return self.curve_tool_say(e, false);
-                }
-                self.ask_curve_tool();
-                quiet()
-            }
-            (Kind::TCone, _) => {
-                if let Err(e) = r.tcone.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

@@ -1,13 +1,23 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
-//! LayerBook (#1546): pages through the layers that have objects, one at a time.
+//! LayerBook (#1546): pages through the layers, one at a time.
 //!
 //! A page is only a filter on what is displayed (`Authority::page`). The layers of the
 //! document are never touched, so there is no Undo step, the document is not modified, and
 //! a save or an autosave while the command runs writes the layers as they are.
 //!
+//! MEASURED (help `LayerBook`): "Layer numbers are counted from 1, and from top to bottom"
+//! -- every layer of the Layers panel is a page; a typed number jumps to that layer, a
+//! negative one counts from the last (-1 the last; below -(total) the first); "If a number
+//! points to a header layer, the layer next to it is selected instead" (a header layer's
+//! name ends in `>` and the slide show skips it). `Stop` "Quits the LayerBook at the
+//! current layer. Run the LayerBook command again to continue": the page stays shown, and
+//! the next LayerBook starts on it. `Advanced` (InitialViews, PrepareToSave, Print) is
+//! listed and refused as not implemented yet; addition layers (`+`) page as any layer.
+//!
 //! OURS: a page shows its layer also when that layer or a parent is off; objects hidden by
-//! themselves stay hidden. The pages are counted anew at every turn, so an edit from
-//! elsewhere (the AI link) is followed. While text is typed the arrow keys move in it.
+//! themselves stay hidden. A number above the total goes to the last layer and 0 to the
+//! first. The pages are counted anew at every turn, so an edit from elsewhere (the AI
+//! link) is followed. While text is typed the arrow keys move in it.
 use super::*;
 use narwhal_ui_core::routing::Key;
 
@@ -16,32 +26,56 @@ const NAME: &str = "LayerBook";
 pub(super) const PROMPT: &str = "Page through the layers. Press Enter when done:";
 
 pub(super) fn options() -> Vec<String> {
-    ["Next", "Previous", "First", "Last"]
+    ["Next", "Previous", "First", "Last", "Stop", "Advanced"]
         .map(String::from)
         .into()
 }
 
-/// The layers that have objects, in the order of the Layers panel.
-fn pages(doc: &hd::Document) -> Vec<hd::Id> {
-    let used: std::collections::HashSet<hd::Id> = doc
-        .objects()
-        .filter(|o| o.attributes.mode != hd::MODE_BLOCK_MEMBER)
-        .map(|o| o.attributes.layer)
-        .collect();
+/// Every layer, in the order of the Layers panel, with whether it is a header layer.
+fn pages(doc: &hd::Document) -> Vec<(hd::Id, bool)> {
     crate::authority::layer_tree(doc)
         .into_iter()
-        .map(|(k, _)| doc.layers()[k].id)
-        .filter(|id| used.contains(id))
+        .map(|(k, _)| &doc.layers()[k])
+        .map(|l| (l.id, l.name.trim_end().ends_with('>')))
         .collect()
 }
 
-/// The page `option` leads to from page `at` of `n`; `None`: the page shown is gone.
-fn turned(option: &str, at: Option<usize>, n: usize) -> usize {
-    match (option, at) {
-        ("Next", Some(k)) => (k + 1) % n,
-        ("Previous", Some(k)) => (k + n - 1) % n,
-        ("Last", _) | ("Previous", None) => n - 1,
-        _ => 0,
+/// The first page that is not a header layer from `start`, stepping by `dir` and wrapping.
+fn seek(header: &[bool], start: usize, dir: isize) -> Option<usize> {
+    let n = header.len() as isize;
+    (0..n)
+        .map(|i| (start as isize + dir * i).rem_euclid(n) as usize)
+        .find(|&k| !header[k])
+}
+
+/// A turn: an option or a typed layer number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Turn<'a> {
+    Option(&'a str),
+    Number(i64),
+}
+
+/// The page a turn leads to from page `at`; `None` at `at`: the page shown is gone (or the
+/// command starts). `None`: every layer is a header layer.
+fn turned(turn: Turn, at: Option<usize>, header: &[bool]) -> Option<usize> {
+    let n = header.len();
+    if n == 0 {
+        return None;
+    }
+    match (turn, at) {
+        (Turn::Number(k), _) => {
+            let start = match k {
+                k if k > 0 => (k as usize - 1).min(n - 1),
+                k if k < 0 && k.unsigned_abs() as usize <= n => n - k.unsigned_abs() as usize,
+                _ => 0,
+            };
+            seek(header, start, 1)
+        }
+        (Turn::Option("Next"), Some(k)) => seek(header, k + 1, 1),
+        (Turn::Option("Previous"), Some(k)) => seek(header, k + n - 1, -1),
+        (Turn::Option("Resume"), Some(k)) => Some(k),
+        (Turn::Option("Last" | "Previous"), _) => seek(header, n - 1, -1),
+        _ => seek(header, 0, 1),
     }
 }
 
@@ -68,17 +102,24 @@ impl App {
 
     /// Turns to a page and reports it. Without a page to show the command ends.
     pub(super) fn layer_book_turn(&mut self, option: &str) -> Changed {
+        self.layer_book_go(Turn::Option(option))
+    }
+
+    fn layer_book_go(&mut self, turn: Turn) -> Changed {
         let Some(a) = self.history.authority.as_ref() else {
             return self.curve_tool_end(format!("{NAME}: no document"), false);
         };
-        let pages = pages(&a.doc);
-        if pages.is_empty() {
+        if a.doc.objects().next().is_none() {
             return self.curve_tool_end(format!("{NAME}: the document has no objects"), false);
         }
-        let at = pages.iter().position(|p| Some(*p) == a.page);
-        let k = turned(option, at, pages.len());
-        let name = a.doc.layer_full_path(pages[k]).unwrap_or_default();
-        if let Err(e) = self.layer_book_show(Some(pages[k])) {
+        let pages = pages(&a.doc);
+        let header: Vec<bool> = pages.iter().map(|p| p.1).collect();
+        let at = pages.iter().position(|p| Some(p.0) == a.page);
+        let Some(k) = turned(turn, at, &header) else {
+            return self.curve_tool_end(format!("{NAME}: every layer is a header layer"), false);
+        };
+        let name = a.doc.layer_full_path(pages[k].0).unwrap_or_default();
+        if let Err(e) = self.layer_book_show(Some(pages[k].0)) {
             return self.curve_tool_end(format!("{NAME}: {e}"), false);
         }
         let hidden = match self.scene.doc.objects.is_empty() {
@@ -111,10 +152,25 @@ impl App {
         if text.is_empty() {
             return self.curve_tool_end(format!("{NAME}: the layers are shown as before"), false);
         }
+        if let Ok(k) = text.trim().parse::<i64>() {
+            return self.layer_book_go(Turn::Number(k));
+        }
         match match_option(text, &options()) {
+            Some((o, None)) if o == "Stop" => {
+                // The page stays shown; the next LayerBook continues from it.
+                self.crv_tool = None;
+                let msg = format!("{NAME}: stopped on this layer; run LayerBook again to continue");
+                self.hud.cmd.message(msg);
+                self.sync();
+                quiet()
+            }
+            Some((o, None)) if o == "Advanced" => self.curve_tool_say(
+                format!("{NAME}: Advanced (InitialViews, PrepareToSave, Print) is not implemented yet"),
+                false,
+            ),
             Some((o, None)) => self.layer_book_turn(&o),
             _ => self.curve_tool_say(
-                format!("{NAME}: type Next, Previous, First or Last, or press Enter"),
+                format!("{NAME}: type a layer number, Next, Previous, First, Last or Stop, or press Enter"),
                 false,
             ),
         }
@@ -214,35 +270,91 @@ mod tests {
         a.scene.rebuild();
     }
 
-    /// Acceptance 1: A, C, D and A again; the empty layers have no page.
+    /// MEASURED "Layer numbers are counted from 1, and from top to bottom": every layer
+    /// is a page (Default, A, B, C, C::D), empty ones too; typed numbers jump, negative ones
+    /// count from the last, beyond -(total) the first.
     #[test]
-    fn layer_book_visits_the_layers_with_objects() {
+    fn layer_book_visits_every_layer_and_takes_numbers() {
         let mut a = book();
         typed(&mut a, "LayerBook\n");
-        assert_eq!(last(&a), "LayerBook: layer \"A\", 1 of 3");
+        assert_eq!(
+            last(&a),
+            "LayerBook: layer \"Default\", 1 of 5; none of its objects can be shown"
+        );
         assert_eq!(
             a.prompt(),
-            "Page through the layers. Press Enter when done ( Next  Previous  First  Last ):"
+            "Page through the layers. Press Enter when done ( Next  Previous  First  Last  Stop  Advanced ):"
         );
-        assert_eq!((on(&a), a.scene.doc.objects.len()), (vec!["A".into()], 2));
+        assert!(on(&a).is_empty());
         for (say, name, k) in [
-            ("Next", "C", 2),
-            ("n", "C::D", 3),
-            ("Next", "A", 1),
-            ("Previous", "C::D", 3),
-            ("Previous", "C", 2),
-            ("Last", "C::D", 3),
-            ("First", "A", 1),
+            ("Next", "A", 2),
+            ("n", "B", 3),
+            ("Next", "C", 4),
+            ("Next", "C::D", 5),
+            ("Next", "Default", 1),
+            ("Previous", "C::D", 5),
+            ("First", "Default", 1),
+            ("Last", "C::D", 5),
+            ("2", "A", 2),
+            ("-1", "C::D", 5),
+            ("-2", "C", 4),
+            ("-5", "Default", 1),
+            ("-9", "Default", 1),
+            ("9", "C::D", 5),
+            ("0", "Default", 1),
         ] {
             typed(&mut a, &format!("{say}\n"));
-            assert_eq!(last(&a), format!("LayerBook: layer \"{name}\", {k} of 3"));
-            assert_eq!(on(&a), [name.rsplit("::").next().unwrap()], "{say}");
+            let want = format!("LayerBook: layer \"{name}\", {k} of 5");
+            assert!(last(&a).starts_with(&want), "{say}: {}", last(&a));
+            let leaf = name.rsplit("::").next().unwrap();
+            let shown: Vec<String> = match leaf {
+                "Default" | "B" => vec![],
+                _ => vec![leaf.into()],
+            };
+            assert_eq!(on(&a), shown, "{say}");
         }
-        for bad in ["5", "Next=2"] {
-            typed(&mut a, &format!("{bad}\n"));
-            assert!(last(&a).contains("type Next, Previous"), "{}", last(&a));
-        }
+        typed(&mut a, "Next=2\n");
+        assert!(last(&a).contains("type a layer number"), "{}", last(&a));
+        typed(&mut a, "Advanced\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert!(a.crv_tool.is_some());
         typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 4);
+    }
+
+    /// MEASURED: "If a number points to a header layer, the layer next to it is selected
+    /// instead", and the slide show skips header layers.
+    #[test]
+    fn layer_book_skips_header_layers() {
+        let mut a = book();
+        let auth = a.history.authority.as_mut().unwrap();
+        let mut b = auth.doc.layer(hd::Id([2; 16])).unwrap().clone();
+        b.name = "B>".into();
+        auth.step("Layers", |t| t.set_layer(b)).unwrap();
+        a.refresh_display().unwrap();
+        typed(&mut a, "LayerBook\n3\n");
+        assert_eq!(last(&a), "LayerBook: layer \"C\", 4 of 5");
+        typed(&mut a, "2\nNext\n");
+        assert_eq!(last(&a), "LayerBook: layer \"C\", 4 of 5");
+        typed(&mut a, "Previous\n");
+        assert_eq!(last(&a), "LayerBook: layer \"A\", 2 of 5");
+        typed(&mut a, "\n");
+    }
+
+    /// MEASURED "Stop: Quits the LayerBook at the current layer. Run the LayerBook command
+    /// again to continue."
+    #[test]
+    fn layer_book_stop_keeps_the_page_and_continues() {
+        let mut a = book();
+        typed(&mut a, "LayerBook\n2\nStop\n");
+        assert!(a.crv_tool.is_none());
+        assert!(last(&a).contains("stopped"), "{}", last(&a));
+        assert_eq!(on(&a), ["A"]);
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        typed(&mut a, "LayerBook\n");
+        assert_eq!(last(&a), "LayerBook: layer \"A\", 2 of 5");
+        typed(&mut a, "Next\n\n");
         assert!(a.crv_tool.is_none());
         assert_eq!(a.scene.doc.objects.len(), 4);
     }
@@ -254,9 +366,9 @@ mod tests {
         typed(&mut a, "LayerBook\n");
         let c = a.key(Key::Right, 0, "");
         assert!(c.redraw && c.upload);
-        assert_eq!(on(&a), ["C"]);
-        a.key(Key::Left, 0, "");
         assert_eq!(on(&a), ["A"]);
+        a.key(Key::Left, 0, "");
+        assert!(on(&a).is_empty());
         a.key(Key::Left, 0, "");
         assert_eq!(on(&a), ["D"]);
         typed(&mut a, "La");
@@ -291,7 +403,7 @@ mod tests {
             );
             assert!(!before.3);
             assert_eq!(on(&a), ["A"]);
-            typed(&mut a, "LayerBook\nNext\n");
+            typed(&mut a, "LayerBook\n4\n");
             assert_eq!(on(&a), ["C"]);
             typed(&mut a, "Next\n");
             assert_eq!(on(&a), ["D"]);
@@ -353,6 +465,8 @@ mod tests {
         a.scene.selected = vec![1, 2];
         a.points_on = ids.clone();
         a.sel_points = vec![(ids[0], 1), (ids[3], 0)];
+        // A page left by Stop: LayerBook starts on it (layer A).
+        a.history.authority.as_mut().unwrap().page = Some(hd::Id([1; 16]));
         typed(&mut a, "LayerBook\n");
         assert_eq!(a.scene.selected_ids(), [ids[1]]);
         assert_eq!(a.sel_points, [(ids[0], 1)]);
@@ -394,7 +508,7 @@ mod tests {
     #[test]
     fn layer_book_follows_edits_from_elsewhere() {
         let mut a = book();
-        typed(&mut a, "LayerBook\nNext\n");
+        typed(&mut a, "LayerBook\n4\n");
         let c = doc(&a).object_ids()[2];
         let to = |a: &mut App, layer: u8| {
             let auth = a.history.authority.as_mut().unwrap();
@@ -404,14 +518,18 @@ mod tests {
             a.refresh_display().unwrap();
         };
         assert_eq!(a.scene.doc.objects[0].id, c.0);
-        // C's only object goes to B: the page is empty, and Next starts over with A.
+        // C's only object goes to B: the page is empty; to A: A's page shows it.
         to(&mut a, 2);
         assert!(a.scene.doc.objects.is_empty());
-        typed(&mut a, "Next\n");
-        assert_eq!(last(&a), "LayerBook: layer \"A\", 1 of 3");
         to(&mut a, 1);
+        typed(&mut a, "2\n");
         assert_eq!(a.scene.doc.objects.len(), 3);
-        typed(&mut a, "Previous\n");
-        assert_eq!(last(&a), "LayerBook: layer \"C::D\", 2 of 2");
+        // A layer deleted from elsewhere: the pages are counted anew.
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.step("Layers", |t| t.delete_layer(hd::Id([2; 16])))
+            .unwrap();
+        a.refresh_display().unwrap();
+        typed(&mut a, "Last\n");
+        assert_eq!(last(&a), "LayerBook: layer \"C::D\", 4 of 4");
     }
 }
