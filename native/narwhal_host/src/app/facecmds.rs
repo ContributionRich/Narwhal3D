@@ -55,7 +55,7 @@ pub(super) struct FaceIn {
 pub(super) struct FaceEditMade {
     pub(super) replace: Vec<(hd::Id, hd::PreparedObject)>,
     delete: Vec<hd::Id>,
-    add: Vec<(hd::Id, hd::PreparedObject)>,
+    pub(super) add: Vec<(hd::Id, hd::PreparedObject)>,
     curves: Vec<(hd::Id, Arc<[u8]>)>,
     /// Make2D: its curves, each with the path of its layer.
     drawing: Vec<(&'static str, Arc<[u8]>)>,

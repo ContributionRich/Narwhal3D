@@ -1019,6 +1019,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/connect_srf.inc");
     println!("cargo:rerun-if-changed=cpp/solid_edit.inc");
     println!("cargo:rerun-if-changed=cpp/inside_solid.inc");
+    println!("cargo:rerun-if-changed=cpp/push_pull.inc");
     println!("cargo:rerun-if-changed=cpp/part_transform.inc");
     println!("cargo:rerun-if-changed=cpp/face_points.inc");
     println!("cargo:rerun-if-changed=cpp/surface_split.inc");

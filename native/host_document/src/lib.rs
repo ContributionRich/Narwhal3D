@@ -2168,6 +2168,17 @@ impl Document {
         occt::solid_edit(bytes, op, index, params, extra, format)
     }
 
+    /// PushPull's exact work (a WORKER runs it): see `occt::push_pull`. Give the result its
+    /// document form with [`Self::prepare_master_object`] and no recipe.
+    pub fn faces_pushed(
+        bytes: &[u8],
+        faces: &[u32],
+        distance: f64,
+        format: u32,
+    ) -> Result<Vec<u8>> {
+        occt::push_pull(bytes, faces, distance, format)
+    }
+
     /// The number of distinct edges of an exact BinTools shape (OCCT topology).
     pub fn edge_count(bytes: &[u8]) -> Result<usize> {
         Ok(occt::edge_face_counts(bytes)?.len())

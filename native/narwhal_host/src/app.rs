@@ -215,6 +215,7 @@ mod pick_latency;
 #[cfg(test)]
 mod popup_fit_tests;
 mod props;
+mod push_pull;
 mod rail_revolve;
 mod rebuild_edges;
 mod report;
@@ -1263,6 +1264,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MergeAllEdges",
     "ExtractPipedCurve",
     "ConnectSrf",
+    // PushPull (#1721): `push_pull`.
+    "PushPull",
     // RebuildEdges (#1557): `rebuild_edges`.
     "RebuildEdges",
     "DupFaceBorder",
@@ -1886,6 +1889,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "mergealledges",
     "extractpipedcurve",
     "connectsrf",
+    // PushPull: `push_pull`.
+    "pushpull",
     // RebuildEdges (#1557): `rebuild_edges`.
     "rebuildedges",
     "dupfaceborder",

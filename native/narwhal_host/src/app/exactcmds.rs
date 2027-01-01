@@ -82,6 +82,7 @@ pub(super) enum Kind {
     SolidRepair,
     ReplaceEdge,
     ModelBasePoint,
+    PushPull,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -123,6 +124,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("SolidRepair", Kind::SolidRepair),
     ("ReplaceEdge", Kind::ReplaceEdge),
     ("ModelBasePoint", Kind::ModelBasePoint),
+    // PushPull (#1721): `push_pull`.
+    ("PushPull", Kind::PushPull),
 ];
 
 impl Kind {
@@ -214,6 +217,8 @@ pub(super) enum Step {
     ReplaceCurve(hd::Id, u32),
     /// ModelBasePoint: the point.
     BasePoint,
+    /// PushPull: how far.
+    Push,
 }
 
 /// Section's output options (MEASURED help: AssignProperties ByCurrentLayer /
@@ -336,6 +341,8 @@ pub(super) struct Running {
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
     /// SelectCurve, 1 ReplaceWithLine, 2 ExtendSideEdges). RefitTrim: Degree (0 Default).
     pub(super) direction: u32,
+    /// PushPull: DeleteInput.
+    pub(super) delete_input: bool,
     /// Contour: Range -- only the planes from the base point to the direction point.
     range: bool,
     /// Inset: Depth (its distance is `limit`).
@@ -494,6 +501,7 @@ impl App {
             explode: true,
             all_coplanar: false,
             direction: 0,
+            delete_input: true,
             range: false,
             depth: 0.0,
             first_point: None,
@@ -547,6 +555,8 @@ impl App {
             Kind::Inset | Kind::SolidRepair | Kind::ReplaceEdge | Kind::ModelBasePoint => {
                 return Some(self.solid_edits_start(r))
             }
+            // NEW (#1721): preselected faces are picked already.
+            Kind::PushPull => return Some(self.push_pull_start(r)),
             // NEW (#1545): preselected edges answer the picks.
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
             Kind::Contour | Kind::Section => {
@@ -570,6 +580,8 @@ impl App {
         }
         Some(match r.step {
             Step::Faces if r.kind.is_face_edit() => self.face_edit_prompt(r),
+            Step::Faces if r.kind == Kind::PushPull => super::push_pull::FACES_PROMPT.into(),
+            Step::Push => super::push_pull::distance_prompt(r),
             Step::SplitPoint(..) => self.split_face_point_prompt(r),
             Step::Faces if r.kind.is_poly_edit() => self.poly_edits_prompt(r),
             Step::FoldAxisStart(..)
@@ -649,7 +661,7 @@ impl App {
             | Step::SecStart
             | Step::SecEnd(_)
             | Step::BasePoint => Some(StepKind::Point),
-            Step::Distance(..) => Some(StepKind::Distance),
+            Step::Distance(..) | Step::Push => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
             Step::Faces
             | Step::Edges
@@ -813,6 +825,7 @@ impl App {
             | Step::FoldAngleB(..) => self.poly_edits_click(x, y),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
             Step::Volume => self.sel_volume_object_click(x, y),
+            Step::Push => self.push_pull_click(x, y),
             // Typed only.
             Step::Tolerance => quiet(),
             Step::Objects => {
@@ -933,6 +946,8 @@ impl App {
             | Step::FoldAxisEnd(..)
             | Step::FoldAngleA(..)
             | Step::FoldAngleB(..) => self.poly_edits_input(text),
+            Step::Faces if r.kind == Kind::PushPull => self.push_pull_faces_input(text),
+            Step::Push => self.push_pull_input(text),
             Step::SplitPoint(..) => self.split_face_input(text),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_input(text),
             Step::Volume => self.sel_volume_object_input(text),

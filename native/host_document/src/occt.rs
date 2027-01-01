@@ -298,6 +298,17 @@ mod sys {
             out: *mut u8,
             reason: *mut i32,
         ) -> i32;
+        pub fn narwhal_geometry_core_push_pull_v1(
+            input: *const u8,
+            length: usize,
+            faces: *const u32,
+            count: usize,
+            distance: f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            reason: *mut i32,
+        ) -> i64;
         pub fn narwhal_geometry_core_edge_borders_v1(
             input: *const u8,
             length: usize,
@@ -1258,6 +1269,53 @@ pub fn inside_solid(
 }
 #[cfg(not(has_geometry_core))]
 pub fn inside_solid(_: &[u8], _: &[InsidePart], _: f64) -> Result<Vec<Option<bool>>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// PushPull (OURS): the planar `faces` (0-based) of one closed solid offset by `distance`
+/// along their outward normals, the faces around them extended or trimmed on their own
+/// surfaces. Refusals name their reason. Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn push_pull(bytes: &[u8], faces: &[u32], distance: f64, format: u32) -> Result<Vec<u8>> {
+    count_measure();
+    let mut reason = 0i32;
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_push_pull_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            faces.as_ptr(),
+            faces.len(),
+            distance,
+            format,
+            out,
+            capacity,
+            &mut reason,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match reason {
+            1 => "it is not a closed polysurface",
+            2 => "it has no such face",
+            3 => "not implemented yet: only planar faces can be pushed or pulled so far",
+            4 => "not implemented yet: a face around the picked one is curved or slanted in a way that cannot be extended exactly so far (planes, and surfaces that run straight along the push, can)",
+            5 => "an edge of the face would shrink to nothing at that distance",
+            6 => "the face would run into, or right through, another part of the solid",
+            _ => "the result would not be one closed solid",
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn push_pull(_: &[u8], _: &[u32], _: f64, _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 
