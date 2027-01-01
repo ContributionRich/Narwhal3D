@@ -25,7 +25,7 @@ use narwhal_pure_core::nearest::Nurbs;
 
 const CMD: &str = "ApplyCrv";
 
-fn curve_net(c: &NurbsCurve) -> Net {
+pub(super) fn curve_net(c: &NurbsCurve) -> Net {
     Net {
         order: [c.order, 1],
         count: [c.cvs.len() / 4, 1],

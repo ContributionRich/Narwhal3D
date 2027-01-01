@@ -93,6 +93,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **Fix:** messages from openNURBS (audit, named views, failed reads and writes) no longer come out as random characters now and then.
 
+## Unreleased
+
+- **FitCurveToSurface:** adjusts curves so that they lie on a surface (trimmed or not) within Tolerance, degree kept, and reports the largest measured deviation. Deformation=Free pulls a curve to the nearest points of the surface (control points are added where it needs them), Deformation=Rigid only moves and turns it. A curve that cannot meet the tolerance or reaches past the border of the surface is named and nothing changes. Under Curve > Modify.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

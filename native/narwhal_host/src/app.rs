@@ -51,6 +51,7 @@ mod extend_srf;
 mod extract;
 mod file_dialogs;
 mod file_entry;
+mod fit_crv_to_srf;
 mod gizmo_input;
 mod gradient_view;
 mod grips;
@@ -1248,6 +1249,8 @@ fn normalize_command_prefix(line: &str) -> String {
 pub const HOST_RUN_COMMANDS: &[&str] = &[
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "ApplyCrv",
+    // FitCurveToSurface (#1887): `step_cmds`, `fit_crv_to_srf`.
+    "FitCurveToSurface",
     // Draw order (#1660-#1664): `draw_order`.
     "BringToFront",
     "SendToBack",
@@ -1890,6 +1893,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "setobjectdisplaymode",
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "applycrv",
+    // FitCurveToSurface (#1887): `step_cmds`, `fit_crv_to_srf`.
+    "fitcurvetosurface",
     // Selection commands (#1686-#1693).
     "selleader",
     "seldimlinear",

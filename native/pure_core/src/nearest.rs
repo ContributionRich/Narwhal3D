@@ -1324,7 +1324,7 @@ pub(crate) fn finite_surface_result(r: &ClosestSurface) -> bool {
 }
 
 /// Seed parameters along one surface axis, matching `nearest._seed_axis`.
-fn surface_seed_axis(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+pub(crate) fn surface_seed_axis(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
     let mut bp = Vec::with_capacity(knots.len() + 2);
     bp.push(canonical_zero(lo));
     bp.push(canonical_zero(hi));
