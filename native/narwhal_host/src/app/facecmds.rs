@@ -78,15 +78,6 @@ impl FaceEditMade {
         }
     }
 
-    /// `p` added beside the object `from` (on its layer), which stays (FoldFace Copy=Yes).
-    pub(super) fn added(from: hd::Id, p: hd::PreparedObject, report: String) -> Self {
-        Self {
-            add: vec![(from, p)],
-            report,
-            ..Self::default()
-        }
-    }
-
     /// Objects replaced in place, plus curves added beside them (ConnectSrf,
     /// ExtractPipedCurve).
     pub(super) fn made(

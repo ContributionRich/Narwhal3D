@@ -355,6 +355,25 @@ extern "C" uint8_t* nhd_point_cloud_parts(const uint8_t* bytes, size_t n, size_t
     return r;
 }
 
+// A mesh's vertices as point cloud parts (the nhd_point_cloud_parts layout): every
+// vertex exactly (double precision when the mesh has it), with its vertex colours and
+// vertex normals when the mesh stores one per vertex (PointCloud from a mesh).
+extern "C" uint8_t* nhd_mesh_point_parts(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "a mesh");
+        const int count = m->VertexCount();
+        const bool c = m->m_C.Count() == count && count > 0, nn = m->HasVertexNormals();
+        Out o;
+        o.u32(static_cast<uint32_t>(count)); o.u8(c ? 1 : 0); o.u8(nn ? 1 : 0);
+        for (int i = 0; i < count; ++i) { const ON_3dPoint p = m->Vertex(i); o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+        if (c) for (int i = 0; i < count; ++i) { o.u8(m->m_C[i].Red()); o.u8(m->m_C[i].Green()); o.u8(m->m_C[i].Blue()); }
+        if (nn) for (int i = 0; i < count; ++i) { const ON_3dVector v(m->m_N[i]); o.f64(v.x); o.f64(v.y); o.f64(v.z); }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 extern "C" uint8_t* nhd_build_box(const double* corners24, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {

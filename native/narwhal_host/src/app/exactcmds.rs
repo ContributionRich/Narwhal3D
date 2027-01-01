@@ -195,10 +195,12 @@ pub(super) enum Step {
     SecEnd(P3),
     /// SplitFace: the point on the picked face (object, 0-based face) its isocurves pass.
     SplitPoint(hd::Id, u32),
-    /// FoldFace: the axis edge of the picked face (object, 0-based face), then the angle
-    /// (object, face, 0-based edge).
-    FoldEdge(hd::Id, u32),
-    FoldAngle(hd::Id, u32, u32),
+    /// FoldFace (object, 0-based face): the axis start, its end, the angle of face A, then
+    /// (unless Symmetrical) the angle of face B.
+    FoldAxisStart(hd::Id, u32),
+    FoldAxisEnd(hd::Id, u32, P3),
+    FoldAngleA(hd::Id, u32, P3, P3),
+    FoldAngleB(hd::Id, u32, P3, P3, f64),
     /// CutVolume: the closed object, then the cutting box.
     CutObject,
     CutBox(hd::Id),
@@ -320,6 +322,8 @@ pub(super) struct Running {
     /// Section: AssignProperties, Output and GroupObjectsBySectionPlane.
     sec: SectionOpts,
     pub(super) copy: bool,
+    /// FoldFace: both faces at the same angle (MEASURED option Symmetrical).
+    pub(super) symmetrical: bool,
     pub(super) output_input: bool,
     /// UntrimAll: also keep the removed trims as curves.
     pub(super) keep_trims: bool,
@@ -482,6 +486,7 @@ impl App {
             extend: true,
             sec: SectionOpts::default(),
             copy: false,
+            symmetrical: false,
             output_input: true,
             keep_trims: false,
             limit: 0.0,
@@ -566,10 +571,11 @@ impl App {
         Some(match r.step {
             Step::Faces if r.kind.is_face_edit() => self.face_edit_prompt(r),
             Step::SplitPoint(..) => self.split_face_point_prompt(r),
-            Step::Faces | Step::FoldEdge(..) | Step::FoldAngle(..) if r.kind.is_poly_edit() => {
-                self.poly_edits_prompt(r)
-            }
-            Step::FoldEdge(..) | Step::FoldAngle(..) => String::new(),
+            Step::Faces if r.kind.is_poly_edit() => self.poly_edits_prompt(r),
+            Step::FoldAxisStart(..)
+            | Step::FoldAxisEnd(..)
+            | Step::FoldAngleA(..)
+            | Step::FoldAngleB(..) => self.poly_edits_prompt(r),
             Step::CutObject => "Select a closed surface or polysurface ( InfinitePlane ):".into(),
             Step::CutBox(_) => "Select cutting box:".into(),
             // `solid_edits` answers its own steps above.
@@ -652,8 +658,10 @@ impl App {
             | Step::CutBox(_)
             | Step::Tolerance
             | Step::InsetDistance(..)
-            | Step::FoldEdge(..)
-            | Step::FoldAngle(..)
+            | Step::FoldAxisStart(..)
+            | Step::FoldAxisEnd(..)
+            | Step::FoldAngleA(..)
+            | Step::FoldAngleB(..)
             | Step::ReplaceCurve(..)
             | Step::Volume => None,
         }
@@ -799,7 +807,10 @@ impl App {
                 }
             }
             Step::SplitPoint(..) => self.split_face_click(x, y),
-            Step::FoldEdge(..) | Step::FoldAngle(..) => self.poly_edits_click(x, y),
+            Step::FoldAxisStart(..)
+            | Step::FoldAxisEnd(..)
+            | Step::FoldAngleA(..)
+            | Step::FoldAngleB(..) => self.poly_edits_click(x, y),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_click(x, y),
             Step::Volume => self.sel_volume_object_click(x, y),
             // Typed only.
@@ -917,10 +928,11 @@ impl App {
                 ))
             }
             Step::Faces if r.kind.is_face_edit() => self.face_edit_input(text),
-            Step::Faces | Step::FoldEdge(..) | Step::FoldAngle(..) if r.kind.is_poly_edit() => {
-                self.poly_edits_input(text)
-            }
-            Step::FoldEdge(..) | Step::FoldAngle(..) => quiet(),
+            Step::Faces if r.kind.is_poly_edit() => self.poly_edits_input(text),
+            Step::FoldAxisStart(..)
+            | Step::FoldAxisEnd(..)
+            | Step::FoldAngleA(..)
+            | Step::FoldAngleB(..) => self.poly_edits_input(text),
             Step::SplitPoint(..) => self.split_face_input(text),
             Step::CutObject | Step::CutBox(_) => self.cut_volume_input(text),
             Step::Volume => self.sel_volume_object_input(text),

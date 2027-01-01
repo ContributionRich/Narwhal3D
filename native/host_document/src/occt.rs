@@ -1005,6 +1005,8 @@ pub fn polyhedron_edit(
             10 => "that edge is not an edge of the face".into(),
             11 => "the turned face does not meet the planes of its neighbours at one point".into(),
             12 => "a face would turn inside out".into(),
+            13 => "the folding axis must lie on the face and cross it".into(),
+            14 => "not implemented yet: folding a face with holes".into(),
             _ => "the result would not be a valid shape".into(),
         }));
     }
