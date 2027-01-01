@@ -429,6 +429,11 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     for e in &args.events {
         replay(&mut app, std::slice::from_ref(e));
+        // Sync between scripted events, as the window loop's frames do, so a
+        // click sees the exact display a frame would show (edge picking
+        // against a just-created solid otherwise always misses).
+        app.sync();
+        app.scene.rebuild();
         overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     }
     // A scripted ViewCaptureToFile is written now (the headless frame's GPU).
