@@ -1393,6 +1393,7 @@ impl Kind {
                 format!("Symmetrical={}", yn(r.symmetrical)),
             ],
             // MEASURED commands/curvature.htm: the one option MarkCurvature.
+            Kind::SrfSeam => r.srf.as_ref().map(|s| s.options()).unwrap_or_default(),
             Kind::CurvatureCircle => vec![format!("MarkCurvature={}", yn(r.mark))],
             Kind::Radius | Kind::Diameter => vec![
                 "SelectCurve".into(),
@@ -3932,6 +3933,10 @@ impl App {
                 }
                 self.ask_curve_tool();
                 quiet()
+            }
+            (Kind::SrfSeam, _) if r.srf.is_some() => {
+                let opt = opt.to_string();
+                self.srf_seam_option(&opt)
             }
             (Kind::RemoveKnot, "Undo") => self.remove_knot_undo(),
             (Kind::RemoveKnot, "Toggle") => {

@@ -5452,6 +5452,7 @@ impl App {
         tool_wires.extend(self.curv_graph.wires.iter().cloned());
         tool_wires.extend(self.edge_continuity_wires());
         tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
+        tool_wires.extend(self.b2_preview_wires());
         for line in tool_wires {
             for cam in &cams {
                 for w in line.windows(2) {

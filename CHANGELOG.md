@@ -4,6 +4,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **SrfSeam:** new options U, V and Both choose which seam moves; on a torus, U or V now moves only that seam. A direction the surface is not closed in is refused by name.
+- **Boolean2Objects:** the result shown is now previewed as the edges of its exact Boolean while you cycle through the results; nothing changes until you accept.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.
