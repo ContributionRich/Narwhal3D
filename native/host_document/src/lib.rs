@@ -91,7 +91,7 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
 }
 pub use history::{PreparedInsert, Record, Transaction};
 pub use occt::measures_on_this_thread;
-pub use occt::{JoinedEdges, RebuiltEdges};
+pub use occt::{JoinedEdges, MicroEdges, RebuiltEdges};
 /// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
 /// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own
 /// reader glue) must call it through this, never through a second lock. Not reentrant:
@@ -2191,6 +2191,17 @@ impl Document {
         samples: u32,
     ) -> Result<Vec<f64>> {
         occt::edge_continuity(parts, a, b, shared, samples)
+    }
+
+    /// RemoveAllNakedMicroEdges' exact work, which needs no document (a WORKER runs it): the
+    /// master `bytes` without its naked edges shorter than `tolerance`. Give a result its
+    /// document form with [`Self::prepare_master_object`] and no recipe.
+    pub fn naked_micro_edges_removed(
+        bytes: &[u8],
+        tolerance: f64,
+        format: u32,
+    ) -> Result<MicroEdges> {
+        occt::remove_naked_micro_edges(bytes, tolerance, format)
     }
 
     /// JoinEdge's exact work, which needs no document (a WORKER runs it): naked edge `a` of

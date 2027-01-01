@@ -57,6 +57,7 @@ pub(super) enum Kind {
     MergeEdge,
     JoinEdge,
     RebuildEdges,
+    RemoveAllNakedMicroEdges,
     DupFaceBorder,
     UntrimAll,
     UntrimHoles,
@@ -96,6 +97,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("MergeEdge", Kind::MergeEdge),
     ("JoinEdge", Kind::JoinEdge),
     ("RebuildEdges", Kind::RebuildEdges),
+    // RemoveAllNakedMicroEdges (#1913): `micro_edges`.
+    ("RemoveAllNakedMicroEdges", Kind::RemoveAllNakedMicroEdges),
     ("DupFaceBorder", Kind::DupFaceBorder),
     ("UntrimAll", Kind::UntrimAll),
     ("UntrimHoles", Kind::UntrimHoles),
@@ -568,6 +571,8 @@ impl App {
             Kind::Make2D => return Some(self.make2d_start(r)),
             // NEW (#1557): preselected objects run at once.
             Kind::RebuildEdges => return Some(self.rebuild_edges_start(r)),
+            // NEW (#1913): preselected objects run at once.
+            Kind::RemoveAllNakedMicroEdges => return Some(self.micro_edges_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
             Kind::RemoveEdge | Kind::UnjoinEdge => return Some(self.remove_edge_start(r)),
             Kind::ConnectSrf => r.step = Step::Edges,
@@ -637,6 +642,9 @@ impl App {
             ),
             Step::Objects | Step::Tolerance if r.kind == Kind::RebuildEdges => {
                 self.rebuild_edges_prompt(r.step)
+            }
+            Step::Objects if r.kind == Kind::RemoveAllNakedMicroEdges => {
+                super::micro_edges::PROMPT.into()
             }
             Step::Edges if r.kind == Kind::UntrimBorder => format!(
                 "Select outer boundary edge to untrim ( KeepTrimObjects={} ):",
@@ -1030,6 +1038,9 @@ impl App {
             Step::Objects => {
                 if r.kind == Kind::RebuildEdges {
                     return self.rebuild_edges_input(text);
+                }
+                if r.kind == Kind::RemoveAllNakedMicroEdges {
+                    return self.micro_edges_input(text);
                 }
                 if r.kind.objects_only() {
                     return self.face_edit_input(text);
