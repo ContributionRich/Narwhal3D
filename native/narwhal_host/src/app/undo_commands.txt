@@ -148,6 +148,7 @@ edit LayerStateManager;Save;One
 edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
 edit +Point1;NamedSelections;Save;One
 edit +Line1;SetUserText;Key;Value
+edit +Line1;SetUserText;AttachTo=Object;Key;Value
 edit SetDocumentUserText;Key;Value
 edit +Circle1;Flip
 edit +Curve1;ChangeDegree;5
@@ -367,6 +368,7 @@ view Planar
 view SynchronizeViews
 view RedoView
 view GetUserText;Line1;
+view +Line1;GetUserText;AttachTo=Object;
 view GetDocumentUserText;
 view HidePt
 view ShowPt

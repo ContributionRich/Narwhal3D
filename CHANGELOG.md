@@ -26,7 +26,6 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **ShowSelected:** while it asks for objects, only the hidden objects are drawn, so they can be clicked; Esc restores the normal display.
 - **UnlockSelected:** locked objects can now be clicked at its prompt.
 - **HideSwap:** objects on layers that are turned off are no longer hidden.
-- **GetUserText:** also shows text attached with SetUserText `AttachTo=Object`.
 - **ExtrudeSrfAlongCrv:** the extrusion starts from the end of the path nearer where it was clicked.
 - **ExtractWireframe:** now also extracts the isocurves of curved surfaces as exact curves (a sphere gives its equator and a meridian as true arcs, not polylines), takes meshes (each mesh edge becomes a line) and has a `GroupOutput` option that puts the results in one new group.
 - **SrfSeam:** new options U, V and Both choose which seam moves; on a torus, U or V now moves only that seam. A direction the surface is not closed in is refused by name.
@@ -156,6 +155,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **New commands:** SelSubD, SelOpenSubD and SelClosedSubD select all, open or closed SubD objects; WalkAbout walks through the model with the arrow keys in a perspective viewport at a constant eye height.
 - **ShortPath (native host):** the shortest curve on a surface between two points: select a surface, polysurface or solid, then pick the start and the end. The path may cross a seam or a pole; one that would leave the face or cross a hole is refused. Fitted within tolerance, with the length and the largest deviation reported; an exact line on a plane. Under Curve > Derive and Extract (#91).
 - **Purge:** takes a type, so only that is purged: `Purge Groups`, `Annotation Styles`, `Bitmaps`, `Block Definitions`, `Hatch Patterns`, `Layers`, `Linetypes` or `Materials`, each as one Undo step that says how many went. Anything in use stays. `Textures` and `Environments` are refused by name, because the document has no such table. `Purge` alone works as before (#67).
+- **SetUserText and GetUserText:** text set with `AttachTo=Object` is now saved with the geometry in `.narwhal` and `.3dm` files (it was lost on reopening), and stays on the object when it is moved, copied or edited. GetUserText takes `AttachTo=Object` too, to read it (#68, #199).
 
 ## Unreleased
 

@@ -161,6 +161,8 @@ mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
+#[cfg(test)]
+mod object_text_tests;
 mod offset_on_srf;
 mod orient_cam;
 mod parts;

@@ -968,7 +968,11 @@ impl App {
                 .new_object(archive, old.attributes.layer)
                 .map_err(|e| e.message().to_string())?;
             o.id = old.id;
-            o.attributes = old.attributes;
+            o.attributes = old.attributes.clone();
+            let o = a
+                .doc
+                .with_geometry_user_text_of(o, &old)
+                .map_err(|e| e.message().to_string())?;
             swaps.push(o);
         }
         let mut adds = Vec::new();
@@ -1807,7 +1811,11 @@ impl App {
                 .new_object(nurbs(&c)?.archive, old.attributes.layer)
                 .map_err(|e| e.message().to_string())?;
             o.id = old.id;
-            o.attributes = old.attributes;
+            o.attributes = old.attributes.clone();
+            let o = a
+                .doc
+                .with_geometry_user_text_of(o, &old)
+                .map_err(|e| e.message().to_string())?;
             swaps.push(o);
         }
         let changed = swaps.len();
@@ -1858,7 +1866,11 @@ impl App {
             .new_object(archive, old.attributes.layer)
             .map_err(|e| e.message().to_string())?;
         o.id = old.id;
-        o.attributes = old.attributes;
+        o.attributes = old.attributes.clone();
+        let o = a
+            .doc
+            .with_geometry_user_text_of(o, &old)
+            .map_err(|e| e.message().to_string())?;
         let mut tx = a.doc.begin(label);
         if let Err(e) = tx.replace_object(o) {
             tx.cancel();
@@ -1922,6 +1934,10 @@ impl App {
                 } else if rename {
                     o.attributes.name = extra[k - 1].clone();
                 }
+                let o = a
+                    .doc
+                    .with_geometry_user_text_of(o, &old)
+                    .map_err(|e| e.message().to_string())?;
                 objects.push((k == 0, o));
             }
         }

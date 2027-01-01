@@ -957,16 +957,9 @@ impl App {
         if let Some(r) = refusal {
             return Ok((r, false));
         }
-        let mut o = o.expect("found");
-        o.geometry
-            .user_strings
-            .retain(|(k, _)| !hd::same_text_key(k, key));
-        if !removing {
-            o.geometry
-                .user_strings
-                .push((key.to_string(), new.to_string()));
-        }
-        a.step("SetUserText", |t| t.replace_object(o))?;
+        let id = o.expect("found").id;
+        let value = (!new.is_empty()).then_some(new);
+        a.step("SetUserText", |t| t.set_geometry_user_text(id, key, value))?;
         Ok((
             if removing {
                 format!("SetUserText: removed {} from {shown} geometry", repr(key))

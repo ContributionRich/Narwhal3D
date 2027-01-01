@@ -2163,7 +2163,7 @@ impl Document {
             self.object_from_master(Master::measure(open.into())?, source.attributes.layer, None)?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// ShrinkTrimmedSrf: object `id` with the surface of every trimmed face cut back exactly
@@ -2547,7 +2547,7 @@ impl Document {
         let mut out = self.place_prepared(p, source.attributes.layer)?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// Object `id`, a single untrimmed surface (`SrfSeam`), carrying `surface` instead,
@@ -2956,7 +2956,7 @@ impl Document {
         )?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// Control points of a trimmed surface (OURS): object `id` (one face, exact master) with
@@ -2981,7 +2981,7 @@ impl Document {
         )?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// The BinTools format this document encodes its masters at.
@@ -3480,6 +3480,30 @@ impl Document {
         };
         let mut out = object.clone();
         out.geometry = geometry_from(ffi::set_user_string(&bytes, key, value)?.into())?;
+        Ok(out)
+    }
+
+    /// `object`, whose geometry was made anew for `source` (the same object edited, or its
+    /// copy), with the user text on `source`'s geometry. Only the user's own entries: recipe,
+    /// master and identity belong to the geometry they were written for.
+    pub fn with_geometry_user_text_of(&self, object: Object, source: &Object) -> Result<Object> {
+        use narwhal_pure_core::user_text_policy::should_preserve_on_geometry_clone;
+        let texts = source.geometry.user_strings.iter();
+        let mut texts = texts
+            .filter(|(k, _)| should_preserve_on_geometry_clone(k))
+            .peekable();
+        if texts.peek().is_none() {
+            return Ok(object);
+        }
+        let mut bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        for (key, value) in texts {
+            bytes = ffi::set_user_string(&bytes, key, Some(value))?.into();
+        }
+        let mut out = object;
+        out.geometry = geometry_from(bytes)?;
         Ok(out)
     }
 
