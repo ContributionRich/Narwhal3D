@@ -21,14 +21,37 @@ pub(super) struct Session {
     points: Vec<P3>,
     /// An index into [`MODES`].
     mode: usize,
+    /// SelFence `Curve` (MEASURED "Select an existing curve as the selector"): the next
+    /// click picks the curve.
+    curve: bool,
+    /// The fence curve, which is not selected by itself.
+    exclude: Option<u32>,
+    /// SelRectangular `SelectThroughObjects=No` (MEASURED selection_commands.htm
+    /// "whether the objects or sub-objects occluded (not visible) behind others can be
+    /// selected"). OURS: Yes first, as the drag window selects.
+    not_through: bool,
 }
 
 impl Session {
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         if kind == Kind::SelFence {
-            return Vec::new();
+            // MEASURED (selection_commands.htm#SelFence): Curve.
+            return if self.points.is_empty() && !self.curve {
+                vec!["Curve".into()]
+            } else {
+                Vec::new()
+            };
         }
-        vec![format!("SelectionMode={}", MODES[self.mode])]
+        let mut o = vec![format!("SelectionMode={}", MODES[self.mode])];
+        if kind == Kind::SelRectangular {
+            let yes = if self.not_through { "No" } else { "Yes" };
+            o.push(format!("SelectThroughObjects={yes}"));
+        }
+        if kind == Kind::Lasso && !self.points.is_empty() {
+            // MEASURED (#Lasso): "Undo: Removes the last point of the lasso path."
+            o.push("Undo".into());
+        }
+        o
     }
 
     pub(super) fn prompt(&self, kind: Kind) -> &'static str {
@@ -37,6 +60,7 @@ impl Session {
             (Kind::SelRectangular, _) => "Opposite corner:",
             (Kind::SelCircular, 0) => "Center of selection circle:",
             (Kind::SelCircular, _) => "Radius:",
+            (Kind::SelFence, 0) if self.curve => "Select a curve as the fence:",
             (Kind::SelFence, 0) => "First fence point:",
             (Kind::SelFence, _) => "Next fence point. Press Enter when done:",
             (_, 0) => "First lasso point:",
@@ -96,7 +120,30 @@ impl App {
     }
 
     pub(super) fn select_region_option(&mut self, opt: &str, value: Option<String>) -> Changed {
-        let (_, s) = self.region_session();
+        let (kind, s) = self.region_session();
+        if opt == "Undo" && kind == Kind::Lasso {
+            s.points.pop();
+            self.sync();
+            return quiet();
+        }
+        if opt.eq_ignore_ascii_case("SelectThroughObjects") && kind == Kind::SelRectangular {
+            match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                None => s.not_through = !s.not_through,
+                Some("yes") => s.not_through = false,
+                Some("no") => s.not_through = true,
+                Some(_) => {
+                    let m = format!("{opt} must be Yes or No");
+                    return self.curve_tool_say(m, false);
+                }
+            }
+            self.sync();
+            return quiet();
+        }
+        if opt == "Curve" && kind == Kind::SelFence {
+            s.curve = true;
+            self.ask_curve_tool();
+            return quiet();
+        }
         match value {
             None => s.mode = (s.mode + 1) % MODES.len(),
             Some(v) => match MODES.iter().position(|m| m.eq_ignore_ascii_case(&v)) {
@@ -114,7 +161,7 @@ impl App {
     /// The region is complete (`radius`: a typed circle radius in model units).
     fn select_region_run(&mut self, radius: Option<f64>) -> Changed {
         let (kind, s) = self.region_session();
-        let (points, mode) = (s.points.clone(), s.mode);
+        let (points, mode, not_through) = (s.points.clone(), s.mode, s.not_through);
         // An inverted mode is the complement of the other plain mode: outside completely =
         // not touching; outside partly or completely = not wholly inside.
         let invert = mode >= 2;
@@ -176,7 +223,7 @@ impl App {
                         false,
                     );
                 }
-                scene.region(&view, &hs::Region::Fence(px), false)
+                scene.region(&view, &hs::Region::Fence(px.clone()), false)
             }
             _ => {
                 if px.len() < 3 {
@@ -185,7 +232,7 @@ impl App {
                         false,
                     );
                 }
-                scene.region(&view, &hs::Region::Polygon(px), !crossing)
+                scene.region(&view, &hs::Region::Polygon(px.clone()), !crossing)
             }
         };
         let hits: Vec<u128> = if invert && kind != Kind::SelFence {
@@ -198,10 +245,52 @@ impl App {
         } else {
             hits
         };
+        // SelectThroughObjects=No: in a shaded view an object counts only where some of
+        // what it draws inside the rectangle is in sight (OURS: its vertices, segment
+        // middles and triangle centres; its own faces do not hide it).
+        let hits: Vec<u128> = match (not_through, self.mode.opaque()) {
+            (true, true) => {
+                let (lo, hi) = (
+                    [px[0][0].min(px[1][0]), px[0][1].min(px[1][1])],
+                    [px[0][0].max(px[1][0]), px[0][1].max(px[1][1])],
+                );
+                let shaded = &*self.scene.shaded;
+                let seen = |id: u128, p: P3| {
+                    crate::snap::project(&cam, p).is_some_and(|(x, y)| {
+                        (lo[0]..=hi[0]).contains(&x) && (lo[1]..=hi[1]).contains(&y)
+                    }) && crate::snap::snap_visible(&cam, Some(shaded), p, Some(id as u32))
+                };
+                let mid = |a: P3, b: P3| {
+                    [
+                        (a[0] + b[0]) / 2.0,
+                        (a[1] + b[1]) / 2.0,
+                        (a[2] + b[2]) / 2.0,
+                    ]
+                };
+                hits.into_iter()
+                    .filter(|&id| {
+                        scene.objects.iter().find(|o| o.id == id).is_some_and(|o| {
+                            let d = &o.display;
+                            d.points.iter().any(|&p| seen(id, p))
+                                || d.polylines.iter().any(|l| {
+                                    l.iter().any(|&p| seen(id, p))
+                                        || l.windows(2).any(|w| seen(id, mid(w[0], w[1])))
+                                })
+                                || d.triangles.iter().any(|t| {
+                                    let c = [0, 1, 2].map(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0);
+                                    seen(id, c) || t.iter().any(|&p| seen(id, p))
+                                })
+                        })
+                    })
+                    .collect()
+            }
+            _ => hits,
+        };
+        let exclude = self.region_session().1.exclude;
         let before = self.scene.selected.len();
         for h in hits {
             let k = h as u32;
-            if !self.scene.selected.contains(&k) {
+            if Some(k) != exclude && !self.scene.selected.contains(&k) {
                 self.scene.selected.push(k);
             }
         }
@@ -220,3 +309,38 @@ impl App {
 #[cfg(test)]
 #[path = "select_region_tests.rs"]
 mod tests;
+
+impl App {
+    /// Whether SelFence waits for its curve.
+    pub(super) fn sel_fence_wants_curve(&self) -> bool {
+        self.crv_tool
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::SelFence && r.select_region.curve)
+    }
+
+    /// SelFence `Curve`: the picked curve, followed from its exact form within the
+    /// document tolerance, is the fence (OURS: the curve itself is left out).
+    pub(super) fn sel_fence_curve_click(&mut self, x: f64, y: f64) -> Changed {
+        let Some(k) = self.pick_object(x, y) else {
+            return quiet();
+        };
+        let Some(Geometry::Curve(c)) = self
+            .scene
+            .doc
+            .objects
+            .get(k as usize)
+            .map(|o| o.geometry.clone())
+        else {
+            return self.curve_tool_say("SelFence: the fence must be a curve".into(), false);
+        };
+        let tol = self.model_tolerance().max(1e-6);
+        let Some(points) = crate::app::sel_boundary::follow(&c, tol / 4.0) else {
+            return self.curve_tool_say("SelFence: the curve cannot be read".into(), false);
+        };
+        let (_, s) = self.region_session();
+        s.points = points;
+        s.curve = false;
+        s.exclude = Some(k);
+        self.select_region_run(None)
+    }
+}

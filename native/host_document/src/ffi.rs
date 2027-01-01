@@ -246,6 +246,20 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_colors_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_mesh_set_colors_v1(
+            bytes: *const u8,
+            n: usize,
+            rgb: *const u8,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_rebuild_v1(
             bytes: *const u8,
             n: usize,
@@ -943,6 +957,17 @@ mod imp {
     pub fn mesh_rebuild_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_normals_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_colors(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_colors_v1(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn mesh_set_colors(bytes: &[u8], rgb: &[[u8; 3]]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_set_colors_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            rgb.as_ptr().cast(),
+            rgb.len()
+        ))
+    }
     pub fn mesh_rebuild(bytes: &[u8], keep: u32) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_v1(bytes.as_ptr(), bytes.len(), keep))
     }
@@ -1427,6 +1452,12 @@ mod imp {
         no()
     }
     pub fn mesh_rebuild_normals(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_colors(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_set_colors(_: &[u8], _: &[[u8; 3]]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_rebuild(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {

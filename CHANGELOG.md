@@ -6,6 +6,15 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.
 - **Fix:** the Windows (MinGW) build of the geometry kernel compiles again.
+- **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
+- **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
+- **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.
+- **RevolvedHole:** `Flip` turns the hole the other way along its axis, so the other side of the profile goes into the solid.
+- **SelRectangular:** `SelectThroughObjects=No` leaves out objects hidden behind others in a shaded view.
+- **ReplaceEdge:** `KeepTrimObjects=No` deletes the picked replacement curve in the same Undo step.
+- **RebuildUV:** takes `Type=Normal` (other types say they are not available yet) and `ReTrim=No`, which rebuilds a trimmed surface whole without its trims.
+- **ExtrudeMesh:** `Basis=WCS|UVN` with `Direction=Free|X|Y|Z|V|N` (N moves each vertex along its normal), `SetBasePoint`, and a distance picked in the viewport or typed as a point.
+- **Heightfield:** `Output=Mesh` makes a quad mesh with its vertices at the samples; a surface takes at most 10000 samples and reports its sample count.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).
 - **FitSrf:** `Tolerance=0` now fits at the document tolerance instead of being refused.
 - **RebuildCrvNonUniform:** the tolerance option is now called `RequestedTolerance` (the old name still works when typed).
@@ -26,6 +35,19 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **TCone:** a truncated cone from a base centre, base radius, top point and top radius: one exact cone face and two flat discs (equal radii give an exact cylinder); Solid=No makes the open side surface.
 - **ChamferCorners:** chamfer every corner of a polyline with exact straight segments (Distance1 and Distance2); a corner the distances do not fit is left sharp and named.
 - Developer builds without the geometry kernel link again.
+- **ExtrudeMesh:** with nothing selected, pick mesh faces or boundary edges to extrude (`EdgeLoop` picks a whole boundary loop), then type the distance. Faces move out with walls joining them to the rest of the mesh; edges grow outward. A selected mesh still extrudes whole.
+- **SetSurfaceTangent:** pick the surface edge, then a base point and a direction point (typed `Edge=` and `Direction=` still work).
+- **Heightfield:** choose the image file, then pick the two corners on the construction plane (the rectangle keeps the image's proportions) or type a length. Typed corners still work.
+- **SelBoundary:** `SelectionMode=InvertWindow` and `InvertCrossing` select what lies outside the boundary; `Precise=Yes` tests the exact boundary, `Precise=No` allows about half a pixel round it.
+- **RemoveKnot:** on surfaces, `Direction=Both` takes the nearest knot line in either direction and `Toggle` swaps U and V; `Undo` puts back the last knot removed without leaving the command.
+- **Lasso:** `Undo` removes the last lasso point.
+- **SelFence:** `Curve` uses an existing curve as the fence.
+- **ReplaceEdge:** the prompt is now "Select surface edges to delete"; `Mode=ReplaceWithLine` replaces the picked edge with the straight line between its ends (`SelectCurve` still picks a curve; `ExtendSideEdges` is not implemented yet).
+- **Inset:** the distance can be picked as two points as well as typed.
+- **MeshIntersect:** prompts "Select the objects."; `CoplanarFaces=Polylines` adds the outlines of regions where meshes lie on each other and `CoplanarFaces=Meshes` adds those regions as a mesh (`Drop`, the default, leaves them out); `Tolerance=Auto|Literal`.
+- **RebuildUV:** rebuilds to degree 3 by default, as documented; `CurrentLayer=Yes` puts a kept-input copy on the current layer.
+- **RevolvedHole:** pick the base point on the profile curve and the axis is taken from the curve's two ends, as in the reference (no axis pick); the hole stays exact. Picking the base point off the curve still asks for the axis.
+- **EndBulge:** `PreserveOtherEnd=None|Position|Tangency|Curvature` keeps that continuity at the other end, raising a single-span curve's degree exactly when it needs more control points.
 - **New surface commands:** RebuildUV (rebuild an untrimmed surface in one direction; the other keeps its knots and control-point count exactly, planar stays planar), FitSrf (refit within a tolerance with fewer control points, reporting the measured deviation) and SetSurfaceTangent (turn the cross-boundary tangent along an untrimmed edge to a direction; the edge stays exactly) and Heightfield (a surface or points from a PNG or JPEG image, heights = grey value times Height exactly; Output=Mesh not implemented yet). Trimmed and rational inputs are refused by name.
 - **ViewCaptureToFile:** asks for the file name when none is typed (Enter opens the file chooser), and has two new options: Scale multiplies the image size, and TransparentBackground=Yes leaves out the view's background and grid. It is in the View menu (#1799).
 - **Region selection:** SelRectangular, SelCircular, SelFence and Lasso select by a rectangle, a circle, a fence or a drawn loop in the active viewport (Window or Crossing), under Edit > Select.

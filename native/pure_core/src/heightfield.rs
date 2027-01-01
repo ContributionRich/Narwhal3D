@@ -53,6 +53,31 @@ pub fn sample_grid(
     Ok(out)
 }
 
+/// The pixel colour (r, g, b) at each sample of [`sample_grid`], in the same order: the
+/// Heightfield mesh's vertex colours (MEASURED heightfield.htm "Create vertex colors (mesh
+/// only)": the colour of the image at each sample).
+pub fn sample_colors(
+    width: usize,
+    height_px: usize,
+    rgba: &[u8],
+    nu: usize,
+    nv: usize,
+) -> Vec<[u8; 3]> {
+    let at = |k: usize, n: usize, len: usize| -> usize {
+        ((k as f64) * ((len - 1) as f64) / ((n - 1) as f64)).round() as usize
+    };
+    let mut out = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        let col = at(i, nu, width);
+        for j in 0..nv {
+            let row = height_px - 1 - at(j, nv, height_px);
+            let p = (row * width + col) * 4;
+            out.push([rgba[p], rgba[p + 1], rgba[p + 2]]);
+        }
+    }
+    out
+}
+
 /// A clamped uniform knot vector (openNURBS form) on [0, 1] for `n` points of degree `p`.
 pub fn clamped_knots(n: usize, p: usize) -> Vec<f64> {
     let spans = n - p;
@@ -65,6 +90,21 @@ pub fn clamped_knots(n: usize, p: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colours follow the samples: sample (i, j) takes the pixel the height came from
+    /// (image rows top down, y up).
+    #[test]
+    fn sample_colors_follow_the_samples() {
+        // 2 x 2: top-left red, top-right green, bottom-left blue, bottom-right white.
+        let rgba = [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let c = sample_colors(2, 2, &rgba, 2, 2);
+        assert_eq!(
+            c,
+            vec![[0, 0, 255], [255, 0, 0], [255, 255, 255], [0, 255, 0]]
+        );
+    }
 
     /// A 4 x 4 black and white checker: every height is 0 or Height exactly.
     #[test]

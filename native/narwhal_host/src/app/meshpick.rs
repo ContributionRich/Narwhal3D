@@ -56,6 +56,8 @@ pub(super) struct Session {
     /// ExtractConnectedMeshFaces `MeasureAngle` (MEASURED help: "Select two mesh faces to
     /// specify the angle"): `Some` while picking, with the faces picked so far.
     measuring: Option<Vec<(hd::Id, usize)>>,
+    /// ExtrudeMesh `EdgeLoop`: the next boundary edge picked takes its whole loop.
+    edge_loop: bool,
 }
 
 impl Session {
@@ -71,6 +73,7 @@ impl Session {
             asking_angle: false,
             join: true,
             split: None,
+            edge_loop: false,
             connected: Default::default(),
             // OURS defaults (the help gives none): the part stops at unwelded edges, as
             // the command's description says.
@@ -115,6 +118,10 @@ impl Session {
             Kind::CollapseMeshFace => "Select mesh faces to collapse. Press Enter when done:",
             Kind::UnweldEdge => "Select mesh edges to unweld. Press Enter when done:",
             Kind::WeldEdge => "Select unwelded mesh edges to weld. Press Enter when done:",
+            // MEASURED (extrudemesh.htm step).
+            Kind::ExtrudeMesh => {
+                "Select mesh faces or boundary edges to extrude. Press Enter when done:"
+            }
             _ => "Select mesh edge to swap:",
         };
         prompt(base, &self.options())
@@ -145,6 +152,8 @@ impl Session {
                 v
             }
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
+            // MEASURED (extrudemesh.htm): EdgeLoop.
+            Kind::ExtrudeMesh => vec!["EdgeLoop".into()],
             Kind::ExtractConnectedMeshFaces => self.connected.options(),
             // The angle only: selecting deletes nothing.
             Kind::SelConnectedMeshFaces => self.connected.options().into_iter().take(1).collect(),
@@ -237,6 +246,9 @@ impl App {
         }
         if kind == Kind::DeleteFaces {
             return self.delete_faces_click(x, y);
+        }
+        if kind == Kind::ExtrudeMesh {
+            return self.extrude_mesh_click(x, y);
         }
         if kind == Kind::DeleteMeshFaces {
             return match self.mesh_face_at(x, y) {
@@ -356,6 +368,7 @@ impl App {
             Kind::CollapseMeshFace => "CollapseMeshFace",
             Kind::UnweldEdge => "UnweldEdge",
             Kind::WeldEdge => "WeldEdge",
+            Kind::ExtrudeMesh => "ExtrudeMesh",
             _ => "SwapMeshEdge",
         };
         if let (Kind::SplitMeshEdge, Some((id, e))) = (s.kind, s.split) {
@@ -394,6 +407,18 @@ impl App {
             }
             Kind::DeleteMeshFaces if !s.faces.is_empty() => self.delete_picked_mesh_faces(),
             Kind::SplitMeshEdge => self.curve_tool_end(String::new(), false),
+            Kind::ExtrudeMesh if !s.faces.is_empty() || !s.edges.is_empty() => {
+                let parts = crate::app::mesh_extrude::Parts {
+                    id: s
+                        .faces
+                        .first()
+                        .map(|f| f.0)
+                        .or(s.edges.first().map(|e| e.0)),
+                    faces: s.faces.iter().map(|f| f.1).collect(),
+                    edges: s.edges.iter().map(|e| e.1).collect(),
+                };
+                self.extrude_mesh_picked(parts)
+            }
             Kind::CollapseMeshFace if !s.faces.is_empty() => {
                 let faces = s.faces.clone();
                 self.collapse_picked_faces(&faces)
@@ -437,6 +462,13 @@ impl App {
                 };
                 s.lines = lines;
                 self.mesh_ask()
+            }
+            "EdgeLoop" => {
+                s.edge_loop = true;
+                self.curve_tool_say(
+                    "ExtrudeMesh: pick an edge on the boundary to select its loop".into(),
+                    false,
+                )
             }
             "JoinMesh" => match yes(value, s.join) {
                 Some(b) => {
@@ -1190,6 +1222,71 @@ impl App {
         }
     }
 }
+
+impl App {
+    /// ExtrudeMesh (B38.22): a click picks the face under the cursor or, off every face,
+    /// the boundary edge nearest it (EdgeLoop: the edge's whole loop). Picked again drops
+    /// it. OURS: the parts come from one mesh.
+    fn extrude_mesh_click(&mut self, x: f64, y: f64) -> Changed {
+        use crate::app::mesh_extrude::{edge_loop, is_naked};
+        let face = self.mesh_face_at(x, y);
+        let edge = self.mesh_edge_at(x, y);
+        let meshes = self.pickable_meshes();
+        let faces_of = |id: hd::Id| meshes.iter().find(|m| m.0 == id).map(|m| m.2.clone());
+        // An edge on the boundary wins over the face it lies on.
+        let naked = edge.filter(|(id, e)| faces_of(*id).is_some_and(|f| is_naked(&f, *e)));
+        let s = self.mesh_session();
+        let owner = s
+            .faces
+            .first()
+            .map(|f| f.0)
+            .or(s.edges.first().map(|e| e.0));
+        let picked_id = naked.map(|e| e.0).or(face.map(|f| f.0));
+        let Some(id) = picked_id else {
+            return self.curve_tool_say(
+                "ExtrudeMesh: there is no mesh face or boundary edge under the cursor".into(),
+                false,
+            );
+        };
+        if owner.is_some_and(|o| o != id) {
+            return self.curve_tool_say(
+                "ExtrudeMesh: pick faces and edges of one mesh at a time".into(),
+                false,
+            );
+        }
+        let s = self.mesh_session();
+        if let Some((id, e)) = naked {
+            let looped = std::mem::take(&mut s.edge_loop);
+            let all = if looped {
+                edge_loop(&faces_of(id).unwrap_or_default(), e)
+            } else {
+                vec![e]
+            };
+            for e in all {
+                match s.edges.iter().position(|p| *p == (id, e)) {
+                    Some(k) if !looped => {
+                        s.edges.remove(k);
+                    }
+                    Some(_) => {}
+                    None => s.edges.push((id, e)),
+                }
+            }
+        } else if let Some(hit) = face {
+            match s.faces.iter().position(|f| *f == hit) {
+                Some(k) => {
+                    s.faces.remove(k);
+                }
+                None => s.faces.push(hit),
+            }
+        }
+        let (nf, ne) = (s.faces.len(), s.edges.len());
+        self.curve_tool_say(
+            format!("{} and {} picked", count(nf, "face"), count(ne, "edge")),
+            false,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::tests::{app, typed};

@@ -11,9 +11,12 @@
 //!
 //! OURS (flagged): the axis points OUT of the solid; the profile and its axis share a plane;
 //! the profile stays on one side of the axis, starts at the height of the base point or
-//! above it (a hole is open at its face) and ends below it. A profile with both ends on the
-//! axis is not implemented yet and is refused by name, as are closed profiles, curved faces,
-//! surfaces and meshes. DeleteInput starts as No and is about the profile only.
+//! above it (a hole is open at its face) and ends below it. A base point picked ON the
+//! profile takes the reference's form (B38.24, MEASURED): no axis is asked, the axis is
+//! the line through the curve's ends, and the closed turn is a solid by itself. Flip
+//! (MEASURED "Reverses the direction") turns the axis about the base point.
+//! InfinitePlane is not implemented yet. Closed profiles, curved faces, surfaces and
+//! meshes are refused by name. DeleteInput starts as No and is about the profile only.
 use super::boolean_bg::{Build, Built, HostCmd};
 use super::exactcmds::quiet;
 use super::{App, Changed};
@@ -62,6 +65,11 @@ pub(super) struct Profile {
     curve: NurbsCurve,
     axis: P3,
     radial: P3,
+    /// Both ends on the axis: the full turn is closed by itself.
+    closed: bool,
+    /// The base point and the source curve, for Flip.
+    base: P3,
+    source: NurbsCurve,
 }
 
 /// The planar face the holes start on: a point of it and its outward normal.
@@ -137,13 +145,59 @@ impl Profile {
                     .into(),
             );
         }
-        if ends_on_axis == 2 {
-            return Err("a profile with both ends on the axis is not implemented yet".into());
-        }
+        // Both ends on the axis: the turn closes on itself (the reference's form, B38.24).
+        let closed = ends_on_axis == 2;
         Ok(Profile {
             curve,
             axis,
             radial,
+            closed,
+            base,
+            source: c.clone(),
+        })
+    }
+
+    /// Flip (MEASURED makehole.htm#RevolvedHole "Reverses the direction"): the axis turned
+    /// the other way about the same base point, so the other side of the profile goes into
+    /// the solid. Refused by name where that side gives no hole.
+    pub fn flipped(&self, tolerance: f64) -> Result<Profile, String> {
+        Profile::new(
+            &self.source,
+            self.base,
+            sub(self.base, self.axis),
+            tolerance,
+        )
+    }
+
+    /// The reference's form (B38.24, MEASURED makehole.htm#RevolvedHole "The revolve axis
+    /// is determined by the start and end of the profile curve"; "The base point determines
+    /// the point on the curve that will intersect with the surface and depth of the hole"):
+    /// the axis is the line through the curve's ends, its depth zero at the base point's
+    /// height. Of its two directions the one pointing out of the solid is taken (the
+    /// profile must go below the base point).
+    pub fn from_ends(c: &NurbsCurve, base: P3, tolerance: f64) -> Result<Profile, String> {
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .ok_or("the profile has invalid data")?;
+        let (t0, t1) = n.domain();
+        let (s, e) = (n.point(t0), n.point(t1));
+        let d = unit(sub(e, s)).ok_or("the profile's ends meet, so they give no axis")?;
+        let on = along(s, d, dot(sub(base, s), d));
+        // DERIVED: the hole goes into the solid along the direction in which more of the
+        // profile lies below the base point than above it.
+        let heights = c
+            .cvs
+            .chunks_exact(4)
+            .map(|h| dot(sub([h[0] / h[3], h[1] / h[3], h[2] / h[3]], on), d));
+        let (lo, hi) = heights.fold((0.0f64, 0.0f64), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let sign = if -lo >= hi { 1.0 } else { -1.0 };
+        Profile::new(c, on, along(on, d, sign), tolerance)
+    }
+
+    /// Whether `base` lies on the curve `c` within `tolerance` (the reference picks the
+    /// base point on the profile).
+    pub fn on_curve(c: &NurbsCurve, base: P3, tolerance: f64) -> bool {
+        Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).is_some_and(|n| {
+            narwhal_pure_core::nearest::search(&n, base, false).distance <= tolerance
         })
     }
 
@@ -167,10 +221,34 @@ impl Profile {
 
     /// The closed solid of one hole at `p`.
     pub fn tool(&self, p: P3, normal: P3) -> Value {
-        json!({"kind": "cap",
-            "a": {"kind": "revolve", "profile": recipe(&self.placed(p, normal)),
-                "origin": p, "axis": normal, "angle": 360.0},
-            "tolerance": crate::commands::DOCUMENT_TOLERANCE})
+        let placed = self.placed(p, normal);
+        if self.closed {
+            // Closed along the axis, the full turn is a solid by itself (the axis piece
+            // turns into nothing).
+            let mut profile = recipe(&placed);
+            let ends = |c: &NurbsCurve| {
+                let h = |k: usize| {
+                    let w = c.cvs[4 * k + 3];
+                    [c.cvs[4 * k] / w, c.cvs[4 * k + 1] / w, c.cvs[4 * k + 2] / w]
+                };
+                (h(0), h(c.cvs.len() / 4 - 1))
+            };
+            let (s, e) = ends(&placed);
+            let close = json!({"ctype": "line", "a": e, "b": s});
+            profile = match profile.get("segments").and_then(Value::as_array) {
+                Some(seg) => {
+                    let mut seg = seg.clone();
+                    seg.push(close);
+                    json!({"ctype": "polycurve", "segments": seg})
+                }
+                None => json!({"ctype": "polycurve", "segments": [profile, close]}),
+            };
+            return json!({"kind": "revolve", "profile": profile,
+                "origin": p, "axis": normal, "angle": 360.0});
+        }
+        let revolve = json!({"kind": "revolve", "profile": recipe(&placed),
+            "origin": p, "axis": normal, "angle": 360.0});
+        json!({"kind": "cap", "a": revolve, "tolerance": crate::commands::DOCUMENT_TOLERANCE})
     }
 
     /// The profile and its widest circle at `p`, to show where a hole goes.
@@ -413,12 +491,6 @@ mod tests {
                 UP,
                 "stays below",
             ),
-            (
-                vec![[20., 0., 1.], [22., 0., -1.], [20., 0., -4.]],
-                BASE,
-                UP,
-                "both ends on the axis",
-            ),
         ] {
             let e = new(&polyline(&points), base, to).unwrap_err();
             assert!(e.contains(why), "{why}: {e}");
@@ -534,6 +606,69 @@ mod tests {
             near(f.volume, 1000.0 - HOLE);
             assert_eq!(undo_count(&a), before + 1);
             assert_eq!(curves(&a), 1, "the profile stays");
+        }
+
+        /// B38.24: the reference's profile, a half section with both ends on the axis
+        /// and the base point on the curve at the face: no axis is asked, and the hole is
+        /// the same exact countersink.
+        #[test]
+        fn the_axis_comes_from_the_profile_ends() {
+            let half = polyline(&[
+                [20., 0., 1.],
+                [22., 0., 1.],
+                [22., 0., 0.],
+                [21., 0., -1.],
+                [21., 0., -4.],
+                [20., 0., -4.],
+            ]);
+            let (mut a, b, c) = setup(BOX, half);
+            typed(&mut a, &format!("RevolvedHole\n{c}\n22,0,0\n"));
+            assert!(
+                a.prompt().starts_with("Select a planar face"),
+                "{}",
+                a.prompt()
+            );
+            typed(&mut a, &format!("{b} 5,5,10\n5,5,10\n\n"));
+            assert!(last(&a).contains("1 hole cut"), "{}", last(&a));
+            let f = facts(&a);
+            assert_eq!((f.valid, f.airtight), (1, 1));
+            assert_eq!(f.kinds[..3], [7, 1, 1], "{:?}", f.kinds);
+            near(f.volume, 1000.0 - HOLE);
+        }
+
+        /// B38.24 Flip (MEASURED "Reverses the direction"): a profile on both sides of its
+        /// base point. As picked, the countersink below goes in; flipped, the radius 2 piece
+        /// above goes in instead, 3 deep: exactly 12 pi.
+        #[test]
+        fn flip_turns_the_hole_the_other_way() {
+            let both = polyline(&[[22., 0., 3.], [22., 0., 0.], [21., 0., -1.], [21., 0., -4.]]);
+            let (mut a, b, c) = setup(BOX, both.clone());
+            typed(&mut a, &format!("RevolvedHole\n{c}\n20,0,0\n20,0,1\n"));
+            assert!(a.prompt().contains("Flip"), "{}", a.prompt());
+            typed(&mut a, &format!("{b} 5,5,10\n5,5,10\n\n"));
+            near(facts(&a).volume, 1000.0 - HOLE);
+            let (mut a, b, c) = setup(BOX, both);
+            typed(
+                &mut a,
+                &format!("RevolvedHole\n{c}\n20,0,0\n20,0,1\nFlip\n{b} 5,5,10\n"),
+            );
+            assert!(a.prompt().contains("Flip"), "{}", a.prompt());
+            typed(&mut a, "5,5,10\n\n");
+            assert!(last(&a).contains("1 hole cut"), "{}", last(&a));
+            let f = facts(&a);
+            assert_eq!((f.valid, f.airtight), (1, 1));
+            near(f.volume, 1000.0 - 12.0 * PI);
+            // A profile wholly below its base point has no side to flip to.
+            let (mut a, _, c) = setup(BOX, countersink());
+            typed(
+                &mut a,
+                &format!("RevolvedHole\n{c}\n20,0,0\n20,0,1\nFlip\n"),
+            );
+            assert!(
+                heard(&a, "Flip: the profile"),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
         }
 
         #[test]

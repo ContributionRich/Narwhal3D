@@ -18,25 +18,42 @@ const DIRECTIONS: [&str; 2] = ["U", "V"];
 pub(super) struct Session {
     /// The picked object is a surface, so the direction counts.
     pub(super) surface: bool,
-    /// The direction the knot line runs in: 0 U, 1 V.
+    /// The direction the knot line runs in: 0 U, 1 V, 2 Both (MEASURED
+    /// insertcontrolpoint.htm#RemoveKnot "Specify the u, v, or both directions").
     along: usize,
+    /// Knots removed in this run, each one Undo record (the `Undo` option takes the last
+    /// one back).
+    pub(super) removed: usize,
 }
 
 impl Session {
     pub(super) fn options(&self) -> Vec<String> {
-        if !self.surface {
-            return Vec::new();
+        let mut o = Vec::new();
+        if self.surface {
+            // MEASURED: Direction (u, v or both) and Toggle, surfaces only.
+            o.push(format!("Direction={}", ["U", "V", "Both"][self.along]));
+            o.push("Toggle".into());
         }
-        vec![format!("Direction={}", DIRECTIONS[self.along])]
+        if self.removed > 0 {
+            // MEASURED "Undo: Reverses the last action."
+            o.push("Undo".into());
+        }
+        o
     }
 
     pub(super) fn set(&mut self, value: Option<&str>) -> Result<(), String> {
         let value = value.unwrap_or_default();
-        self.along = DIRECTIONS
+        self.along = ["U", "V", "Both"]
             .iter()
-            .position(|d| d.eq_ignore_ascii_case(value))
-            .ok_or("Direction must be U or V")?;
+            .position(|d| d.eq_ignore_ascii_case(value) || d[..1].eq_ignore_ascii_case(value))
+            .ok_or("Direction must be U, V or Both")?;
         Ok(())
+    }
+
+    /// Toggle: U and V swap; from Both it goes to U (DERIVED: "Toggles the direction
+    /// between u and v").
+    pub(super) fn toggle(&mut self) {
+        self.along = usize::from(self.along == 0);
     }
 }
 
@@ -113,8 +130,7 @@ impl App {
                 return self.curve_tool_end(format!("{NAME}: '{name}' {e}; nothing changed"), false)
             }
         };
-        let along = self.crv_tool.as_ref().expect("running").remove_line.along;
-        let across = 1 - along;
+        let chosen = self.crv_tool.as_ref().expect("running").remove_line.along;
         let net = Net {
             order: s.order,
             count: s.count,
@@ -122,14 +138,16 @@ impl App {
             cvs: s.cvs.clone(),
             rational: s.rational,
         };
-        let [Some(knots), Some(others)] = [across, along].map(|d| interior_lines(&net, d)) else {
+        let [Some(u_lines), Some(v_lines)] = [1, 0].map(|d| interior_lines(&net, d)) else {
             return self.curve_tool_end(
                 format!("{NAME}: '{name}' has invalid surface data; nothing changed"),
                 false,
             );
         };
+        // Lines along U have V knots, and the other way round.
+        let lines_along = |along: usize| if along == 0 { &u_lines } else { &v_lines };
         // The knot line itself, exactly.
-        let line = |t: f64| {
+        let line = |along: usize, t: f64| {
             super::super::dir::iso(&s, along, t).map(|cvs| NurbsCurve {
                 order: s.order[along],
                 knots: s.knots[along].clone(),
@@ -137,21 +155,28 @@ impl App {
                 rational: s.rational,
             })
         };
-        let nearest = knots
-            .into_iter()
-            .map(|t| (t, line(t).map_or(f64::INFINITY, |c| away(&c))))
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((t, _)) = nearest else {
+        let dirs: &[usize] = if chosen == 2 {
+            &[0, 1]
+        } else {
+            std::slice::from_ref(&chosen)
+        };
+        let nearest = dirs
+            .iter()
+            .flat_map(|&along| lines_along(along).iter().map(move |&t| (along, t)))
+            .map(|(along, t)| (along, t, line(along, t).map_or(f64::INFINITY, |c| away(&c))))
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((along, t, _)) = nearest else {
             let none = format!("{NAME}: '{name}' has no knot line between its edges");
-            if others.is_empty() {
+            if chosen == 2 || lines_along(1 - chosen).is_empty() {
                 return self.curve_tool_end(format!("{none}; nothing changed"), false);
             }
-            let (d, o) = (DIRECTIONS[along], DIRECTIONS[across]);
+            let (d, o) = (DIRECTIONS[chosen], DIRECTIONS[1 - chosen]);
             return self.curve_tool_say(
                 format!("{none} along {d}, only along {o}; nothing changed"),
                 false,
             );
         };
+        let across = 1 - along;
         let place = format!("{} = {}", DIRECTIONS[across], py_format_g(t));
         let tolerance = self.model_tolerance();
         let removed = match remove_line(&net, across, t) {
@@ -188,12 +213,35 @@ impl App {
         let done = self.replace_surface(id, &new);
         self.scene.rebuild();
         match done {
-            Ok(_) => self.curve_tool_say(
-                format!("{name}: knot line removed at {place}; {nu} by {nv} control points"),
-                true,
-            ),
+            Ok(_) => {
+                self.crv_tool.as_mut().expect("running").remove_line.removed += 1;
+                self.curve_tool_say(
+                    format!("{name}: knot line removed at {place}; {nu} by {nv} control points"),
+                    true,
+                )
+            }
             Err(e) => self.curve_tool_end(format!("{NAME}: {e}"), false),
         }
+    }
+}
+
+impl App {
+    /// RemoveKnot's `Undo` (MEASURED "Reverses the last action"): the last knot this run
+    /// removed comes back (its Undo record is undone); the command goes on.
+    pub(super) fn remove_knot_undo(&mut self) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        if r.remove_line.removed == 0 {
+            return self.curve_tool_say(format!("{NAME}: nothing to undo"), false);
+        }
+        r.remove_line.removed -= 1;
+        let undone = self.history.undo(&mut self.scene.doc);
+        self.scene.rebuild();
+        let msg = if undone {
+            format!("{NAME}: the last knot removed is back")
+        } else {
+            format!("{NAME}: nothing to undo")
+        };
+        self.curve_tool_say(msg, undone)
     }
 }
 
@@ -272,7 +320,7 @@ mod tests {
         assert_eq!(
             a.prompt(),
             "Point on surface near the knot line to remove. Press Enter when done \
-             ( Direction=U ):"
+             ( Direction=U  Toggle ):"
         );
         typed(&mut a, "4,1,4\n");
         let one = surface(&a, id);
@@ -318,6 +366,40 @@ mod tests {
         assert_eq!(surface(&a, id), first);
         typed(&mut a, "Redo\nRedo\n");
         assert_eq!(surface(&a, id), two);
+    }
+
+    /// B38.6 (MEASURED insertcontrolpoint.htm#RemoveKnot): Direction=Both takes the knot
+    /// line nearest the pick in either direction, Toggle swaps U and V, and Undo takes the
+    /// last removal back within the command.
+    #[test]
+    fn remove_knot_both_toggle_and_undo() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        let id = put(&mut a, arch());
+        let (first, n) = (surface(&a, id), undos(&a));
+        typed(&mut a, &format!("RemoveKnot\n{}\n", id.to_uuid_string()));
+        typed(&mut a, "Toggle\n");
+        assert!(a.prompt().contains("Direction=V  Toggle"), "{}", a.prompt());
+        typed(&mut a, "Toggle\nDirection=Both\n");
+        assert!(a.prompt().contains("Direction=Both"), "{}", a.prompt());
+        // Near the U = 0.5 line (x = 4) far from the V = 0.25 line (y = 1): U goes.
+        typed(&mut a, "4,3.8,8\n");
+        let one = surface(&a, id);
+        assert_eq!(one.knots[0], vec![0., 0., 1., 1.], "{}", said(&a));
+        assert_eq!(one.knots[1], first.knots[1]);
+        assert!(a.prompt().contains("Undo"), "{}", a.prompt());
+        typed(&mut a, "Undo\n");
+        assert_eq!(surface(&a, id), first, "{}", said(&a));
+        assert_eq!(undos(&a), n);
+        assert!(!a.prompt().contains("Undo"), "{}", a.prompt());
+        assert!(a.crv_tool.is_some(), "the command goes on");
+        // Near the V = 0.25 line (y = 1) under Both: V goes.
+        let p = surface(&a, id);
+        let x0 = p.cvs[0];
+        typed(&mut a, &format!("{},1,{}\n", x0 + 0.5, p.cvs[2] + 0.5));
+        let two = surface(&a, id);
+        assert_eq!(two.knots[1], vec![0., 1.], "{}", said(&a));
+        assert_eq!(two.knots[0], first.knots[0]);
     }
 
     /// Acceptance 2: a fold needs its knot line. It stays, the reason names the distance, and the command goes on to a line that can go.
@@ -495,7 +577,7 @@ mod tests {
                 "4,1,0",
                 "between its edges along U, only along V; nothing changed",
             ),
-            ("Direction=Both", "Direction must be U or V"),
+            ("Direction=W", "Direction must be U, V or Both"),
         ] {
             typed(&mut a, &format!("{input}\n"));
             assert!(said(&a).contains(why), "{why}: {}", said(&a));

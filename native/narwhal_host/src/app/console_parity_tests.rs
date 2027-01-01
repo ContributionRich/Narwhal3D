@@ -221,7 +221,6 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ShrinkTrimmedSrf" | "ShrinkTrimmedSrfToEdge" => {
                 "'Line1' is not a surface or polysurface; not changed"
             }
-            "ExtrudeMesh" => "'Line1' is not a mesh; nothing changed",
             "MeshRepair" => "'Line1' is not a mesh; not changed",
             "MeshIntersect" => "select two or more meshes; nothing added",
             "ConvertDots" => "select text dots; nothing changed",
@@ -238,7 +237,6 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ClearDrawOrder" => "1 without a draw order skipped",
             "Isolate" | "IsolateLock" => "object(s) changed",
             "RebuildUV" | "FitSrf" => "'Line1' is not a surface; nothing changed",
-            "SetSurfaceTangent" => "type the edge and the direction",
             _ => "Flipped 1 object",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

@@ -431,6 +431,9 @@ pub struct App {
     dragmode_wait: bool,
     /// A command waiting for a typed value (ExtrudeMesh's distance): its line so far.
     line_ask: Option<String>,
+    /// ExtrudeMesh (B38.22): the line that started a face/edge pick, and the parts picked.
+    extrude_mesh_base: String,
+    extrude_mesh_parts: Option<mesh_extrude::Parts>,
     /// Turntable / Shade (#1578, #1579) running, and Turntable's sticky Speed.
     view_session: Option<view_session::ViewSession>,
     turntable_speed: f64,
@@ -2792,6 +2795,8 @@ impl App {
             drag_plane: Default::default(),
             dragmode_wait: false,
             line_ask: None,
+            extrude_mesh_base: String::new(),
+            extrude_mesh_parts: None,
             view_session: None,
             turntable_speed: view_session::TURNTABLE_SPEED,
             repeat: None,
@@ -6396,7 +6401,7 @@ impl App {
         if let Some(c) = self.extrude_mesh_command(line) {
             return c;
         }
-        if let Some(c) = self.mesh_intersect_command(word) {
+        if let Some(c) = self.mesh_intersect_command(line) {
             return c;
         }
         if let Some(c) = self.mesh_repair_command(line) {
@@ -9692,6 +9697,9 @@ impl App {
                 }
             }
             Click::Viewport if self.pick_for.is_some() => self.pick_for_click(x, y),
+            Click::Viewport if self.extrude_mesh_wants_point() => {
+                self.extrude_mesh_distance_click(x, y)
+            }
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
                 self.sync();

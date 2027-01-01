@@ -329,12 +329,15 @@ pub(super) struct Running {
     pub(super) explode: bool,
     /// MergeCoplanarFace: MergeAllCoplanar.
     pub(super) all_coplanar: bool,
-    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both).
+    /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
+    /// SelectCurve, 1 ReplaceWithLine, 2 ExtendSideEdges).
     pub(super) direction: u32,
     /// Contour: Range -- only the planes from the base point to the direction point.
     range: bool,
     /// Inset: Depth (its distance is `limit`).
     pub(super) depth: f64,
+    /// Inset: the first of the two points picked for the distance.
+    pub(super) first_point: Option<P3>,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -488,6 +491,7 @@ impl App {
             direction: 0,
             range: false,
             depth: 0.0,
+            first_point: None,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -707,12 +711,13 @@ impl App {
         let Some(step) = self.exc.as_ref().map(|r| r.step) else {
             return Changed::default();
         };
-        match self.exc.as_ref().map(|r| (r.kind, r.step)) {
-            Some((Kind::Inset, Step::InsetDistance(..))) => return quiet(),
-            Some((Kind::ReplaceEdge, Step::ReplaceCurve(..)) | (Kind::ModelBasePoint, _)) => {
-                return self.solid_edits_click(x, y)
-            }
-            _ => {}
+        if let Some(
+            (Kind::Inset, Step::InsetDistance(..))
+            | (Kind::ReplaceEdge, Step::ReplaceCurve(..))
+            | (Kind::ModelBasePoint, _),
+        ) = self.exc.as_ref().map(|r| (r.kind, r.step))
+        {
+            return self.solid_edits_click(x, y);
         }
         match step {
             Step::Edges if self.exc.as_ref().is_some_and(|r| r.kind == Kind::JoinEdge) => {
