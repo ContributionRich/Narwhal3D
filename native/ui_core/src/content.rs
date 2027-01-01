@@ -778,6 +778,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Modify", "rebuildcrvnonuniform", "Rebuild Curve Non-Uniform"),
     ("Curve", "Modify", "reducepolyline", "Reduce Polyline"),
     ("Curve", "Modify", "continueinterpcrv", "Continue Interpolated Curve"),
+    ("Curve", "Control-Point Display", "editpton", "Edit Points On"),
+    ("Curve", "Control-Point Display", "ptoffselected", "Points Off for Selected Objects"),
     ("Curve", "Control-Point Display", "showpt", "Show Hidden Points"),
     ("Curve", "Control-Point Display", "invertpt", "Invert Point Selection"),
     ("Curve", "Control-Point Display", "selu", "Select U"),

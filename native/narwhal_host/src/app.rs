@@ -70,6 +70,10 @@ mod paraboloid;
 mod planar_bool;
 mod sel_cp_region;
 mod sel_uv;
+// EditPtOn and PtOffSelected (#91).
+mod edit_points;
+#[cfg(test)]
+mod edit_points_tests;
 mod soft_transform;
 mod sweep_chain;
 mod sweep_ends;
@@ -597,6 +601,8 @@ pub struct App {
     /// SolidPtOn: the solids in `points_on` whose grips are their vertices, and their
     /// grips cached by the source's fingerprint (`poly_edits`).
     solid_points: Vec<[u8; 16]>,
+    /// EditPtOn: the curves in `points_on` whose points are their edit points.
+    edit_points: Vec<[u8; 16]>,
     solid_grip_cache: std::sync::Mutex<Vec<([u8; 16], u64, poly_edits::SolidGrips)>>,
     /// FoldFace: the last angle (degrees).
     fold_angle: f64,
@@ -1569,6 +1575,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Explode",
     "PointsOn",
     "PointsOff",
+    "EditPtOn",
+    "PtOffSelected",
     "HidePt",
     "ShowPt",
     "InvertPt",
@@ -2417,6 +2425,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selectionfilter",
     "shade",
     "pointsoff",
+    "editpton",
+    "ptoffselected",
     "pointson",
     "project",
     "radius",
@@ -3155,6 +3165,7 @@ impl App {
             view_hist: Default::default(),
             points_on: Vec::new(),
             solid_points: Vec::new(),
+            edit_points: Vec::new(),
             solid_grip_cache: Default::default(),
             // OURS: FoldFace's first angle.
             fold_angle: 10.0,
@@ -6857,6 +6868,9 @@ impl App {
         if let Some(c) = self.solid_pt_command(word) {
             return c;
         }
+        if let Some(c) = self.edit_points_command(word) {
+            return c;
+        }
         if let Some(c) = self.hidden_points_command(word) {
             return c;
         }
@@ -10495,6 +10509,10 @@ impl App {
         if let Some(g) = self.solid_grips(id) {
             return g.points;
         }
+        // EditPtOn: a curve's edit points, one for each control point.
+        if let Some(p) = self.edit_grips(id) {
+            return p;
+        }
         match self
             .scene
             .doc
@@ -10533,7 +10551,8 @@ impl App {
         if let Some(g) = self.solid_grips(id) {
             return g.edges.iter().map(|e| e.to_vec()).collect();
         }
-        if self.shown_mesh(id) {
+        // Edit points lie on the curve, which is drawn already.
+        if self.shown_mesh(id) || self.shows_edit_points(id) {
             return Vec::new();
         }
         let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
@@ -10686,6 +10705,7 @@ impl App {
                 ));
             }
             for id in ids {
+                self.control_points_again(&id);
                 if !self.points_on.contains(&id) {
                     self.points_on.push(id);
                 }
@@ -10703,11 +10723,7 @@ impl App {
                 .iter()
                 .filter_map(|&k| self.scene.doc.objects.get(k as usize).map(|o| o.id))
                 .collect();
-            self.points_on.retain(|id| !ids.contains(id));
-            self.solid_points_follow();
-            self.sel_points.retain(|(id, _)| !ids.contains(id));
-            self.hidden_points.retain(|(id, _, _)| !ids.contains(id));
-            self.suppress_auto_points();
+            self.points_off(&ids);
         } else {
             self.points_on.clear();
             self.solid_points_follow();
@@ -10829,6 +10845,8 @@ impl App {
         if !trimmed.is_empty() {
             return self.move_trimmed_points(&shares, &trimmed, m);
         }
+        // Edit points: the control points that put the curves through the new places.
+        let edited = self.edited_curves(&shares, m)?;
         let meshes = self.moved_meshes(&shares, m)?;
         // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
         // in the same Undo step.
@@ -10861,6 +10879,12 @@ impl App {
                 }
                 if let Some((_, f, _)) = meshes.iter().find(|(k, ..)| k == id) {
                     g.clone_from(f);
+                    return Ok(());
+                }
+                if let Some((_, cvs)) = edited.iter().find(|(k, _)| k == id) {
+                    if let Geometry::Curve(c) = g {
+                        c.cvs.clone_from(cvs);
+                    }
                     return Ok(());
                 }
                 let cvs = match g {
@@ -11397,7 +11421,9 @@ impl App {
             if let Some(kind) = kind {
                 let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
                 let label = narwhal_ui_core::gumball_policy::drag_label(kind, axis, g.drag.total);
-                self.hud.cmd.message(points_label(label, points));
+                self.hud
+                    .cmd
+                    .message(points_label(label, points, self.picked_point_word()));
             }
         }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
@@ -11845,7 +11871,7 @@ impl App {
 /// A Gumball readout for a drag of `points` picked control points names them, so it
 /// never reads as if the object moved (a reported defect): "Gumball: moved 1 control point
 /// 8.2 along z". OURS wording; `points == 0` keeps the object readout.
-pub(crate) fn points_label(label: String, points: usize) -> String {
+pub(crate) fn points_label(label: String, points: usize, what: &str) -> String {
     if points == 0 {
         return label;
     }
@@ -11856,7 +11882,7 @@ pub(crate) fn points_label(label: String, points: usize) -> String {
         return label;
     };
     let s = if points == 1 { "" } else { "s" };
-    format!("Gumball: {verb} {points} control point{s} {rest}")
+    format!("Gumball: {verb} {points} {what}{s} {rest}")
 }
 
 /// MEASURED (reference): the BooleanUnion result is selected after the command; the

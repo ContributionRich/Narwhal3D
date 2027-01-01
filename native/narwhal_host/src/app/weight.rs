@@ -49,6 +49,9 @@ impl App {
                     .into(),
             );
         }
+        if let Some(e) = self.edit_point_picked() {
+            return say(self, e);
+        }
         for (id, _) in self.sel_points.clone() {
             let name = self.label_of(hd::Id(id));
             let g = self.geometry_of(hd::Id(id));

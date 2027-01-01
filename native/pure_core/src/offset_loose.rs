@@ -276,7 +276,7 @@ fn is_periodic_nurbs(
 
 /// Evaluate the rational B-spline basis functions at parameter `u`:
 /// returns `(span, R_{span,p}(u) .. R_{span+p,p}(u))`.
-fn rational_basis_at(
+pub(crate) fn rational_basis_at(
     curve: &Nurbs<'_>,
     order: usize,
     knots: &[f64],
@@ -327,7 +327,11 @@ fn rational_basis_at(
 
 /// Solve `A * x = rhs` in place via Gaussian elimination with partial pivoting,
 /// where `A` is `m x m` row-major and `rhs` has `m` 3D targets.
-fn solve_linear_3d(m: usize, a: &mut [f64], rhs: &mut [[f64; 3]]) -> Result<(), OffsetLooseError> {
+pub(crate) fn solve_linear_3d(
+    m: usize,
+    a: &mut [f64],
+    rhs: &mut [[f64; 3]],
+) -> Result<(), OffsetLooseError> {
     if m == 0
         || a.len() != m.checked_mul(m).ok_or(OffsetLooseError::InvalidInput)?
         || rhs.len() != m

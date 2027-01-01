@@ -83,6 +83,9 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
         "ShrinkTrimmedSrfToEdge",
         "Select trimmed surfaces to shrink to their edges:",
     ),
+    // OURS prompts (#91).
+    ("EditPtOn", "Select curves for edit point display:"),
+    ("PtOffSelected", "Select objects to turn points off:"),
     // OURS prompts (#1712, #1711, #1715).
     ("RebuildUV", "Select surfaces to rebuild in one direction:"),
     ("FitSrf", "Select surfaces to fit:"),
