@@ -17,6 +17,7 @@ pub mod camera;
 pub mod clip;
 pub mod cmdline;
 pub mod commands;
+pub mod curvature_colors;
 mod depth_image;
 pub mod document;
 pub mod draft;
@@ -113,11 +114,14 @@ pub struct Scene {
     pub(crate) picture_preview: Option<preview::PicturePreview>,
     /// DraftAngleAnalysis: the running display-only false-colour analysis.
     pub(crate) draft: Option<std::sync::Arc<draft::Draft>>,
+    /// CurvatureAnalysis, likewise. An object is in one of the two at most.
+    pub(crate) curvature: Option<std::sync::Arc<curvature_colors::Curvature>>,
     #[allow(clippy::type_complexity)]
-    draft_cache: std::cell::RefCell<
+    analysis_cache: std::cell::RefCell<
         Option<(
             std::sync::Arc<Shaded>,
-            std::sync::Arc<draft::Draft>,
+            Option<std::sync::Arc<draft::Draft>>,
+            Option<std::sync::Arc<curvature_colors::Curvature>>,
             std::sync::Arc<Vec<Option<[f32; 4]>>>,
         )>,
     >,
@@ -393,7 +397,8 @@ impl Scene {
             preview: Default::default(),
             picture_preview: None,
             draft: None,
-            draft_cache: Default::default(),
+            curvature: None,
+            analysis_cache: Default::default(),
             faces_cache: Default::default(),
             preview_dirty: false,
             preview_matrix_dirty: false,
@@ -1540,19 +1545,40 @@ impl Scene {
         }
     }
 
-    /// DraftAngleAnalysis' colour per vertex of the display mesh (empty: off), kept
-    /// until the mesh or the analysis changes.
+    /// The colour per vertex of the display mesh under DraftAngleAnalysis and
+    /// CurvatureAnalysis (empty: both off), kept until the mesh or an analysis changes.
     pub fn analysis_colors(&self) -> std::sync::Arc<Vec<Option<[f32; 4]>>> {
-        let Some(draft) = &self.draft else {
+        if self.draft.is_none() && self.curvature.is_none() {
             return Default::default();
-        };
-        if let Some((mesh, spec, colors)) = self.draft_cache.borrow().as_ref() {
-            if std::sync::Arc::ptr_eq(mesh, &self.shaded) && std::sync::Arc::ptr_eq(spec, draft) {
+        }
+        fn same<T>(a: &Option<std::sync::Arc<T>>, b: &Option<std::sync::Arc<T>>) -> bool {
+            a.as_ref().map(std::sync::Arc::as_ptr) == b.as_ref().map(std::sync::Arc::as_ptr)
+        }
+        if let Some((mesh, draft, curvature, colors)) = self.analysis_cache.borrow().as_ref() {
+            if std::sync::Arc::ptr_eq(mesh, &self.shaded)
+                && same(draft, &self.draft)
+                && same(curvature, &self.curvature)
+            {
                 return colors.clone();
             }
         }
-        let colors = std::sync::Arc::new(draft.colors(&self.doc.objects, &self.shaded));
-        *self.draft_cache.borrow_mut() = Some((self.shaded.clone(), draft.clone(), colors.clone()));
+        let (objects, shaded) = (&self.doc.objects, &self.shaded);
+        let mut colors = match &self.draft {
+            Some(draft) => draft.colors(objects, shaded),
+            None => vec![None; shaded.positions.len()],
+        };
+        if let Some(curvature) = &self.curvature {
+            for (c, k) in colors.iter_mut().zip(curvature.colors(objects, shaded)) {
+                *c = k.or(*c);
+            }
+        }
+        let colors = std::sync::Arc::new(colors);
+        *self.analysis_cache.borrow_mut() = Some((
+            self.shaded.clone(),
+            self.draft.clone(),
+            self.curvature.clone(),
+            colors.clone(),
+        ));
         colors
     }
 

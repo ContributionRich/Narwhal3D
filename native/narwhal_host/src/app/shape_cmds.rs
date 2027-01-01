@@ -93,6 +93,8 @@ pub(super) const NAMES: &[&str] = &[
     "EMapOff",
     "ThicknessAnalysis",
     "ThicknessAnalysisOff",
+    "CurvatureAnalysis",
+    "CurvatureAnalysisOff",
     "FitCrv",
     "RebuildCrvNonUniform",
     "Convert",
@@ -126,7 +128,8 @@ fn hole_cmd(name: &str) -> bool {
 }
 
 /// ExtractCurvatureGraph / CreateUVCrv (`graph_uv`), ZoomNaked / ZoomNonManifold
-/// (`zoom_edges`) and DraftAngleAnalysis (`draft_angle`): pick objects, then they run.
+/// (`zoom_edges`), DraftAngleAnalysis (`draft_angle`) and CurvatureAnalysis
+/// (`curvature_analysis`): pick objects, then they run.
 fn picks_then_runs(name: &str) -> bool {
     matches!(
         name,
@@ -137,6 +140,7 @@ fn picks_then_runs(name: &str) -> bool {
             | "DraftAngleAnalysis"
             | "EMap"
             | "ThicknessAnalysis"
+            | "CurvatureAnalysis"
     )
 }
 
@@ -787,6 +791,9 @@ impl App {
         if name == "EMapOff" {
             return Some(self.emap_off());
         }
+        if name == "CurvatureAnalysisOff" {
+            return Some(self.curvature_analysis_off());
+        }
         if name == "CurvatureGraphOff" {
             return Some(self.curv_graph_off());
         }
@@ -922,6 +929,7 @@ impl App {
             ("DraftAngleAnalysis", Stage::Objects) => self.draft_angle_prompt(),
             ("EMap", Stage::Objects) => super::emap::PROMPT.to_string(),
             ("ThicknessAnalysis", Stage::Objects) => self.thickness_prompt(),
+            ("CurvatureAnalysis", Stage::Objects) => self.curvature_analysis_prompt(),
             ("NetworkSrf", Stage::Objects) if r.picked.is_empty() => {
                 super::netsrf::PROMPT_PICK.to_string()
             }
@@ -1250,8 +1258,12 @@ impl App {
             changed.upload = true;
             return changed;
         }
-        if name == "DraftAngleAnalysis" {
-            let msg = self.draft_angle_add(picked);
+        if name == "DraftAngleAnalysis" || name == "CurvatureAnalysis" {
+            let msg = if name == "DraftAngleAnalysis" {
+                self.draft_angle_add(picked)
+            } else {
+                self.curvature_analysis_add(picked)
+            };
             // Display only: the faces are uploaded again, no geometry changes.
             let mut changed = self.shapec_end(msg, false);
             changed.upload = true;
@@ -1412,6 +1424,13 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if !word.is_empty() && name == "CurvatureAnalysis" {
+                    if let Err(e) = self.curvature_analysis_option(word) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if name == "ShowKnots" && word.eq_ignore_ascii_case("Off") {
                     let msg = self.show_knots_off();
                     return self.shapec_end(msg, false);
@@ -1488,7 +1507,8 @@ impl App {
                 let reapply = (name == "DraftAngleAnalysis" && self.draft_angle.on())
                     || (name == "ThicknessAnalysis"
                         && self.draft_angle.thickness
-                        && !self.draft_angle.ids.is_empty());
+                        && !self.draft_angle.ids.is_empty())
+                    || (name == "CurvatureAnalysis" && self.curvature_analysis.on());
                 if r.picked.is_empty() && !reapply {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
                 }

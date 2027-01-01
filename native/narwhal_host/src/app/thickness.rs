@@ -98,12 +98,14 @@ impl App {
             }
             added.push(id);
         }
-        // OURS: one analysis at a time; the thickness replaces the draft angle colours.
+        // OURS: one analysis at a time; the thickness replaces the draft angle and
+        // curvature colours.
         if !self.draft_angle.thickness {
             self.draft_angle.ids.clear();
             self.draft_angle.emap = false;
             self.draft_angle.thickness = true;
         }
+        self.curvature_analysis_leave(&added);
         for id in added {
             if !self.draft_angle.ids.contains(&id) {
                 self.draft_angle.ids.push(id);

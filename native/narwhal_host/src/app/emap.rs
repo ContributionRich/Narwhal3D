@@ -56,7 +56,8 @@ impl App {
             }
             added.push(id);
         }
-        // OURS: one analysis at a time; EMap replaces the draft angle colours.
+        // OURS: one analysis at a time; EMap replaces the draft angle and curvature colours.
+        self.curvature_analysis_leave(&added);
         if !self.draft_angle.emap {
             self.draft_angle.ids.clear();
             self.draft_angle.thickness = false;

@@ -92,6 +92,7 @@ mod copy_source_tests;
 mod crv_along;
 mod crv_match;
 mod curv_graph;
+mod curvature_analysis;
 mod cut_plane;
 mod display_cmds;
 mod draft_angle;
@@ -473,6 +474,8 @@ pub struct App {
     wire_styles_key: Option<(u64, u64, bool, bool, u64, bool)>,
     /// DraftAngleAnalysis' objects and options.
     draft_angle: draft_angle::DraftAngle,
+    /// CurvatureAnalysis' objects and options.
+    curvature_analysis: curvature_analysis::CurvatureAnalysis,
     /// ShowOsnap hid the Osnap panel (#1797).
     osnap_panel_hidden: bool,
     /// NoEcho's state (#1798).
@@ -1519,6 +1522,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SplitRefitSurface",
     "FixedLengthCrvEdit",
     "Splop",
+    "CurvatureAnalysis",
+    "CurvatureAnalysisOff",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -2252,6 +2257,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "splitrefitsurface",
     "fixedlengthcrvedit",
     "splop",
+    "curvatureanalysis",
+    "curvatureanalysisoff",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
@@ -3142,6 +3149,7 @@ impl App {
             show_edges: Default::default(),
             wire_styles_key: None,
             draft_angle: Default::default(),
+            curvature_analysis: Default::default(),
             osnap_panel_hidden: false,
             noecho: Default::default(),
             curv_graph: Default::default(),
@@ -5172,6 +5180,7 @@ impl App {
         self.showdir_refresh();
         self.show_edges_refresh();
         self.draft_angle_refresh();
+        self.curvature_analysis_refresh();
         self.curv_graph_refresh();
         self.show_knots_refresh();
         match (&self.hud.choose_popup, self.popup_still) {

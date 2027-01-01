@@ -365,6 +365,8 @@ view +Sheet1;EMap
 view EMapOff
 exact-view Box;0,0,0;10,10,0;2 >> +*;ThicknessAnalysis
 view ThicknessAnalysisOff
+view +Sheet1;CurvatureAnalysis
+view CurvatureAnalysisOff
 edit CopyCPlaneToAll
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;

@@ -599,6 +599,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("SplitRefitSurface", "Split a surface along a curve into two untrimmed surfaces with matching edges; exact along an isocurve."),
     ("FixedLengthCrvEdit", "Drag points on a curve to change its shape without changing its length."),
     ("Splop", "Copy, turn and scale objects onto a point of a surface, sized by a reference sphere and a sphere on the surface."),
+    ("CurvatureAnalysis", "False-colour surfaces by their Gaussian or mean curvature, or by their smallest or largest radius (display only; shaded views)."),
+    ("CurvatureAnalysisOff", "Turn off the colours of CurvatureAnalysis."),
     ("FillMeshHole", "Fill the one mesh hole whose border edge you pick."),
     ("SplitMeshEdge", "Split a mesh edge at a picked location; the faces using it are cut through the new vertex."),
     ("AutoAlignCPlane", "Align the construction plane to the selected planar curve, surface or face automatically."),
