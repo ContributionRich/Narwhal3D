@@ -552,6 +552,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ShowOsnap", "Show or hide the Osnap panel (Show=Yes, No or Toggle)."),
     ("NoEcho", "Run the next command without echoing its prompts on the command line."),
     ("DimRecenterText", "Move dimension text back to its default position."),
+    ("TextMask", "Put a mask behind the text of selected texts and dimensions, in the background or a solid color, or remove it."),
     ("DollyZoom", "Change the perspective lens while the camera moves so the target keeps its size (drag, or Lens=<mm>)."),
     ("ZoomNaked", "Zoom the active view to the naked edges of surfaces and polysurfaces."),
     ("ZoomNonManifold", "Zoom the active view to the edges of polysurfaces shared by three or more faces."),

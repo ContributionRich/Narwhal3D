@@ -64,6 +64,7 @@ mod one_view;
 mod paraboloid;
 mod planar_bool;
 mod sel_uv;
+mod text_mask;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -344,6 +345,8 @@ pub struct App {
     prop_prompt: Option<&'static str>,
     /// SetObjectDisplayMode's Viewport option while it asks for the mode: All, not Active.
     object_mode_all: bool,
+    /// TextMask's options while it asks for them.
+    text_mask: text_mask::Ask,
     /// SetObjectName's AppendCounter option (MEASURED default No).
     name_counter: bool,
     /// Hatch's options while it asks them (with `prop_prompt` "Hatch").
@@ -1388,6 +1391,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowOsnap",
     "NoEcho",
     "DimRecenterText",
+    // TextMask (#1839): `text_mask`.
+    "TextMask",
     "DollyZoom",
     "ZoomNaked",
     "ZoomNonManifold",
@@ -2060,6 +2065,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "showosnap",
     "noecho",
     "dimrecentertext",
+    "textmask",
     "dollyzoom",
     "zoomnaked",
     "zoomnonmanifold",
@@ -2889,6 +2895,7 @@ impl App {
             selection_rows_key: None,
             prop_prompt: None,
             object_mode_all: false,
+            text_mask: Default::default(),
             name_counter: false,
             hatch_ask: None,
             doc_prompt: None,
@@ -6433,6 +6440,9 @@ impl App {
         if let Some(c) = self.selection_filter_command(line) {
             return c;
         }
+        if let Some(c) = self.text_mask_command(line) {
+            return c;
+        }
         if let Some(c) = self.display_cmds_command(line) {
             return c;
         }
@@ -8317,6 +8327,9 @@ impl App {
             }
             Action::Run(line) if self.prop_prompt == Some("SetObjectDisplayMode") => {
                 self.object_mode_input(&line)
+            }
+            Action::Run(line) if self.prop_prompt == Some("TextMask") => {
+                self.text_mask_input(&line)
             }
             Action::Run(line) if self.prop_prompt == Some("SelColor") => {
                 self.prop_prompt = None;
@@ -16981,6 +16994,7 @@ mod structures {
             lines,
             text,
             strokes,
+            ..
         } = g(&a, 7)
         else {
             panic!("{:?}", g(&a, 7))
@@ -17074,6 +17088,7 @@ mod structures {
             arrow_size: 2.5,
             model_scale: 1.0,
             points,
+            mask: Default::default(),
         };
         let draw = |i: AnnotationInfo| {
             let d = hd::display::Annotation {
@@ -17089,6 +17104,7 @@ mod structures {
                     lines,
                     text,
                     strokes,
+                    ..
                 } => (lines, text.unwrap().1, strokes),
                 _ => unreachable!(),
             }

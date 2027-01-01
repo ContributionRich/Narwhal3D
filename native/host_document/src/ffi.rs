@@ -137,6 +137,17 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_text_mask(
+            model: crate::read_only_model::ReadOnly,
+            bytes: *const u8,
+            nb: usize,
+            on: u32,
+            fill: u32,
+            rgb: *const u8,
+            margin: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_annotation_info(
             model: crate::read_only_model::ReadOnly,
             bytes: *const u8,
@@ -798,6 +809,25 @@ mod imp {
                 pattern.as_ptr(),
                 rotation,
                 scale
+            ))
+        }
+        /// `color` None: the view's background.
+        pub fn text_mask(
+            &self,
+            bytes: &[u8],
+            on: bool,
+            color: Option<[u8; 3]>,
+            margin: f64,
+        ) -> Result<Vec<u8>, Error> {
+            let rgb = color.unwrap_or_default();
+            call!(nhd_text_mask(
+                self.read(),
+                bytes.as_ptr(),
+                bytes.len(),
+                on.into(),
+                color.is_some().into(),
+                rgb.as_ptr(),
+                margin
             ))
         }
         pub fn annotation_info(&self, bytes: &[u8], units: u32) -> Result<Vec<u8>, Error> {
@@ -1484,6 +1514,15 @@ mod imp {
             no()
         }
         pub fn edit_hatch(&self, _: &[u8], _: &[u8; 16], _: f64, _: f64) -> Result<Vec<u8>, Error> {
+            no()
+        }
+        pub fn text_mask(
+            &self,
+            _: &[u8],
+            _: bool,
+            _: Option<[u8; 3]>,
+            _: f64,
+        ) -> Result<Vec<u8>, Error> {
             no()
         }
         pub fn annotation_info(&self, _: &[u8], _: u32) -> Result<Vec<u8>, Error> {

@@ -1525,7 +1525,8 @@ impl Scene {
         colors
     }
 
-    /// The Picture rectangles (after the scene upload, whose origin they share).
+    /// The Picture rectangles and the masks behind annotation text (after the scene upload,
+    /// whose origin they share).
     pub fn upload_pictures(&self, gpu: &Gpu, renderer: &mut Renderer) {
         let pictures: Vec<&document::Picture> = self
             .doc
@@ -1534,6 +1535,49 @@ impl Scene {
             .filter_map(|o| self.doc.pictures.get(&o.id).map(|p| &**p))
             .collect();
         renderer.set_pictures(gpu, &pictures);
+        let ranks = self.doc.draw_ranks();
+        renderer.set_text_masks(self.masked_texts(), &ranks);
+    }
+
+    /// The annotation texts with a mask, as the renderer paints them: those of block
+    /// instances' members too, lowest in the draw order first.
+    fn masked_texts(&self) -> Vec<render::MaskedText> {
+        use document::Geometry;
+        let mut found: Vec<_> = (tess::flatten(&self.doc).into_iter())
+            .filter_map(|(owner, id, g, tint)| match g {
+                Geometry::Annotation {
+                    strokes,
+                    mask: Some(mask),
+                    ..
+                } => Some((owner, id, strokes, mask, tint)),
+                _ => None,
+            })
+            .collect();
+        if found.is_empty() {
+            return Vec::new();
+        }
+        found.sort_by_key(|(_, id, ..)| self.doc.draw_order_of(id));
+        let hidden = preview::Owners::new(if self.drawn_moving {
+            &[]
+        } else {
+            &self.drag_hidden
+        });
+        let drawn = self.drawn_selected();
+        let selected = preview::Owners::new(&drawn);
+        let colors = [Mode::Shaded, Mode::Wireframe].map(|m| self.colors(m, true));
+        (found.into_iter())
+            .filter(|(owner, ..)| !hidden.contains(*owner))
+            .map(|(owner, _, strokes, mask, tint)| render::MaskedText {
+                owner,
+                corners: mask.corners,
+                color: mask.color,
+                strokes: strokes.clone(),
+                ink: [&colors[0], &colors[1]]
+                    .map(|c| render::tinted(c[owner as usize], Some(&tint))),
+                style: self.wire_styles.of(owner),
+                selected: selected.contains(owner),
+            })
+            .collect()
     }
 
     /// Swaps in a display tessellation made on the display worker; false when the

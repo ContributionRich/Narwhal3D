@@ -40,6 +40,17 @@ static ON_wString nhd_plain(const char* utf8, size_t n) {
     return out;
 }
 
+// The dimension style `a` belongs to: the opened file's, else openNURBS' default (what the
+// host's own annotations have) under the annotation's style id.
+static ON_DimStyle nhd_style_of(const ONX_Model& m, const ON_Annotation& a) {
+    const ON_UUID id = a.DimensionStyleId();
+    const ON_ModelComponentReference ref = m.ComponentFromId(ON_ModelComponent::Type::DimStyle, id);
+    if (const ON_DimStyle* s = ON_DimStyle::Cast(ref.ModelComponent())) return *s;
+    ON_DimStyle s(ON_DimStyle::Default);
+    s.SetId(id);
+    return s;
+}
+
 static uint8_t* nhd_give_annotation(const ON_Annotation& a, size_t* size) {
     return give(archive_of(a), size);
 }
@@ -293,6 +304,33 @@ uint8_t* nhd_set_model_scale_v1(const uint8_t* bytes, size_t nb, double text_hei
     return r;
 }
 
+// TextMask: an annotation's own text mask, as overrides of its dimension style. on 0: no
+// mask, and the fill and margin stay as they are for the next time; on 1: fill 0 the view's
+// background, 1 the colour rgb. A value the style has too is no override.
+uint8_t* nhd_text_mask(const void* model, const uint8_t* bytes, size_t nb, uint32_t on, uint32_t fill, const uint8_t* rgb,
+                       double margin, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        ON_Annotation* a = ON_Annotation::Cast(o.get());
+        if (!a) throw std::runtime_error("only a text, leader or dimension has a text mask");
+        const ON_DimStyle parent = nhd_style_of(static_cast<const Model*>(model)->model, *a);
+        a->SetDrawTextMask(&parent, on != 0);
+        if (on != 0) {
+            if (fill > 1) throw std::runtime_error("unknown text mask fill");
+            if (!(margin >= 0.0) || !std::isfinite(margin)) throw std::runtime_error("a text mask margin must be zero or more");
+            a->SetMaskFillType(&parent, fill == 1 ? ON_TextMask::MaskType::MaskColor : ON_TextMask::MaskType::BackgroundColor);
+            // Without a colour of its own the style's: no override that nothing shows is left.
+            a->SetMaskColor(&parent, fill == 1 ? ON_Color(rgb[0], rgb[1], rgb[2]) : parent.MaskColor());
+            a->SetMaskBorder(&parent, margin);
+        }
+        // Nothing overridden any more: no override style is left behind.
+        if (!a->HasDimensionStyleOverrides()) a->ClearFieldOverride(ON_DimStyle::field::DrawMask);
+        r = nhd_give_annotation(*a, size);
+    });
+    return r;
+}
+
 // A hatch of closed, coplanar boundary curves (outer first) kept as exact 2D curves in
 // the hatch plane. plan: u32 count, then [u32 length, curve archive] each.
 uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const uint8_t* pattern16, double rotation,
@@ -382,7 +420,9 @@ uint8_t* nhd_hatch_base_v1(const uint8_t* bytes, size_t nb, double x, double y, 
 //   angular: centre, ray point 1, ray point 2, arrow 1, arrow 2, dimension line, text;
 //   radius/diameter: centre, radius point, dimension line, knee;
 //   ordinate: base, defining point, leader point, kink 1, kink 2;
-//   leader: its points; text: none.
+//   leader: its points; text: none;
+// then the text mask: drawn (u8), its own colour (u8, 0: the view's background), that
+// colour (3 u8) and the margin.
 // hatch: pattern id, rotation, scale, loop count, then per loop the curve class name,
 // then u32 1 and the pattern base point (world x y z).
 uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, uint32_t units, size_t* size, char** error) {
@@ -407,6 +447,13 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         }
         const ON_Annotation* a = ON_Annotation::Cast(o.get());
         if (!a) throw std::runtime_error("not an annotation or a hatch");
+        // First: asking for the style against another parent below drops equal overrides.
+        const ON_DimStyle style = nhd_style_of(static_cast<const Model*>(model)->model, *a);
+        const bool masked = a->DrawTextMask(&style);
+        const bool mask_colored = a->MaskFillType(&style) == ON_TextMask::MaskType::MaskColor;
+        const ON_Color mask_color = a->MaskColor(&style);
+        const double mask_margin = a->MaskBorder(&style);
+        const bool own_height = a->FieldIsOverridden(ON_DimStyle::field::TextHeight);
         uint8_t kind = 0;
         double measure = 0.0;
         switch (a->Type()) {
@@ -442,7 +489,7 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         }
         out.u8(kind); out.str(shown); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
         out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
-        out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).TextHeight() : 0.0);
+        out.f64(own_height ? a->DimensionStyle(ON_DimStyle::Default).TextHeight() : 0.0);
         const ON_Plane& pl = a->Plane();
         for (const double v : {pl.origin.x, pl.origin.y, pl.origin.z, pl.xaxis.x, pl.xaxis.y, pl.xaxis.z, pl.yaxis.x, pl.yaxis.y, pl.yaxis.z}) out.f64(v);
         out.f64(ON_DimStyle::Default.TextHeight()); out.f64(ON_DimStyle::Default.ArrowSize());
@@ -466,6 +513,9 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         // The model space scale: the annotation's own (an override), else 1 (OURS: the
         // host's styles carry no DimScale of their own).
         out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).DimScale() : 1.0);
+        out.u8(masked ? 1 : 0); out.u8(mask_colored ? 1 : 0);
+        out.u8(static_cast<uint8_t>(mask_color.Red())); out.u8(static_cast<uint8_t>(mask_color.Green()));
+        out.u8(static_cast<uint8_t>(mask_color.Blue())); out.f64(mask_margin);
         r = give(out.b, size);
     });
     return r;

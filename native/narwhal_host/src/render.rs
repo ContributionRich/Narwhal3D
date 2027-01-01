@@ -10,6 +10,10 @@ use bytemuck::{Pod, Zeroable};
 use narwhal_ui_core::grid_render::GridSettings;
 use wgpu::util::DeviceExt;
 
+#[path = "render_text_mask.rs"]
+mod text_mask;
+pub use text_mask::MaskedText;
+
 /// The viewport's target format: sRGB, so shading and blending happen in linear light
 /// and the hardware encodes on write (the MSAA resolve and glass blend are linear too).
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -1005,11 +1009,16 @@ type Bands = std::sync::Arc<Vec<(std::ops::Range<u32>, f32)>>;
 /// OURS: draw order settles what lies at the same depth; it does not beat real depth.
 const DRAW_ORDER_DEPTH_STEP: f32 = 2e-6;
 
+/// The step for a draw order whose highest rank is `top`.
+fn depth_step(top: u32) -> f32 {
+    DRAW_ORDER_DEPTH_STEP.min(1e-3 / top.max(1) as f32)
+}
+
 /// The bands of a vertex buffer made of `runs` (owner, vertex count) in buffer order.
 /// `ranks` is [`crate::document::Document::draw_ranks`] (empty: None).
 fn depth_bands(ranks: &[u32], runs: impl Iterator<Item = (u32, u32)>) -> Option<Bands> {
     let top = ranks.iter().copied().max()?;
-    let step = DRAW_ORDER_DEPTH_STEP.min(1e-3 / top.max(1) as f32);
+    let step = depth_step(top);
     let mut out: Vec<(std::ops::Range<u32>, f32)> = Vec::new();
     let mut at = 0u32;
     for (owner, n) in runs {
@@ -1377,6 +1386,9 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     /// Picture rectangles, each with its image's bind group.
     pictures: Vec<(Buffer, wgpu::BindGroup)>,
+    /// The masks behind annotation text, and their fill: pushed forward as faces are back.
+    text_masks: text_mask::TextMasks,
+    mask_pipeline: wgpu::RenderPipeline,
     picture_pipeline: wgpu::RenderPipeline,
     picture_preview_pipeline: wgpu::RenderPipeline,
     picture_preview: Option<(
@@ -1598,7 +1610,7 @@ impl Renderer {
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState {
                         constant: bias,
-                        slope_scale: if bias != 0 { 1.0 } else { 0.0 },
+                        slope_scale: bias.signum() as f32,
                         clamp: 0.0,
                     },
                 }),
@@ -1673,6 +1685,13 @@ impl Renderer {
             wgpu::PrimitiveTopology::TriangleList,
             "fs_flat",
             0,
+            true,
+            true,
+        );
+        let mask_pipeline = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_flat",
+            -2,
             true,
             true,
         );
@@ -2017,6 +2036,8 @@ impl Renderer {
             silhouette_tested: Default::default(),
             pictures: Vec::new(),
             picture_pipeline,
+            text_masks: Default::default(),
+            mask_pipeline,
             picture_preview_pipeline,
             picture_preview: None,
             picture_layout,
@@ -2646,7 +2667,19 @@ impl Renderer {
         clear: bool,
     ) {
         let mode = mode.into();
-        self.draw_view_in(dev, cam, mode, grid_settings, target, depth, clear, false);
+        let masks = self.pane_masks(&dev.device, cam, mode);
+        let masks = masks.as_ref();
+        self.draw_view_in(
+            dev,
+            cam,
+            mode,
+            grid_settings,
+            masks,
+            target,
+            depth,
+            clear,
+            false,
+        );
     }
 
     /// Redraws one pane of a picture this renderer drew last (the same `target`, with no
@@ -2663,7 +2696,19 @@ impl Renderer {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
-        self.draw_view_in(dev, cam, mode, grid_settings, target, depth, false, true);
+        let masks = self.pane_masks(&dev.device, cam, mode);
+        let masks = masks.as_ref();
+        self.draw_view_in(
+            dev,
+            cam,
+            mode,
+            grid_settings,
+            masks,
+            target,
+            depth,
+            false,
+            true,
+        );
     }
 
     /// The clipping planes (world equations, `n . p + d > 0` clipped) and the document
@@ -2719,6 +2764,7 @@ impl Renderer {
         cam: &Camera,
         pane: PaneMode,
         grid_settings: GridSettings,
+        masks: Option<&text_mask::PaneMasks>,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear: bool,
@@ -3438,6 +3484,10 @@ impl Renderer {
                     pass.set_pipeline(pipeline);
                     pass.draw(0..n, 0..1);
                 }
+            }
+            if let Some(m) = masks {
+                pass.set_bind_group(0, &self.bind, &[]);
+                self.draw_text_masks(&mut pass, view, style, m);
             }
             if let Some((_, buffer, bind)) = &self.picture_preview {
                 pass.set_pipeline(&self.picture_preview_pipeline);

@@ -216,9 +216,14 @@ fn look_at(
             lines,
             text,
             strokes,
+            mask,
         } => {
             for l in lines.iter().chain(strokes) {
                 look.polyline(l);
+            }
+            if let Some(m) = mask {
+                let [a, b, c, d] = m.corners;
+                look_at_mesh(look, &[a, b, c, d], &[[0, 1, 2], [0, 2, 3]]);
             }
             if let (Some((at, _)), true) = (text, strokes.is_empty()) {
                 look.point(*at);

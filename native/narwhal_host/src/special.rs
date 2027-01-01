@@ -104,6 +104,7 @@ fn widget(lines: Vec<Vec<[f64; 3]>>) -> Geometry {
         lines,
         text: None,
         strokes: Vec::new(),
+        mask: None,
     }
 }
 

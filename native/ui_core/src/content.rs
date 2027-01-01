@@ -690,6 +690,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "selcircular", "Select with Circle"),
     ("Edit", "Select", "selfence", "Select with Fence"),
     ("Edit", "Select", "lasso", "Select with Lasso"),
+    ("Drafting", "", "textmask", "Text Mask"),
     ("Dimension", "", "hatchscale", "Hatch Scale"),
     ("Dimension", "", "hatchbase", "Hatch Base Point"),
     ("Dimension", "", "dimvolume", "Volume Dimension"),
