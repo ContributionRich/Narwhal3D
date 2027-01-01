@@ -1744,11 +1744,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Repeat",
     "SystemInfo",
     "About",
-    // #1649-#1652 (`mesh_bool`).
+    // #1649-#1652, #1746 (`mesh_bool`).
     "MeshBooleanUnion",
     "MeshBooleanDifference",
     "MeshBooleanIntersection",
     "WeldVertices",
+    "Stitch",
     // #1678-#1680 (`mesh_bool`, `mesh_cut`).
     "MeshBooleanSplit",
     "SplitMeshWithCurve",

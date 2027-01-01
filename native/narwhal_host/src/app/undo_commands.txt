@@ -598,6 +598,7 @@ edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1 *;MeshBooleanUnion
 edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1;MeshBooleanDifference;+*;
 edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1;MeshBooleanIntersection;+*;
 edit Import $DIR/seam.obj >> +*;WeldVertices
+edit Import $DIR/seam.obj >> +*;Stitch
 edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1;MeshBooleanSplit;+*;
 edit MeshPlane;29,1,0;33,3,0;Line;31,0,1;31,4,1 >> +MeshPlane1;SplitMeshWithCurve Direction=Z;+*;
 view +MeshBox1;MeshSelfIntersect

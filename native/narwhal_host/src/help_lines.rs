@@ -286,6 +286,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SplitMeshWithCurve", "Split meshes along lines or polylines projected in a direction. Select the meshes, press Enter, then the cutting curves, press Enter. Direction=View|X|Y|Z, DeleteInput=Yes|No."),
     ("MeshSelfIntersect", "Make polylines where the selected meshes pass through themselves."),
     ("WeldVertices", "Merge the vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance). With mesh vertices Ctrl+Shift picked (click or window), only those weld."),
+    ("Stitch", "Merge the naked vertices of the selected meshes that lie within the tolerance (typed after the command name; default the document tolerance), joining meshes that meet into one. Reports how many vertices merged and how many naked edges remain."),
     ("PolylineOnMesh", "Draw a polyline through points on a mesh; between picks it follows the mesh surface."),
     ("MeshSplit", "Split meshes with cutting meshes, surfaces or curves (lines and polylines cut along the CPlane Z, curved curves along the parallel view); each piece is its own mesh."),
     ("MeshTrim", "Trim a mesh with cutting meshes, surfaces or curves (lines and polylines cut along the CPlane Z, curved curves along the parallel view): the picked part is deleted. DeleteInput=Yes deletes the cutting objects too."),

@@ -29,11 +29,11 @@ fn root(up: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// Welds the vertices of `(vertices, faces)` within `tol`. Only vertices with `only[i]`
-/// true take part when `only` is given. `None` when nothing is welded.
-pub fn weld(vertices: &[P3], faces: &[Face], tol: f64, only: Option<&[bool]>) -> Option<Welded> {
+/// The groups of vertices linked within `tol` (only those `takes` chooses may link; a
+/// chain of close vertices is one group), each group in vertex order and the groups in
+/// order of first appearance. Vertices nobody links to are groups of one.
+fn linked_groups(vertices: &[P3], tol: f64, takes: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     let n = vertices.len();
-    let takes = |i: usize| only.is_none_or(|o| o.get(i).copied().unwrap_or(false));
     let mut up: Vec<usize> = (0..n).collect();
     let size = tol.max(f64::MIN_POSITIVE);
     let cell = |p: &P3| p.map(|x| (x / size).floor() as i64);
@@ -43,7 +43,6 @@ pub fn weld(vertices: &[P3], faces: &[Face], tol: f64, only: Option<&[bool]>) ->
             grid.entry(cell(p)).or_default().push(i);
         }
     }
-    let mut linked = false;
     for (i, p) in vertices.iter().enumerate() {
         if !takes(i) {
             continue;
@@ -65,7 +64,6 @@ pub fn weld(vertices: &[P3], faces: &[Face], tol: f64, only: Option<&[bool]>) ->
                             let (a, b) = (root(&mut up, i), root(&mut up, j));
                             if a != b {
                                 up[a.max(b)] = a.min(b);
-                                linked = true;
                             }
                         }
                     }
@@ -73,30 +71,59 @@ pub fn weld(vertices: &[P3], faces: &[Face], tol: f64, only: Option<&[bool]>) ->
             }
         }
     }
-    if !linked {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for i in 0..n {
+        let r = root(&mut up, i);
+        match at.get(&r) {
+            Some(&k) => groups[k].push(i),
+            None => {
+                at.insert(r, groups.len());
+                groups.push(vec![i]);
+            }
+        }
+    }
+    groups
+}
+
+/// The clusters of at least two vertices linked within `tol` among those `only` marks,
+/// each cluster in vertex order, the clusters in order of first appearance. None of the
+/// clusters when `tol` is not finite and positive.
+pub fn clusters_within(vertices: &[P3], tol: f64, only: &[bool]) -> Vec<Vec<usize>> {
+    if !tol.is_finite() || tol <= 0.0 {
+        return Vec::new();
+    }
+    linked_groups(vertices, tol, |i| only.get(i).copied().unwrap_or(false))
+        .into_iter()
+        .filter(|g| g.len() > 1)
+        .collect()
+}
+
+/// Welds the vertices of `(vertices, faces)` within `tol`. Only vertices with `only[i]`
+/// true take part when `only` is given. `None` when nothing is welded.
+pub fn weld(vertices: &[P3], faces: &[Face], tol: f64, only: Option<&[bool]>) -> Option<Welded> {
+    let n = vertices.len();
+    let takes = |i: usize| only.is_none_or(|o| o.get(i).copied().unwrap_or(false));
+    let groups = linked_groups(vertices, tol, takes);
+    if groups.iter().all(|g| g.len() == 1) {
         return None;
     }
     // New numbers in order of first appearance; positions are averages.
-    let mut number = vec![u32::MAX; n];
-    let mut sums: Vec<(P3, f64)> = Vec::new();
     let mut new_of = vec![0u32; n];
-    for i in 0..n {
-        let r = root(&mut up, i);
-        if number[r] == u32::MAX {
-            number[r] = sums.len() as u32;
-            sums.push(([0.0; 3], 0.0));
+    let mut out_v: Vec<P3> = Vec::with_capacity(groups.len());
+    for (k, g) in groups.iter().enumerate() {
+        let mut s = [0.0; 3];
+        for &i in g {
+            new_of[i] = k as u32;
+            s = [
+                s[0] + vertices[i][0],
+                s[1] + vertices[i][1],
+                s[2] + vertices[i][2],
+            ];
         }
-        let k = number[r];
-        new_of[i] = k;
-        let s = &mut sums[k as usize];
-        s.0 = [
-            s.0[0] + vertices[i][0],
-            s.0[1] + vertices[i][1],
-            s.0[2] + vertices[i][2],
-        ];
-        s.1 += 1.0;
+        let c = g.len() as f64;
+        out_v.push(s.map(|x| x / c));
     }
-    let out_v: Vec<P3> = sums.iter().map(|(s, c)| s.map(|x| x / c)).collect();
     let mut out_f = Vec::new();
     let mut removed = 0;
     for f in faces {
@@ -130,6 +157,47 @@ pub fn weld(vertices: &[P3], faces: &[Face], tol: f64, only: Option<&[bool]>) ->
         vertices: out_v,
         faces: out_f,
         removed,
+    })
+}
+
+/// What [`stitch`] made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stitched {
+    pub vertices: Vec<P3>,
+    pub faces: Vec<Face>,
+    /// Vertices that went into another (input count minus output count).
+    pub merged: usize,
+    /// Faces removed because they collapsed.
+    pub removed: usize,
+    /// The input vertex clusters that merged, each in vertex order.
+    pub clusters: Vec<Vec<usize>>,
+    /// Naked edges left in the result.
+    pub naked_edges: usize,
+}
+
+/// Stitch (#1746): welds only the naked vertices of `(vertices, faces)` — the endpoints
+/// of edges one face uses — within `tol`, at their average positions, so small gaps along
+/// open edges close while interior vertices stay put. `None` when no naked vertices lie
+/// within `tol` of one another (or `tol` is not finite and positive).
+pub fn stitch(vertices: &[P3], faces: &[Face], tol: f64) -> Option<Stitched> {
+    let mut only = vec![false; vertices.len()];
+    for e in crate::mesh_edit::naked_edges(faces) {
+        for &k in &e {
+            if let Some(m) = only.get_mut(k as usize) {
+                *m = true;
+            }
+        }
+    }
+    let clusters = clusters_within(vertices, tol, &only);
+    let w = weld(vertices, faces, tol, Some(&only))?;
+    let naked_edges = crate::mesh_edit::naked_edges(&w.faces).len();
+    Some(Stitched {
+        vertices: w.vertices,
+        faces: w.faces,
+        merged: w.merged,
+        removed: w.removed,
+        clusters,
+        naked_edges,
     })
 }
 
@@ -198,5 +266,57 @@ mod tests {
         let v = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1e-6, 0.0]];
         let w = weld(&v, &[[0, 1, 2, 2]], 0.001, None).unwrap();
         assert_eq!((w.faces.len(), w.removed), (0, 1));
+    }
+
+    /// Two quads whose shared edge lies 1e-5 apart (eight vertices, the seam corners
+    /// duplicated): stitching at 1e-3 welds both seam pairs to their averages, leaving
+    /// the six outer edges naked.
+    #[test]
+    fn stitch_two_quads_apart_welds_the_seam() {
+        let v: Vec<P3> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.00001, 0.0],
+            [0.0, 1.00001, 0.0],
+            [0.0, 2.00001, 0.0],
+            [1.0, 2.00001, 0.0],
+        ];
+        let f = vec![[0, 1, 2, 3], [4, 5, 6, 7]];
+        let s = stitch(&v, &f, 0.001).unwrap();
+        assert_eq!((s.vertices.len(), s.merged, s.removed), (6, 2, 0));
+        assert_eq!(s.clusters, vec![vec![2, 4], vec![3, 5]]);
+        assert_eq!(s.naked_edges, 6, "only the outer boundary is naked now");
+        assert!(
+            s.vertices
+                .iter()
+                .any(|p| (p[0] - 1.0).abs() < 1e-12 && (p[1] - 1.000005).abs() < 1e-12),
+            "the seam meets at the average: {:?}",
+            s.vertices
+        );
+        // A tolerance below the gap stitches nothing.
+        assert_eq!(stitch(&v, &f, 1e-9), None);
+    }
+
+    /// Duplicate vertices that no naked edge touches (two closed tetrahedra sharing a
+    /// corner place) are not stitched, however close they lie.
+    #[test]
+    fn stitch_leaves_manifold_duplicates_alone() {
+        let tet = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut v: Vec<P3> = tet.to_vec();
+        v.extend(tet.iter().copied());
+        let f: Vec<Face> = [[0, 1, 2, 2], [0, 3, 1, 1], [0, 2, 3, 3], [1, 3, 2, 2]]
+            .into_iter()
+            .chain([[4, 5, 6, 6], [4, 7, 5, 5], [4, 6, 7, 7], [5, 7, 6, 6]])
+            .collect();
+        assert!(
+            crate::mesh_edit::naked_edges(&f).is_empty(),
+            "both tetrahedra closed"
+        );
+        assert_eq!(stitch(&v, &f, 0.5), None);
+        // WeldVertices would weld the four shared corners; stitch must not.
+        let w = weld(&v, &f, 0.5, None).unwrap();
+        assert_eq!(w.merged, 4);
     }
 }

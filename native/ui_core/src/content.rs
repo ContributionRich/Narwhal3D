@@ -795,6 +795,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "deletemeshngons", "Delete Mesh N-gons"),
     ("Mesh", "Mesh Edit", "removeperfacecolors", "Remove Per-Face Colors"),
     ("Mesh", "Mesh Edit", "weldvertices", "Weld Vertices"),
+    ("Mesh", "Mesh Edit", "stitch", "Stitch"),
     ("Mesh", "Mesh Edit", "polylineonmesh", "Polyline on Mesh"),
     ("Mesh", "Mesh Edit", "meshsplit", "Mesh Split"),
     ("Mesh", "Mesh Edit", "splitmeshwithcurve", "Split Mesh with Curve"),

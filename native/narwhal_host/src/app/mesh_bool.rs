@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! MeshBooleanUnion, MeshBooleanDifference, MeshBooleanIntersection (#1649-#1651) and
-//! WeldVertices (#1652): mesh commands on mesh objects, so their output is a mesh by
+//! WeldVertices (#1652) and Stitch (#1746): mesh commands on mesh objects, so their output is a mesh by
 //! definition. Surfaces, polysurfaces and solids are refused by name and pointed to the
 //! exact Boolean commands. The geometry is `narwhal_pure_core::mesh_boolean` and
-//! `mesh_weld`; every result is checked closed before it is stored.
+//! `mesh_weld`; boolean results are checked closed before they are stored.
 //!
 //! Difference and Intersection take two sets: the first set is selected (or preselected),
 //! Enter, then the second, Enter. Between the two prompts the first set travels in the
@@ -13,25 +13,30 @@ use super::{App, Changed};
 use crate::document::Geometry;
 use narwhal_host_document as hd;
 use narwhal_pure_core::mesh_boolean::{boolean, Closed, Op, Outcome, Refused};
-use narwhal_pure_core::mesh_weld::weld;
+use narwhal_pure_core::mesh_weld::{clusters_within, stitch, weld};
 
 const UNION: &str = "MeshBooleanUnion";
 const DIFFERENCE: &str = "MeshBooleanDifference";
 const INTERSECTION: &str = "MeshBooleanIntersection";
 const WELD: &str = "WeldVertices";
+const STITCH: &str = "Stitch";
 // #1678-#1680: the geometry and storing are `mesh_cut`.
 const SPLIT: &str = "MeshBooleanSplit";
 const CRV_SPLIT: &str = "SplitMeshWithCurve";
 const SELF_X: &str = "MeshSelfIntersect";
-pub(super) const NAMES: [&str; 7] = [
+pub(super) const NAMES: [&str; 8] = [
     UNION,
     DIFFERENCE,
     INTERSECTION,
     WELD,
+    STITCH,
     SPLIT,
     CRV_SPLIT,
     SELF_X,
 ];
+/// One picked mesh's stored faces, as [`hd::Document::mesh_faces`] reads them.
+type MeshData = (hd::Id, Vec<[f64; 3]>, Vec<[u32; 4]>);
+
 /// The internal token carrying the first set (a control character: never typed).
 const FIRST: &str = "\u{1}first=";
 
@@ -50,6 +55,7 @@ fn prompts(name: &str) -> (&'static str, &'static str) {
         SPLIT => ("Select meshes to split:", "Select cutting meshes:"),
         CRV_SPLIT => ("Select meshes to split:", "Select cutting curves:"),
         SELF_X => ("Select meshes to intersect with themselves:", ""),
+        STITCH => ("Select meshes to stitch:", ""),
         _ => ("Select meshes to weld:", ""),
     }
 }
@@ -79,7 +85,7 @@ fn done(changed: bool) -> Changed {
 
 /// True when `text`, typed at one of this module's selection prompts for the command
 /// line `cmd`, is an option word rather than an object name (DeleteInput=..., or
-/// Tolerance=... for WeldVertices).
+/// Tolerance=... for WeldVertices and Stitch).
 pub(super) fn is_option_word(cmd: &str, text: &str) -> bool {
     let word = cmd
         .split_whitespace()
@@ -90,7 +96,7 @@ pub(super) fn is_option_word(cmd: &str, text: &str) -> bool {
         return false;
     };
     let key = text.split_once('=').map_or("", |(k, _)| k);
-    let want = if name == WELD {
+    let want = if name == WELD || name == STITCH {
         "Tolerance"
     } else {
         "DeleteInput"
@@ -148,7 +154,7 @@ impl App {
             options.push(w.to_string());
             let (key, value) = w.split_once('=').unwrap_or(("", w));
             let bad = || format!("{name}: unknown option '{w}'; nothing changed");
-            let r = if name == WELD {
+            let r = if name == WELD || name == STITCH {
                 let v = value
                     .parse::<f64>()
                     .ok()
@@ -208,7 +214,7 @@ impl App {
                 return Some(done(false));
             }
         }
-        if name != WELD {
+        if name != WELD && name != STITCH {
             self.mesh_bool_delete = delete;
         }
         let selected = self.scene.selected_ids();
@@ -236,6 +242,7 @@ impl App {
         let picked: Vec<hd::Id> = selected.into_iter().map(hd::Id).collect();
         let result = match name {
             WELD => self.weld_selected(&picked, tolerance),
+            STITCH => self.stitch_selected(&picked, tolerance),
             SELF_X => self.mesh_self_intersect(name, &picked),
             SPLIT => self.mesh_boolean_split(name, &first.unwrap_or_default(), &picked, delete),
             CRV_SPLIT => self.split_mesh_with_curve(
@@ -529,6 +536,217 @@ impl App {
         };
         Ok(format!("merged {merged} vertices{faces}"))
     }
+
+    /// Stitch (#1746): the naked vertices of the selected meshes within `tolerance`
+    /// (default the document's absolute tolerance) merge at their average, across meshes
+    /// as well as within one, as ONE Undo step. Meshes a cluster joins become one mesh
+    /// keeping the first one's attributes; a mesh no cluster touches is left as it is.
+    /// Nothing within the tolerance: 0 stitched, no Undo step.
+    fn stitch_selected(
+        &mut self,
+        picked: &[hd::Id],
+        tolerance: Option<f64>,
+    ) -> Result<String, String> {
+        self.ensure_authority()?;
+        if picked.is_empty() {
+            return Err("select meshes first".into());
+        }
+        let tol = tolerance.unwrap_or_else(|| {
+            super::effects_sweeps::refit_tolerance(self.history.authority.as_ref())
+        });
+        let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+        let mut meshes: Vec<MeshData> = Vec::new();
+        for id in picked {
+            let name = self.label_of(*id);
+            let is_mesh = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| o.id == id.0 && matches!(o.geometry, Geometry::Mesh { .. }));
+            if !is_mesh {
+                return Err(format!(
+                    "'{name}' is not a mesh (mesh it first; surfaces and solids are not stitched)"
+                ));
+            }
+            let err = |e: hd::Error| format!("'{name}': {}", e.message().trim());
+            let (v, f) = doc.mesh_faces(*id).map_err(err)?;
+            meshes.push((*id, v, f));
+        }
+        // Pool the meshes: a cluster may join vertices of different meshes.
+        let mut verts: Vec<[f64; 3]> = Vec::new();
+        let mut faces: Vec<[u32; 4]> = Vec::new();
+        let mut starts: Vec<usize> = Vec::new();
+        let mut owner: Vec<usize> = Vec::new();
+        let mut face_owner: Vec<usize> = Vec::new();
+        for (k, (_, v, f)) in meshes.iter().enumerate() {
+            starts.push(verts.len());
+            let at = verts.len() as u32;
+            verts.extend(v.iter().copied());
+            owner.extend(std::iter::repeat_n(k, v.len()));
+            faces.extend(f.iter().map(|q| q.map(|i| i + at)));
+            face_owner.extend(std::iter::repeat_n(k, f.len()));
+        }
+        let naked = |fs: &[[u32; 4]]| narwhal_pure_core::mesh_edit::naked_edges(fs).len();
+        let mut only = vec![false; verts.len()];
+        for e in narwhal_pure_core::mesh_edit::naked_edges(&faces) {
+            for &idx in &e {
+                if let Some(m) = only.get_mut(idx as usize) {
+                    *m = true;
+                }
+            }
+        }
+        let clusters = clusters_within(&verts, tol, &only);
+        if clusters.is_empty() {
+            return Err(format!(
+                "0 vertices stitched; {} naked edges remain",
+                naked(&faces)
+            ));
+        }
+        // Meshes one cluster joins belong to one component; the rest stay separate.
+        fn root(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        let mut up: Vec<usize> = (0..meshes.len()).collect();
+        let mut takes_part = vec![false; meshes.len()];
+        for c in &clusters {
+            let first = owner[c[0]];
+            takes_part[first] = true;
+            for &i in &c[1..] {
+                takes_part[owner[i]] = true;
+                let (a, b) = (root(&mut up, first), root(&mut up, owner[i]));
+                if a != b {
+                    up[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        let mut comps: Vec<Vec<usize>> = Vec::new();
+        let mut at: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for (k, &taking) in takes_part.iter().enumerate() {
+            if !taking {
+                continue;
+            }
+            let r = root(&mut up, k);
+            match at.get(&r) {
+                Some(&j) => comps[j].push(k),
+                None => {
+                    at.insert(r, comps.len());
+                    comps.push(vec![k]);
+                }
+            }
+        }
+        let mut replacements = Vec::new();
+        let mut additions = Vec::new();
+        let mut deletions: Vec<hd::Id> = Vec::new();
+        let mut keep: Vec<[u8; 16]> = Vec::new();
+        let mut joins: Vec<String> = Vec::new();
+        let (mut merged, mut removed, mut remaining) = (0usize, 0usize, 0usize);
+        for comp in &comps {
+            let first = meshes[comp[0]].0;
+            let first_name = self.label_of(first);
+            let mut base: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+            let mut sv: Vec<[f64; 3]> = Vec::new();
+            for &k in comp {
+                base.insert(k, sv.len() as u32);
+                sv.extend(meshes[k].1.iter().copied());
+            }
+            let sf: Vec<[u32; 4]> = faces
+                .iter()
+                .zip(&face_owner)
+                .filter(|(_, k)| comp.contains(k))
+                .map(|(f, &k)| f.map(|i| i - starts[k] as u32 + base[&k]))
+                .collect();
+            let err = |e: hd::Error| format!("'{first_name}': {}", e.message().trim());
+            let st = stitch(&sv, &sf, tol)
+                .ok_or_else(|| format!("no naked vertices within {tol} of one another"))?;
+            if st.faces.is_empty() {
+                return Err(format!("no face of '{first_name}' would be left"));
+            }
+            merged += st.merged;
+            removed += st.removed;
+            remaining += st.naked_edges;
+            let bytes =
+                hd::build::mesh_with_vertex_normals(&st.vertices, &st.faces).map_err(err)?;
+            if comp.len() == 1 {
+                let id = meshes[comp[0]].0;
+                let fresh = doc
+                    .new_object(
+                        bytes,
+                        doc.object(id).ok_or("no such object")?.attributes.layer,
+                    )
+                    .map_err(err)?;
+                let mut o = doc.object(id).ok_or("no such object")?.clone();
+                o.geometry = fresh.geometry;
+                o.master = None;
+                keep.push(o.id.0);
+                replacements.push(o);
+            } else {
+                let attributes = doc
+                    .object(first)
+                    .ok_or("no such object")?
+                    .attributes
+                    .clone();
+                let mut part = doc.new_object(bytes, attributes.layer).map_err(err)?;
+                part.attributes = attributes;
+                keep.push(part.id.0);
+                joins.push(format!("joined {} into one", count(comp.len(), "mesh")));
+                deletions.extend(comp.iter().map(|&k| meshes[k].0));
+                additions.push(part);
+            }
+        }
+        for (k, (_, _, f)) in meshes.iter().enumerate() {
+            if !takes_part[k] {
+                remaining += naked(f);
+            }
+        }
+        self.history
+            .authority
+            .as_mut()
+            .ok_or("no document")?
+            .step(STITCH, |t| {
+                for id in &deletions {
+                    t.delete_object(*id)?;
+                }
+                for o in replacements {
+                    t.replace_object(o)?;
+                }
+                for part in additions {
+                    t.add_object(part)?;
+                }
+                Ok(())
+            })?;
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.keep_after_rebuild = keep;
+        // Vertex numbers changed: any picks are spent.
+        self.sel_parts.clear();
+        let mut msg = format!(
+            "stitched {}; {} remain",
+            count(merged, "vertex"),
+            count(remaining, "naked edge")
+        );
+        if removed > 0 {
+            msg += &format!("; removed {}", count(removed, "collapsed face"));
+        }
+        for j in joins {
+            msg += &format!("; {j}");
+        }
+        Ok(msg)
+    }
+}
+
+fn count(n: usize, one: &str) -> String {
+    let many = if let Some(stem) = one.strip_suffix("ex") {
+        format!("{stem}ices")
+    } else if one.ends_with(['s', 'x', 'z']) || one.ends_with("sh") || one.ends_with("ch") {
+        format!("{one}es")
+    } else {
+        format!("{one}s")
+    };
+    format!("{n} {}", if n == 1 { one.to_string() } else { many })
 }
 
 #[cfg(test)]
