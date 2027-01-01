@@ -4,6 +4,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.
+- **Fix:** the Windows (MinGW) build of the geometry kernel compiles again.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).
 - **FitSrf:** `Tolerance=0` now fits at the document tolerance instead of being refused.
 - **RebuildCrvNonUniform:** the tolerance option is now called `RequestedTolerance` (the old name still works when typed).
