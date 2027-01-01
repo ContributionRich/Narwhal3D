@@ -279,6 +279,8 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     o.f64(a.m_plot_weight_mm);
     o.f64(a.LinetypePatternScale());
     o.i32(a.m_display_order);
+    // ON::SectionLabelStyle (0 none, 1 dot, 2 text): a clipping plane's name label.
+    o.u8(static_cast<uint8_t>(a.ClippingPlaneLabelStyle()));
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -336,6 +338,9 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     a.m_plot_weight_mm = in.f64();
     a.SetLinetypePatternScale(in.f64());
     a.m_display_order = in.i32();
+    const uint8_t label = in.u8();
+    if (label > 2) throw std::runtime_error("unknown clipping plane label style");
+    a.SetClippingPlaneLabelStyle(static_cast<ON::SectionLabelStyle>(label));
 }
 
 void put_layer(Out& o, const ON_Layer& l) {

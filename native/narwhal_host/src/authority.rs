@@ -1350,6 +1350,11 @@ impl Authority {
         self.each(ids, |t, id| t.set_object_print_width(id, source, width))
     }
 
+    /// A clipping plane's Label (ON::SectionLabelStyle: 0 none, 1 dot, 2 text).
+    pub fn set_object_clip_label(&mut self, ids: &[hd::Id], style: u8) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_clip_label(id, style))
+    }
+
     /// The layer named by a full path ("A::B") or, if unique, a bare name.
     pub fn find_layer(&self, text: &str) -> Result<hd::Id, String> {
         let text = text.trim();
@@ -1553,6 +1558,14 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
         if let Some(g) = hatch_pattern_display(doc, id, *plane, loops) {
             return Ok(Some(g));
         }
+    }
+    // A clipping plane shows its name as its Label attribute says (None / Dot / Text).
+    if let (hd::display::DisplayGeometry::ClippingPlane(c), Some(o)) = (&d, doc.object(id)) {
+        return Ok(Some(crate::special::labelled_clipping_plane_widget(
+            c,
+            &o.attributes.name,
+            o.attributes.clip_label,
+        )));
     }
     Ok(from_display(d))
 }

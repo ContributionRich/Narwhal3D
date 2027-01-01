@@ -1296,6 +1296,14 @@ impl<'a> Transaction<'a> {
         self.edit_attributes(id, |a| a.draw_order = order)
     }
 
+    /// ON_3dmObjectAttributes::ClippingPlaneLabelStyle (0 none, 1 dot, 2 text).
+    pub fn set_object_clip_label(&mut self, id: Id, style: u8) -> Result<()> {
+        if style > 2 {
+            return Err(Error::new("refused: unknown clipping plane label style"));
+        }
+        self.edit_attributes(id, |a| a.clip_label = style)
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {

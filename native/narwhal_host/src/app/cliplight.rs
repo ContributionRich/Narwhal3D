@@ -1520,6 +1520,62 @@ mod tests {
         assert!(clip(&a).participation.enabled, "one Undo step");
     }
 
+    /// Clipping Plane properties, Label (MEASURED help: None / Dot / Text, shown "if the
+    /// Clipping Plane was given a name"): the Label row's picker sets the openNURBS
+    /// attribute as ONE Undo step, the plane stays selected, and the widget shows the name
+    /// as a dot (a screen label at the arrow tip) or as text strokes, or not at all.
+    #[test]
+    fn clipping_plane_label_shows_the_name() {
+        use narwhal_host_chrome::PropField as F;
+        let mut a = app();
+        typed(&mut a, "ClippingPlane\n-5,-5,0\n5,5,0\n");
+        typed(&mut a, "SelClippingPlane\n");
+        let id = a.selected_ids()[0];
+        let label = |a: &App| doc(a).object(id).unwrap().attributes.clip_label;
+        let shown = |a: &App| {
+            let k = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| o.id == id.0)
+                .unwrap();
+            match &a.scene.doc.objects[k].geometry {
+                crate::document::Geometry::Annotation { text, strokes, .. } => {
+                    (text.as_ref().map(|t| t.1.clone()), !strokes.is_empty())
+                }
+                g => panic!("{g:?}"),
+            }
+        };
+        let set = |a: &mut App, k: usize| {
+            a.edit_property(F::ClipLabel, None);
+            assert_eq!(a.prop_choices.len(), 3, "None, Dot, Text");
+            a.pick_property(k);
+            a.hud.prop_popup = None;
+        };
+        let rows = |a: &App| super::super::props::special_rows_for_test(doc(a), id);
+        assert!(rows(&a).contains(&("Label".into(), "None".into())));
+        // Dot with no name: nothing to show.
+        set(&mut a, 1);
+        assert_eq!(label(&a), crate::special::LABEL_DOT);
+        assert_eq!(shown(&a), (None, false), "an unnamed plane shows no label");
+        typed(&mut a, "SetObjectName\nSEC\n");
+        typed(&mut a, "SelClippingPlane\n");
+        assert_eq!(shown(&a), (Some("SEC".into()), false), "a dot");
+        let u0 = doc(&a).undo_count();
+        set(&mut a, 2);
+        assert_eq!(label(&a), crate::special::LABEL_TEXT);
+        assert_eq!(shown(&a).1, true, "text strokes in the plane");
+        assert!(rows(&a).contains(&("Label".into(), "Text".into())));
+        assert_eq!(doc(&a).undo_count(), u0 + 1);
+        assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
+        set(&mut a, 0);
+        assert_eq!(shown(&a), (None, false), "None");
+        typed(&mut a, "Undo\n");
+        assert_eq!(label(&a), crate::special::LABEL_TEXT, "one Undo step");
+        assert_eq!(shown(&a).1, true);
+    }
+
     /// The depth point (help: "The custom depth can be adjusted interactively by moving
     /// this point"): a plane in Top with custom depth 1 shows its dotted depth line; a
     /// drag of the point in Front to 3 below the plane sets Depth 3 as ONE Undo step and

@@ -363,6 +363,9 @@ pub struct Attributes {
     /// ON_3dmObjectAttributes::m_display_order: among curves, hatches and annotations a
     /// higher value draws above a lower one; 0 (the default) draws in creation order.
     pub draw_order: i32,
+    /// ON_3dmObjectAttributes::ClippingPlaneLabelStyle (ON::SectionLabelStyle: 0 none,
+    /// 1 dot, 2 text): how a clipping plane shows its name in viewports.
+    pub clip_label: u8,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1441,6 +1444,7 @@ impl Document {
                 print_width: 0.0,
                 linetype_scale: 1.0,
                 draw_order: 0,
+                clip_label: 0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {

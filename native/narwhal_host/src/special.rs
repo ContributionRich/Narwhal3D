@@ -141,6 +141,36 @@ pub fn clipping_plane_widget(c: &ClippingPlane) -> Geometry {
     widget(lines)
 }
 
+/// ON::SectionLabelStyle values (openNURBS opennurbs_defines.h): a clipping plane's label.
+pub const LABEL_NONE: u8 = 0;
+pub const LABEL_DOT: u8 = 1;
+pub const LABEL_TEXT: u8 = 2;
+
+/// A clipping plane's widget with its name label. MEASURED (help: commands/clippingplane,
+/// Label): "Displays the name in viewports if the Clipping Plane was given a name" -- None,
+/// Dot ("There is no control over the font and size for the dot labels") or Text
+/// ("Displays the name as Text near the direction indicators"). OURS: the dot sits at the
+/// arrow's tip (drawn by the same screen label as a text dot); the text starts there, in
+/// the plane's own x/y axes, a twentieth of the widget's size high.
+pub fn labelled_clipping_plane_widget(c: &ClippingPlane, name: &str, style: u8) -> Geometry {
+    let mut g = clipping_plane_widget(c);
+    let name = name.trim();
+    if name.is_empty() || !matches!(style, LABEL_DOT | LABEL_TEXT) {
+        return g;
+    }
+    let k = c.corners();
+    let size = norm([k[2][0] - k[0][0], k[2][1] - k[0][1], k[2][2] - k[0][2]]);
+    let tip = add(clip_centre(c), scale(unit(c.plane[3]), -0.2 * size));
+    if let Geometry::Annotation { text, strokes, .. } = &mut g {
+        *text = Some((tip, name.to_string()));
+        if style == LABEL_TEXT {
+            let h = (0.05 * size).max(1e-6);
+            *strokes = crate::strokefont::strokes(name, tip, unit(c.plane[1]), unit(c.plane[2]), h);
+        }
+    }
+    g
+}
+
 /// The centre of a clipping plane's rectangle.
 pub fn clip_centre(c: &ClippingPlane) -> [f64; 3] {
     let k = c.corners();
