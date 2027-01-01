@@ -345,6 +345,8 @@ view +Sheet1;DraftAngleAnalysis
 view DraftAngleAnalysisOff
 view +Sheet1;EMap
 view EMapOff
+exact-view Box;0,0,0;10,10,0;2 >> +*;ThicknessAnalysis
+view ThicknessAnalysisOff
 edit CopyCPlaneToAll
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;
@@ -482,6 +484,7 @@ exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf >> ExtrudeSrfTo
 exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf >> ExtrudeSrf;#*;ToBoundary;@7,-6,3
 exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0 >> +*;ExtrudeCrv;ToBoundary;@7,-6,3
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-9,1;6,-4,1 >> FilletSrfCrv;Radius=1.5;@7.9,-6.3,0;#*
+exact Box;20,0,0;24,4,0;4 >> SphereTangentToThreeSurfaces;Radius=1;#*;20,0.5,0.7;#*;20.6,0,0.4;#*;20.3,0.8,0
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> ChamferSrf;Distances=1;7,-7,0;5,-7,2
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> VariableFilletSrf;Radii=1,1.5;7,-8,0;5,-8,2;
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> VariableChamferSrf;Distances=1,1.5;7,-8,0;5,-8,2;

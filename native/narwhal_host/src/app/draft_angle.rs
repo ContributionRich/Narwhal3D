@@ -31,6 +31,10 @@ pub(super) struct DraftAngle {
     pub(super) stamp: Option<u64>,
     /// EMap (#1820) is shown on `ids` in place of the draft angle (one analysis at a time).
     pub(super) emap: bool,
+    /// ThicknessAnalysis (#1864) is shown on `ids` in place of the draft angle (one
+    /// analysis at a time), over `thick` = [MinDistance, MaxDistance].
+    pub(super) thickness: bool,
+    pub(super) thick: [f64; 2],
 }
 
 impl Default for DraftAngle {
@@ -43,11 +47,14 @@ impl Default for DraftAngle {
             ids: Vec::new(),
             stamp: None,
             emap: false,
+            thickness: false,
+            // OURS: 1 to 5 units.
+            thick: [1.0, 5.0],
         }
     }
 }
 
-fn number(n: f64) -> String {
+pub(super) fn number(n: f64) -> String {
     let text = format!("{n:.3}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_string()
@@ -60,7 +67,7 @@ fn vector(v: P3) -> String {
 impl DraftAngle {
     /// Whether colours are shown.
     pub(super) fn on(&self) -> bool {
-        !self.ids.is_empty() && !self.emap
+        !self.ids.is_empty() && !self.emap && !self.thickness
     }
 }
 
@@ -156,6 +163,11 @@ impl App {
             self.draft_angle.emap = false;
             self.draft_angle.ids.clear();
         }
+        // OURS: one analysis at a time; the draft angle replaces the thickness colours.
+        if self.draft_angle.thickness {
+            self.draft_angle.thickness = false;
+            self.draft_angle.ids.clear();
+        }
         for id in added {
             if !self.draft_angle.ids.contains(&id) {
                 self.draft_angle.ids.push(id);
@@ -200,6 +212,11 @@ impl App {
             self.hud.cmd.message(msg);
             return Changed::default();
         }
+        if self.draft_angle.thickness {
+            // The thickness colours stay.
+            self.hud.cmd.message(msg);
+            return Changed::default();
+        }
         self.draft_angle.ids.clear();
         self.draft_angle.stamp = None;
         self.draft_angle_refresh();
@@ -234,10 +251,19 @@ impl App {
             .collect();
         self.scene.draft = Some(Arc::new(Draft {
             direction: self.draft_angle.direction,
-            min: self.draft_angle.min,
-            max: self.draft_angle.max,
+            min: if self.draft_angle.thickness {
+                self.draft_angle.thick[0]
+            } else {
+                self.draft_angle.min
+            },
+            max: if self.draft_angle.thickness {
+                self.draft_angle.thick[1]
+            } else {
+                self.draft_angle.max
+            },
             objects,
             emap: self.draft_angle.emap,
+            thickness: self.draft_angle.thickness,
         }));
         self.draft_angle.stamp = Some(revision);
     }
