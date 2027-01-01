@@ -116,8 +116,70 @@ fn parse(text: &str, unit: &str, mode: u32) -> Result<coords_owned::Reply, Strin
 }
 
 /// `commands.parse_number` (`coords.parse_scalar` in the model unit).
+///
+/// Narwhal's own grammar is authoritative and runs first, unchanged: mixed
+/// numbers (`1-3/4` is 1.75), fractions, feet-inches compounds and
+/// case-insensitive unit suffixes keep their exact values. Only text that
+/// grammar rejects falls back to the vendored MitCad expression evaluator
+/// (`native/mitcad_expr`, MIT), so typed scalars may also use the forms
+/// the calculator refuses: whitespace (`2 * 10 + 5 mm`), `^`,
+/// `max`/`min`/`abs`/`floor`/`round`/`if`, and space-form fractional
+/// inches (`1 5/8"`). The fallback accepts only a finite
+/// dimensionless or length result, with no parameter lookup; anything else
+/// (unknown names, areas, angles, texts, over-complex input) keeps the
+/// original Narwhal rejection and its error message. Point parsing
+/// (`parse_point`) never uses the fallback.
 pub fn parse_number(text: &str, unit: &str) -> Result<f64, String> {
-    parse(text, unit, 1).map(|r| r.values[0])
+    match parse(text, unit, 1) {
+        Ok(r) => Ok(r.values[0]),
+        Err(e) => expr_fallback(text, unit).ok_or(e),
+    }
+}
+
+/// The model units `coords` accepts (`numparse::MODEL_UNITS`), as MitCad
+/// length units. Any other model unit leaves the original error standing.
+fn model_length_unit(unit: &str) -> Option<mitcad_expr::LengthUnit> {
+    use mitcad_expr::LengthUnit;
+    Some(match unit.to_ascii_lowercase().as_str() {
+        "millimeters" => LengthUnit::Millimetre,
+        "centimeters" => LengthUnit::Centimetre,
+        "meters" => LengthUnit::Metre,
+        "kilometers" => LengthUnit::Kilometre,
+        "microns" => LengthUnit::Micrometre,
+        "inches" => LengthUnit::Inch,
+        "feet" => LengthUnit::Foot,
+        "yards" => LengthUnit::Yard,
+        "miles" => LengthUnit::Mile,
+        _ => return None,
+    })
+}
+
+fn expr_fallback(text: &str, unit: &str) -> Option<f64> {
+    // Same practical bound as numparse's typed-number input cap; the
+    // upstream parser additionally refuses over-complex expressions.
+    if text.len() > 256 {
+        return None;
+    }
+    // A comma is Narwhal's coordinate separator (`2,3` is a point), so the
+    // MitCad decimal comma must never claim it: the fallback also refuses
+    // point brackets. MitCad's own argument separator is `;`.
+    if text.bytes().any(|b| matches!(b, b',' | b'<' | b'>')) {
+        return None;
+    }
+    let model = model_length_unit(unit)?;
+    let expr = mitcad_expr::Expr::parse(text).ok()?;
+    let vars: std::collections::BTreeMap<String, mitcad_expr::Quantity> =
+        std::collections::BTreeMap::new();
+    let ctx = mitcad_expr::EvalContext::new(model, mitcad_expr::AngleUnit::Degree);
+    let q = expr.eval(&vars, &ctx).ok()?;
+    if !q.value.is_finite() {
+        return None;
+    }
+    match q.dims {
+        mitcad_expr::Dims::NONE => Some(q.value),
+        mitcad_expr::Dims::LENGTH => q.in_unit(mitcad_expr::Unit::of_length(model)).ok(),
+        _ => None,
+    }
 }
 
 /// `commands.parse_point` (`coords.resolve`): a WORLD point from typed text read
@@ -166,4 +228,63 @@ pub fn python_float(text: &str) -> Option<f64> {
         }
     }
     t.replace('_', "").parse::<f64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_number;
+
+    fn ok(text: &str, unit: &str) -> f64 {
+        parse_number(text, unit).unwrap_or_else(|e| panic!("{text:?}: {e}"))
+    }
+
+    #[test]
+    fn narwhal_grammar_stays_authoritative() {
+        // Mixed number, long and case-insensitive suffixes: Narwhal values,
+        // never the MitCad readings (1-3/4 would be 0.25 there).
+        assert_eq!(ok("1-3/4", "Millimeters"), 1.75);
+        assert_eq!(ok("1.235millimeters", "Millimeters"), 1.235);
+        assert_eq!(ok("5CM", "Millimeters"), 50.0);
+        assert_eq!(ok("5/16", "Millimeters"), 0.3125);
+        assert!((ok("1'2-3/4\"", "Millimeters") - 374.65).abs() < 1e-9);
+    }
+
+    #[test]
+    fn expression_fallback_evaluates_arithmetic() {
+        // The calculator already owns these; the fallback must not change
+        // them (sin is radians there, MitCad's degrees never run).
+        assert_eq!(ok("2*10+5mm", "Millimeters"), 25.0);
+        let sin30 = ok("sin(30)", "Millimeters");
+        assert!(
+            (sin30 - (-0.9880316240928618)).abs() < 1e-15,
+            "sin(30) = {sin30}"
+        );
+        // Forms the calculator refuses (measured: code 20) that only the
+        // fallback accepts.
+        assert_eq!(ok("2 * 10 + 5 mm", "Millimeters"), 25.0);
+        assert_eq!(ok("max(10mm; 5mm)", "Millimeters"), 10.0);
+        assert_eq!(ok("2^3", "Millimeters"), 8.0);
+        // A comma stays Narwhal's coordinate separator, never a decimal
+        // comma, so point text is never claimed as a scalar.
+        assert!(parse_number("2,3", "Millimeters").is_err());
+        assert_eq!(ok("sqrt(100mm^2)", "Millimeters"), 10.0);
+        assert!((ok("1 5/8\"", "Millimeters") - 41.275).abs() < 1e-9);
+        // A bare operand beside a length is read in the model unit, as
+        // MitCad's promotion rule and Narwhal's bare-number rule agree.
+        assert_eq!(ok("2*10+5mm", "Meters"), 20.005);
+        assert_eq!(ok("2*10mm+5mm", "Meters"), 0.025);
+    }
+
+    #[test]
+    fn expression_fallback_refuses_non_scalars() {
+        for text in ["abc", "10mm^2", "30deg", "'abc'", "1/0", "sqrt(-1)"] {
+            assert!(parse_number(text, "Millimeters").is_err(), "{text}");
+        }
+        // Over-complex input is refused by the upstream parser's own cap.
+        let deep = format!("{}1{}", "(".repeat(120), ")".repeat(120));
+        assert!(parse_number(&deep, "Millimeters").is_err());
+        // An unrecognised model unit keeps the original rejection for a
+        // suffixed expression (bare scalars never reach the fallback).
+        assert!(parse_number("2*3mm", "Furlongs").is_err());
+    }
 }

@@ -70,6 +70,7 @@ fn panel_id(tab: DockTab) -> &'static str {
         DockTab::Layers => "layers",
         DockTab::Properties => "properties",
         DockTab::Display => "display",
+        DockTab::Sketch => "sketch",
         DockTab::BugReport => "bug-report",
         DockTab::Library => "library",
         DockTab::AiAssistant => "ai",

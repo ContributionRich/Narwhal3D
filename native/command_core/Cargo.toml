@@ -14,6 +14,15 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 narwhal-document-core = { path = "../document_core" }
 narwhal-pure-core = { path = "../pure_core", default-features = false }
+# Vendored MitCad expression evaluator (MIT, native/mitcad_expr): typed-scalar
+# fallback only, behind text::parse_number. See THIRD_PARTY_NOTICES.
+mitcad-expr = { path = "../mitcad_expr" }
+# MitCad's own sketch core (vendored, MIT): SketchDef/SketchEdit over the
+# vendored solver. See THIRD_PARTY_NOTICES.
+mitcad-sketch = { path = "../mitcad_sketch" }
+mitcad-geom2d = { path = "../mitcad_geom2d" }
+serde_json = "=1.0.154"
+mitcad-model-base = { path = "../mitcad_model_base" }
 
 [dev-dependencies]
 narwhal-detmath = { path = "../detmath" }

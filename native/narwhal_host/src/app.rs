@@ -62,6 +62,7 @@ mod object_display_mode;
 mod one_view;
 mod paraboloid;
 mod planar_bool;
+mod sketch_ui;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -591,6 +592,13 @@ pub struct App {
     gum_last_click: Option<(std::time::Instant, (u32, i32))>,
     /// A running SelWindow / SelCrossing / SelVisible: its first corner once given.
     sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
+    sketch_plane_pick: bool,
+    sketch_plane_pending_tool: Option<String>,
+    sketch_plane_face_only: bool,
+    active_sketch_plane: Option<narwhal_command_core::protocol::CPlane>,
+    active_sketch_id: Option<String>,
+    sketch_hidden_bodies: Option<Vec<narwhal_host_document::Id>>,
+    timeline_last_click: Option<(usize, std::time::Instant)>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
     /// After a Gumball drag in a live session: the moved selection (ids), the document
@@ -1004,6 +1012,8 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             narwhal_command_core::engine::CommandId::OffsetNormal,
             "OffsetNormal",
         ),
+        // MitCad-style constrained sketching (sketch_session; HOST_ONLY).
+        (narwhal_command_core::engine::CommandId::Sketch, "Sketch"),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -1155,6 +1165,50 @@ fn extrude_crv_built(
         extra: None,
         suffix: None,
     })
+}
+
+/// A `Sketch<Tool>` suffix (lowercase) to the session tool word it feeds.
+fn sketch_tool_text(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "line" => "Line",
+        "point" => "Point",
+        "rectangle" => "Rectangle",
+        "circle" => "Circle",
+        "arc" => "Arc",
+        "ellipse" => "Ellipse",
+        "polygon" => "Polygon",
+        "slot" => "Slot",
+        "spline" | "espline" => "Spline",
+        "dimension" | "dim" => "Dimension",
+        "drag" => "Drag",
+        "measure" => "Measure",
+        "fillet" => "Fillet",
+        "offset" => "Offset",
+        "trim" => "Trim",
+        "horizvert" => "HorizVert",
+        "coincident" => "Coincident",
+        "tangent" => "Tangent",
+        "equal" => "Equal",
+        "parallel" => "Parallel",
+        "perpendicular" => "Perpendicular",
+        "fix" => "Fix",
+        "autoconstrain" => "AutoConstrain",
+        "filter" => "Filter",
+        "finish" => "Finish",
+        "cancel" => "Cancel",
+        _ => return None,
+    })
+}
+
+/// A stepped value's text (Up/Down in MitCad's value field): no trailing
+/// zeros, integers bare.
+fn sketch_step_text(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        let text = format!("{v:.6}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
 }
 
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
@@ -1312,6 +1366,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DeleteFace",
     "Smash",
     "UnrollSrf",
+    // Sketch (sketch_session) is started by name like ArcBlend.
+    "Sketch",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -2242,6 +2298,40 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seluntrimmedsrf",
     "setgroupname",
     "setobjectname",
+    // Sketch tools (sketch_command): Sketch starts/feeds the modal session.
+    "sketch",
+    "sketchline",
+    "sketchpoint",
+    "sketchrectangle",
+    "sketchcircle",
+    "sketcharc",
+    "sketchellipse",
+    "sketchpolygon",
+    "sketchslot",
+    "sketchspline",
+    "sketchdimension",
+    "sketchdrag",
+    "sketchfillet",
+    "sketchtrim",
+    "sketchoffset",
+    "sketchhorizvert",
+    "sketchcoincident",
+    "sketchtangent",
+    "sketchequal",
+    "sketchparallel",
+    "sketchperpendicular",
+    "sketchfix",
+    "sketchautoconstrain",
+    "sketchmeasure",
+    "sketchdxf",
+    "sketchfilter",
+    "sketchfinish",
+    "sketchcancel",
+    "sketchxy",
+    "sketchxz",
+    "sketchyz",
+    "sketchplane",
+    "sketchface",
     "snap",
     "spiral",
     "text",
@@ -2947,6 +3037,13 @@ impl App {
             gum_follow: None,
             gum_last_click: None,
             sel_rect_cmd: None,
+            sketch_plane_pick: false,
+            sketch_plane_pending_tool: None,
+            sketch_plane_face_only: false,
+            active_sketch_plane: None,
+            active_sketch_id: None,
+            sketch_hidden_bodies: None,
+            timeline_last_click: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
             sel_type_filter: None,
@@ -3086,6 +3183,24 @@ impl App {
         }
         if !key.eq_ignore_ascii_case("undo") && !key.eq_ignore_ascii_case("redo") {
             self.retire_prompts();
+        }
+        // A Sketch ribbon button pressed while a sketch is open switches the
+        // live session's tool instead of cancelling (MitCad's palette): the
+        // key feeds the running session through `sketch_command`.
+        if self.runner.active_is_sketch()
+            && key
+                .trim_start_matches(['_', '-'])
+                .to_ascii_lowercase()
+                .starts_with("sketch")
+        {
+            if let Some(mut changed) = self.sketch_command(key) {
+                if changed.geometry {
+                    self.scene.rebuild();
+                    changed.upload = true;
+                }
+                self.sync();
+                return changed;
+            }
         }
         if !key.eq_ignore_ascii_case("undo")
             && !key.eq_ignore_ascii_case("redo")
@@ -3239,7 +3354,12 @@ impl App {
                 }
                 ChromeAction::SetToolbarTab(t) => {
                     self.hud.chrome_state.active_tab = Some(t);
-                    Changed::default()
+                    self.sync();
+                    Changed {
+                        redraw: true,
+                        upload: true,
+                        ..Default::default()
+                    }
                 }
                 ChromeAction::SetDockTab(t) => {
                     self.show_dock(t);
@@ -3332,6 +3452,36 @@ impl App {
                 }
                 ChromeAction::NewLayer => return Some(self.layer_title_new()),
                 ChromeAction::PropertiesDetails => return Some(self.properties_details()),
+                ChromeAction::SketchConstruction => self.sketch_feed_text("Construction"),
+                ChromeAction::SketchShowDimensions => {
+                    self.hud.chrome_state.show_dimensions = !self.hud.chrome_state.show_dimensions;
+                    self.sketch_feed_text("ShowDimensions")
+                }
+                ChromeAction::SketchShowConstraints => {
+                    self.hud.chrome_state.show_constraints =
+                        !self.hud.chrome_state.show_constraints;
+                    self.sketch_feed_text("ShowConstraints")
+                }
+                ChromeAction::SketchShowPoints => {
+                    self.hud.chrome_state.show_points = !self.hud.chrome_state.show_points;
+                    self.sketch_feed_text("ShowPoints")
+                }
+                ChromeAction::SketchAutoConstrain => self.sketch_feed_text("AutoConstrain"),
+                ChromeAction::SketchFinish => self.sketch_feed_text("Finish"),
+                ChromeAction::SketchCancel => self.sketch_feed_text("Cancel"),
+                ChromeAction::SketchValueToggle(diameter) => self.sketch_value_toggle(diameter),
+                ChromeAction::SketchValueFocus => {
+                    if let Some(popup) = &mut self.hud.chrome_state.sketch_value {
+                        popup
+                            .text
+                            .key(narwhal_host_chrome::text_box::TextKey::SelectAll);
+                        popup.invalid = false;
+                    }
+                    Changed {
+                        redraw: true,
+                        ..Changed::default()
+                    }
+                }
                 ChromeAction::ToggleDropdown => {
                     let st = &mut self.hud.chrome_state;
                     st.library.menu = None;
@@ -4085,6 +4235,78 @@ impl App {
             self.hud.cmd.message(msg);
         }
         self.hud.chrome_state.osnap = self.osnap_panel_state();
+        // MitCad-style Sketch ribbon/palette mirroring (OURS): the running
+        // sketch session's prompt names the tool and carries [DOF n],
+        // [conflicting constraints] and [construction]; mirror them.
+        if self.runner.active_is_sketch() {
+            let radius = self.sketch_pick_tolerance();
+            self.runner.set_sketch_pick_radius(radius);
+            if let Some((cx, cy)) = self.cursor {
+                if let Some(p) = self.sketch_cursor_world(cx, cy) {
+                    self.runner.set_sketch_cursor(p);
+                }
+            }
+            let prompt = self.runner.prompt().map(str::to_owned);
+            let z = self.runner.cplane.z;
+            let plane = if z[2].abs() > 0.99 {
+                "On: Top (World XY)"
+            } else if z[0].abs() > 0.99 {
+                "On: Right (World YZ)"
+            } else if z[1].abs() > 0.99 {
+                "On: Front (World XZ)"
+            } else {
+                "On: active CPlane"
+            };
+            let st = &mut self.hud.chrome_state;
+            st.sketch_construction = prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("[construction]"));
+            st.sketch_tool = prompt.as_deref().and_then(|p| {
+                let head = p.split(':').next()?.trim();
+                let label = if head == "Fix" { "Fix/Unfix" } else { head };
+                const LABELS: &[&str] = &[
+                    "Line",
+                    "Point",
+                    "Rectangle",
+                    "Circle",
+                    "Arc",
+                    "Ellipse",
+                    "Polygon",
+                    "Slot",
+                    "Spline",
+                    "Dimension",
+                    "Fillet",
+                    "Trim",
+                    "Offset",
+                    "Drag",
+                    "Measure",
+                    "Horiz/Vert",
+                    "Coincident",
+                    "Tangent",
+                    "Equal",
+                    "Parallel",
+                    "Perpendicular",
+                    "Concentric",
+                    "Collinear",
+                    "Midpoint",
+                    "PointOnCurve",
+                    "Symmetric",
+                    "Fix/Unfix",
+                    "DXF",
+                    "Filter",
+                ];
+                LABELS.iter().find(|l| **l == label).map(|l| l.to_string())
+            });
+            st.sketch_status = prompt;
+            st.sketch_plane = Some(plane.to_string());
+        } else {
+            let st = &mut self.hud.chrome_state;
+            st.sketch_tool = None;
+            st.sketch_status = None;
+            st.sketch_plane = None;
+            st.sketch_construction = false;
+        }
+        self.sync_sketch_value_editor();
     }
 
     /// Layers-panel Match Properties: layer row `row` takes layer row `from`'s colour,
@@ -4103,6 +4325,54 @@ impl App {
         let msg = format!("Layer '{}' matches '{}'", l.name, s.name);
         let done = a.edit_layer(l);
         self.after_layer_edit(done.map(|_| msg))
+    }
+
+    /// MitCad's sketch value editor popup state: open it fresh (measured
+    /// value selected) when the session enters a value stage, follow the
+    /// R/Ø switch while it stays open, close it when the stage leaves.
+    fn sync_sketch_value_editor(&mut self) {
+        if !self.runner.active_is_sketch() {
+            self.hud.chrome_state.sketch_value = None;
+            self.hud.chrome_state.sketch_instant = None;
+            return;
+        }
+        let Some(info) = self.runner.sketch_value_editor() else {
+            self.hud.chrome_state.sketch_value = None;
+            return;
+        };
+        let opened = self
+            .hud
+            .chrome_state
+            .sketch_value
+            .as_ref()
+            .map_or(true, |p| p.epoch != info.epoch);
+        // Float at the placed value's screen position (MitCad's
+        // `openValueEditor(toScreen(at), ...)`), on the active viewport.
+        let screen_at = self
+            .scene
+            .views
+            .get(self.scene.active)
+            .and_then(|v| crate::snap::project(&v.camera, info.placed_world))
+            .map(|(x, y)| [x, y]);
+        if opened {
+            // The popup owns the keyboard now: typed command text goes.
+            self.hud.cmd.clear();
+            self.hud.chrome_state.sketch_instant = None;
+            let mut popup = narwhal_host_chrome::SketchValuePopup::new(
+                info.epoch,
+                info.label.clone(),
+                &info.initial,
+                info.diameter,
+                info.angle,
+                info.allow_reference,
+            );
+            popup.screen_at = screen_at;
+            self.hud.chrome_state.sketch_value = Some(popup);
+        } else if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+            p.diameter = info.diameter;
+            p.label = info.label;
+            p.initial = info.initial;
+        }
     }
 
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
@@ -4874,6 +5144,25 @@ impl App {
         self.draft_angle_refresh();
         self.curv_graph_refresh();
         self.show_knots_refresh();
+        // Keep viewports (and viewport title chips) inside the chrome's
+        // viewport region on every layout change (Sketch ribbon opening,
+        // dock tab/width changes) -- stale `scene.area` let chrome's
+        // console/ribbon bands overpaint Top/Perspective title chips.
+        if self.width > 0 && self.height > 0 && self.hud.chrome.is_some() {
+            let [bx, by, bw, bh] = self.hud.bands(self.width, self.height).viewport;
+            let a = self.scene.area;
+            if (a[0] - bx).abs() > 1e-6
+                || (a[1] - by).abs() > 1e-6
+                || (a[2] - bw).abs() > 1e-6
+                || (a[3] - bh).abs() > 1e-6
+            {
+                self.scene.set_area(bx, by, bw, bh);
+            }
+        }
+        if !self.runner.active_is_sketch() {
+            self.active_sketch_id = None;
+            self.restore_sketch_bodies();
+        }
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
             (None, Some(_)) => self.popup_still = None,
@@ -4922,6 +5211,7 @@ impl App {
         self.sync_layers();
         self.sync_properties();
         self.sync_display_panel();
+        self.sync_sketch_value_editor();
         let now = self.selection_names();
         if now != self.seen_selection {
             if !self.seen_selection.is_empty() {
@@ -5005,6 +5295,9 @@ impl App {
         let occluder = self.occluder_in(self.scene.active);
         let occluder = occluder.as_deref();
         let mut marks = Marks::default();
+        marks.timeline = self.timeline_marks();
+        marks.timeline_running = self.runner.active_is_sketch();
+        marks.plane_chooser = self.sketch_plane_pick && !self.runner.active_is_sketch();
 
         let cams: Vec<&crate::camera::Camera> = self
             .scene
@@ -5222,7 +5515,13 @@ impl App {
             let mut wires = snapped
                 .and_then(|s| self.curve3_preview(s.point))
                 .or_else(|| snapped.and_then(|s| self.section_preview(s.point)))
-                .or_else(|| snapped.and_then(|s| self.command_curve_preview(s.point)))
+                .or_else(|| {
+                    if self.runner.active_is_sketch() {
+                        None
+                    } else {
+                        snapped.and_then(|s| self.command_curve_preview(s.point))
+                    }
+                })
                 .or_else(|| snapped.and_then(|s| self.cagec_preview(s.point)))
                 .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
                 .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
@@ -5293,6 +5592,80 @@ impl App {
                             (crate::ui::token("CONTROL_POINT"), pd::Style::ControlPoint)
                         };
                         marks.points.push((s, c, st as u32));
+                    }
+                }
+            }
+        }
+        // MitCad sketch: sketch lines/glyphs/rubber band stay drawn on every
+        // viewport regardless of whether the pointer is over a viewport,
+        // over the tools bar, or outside the window (fixes sketch lines
+        // disappearing whenever the mouse hovers the toolbar).
+        if self.runner.active_is_sketch() {
+            let wires: Vec<Vec<[f64; 3]>> = self
+                .runner
+                .sketch_preview_nurbs()
+                .iter()
+                .map(|c| crate::tess::sample_curve(c, 0.0))
+                .collect();
+            for cam in &cams {
+                for w in wires.iter().flat_map(|w| w.windows(2)) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
+                        }
+                    }
+                }
+            }
+        }
+        // MitCad `Mode::PickPlane`: while a sketch plane is being chosen,
+        // the origin datum planes (XY/XZ/YZ) are drawn in every view and
+        // the one under the cursor highlights -- click it (or a planar
+        // face) in the viewport to sketch on it.
+        if self.sketch_plane_pick && !self.runner.active_is_sketch() {
+            let hover_datum = self
+                .cursor
+                .and_then(|(cx, cy)| self.datum_plane_hit(cx, cy))
+                .map(|(_, _, id)| id);
+            for (id, _plane, corners) in self.datum_plane_quads() {
+                let hovered = hover_datum == Some(id);
+                for cam in &cams {
+                    for k in 0..4 {
+                        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                        if let (Some(pa), Some(pb)) = (snap::project(cam, a), snap::project(cam, b))
+                        {
+                            if let Some(seg) = clip(cam, pa, pb) {
+                                if hovered {
+                                    marks.ghost.push(seg);
+                                } else {
+                                    marks.preview.push(seg);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // MitCad Dimension preview: the live dimension's value text at the
+        // cursor in the active pane (Place stage).
+        if self.runner.active_is_sketch() {
+            if let (Some((label, measured, angle)), Some((cx, cy))) =
+                (self.runner.sketch_dimension_place_info(), self.cursor)
+            {
+                // Only in the pane under the cursor (MitCad previews in the
+                // edited view).
+                if let Some(k) = self.scene.view_at(cx, cy) {
+                    let text = if angle {
+                        format!("{} \u{00b0}", sketch_step_text(measured.to_degrees()))
+                    } else {
+                        format!("{label} {}", sketch_step_text(measured))
+                    };
+                    let cam = &self.scene.views[k].camera;
+                    if let Some((lx, ly)) = snap::project(cam, [0.0; 3]).map(|_| (cx, cy)) {
+                        let _ = (lx, ly);
+                        marks
+                            .labels
+                            .push(((cx + 10.0, cy + 14.0), [0.15, 0.45, 0.9, 1.0], text));
                     }
                 }
             }
@@ -5582,6 +5955,7 @@ impl App {
             | Effect::MakeUniform(_)
             | Effect::MakePeriodic(_)
             | Effect::MarkCurvature { .. }
+            | Effect::SketchFinish { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "Line"),
@@ -6355,6 +6729,415 @@ impl App {
         self.run_line_after_file(line, changed)
     }
 
+    /// The sketch pick radius in model units: about eight screen pixels
+    /// at the active view's CPlane (MitCad picks in pixels, so sketch
+    /// snapping feels the same at any zoom).
+    fn sketch_pick_tolerance(&self) -> f64 {
+        let cam = &self.scene.views[self.scene.active].camera;
+        let plane = self.runner.sketch_plane().unwrap_or(self.runner.cplane);
+        let o = plane.origin;
+        let mut tol: f64 = 1e30;
+        for axis in [plane.x, plane.y] {
+            let p1 = [o[0] + axis[0], o[1] + axis[1], o[2] + axis[2]];
+            if let (Some(a), Some(b)) = (snap::project(cam, o), snap::project(cam, p1)) {
+                let d = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+                if d > 1e-6 {
+                    tol = tol.min(8.0 / d);
+                }
+            }
+        }
+        if tol.is_finite() {
+            tol
+        } else {
+            0.5
+        }
+    }
+
+    fn sketch_command(&mut self, word: &str) -> Option<Changed> {
+        let bare = word
+            .trim_start_matches(['_', '-', '!'])
+            .to_ascii_lowercase();
+        let tool = bare.strip_prefix("sketch")?;
+        if matches!(tool, "xy" | "xz" | "yz") {
+            return Some(self.sketch_on_datum(tool));
+        }
+        if matches!(tool, "plane" | "onface" | "face") {
+            return Some(self.sketch_plane_pick_begin());
+        }
+        let mut changed = Changed {
+            redraw: true,
+            ..Changed::default()
+        };
+        let tool_text = sketch_tool_text(tool);
+        if self.runner.active_is_sketch() {
+            match tool_text {
+                Some(text) => {
+                    self.runner.selection = self.selection_names();
+                    let step = self.runner.feed(Input::Text(text));
+                    self.hud.cmd.set_last(text);
+                    let c = self.log(step);
+                    changed.geometry |= c.geometry;
+                    changed.upload |= c.upload;
+                }
+                None if tool.is_empty() => {
+                    if let Some(prompt) = self.runner.prompt().map(str::to_owned) {
+                        self.hud.cmd.message(prompt);
+                    }
+                }
+                None => self
+                    .hud
+                    .cmd
+                    .message(format!("Sketch{tool}: unknown sketch tool")),
+            }
+            return Some(changed);
+        }
+        if matches!(tool, "finish" | "cancel") {
+            self.hud.cmd.message("Sketch: no sketch is open");
+            return Some(changed);
+        }
+        if !tool.is_empty() && tool_text.is_none() {
+            self.hud
+                .cmd
+                .message(format!("Sketch{tool}: unknown sketch tool"));
+            return Some(changed);
+        }
+        self.runner
+            .set_sketch_pick_radius(self.sketch_pick_tolerance());
+        self.runner.selection = self.selection_names();
+        let saved = self.selected_sketch_definition();
+        if saved.is_none() {
+            // Plane first (MitCad Create Sketch): pick XY/XZ/YZ, a face, or
+            // the smart current plane before the first point. A tool word
+            // (SketchLine, ...) is remembered and fed after the plane.
+            self.begin_sketch_plane_pick(tool_text.map(str::to_owned), false);
+            return Some(changed);
+        }
+        let step = match saved {
+            Some((definition, id)) => {
+                let plane = self
+                    .sketch_saved_plane(&id)
+                    .unwrap_or_else(|| self.runner.cplane);
+                self.active_sketch_plane = Some(plane);
+                self.active_sketch_id = Some(id.clone());
+                self.runner.set_sketch_start_plane(plane);
+                self.runner
+                    .start_sketch_edit(&definition, &id)
+                    .expect("start_native always starts")
+            }
+            None => {
+                let plane = self.selected_plane_cplane().unwrap_or(self.runner.cplane);
+                self.active_sketch_plane = Some(plane);
+                self.active_sketch_id = None;
+                self.runner.set_sketch_start_plane(plane);
+                self.runner
+                    .start_native(narwhal_command_core::engine::CommandId::Sketch, "Sketch")
+                    .expect("start_native always starts")
+            }
+        };
+        self.hud.cmd.set_last("Sketch");
+        let c = self.log(step);
+        changed.geometry |= c.geometry;
+        changed.upload |= c.upload;
+        if let Some(text) = tool_text {
+            self.runner.selection = self.selection_names();
+            let step = self.runner.feed(Input::Text(text));
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            changed.upload |= c.upload;
+        }
+        Some(changed)
+    }
+
+    /// Feeds one tool word into the live sketch session (Sketch Palette
+    /// buttons); outside a sketch it says so and changes nothing.
+    fn sketch_feed_text(&mut self, text: &str) -> Changed {
+        if !self.runner.active_is_sketch() {
+            self.hud.cmd.message("Sketch: no sketch is open");
+            return Changed {
+                redraw: true,
+                ..Changed::default()
+            };
+        }
+        self.runner.selection = self.selection_names();
+        let step = self.runner.feed(Input::Text(text));
+        let c = self.log(step);
+        self.sync();
+        Changed {
+            redraw: true,
+            geometry: c.geometry,
+            upload: c.upload,
+        }
+    }
+
+    /// The sketch value popup's R/Ø switch (MitCad's size switch): feeds
+    /// the switch word into the session; a text the user has not edited
+    /// follows to the switched measure, as MitCad's does.
+    fn sketch_value_toggle(&mut self, diameter: bool) -> Changed {
+        let redraw = Changed {
+            redraw: true,
+            ..Changed::default()
+        };
+        let Some(popup) = &self.hud.chrome_state.sketch_value else {
+            return redraw;
+        };
+        if popup.diameter == Some(diameter) {
+            return redraw;
+        }
+        let untouched = popup.text.text() == popup.initial;
+        let epoch = popup.epoch;
+        self.runner.selection = self.selection_names();
+        let step = self
+            .runner
+            .feed(Input::Text(if diameter { "Diameter" } else { "Radius" }));
+        let c = self.log(step);
+        self.sync();
+        if untouched {
+            if let Some(info) = self.runner.sketch_value_editor() {
+                if info.epoch == epoch {
+                    if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                        p.text.set(&info.initial);
+                        p.text
+                            .key(narwhal_host_chrome::text_box::TextKey::SelectAll);
+                        p.initial = info.initial;
+                    }
+                }
+            }
+        }
+        Changed {
+            redraw: true,
+            geometry: c.geometry,
+            upload: c.upload,
+        }
+    }
+
+    /// Keys while MitCad's sketch value popup is open: it owns the
+    /// keyboard (the command line does not see them). Enter accepts the
+    /// field (an empty Dimension field is a reference), Esc cancels the
+    /// stage, Up/Down step a plain value, Ctrl+D switches R/Ø.
+    pub fn sketch_value_open(&self) -> bool {
+        self.hud.chrome_state.sketch_value.is_some()
+    }
+
+    fn sketch_value_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
+        use narwhal_host_chrome::text_box::{TextKey, TextOutcome};
+        use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
+        if self.hud.chrome_state.sketch_value.is_none() {
+            return None;
+        }
+        if !self.runner.active_is_sketch() {
+            self.hud.chrome_state.sketch_value = None;
+            return None;
+        }
+        let redraw = Changed {
+            redraw: true,
+            ..Changed::default()
+        };
+        if key == Key::Esc {
+            self.runner.selection = self.selection_names();
+            let step = self.runner.feed(Input::Cancel);
+            let c = self.log(step);
+            self.sync();
+            return Some(Changed {
+                redraw: true,
+                geometry: c.geometry,
+                upload: c.upload,
+            });
+        }
+        if key == Key::Ret || key == Key::NumpadEnter {
+            let (epoch, allow_reference, value) = {
+                let popup = self.hud.chrome_state.sketch_value.as_ref()?;
+                (
+                    popup.epoch,
+                    popup.allow_reference,
+                    popup.text.text().trim().to_string(),
+                )
+            };
+            if value.is_empty() && !allow_reference {
+                if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                    p.invalid = true;
+                }
+                return Some(redraw);
+            }
+            self.runner.selection = self.selection_names();
+            let step = if value.is_empty() {
+                self.runner.feed(Input::Enter)
+            } else if mods & SHIFT != 0 {
+                // MitCad Shift+Enter: replace the one blocking item.
+                self.runner.feed(Input::Text(&format!("replace:{value}")))
+            } else {
+                self.runner.feed(Input::Text(&value))
+            };
+            let c = self.log(step);
+            self.sync();
+            // The same stage still open: the value was refused, and
+            // MitCad keeps the editor open wearing the error fill.
+            if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                if p.epoch == epoch {
+                    p.invalid = true;
+                }
+            }
+            return Some(Changed {
+                redraw: true,
+                geometry: c.geometry,
+                upload: c.upload,
+            });
+        }
+        if key == Key::Up || key == Key::Down {
+            if let Some(popup) = self.hud.chrome_state.sketch_value.as_mut() {
+                if let Ok(v) = popup.text.text().trim().parse::<f64>() {
+                    let nv = if key == Key::Up { v + 1.0 } else { v - 1.0 };
+                    popup.text.set(&sketch_step_text(nv));
+                    popup.invalid = false;
+                }
+            }
+            return Some(redraw);
+        }
+        // R/Ø switch: Ctrl+D or Cmd+D (Qt's Qt::CTRL is Cmd on macOS).
+        if mods & (CTRL | OSKEY) != 0 && text.eq_ignore_ascii_case("d") {
+            if let Some(cur) = self
+                .hud
+                .chrome_state
+                .sketch_value
+                .as_ref()
+                .and_then(|p| p.diameter)
+            {
+                return Some(self.sketch_value_toggle(!cur));
+            }
+            return Some(redraw);
+        }
+        if mods & OSKEY != 0 {
+            match key {
+                Key::A => {
+                    if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                        p.text.key(TextKey::SelectAll);
+                    }
+                    return Some(redraw);
+                }
+                Key::C | Key::X => {
+                    let tk = if key == Key::C {
+                        TextKey::Copy
+                    } else {
+                        TextKey::Cut
+                    };
+                    let copied = {
+                        let p = self.hud.chrome_state.sketch_value.as_mut()?;
+                        let out = p.text.key(tk);
+                        if matches!(out, TextOutcome::Edited) {
+                            p.invalid = false;
+                        }
+                        match out {
+                            TextOutcome::Copy(t) => Some(t),
+                            _ => None,
+                        }
+                    };
+                    if let Some(t) = copied {
+                        self.clipboard.set(t);
+                    }
+                    return Some(redraw);
+                }
+                Key::V => {
+                    if let Some(t) = self.clipboard.get() {
+                        if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                            p.text.key(TextKey::Paste(t));
+                            p.invalid = false;
+                        }
+                    }
+                    return Some(redraw);
+                }
+                _ => {
+                    // Swallow other Cmd chords (Cmd+Z, Cmd+S, ...) so they
+                    // never run behind the open text field.
+                    return Some(redraw);
+                }
+            }
+        }
+        if key == Key::Tab {
+            return Some(redraw);
+        }
+        // Ctrl+letter chords that are not text edits are swallowed (text
+        // field semantics: Ctrl+Z does not undo sketch geometry).
+        if mods & CTRL != 0 {
+            return Some(redraw);
+        }
+        let shift = mods & SHIFT != 0;
+        let tk = match key {
+            Key::BackSpace => Some(TextKey::Backspace),
+            Key::Del => Some(TextKey::Delete),
+            Key::Left => Some(TextKey::Left { shift }),
+            Key::Right => Some(TextKey::Right { shift }),
+            Key::Home => Some(TextKey::Home { shift }),
+            Key::End => Some(TextKey::End { shift }),
+            _ => None,
+        };
+        if let Some(tk) = tk {
+            if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                if matches!(p.text.key(tk), TextOutcome::Edited) {
+                    p.invalid = false;
+                }
+            }
+            return Some(redraw);
+        }
+        // Typed text on real winit keys (`route_key` maps a/c/v/x/y/z to
+        // their own `Key` variants and space to `Key::Space`), and on
+        // `Key::Other` from `type_text` / IME.
+        let fallback: Option<char> = match key {
+            Key::Space => Some(' '),
+            Key::A => Some('a'),
+            Key::C => Some('c'),
+            Key::V => Some('v'),
+            Key::X => Some('x'),
+            Key::Y => Some('y'),
+            Key::Z => Some('z'),
+            Key::Other => None,
+            _ => return Some(redraw),
+        };
+        if mods & ALT == 0 {
+            let clean: String = if text.is_empty() {
+                fallback.into_iter().collect()
+            } else {
+                text.chars()
+                    .filter(|c| *c != '\n' && *c != '\r' && !c.is_control())
+                    .collect()
+            };
+            if !clean.is_empty() {
+                if let Some(p) = &mut self.hud.chrome_state.sketch_value {
+                    for ch in clean.chars() {
+                        p.text.key(TextKey::Char(ch));
+                    }
+                    p.invalid = false;
+                }
+            }
+            return Some(redraw);
+        }
+        None
+    }
+
+    /// The stored definition of a finished sketch in the current selection:
+    /// objects carry `NarwhalSketchId`, the document carries the definition.
+    fn selected_sketch_definition(&self) -> Option<(String, String)> {
+        let a = self.history.authority.as_ref()?;
+        let doc_text = a.doc.document_user_text();
+        for name in self.selection_names() {
+            let Some(o) = a.doc.objects().find(|o| o.id.to_uuid_string() == name) else {
+                continue;
+            };
+            let Some(id) = o
+                .attributes
+                .user_strings
+                .iter()
+                .find(|(k, _)| k == "NarwhalSketchId")
+                .map(|(_, v)| v.clone())
+            else {
+                continue;
+            };
+            let key = format!("NarwhalSketch/{id}");
+            if let Some((_, definition)) = doc_text.iter().find(|(k, _)| *k == key) {
+                return Some((definition.clone(), id));
+            }
+        }
+        None
+    }
+
     /// A file command whose system chooser was deferred (see `deferred_file`): runs it
     /// now, after the frame with its echo and help line was presented.
     pub fn run_deferred_file(&mut self) -> Changed {
@@ -6455,6 +7238,11 @@ impl App {
         let word = line.split_whitespace().next().unwrap_or("");
         if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
             return self.undo(word.eq_ignore_ascii_case("redo"));
+        }
+        // Sketch tools (MitCad-style modal sketching): `Sketch` starts the
+        // session below; `Sketch<Tool>` feeds the tool into the live one.
+        if let Some(c) = self.sketch_command(word) {
+            return c;
         }
         // ArcBlend and the unified Extrude (#1219) are dispatched by name: neither is a
         // catalog entry (the catalog's rows are measured from the reference app's own
@@ -7822,6 +8610,21 @@ impl App {
                 ..Default::default()
             };
         }
+        // Inside a sketch (MitCad-style): Undo/Redo step through the
+        // sketch's own edits, not the document history under the session.
+        if self.runner.active_is_sketch() {
+            self.runner.selection = self.selection_names();
+            let step = self
+                .runner
+                .feed(Input::Text(if redo { "Redo" } else { "Undo" }));
+            let c = self.log(step);
+            self.sync();
+            return Changed {
+                redraw: true,
+                geometry: c.geometry,
+                upload: c.upload,
+            };
+        }
         // Issue #1252 contract (deliberately replacing today's app's "is running --
         // press Esc first" refusal, ui.py UNDO/REDO): the first Undo/Redo cancels
         // whatever owns the command line -- a command or a private intake -- and a
@@ -7928,6 +8731,35 @@ impl App {
         }
         // An open popup owns every key (shell_popup.handle_event runs first).
         if let Some(c) = self.popup_key(key, mods, text) {
+            return c;
+        }
+        // MitCad sketching: Cmd+Enter finishes the sketch (its Finish
+        // Sketch shortcut), wherever the caret is.
+        if (key == Key::Ret || key == Key::NumpadEnter)
+            && mods & narwhal_ui_core::routing::OSKEY != 0
+            && self.runner.active_is_sketch()
+        {
+            self.runner.selection = self.selection_names();
+            let step = self.runner.feed(Input::Text("Finish"));
+            self.hud.cmd.set_last("Sketch");
+            let c = self.log(step);
+            self.sync();
+            return Changed {
+                redraw: true,
+                geometry: c.geometry,
+                upload: c.upload,
+            };
+        }
+        // MitCad's sketch value popup owns the keyboard while open (its
+        // Enter/Esc/step/clipboard keys never reach the command line);
+        // with it closed, MitCad's one-key sketch tools start at once.
+        if let Some(c) = self.sketch_value_key(key, mods, text) {
+            return c;
+        }
+        if let Some(c) = self.sketch_plane_pick_key(key, text) {
+            return c;
+        }
+        if let Some(c) = self.sketch_hotkey_key(key, mods, text) {
             return c;
         }
         // An open menubar menu owns the keyboard (Blender's menus are modal): arrows,
@@ -8396,6 +9228,9 @@ impl App {
                                 .iter()
                                 .any(|c| c.eq_ignore_ascii_case(&line))
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
+                            // Sketch<Tool> names are exact host-dispatch names
+                            // (sketch_command), never completions to a neighbour.
+                            && !line.to_ascii_lowercase().starts_with("sketch")
                             && !n.is_empty()
                     })
                 {
@@ -9624,6 +10459,15 @@ impl App {
                 ..Default::default()
             };
         }
+        if self.sketch_plane_pick {
+            return self.sketch_plane_pick_click(x, y).unwrap_or(Changed {
+                redraw: true,
+                ..Default::default()
+            });
+        }
+        if let Some(c) = self.timeline_press(x, y) {
+            return c;
+        }
         if let Some(what) = double {
             // A command button: its running command says its help line again.
             let name = self.runner.active_name().map(str::to_string);
@@ -9656,11 +10500,16 @@ impl App {
         if let Some(c) = self.chrome_input(input) {
             return c;
         }
-        if let Some(c) = self.tab_press(x, y) {
-            return c;
-        }
-        if let Some(c) = self.title_press(x, y) {
-            return c;
+        // While sketching (or picking its plane), viewport clicks belong
+        // to the sketch: title/tab chrome must not swallow them (pane
+        // activation already happened above).
+        if !self.runner.active_is_sketch() && !self.sketch_plane_pick {
+            if let Some(c) = self.tab_press(x, y) {
+                return c;
+            }
+            if let Some(c) = self.title_press(x, y) {
+                return c;
+            }
         }
         if self
             .hud
@@ -9682,7 +10531,10 @@ impl App {
             };
         }
         let click = self.hud.click(x, y, self.width, self.height);
-        if matches!(click, Click::Viewport) {
+        if matches!(click, Click::Viewport)
+            && !self.runner.active_is_sketch()
+            && !self.sketch_plane_pick
+        {
             if let Some(c) = self.gizmo_press(x, y) {
                 return c;
             }
@@ -9715,6 +10567,23 @@ impl App {
                 self.hud.cmd.clear();
                 self.hud.cmd.message(format!("> {name}"));
                 self.run_name(&name)
+            }
+            // Sketch picks hit the sketch's own plane directly (session
+            // frame), never dependent on CPlane snap availability.
+            Click::Viewport if self.runner.active_is_sketch() => {
+                if let Some(pt) = self.sketch_cursor_world(x, y) {
+                    self.hud.cmd.message(format!("> {}", world_pick_text(pt)));
+                    let step = self.runner.feed(Input::Point(pt));
+                    let mut c = self.log(step);
+                    c.upload = true;
+                    self.sync();
+                    c
+                } else {
+                    Changed {
+                        redraw: true,
+                        ..Default::default()
+                    }
+                }
             }
             Click::Viewport
                 if matches!(
@@ -9854,12 +10723,15 @@ impl App {
                     Some(s) => {
                         self.one_shot_spent();
                         self.ref_snap = None;
-                        self.hud
-                            .cmd
-                            .message(format!("> {}", world_pick_text(s.point)));
+                        let pt = if self.runner.active_is_sketch() {
+                            self.sketch_cursor_world(x, y).unwrap_or(s.point)
+                        } else {
+                            s.point
+                        };
+                        self.hud.cmd.message(format!("> {}", world_pick_text(pt)));
                         let echo = self.hud.cmd.transcript().len() - 1;
                         self.box_top = None;
-                        let step = self.runner.feed(Input::Point(s.point));
+                        let step = self.runner.feed(Input::Point(pt));
                         let c = self.log(step);
                         if let Some(top) = self.box_top.take() {
                             let text = format!("> {}", world_pick_text(top));

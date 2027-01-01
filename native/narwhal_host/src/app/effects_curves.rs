@@ -35,6 +35,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::MakePeriodic(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
+            | Effect::SketchFinish { .. }
             | Effect::EvaluateUVPt(_)
     )
 }
@@ -667,6 +668,10 @@ impl App {
             Effect::Extend(request) => self.extend(request),
             Effect::Rigid { names, m, copy } => self.rigid(&names, &m, copy),
             Effect::EvaluateUVPt(request) => self.evaluate_uv_pt(request),
+            Effect::SketchFinish {
+                request,
+                replace_id,
+            } => self.sketch_finish(request, replace_id),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,
@@ -684,6 +689,151 @@ impl App {
             }
             _ => Err("not a curve effect".into()),
         }
+    }
+
+    /// Sketch finish: create the solved curves as ONE Undo record, tag each
+    /// with `NarwhalSketchId`, group them, store the definition under
+    /// document user text `NarwhalSketch/<id>`, and replace the previous
+    /// output when this session reopened a stored sketch. The created
+    /// curves become the selection.
+    fn sketch_finish(
+        &mut self,
+        request: narwhal_command_core::sketch_session::SketchRequest,
+        replace_id: Option<String>,
+    ) -> Result<(String, bool), String> {
+        use narwhal_command_core::sketch_session::SketchItem;
+        let mut geometries: Vec<Geometry> = Vec::new();
+        for item in &request.items {
+            geometries.push(match item {
+                SketchItem::Line(a, b) => Geometry::Curve(crate::edit::line_curve(*a, *b)),
+                SketchItem::Circle(c, r, [x, y]) => {
+                    Geometry::Curve(crate::geom::circle(*c, *r, *x, *y))
+                }
+                SketchItem::Arc(s, m, e) => {
+                    Geometry::Curve(crate::geom::arc3(*s, *m, *e).ok_or("Sketch: degenerate arc")?)
+                }
+                SketchItem::Ellipse(g) => {
+                    Geometry::Curve(crate::geom::circle(g.center, 1.0, g.axis1, g.axis2))
+                }
+                SketchItem::Curve(c) => curve_of(c)?,
+            });
+        }
+        // Construction-only sketches finish cleanly too: they store their
+        // definition and replace/remove prior output without new curves.
+        let sketch_id = replace_id.clone().unwrap_or_else(|| {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("s{nanos:x}{:x}", std::process::id())
+        });
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let layer = a.layer()?;
+        let mut objects: Vec<hd::Object> = Vec::new();
+        for g in geometries {
+            let archive = crate::authority::encode(&g)?;
+            let mut o = a
+                .doc
+                .new_object(archive, layer)
+                .map_err(|e| e.message().to_string())?;
+            o.attributes
+                .user_strings
+                .push(("NarwhalSketchId".into(), sketch_id.clone()));
+            objects.push(o);
+        }
+        let created_ids: Vec<hd::Id> = objects.iter().map(|o| o.id).collect();
+        let remove: Vec<hd::Id> = match &replace_id {
+            Some(id) => a
+                .doc
+                .objects()
+                .filter(|o| {
+                    o.attributes
+                        .user_strings
+                        .iter()
+                        .any(|(k, v)| k == "NarwhalSketchId" && v == id)
+                })
+                .map(|o| o.id)
+                .collect(),
+            None => Vec::new(),
+        };
+        let group_name = if objects.len() > 1 {
+            let taken: Vec<String> = a
+                .doc
+                .groups()
+                .iter()
+                .map(|g| g.name.to_lowercase())
+                .collect();
+            Some(
+                (1..)
+                    .map(|n| {
+                        if n == 1 {
+                            "Sketch".to_string()
+                        } else {
+                            format!("Sketch{n}")
+                        }
+                    })
+                    .find(|n| !taken.contains(&n.to_lowercase()))
+                    .expect("unbounded"),
+            )
+        } else {
+            None
+        };
+        let plane = self
+            .active_sketch_plane
+            .or_else(|| self.runner.sketch_plane())
+            .unwrap_or(self.runner.cplane);
+        let mut tx = a.doc.begin("Sketch");
+        let done = (|| {
+            let g = match &group_name {
+                Some(n) => Some(tx.add_group(n)?),
+                None => None,
+            };
+            for id in &remove {
+                tx.delete_object(*id)?;
+            }
+            for mut o in objects {
+                if let Some(g) = g {
+                    o.attributes.groups.push(g);
+                }
+                tx.add_object(o)?;
+            }
+            tx.set_document_user_text(
+                &format!("NarwhalSketch/{sketch_id}"),
+                Some(&request.definition),
+            )?;
+            let plane_txt = narwhal_command_core::sketch_session::plane_spec_text(&plane);
+            tx.set_document_user_text(
+                &format!("NarwhalSketchPlane/{sketch_id}"),
+                Some(&plane_txt),
+            )?;
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        self.scene.selected = created_ids
+            .iter()
+            .filter_map(|id| {
+                self.scene
+                    .doc
+                    .objects
+                    .iter()
+                    .position(|o| o.id == id.0)
+                    .map(|i| i as u32)
+            })
+            .collect();
+        Ok((
+            format!("Sketch finished: {} curve(s)", request.output_count),
+            true,
+        ))
     }
 
     /// The exact NURBS record of a document surface: homogeneous CVs kept when it is

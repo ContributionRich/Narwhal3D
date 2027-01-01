@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# Vendored unchanged from MitCad (mitcad-model-base): upstream
+# https://github.com/mitcad/Mitcad core/model-base at commit
+# 7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2 (2026-12-31), MIT licence,
+# Copyright (c) 2026 MitCad contributors. Only this manifest differs from
+# upstream (workspace inheritance made concrete; own-workspace table so
+# path consumers outside a workspace root accept it). See
+# THIRD_PARTY_NOTICES and licenses/MitCad-MIT.txt.
+[workspace]
+
+[package]
+name = "mitcad-model-base"
+description = "mitcad-model-base (vendored from MitCad; see manifest comment)"
+version = "0.99.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+mitcad-vec3 = { path = "../mitcad_vec3" }
+mitcad-expr = { path = "../mitcad_expr" }
+mitcad-print-keys = { path = "../mitcad_print_keys" }
+mitcad-test-time = { path = "../mitcad_test_time" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }

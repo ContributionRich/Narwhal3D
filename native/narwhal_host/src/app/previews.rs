@@ -1241,4 +1241,1071 @@ mod tests {
         assert!(!ghost_has(&a, [4.0, 2.0, 0.0]));
         assert_eq!(a.scene.doc.objects.len(), 1, "display only");
     }
+    /// MitCad's dimension popup: pressing `d` starts Dimension at once,
+    /// the picks open the floating value field (measured value selected,
+    /// bottom-left of the view), typing goes to the field not the command
+    /// line, Up/Down step it, Enter applies it.
+    #[test]
+    fn sketch_dimension_popup_opens_steps_and_applies() {
+        use narwhal_ui_core::routing::Key;
+        let mut a = four_views();
+        a.scene.active = 0;
+        let px =
+            |a: &crate::app::App, p: [f64; 3]| snap::project(&a.scene.views[0].camera, p).unwrap();
+        typed(&mut a, "SketchLine\n");
+        for p in [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        // Pressing d (no Enter, no command line) starts Dimension.
+        a.key(Key::Other, 0, "d");
+        typed(&mut a, "");
+        assert!(
+            a.prompt().contains("Dimension: pick"),
+            "instant d: {}",
+            a.prompt()
+        );
+        for p in [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "");
+        assert!(
+            a.hud.chrome_state.sketch_value.is_none(),
+            "after 2 picks Dimension is in Place preview, editor not open yet"
+        );
+        assert!(
+            a.prompt().contains("click where the value goes"),
+            "{}",
+            a.prompt()
+        );
+        // Click where the value goes (above the line): popup opens AT that point.
+        let place = [4.0, 6.0, 0.0];
+        let place_screen = px(&a, place);
+        pointer_click(&mut a, place_screen);
+        typed(&mut a, "");
+        let popup = a
+            .hud
+            .chrome_state
+            .sketch_value
+            .as_ref()
+            .expect("dimension popup open after placement click");
+        assert_eq!(popup.label, "distance");
+        assert_eq!(popup.text.text(), "10", "the measured value, selected");
+        assert_eq!(popup.text.selection(), Some((0, 2)));
+        // Popup floats AT the pick point (MitCad openValueEditor(toScreen(at))).
+        assert_eq!(popup.screen_at, Some([place_screen.0, place_screen.1]));
+        // And its drawn rectangle on the view is centered near that point.
+        a.enable_chrome().unwrap();
+        a.hud
+            .encode(a.width, a.height, &mut |t: &str, px: f64| {
+                crate::app::tests::mono(t, px)
+            })
+            .unwrap();
+        let rect = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::SketchValueField)
+            .expect("field rect");
+        let cx = (rect[0] + rect[2]) * 0.5;
+        assert!(
+            (cx - place_screen.0).abs() < 12.0,
+            "field centred on pick point: field cx={cx} pick x={}",
+            place_screen.0
+        );
+        // Typing fills the popup, never the command line.
+        typed(&mut a, "25");
+        assert_eq!(a.hud.cmd.text(), "", "command line untouched");
+        assert_eq!(
+            a.hud
+                .chrome_state
+                .sketch_value
+                .as_ref()
+                .unwrap()
+                .text
+                .text(),
+            "25"
+        );
+        // Up/Down step a plain value by one (MitCad's steppers).
+        a.key(Key::Up, 0, "");
+        assert_eq!(
+            a.hud
+                .chrome_state
+                .sketch_value
+                .as_ref()
+                .unwrap()
+                .text
+                .text(),
+            "26"
+        );
+        a.key(Key::Down, 0, "");
+        typed(&mut a, "");
+        // Enter accepts: the dimension drives the line to 25, popup closes.
+        typed(&mut a, "\n");
+        assert!(
+            a.hud.chrome_state.sketch_value.is_none(),
+            "popup closed after Enter: {:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Finish\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        match &a.scene.doc.objects[0].geometry {
+            crate::document::Geometry::Curve(c) => {
+                let a0 = &c.cvs[0..3];
+                let a1 = &c.cvs[4..7];
+                let len = ((a1[0] - a0[0]).powi(2) + (a1[1] - a0[1]).powi(2)).sqrt();
+                assert!((len - 25.0).abs() < 1e-6, "driven to 25, got {len}");
+            }
+            g => panic!("line curve expected: {g:?}"),
+        }
+    }
+
+    #[test]
+    fn sketch_dimension_popup_switches_and_refuses() {
+        use narwhal_ui_core::routing::{Key, CTRL};
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.scene.views[0]
+            .camera
+            .zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]);
+        a.scene.active = 0;
+        let px =
+            |a: &crate::app::App, p: [f64; 3]| snap::project(&a.scene.views[0].camera, p).unwrap();
+        typed(&mut a, "SketchCircle\n");
+        for p in [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        a.key(Key::Other, 0, "d");
+        typed(&mut a, "");
+        // Pick the circle's rim (not its centre) -> Place, then click where value goes.
+        let xy = px(&a, [3.5355339059327378, 3.5355339059327378, 0.0]);
+        pointer_click(&mut a, xy);
+        let place_screen = px(&a, [8.0, 8.0, 0.0]);
+        pointer_click(&mut a, place_screen);
+        typed(&mut a, "");
+        let popup = a.hud.chrome_state.sketch_value.as_ref().expect("popup");
+        assert_eq!(
+            popup.diameter,
+            Some(true),
+            "MitCad Auto: circle defaults to diameter"
+        );
+        assert_eq!(popup.text.text(), "10");
+        // Ctrl+D switches to radius; the untouched text follows.
+        a.key(Key::Other, CTRL, "d");
+        typed(&mut a, "");
+        let popup = a.hud.chrome_state.sketch_value.as_ref().expect("popup");
+        assert_eq!(popup.diameter, Some(false), "radius after Ctrl+D");
+        assert_eq!(popup.text.text(), "5");
+        // The Ø button in the field switches back to diameter.
+        let rect = a
+            .hud
+            .chrome
+            .as_ref()
+            .expect("chrome")
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::SketchValueDiameter)
+            .expect("D button recorded");
+        let (cx, cy) = (
+            (rect[0] + rect[2]) / 2.0,
+            a.height as f64 - (rect[1] + rect[3]) / 2.0,
+        );
+        a.press_with(cx, cy, false, false);
+        typed(&mut a, "");
+        let popup = a.hud.chrome_state.sketch_value.as_ref().expect("popup");
+        assert_eq!(popup.diameter, Some(true), "diameter after Ø button");
+        assert_eq!(popup.text.text(), "10");
+        // Esc cancels the value stage and closes the popup, returning
+        // Dimension to Pick (still in the sketch and in Dimension tool).
+        a.key(Key::Esc, 0, "");
+        typed(&mut a, "");
+        assert!(a.hud.chrome_state.sketch_value.is_none(), "Esc closes it");
+        assert!(
+            a.prompt().contains("Dimension: pick"),
+            "Esc returned Dimension to Pick (MitCad): {}",
+            a.prompt()
+        );
+    }
+
+    /// Real physical keyboard path (`keys::press_key`, winit keys and
+    /// modifiers): letters a/c/x/z and spaces reach the popup, Cmd+A
+    /// selects field text (not SelAll), and Cmd+D switches R/Ø (not text).
+    #[test]
+    fn sketch_value_popup_real_keyboard_keys_and_shortcuts() {
+        use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
+        let mut a = four_views();
+        a.scene.active = 0;
+        let px =
+            |a: &crate::app::App, p: [f64; 3]| snap::project(&a.scene.views[0].camera, p).unwrap();
+        typed(&mut a, "SketchCircle\n");
+        for p in [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Character("d".into()),
+            Some("d"),
+            ModifiersState::empty(),
+            false,
+            false,
+        );
+        assert!(a.prompt().contains("Dimension: pick"), "{}", a.prompt());
+        let xy = px(&a, [3.5355339059327378, 3.5355339059327378, 0.0]);
+        pointer_click(&mut a, xy);
+        let ps = px(&a, [12.0, 8.0, 0.0]);
+        pointer_click(&mut a, ps);
+        typed(&mut a, "");
+        assert!(a.hud.chrome_state.sketch_value.is_some(), "popup open");
+        assert_eq!(
+            a.hud.chrome_state.sketch_value.as_ref().unwrap().diameter,
+            Some(true)
+        );
+        for ch in ['x', ' ', 'c', ' ', 'a'] {
+            crate::keys::press_key(
+                &mut a,
+                &WKey::Character(ch.to_string().into()),
+                Some(&ch.to_string()),
+                ModifiersState::empty(),
+                false,
+                false,
+            );
+        }
+        assert_eq!(
+            a.hud
+                .chrome_state
+                .sketch_value
+                .as_ref()
+                .unwrap()
+                .text
+                .text(),
+            "x c a"
+        );
+        assert_eq!(a.hud.cmd.text(), "", "nothing typed into command line");
+        assert!(a.runner.active_is_sketch(), "sketch still active");
+        let mut cmd = ModifiersState::empty();
+        cmd.set(ModifiersState::SUPER, true);
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Character("d".into()),
+            Some("d"),
+            cmd,
+            false,
+            false,
+        );
+        assert_eq!(
+            a.hud.chrome_state.sketch_value.as_ref().unwrap().diameter,
+            Some(false),
+            "Cmd+D switches to radius"
+        );
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Character("a".into()),
+            Some("a"),
+            cmd,
+            false,
+            false,
+        );
+        assert_eq!(
+            a.hud
+                .chrome_state
+                .sketch_value
+                .as_ref()
+                .unwrap()
+                .text
+                .selection(),
+            Some((0, 5)),
+            "Cmd+A selected popup text"
+        );
+        assert!(
+            a.scene.selected.is_empty(),
+            "SelAll did NOT run behind popup"
+        );
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+            false,
+            false,
+        );
+        assert!(
+            a.hud.chrome_state.sketch_value.is_none(),
+            "Esc closed popup"
+        );
+    }
+
+    #[test]
+    fn sketch_finish_exports_spline_and_arc() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let px =
+            |a: &crate::app::App, p: [f64; 3]| snap::project(&a.scene.views[0].camera, p).unwrap();
+        typed(&mut a, "Sketch\n");
+        // Arc centre (0,0), start (5,0), end (0,5): quarter arc.
+        a.run_chrome_command("sketcharc");
+        for p in [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 5.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        // Spline through three fit points.
+        a.run_chrome_command("sketchespline");
+        for p in [[-8.0, -6.0, 0.0], [-4.0, -2.0, 0.0], [0.0, -6.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        a.run_chrome_command("sketchfinish");
+        assert_eq!(a.runner.active_name(), None, "{:?}", a.prompt());
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "arc + spline: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let spline = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match &o.geometry {
+                crate::document::Geometry::Curve(c) if c.order == 4 => Some(c),
+                _ => None,
+            })
+            .expect("cubic spline curve in the document");
+        assert_eq!(
+            spline.cvs.len() / 4,
+            5,
+            "3 fit points fit to 5 control points"
+        );
+    }
+
+    /// Host-level MitCad flow: ribbon switches tools inside the live sketch
+    /// (never finishes it), clicking bodies selects, and a constraint
+    /// button applies to the selection.
+    #[test]
+    fn sketch_ribbon_switches_tools_and_selection_constrains() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let px =
+            |a: &crate::app::App, p: [f64; 3]| snap::project(&a.scene.views[0].camera, p).unwrap();
+        typed(&mut a, "Sketch\n");
+        assert!(a.sketch_plane_pick, "plain Sketch asks for a plane first");
+        typed(&mut a, "\n");
+        assert_eq!(a.runner.active_name(), Some("Sketch"));
+        // Ribbon-like host dispatch while in the session switches tools.
+        a.run_chrome_command("sketchline");
+        for p in [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        a.run_chrome_command("sketchline");
+        for p in [[0.0, 5.0, 0.0], [4.0, 5.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        assert_eq!(
+            a.runner.active_name(),
+            Some("Sketch"),
+            "ribbon clicks never finish the sketch"
+        );
+        // Click both line bodies at idle: in-session selection.
+        for p in [[5.0, 0.0, 0.0], [2.0, 5.0, 0.0]] {
+            let xy = px(&a, p);
+            pointer_click(&mut a, xy);
+        }
+        assert!(
+            a.prompt().contains("selected"),
+            "prompt={} transcript={:?}",
+            a.prompt(),
+            a.hud.cmd.transcript()
+        );
+        a.run_chrome_command("sketchequal");
+        assert_eq!(
+            a.runner.active_name(),
+            Some("Sketch"),
+            "constraint applied inside the sketch"
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("Equal") && l.contains("applied")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // Still nothing published until Finish.
+        assert!(a.scene.doc.objects.is_empty());
+        a.run_chrome_command("sketchfinish");
+        assert_eq!(a.runner.active_name(), None, "{:?}", a.prompt());
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+    }
+
+    #[test]
+    fn sketch_session_builds_and_reopens_a_parametric_profile() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let pts: Vec<(f64, f64)> = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]]
+            .iter()
+            .map(|p| snap::project(&a.scene.views[0].camera, *p).unwrap())
+            .collect();
+        typed(&mut a, "SketchLine\n");
+        for xy in pts {
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        // Driving dimension (MitCad): pick two points -> Place -> click
+        // where the value goes -> type in the floating editor -> Enter.
+        typed(&mut a, "SketchDimension\n0,0\n10,0\n0,8\n20\n");
+        // Drag the joint (the constrained solve put it near 13.3,0) to (13,5).
+        typed(&mut a, "SketchDrag\n13,0\n13,5\n");
+        typed(&mut a, "\n");
+        assert!(
+            a.scene.doc.objects.is_empty(),
+            "nothing publishes before Finish: prompt={} active={:?} transcript={:?}",
+            a.prompt(),
+            a.runner.active_name(),
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Finish\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "{:?} prompt={}",
+            a.hud.cmd.transcript(),
+            a.prompt()
+        );
+        // Tagged output + stored definition (parametric reopen data).
+        {
+            let auth = a.history.authority.as_ref().expect("authority");
+            let tagged = auth
+                .doc
+                .objects()
+                .filter(|o| {
+                    o.attributes
+                        .user_strings
+                        .iter()
+                        .any(|(k, _)| k == "NarwhalSketchId")
+                })
+                .count();
+            assert_eq!(tagged, 2, "both curves carry NarwhalSketchId");
+            assert!(
+                auth.doc
+                    .document_user_text()
+                    .iter()
+                    .any(|(k, _)| k.starts_with("NarwhalSketch/")),
+                "definition stored as document user text"
+            );
+            assert_eq!(auth.doc.groups().len(), 1, "one Sketch group");
+        }
+        let before: Vec<_> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| format!("{:?}", o.geometry))
+            .collect();
+        // Parametric reopen: select the output, edit, finish replaces it.
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Sketch\n");
+        assert_eq!(a.runner.active_name(), Some("Sketch"), "{}", a.prompt());
+        typed(&mut a, "SketchDrag\n13,5\n13,9\n");
+        typed(&mut a, "\nFinish\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", a.prompt());
+        let after: Vec<_> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| format!("{:?}", o.geometry))
+            .collect();
+        assert_ne!(before, after, "re-edit moved the geometry");
+    }
+
+    /// Sketch lines never disappear when the mouse leaves a viewport to
+    /// hover the left tools bar or chrome (flicker regression).
+    #[test]
+    fn sketch_lines_stay_drawn_over_tools_bar_and_chrome() {
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.resize(1600, 1000);
+        a.scene.active = 0;
+        typed(&mut a, "Sketch\n");
+        a.run_chrome_command("sketchline");
+        // typed() leaves a 640x400 chrome frame; refresh at real size so
+        // chrome hit-testing matches the resized window.
+        a.hud
+            .encode(a.width, a.height, &mut |t: &str, px: f64| {
+                crate::app::tests::mono(t, px)
+            })
+            .unwrap();
+        for p in [[-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]] {
+            let xy = snap::project(&a.scene.views[0].camera, p).unwrap();
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        // Cursor inside Top pane over the line.
+        let mid = snap::project(&a.scene.views[0].camera, [0.0, 0.0, 0.0]).unwrap();
+        a.cursor(mid.0, mid.1);
+        a.sync();
+        let in_vp = a.hud.marks.preview.len();
+        assert!(
+            in_vp >= 4,
+            "sketch lines drawn in preview: {in_vp} transcript={:?} prompt={:?}",
+            a.hud.cmd.transcript(),
+            a.prompt()
+        );
+        // Move onto left tools bar (chrome area, outside any viewport).
+        a.cursor(20.0, 400.0);
+        a.sync();
+        a.hud
+            .encode(a.width, a.height, &mut |t: &str, px: f64| {
+                crate::app::tests::mono(t, px)
+            })
+            .unwrap();
+        assert_eq!(
+            a.hud.marks.preview.len(),
+            in_vp,
+            "sketch preview segments stay drawn when mouse is on the tools bar"
+        );
+        assert!(
+            ghost_has(&a, [-5.0, 0.0, 0.0]) || ghost_has(&a, [5.0, 0.0, 0.0]),
+            "the drawn sketch line still renders while hovering the tools bar"
+        );
+        // Pointer outside window entirely: still drawn.
+        a.cursor_left();
+        a.sync();
+        assert!(
+            a.hud.marks.preview.len() >= in_vp / 2
+                && (ghost_has(&a, [-5.0, 0.0, 0.0]) || ghost_has(&a, [5.0, 0.0, 0.0])),
+            "sketch lines stay drawn when cursor leaves the window"
+        );
+    }
+
+    /// Switching to the Sketch ribbon re-lays viewports into chrome's
+    /// viewport region, so Top and Perspective title chips all exist and
+    /// never land under chrome's console/ribbon bands.
+    #[test]
+    fn sketch_ribbon_keeps_all_four_viewport_title_chips() {
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.resize(1800, 1000);
+        for tab in [Some("Sketch".to_string()), None] {
+            a.hud.chrome_state.active_tab = tab.clone();
+            a.sync();
+            a.hud
+                .encode(a.width, a.height, &mut |t: &str, px: f64| {
+                    crate::app::tests::mono(t, px)
+                })
+                .unwrap();
+            let b = a.hud.bands(a.width, a.height);
+            // scene.area matches chrome's viewport band.
+            assert!(
+                (a.scene.area[0] - b.viewport[0]).abs() < 1e-3
+                    && (a.scene.area[1] - b.viewport[1]).abs() < 1e-3
+                    && (a.scene.area[2] - b.viewport[2]).abs() < 1e-3,
+                "scene area {:?} == bands viewport {:?} (tab={tab:?})",
+                a.scene.area,
+                b.viewport
+            );
+            for i in 0..4 {
+                let pc = a
+                    .hud
+                    .view_chrome(i)
+                    .unwrap_or_else(|| panic!("chip {i} exists for tab={tab:?}"));
+                let r = &a.hud.marks.views[i].0;
+                // Chip window-y-down rect lies inside its pane's top strip.
+                assert!(pc.menu[0] >= r[0] - 1.0 && pc.menu[1] >= r[1]);
+                assert!(
+                    pc.menu[3] <= r[1] + 50.0,
+                    "chip within pane top: {:?} vs {r:?}",
+                    pc.menu
+                );
+            }
+        }
+    }
+
+    /// MitCad hotkeys in sketch (L, T, O, D, Shift+E Equal, A annotations,
+    /// Delete delete, Ctrl+Z in-session Undo) -- and model shortcuts (M/R
+    /// etc.) do not hijack them.
+    #[test]
+    fn sketch_mitcad_hotkeys_and_shortcut_gating() {
+        use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.scene.active = 0;
+        typed(&mut a, "Sketch\n");
+        typed(&mut a, "\n"); // Enter confirms the smart (current) plane
+        let press = |a: &mut crate::app::App, ch: &str, shift: bool| {
+            let mut m = ModifiersState::empty();
+            if shift {
+                m.set(ModifiersState::SHIFT, true);
+            }
+            crate::keys::press_key(
+                a,
+                &WKey::Character(ch.to_string().into()),
+                Some(ch),
+                m,
+                false,
+                false,
+            );
+        };
+        press(&mut a, "l", false);
+        assert!(a.prompt().contains("Line:"), "l -> Line: {}", a.prompt());
+        for p in [[0.0, 0.0, 0.0], [12.0, 0.0, 0.0]] {
+            let xy = snap::project(&a.scene.views[0].camera, p).unwrap();
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        press(&mut a, "t", false);
+        assert!(
+            a.prompt().contains("Trim:"),
+            "t -> Trim (not model shortcut): {}",
+            a.prompt()
+        );
+        press(&mut a, "o", false);
+        assert!(
+            a.prompt().contains("Offset:"),
+            "o -> Offset: {}",
+            a.prompt()
+        );
+        press(&mut a, "d", false);
+        assert!(
+            a.prompt().contains("Dimension: pick"),
+            "d -> Dimension: {}",
+            a.prompt()
+        );
+        typed(&mut a, "\n"); // leave Dimension tool to Idle (Step prompt via Esc better)
+                             // Press a: annotations cycle message.
+        press(&mut a, "a", false);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .last()
+                .map(|s| s.contains("dimensions"))
+                .unwrap_or(false),
+            "A toggles annotations: {:?}",
+            a.hud.cmd.transcript().last()
+        );
+
+        // Draw second line, select both, Shift+E applies Equal.
+        a.run_chrome_command("sketchline");
+        for p in [[0.0, 8.0, 0.0], [12.0, 8.0, 0.0]] {
+            let xy = snap::project(&a.scene.views[0].camera, p).unwrap();
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        a.scene.views[0]
+            .camera
+            .zoom_extents([-4.0, -16.0, 0.0], [16.0, 16.0, 2.0]);
+        a.sync();
+        for q in [[6.0, 0.0, 0.0], [6.0, 8.0, 0.0]] {
+            let xy = snap::project(&a.scene.views[0].camera, q).unwrap();
+            pointer_click(&mut a, xy);
+        }
+        assert!(
+            a.prompt().contains("2 selected"),
+            "two lines selected before Shift+E: {} ({:?})",
+            a.prompt(),
+            a.hud.cmd.transcript()
+        );
+        press(&mut a, "E", true);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .rev()
+                .take(4)
+                .any(|s| s.contains("Equal")),
+            "Shift+E Equal applied: {:?}",
+            &a.hud.cmd.transcript()[a.hud.cmd.transcript().len().saturating_sub(5)..]
+        );
+
+        // Delete deletes selected sketch line; Ctrl+Z undoes inside sketch.
+        // Select first line at (3,0) if not selected.
+        let xy = snap::project(&a.scene.views[0].camera, [9.0, 0.0, 0.0]).unwrap();
+        pointer_click(&mut a, xy);
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Named(NamedKey::Delete),
+            None,
+            ModifiersState::empty(),
+            false,
+            false,
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .last()
+                .map(|s| s.contains("deleted"))
+                .unwrap_or(false),
+            "Delete deletes sketch selection: {:?}",
+            a.hud.cmd.transcript().last()
+        );
+        let mut ctrl = ModifiersState::empty();
+        ctrl.set(ModifiersState::CONTROL, true);
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Character("z".into()),
+            Some("z"),
+            ctrl,
+            false,
+            false,
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .last()
+                .map(|s| s.contains("undo"))
+                .unwrap_or(false),
+            "Ctrl+Z did in-sketch undo: {:?}",
+            a.hud.cmd.transcript().last()
+        );
+        assert_eq!(a.runner.active_name(), Some("Sketch"), "sketch still open");
+    }
+
+    /// Sketch on MitCad world XZ datum plane: draws and finishes exact
+    /// curves on world y=0 plane (x=+X, y=-Z local).
+    #[test]
+    fn sketch_on_world_xz_datum_plane() {
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.scene.active = 2; // Front, looking square at XZ (no camera alignment anymore)
+        a.run_chrome_command("sketchxz");
+        assert_eq!(a.runner.active_name(), Some("Sketch"));
+        let plane = a.runner.sketch_plane().expect("sketch plane XZ");
+        assert!(
+            (plane.z[1] - 1.0).abs() < 1e-9,
+            "XZ normal +Y: {:?}",
+            plane.z
+        );
+        // Local line (2, 3) -> (10, 7) maps to world (2, 0, -3) -> (10, 0, -7).
+        let w1 = plane.to_world(2.0, 3.0, 0.0);
+        let w2 = plane.to_world(10.0, 7.0, 0.0);
+        a.run_chrome_command("sketchline");
+        for p in [w1, w2] {
+            let xy = snap::project(&a.scene.views[2].camera, p).unwrap();
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        a.run_chrome_command("sketchfinish");
+        assert_eq!(
+            a.runner.active_name(),
+            None,
+            "sketch finished: {:?}",
+            a.prompt()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        match &a.scene.doc.objects[0].geometry {
+            crate::document::Geometry::Curve(c) => {
+                for h in c.cvs.chunks_exact(4) {
+                    assert!(h[1].abs() < 1e-6, "point lies on XZ plane y=0: {h:?}");
+                }
+            }
+            g => panic!("curve expected: {g:?}"),
+        }
+    }
+
+    /// Sketch on a picked planar model face (`SketchPlane` pick): picks the
+    /// top face of a box-like planar Brep face, draws on it, and its
+    /// timeline card re-opens it with double-click (single click selects,
+    /// timeline Finish exits).
+    #[test]
+    fn sketch_on_face_pick_and_timeline_edit_cycle() {
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.scene.active = 0;
+        // Build a planar Brep face at z = 6 via a box (or planar surface).
+        typed(&mut a, "Box\n-10,-10,0\n10,10,0\n6\n");
+        assert!(
+            !a.scene.doc.objects.is_empty(),
+            "box created: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let has_brep_faces = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .any(|o| matches!(o.geometry, crate::document::Geometry::Brep { .. }));
+        assert!(has_brep_faces, "box display has Brep faces");
+        // Project top-face interior point (0, 0, 6) and click it in SketchPlane pick.
+        let top_screen = snap::project(&a.scene.views[0].camera, [0.0, 0.0, 6.0]).unwrap();
+        a.run_chrome_command("sketchplane");
+        assert!(a.sketch_plane_pick, "plane pick active");
+        pointer_click(&mut a, top_screen);
+        typed(&mut a, "");
+        assert_eq!(
+            a.runner.active_name(),
+            Some("Sketch"),
+            "sketch started on face: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let plane = a.runner.sketch_plane().expect("face sketch plane");
+        assert!(
+            (plane.origin[2] - 6.0).abs() < 1e-4,
+            "sketch plane on face z=6: {plane:?} transcript={:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(
+            (plane.z[2].abs() - 1.0).abs() < 1e-5,
+            "normal vertical: {:?}",
+            plane.z
+        );
+
+        // Draw a line on the face (u,v from -3,0 to 4,0 on face plane).
+        a.run_chrome_command("sketchline");
+        for p in [[-3.0, 0.0, 6.0], [4.0, 0.0, 6.0]] {
+            // Project through sketch plane local coords for exactness.
+            let [u, v, _] = plane.from_world(p);
+            let w = plane.to_world(u, v, 0.0);
+            let xy = snap::project(&a.scene.views[0].camera, w).unwrap();
+            pointer_click(&mut a, xy);
+        }
+        typed(&mut a, "\n");
+        a.run_chrome_command("sketchfinish");
+        assert_eq!(a.runner.active_name(), None, "finished: {}", a.prompt());
+        assert_eq!(
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| matches!(o.geometry, crate::document::Geometry::Curve(_)))
+                .count(),
+            1
+        );
+        // Timeline now has 1 sketch card; simulate double click via press_with.
+        a.hud
+            .encode(a.width, a.height, &mut |t: &str, px: f64| {
+                crate::app::tests::mono(t, px)
+            })
+            .unwrap();
+        let tl = a.hud.timeline_layout();
+        let card = tl.iter().find_map(|(h, r)| match h {
+            crate::ui::TimelineHit::Sketch(0) => Some(*r),
+            _ => None,
+        });
+        let card = card.expect("timeline Sketch(0) card rect");
+        let (cx, cy) = ((card[0] + card[2]) / 2.0, (card[1] + card[3]) / 2.0);
+        a.press_with(cx, cy, false, false);
+        assert!(
+            a.runner.active_name().is_none(),
+            "single click selects, does not open"
+        );
+        assert!(
+            !a.scene.selected.is_empty(),
+            "single click selects sketch output"
+        );
+        a.press_with(cx, cy, false, false);
+        assert_eq!(
+            a.runner.active_name(),
+            Some("Sketch"),
+            "double click reopens sketch for edit"
+        );
+        // Timeline Finish button exits sketch cleanly and replaces output.
+        a.hud
+            .encode(a.width, a.height, &mut |t: &str, px: f64| {
+                crate::app::tests::mono(t, px)
+            })
+            .unwrap();
+        let fb = a
+            .hud
+            .timeline_layout()
+            .into_iter()
+            .find(|(h, _)| *h == crate::ui::TimelineHit::Finish)
+            .map(|(_, r)| r)
+            .expect("timeline Finish button while editing");
+        a.press_with((fb[0] + fb[2]) / 2.0, (fb[1] + fb[3]) / 2.0, false, false);
+        typed(&mut a, "");
+        assert_eq!(
+            a.runner.active_name(),
+            None,
+            "timeline Finish exits sketch: {}",
+            a.prompt()
+        );
+        assert_eq!(
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| matches!(o.geometry, crate::document::Geometry::Curve(_)))
+                .count(),
+            1,
+            "re-edit replaced output (no duplicate curves)"
+        );
+    }
+
+    /// `SketchPlane` keyboard plane choice (`1`/`2`/`3` -> XY/XZ/YZ) starts
+    /// on MitCad's YZ datum frame (x = -Z, y = +Y, normal +X).
+    #[test]
+    fn sketch_plane_pick_key_yz() {
+        use winit::keyboard::{Key as WKey, ModifiersState};
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.scene.active = 0;
+        a.run_chrome_command("sketchplane");
+        assert!(a.sketch_plane_pick);
+        crate::keys::press_key(
+            &mut a,
+            &WKey::Character("3".into()),
+            Some("3"),
+            ModifiersState::empty(),
+            false,
+            false,
+        );
+        assert!(!a.sketch_plane_pick);
+        assert_eq!(a.runner.active_name(), Some("Sketch"));
+        let plane = a.runner.sketch_plane().expect("YZ sketch plane");
+        assert!((plane.z[0] - 1.0).abs() < 1e-9, "YZ normal +X: {plane:?}");
+        assert!((plane.x[2] + 1.0).abs() < 1e-9, "YZ x axis -Z: {plane:?}");
+    }
+
+    /// MitCad `Mode::PickPlane`: clicking empty viewport space on a drawn
+    /// origin datum plane picks it (Front view -> XZ), and the datum
+    /// quads are drawn while picking.
+    #[test]
+    fn sketch_plane_pick_clicks_datum_plane_in_viewport() {
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.scene.active = 2; // Front
+        a.run_chrome_command("sketchplane");
+        assert!(a.sketch_plane_pick);
+        // Datum quads are drawn as preview segments in every view.
+        a.cursor(300.0, 200.0);
+        a.sync();
+        assert!(
+            !a.hud.marks.preview.is_empty() || !a.hud.marks.ghost.is_empty(),
+            "datum plane quads drawn while picking"
+        );
+        // Click empty Front-view space on the XZ datum plane (world (15, 0, 10)).
+        let xy = snap::project(&a.scene.views[2].camera, [15.0, 0.0, 10.0]).unwrap();
+        pointer_click(&mut a, xy);
+        typed(&mut a, "");
+        assert_eq!(
+            a.runner.active_name(),
+            Some("Sketch"),
+            "sketch started on clicked datum: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let plane = a.runner.sketch_plane().expect("XZ datum plane");
+        assert!(
+            (plane.z[1] - 1.0).abs() < 1e-9,
+            "clicked Front space picks XZ (normal +Y): {plane:?}"
+        );
+    }
+
+    /// The 3D view gizmo (navigation cube) is on by default and draws in
+    /// every pane (product decision; toggled by the ViewCube command).
+    #[test]
+    fn view_cube_gizmo_is_on_by_default() {
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.resize(1600, 1000);
+        a.sync();
+        assert!(a.hud.view_gizmo_enabled, "view cube gizmo on by default");
+        assert_eq!(a.hud.view_gizmos.len(), 4);
+        for (k, cube) in &a.hud.view_gizmos {
+            let list = cube.list().expect("cube draw list");
+            assert!(!list.ops.is_empty(), "pane {k} cube draws ops");
+        }
+    }
+
+    /// MitCad `Mode::PickPlane` in Perspective: clicking empty 3D space on
+    /// a drawn datum plane picks that datum; clicking a model face in
+    /// Perspective picks the face.
+    #[test]
+    fn sketch_plane_pick_in_perspective_viewport() {
+        // Datum: click empty space over the XY datum in Perspective.
+        let mut a = four_views();
+        a.enable_chrome().unwrap();
+        a.resize(1600, 1000);
+        // The gizmo preference persists to the real prefs file on this
+        // machine and parallel tests race on it; force it on here.
+        a.hud.view_gizmo_enabled = true;
+        a.sync();
+        a.scene.active = 1; // Perspective
+        a.run_chrome_command("sketchplane");
+        assert!(a.sketch_plane_pick);
+        let xy = snap::project(&a.scene.views[1].camera, [25.0, -15.0, 0.0]).unwrap();
+        pointer_click(&mut a, xy);
+        typed(&mut a, "");
+        assert_eq!(
+            a.runner.active_name(),
+            Some("Sketch"),
+            "started from Perspective pick: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let plane = a
+            .runner
+            .sketch_plane()
+            .expect("XY datum from Perspective click");
+        assert!(
+            (plane.z[2] - 1.0).abs() < 1e-9,
+            "XY picked in Perspective: {plane:?}"
+        );
+        assert!(
+            !a.scene.views[1].camera.parallel,
+            "sketching in Perspective keeps perspective projection (gizmo stays 3D)"
+        );
+        let cube_ops = a
+            .hud
+            .view_gizmos
+            .iter()
+            .find(|(pp, _)| *pp == 1)
+            .map(|(_, c)| c.list().map(|l| l.ops.len()).unwrap_or(0))
+            .unwrap_or(0);
+        assert!(
+            cube_ops > 0,
+            "3D gizmo cube still drawn in Perspective during sketch: {cube_ops} ops cubes={:?} enabled={} cams={:?} marksviews={:?}",
+            a.hud
+                .view_gizmos
+                .iter()
+                .map(|(pp, c)| (*pp, c.box_, c.inside, c.list().map(|l| l.ops.len())))
+                .collect::<Vec<_>>(),
+            a.hud.view_gizmo_enabled,
+            a.scene
+                .views
+                .iter()
+                .map(|v| (v.camera.x0, v.camera.y0, v.camera.width, v.camera.height))
+                .collect::<Vec<_>>(),
+            a.hud.marks.views
+        );
+
+        // Face: click the top face of a box in Perspective.
+        let mut b = four_views();
+        b.enable_chrome().unwrap();
+        b.resize(1600, 1000);
+        b.scene.active = 0;
+        typed(&mut b, "Box\n-10,-10,0\n10,10,0\n6\n");
+        b.scene.active = 1; // Perspective
+        b.run_chrome_command("sketchplane");
+        let xy = snap::project(&b.scene.views[1].camera, [3.0, -8.0, 6.0]).unwrap();
+        pointer_click(&mut b, xy);
+        typed(&mut b, "");
+        assert_eq!(
+            b.runner.active_name(),
+            Some("Sketch"),
+            "started from Perspective face pick: {:?}",
+            b.hud.cmd.transcript()
+        );
+        let plane = b
+            .runner
+            .sketch_plane()
+            .expect("face plane from Perspective click");
+        assert!(
+            (plane.origin[2] - 6.0).abs() < 1e-4,
+            "picked box top face z=6 in Perspective: {plane:?}"
+        );
+    }
 }

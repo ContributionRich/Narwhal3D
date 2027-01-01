@@ -50,16 +50,20 @@ pub enum DockTab {
     Layers,
     Properties,
     Display,
+    // OURS: the MitCad-style Sketch Palette (status, construction and show
+    // toggles, finish/cancel for the modal sketch session).
+    Sketch,
     BugReport,
     Library,
     AiAssistant,
 }
 
 impl DockTab {
-    pub const ALL: [DockTab; 6] = [
+    pub const ALL: [DockTab; 7] = [
         DockTab::Layers,
         DockTab::Properties,
         DockTab::Display,
+        DockTab::Sketch,
         DockTab::BugReport,
         DockTab::Library,
         DockTab::AiAssistant,
@@ -69,6 +73,7 @@ impl DockTab {
             DockTab::Layers => "Layers",
             DockTab::Properties => "Properties",
             DockTab::Display => "Display",
+            DockTab::Sketch => "Sketch",
             DockTab::BugReport => "Bug Report",
             DockTab::Library => "Library",
             DockTab::AiAssistant => "AI Assistant",
@@ -79,6 +84,7 @@ impl DockTab {
             DockTab::Layers => "generated-panel-layers.png",
             DockTab::Properties => "generated-panel-properties.png",
             DockTab::Display => "generated-panel-display.png",
+            DockTab::Sketch => "narwhal-dim.png",
             DockTab::BugReport => "generated-panel-bug-report.png",
             DockTab::Library => "generated-panel-library.png",
             DockTab::AiAssistant => "generated-panel-ai-assistant.png",
@@ -91,6 +97,7 @@ impl DockTab {
             DockTab::Layers
                 | DockTab::Properties
                 | DockTab::Display
+                | DockTab::Sketch
                 | DockTab::BugReport
                 | DockTab::Library
                 | DockTab::AiAssistant
@@ -356,6 +363,77 @@ pub struct ChromeState {
     /// The open panel's category list is dropped down (Library, Bug Report): the
     /// Python app opens a category menu rather than cycling.
     pub dropdown_open: bool,
+    /// Sketch ribbon/palette state (OURS, MitCad-style): the active sketch
+    /// tool's button label, the session prompt ([DOF n] included), the
+    /// sketch plane words, construction mode, and the Show toggles.
+    pub sketch_tool: Option<String>,
+    pub sketch_status: Option<String>,
+    pub sketch_plane: Option<String>,
+    pub sketch_construction: bool,
+    pub show_dimensions: bool,
+    pub show_constraints: bool,
+    pub show_points: bool,
+    /// MitCad's floating sketch value editor, open over the viewport's
+    /// bottom-left while a sketch tool waits for a typed value (a
+    /// dimension, a fillet radius, ...); `None` when no value is wanted.
+    pub sketch_value: Option<SketchValuePopup>,
+    /// A one-letter sketch tool key pressed with an empty command line
+    /// (MitCad's instant `L`/`R`/`C`/`D`/`X`): the letter and the prompt at
+    /// the press, so a following Enter can tell "tool already started"
+    /// from a typed-out tool word completed after it.
+    pub sketch_instant: Option<(char, String)>,
+}
+
+/// MitCad's sketch value field (`SketchController::openValueEditor`): a
+/// light rounded field with the measured value selected, an R/Ø switch for
+/// a circle's or arc's dimension, and the error fill while invalid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchValuePopup {
+    /// The session value stage this popup was opened for.
+    pub epoch: u64,
+    /// What the field measures, in words ("length", "diameter", ...).
+    pub label: String,
+    /// The field's text editor (opens with the measured value selected).
+    pub text: text_box::TextBox,
+    /// The text the field opened with (for the R/Ø switch follow rule).
+    pub initial: String,
+    /// R/Ø switch: `Some(true)` = diameter, `Some(false)` = radius.
+    pub diameter: Option<bool>,
+    /// The value is an angle (typed in degrees, stepped by a degree).
+    pub angle: bool,
+    /// An empty field accepted with Enter makes a reference dimension.
+    pub allow_reference: bool,
+    /// The typed text was refused: the field wears MitCad's error fill.
+    pub invalid: bool,
+    /// Window position (y down from the window top, as `snap::project`
+    /// gives it) the field floats on -- MitCad's `toScreen(at)` of the
+    /// placed value (`openValueEditor`). None: default corner.
+    pub screen_at: Option<[f64; 2]>,
+}
+
+impl SketchValuePopup {
+    pub fn new(
+        epoch: u64,
+        label: String,
+        initial: &str,
+        diameter: Option<bool>,
+        angle: bool,
+        allow_reference: bool,
+    ) -> Self {
+        let mut text = text_box::TextBox::new(initial, false, Some(256));
+        text.key(text_box::TextKey::SelectAll);
+        Self {
+            epoch,
+            label,
+            text,
+            initial: initial.to_string(),
+            diameter,
+            angle,
+            allow_reference,
+            invalid: false,
+            screen_at: None,
+        }
+    }
 }
 
 /// An in-place layer name edit (the Python app's `_layer_edit`).
@@ -532,6 +610,15 @@ impl Default for ChromeState {
             layer_edit: None,
             properties_details: Vec::new(),
             dropdown_open: false,
+            sketch_tool: None,
+            sketch_status: None,
+            sketch_plane: None,
+            sketch_construction: false,
+            show_dimensions: true,
+            show_constraints: true,
+            show_points: false,
+            sketch_value: None,
+            sketch_instant: None,
         }
     }
 }
@@ -541,6 +628,9 @@ impl Default for ChromeState {
 pub struct Regions {
     pub menubar: Rect,
     pub category: Rect,
+    /// The MitCad-style sketch ribbon band (zero height unless the Sketch
+    /// category is active; OURS).
+    pub ribbon: Rect,
     /// Reserved for the host's command console (category strip's 65 px box + margins).
     pub console: Rect,
     pub left: Rect,
@@ -578,6 +668,20 @@ pub enum Target {
     FloatResize,
     /// The docked panel's left edge (drag to change the panel's width).
     DockEdge,
+    /// Sketch Palette rows (OURS): construction toggle, Show toggles, and
+    /// the AutoConstrain / Finish / Cancel buttons.
+    SketchConstruction,
+    SketchShowDimensions,
+    SketchShowConstraints,
+    SketchShowPoints,
+    SketchAutoConstrain,
+    SketchFinish,
+    SketchCancel,
+    /// MitCad's sketch value field over the viewport: its text field and
+    /// its R/Ø switch buttons.
+    SketchValueField,
+    SketchValueDiameter,
+    SketchValueRadius,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
     /// A row of the open category dropdown (Library: 0 = All, then each category;
     /// Bug Report: each category).
@@ -756,6 +860,24 @@ pub enum Action {
     DropdownPick(usize),
     /// Measure the one selected object for the Properties Details rows.
     PropertiesDetails,
+    /// Sketch Palette: toggle construction mode for the next entities.
+    SketchConstruction,
+    /// Sketch Palette: toggle dimension glyphs in the sketch preview.
+    SketchShowDimensions,
+    /// Sketch Palette: toggle constraint display state in the preview.
+    SketchShowConstraints,
+    /// Sketch Palette: toggle sketch point markers in the preview.
+    SketchShowPoints,
+    /// Sketch Palette: run AutoConstrain in the live sketch.
+    SketchAutoConstrain,
+    /// Sketch Palette: finish the sketch (keep the solved curves).
+    SketchFinish,
+    /// Sketch Palette: cancel the sketch (discard it).
+    SketchCancel,
+    /// The sketch value field's R/Ø switch: `true` measures the diameter.
+    SketchValueToggle(bool),
+    /// A press on the sketch value field itself (the host focuses it).
+    SketchValueFocus,
     /// Give the Layers search field the keyboard (or take it away).
     LayerSearchFocus(bool),
     /// The title row's "+": a new top-level layer.
@@ -899,6 +1021,8 @@ pub struct Chrome {
     frame: Frame,
     /// Active category and its buttons, recorded at layout for event lookups.
     tool_buttons: Vec<Button>,
+    /// Sketch ribbon groups (MitCad layout), recorded at construction.
+    sketch_groups: Vec<(String, Vec<Button>)>,
     /// The open panel's content rectangle (list coordinates) at the last layout,
     /// and the largest scroll the Layers / Library content allowed then.
     panel_body: std::cell::Cell<Option<Rect>>,
@@ -1204,6 +1328,7 @@ impl Chrome {
             hover: None,
             frame: Frame::default(),
             tool_buttons: Vec::new(),
+            sketch_groups: content::sketch_groups(),
             category_scroll: 0.0,
             category_strip: [0.0; 4],
             category_max: 0.0,
@@ -1542,7 +1667,24 @@ impl Chrome {
         } else {
             0.0
         };
-        Self::regions_layout(width, height, state.scale, panel_w, state.compact)
+        let mut r = Self::regions_layout(width, height, state.scale, panel_w, state.compact);
+        // OURS (MitCad look): with the Sketch category active, a ribbon
+        // band sits under the category strip and the viewports take the
+        // full width (no left tool palette column).
+        if state.active_tab.as_deref() == Some("Sketch") {
+            let s = state.scale;
+            let rh = 92.0 * s;
+            let w = r.menubar[2];
+            r.ribbon = [0.0, r.category[1] - rh, w, r.category[1]];
+            r.console = [0.0, r.console[1] - rh, w, r.console[3] - rh];
+            let body_top = (r.console[1] + m::COMMAND_MARGIN * s - m::BODY_GAP_TOP)
+                .round()
+                .clamp(r.status[3], r.console[3]);
+            r.left = [0.0, r.status[3], 0.0, body_top];
+            r.right = [r.right[0], r.status[3], r.right[2], body_top];
+            r.viewport = [0.0, r.status[3], r.right[0], body_top];
+        }
+        r
     }
 
     /// The regions with a docked panel `panel_w` wide (scale 1; 0 = closed).
@@ -1585,6 +1727,7 @@ impl Chrome {
         Regions {
             menubar,
             category,
+            ribbon: [0.0, 0.0, 0.0, 0.0],
             console,
             left: [0.0, status_top, left_x1, body_top],
             right: [right_x0, status_top, w, body_top],
@@ -1617,6 +1760,7 @@ impl Chrome {
 
         self.draw_menubar(l, &regions, state, measure, &mut hits)?;
         self.draw_category(l, &regions, state, measure, &mut hits)?;
+        self.draw_ribbon(l, &regions, state, measure, &mut hits)?;
         self.draw_left(l, &regions, state, measure, &mut hits)?;
         self.draw_right(l, &regions, state, measure, &mut hits)?;
         self.draw_float(l, width, height, state, measure, &mut hits)?;
@@ -1627,6 +1771,9 @@ impl Chrome {
             hits.push(([x - g, r[1], x + g, r[3]], Target::DockEdge));
         }
         self.draw_flyout(l, width, height, &regions, t, s, &mut hits)?;
+        // MitCad's sketch value field floats over the viewport (its
+        // bottom-left corner here), above the tools, below the tooltip.
+        self.draw_sketch_value(l, height as f64, &regions, state, measure, &mut hits)?;
         self.draw_tooltip(l, width, height, t, s, measure, &hits)?;
         self.draw_category_tip(l, width, state, measure, &hits)?;
         if self.open.is_some() {
@@ -1870,6 +2017,132 @@ impl Chrome {
         }
     }
 
+    /// OURS (MitCad look): the sketch ribbon under the category strip —
+    /// grouped icon+label buttons with group captions, shown only while
+    /// the Sketch category is active. Tool targets and order match the
+    /// flat Sketch tab list, so presses resolve through `tool_buttons`.
+    fn draw_ribbon(
+        &mut self,
+        l: &mut DrawList,
+        r: &Regions,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let band = r.ribbon;
+        if band[3] - band[1] <= 0.0 {
+            return Ok(());
+        }
+        self.tool_buttons = self
+            .sketch_groups
+            .iter()
+            .flat_map(|(_, buttons)| buttons.clone())
+            .collect();
+        l.rect(band, rgba(t, "PANEL_BG"))?;
+        l.rect(
+            [band[0], band[1], band[2], band[1] + 1.0],
+            rgba(t, "BORDER"),
+        )?;
+        hits.push((band, Target::Surface));
+        let cell_w = 62.0 * s;
+        let icon_px = 26.0 * s;
+        let caption_h = 14.0 * s;
+        let label_px = 9.5 * s;
+        let cap_px = 9.0 * s;
+        let mut x = band[0] + 8.0 * s;
+        let mut idx = 0usize;
+        for (gname, buttons) in self.sketch_groups.clone() {
+            if buttons.is_empty() {
+                continue;
+            }
+            let gx0 = x;
+            let gw = cell_w * buttons.len() as f64;
+            for b in &buttons {
+                let cell = [x, band[1] + caption_h, x + cell_w, band[3]];
+                let active = state.sketch_tool.as_deref() == Some(b.text.as_str());
+                if active {
+                    l.rect(cell, rgba(t, "ACCENT_SOFT"))?;
+                } else if self.hover == Some(Target::Tool(idx)) {
+                    l.rect(cell, rgba(t, "TOOL_HOVER"))?;
+                }
+                let enabled = self.button_enabled(b, false);
+                let cx = x + cell_w / 2.0;
+                let icon_top = band[3] - 7.0 * s;
+                let drew = match &b.icon {
+                    Some(icon) => self.icon(
+                        l,
+                        icon,
+                        [
+                            cx - icon_px / 2.0,
+                            icon_top - icon_px,
+                            cx + icon_px / 2.0,
+                            icon_top,
+                        ],
+                        t,
+                        enabled,
+                    )?,
+                    None => false,
+                };
+                if !drew {
+                    let label = if b.text.is_empty() {
+                        &b.tooltip
+                    } else {
+                        &b.text
+                    };
+                    let initial: String = label.chars().take(2).collect();
+                    let tw = measure(&initial, label_px);
+                    l.text(
+                        cx - tw / 2.0,
+                        icon_top - icon_px / 2.0,
+                        label_px,
+                        0,
+                        rgba(t, "TEXT"),
+                        initial.as_bytes(),
+                    )?;
+                }
+                let tw = measure(&b.text, label_px);
+                l.text(
+                    cx - tw / 2.0,
+                    band[1] + caption_h + 3.0 * s,
+                    label_px,
+                    0,
+                    rgba(t, if enabled { "TEXT" } else { "TEXT_MUTED" }),
+                    b.text.as_bytes(),
+                )?;
+                hits.push((cell, Target::Tool(idx)));
+                idx += 1;
+                x += cell_w;
+                if x > band[2] {
+                    break;
+                }
+            }
+            let ctw = measure(&gname, cap_px);
+            l.text(
+                gx0 + gw / 2.0 - ctw / 2.0,
+                band[1] + 3.0 * s,
+                cap_px,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                gname.as_bytes(),
+            )?;
+            l.rect(
+                [
+                    x + 4.0 * s,
+                    band[1] + 8.0 * s,
+                    x + 4.0 * s + 1.0,
+                    band[3] - 8.0 * s,
+                ],
+                rgba(t, "BORDER"),
+            )?;
+            x += 10.0 * s;
+            if x > band[2] {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn draw_left(
         &mut self,
         l: &mut DrawList,
@@ -1879,6 +2152,12 @@ impl Chrome {
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
         let (t, s) = (state.theme, state.scale);
+        // OURS (MitCad look): the sketch ribbon replaces the left palette
+        // while the Sketch category is active (draw_ribbon recorded the
+        // tool buttons for event lookups).
+        if r.ribbon[3] - r.ribbon[1] > 0.0 {
+            return Ok(());
+        }
         // MEASURED: today's card stands LEFT_CARD_X px in from the window edge and
         // BODY_GAP_BOTTOM px above the status bar, on APP_BG.
         let band = r.left;
@@ -2272,6 +2551,368 @@ impl Chrome {
     /// The open panel inside `body` (list coordinates): its title row with the
     /// undock (docked) or dock-back (floating) button and the close button, then
     /// the panel's content.
+    /// OURS: the MitCad-style Sketch Palette — session status (DOF), the
+    /// sketch plane, the Construction toggle, Show toggles, and the
+    /// AutoConstrain / Finish / Cancel buttons. State mirrors come from
+    /// `ChromeState::sketch_*` / `show_*`, fed by the host.
+    /// MitCad's sketch value editor (`openValueEditor` + `valueFieldStyle`
+    /// + the R/Ø `sizeSwitchStyle`): a light, near-white rounded field
+    /// (white at 240 alpha, dark surface on a dark theme) with the palette
+    /// accent selection, floating at the viewport's bottom-left corner,
+    /// its label above it on the view. Enter accepts, Esc cancels (the
+    /// host routes the keys); the field grows with its text.
+    fn draw_sketch_value(
+        &self,
+        l: &mut DrawList,
+        win_h: f64,
+        r: &Regions,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let Some(popup) = &state.sketch_value else {
+            return Ok(());
+        };
+        let (t, s) = (state.theme, state.scale);
+        let vp = r.viewport;
+        if vp[2] <= vp[0] || vp[3] <= vp[1] {
+            return Ok(());
+        }
+        let margin = 12.0 * s;
+        let caption_h = 18.0 * s;
+        let gap = 4.0 * s;
+        let field_h = 28.0 * s;
+        let pad = 8.0 * s;
+        let switch_w = if popup.diameter.is_some() {
+            44.0 * s
+        } else {
+            0.0
+        };
+        let px = 13.0 * s;
+        let caption_px = 11.0 * s;
+        let text = popup.text.text();
+        let text_w = if text.is_empty() {
+            0.0
+        } else {
+            measure(&text, px)
+        };
+        let hint = if popup.allow_reference {
+            "Enter alone = reference"
+        } else {
+            "Up/Down step"
+        };
+        let caption_w = measure(&popup.label, caption_px) + measure(hint, caption_px) + 14.0 * s;
+        // MitCad's openValueEditor starts its QLineEdit at ~110 px (plus
+        // the R/Ø switch); the caption above it never widens the field, so
+        // the field stays centred on its pick point (`m_editorAsked`).
+        let _ = caption_w;
+        let min_w = (98.0 + switch_w) * s;
+        let mut field_w = (pad * 2.0 + switch_w + text_w + 2.0).max(min_w);
+        field_w = field_w.min((vp[2] - vp[0] - margin * 2.0).max(80.0 * s));
+        // MitCad `openValueEditor`: `m_editorAsked = QRectF(at.x() - w/2,
+        // at.y() - h/2, w, h)`, kept inside the view (`editorPlace`). The
+        // caption row sits above the field inside the view as well.
+        let (x, field_y) = match popup.screen_at {
+            Some([ax, ay]) => {
+                let ly = win_h - ay;
+                let x0 = ax - field_w / 2.0;
+                let y0 = ly - field_h / 2.0;
+                let max_x = (vp[2] - field_w - margin).max(vp[0] + margin);
+                let min_y = vp[1] + margin + caption_h + gap;
+                let max_y = (vp[3] - field_h - margin).max(min_y);
+                (x0.clamp(vp[0] + margin, max_x), y0.clamp(min_y, max_y))
+            }
+            None => (vp[0] + margin, vp[1] + margin),
+        };
+        let field: Rect = [x, field_y, x + field_w, field_y + field_h];
+        let caption_y = field_y + field_h + gap;
+        // The label above the field, on the view (MitCad's field label).
+        let label_at_y = caption_y + (caption_h - caption_px * 0.72) / 2.0;
+        l.text(
+            x + pad,
+            label_at_y,
+            caption_px,
+            0,
+            rgba(t, "VIEWPORT_TEXT"),
+            popup.label.as_bytes(),
+        )?;
+        let label_w = measure(&popup.label, caption_px);
+        l.text(
+            x + pad + label_w + 8.0 * s,
+            label_at_y,
+            caption_px,
+            0,
+            rgba(t, "TEXT_MUTED"),
+            hint.as_bytes(),
+        )?;
+        // The field: MitCad's light value field (near-white, 1 px frame,
+        // 3 px radius), the error fill while invalid.
+        let fill = if popup.invalid {
+            [1.0, 0.92, 0.92, 0.97]
+        } else if t == ThemeId::Dark {
+            let mut c = rgba(t, "MENU_BG");
+            c[3] = 0.94;
+            c
+        } else {
+            [1.0, 1.0, 1.0, 240.0 / 255.0]
+        };
+        let border = if popup.invalid {
+            [0.82, 0.16, 0.16, 1.0]
+        } else {
+            rgba(t, "BORDER_STRONG")
+        };
+        round_rect(l, field, 3.0 * s, fill, Some(border))?;
+        hits.push((field, Target::SketchValueField));
+        // The R/Ø switch at the field's left (MitCad's size switch): the
+        // chosen one wears the accent, the other stays transparent.
+        let mut tx = field[0] + pad;
+        if let Some(diameter) = popup.diameter {
+            for (value, glyph, target) in [
+                (false, "R", Target::SketchValueRadius),
+                (true, "\u{00d8}", Target::SketchValueDiameter),
+            ] {
+                let bw = 20.0 * s;
+                let bh = 20.0 * s;
+                let b: Rect = [
+                    tx,
+                    field[1] + (field_h - bh) / 2.0,
+                    tx + bw,
+                    field[1] + (field_h + bh) / 2.0,
+                ];
+                let on = diameter == value;
+                if on {
+                    round_rect(l, b, 2.0 * s, rgba(t, "ACCENT"), None)?;
+                }
+                let ink = if on {
+                    rgba(t, "BAR_TEXT_STRONG")
+                } else {
+                    rgba(t, "TEXT")
+                };
+                let gw = measure(glyph, px);
+                l.text(
+                    b[0] + (bw - gw) / 2.0,
+                    b[1] + (bh - px * 0.72) / 2.0,
+                    px,
+                    0,
+                    ink,
+                    glyph.as_bytes(),
+                )?;
+                hits.push((b, target));
+                tx += bw + 2.0 * s;
+            }
+            tx += 2.0 * s;
+        }
+        // The text, its accent selection and caret, clipped to the field.
+        l.clip_push(
+            field[0] as i32,
+            field[1] as i32,
+            (field[2] - field[0]) as i32,
+            (field[3] - field[1]) as i32,
+        )?;
+        let baseline = (field[1] + field[3]) / 2.0 - 0.36 * px;
+        let at = |k: usize, measure: &mut Measure| -> f64 {
+            let prefix: String = text.chars().take(k).collect();
+            if prefix.is_empty() {
+                0.0
+            } else {
+                measure(&prefix, px)
+            }
+        };
+        if let Some((a, z)) = popup.text.selection() {
+            let xa = tx + at(a, measure);
+            let xz = tx + at(z, measure);
+            l.rect(
+                [xa, baseline - px * 0.35, xz, baseline + px * 0.95],
+                rgba(t, "ACCENT"),
+            )?;
+        }
+        l.text(tx, baseline, px, 0, rgba(t, "TEXT"), text.as_bytes())?;
+        if let Some((a, z)) = popup.text.selection() {
+            if z > a {
+                let sel: String = text.chars().skip(a).take(z - a).collect();
+                l.text(
+                    tx + at(a, measure),
+                    baseline,
+                    px,
+                    0,
+                    rgba(t, "BAR_TEXT_STRONG"),
+                    sel.as_bytes(),
+                )?;
+            }
+        }
+        let cx = tx + at(popup.text.caret().min(text.chars().count()), measure);
+        if popup.text.selection().is_none() {
+            l.rect(
+                [
+                    cx,
+                    baseline - px * 0.3,
+                    cx + (px / 11.0).max(1.0),
+                    baseline + px * 0.95,
+                ],
+                rgba(t, "TEXT"),
+            )?;
+        }
+        l.clip_pop()?;
+        Ok(())
+    }
+
+    fn draw_sketch_panel(
+        &self,
+        l: &mut DrawList,
+        content: Rect,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let pad = 10.0 * s;
+        let row_h = 24.0 * s;
+        let width = content[2] - content[0] - 2.0 * pad;
+        let mut y = content[3];
+        let fit = |text: &str, px: f64, measure: &mut Measure| -> String {
+            let mut t = text.to_string();
+            while !t.is_empty() && measure(&t, px) > width {
+                t.pop();
+            }
+            t
+        };
+        // Status (the session prompt: tool, DOF / conflicts).
+        y -= row_h;
+        let status = state
+            .sketch_status
+            .clone()
+            .unwrap_or_else(|| "No sketch open — pick a Sketch tool".to_string());
+        let status = fit(&status, 11.0 * s, measure);
+        l.text(
+            content[0] + pad,
+            y + 6.0 * s,
+            11.0 * s,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            status.as_bytes(),
+        )?;
+        // Plane words.
+        y -= row_h;
+        let plane = state
+            .sketch_plane
+            .clone()
+            .unwrap_or_else(|| "On: active CPlane".to_string());
+        let plane = fit(&plane, 11.0 * s, measure);
+        l.text(
+            content[0] + pad,
+            y + 6.0 * s,
+            11.0 * s,
+            0,
+            rgba(t, "TEXT"),
+            plane.as_bytes(),
+        )?;
+        y -= 8.0 * s;
+        let check = |l: &mut DrawList,
+                     y: &mut f64,
+                     label: &str,
+                     checked: bool,
+                     target: Target,
+                     hits: &mut Vec<(Rect, Target)>|
+         -> Result<(), DrawListError> {
+            *y -= row_h;
+            let box_px = 13.0 * s;
+            let b = [
+                content[0] + pad,
+                *y + (row_h - box_px) / 2.0,
+                content[0] + pad + box_px,
+                *y + (row_h - box_px) / 2.0 + box_px,
+            ];
+            l.rect(b, rgba(t, "PANEL_BG"))?;
+            if checked {
+                l.rect(b, rgba(t, "ACCENT"))?;
+            }
+            // Border on top of the fill.
+            l.rect([b[0], b[3] - 1.0, b[2], b[3]], rgba(t, "BORDER"))?;
+            l.rect([b[0], b[1], b[2], b[1] + 1.0], rgba(t, "BORDER"))?;
+            l.rect([b[0], b[1], b[0] + 1.0, b[3]], rgba(t, "BORDER"))?;
+            l.rect([b[2] - 1.0, b[1], b[2], b[3]], rgba(t, "BORDER"))?;
+            l.text(
+                b[2] + 8.0 * s,
+                *y + 6.0 * s,
+                11.0 * s,
+                0,
+                rgba(t, "TEXT"),
+                label.as_bytes(),
+            )?;
+            hits.push(([content[0] + pad, *y, content[2] - pad, *y + row_h], target));
+            Ok(())
+        };
+        check(
+            l,
+            &mut y,
+            "Construction (X)",
+            state.sketch_construction,
+            Target::SketchConstruction,
+            hits,
+        )?;
+        y -= 6.0 * s;
+        y -= row_h;
+        l.text(
+            content[0] + pad,
+            y + 6.0 * s,
+            11.0 * s,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            b"Show",
+        )?;
+        check(
+            l,
+            &mut y,
+            "Dimensions",
+            state.show_dimensions,
+            Target::SketchShowDimensions,
+            hits,
+        )?;
+        check(
+            l,
+            &mut y,
+            "Constraints",
+            state.show_constraints,
+            Target::SketchShowConstraints,
+            hits,
+        )?;
+        check(
+            l,
+            &mut y,
+            "Points",
+            state.show_points,
+            Target::SketchShowPoints,
+            hits,
+        )?;
+        y -= 10.0 * s;
+        // AutoConstrain / Finish / Cancel button row.
+        let gap = 8.0 * s;
+        let bw = (width - 2.0 * gap) / 3.0;
+        let bh = 26.0 * s;
+        y -= bh;
+        let buttons = [
+            ("AutoConstrain", false, Target::SketchAutoConstrain),
+            ("Finish", true, Target::SketchFinish),
+            ("Cancel", false, Target::SketchCancel),
+        ];
+        for (i, (label, accent, target)) in buttons.into_iter().enumerate() {
+            let x0 = content[0] + pad + i as f64 * (bw + gap);
+            let b = [x0, y, x0 + bw, y + bh];
+            l.rect(b, rgba(t, if accent { "ACCENT" } else { "TOOL_HOVER" }))?;
+            let tw = measure(label, 11.0 * s);
+            l.text(
+                x0 + (bw - tw) / 2.0,
+                y + 8.0 * s,
+                11.0 * s,
+                0,
+                rgba(t, if accent { "PANEL_BG" } else { "TEXT" }),
+                label.as_bytes(),
+            )?;
+            hits.push((b, target));
+        }
+        Ok(())
+    }
+
     fn draw_panel(
         &self,
         l: &mut DrawList,
@@ -2394,6 +3035,7 @@ impl Chrome {
             DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
             DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
             DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
+            DockTab::Sketch => self.draw_sketch_panel(l, content, state, measure, hits)?,
         }
         if state.dock_tab == DockTab::AiAssistant {
             self.dropdown_anchor.set(self.ai_models_anchor.get());
@@ -2450,6 +3092,7 @@ impl Chrome {
                     state.library.category.map_or(0, |k| k + 1),
                 ),
             },
+            DockTab::Sketch => (Vec::new(), usize::MAX),
             DockTab::BugReport => (
                 panels::report::CATEGORIES
                     .iter()
@@ -3875,6 +4518,36 @@ impl Chrome {
                     PointerButton::Right => self.activate(b, true),
                     PointerButton::Middle => vec![Action::Consumed],
                 }
+            }
+            Target::SketchConstruction if button == PointerButton::Left => {
+                vec![Action::SketchConstruction, Action::Redraw]
+            }
+            Target::SketchShowDimensions if button == PointerButton::Left => {
+                vec![Action::SketchShowDimensions, Action::Redraw]
+            }
+            Target::SketchShowConstraints if button == PointerButton::Left => {
+                vec![Action::SketchShowConstraints, Action::Redraw]
+            }
+            Target::SketchShowPoints if button == PointerButton::Left => {
+                vec![Action::SketchShowPoints, Action::Redraw]
+            }
+            Target::SketchAutoConstrain if button == PointerButton::Left => {
+                vec![Action::SketchAutoConstrain, Action::Redraw]
+            }
+            Target::SketchFinish if button == PointerButton::Left => {
+                vec![Action::SketchFinish, Action::Redraw]
+            }
+            Target::SketchCancel if button == PointerButton::Left => {
+                vec![Action::SketchCancel, Action::Redraw]
+            }
+            Target::SketchValueDiameter if button == PointerButton::Left => {
+                vec![Action::SketchValueToggle(true), Action::Redraw]
+            }
+            Target::SketchValueRadius if button == PointerButton::Left => {
+                vec![Action::SketchValueToggle(false), Action::Redraw]
+            }
+            Target::SketchValueField if button == PointerButton::Left => {
+                vec![Action::SketchValueFocus, Action::Redraw]
             }
             Target::DockTab(tab) if button == PointerButton::Left => {
                 vec![Action::SetDockTab(tab), Action::Redraw]

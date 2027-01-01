@@ -153,3 +153,75 @@ storage, IEEE exponent extraction and checked caller-owned ABI spans. Source:
 https://github.com/python/cpython/blob/v3.13.7/Modules/mathmodule.c
 SHA-256 c62e150ecae146447c96964b1e4ae0226516686681af34c544abb1e2fdd62a6f
 Full terms: licenses/CPython-PSF-License.txt (includes upstream notices).
+
+MitCad mitcad-expr (vendored typed-scalar expression fallback)
+----------------------------------------------------------------
+Use: `native/mitcad_expr` is the upstream `mitcad-expr` crate vendored
+unchanged (only its manifest differs from upstream's workspace-inherited
+one). `native/command_core`'s `text::parse_number` runs it only after
+Narwhal's own numeric grammar rejects the text, and only accepts a finite
+dimensionless or length result in the model unit with no parameter
+lookup.
+Source: https://github.com/mitcad/Mitcad `core/expr`, commit
+7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2. The crate has no third-party
+dependencies. Full terms: licenses/MitCad-MIT.txt.
+
+MitCad mitcad-solver and mitcad-vec3 (vendored sketch constraint solver)
+------------------------------------------------------------------------
+Use: `native/mitcad_solver` and `native/mitcad_vec3` are the upstream
+`mitcad-solver` and `mitcad-vec3` crates vendored unchanged (only their
+manifests differ from upstream's workspace-inherited ones). The solver is
+the constraint engine under MitCad's sketch core below.
+Source: https://github.com/mitcad/Mitcad `core/solver` and `core/vec3`,
+commit 7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2. The crates have no
+third-party dependencies. Full terms: licenses/MitCad-MIT.txt.
+
+MitCad sketch stack (vendored sketch core)
+------------------------------------------
+Use: `native/mitcad_sketch`, `native/mitcad_model_base`,
+`native/mitcad_geom2d`, `native/mitcad_dxf`, `native/mitcad_print_keys`
+and `native/mitcad_test_time` are the upstream `mitcad-sketch`,
+`mitcad-model-base`, `mitcad-geom2d`, `mitcad-dxf`, `mitcad-print-keys`
+and `mitcad-test-time` crates vendored unchanged (only their manifests
+differ from upstream's workspace-inherited ones, and the serde_json pin
+is this repo's =1.0.154). Narwhal's Sketch session
+(`native/command_core/src/sketch_session.rs`, GPL) drives MitCad's
+`SketchDef`/`SketchEdit` directly — their solver, edit semantics,
+auto-constrain, presets and refusal messages — and stores the definition
+(named-parameter form) as document user text.
+Source: https://github.com/mitcad/Mitcad `core/sketch`, `core/model-base`,
+`core/geom2d`, `core/dxf`, `core/print-keys` and `core/test-time`, commit
+7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2. `mitcad-sketch` embeds one font
+file (below) and depends on harfrust, skrifa, unicode-bidi, wuff,
+roxmltree, svgtypes and qrcode from crates.io. Full terms:
+licenses/MitCad-MIT.txt.
+
+Relief SingleLine CAD font (embedded by mitcad-sketch)
+------------------------------------------------------
+Use: `third_party/fonts/relief-singleline/ReliefSingleLineCAD-Regular.ttf`
+is embedded by the vendored `mitcad-sketch` (its `fonts` module, for
+sketch text). Source: https://github.com/mitcad/Mitcad `third_party/fonts`
+at the commit above. Licensed under the SIL Open Font License 1.1; full
+terms in `third_party/fonts/relief-singleline/OFL.txt`.
+
+MIT License
+
+Copyright (c) 2026 MitCad contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE WARRANTIES OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

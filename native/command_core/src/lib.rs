@@ -60,6 +60,7 @@ pub mod rectangle;
 pub mod revolve;
 pub mod selection;
 pub mod selection_visibility;
+pub mod sketch_session;
 pub mod split;
 pub mod surface_cmds;
 pub mod text;
@@ -1394,8 +1395,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::CopyTransformed(..)
             | engine::Payload::RigidTransformObjects(..)
             | engine::Payload::CopyRigidTransformed(..) => [0.0; 3],
-            // A Rust-only effect can never reach the C ABI.
-            engine::Payload::Execute(_) => return Err(FAILED),
+            // Rust-only effects can never reach the C ABI.
+            engine::Payload::Execute(_) | engine::Payload::SketchFinish(_) => return Err(FAILED),
         };
         entry.session = next;
         Ok((pending.kind() as u32, pending.base_revision, point))

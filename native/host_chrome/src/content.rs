@@ -892,6 +892,266 @@ const CIRCLE_PRESETS: &[(&str, &[&str])] = &[
     ("Circle tangent to 3 curves", &["Tangent"]),
 ];
 
+/// The Sketch tab's rows, in the grouped order of the reference sketch
+/// palette: Create, Modify, Constraints, Inspect, Insert, Select, Finish.
+/// Icons reuse existing approved art files (the icon set is work in
+/// progress). Every row runs a `Sketch<Tool>` host command: outside a
+/// sketch it opens the modal Sketch session on that tool (reopening the
+/// stored definition when a finished sketch is selected); inside one it
+/// feeds the tool into the live session (the host's sketch dispatch).
+fn sketch_group_buttons() -> Vec<(&'static str, Vec<Button>)> {
+    let b = |text: &str, tooltip: &str, command: &str, icon: &str| Button {
+        text: text.to_owned(),
+        tooltip: tooltip.to_owned(),
+        command: Some(command.to_owned()),
+        right_command: None,
+        right_tooltip: String::new(),
+        icon: Some(icon.to_owned()),
+        link: None,
+        preset: Vec::new(),
+        macros: (None, None),
+        available: true,
+    };
+    vec![
+        (
+            "Plane",
+            vec![
+                b(
+                    "XY Plane",
+                    "Sketch on the world XY plane (MitCad datum)",
+                    "sketchxy",
+                    "narwhal-plane.png",
+                ),
+                b(
+                    "XZ Plane",
+                    "Sketch on the world XZ plane (MitCad datum)",
+                    "sketchxz",
+                    "narwhal-plane_vertical.png",
+                ),
+                b(
+                    "YZ Plane",
+                    "Sketch on the world YZ plane (MitCad datum)",
+                    "sketchyz",
+                    "narwhal-plane.png",
+                ),
+                b(
+                    "Face/Plane",
+                    "Sketch on a picked planar face or made plane (1/2/3 keys for XY/XZ/YZ)",
+                    "sketchplane",
+                    "narwhal-plane_3pt.png",
+                ),
+            ],
+        ),
+        (
+            "Create",
+            vec![
+                b(
+                    "Line",
+                    "Sketch line in the active CPlane",
+                    "sketchline",
+                    "narwhal-line.png",
+                ),
+                b(
+                    "Point",
+                    "Sketch point in the active CPlane",
+                    "sketchpoint",
+                    "narwhal-point.png",
+                ),
+                b(
+                    "Rectangle",
+                    "Sketch rectangle, corner to corner",
+                    "sketchrectangle",
+                    "narwhal-rectangle_corner.png",
+                ),
+                b(
+                    "Circle",
+                    "Sketch circle: center, radius",
+                    "sketchcircle",
+                    "narwhal-circle.png",
+                ),
+                b(
+                    "Arc",
+                    "Sketch arc: center, start, end",
+                    "sketcharc",
+                    "narwhal-arc.png",
+                ),
+                b(
+                    "Ellipse",
+                    "Sketch ellipse: center, major end, minor end",
+                    "sketchellipse",
+                    "narwhal-ellipse.png",
+                ),
+                b(
+                    "Polygon",
+                    "Sketch polygon on a construction circle",
+                    "sketchpolygon",
+                    "narwhal-polygon.png",
+                ),
+                b(
+                    "Slot",
+                    "Sketch slot: two centers and a radius",
+                    "sketchslot",
+                    "narwhal-ellipse.png",
+                ),
+                b(
+                    "Spline",
+                    "Sketch spline through fit points (Enter to finish)",
+                    "sketchspline",
+                    "narwhal-curve.png",
+                ),
+                b(
+                    "Dimension",
+                    "Sketch dimension: a driving value moves the geometry",
+                    "sketchdimension",
+                    "narwhal-dim.png",
+                ),
+            ],
+        ),
+        (
+            "Modify",
+            vec![
+                b(
+                    "Fillet",
+                    "Fillet two sketch lines",
+                    "sketchfillet",
+                    "narwhal-fillet.png",
+                ),
+                b(
+                    "Trim",
+                    "Trim a sketch line by a cutter",
+                    "sketchtrim",
+                    "narwhal-trim.png",
+                ),
+                b(
+                    "Offset",
+                    "Offset a sketch curve",
+                    "sketchoffset",
+                    "narwhal-offset.png",
+                ),
+                b(
+                    "Drag",
+                    "Drag a sketch point with constraints held",
+                    "sketchdrag",
+                    "narwhal-move.png",
+                ),
+            ],
+        ),
+        (
+            "Constraints",
+            vec![
+                b(
+                    "Horiz/Vert",
+                    "Horizontal or vertical constraint",
+                    "sketchhorizvert",
+                    "narwhal-dim_horizontal.png",
+                ),
+                b(
+                    "Coincident",
+                    "Coincident constraint between two points",
+                    "sketchcoincident",
+                    "narwhal-join.png",
+                ),
+                b(
+                    "Tangent",
+                    "Tangent constraint between two curves",
+                    "sketchtangent",
+                    "narwhal-arc_tan.png",
+                ),
+                b(
+                    "Equal",
+                    "Equal length or radius constraint",
+                    "sketchequal",
+                    "narwhal-dimcurvelength.png",
+                ),
+                b(
+                    "Parallel",
+                    "Parallel constraint between two lines",
+                    "sketchparallel",
+                    "narwhal-move.png",
+                ),
+                b(
+                    "Perpendicular",
+                    "Perpendicular constraint between two curves",
+                    "sketchperpendicular",
+                    "narwhal-dimangle.png",
+                ),
+                b(
+                    "Fix/Unfix",
+                    "Fix or unfix a point",
+                    "sketchfix",
+                    "narwhal-lock.png",
+                ),
+                b(
+                    "AutoConstrain",
+                    "Infer coincident, horizontal/vertical and equal constraints",
+                    "sketchautoconstrain",
+                    "narwhal-check.png",
+                ),
+            ],
+        ),
+        (
+            "Inspect",
+            vec![b(
+                "Measure",
+                "Measure distance in the sketch",
+                "sketchmeasure",
+                "narwhal-distance.png",
+            )],
+        ),
+        (
+            "Insert",
+            vec![b(
+                "DXF",
+                "Insert a DXF underlay",
+                "sketchdxf",
+                "narwhal-open.png",
+            )],
+        ),
+        (
+            "Select",
+            vec![b(
+                "Filter",
+                "Cycle the sketch pick filter (all/points/lines/curves)",
+                "sketchfilter",
+                "narwhal-selall.png",
+            )],
+        ),
+        (
+            "Finish Sketch",
+            vec![
+                b(
+                    "Finish",
+                    "Finish the sketch: keep the solved curves",
+                    "sketchfinish",
+                    "narwhal-check.png",
+                ),
+                b(
+                    "Cancel",
+                    "Cancel sketch editing",
+                    "sketchcancel",
+                    "narwhal-cancel.png",
+                ),
+            ],
+        ),
+    ]
+}
+
+fn sketch_buttons() -> Vec<Button> {
+    sketch_group_buttons()
+        .into_iter()
+        .flat_map(|(_, buttons)| buttons)
+        .collect()
+}
+
+/// The Sketch tab's buttons grouped as MitCad's ribbon groups them, for the
+/// chrome's sketch ribbon (the flat tab list is the same buttons in order).
+pub fn sketch_groups() -> Vec<(String, Vec<Button>)> {
+    sketch_group_buttons()
+        .into_iter()
+        .map(|(name, buttons)| (name.to_string(), buttons))
+        .collect()
+}
+
 /// Loads the toolbars as today's app shows them.
 pub fn toolbars() -> Result<Toolbars, String> {
     let data = read(OP_RESOURCE, &json!({ "name": "toolbar_data" }))?;
@@ -917,6 +1177,13 @@ pub fn toolbars() -> Result<Toolbars, String> {
         };
         buttons.retain(|b| !b.is_separator());
         tabs.push((name, buttons));
+    }
+    // OURS: the Sketch tab beside Curve Tools (not a measured reference-app
+    // category). Its rows run `Sketch<Tool>` host commands: the modal
+    // sketch session (`sketch_session` over the vendored mitcad-sketch),
+    // started or fed by the host's sketch dispatch.
+    if let Some(at) = tabs.iter().position(|(n, _)| n == "Curve Tools") {
+        tabs.insert(at + 1, ("Sketch".to_owned(), sketch_buttons()));
     }
     let mut flyouts = BTreeMap::new();
     for (name, records) in data["FLYOUTS"]

@@ -105,7 +105,7 @@ fn domain(s: &NurbsSurface, d: usize) -> (f64, f64) {
 }
 
 /// Python `_planar_surface_frame`.
-fn face_frame(f: &Face) -> Option<(P3, [P3; 3])> {
+pub(super) fn face_frame(f: &Face) -> Option<(P3, [P3; 3])> {
     if !f.planar {
         return None;
     }

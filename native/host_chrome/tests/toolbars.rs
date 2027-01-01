@@ -1027,3 +1027,60 @@ fn right_click_on_a_button_with_no_right_command_names_it() {
         [Action::Unbound("Box: Corner to corner, height".into())]
     );
 }
+
+/// OURS (MitCad look): with the Sketch category active the chrome draws a
+/// ribbon band under the category strip (grouped buttons, Tool targets in
+/// the band) and the dock gains the Sketch palette tab.
+#[test]
+fn sketch_tab_shows_a_ribbon_and_the_sketch_palette_tab() {
+    use narwhal_host_chrome::DockTab;
+    assert!(DockTab::ALL.contains(&DockTab::Sketch));
+    let s = ChromeState {
+        active_tab: Some("Sketch".into()),
+        ..ChromeState::default()
+    };
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    lay(&mut c, &s);
+    let f = c.frame().clone();
+    assert!(
+        f.regions.ribbon[3] - f.regions.ribbon[1] > 0.0,
+        "ribbon band present: {:?}",
+        f.regions.ribbon
+    );
+    let tool0 = f
+        .rect_of(&Target::Tool(0))
+        .expect("first ribbon tool drawn");
+    assert!(
+        tool0[1] >= f.regions.ribbon[1] && tool0[3] <= f.regions.ribbon[3],
+        "{tool0:?} inside ribbon {:?}",
+        f.regions.ribbon
+    );
+    // Without the Sketch category there is no ribbon.
+    let plain = ChromeState::default();
+    let mut c2 = Chrome::new(&registry(&[])).unwrap();
+    lay(&mut c2, &plain);
+    assert_eq!(
+        c2.frame().regions.ribbon[3] - c2.frame().regions.ribbon[1],
+        0.0
+    );
+    // Ribbon buttons run their command when registered (Line in Create,
+    // and XY Plane in the Plane group).
+    let mut c3 = Chrome::new(&registry(&["sketchline", "sketchxy"])).unwrap();
+    lay(&mut c3, &s);
+    let flat = content::sketch_groups()
+        .into_iter()
+        .flat_map(|(_, bs)| bs)
+        .collect::<Vec<_>>();
+    let line_idx = flat
+        .iter()
+        .position(|b| b.command.as_deref() == Some("sketchline"))
+        .expect("Line button in sketch groups");
+    let a = press(&mut c3, &Target::Tool(line_idx), PointerButton::Left);
+    assert_eq!(a[0], Action::RunCommand("sketchline".into()), "{a:?}");
+    let xy_idx = flat
+        .iter()
+        .position(|b| b.command.as_deref() == Some("sketchxy"))
+        .expect("XY Plane button in sketch groups");
+    let a_xy = press(&mut c3, &Target::Tool(xy_idx), PointerButton::Left);
+    assert_eq!(a_xy[0], Action::RunCommand("sketchxy".into()), "{a_xy:?}");
+}

@@ -610,7 +610,7 @@ checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb 0.23.0",
- "harfrust",
+ "harfrust 0.5.2",
  "linebender_resource_handle",
  "log",
  "rangemap",
@@ -927,7 +927,7 @@ version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
 dependencies = [
- "roxmltree",
+ "roxmltree 0.21.3",
 ]
 
 [[package]]
@@ -1228,6 +1228,18 @@ dependencies = [
  "bytemuck",
  "core_maths",
  "read-fonts 0.37.0",
+ "smallvec",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86aa776d6d32b072119e1f1650f4db843ff4382a4aaa6a2c9c4e35703cd377cb"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.45.1",
  "smallvec",
 ]
 
@@ -1721,6 +1733,80 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitcad-dxf"
+version = "0.99.0"
+dependencies = [
+ "mitcad-vec3",
+]
+
+[[package]]
+name = "mitcad-expr"
+version = "0.99.0"
+
+[[package]]
+name = "mitcad-geom2d"
+version = "0.99.0"
+dependencies = [
+ "mitcad-model-base",
+ "mitcad-vec3",
+]
+
+[[package]]
+name = "mitcad-model-base"
+version = "0.99.0"
+dependencies = [
+ "mitcad-expr",
+ "mitcad-print-keys",
+ "mitcad-test-time",
+ "mitcad-vec3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitcad-print-keys"
+version = "0.99.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "mitcad-sketch"
+version = "0.99.0"
+dependencies = [
+ "harfrust 0.14.0",
+ "mitcad-dxf",
+ "mitcad-expr",
+ "mitcad-geom2d",
+ "mitcad-model-base",
+ "mitcad-solver",
+ "mitcad-vec3",
+ "qrcode",
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "skrifa 0.48.0",
+ "svgtypes",
+ "unicode-bidi",
+ "wuff",
+]
+
+[[package]]
+name = "mitcad-solver"
+version = "0.99.0"
+dependencies = [
+ "mitcad-vec3",
+]
+
+[[package]]
+name = "mitcad-test-time"
+version = "0.99.0"
+
+[[package]]
+name = "mitcad-vec3"
+version = "0.99.0"
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2019,8 +2105,13 @@ dependencies = [
 name = "narwhal_command_core"
 version = "0.1.0"
 dependencies = [
+ "mitcad-expr",
+ "mitcad-geom2d",
+ "mitcad-model-base",
+ "mitcad-sketch",
  "narwhal-document-core",
  "narwhal-pure-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2650,6 +2741,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2753,6 +2850,19 @@ dependencies = [
  "bytemuck",
  "core_maths",
  "font-types 0.11.3",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.45.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4edc8db0d972de88e53a085b1f01fb3fbdae7bb0cb7a0ce2b2f8285a412fe3ef"
+dependencies = [
+ "bytemuck",
+ "foldhash",
+ "font-types 0.12.7",
+ "once_cell",
+ "yoke",
 ]
 
 [[package]]
@@ -2881,6 +2991,12 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "roxmltree"
@@ -3166,6 +3282,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "siphasher"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
+
+[[package]]
 name = "skrifa"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3173,6 +3295,16 @@ checksum = "7fbdfe3d2475fbd7ddd1f3e5cf8288a30eb3e5f95832829570cd88115a7434ac"
 dependencies = [
  "bytemuck",
  "read-fonts 0.37.0",
+]
+
+[[package]]
+name = "skrifa"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5213b4825bac3587046330052d61bfac7bd3bd0d203c758d7c2ef726fcea034"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.45.1",
 ]
 
 [[package]]
@@ -3294,6 +3426,16 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "svgtypes"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
+dependencies = [
+ "kurbo",
+ "siphasher",
+]
 
 [[package]]
 name = "swash"

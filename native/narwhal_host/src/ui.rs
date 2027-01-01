@@ -553,6 +553,36 @@ pub type Rgba = [f64; 4];
 /// A control-polygon run in window pixels (None: a point behind the camera).
 pub type PolygonRun = Vec<Option<(f64, f64)>>;
 
+/// A button of the plane-first chooser shown when a sketch starts
+/// (MitCad Create Sketch picks a plane before any geometry).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaneChoice {
+    Xy,
+    Xz,
+    Yz,
+    Face,
+    Current,
+}
+
+/// One sketch feature card on the bottom timeline (`Sketch 1`, ...).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineMark {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
+    pub selected: bool,
+}
+
+/// A hit on the bottom sketch timeline (`[f64; 4]` window y-down rect).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineHit {
+    Sketch(usize),
+    Finish,
+    Cancel,
+    /// Empty band background (swallows the click).
+    Band,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
     /// Point markers (point objects, control points): position, colour and the
@@ -600,6 +630,12 @@ pub struct Marks {
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
     pub views: Vec<([f64; 4], String)>,
+    /// MitCad-style timeline cards for finished parametric sketches.
+    pub timeline: Vec<TimelineMark>,
+    /// A sketch session is open now (timeline shows Finish / Cancel).
+    pub timeline_running: bool,
+    /// Show the plane-first chooser (a sketch is about to start).
+    pub plane_chooser: bool,
     /// Index into `views` of the active viewport.
     pub active_view: Option<usize>,
     /// One pane fills the viewport area (its corner button shows Restore).
@@ -1356,6 +1392,15 @@ impl HostUi {
             // Today's panes stand PANE_GAP from the side panels and PANE_GAP_BOTTOM
             // above the status bar (MEASURED, see `viewchrome::PANE_GAP`).
             use crate::viewchrome::{PANE_GAP as G, PANE_GAP_BOTTOM as GB, PANE_GAP_RIGHT as GR};
+            // The sketch timeline strip (above the tab strip) takes real
+            // layout height while sketches exist / a sketch is running, so
+            // it never overlays sketching space at the panes' bottoms.
+            let tl_h = if self.marks.timeline_running || !self.marks.timeline.is_empty() {
+                let s = self.chrome_state.scale;
+                (36.0 * s).min(((v[3] - v[1] - GB) - 120.0 * s).max(0.0))
+            } else {
+                0.0
+            };
             return Bands {
                 status_h: r.status[3] - r.status[1],
                 console: r.console,
@@ -1363,7 +1408,7 @@ impl HostUi {
                     v[0] + G,
                     h - v[3],
                     (v[2] - v[0] - G - GR).max(1.0),
-                    (v[3] - v[1] - GB).max(1.0),
+                    ((v[3] - v[1] - GB) - tl_h).max(1.0),
                 ],
             };
         }
@@ -1798,6 +1843,99 @@ impl HostUi {
         boxes
             .first()
             .is_some_and(|b| b[1] <= y && y <= b[3] && a[0] <= x && x < a[0] + a[2])
+    }
+
+    /// MitCad-style bottom sketch timeline strip, just above the viewport
+    /// tab strip. Returns `(hit, rect)` in window pixels (y down), cards
+    /// and Finish/Cancel buttons first, the band background last so a
+    /// single linear hit scan picks the topmost target.
+    pub fn timeline_layout(&self) -> Vec<(TimelineHit, [f64; 4])> {
+        if !self.marks.timeline_running && self.marks.timeline.is_empty() {
+            return Vec::new();
+        }
+        let s = self.chrome_state.scale;
+        let a = self.marks.tab_area;
+        // The timeline lives in the layout strip reserved below the
+        // viewport area (see `bands`), never over sketching space.
+        let tl_h = 32.0 * s;
+        let band: [f64; 4] = [
+            a[0],
+            a[1] + a[3] + 4.0 * s,
+            a[0] + a[2],
+            a[1] + a[3] + 4.0 * s + tl_h,
+        ];
+        if band[3] - band[1] < 18.0 * s || band[2] - band[0] < 120.0 * s {
+            return Vec::new();
+        }
+        let pad = 4.0 * s;
+        let cy0 = band[1] + pad;
+        let cy1 = band[3] - pad;
+        let mut out: Vec<(TimelineHit, [f64; 4])> = Vec::new();
+        let mut right_limit = band[2] - pad;
+        if self.marks.timeline_running {
+            let fw = 88.0 * s;
+            let cw = 72.0 * s;
+            let fbox = [right_limit - fw, cy0, right_limit, cy1];
+            let cbox = [
+                right_limit - fw - cw - 4.0 * s,
+                cy0,
+                right_limit - fw - 4.0 * s,
+                cy1,
+            ];
+            right_limit = cbox[0] - 6.0 * s;
+            out.push((TimelineHit::Finish, fbox));
+            out.push((TimelineHit::Cancel, cbox));
+        }
+        let mut x = band[0] + pad;
+        for (i, m) in self.marks.timeline.iter().enumerate() {
+            let w = ((m.label.chars().count() as f64 * 7.0) + 32.0).max(88.0) * s;
+            let r: [f64; 4] = [x, cy0, (x + w).min(right_limit), cy1];
+            if r[2] - r[0] < 40.0 * s {
+                break;
+            }
+            out.push((TimelineHit::Sketch(i), r));
+            x = r[2] + 4.0 * s;
+        }
+        out.push((TimelineHit::Band, band));
+        out
+    }
+
+    /// The timeline hit at window pixel `(x, y)` (y down).
+    pub fn timeline_at(&self, x: f64, y: f64) -> Option<TimelineHit> {
+        self.timeline_layout()
+            .into_iter()
+            .find(|(_, r)| r[0] <= x && x < r[2] && r[1] <= y && y < r[3])
+            .map(|(h, _)| h)
+    }
+
+    /// Plane chooser buttons: `(choice, window y-down rect)`, centred in
+    /// the active pane (MitCad Create Sketch plane choice).
+    pub fn plane_chooser_layout(&self) -> Vec<(PlaneChoice, [f64; 4])> {
+        // The plane-first chooser is the Sketch ribbon's Plane group plus
+        // keys 1/2/3/F/Enter and face clicks (prompt-guided), so no
+        // floating panel covers the viewport's first pick.
+        Vec::new()
+    }
+
+    /// Whole chooser panel rect (window y-down), for hit fallthrough.
+    pub fn plane_chooser_panel(&self) -> Option<[f64; 4]> {
+        let rows = self.plane_chooser_layout();
+        let first = rows.first()?;
+        let last = rows.last()?;
+        Some([
+            first.1[0] - 8.0 * self.chrome_state.scale,
+            first.1[1] - 34.0 * self.chrome_state.scale,
+            last.1[2] + 8.0 * self.chrome_state.scale,
+            last.1[3] + 22.0 * self.chrome_state.scale,
+        ])
+    }
+
+    /// The plane choice at window pixel `(x, y)` (y down).
+    pub fn plane_chooser_at(&self, x: f64, y: f64) -> Option<PlaneChoice> {
+        self.plane_chooser_layout()
+            .into_iter()
+            .find(|(_, r)| r[0] <= x && x < r[2] && r[1] <= y && y < r[3])
+            .map(|(c, _)| c)
     }
 
     /// The visible viewport (index into `marks.views`) whose title chip or arrow is at
@@ -2654,6 +2792,113 @@ impl HostUi {
                     c,
                     label.as_bytes(),
                 )?;
+            }
+        }
+
+        // MitCad-style bottom sketch timeline (double-click a sketch card
+        // to edit it; Finish/Cancel while sketching). Placed right above
+        // the viewport tab strip so it overlaps nothing.
+        if self.marks.timeline_running || !self.marks.timeline.is_empty() {
+            let layout = self.timeline_layout();
+            let tflip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
+            if let Some((_, band)) = layout.iter().find(|(t, _)| *t == TimelineHit::Band) {
+                l.rect(tflip(*band), token("PANEL_BG"))?;
+                l.rect(
+                    tflip([band[0], band[1], band[2], band[1] + s]),
+                    token("BORDER_STRONG"),
+                )?;
+            }
+            for (hit, r) in &layout {
+                match hit {
+                    TimelineHit::Band => {}
+                    TimelineHit::Sketch(i) => {
+                        let m = &self.marks.timeline[*i];
+                        let fill = if m.active {
+                            token("ACCENT")
+                        } else if m.selected {
+                            token("ACCENT_SOFT")
+                        } else {
+                            token("CONTROL_BG")
+                        };
+                        narwhal_host_chrome::round_rect(
+                            &mut l,
+                            tflip(*r),
+                            3.0 * s,
+                            fill,
+                            Some(token("BORDER_STRONG")),
+                        )?;
+                        // Small sketch glyph: a tiny 4-line square outline.
+                        let gx = r[0] + 6.0 * s;
+                        let gy_top = r[1] + ((r[3] - r[1]) - 10.0 * s) * 0.5;
+                        let icon = [
+                            [gx, gy_top, gx + 10.0 * s, gy_top],
+                            [gx + 10.0 * s, gy_top, gx + 10.0 * s, gy_top + 10.0 * s],
+                            [gx + 10.0 * s, gy_top + 10.0 * s, gx, gy_top + 10.0 * s],
+                            [gx, gy_top + 10.0 * s, gx, gy_top],
+                        ];
+                        let ink = if m.active {
+                            token("BAR_TEXT_STRONG")
+                        } else {
+                            token("TEXT")
+                        };
+                        for seg in icon {
+                            l.lines(
+                                &[
+                                    seg[0] as f32,
+                                    (h - seg[1]) as f32,
+                                    seg[2] as f32,
+                                    (h - seg[3]) as f32,
+                                ],
+                                ink,
+                            )?;
+                        }
+                        let px = FONT_PX * s;
+                        l.text(
+                            gx + 15.0 * s,
+                            h - (r[1] + r[3]) * 0.5 - 0.36 * px,
+                            px,
+                            0,
+                            ink,
+                            m.label.as_bytes(),
+                        )?;
+                    }
+                    TimelineHit::Finish => {
+                        narwhal_host_chrome::round_rect(
+                            &mut l,
+                            tflip(*r),
+                            3.0 * s,
+                            token("ACCENT"),
+                            Some(token("ACCENT_DEEP")),
+                        )?;
+                        let px = FONT_PX * s;
+                        l.text(
+                            r[0] + 10.0 * s,
+                            h - (r[1] + r[3]) * 0.5 - 0.36 * px,
+                            px,
+                            0,
+                            token("BAR_TEXT_STRONG"),
+                            b"Finish",
+                        )?;
+                    }
+                    TimelineHit::Cancel => {
+                        narwhal_host_chrome::round_rect(
+                            &mut l,
+                            tflip(*r),
+                            3.0 * s,
+                            token("CONTROL_BG"),
+                            Some(token("BORDER_STRONG")),
+                        )?;
+                        let px = FONT_PX * s;
+                        l.text(
+                            r[0] + 10.0 * s,
+                            h - (r[1] + r[3]) * 0.5 - 0.36 * px,
+                            px,
+                            0,
+                            token("TEXT"),
+                            b"Cancel",
+                        )?;
+                    }
+                }
             }
         }
 

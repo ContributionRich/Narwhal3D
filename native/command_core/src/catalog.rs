@@ -418,6 +418,9 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::MakeNonPeriodic,
     CommandId::MakeUniform,
     CommandId::MakePeriodic,
+    // MitCad-style constrained sketching (sketch_session over the
+    // vendored mitcad-sketch): no measured-registry row, started by name.
+    CommandId::Sketch,
     // OURS: a new native command with no registry row.
     CommandId::BooleanSplit,
     CommandId::CreateSolid,

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# Vendored unchanged from MitCad 0.99.0-dev (mitcad/mitcad-expr): upstream
+# https://github.com/mitcad/Mitcad core/expr at commit
+# 7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2 (2026-12-31), MIT licence,
+# Copyright (c) 2026 MitCad contributors. Only this manifest differs from
+# upstream (workspace inheritance made concrete; own-workspace table so
+# path consumers outside a workspace root accept it). See
+# THIRD_PARTY_NOTICES and licenses/MitCad-MIT.txt. Narwhal uses it only as
+# the typed-scalar expression fallback behind command_core's text module;
+# src/ and README.md are upstream's.
+[workspace]
+
+[package]
+name = "mitcad-expr"
+description = "Parameter expressions with units (vendored from MitCad; see manifest comment)"
+version = "0.99.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.89"
+publish = false
+
+[lib]
+name = "mitcad_expr"
+
+# No dependencies: the MitCad model re-exports the crate as `mitcad_model::expr`.
+[dependencies]

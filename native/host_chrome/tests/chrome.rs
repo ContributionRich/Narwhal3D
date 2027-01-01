@@ -237,7 +237,8 @@ fn menus_come_from_ui_core_content() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(c.toolbar_tabs().len(), 15);
+    // 15 measured categories plus OURS: the Sketch tab beside Curve Tools.
+    assert_eq!(c.toolbar_tabs().len(), 16);
     assert_eq!(c.toolbar_tabs()[0].0, "Standard");
 }
 

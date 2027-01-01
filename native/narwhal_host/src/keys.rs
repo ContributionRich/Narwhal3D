@@ -191,7 +191,12 @@ pub fn press(app: &mut App, p: &Press) -> (Changed, String) {
     }
     let (k, mut text) = route_key(&key, p.text.as_deref());
     // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
-    if p.mods.control_key() || p.mods.alt_key() || p.mods.super_key() || p.preedit {
+    // A chord's text is not typed (Alt+X is not "x"), nor a composing key --
+    // except in MitCad's sketch value editor, which reads Ctrl+D for its
+    // R/Ø switch and keeps its own shortcut rules.
+    if (p.mods.control_key() || p.mods.alt_key() || p.mods.super_key() || p.preedit)
+        && !app.sketch_value_open()
+    {
         text.clear();
     }
     let mut mods = routing_mods(p.mods);

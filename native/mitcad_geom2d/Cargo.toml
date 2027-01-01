@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Vendored unchanged from MitCad (mitcad-geom2d): upstream
+# https://github.com/mitcad/Mitcad core/geom2d at commit
+# 7016b9d9cbb22c771ae2f7004fb1a7f7124e63c2 (2026-12-31), MIT licence,
+# Copyright (c) 2026 MitCad contributors. Only this manifest differs from
+# upstream (workspace inheritance made concrete; own-workspace table so
+# path consumers outside a workspace root accept it). See
+# THIRD_PARTY_NOTICES and licenses/MitCad-MIT.txt.
+[workspace]
+
+[package]
+name = "mitcad-geom2d"
+description = "mitcad-geom2d (vendored from MitCad; see manifest comment)"
+version = "0.99.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+mitcad-model-base = { path = "../mitcad_model_base" }
+mitcad-vec3 = { path = "../mitcad_vec3" }

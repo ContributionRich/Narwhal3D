@@ -206,6 +206,10 @@ pub enum CommandId {
     MatchSrf = 216,
     /// #1382: solids cut by a curve swept through them.
     WireCut = 217,
+    /// MitCad-style constrained sketching (sketch_session; HOST_ONLY, no
+    /// catalog row): tools, constraints and driving dimensions on the
+    /// active CPlane over a stored SketchDef.
+    Sketch = 307,
 }
 
 impl CommandId {
@@ -318,6 +322,7 @@ impl CommandId {
             215 => Some(Self::BlendSrf),
             216 => Some(Self::MatchSrf),
             217 => Some(Self::WireCut),
+            307 => Some(Self::Sketch),
             _ => None,
         }
     }
@@ -1052,6 +1057,7 @@ impl CommandId {
             | Self::Pyramid
             | Self::TruncatedPyramid
             | Self::Tube => crate::primitives::descriptor(self),
+            Self::Sketch => crate::sketch_session::descriptor(),
             Self::Polyline => crate::polyline::descriptor(),
             // MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
             // "Radius <r>", "End of cylinder <5.000>"; radius and height each take a picked
@@ -2117,6 +2123,11 @@ pub enum EffectKind {
     /// WireCut (#1382): `nc_session_effect_names` gives the solids, then the cutting curve;
     /// rows as the surface rows. APPLIED text = the created display names.
     WireCut = 217,
+    /// Sketch finish (sketch_session): the solved exact curves plus the
+    /// stored definition JSON. Rust-level only on the C ABI (the native
+    /// host applies it through the Rust Effect path); names/points/curves
+    /// queries answer empty for this kind.
+    SketchFinish = 307,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2343,6 +2354,8 @@ pub enum Payload {
     CreateMeshEllipsoid(crate::mesh_quadrics::MeshEllipsoidRequest),
     /// One mesh truncated cone (#1487).
     CreateMeshTruncatedCone(crate::mesh_quadrics::MeshTruncatedConeRequest),
+    /// Sketch finish: solved exact curves + the stored definition JSON.
+    SketchFinish(crate::sketch_session::SketchRequest),
     Execute(Vec<Arg>),
 }
 
@@ -2428,6 +2441,7 @@ impl Effect {
             Payload::CreateMeshBox(_) => EffectKind::CreateMeshBox,
             Payload::CreateMeshEllipsoid(_) => EffectKind::CreateMeshEllipsoid,
             Payload::CreateMeshTruncatedCone(_) => EffectKind::CreateMeshTruncatedCone,
+            Payload::SketchFinish(_) => EffectKind::SketchFinish,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -2679,6 +2693,8 @@ pub struct Session {
     line_mode: Option<LineMode>,
     /// `Polyline` autoclose tolerance.
     polyline: crate::polyline::PolylineState,
+    /// `Sketch` modal session (tools/constraints/dimensions over a SketchDef).
+    sketch: Option<crate::sketch_session::SketchState>,
     /// `ExtrudeCrv` steps, axis and remembered distance (#229).
     extrude: extrude::ExtrudeState,
     /// `Pipe` options, steps and radius stations (#231).
@@ -2909,6 +2925,12 @@ impl Session {
             },
             line_mode: None,
             polyline: crate::polyline::PolylineState::default(),
+            sketch: match command {
+                Some(CommandId::Sketch) => {
+                    Some(crate::sketch_session::SketchState::new(ctx.cplane))
+                }
+                _ => None,
+            },
             extrude: {
                 let mut extrude = extrude::ExtrudeState::new(extrude_distance);
                 if command == Some(CommandId::Extrude) {
@@ -3025,9 +3047,86 @@ impl Session {
         match self.command {
             Some(CommandId::Extend) => next.extend.set_tolerance(tolerance)?,
             Some(CommandId::Fillet | CommandId::Chamfer) => next.corner.set_tolerance(tolerance)?,
+            Some(CommandId::Sketch) => next
+                .sketch
+                .as_mut()
+                .expect("Sketch session owns SketchState")
+                .set_tolerance(tolerance)?,
             _ => return Err(Error::Unsupported),
         }
         Ok(next)
+    }
+
+    /// The host's screen-space pick radius for Sketch (model units at the
+    /// active view; MitCad picks in pixels).
+    pub fn set_sketch_pick_radius(&self, radius: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        let mut next = self.clone();
+        match self.command {
+            Some(CommandId::Sketch) => next
+                .sketch
+                .as_mut()
+                .expect("Sketch session owns SketchState")
+                .set_pick_radius(radius),
+            _ => return Err(Error::Unsupported),
+        }
+        Ok(next)
+    }
+
+    /// The live Sketch session's preview curves at its current stored
+    /// cursor (never mutates cursor state -- used for non-flickering
+    /// display whenever the pointer is outside a viewport).
+    pub fn sketch_preview_curves(&self) -> Vec<crate::curve_output::OutputCurve> {
+        if self.command != Some(CommandId::Sketch) || self.state == State::Finished {
+            return Vec::new();
+        }
+        self.sketch
+            .as_ref()
+            .map(|s| s.preview_curves())
+            .unwrap_or_default()
+    }
+
+    /// Updates the live Sketch session's cursor on hover (world).
+    pub fn set_sketch_cursor(&self, world: [f64; 3]) -> Result<Self, Error> {
+        if self.command != Some(CommandId::Sketch) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = self.clone();
+        next.sketch
+            .as_mut()
+            .expect("Sketch session owns SketchState")
+            .set_cursor(world);
+        Ok(next)
+    }
+
+    /// The live Sketch session's own plane (`SketchState.frame`).
+    /// Live dimension preview info in Place (label, measured, angle).
+    pub fn sketch_dimension_place_info(&self) -> Option<(String, f64, bool)> {
+        if self.command != Some(CommandId::Sketch) || self.state == State::Finished {
+            return None;
+        }
+        self.sketch.as_ref()?.dimension_place_info()
+    }
+
+    pub fn sketch_plane(&self) -> Option<crate::protocol::CPlane> {
+        if self.command != Some(CommandId::Sketch) || self.state == State::Finished {
+            return None;
+        }
+        Some(self.sketch.as_ref()?.frame())
+    }
+
+    /// The Sketch session's waiting value stage (MitCad's floating value
+    /// editor), when it waits for a typed value.
+    pub fn sketch_value_editor(&self) -> Option<crate::sketch_session::SketchValueEditor> {
+        if self.command != Some(CommandId::Sketch) || self.state == State::Finished {
+            return None;
+        }
+        self.sketch.as_ref()?.value_editor()
     }
 
     pub fn command(&self) -> Option<CommandId> {
@@ -3373,6 +3472,8 @@ impl Session {
         let prompt = if self.state == State::Active {
             if self.command == Some(CommandId::Polyline) {
                 crate::polyline::prompt(&self.protocol)
+            } else if self.command == Some(CommandId::Sketch) {
+                self.sketch.as_ref().map(|s| s.prompt()).unwrap_or_default()
             } else if self.command == Some(CommandId::Curve) {
                 curve_cmds::curve_prompt(&self.protocol)
             } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
@@ -3497,6 +3598,24 @@ impl Session {
                     Some(CommandId::Polyline) => {
                         Payload::CreatePolyline(crate::polyline::points(&self.protocol))
                     }
+                    Some(CommandId::Sketch) => match self
+                        .sketch
+                        .as_mut()
+                        .expect("Sketch session owns SketchState")
+                        .build_request()
+                    {
+                        Ok(request) => Payload::SketchFinish(request),
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(CommandId::Delete) => Payload::DeleteObjects(self.object_set()),
                     Some(CommandId::Hide) => Payload::HideObjects(self.object_set()),
                     Some(CommandId::Lock) => Payload::LockObjects(self.object_set()),
@@ -7032,6 +7151,14 @@ impl Session {
             let step = next.polyline.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Sketch) {
+            let sketch = next
+                .sketch
+                .as_mut()
+                .expect("Sketch session owns SketchState");
+            let step = sketch.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Curve) {
             let step = next.curves.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -8149,6 +8276,14 @@ impl Session {
             Payload::MakeNonPeriodic(request) => request.curves.clone(),
             Payload::MakeUniform(request) => request.curves.clone(),
             Payload::MakePeriodic(request) => request.curves.clone(),
+            Payload::SketchFinish(request) => request
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    crate::sketch_session::SketchItem::Curve(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect(),
             _ => Vec::new(),
         })
     }
@@ -8159,6 +8294,11 @@ impl Session {
         match (&self.state, self.command) {
             (State::Awaiting(_) | State::Finished, _) => Vec::new(),
             (_, Some(CommandId::Extend)) => self.extend.preview_curves(&self.protocol),
+            (_, Some(CommandId::Sketch)) => self
+                .sketch
+                .as_ref()
+                .map(|s| s.preview_curves())
+                .unwrap_or_default(),
             (_, Some(CommandId::Rectangle | CommandId::Plane)) => {
                 match (self.preview_cursor, &self.rectangle) {
                     (Some(cursor), Some(rect)) => {
@@ -8246,6 +8386,15 @@ impl Session {
         }
         let mut next = self.clone();
         match self.command {
+            Some(CommandId::Sketch) => {
+                if cursor.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::Malformed);
+                }
+                next.sketch
+                    .as_mut()
+                    .expect("Sketch session owns SketchState")
+                    .set_cursor(cursor);
+            }
             Some(CommandId::Extend) => next.extend.set_preview_cursor(cursor)?,
             Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box | CommandId::Fillet) => {
                 if cursor.iter().any(|v| !v.is_finite()) {

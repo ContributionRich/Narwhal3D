@@ -96,7 +96,11 @@ impl App {
         // shortcut (MEASURED edge-hunt keys menus_open 09: File open, Ctrl+S opened no
         // Save in today's app). The menu's own key handling in `App::key` takes it.
         let menu = self.hud.chrome.as_ref();
-        !self.text_field_focused()
+        // MitCad sketch session: its own hotkeys (L, R, C, D, T, X, O, M, V,
+        // A, Shift+letter constraints, Ctrl+Z undo, Cmd+Enter Finish) own
+        // the keyboard; model shortcuts never fire behind an open sketch.
+        !self.runner.active_is_sketch()
+            && !self.text_field_focused()
             && self.hud.cmd.preedit().is_empty()
             && !self.popup_open()
             && menu.is_none_or(|c| c.open_menu().is_none())
@@ -268,6 +272,8 @@ impl App {
                     || st.library.form.as_ref().is_some_and(|f| f.focused)))
             || (st.dock_tab == DockTab::Layers
                 && (st.layer_search_focused || st.layer_edit.is_some()))
+            // MitCad's sketch value editor owns the keyboard too.
+            || st.sketch_value.is_some()
     }
 
     /// The window rectangle an input method should place its composition and candidate

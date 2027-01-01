@@ -292,6 +292,13 @@ pub enum Effect {
         targets: usize,
         delete: Vec<String>,
     },
+    /// Sketch finish: the solved exact curves plus the stored definition;
+    /// `replace_id` is the sketch instance being re-edited (its previous
+    /// output is replaced), when the session was opened from one.
+    SketchFinish {
+        request: narwhal_command_core::sketch_session::SketchRequest,
+        replace_id: Option<String>,
+    },
 }
 
 /// What happened, for the transcript and the caller.
@@ -337,6 +344,13 @@ pub struct Runner {
     tangent: Option<(&'static str, Option<f64>)>,
     /// Line ended at one of its host curve modes (`LINE_HOST_MODES`).
     line_mode: Option<&'static str>,
+    /// The sketch instance a `Sketch` edit session replaces on finish.
+    sketch_replace: Option<String>,
+    /// Screen-space Sketch pick radius in model units (the active view's
+    /// ~12px), refreshed by the app; seeded into new sketch sessions.
+    pub sketch_pick_radius: Option<f64>,
+    /// Plane chosen for the next Sketch session (`SketchState.frame`).
+    sketch_start_plane: Option<narwhal_command_core::protocol::CPlane>,
 }
 
 impl Default for Runner {
@@ -391,6 +405,9 @@ impl Runner {
             options: StickyStore::new(),
             tangent: None,
             line_mode: None,
+            sketch_replace: None,
+            sketch_pick_radius: None,
+            sketch_start_plane: None,
         }
     }
 
@@ -420,6 +437,121 @@ impl Runner {
 
     pub fn active_name(&self) -> Option<&str> {
         self.active.as_ref().map(|a| a.name.as_str())
+    }
+
+    /// Refreshes the sketch pick radius (the app recomputes it from the
+    /// active view's scale); forwards to the live session when sketching.
+    pub fn set_sketch_pick_radius(&mut self, radius: f64) {
+        self.sketch_pick_radius = Some(radius);
+        if let Some(a) = self.active.as_mut() {
+            if a.id == CommandId::Sketch {
+                if let Ok(s) = a.session.set_sketch_pick_radius(radius) {
+                    a.session = s;
+                }
+            }
+        }
+    }
+
+    /// The live Sketch session's waiting value stage (MitCad's floating
+    /// value editor popup), if any.
+    pub fn sketch_value_editor(
+        &self,
+    ) -> Option<narwhal_command_core::sketch_session::SketchValueEditor> {
+        self.active.as_ref()?.session.sketch_value_editor()
+    }
+
+    /// Live dimension preview (label, measured, angle) in Place.
+    pub fn sketch_dimension_place_info(&self) -> Option<(String, f64, bool)> {
+        self.active.as_ref()?.session.sketch_dimension_place_info()
+    }
+
+    /// Sets the plane for the next Sketch session started via `start_native`.
+    pub fn set_sketch_start_plane(&mut self, plane: narwhal_command_core::protocol::CPlane) {
+        self.sketch_start_plane = Some(plane);
+    }
+
+    /// Updates the live Sketch session's cursor on hover (world) without
+    /// starting an input step.
+    pub fn set_sketch_cursor(&mut self, world: [f64; 3]) {
+        if let Some(a) = self.active.as_mut() {
+            if a.id == CommandId::Sketch {
+                if let Ok(s) = a.session.set_sketch_cursor(world) {
+                    a.session = s;
+                }
+            }
+        }
+    }
+
+    /// Exact preview curves of the live Sketch session at its stored
+    /// cursor (display-only, never mutates session state).
+    pub fn sketch_preview_nurbs(&self) -> Vec<crate::document::NurbsCurve> {
+        let Some(a) = &self.active else {
+            return Vec::new();
+        };
+        a.session
+            .sketch_preview_curves()
+            .into_iter()
+            .filter_map(|c| {
+                let d = c.data?;
+                Some(crate::document::NurbsCurve {
+                    order: d.degree + 1,
+                    knots: d.knots,
+                    cvs: d.cvs,
+                    rational: d.rational,
+                })
+            })
+            .collect()
+    }
+
+    /// The live Sketch session's plane, or the plane queued for it.
+    pub fn sketch_plane(&self) -> Option<narwhal_command_core::protocol::CPlane> {
+        if let Some(a) = &self.active {
+            if let Some(p) = a.session.sketch_plane() {
+                return Some(p);
+            }
+        }
+        self.sketch_start_plane
+    }
+
+    /// Feeds a tool command straight into the live Sketch session without
+    /// the host prompt machinery (plane switch, delete, etc. use `feed`).
+    pub fn feed_sketch(&mut self, text: &str) -> Option<Step> {
+        if !self.active_is_sketch() {
+            return None;
+        }
+        Some(self.feed(Input::Text(text)))
+    }
+
+    /// Whether the running session is the modal Sketch session.
+    pub fn active_is_sketch(&self) -> bool {
+        self.active_name() == Some("Sketch")
+    }
+
+    /// Opens a Sketch edit session preloaded with a stored definition
+    /// (`definition` JSON from an earlier finish); finishing it replaces
+    /// the output tagged `sketch_id`.
+    pub fn start_sketch_edit(&mut self, definition: &str, sketch_id: &str) -> Option<Step> {
+        self.start_sketch_edit_on_plane(definition, sketch_id, None)
+    }
+
+    /// `start_sketch_edit` on a given sketch plane (restored from the
+    /// stored `NarwhalSketchPlane/<id>` frame so re-edits stay where they
+    /// were drawn, even after CPlane changes).
+    pub fn start_sketch_edit_on_plane(
+        &mut self,
+        definition: &str,
+        sketch_id: &str,
+        plane: Option<narwhal_command_core::protocol::CPlane>,
+    ) -> Option<Step> {
+        self.sketch_replace = Some(sketch_id.to_string());
+        self.sketch_start_plane = plane;
+        let mut step = self.start_native(CommandId::Sketch, "Sketch")?;
+        let more = self.feed(Input::Text(definition));
+        step.messages.extend(more.messages);
+        if more.effect.is_some() {
+            step.effect = more.effect;
+        }
+        Some(step)
     }
 
     /// FilletEdge/ChamferEdge: the picked edge ids in pick order (empty when idle
@@ -766,16 +898,28 @@ impl Runner {
             effect: None,
         };
         let selection = self.selection.clone();
+        let start_cplane = if id == CommandId::Sketch {
+            self.sketch_start_plane.take().unwrap_or(self.cplane)
+        } else {
+            self.cplane
+        };
         let ctx = Context {
             selection: &selection,
-            cplane: self.cplane,
+            cplane: start_cplane,
             ..Default::default()
         };
         let (session, reply) =
             Session::new_with_extrude_distance(id, self.revision, &ctx, self.extrude_distance);
         // Options that persist per command (MEASURED Python sticky options).
         let (mut session, reply) = self.options.seed(session, reply);
-        if id == CommandId::Extend {
+        if id == CommandId::Sketch {
+            if let Some(r) = self.sketch_pick_radius {
+                if let Ok(s) = session.set_sketch_pick_radius(r) {
+                    session = s;
+                }
+            }
+        }
+        if id == CommandId::Extend || id == CommandId::Sketch {
             // OURS until the document reports one: the reference application's default absolute tolerance.
             if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
                 session = s;
@@ -977,6 +1121,10 @@ impl Runner {
                     Payload::CreateMeshTruncatedCone(request) => {
                         Some(Effect::MeshTruncatedCone(request))
                     }
+                    Payload::SketchFinish(request) => Some(Effect::SketchFinish {
+                        request,
+                        replace_id: self.sketch_replace.take(),
+                    }),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {
@@ -1018,7 +1166,10 @@ impl Runner {
                     );
                 }
             }
-            Transition::Done | Transition::Cancelled | Transition::Failed => self.active = None,
+            Transition::Done | Transition::Cancelled | Transition::Failed => {
+                self.sketch_replace = None;
+                self.active = None
+            }
         }
     }
 
