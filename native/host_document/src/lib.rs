@@ -535,6 +535,30 @@ pub struct PurgeReport {
     pub layers: Vec<Id>,
     pub materials: Vec<Id>,
     pub linetypes: Vec<Id>,
+    pub groups: Vec<Id>,
+}
+
+/// Which tables a purge clears (the reference help's per-table Purge options).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurgeTables {
+    pub blocks: bool,
+    pub layers: bool,
+    pub materials: bool,
+    pub linetypes: bool,
+    pub groups: bool,
+}
+
+impl Default for PurgeTables {
+    /// Every table the document keeps.
+    fn default() -> Self {
+        Self {
+            blocks: true,
+            layers: true,
+            materials: true,
+            linetypes: true,
+            groups: true,
+        }
+    }
 }
 
 /// A linetype: its pattern as (length, line or space) segments.

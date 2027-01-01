@@ -29,7 +29,7 @@
 //!
 //! `Picture` with no path waits for a typed path, or Ctrl+V for the clipboard image.
 //!
-//! `ViewCaptureToFile <path>.png [Width=<pixels>] [Height=<pixels>] [Scale=<factor>]
+//! `ViewCaptureToFile <path>.png|.jpg|.bmp|.tif [Width=<pixels>] [Height=<pixels>] [Scale=<factor>]
 //! [TransparentBackground=Yes|No]` writes the active view as a PNG; with no path it asks
 //! ([`super::view_capture`]). MEASURED (help: commands/viewcapture): it "saves the contents of the
 //! view with a specified width and height, disregarding the current viewport size"; the
@@ -873,11 +873,10 @@ impl Capture {
 
     /// Takes the image's file name; only `.png` is written.
     pub(super) fn set_path(&mut self, path: PathBuf) -> Result<(), String> {
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-        {
-            return Err("ViewCaptureToFile: only PNG files are implemented".into());
+        if capture_format(&path).is_none() {
+            return Err(
+                "ViewCaptureToFile: the file must be BMP, JPG, PNG or TIFF (reference help)".into(),
+            );
         }
         self.path = path;
         Ok(())
@@ -987,11 +986,12 @@ fn whole(v: f64) -> u32 {
 /// Where an unquoted path ends: after its last ".png" that ends a word, else at the end.
 fn unquoted_end(text: &str) -> usize {
     let lower = text.to_ascii_lowercase();
-    lower
-        .match_indices(".png")
+    [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"]
+        .iter()
+        .flat_map(|ext| lower.match_indices(ext))
         .map(|(i, m)| i + m.len())
         .filter(|&i| lower[i..].chars().next().is_none_or(char::is_whitespace))
-        .last()
+        .max()
         .unwrap_or(text.len())
 }
 
@@ -1030,13 +1030,187 @@ pub(super) fn finish_capture(
         return;
     }
     let r = image
-        .and_then(|(w, h, rgba)| crate::document::encode_png(w, h, &rgba))
-        .and_then(|png| std::fs::write(&capture.path, png).map_err(|e| e.to_string()));
+        .and_then(|(w, h, rgba)| encode_capture(&capture.path, w, h, &rgba))
+        .and_then(|bytes| std::fs::write(&capture.path, bytes).map_err(|e| e.to_string()));
     app.capture_done(&capture.path, r);
+}
+
+/// The capture file types of the reference help, by extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CaptureFormat {
+    Bmp,
+    Jpeg,
+    Png,
+    Tiff,
+}
+
+pub(super) fn capture_format(path: &std::path::Path) -> Option<CaptureFormat> {
+    let e = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match e.as_str() {
+        "bmp" => CaptureFormat::Bmp,
+        "jpg" | "jpeg" => CaptureFormat::Jpeg,
+        "png" => CaptureFormat::Png,
+        "tif" | "tiff" => CaptureFormat::Tiff,
+        _ => return None,
+    })
+}
+
+/// Encodes an RGBA capture for `path`'s type. BMP and JPEG carry no alpha, so a
+/// transparent background is flattened onto white; TIFF keeps it.
+pub(super) fn encode_capture(
+    path: &std::path::Path,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> Result<Vec<u8>, String> {
+    let flat = || -> Vec<u8> {
+        rgba.chunks_exact(4)
+            .flat_map(|p| {
+                let a = u32::from(p[3]);
+                [0, 1, 2].map(|i| ((u32::from(p[i]) * a + 255 * (255 - a) + 127) / 255) as u8)
+            })
+            .collect()
+    };
+    match capture_format(path).ok_or("the file must be BMP, JPG, PNG or TIFF")? {
+        CaptureFormat::Png => crate::document::encode_png(w, h, rgba),
+        CaptureFormat::Jpeg => {
+            let (jw, jh) = (
+                u16::try_from(w).map_err(|_| "the image is too wide for JPEG")?,
+                u16::try_from(h).map_err(|_| "the image is too tall for JPEG")?,
+            );
+            let mut out = Vec::new();
+            jpeg_encoder::Encoder::new(&mut out, 95)
+                .encode(&flat(), jw, jh, jpeg_encoder::ColorType::Rgb)
+                .map_err(|e| e.to_string())?;
+            Ok(out)
+        }
+        CaptureFormat::Bmp => {
+            // 24-bit BI_RGB, bottom-up rows padded to 4 bytes, BGR order.
+            let rgb = flat();
+            let row = (w as usize * 3).div_ceil(4) * 4;
+            let size = 54 + row * h as usize;
+            let mut b = Vec::with_capacity(size);
+            b.extend(b"BM");
+            b.extend((size as u32).to_le_bytes());
+            b.extend([0u8; 4]);
+            b.extend(54u32.to_le_bytes());
+            b.extend(40u32.to_le_bytes());
+            b.extend((w as i32).to_le_bytes());
+            b.extend((h as i32).to_le_bytes());
+            b.extend(1u16.to_le_bytes());
+            b.extend(24u16.to_le_bytes());
+            b.extend([0u8; 4]);
+            b.extend(((row * h as usize) as u32).to_le_bytes());
+            b.extend(2835u32.to_le_bytes());
+            b.extend(2835u32.to_le_bytes());
+            b.extend([0u8; 8]);
+            for y in (0..h as usize).rev() {
+                let start = b.len();
+                for p in rgb[y * w as usize * 3..(y + 1) * w as usize * 3].chunks_exact(3) {
+                    b.extend([p[2], p[1], p[0]]);
+                }
+                b.resize(start + row, 0);
+            }
+            Ok(b)
+        }
+        CaptureFormat::Tiff => {
+            // Baseline little-endian TIFF: one uncompressed RGBA strip.
+            let data = rgba.len() as u32;
+            let entries: [(u16, u16, u32, u32); 11] = [
+                (256, 4, 1, w),
+                (257, 4, 1, h),
+                (258, 3, 4, 0), // BitsPerSample -> offset below
+                (259, 3, 1, 1), // no compression
+                (262, 3, 1, 2), // RGB
+                (273, 4, 1, 0), // StripOffsets -> below
+                (277, 3, 1, 4), // SamplesPerPixel
+                (278, 4, 1, h), // RowsPerStrip
+                (279, 4, 1, data),
+                (284, 3, 1, 1), // chunky
+                (338, 3, 1, 2), // unassociated alpha
+            ];
+            let ifd = 8u32;
+            let ifd_len = 2 + 12 * entries.len() as u32 + 4;
+            let bits_at = ifd + ifd_len;
+            let pixels_at = bits_at + 8;
+            let mut b = Vec::with_capacity((pixels_at + data) as usize);
+            b.extend(b"II");
+            b.extend(42u16.to_le_bytes());
+            b.extend(ifd.to_le_bytes());
+            b.extend((entries.len() as u16).to_le_bytes());
+            for (tag, kind, count, value) in entries {
+                let value = match tag {
+                    258 => bits_at,
+                    273 => pixels_at,
+                    _ => value,
+                };
+                b.extend(tag.to_le_bytes());
+                b.extend(kind.to_le_bytes());
+                b.extend(count.to_le_bytes());
+                if kind == 3 && count == 1 {
+                    b.extend((value as u16).to_le_bytes());
+                    b.extend([0u8; 2]);
+                } else {
+                    b.extend(value.to_le_bytes());
+                }
+            }
+            b.extend(0u32.to_le_bytes());
+            for _ in 0..4 {
+                b.extend(8u16.to_le_bytes());
+            }
+            b.extend(rgba);
+            Ok(b)
+        }
+    }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
+    /// Reference help: ViewCaptureToFile saves BMP, JPG, PNG or TIFF. Each file reads
+    /// back with the capture's size and colours.
+    #[test]
+    fn capture_files_in_every_listed_format() {
+        use super::encode_capture as enc;
+        use std::path::Path;
+        let (w, h) = (5u32, 3u32);
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for _ in 0..w {
+                rgba.extend(if y == 0 {
+                    [200, 10, 10, 255]
+                } else {
+                    [10, 10, 200, 255]
+                });
+            }
+        }
+        let jpg = enc(Path::new("x.jpg"), w, h, &rgba).unwrap();
+        let (jw, jh, px) = crate::document::decode_image(&jpg).unwrap();
+        assert_eq!((jw, jh), (5, 3));
+        assert!(px[0] > 150 && px[2] < 80, "{:?}", &px[..4]);
+        let png = enc(Path::new("x.PNG"), w, h, &rgba).unwrap();
+        assert_eq!(crate::document::decode_image(&png).unwrap().2, rgba);
+        // BMP: bottom-up BGR, so the first stored pixel is the last row's (blue).
+        let bmp = enc(Path::new("x.bmp"), w, h, &rgba).unwrap();
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(bmp.len(), 54 + 16 * 3);
+        assert_eq!(
+            u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize,
+            bmp.len()
+        );
+        assert_eq!(&bmp[54..57], &[200, 10, 10]);
+        let top = 54 + 16 * 2;
+        assert_eq!(&bmp[top..top + 3], &[10, 10, 200]);
+        // TIFF: the header, then the strip holds the pixels as given.
+        let tif = enc(Path::new("x.tiff"), w, h, &rgba).unwrap();
+        assert_eq!(&tif[..4], b"II*\0");
+        assert!(tif.ends_with(&rgba));
+        assert!(enc(Path::new("x.gif"), w, h, &rgba).is_err());
+        // A transparent pixel flattens onto white where there is no alpha.
+        let clear = [0u8, 0, 0, 0].repeat(15);
+        let bmp = enc(Path::new("x.bmp"), w, h, &clear).unwrap();
+        assert_eq!(&bmp[54..57], &[255, 255, 255]);
+    }
+
     #[test]
     fn pdf_cache_is_per_user_data_on_every_platform() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
@@ -1773,6 +1947,9 @@ pub(super) mod tests {
         );
         assert_eq!(of("Width=8"), ok("", Some(8), None), "no path yet");
         assert_eq!(of(""), ok("", None, None));
-        assert!(of("a.jpg Width=8").unwrap_err().contains("only PNG"));
+        assert_eq!(of("q r.jpg Width=8"), ok("q r.jpg", Some(8), None));
+        assert!(of("a.gif Width=8")
+            .unwrap_err()
+            .contains("BMP, JPG, PNG or TIFF"));
     }
 }

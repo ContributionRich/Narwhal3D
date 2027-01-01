@@ -1188,18 +1188,21 @@ impl Authority {
         }
     }
 
-    /// Purge unused block definitions, layers, materials and linetypes as ONE Undo step.
-    pub fn purge(&mut self) -> Result<String, String> {
+    /// Purge the chosen tables' unused block definitions, layers, materials, linetypes
+    /// and empty groups as ONE Undo step.
+    pub fn purge(&mut self, tables: hd::PurgeTables) -> Result<String, String> {
         let mut t = self.doc.begin("Purge");
-        match t.purge() {
+        match t.purge_tables(tables) {
             Ok(r) => {
                 t.commit();
                 Ok(format!(
-                    "Purged {} block definition(s), {} layer(s), {} material(s), {} linetype(s)",
+                    "Purged {} block definition(s), {} layer(s), {} material(s), {} \
+                     linetype(s), {} group(s)",
                     r.blocks.len(),
                     r.layers.len(),
                     r.materials.len(),
-                    r.linetypes.len()
+                    r.linetypes.len(),
+                    r.groups.len()
                 ))
             }
             Err(e) => {
