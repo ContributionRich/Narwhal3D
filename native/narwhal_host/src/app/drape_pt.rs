@@ -7,12 +7,17 @@
 //! (`narwhal_pure_core::drape`: the NURBS faces with their trims, never their display
 //! triangles; a mesh on its own triangles). A ray that meets nothing adds no point.
 //!
+//! `AutoSpacing=Yes` puts the points `Spacing` apart; `No` puts `U` of them along the view's
+//! right direction and `V` along its up direction, evenly from corner to corner ([`Places`],
+//! which Drape shares).
+//!
 //! OURS: `Spacing` (1 at the start, in model units) counts from the first corner toward the
 //! second, along the view's right and up directions, so both sides are on the grid when it
-//! divides them; a ray within the model tolerance of a border meets it; curves, points, hatches and
+//! divides them; `U` and `V` are 10 at the start; a ray within the model tolerance of a border meets it; curves, points, hatches and
 //! annotations let the rays pass; at most [`MOST`] rays; the wording. A perspective view is
 //! not implemented yet, nor is a solid without an exact NURBS form or inside a block.
 use super::*;
+use crate::app::mesh_extrude::yes_no;
 use crate::document::Face;
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::drape::{first_points, Face as RayFace, Frame, Grid, Trim};
@@ -22,24 +27,101 @@ const NAME: &str = "DrapePt";
 /// More rays than this ask for a wider spacing.
 const MOST: usize = 10_000;
 
-#[derive(Clone, Debug)]
-pub(super) struct Session {
-    first: Option<P3>,
-    spacing: f64,
+/// How a grid is laid: with AutoSpacing its places are `spacing` apart, without it there
+/// are `count` of them in U (the view's right) and V (its up).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Places {
+    pub(super) auto: bool,
+    pub(super) spacing: f64,
+    pub(super) count: [usize; 2],
 }
 
-impl Default for Session {
+impl Default for Places {
     fn default() -> Self {
-        Session {
-            first: None,
+        Places {
+            auto: true,
             spacing: 1.0,
+            count: [10; 2],
         }
     }
 }
 
+impl Places {
+    /// AutoSpacing and what it leaves to be set.
+    pub(super) fn options(&self) -> Vec<String> {
+        if self.auto {
+            let spacing = py_format_g(self.spacing);
+            return vec!["AutoSpacing=Yes".into(), format!("Spacing={spacing}")];
+        }
+        let [u, v] = self.count;
+        vec!["AutoSpacing=No".into(), format!("U={u}"), format!("V={v}")]
+    }
+
+    /// Sets one of [`Places::options`]; a count must be in `counts`. AutoSpacing without a
+    /// value changes over.
+    pub(super) fn set(
+        &mut self,
+        opt: &str,
+        value: Option<String>,
+        counts: std::ops::RangeInclusive<usize>,
+    ) -> Result<(), String> {
+        match opt {
+            "Spacing" => {
+                self.spacing = value
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v: &f64| v.is_finite() && *v > 0.0)
+                    .ok_or("Spacing needs a number above 0, as Spacing=2")?;
+            }
+            "U" | "V" => {
+                let n = value.and_then(|v| v.parse().ok());
+                let (least, most) = (counts.start(), counts.end());
+                self.count[usize::from(opt == "V")] = n
+                    .filter(|n| counts.contains(n))
+                    .ok_or_else(|| format!("{opt} is a whole number from {least} to {most}"))?;
+            }
+            _ => {
+                let on = value.map_or(Some(!self.auto), |v| yes_no(&v));
+                self.auto = on.ok_or("AutoSpacing is Yes or No")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What to say to an answer that is no point: the options not offered now are named.
+    pub(super) fn unknown(&self, text: &str) -> String {
+        let name = text.split('=').next().unwrap_or(text).trim();
+        let is = |o: &str| name.eq_ignore_ascii_case(o);
+        if self.auto && (is("U") || is("V")) {
+            return "U and V are for AutoSpacing=No".into();
+        }
+        if !self.auto && is("Spacing") {
+            return "Spacing is for AutoSpacing=Yes".into();
+        }
+        if !self.auto && text.parse::<f64>().is_ok() {
+            return "Type the counts as U=10 and V=10".into();
+        }
+        format!("Unknown answer \"{text}\"")
+    }
+
+    /// What makes a grid with fewer places.
+    pub(super) fn fewer(&self) -> &'static str {
+        if self.auto {
+            "a wider Spacing"
+        } else {
+            "smaller U and V"
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Session {
+    first: Option<P3>,
+    places: Places,
+}
+
 impl Session {
     pub(super) fn options(&self) -> Vec<String> {
-        vec![format!("Spacing={}", py_format_g(self.spacing))]
+        self.places.options()
     }
 
     pub(super) fn prompt(&self) -> &'static str {
@@ -103,29 +185,26 @@ impl App {
         &mut self.crv_tool.as_mut().expect("running").drape_pt
     }
 
-    /// A typed answer that is no option: a corner, a spacing, or Enter.
+    /// A typed answer that is no option: a corner, a spacing with AutoSpacing, or Enter.
     pub(super) fn drape_pt_input(&mut self, text: &str) -> Changed {
         if text.is_empty() {
             return self.curve_tool_cancel();
         }
-        if text.parse::<f64>().is_ok() {
+        let places = self.drape_pt_session().places;
+        if places.auto && text.parse::<f64>().is_ok() {
             return self.drape_pt_option("Spacing", Some(text.into()));
         }
         match typed_point(text) {
             Some(q) => self.drape_pt_point(q),
-            None => self.curve_tool_say(format!("Unknown answer \"{text}\""), false),
+            None => self.curve_tool_say(places.unknown(text), false),
         }
     }
 
     pub(super) fn drape_pt_option(&mut self, opt: &str, value: Option<String>) -> Changed {
-        let spacing = value
-            .and_then(|v| v.parse().ok())
-            .filter(|v: &f64| v.is_finite() && *v > 0.0);
-        let Some(spacing) = spacing else {
-            let say = format!("{opt} needs a number above 0, as {opt}=2");
+        let places = &mut self.drape_pt_session().places;
+        if let Err(say) = places.set(opt, value, 2..=MOST) {
             return self.curve_tool_say(say, false);
-        };
-        self.drape_pt_session().spacing = spacing;
+        }
         self.ask_curve_tool();
         quiet()
     }
@@ -137,7 +216,7 @@ impl App {
             self.ask_curve_tool();
             return quiet();
         };
-        let spacing = s.spacing;
+        let places = s.places;
         // A rectangle that cannot be used asks for its second corner again.
         let cam = self.scene.views[self.scene.active].camera;
         if !cam.parallel {
@@ -148,7 +227,12 @@ impl App {
         }
         let f = frame(&cam);
         let [a, b] = [first, q].map(|p| f.local(p)).map(|p| [p[0], p[1]]);
-        let Some(grid) = Grid::over(a, b, spacing) else {
+        let grid = if places.auto {
+            Grid::over(a, b, places.spacing)
+        } else {
+            Grid::counted(a, b, places.count)
+        };
+        let Some(grid) = grid else {
             return self.curve_tool_say(
                 format!("{NAME}: the rectangle has no area; nothing added"),
                 false,
@@ -156,7 +240,7 @@ impl App {
         };
         if grid.total() > MOST {
             return self.curve_tool_say(
-                format!("{NAME}: more than {MOST} points; use a wider Spacing"),
+                format!("{NAME}: more than {MOST} points; use {}", places.fewer()),
                 false,
             );
         }

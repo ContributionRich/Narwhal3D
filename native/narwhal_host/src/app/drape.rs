@@ -9,13 +9,17 @@
 //! tells how far it is from the objects, measured along the view at the points and midway
 //! between them (`narwhal_pure_core::drape::drape`). Hidden and locked objects are ignored.
 //!
-//! OURS: `AutoSpacing=Yes` puts [`AUTO_STEPS`] steps on the longer side; `Spacing` is the
-//! widest step, made a little smaller where it does not divide a side, with at least three
-//! steps each way; `AutoDetectMaxDepth=Yes` takes the farthest place where a ray leaves the
+//! The surface has one control point for each of those points. `AutoSpacing=Yes` spaces them
+//! evenly, `Spacing` apart; `No` takes `U` of them along the view's right direction and `V`
+//! along its up direction.
+//!
+//! OURS: the spacing is made a little smaller where it does not divide a side, with at least
+//! three steps each way; `U` and `V` are 10 at the start and go from [`LEAST_ALONG`] to
+//! [`MOST_ALONG`]; `AutoDetectMaxDepth=Yes` takes the farthest place where a ray leaves the
 //! objects under the rectangle, `No` asks for a point at the maximum depth, and what lies
-//! deeper is not met; at most [`MOST`] points and [`MOST_ALONG`] along a side; the wording.
+//! deeper is not met; at most [`MOST`] points; the wording.
 //! What DrapePt refuses by name is refused here too.
-use super::drape_pt::frame;
+use super::drape_pt::{frame, Places};
 use super::*;
 use crate::app::mesh_extrude::yes_no;
 use crate::document::{Face, NurbsSurface};
@@ -23,17 +27,16 @@ use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::drape::{drape, Drape, Frame, Grid};
 
 const NAME: &str = "Drape";
-/// The steps along the longer side with AutoSpacing=Yes.
-const AUTO_STEPS: f64 = 40.0;
-/// More points than this ask for a wider spacing.
+/// More points than this, or along one side, are refused.
 const MOST: usize = 10_000;
 const MOST_ALONG: usize = 200;
+/// The fewest points along a side: a cubic needs four.
+const LEAST_ALONG: usize = 4;
 
 #[derive(Clone, Debug)]
 pub(super) struct Session {
     corners: Vec<P3>,
-    spacing: f64,
-    auto_spacing: bool,
+    places: Places,
     auto_depth: bool,
 }
 
@@ -41,8 +44,7 @@ impl Default for Session {
     fn default() -> Self {
         Session {
             corners: Vec::new(),
-            spacing: 1.0,
-            auto_spacing: true,
+            places: Places::default(),
             auto_depth: true,
         }
     }
@@ -50,12 +52,10 @@ impl Default for Session {
 
 impl Session {
     pub(super) fn options(&self) -> Vec<String> {
-        let yes = |b: bool| if b { "Yes" } else { "No" };
-        vec![
-            format!("AutoSpacing={}", yes(self.auto_spacing)),
-            format!("Spacing={}", py_format_g(self.spacing)),
-            format!("AutoDetectMaxDepth={}", yes(self.auto_depth)),
-        ]
+        let depth = if self.auto_depth { "Yes" } else { "No" };
+        let mut out = self.places.options();
+        out.push(format!("AutoDetectMaxDepth={depth}"));
+        out
     }
 
     pub(super) fn prompt(&self) -> &'static str {
@@ -109,48 +109,36 @@ impl App {
         &mut self.crv_tool.as_mut().expect("running").drape
     }
 
-    /// A typed answer that is no option: a point, a spacing, or Enter.
+    /// A typed answer that is no option: a point, a spacing with AutoSpacing, or Enter.
     pub(super) fn drape_input(&mut self, text: &str) -> Changed {
         if text.is_empty() {
             return self.curve_tool_cancel();
         }
-        if text.parse::<f64>().is_ok() {
+        let places = self.drape_session().places;
+        if places.auto && text.parse::<f64>().is_ok() {
             return self.drape_option("Spacing", Some(text.into()));
         }
         match typed_point(text) {
             Some(q) => self.drape_point(q),
-            None => self.curve_tool_say(format!("Unknown answer \"{text}\""), false),
+            None => self.curve_tool_say(places.unknown(text), false),
         }
     }
 
-    /// A Yes/No option without a value changes over. A Spacing turns AutoSpacing off.
+    /// A Yes/No option without a value changes over.
     pub(super) fn drape_option(&mut self, opt: &str, value: Option<String>) -> Changed {
         let s = self.drape_session();
-        if opt == "Spacing" {
-            let spacing = value
-                .and_then(|v| v.parse().ok())
-                .filter(|v: &f64| v.is_finite() && *v > 0.0);
-            let Some(spacing) = spacing else {
-                let say = format!("{opt} needs a number above 0, as {opt}=2");
-                return self.curve_tool_say(say, false);
-            };
-            (s.spacing, s.auto_spacing) = (spacing, false);
-        } else {
-            let depth = opt == "AutoDetectMaxDepth";
-            let now = if depth { s.auto_depth } else { s.auto_spacing };
-            let Some(on) = value.map_or(Some(!now), |v| yes_no(&v)) else {
+        if opt == "AutoDetectMaxDepth" {
+            let Some(on) = value.map_or(Some(!s.auto_depth), |v| yes_no(&v)) else {
                 return self.curve_tool_say(format!("{opt} is Yes or No"), false);
             };
-            if depth {
-                s.auto_depth = on;
-                // Nothing is left to ask once the depth is not picked any more.
-                if on && s.corners.len() == 2 {
-                    let b = s.corners.pop().expect("two corners");
-                    return self.drape_point(b);
-                }
-            } else {
-                s.auto_spacing = on;
+            s.auto_depth = on;
+            // Nothing is left to ask once the depth is not picked any more.
+            if on && s.corners.len() == 2 {
+                let b = s.corners.pop().expect("two corners");
+                return self.drape_point(b);
             }
+        } else if let Err(say) = s.places.set(opt, value, LEAST_ALONG..=MOST_ALONG) {
+            return self.curve_tool_say(say, false);
         }
         self.ask_curve_tool();
         quiet()
@@ -176,16 +164,16 @@ impl App {
         let corners = [first, second.unwrap_or(q)]
             .map(|p| f.local(p))
             .map(|p| [p[0], p[1]]);
-        let s = self.drape_session();
-        let longest = (0..2)
-            .map(|k| (corners[1][k] - corners[0][k]).abs())
-            .fold(0.0, f64::max);
-        let spacing = if s.auto_spacing {
-            longest / AUTO_STEPS
+        let places = self.drape_session().places;
+        let grid = if places.auto {
+            Grid::covering(corners[0], corners[1], places.spacing)
         } else {
-            s.spacing
+            // From the lower left corner, so that the surface looks at the viewer.
+            let end =
+                |pick: fn(f64, f64) -> f64| [0, 1].map(|k| pick(corners[0][k], corners[1][k]));
+            Grid::counted(end(f64::min), end(f64::max), places.count)
         };
-        let Some(grid) = Grid::covering(corners[0], corners[1], spacing) else {
+        let Some(grid) = grid else {
             return self.curve_tool_say(
                 format!("{NAME}: the rectangle has no area; nothing added"),
                 false,
@@ -194,8 +182,8 @@ impl App {
         if grid.total() > MOST || grid.count.iter().any(|&n| n > MOST_ALONG) {
             return self.curve_tool_say(
                 format!(
-                    "{NAME}: more than {MOST} points, or {MOST_ALONG} along a side; use a \
-                     wider Spacing"
+                    "{NAME}: more than {MOST} points, or {MOST_ALONG} along a side; use {}",
+                    places.fewer()
                 ),
                 false,
             );

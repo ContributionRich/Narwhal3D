@@ -75,7 +75,7 @@ fn a_rectangle_over_a_box_top_gives_a_surface_on_the_top() {
         ask,
         "First corner of area to drape ( AutoSpacing=Yes  Spacing=1  AutoDetectMaxDepth=Yes ):"
     );
-    typed(&mut a, "2,1.5,0\n");
+    typed(&mut a, "Spacing=0.05\n2,1.5,0\n");
     assert!(a
         .curve_tool_prompt()
         .unwrap()
@@ -99,6 +99,43 @@ fn a_rectangle_over_a_box_top_gives_a_surface_on_the_top() {
     assert_eq!((surfaces(&a).len(), a.scene.doc.objects.len()), (0, 1));
     typed(&mut a, "Redo\n");
     assert_eq!(surfaces(&a), [s]);
+}
+
+/// AutoSpacing=Yes: the control points are `Spacing` apart, and Spacing leaves it on. No: U
+/// and V are the control points along the view's right and up, whatever Spacing was.
+#[test]
+fn spacing_and_the_counts_set_the_control_points() {
+    let mut a = top(BOX);
+    let ask = |a: &App| a.curve_tool_prompt().unwrap();
+    typed(&mut a, "Drape\nSpacing=0.25\n");
+    assert!(ask(&a).contains("( AutoSpacing=Yes  Spacing=0.25  AutoDetect"));
+    typed(&mut a, "0,0,0\n2,1,0\n");
+    let s = made(&a);
+    assert_eq!(s.count, [9, 5], "{}", said(&a));
+    // Inside, where the knots are even, the control points themselves are 0.25 apart.
+    let x = |i: usize| s.cvs[4 * (i * s.count[1] + 2)];
+    assert!((x(5) - x(4) - 0.25).abs() < 1e-12, "{} {}", x(4), x(5));
+    typed(&mut a, "Undo\nDrape\nSpacing=0.25\nAutoSpacing=No\n");
+    assert!(
+        ask(&a).contains("( AutoSpacing=No  U=10  V=10  AutoDetect"),
+        "{}",
+        ask(&a)
+    );
+    typed(&mut a, "0,0,0\n2,1,0\n");
+    assert_eq!(made(&a).count, [10, 10]);
+    // The corners in the other order give the same surface, its normal at the viewer.
+    for corners in ["0,0,0\n2,1,0", "2,1,0\n0,0,0", "2,0,0\n0,1,0"] {
+        typed(
+            &mut a,
+            &format!("Undo\nDrape\nAutoSpacing=No\nU=5\nV=7\n{corners}\n"),
+        );
+        let s = made(&a);
+        assert_eq!(s.count, [5, 7], "{}", said(&a));
+        for (u, v) in [(0.0, 0.0), (2.0, 1.0), (0.3, 0.71)] {
+            assert!(near(at(&s, u, v), [u, v, 3.0], 1e-12), "{corners} {u} {v}");
+        }
+        assert!(crate::app::dir::surface_frame(&s, 1.0, 0.5).unwrap().1[2] > 0.99);
+    }
 }
 
 /// The issue's second test.
@@ -294,14 +331,29 @@ fn what_cannot_be_done_is_said_and_asked_again() {
     typed(&mut a, "what\n");
     assert_eq!(said(&a), "Unknown answer \"what\"");
     assert_eq!((surfaces(&a).len(), steps(&a)), (0, before));
-    // The first corner still stands; a number alone is the spacing and turns the automatic
-    // one off; without a value an option changes over.
-    typed(&mut a, "0.5\n");
+    for (bad, say) in [
+        ("U=5", "U and V are for AutoSpacing=No"),
+        ("AutoSpacing=No\nU=3", "U is a whole number from 4 to 200"),
+        ("V=201", "V is a whole number from 4 to 200"),
+        ("V=4.5", "V is a whole number from 4 to 200"),
+        ("U", "U is a whole number from 4 to 200"),
+        ("Spacing=2", "Spacing is for AutoSpacing=Yes"),
+        ("7", "Type the counts as U=10 and V=10"),
+        (
+            "U=101\nV=100\n2,2,0",
+            "Drape: more than 10000 points, or 200 along a side; use smaller U and V",
+        ),
+    ] {
+        typed(&mut a, &format!("{bad}\n"));
+        assert_eq!(said(&a), say, "{bad}");
+    }
+    assert_eq!((surfaces(&a).len(), steps(&a)), (0, before));
+    // The first corner still stands; without a value an option changes over; a number alone
+    // is the spacing.
+    typed(&mut a, "AutoSpacing\n0.5\n");
     let ask = a.curve_tool_prompt().unwrap();
-    assert!(ask.contains("AutoSpacing=No  Spacing=0.5 "), "{ask}");
-    typed(&mut a, "AutoSpacing\n");
-    assert!(a.curve_tool_prompt().unwrap().contains("AutoSpacing=Yes"));
-    typed(&mut a, "AutoSpacing=No\n2,2,0\n");
+    assert!(ask.contains("AutoSpacing=Yes  Spacing=0.5 "), "{ask}");
+    typed(&mut a, "2,2,0\n");
     assert_eq!(made(&a).count, [5, 5], "{}", said(&a));
     // Esc and Enter leave the document as it is.
     typed(&mut a, "Drape\n0,0,0\n\u{1b}");

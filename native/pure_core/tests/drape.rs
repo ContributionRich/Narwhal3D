@@ -305,6 +305,19 @@ fn a_covering_grid_reaches_every_side_with_even_steps() {
     assert_eq!(h.at(6, 10), g.at(3, 5));
 }
 
+#[test]
+fn a_counted_grid_has_its_counts_and_both_corners() {
+    let g = Grid::counted([1., 5.], [-1.5, 6.], [6, 3]).unwrap();
+    assert_eq!((g.start, g.step, g.count), ([1., 5.], [-0.5, 0.5], [6, 3]));
+    assert_eq!((g.at(5, 2), g.total()), ([-1.5, 6.], 18));
+    for count in [[1, 3], [3, 1], [0, 0]] {
+        assert!(Grid::counted([0., 0.], [1., 1.], count).is_none());
+    }
+    for b in [[0., 1.], [1., 0.], [f64::NAN, 1.], [1., f64::INFINITY]] {
+        assert!(Grid::counted([0., 0.], b, [4, 4]).is_none(), "{b:?}");
+    }
+}
+
 /// What rays that all meet the height field `z` see.
 fn field(frame: Frame, g: &Grid, z: impl Fn(f64, f64) -> f64) -> Vec<Option<P3>> {
     let h = g.halved();

@@ -95,6 +95,20 @@ impl Grid {
         Some(g)
     }
 
+    /// The grid of `count` places each way, evenly from one corner to the other, both on
+    /// it. `None` when a side is nothing or not finite, or a count is below two.
+    pub fn counted(a: [f64; 2], b: [f64; 2], count: [usize; 2]) -> Option<Grid> {
+        Grid::over(a, b, 1.0)?;
+        if count.iter().any(|&n| n < 2) {
+            return None;
+        }
+        Some(Grid {
+            start: a,
+            step: std::array::from_fn(|k| (b[k] - a[k]) / (count[k] - 1) as f64),
+            count,
+        })
+    }
+
     /// The same places and those midway between them.
     pub fn halved(&self) -> Grid {
         Grid {
