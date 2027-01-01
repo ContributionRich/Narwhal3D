@@ -135,12 +135,16 @@ SOFTWARE.
 
 blender-nurbs Patch solver (Rust port in smart_patch)
 ------------------------------------------------------
-Use: `native/smart_patch/src/xnurbs.rs` is a Rust port of the Patch
-(XNURBS-style N-sided fill) solver from `blender_nurbs/patch.py` in
-blender-nurbs v0.21.1 (commit 509bf41), by cekuhnen. The port covers the
-four-corner split, geodesic (u, v) layout and the G0/G1 least-squares net
-solve with guide curves; upstream's G2 Gauss-Newton and geometric fairness
-passes are not yet ported.
+Use: `native/smart_patch/src/xnurbs.rs` and `native/smart_patch/src/square.rs`
+are Rust ports of the Patch (XNURBS-style N-sided fill) and Square
+(four-sided) solvers from `blender_nurbs/patch.py` and
+`blender_nurbs/square.py` in blender-nurbs v0.21.1 (commit 509bf41), by
+cekuhnen. The Patch port covers the four-corner split, geodesic (u, v)
+layout, the G0/G1/G2 least-squares net solve with guide curves (G2 by
+damped Gauss-Newton) and the geometric fairness passes; the Square port
+covers the CV-row boolean-sum net with its least-squares refinement
+(G0/G1/G2 per side). Not ported: Patch per-edge tension, Square's
+matched-neighbour layout path and planar re-trim.
 Source: https://github.com/cekuhnen/blender-nurbs/tree/v0.21.1
 License: GNU General Public License v3.0 or later (GPL-3.0-or-later), the
 same license as Narwhal 3D. Upstream states: "NURBS Proto is

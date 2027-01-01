@@ -1,0 +1,1615 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Square: one untrimmed four-sided surface through exactly four boundary
+//! sides (or three, one corner collapsing to a point), holding Free / G0 /
+//! G1 / G2 per side to its neighbouring surface.
+//!
+//! Rust port of the Square solver in `blender_nurbs/square.py` from
+//! [blender-nurbs](https://github.com/cekuhnen/blender-nurbs) v0.21.1 by
+//! cekuhnen, GPL-3.0-or-later (see THIRD_PARTY_NOTICES). Each side
+//! contributes CV rows on the patch's own knots — the boundary, a tangent
+//! row along the neighbour's cross direction and (for G2) a curvature row —
+//! combined into a boolean-sum Coons net, which is then refined by a
+//! weighted least-squares solve over the whole net: G0 position rows, G1 as
+//! "cross tangent in the neighbour's tangent plane", G2 as the neighbour's
+//! normal curvature across the edge, soft tangential preferences from the
+//! boolean-sum net, net fairness (raised until the net is clean) and a weak
+//! pull to the boolean-sum net. Sight edges (trim curves) and corner
+//! conflicts are eased like upstream.
+//!
+//! Deviations from upstream v0.21.1: the matched-neighbours exact path
+//! (CV rows kept on the neighbours' own knot layouts) and planar re-trim
+//! are not ported — nets use uniform knots; the G2 corner-conflict fade
+//! needs the neighbour's full second-derivative form, which the sampled
+//! sides here do not carry, so only the G1 corner fade is applied.
+
+use crate::math::Vec3;
+use crate::nurbs::{basis_derivs, find_span, greville_params, uniform_clamped_knots};
+use crate::xnurbs::Side;
+
+pub type SquareResult<T> = Result<T, String>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SquareCont {
+    /// No condition at all on this side (not even position).
+    Free,
+    #[default]
+    G0,
+    G1,
+    G2,
+}
+
+impl SquareCont {
+    pub fn order(self) -> usize {
+        match self {
+            SquareCont::Free | SquareCont::G0 => 0,
+            SquareCont::G1 => 1,
+            SquareCont::G2 => 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SquareOptions {
+    pub degree_u: Option<usize>,
+    pub degree_v: Option<usize>,
+    /// 0 = auto (fewest spans whose net holds every side, up to 6).
+    pub spans_u: usize,
+    pub spans_v: usize,
+    /// Tangent weight per input side.
+    pub weights: Vec<f64>,
+}
+
+impl Default for SquareOptions {
+    fn default() -> Self {
+        Self {
+            degree_u: None,
+            degree_v: None,
+            spans_u: 0,
+            spans_v: 0,
+            weights: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SquareFit {
+    pub gap: f64,
+    pub angle_deg: f64,
+    pub curv_rel: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct SquareSolution {
+    /// CV grid `[i][j]` (u rows x v rows), world space.
+    pub cvs: Vec<Vec<Vec3>>,
+    pub knots_u: Vec<f64>,
+    pub knots_v: Vec<f64>,
+    pub degree: (usize, usize),
+    pub spans: (usize, usize),
+    /// Positioned sides [bottom, right, top, left] as input indices
+    /// (`usize::MAX` for the collapsed side of a 3-sided Square).
+    pub order: [usize; 4],
+    /// Whether each positioned side was reversed from its input.
+    pub reversed: [bool; 4],
+    /// Achieved continuity per positioned side.
+    pub fits: [SquareFit; 4],
+    /// Worst side score (<= 1: every side holds within tolerance).
+    pub score: f64,
+    /// Crossed CV-net quads (0 = clean).
+    pub folds: usize,
+}
+
+const W_G0: f64 = 1e3;
+const W_G1: f64 = 1e3;
+const W_G2: f64 = 1e2;
+const W_PREF1: f64 = 0.1;
+const W_PREF2: f64 = 0.03;
+const W_FILL: f64 = 1e-3;
+const FAIR_STEPS: [f64; 8] = [1.0, 10.0, 20.0, 50.0, 100.0, 1e3, 1e4, 1e5];
+const NET_EXT_MAX: f64 = 1.5;
+const CORNER_FADE: f64 = 0.5;
+
+fn bbox_size(sides: &[Side]) -> f64 {
+    let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for sd in sides {
+        for p in &sd.points {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+    }
+    let d = hi - lo;
+    d.norm().max(1e-300)
+}
+
+fn point_at(sd: &Side, t: f64) -> Vec3 {
+    let param = &sd.param;
+    if t <= param[0] {
+        return sd.points[0];
+    }
+    if t >= *param.last().unwrap() {
+        return *sd.points.last().unwrap();
+    }
+    let k = param.partition_point(|&x| x < t).max(1);
+    let (t0, t1) = (param[k - 1], param[k]);
+    let f = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+    sd.points[k - 1].lerp(sd.points[k], f)
+}
+
+/// Least-squares polynomial coefficients (per coordinate) through samples
+/// at parameters `s`: returns (coef per power). None if singular.
+fn polyfit(s: &[f64], pts: &[Vec3], deg: usize) -> Option<Vec<[f64; 3]>> {
+    let d = deg + 1;
+    let mut ata = vec![vec![0.0; d]; d];
+    let mut atq = vec![vec![0.0; 3]; d];
+    for (i, &x) in s.iter().enumerate() {
+        let pw: Vec<f64> = (0..d).map(|k| x.powi(k as i32)).collect();
+        for a in 0..d {
+            for b in 0..d {
+                ata[a][b] += pw[a] * pw[b];
+            }
+            for c in 0..3 {
+                atq[a][c] += pw[a] * pts[i].component(c);
+            }
+        }
+    }
+    crate::math::solve_dense_multi(&mut ata, &mut atq)?;
+    Some((0..d).map(|i| [atq[i][0], atq[i][1], atq[i][2]]).collect())
+}
+
+/// First derivative of a side at t=0 (end=false) or t=1 (end=true), from a
+/// quartic through its first/last 6 samples (quadratic through 3 on short
+/// sides).
+fn end_deriv(sd: &Side, at_end: bool) -> Vec3 {
+    let (pts, ts): (Vec<Vec3>, Vec<f64>) = if !at_end {
+        (sd.points.clone(), sd.param.clone())
+    } else {
+        (
+            sd.points.iter().rev().copied().collect(),
+            sd.param.iter().rev().copied().collect(),
+        )
+    };
+    if pts.len() >= 6 {
+        let s: Vec<f64> = ts[..6].iter().map(|t| t - ts[0]).collect();
+        if s.windows(2).all(|w| (w[1] - w[0]).abs() > 1e-12) {
+            if let Some(coef) = polyfit(&s, &pts[..6], 4) {
+                return Vec3::new(coef[1][0], coef[1][1], coef[1][2]);
+            }
+        }
+    }
+    if pts.len() < 3 {
+        return Vec3::zero();
+    }
+    let (t0, t1, t2) = (ts[0], ts[1], ts[2]);
+    let (p0, p1, p2) = (pts[0], pts[1], pts[2]);
+    let (a, b) = ((t1 - t0) as f64, (t2 - t0) as f64);
+    if (b - a).abs() <= 1e-300 || a == 0.0 {
+        return (p1 - p0) / a.max(1e-300);
+    }
+    (p1 - p0) * (b / (a * (b - a))) - (p2 - p0) * (a / (b * (b - a)))
+}
+
+/// Second derivative of a side at an end, from a quartic through its first
+/// 6 samples at that end.
+fn end_deriv2(sd: &Side, at_end: bool) -> Vec3 {
+    let (pts, ts): (Vec<Vec3>, Vec<f64>) = if !at_end {
+        (sd.points.clone(), sd.param.clone())
+    } else {
+        (
+            sd.points.iter().rev().copied().collect(),
+            sd.param.iter().rev().copied().collect(),
+        )
+    };
+    let k = pts.len().min(6);
+    if k < 3 {
+        return Vec3::zero();
+    }
+    let s: Vec<f64> = ts[..k].iter().map(|t| t - ts[0]).collect();
+    let deg = 4usize.min(k - 1);
+    match polyfit(&s, &pts[..k], deg) {
+        Some(coef) if deg >= 2 => Vec3::new(coef[2][0], coef[2][1], coef[2][2]) * 2.0,
+        _ => Vec3::zero(),
+    }
+}
+
+/// Scale a so that a*B[i] matches the adjacent boundary's derivative
+/// `target` at this side's end (i = 0or len-1 chosen by caller index).
+fn corner_scale(sd: &Side, at_end: bool, target: Vec3, l: f64) -> f64 {
+    if target.norm() < 1e-9 * l {
+        return 0.0;
+    }
+    let b = sd.cross.as_ref().unwrap()[if at_end { sd.points.len() - 1 } else { 0 }];
+    let a = target.dot(b) / b.dot(b).max(1e-300);
+    if a > 1e-9 * l {
+        a
+    } else {
+        l
+    }
+}
+
+/// (constant scale, corner-exact linear scales) of a side.
+fn scales(side: &Side, start_target: Vec3, end_target: Vec3, l: f64) -> (f64, [f64; 2]) {
+    if !side.has_surface() {
+        return (l, [l, l]);
+    }
+    let a0 = corner_scale(side, false, start_target, l);
+    let a1 = corner_scale(side, true, end_target, l);
+    let nz: Vec<f64> = [a0, a1].into_iter().filter(|a| *a > 0.0).collect();
+    let mean = if nz.is_empty() {
+        l
+    } else {
+        nz.iter().sum::<f64>() / nz.len() as f64
+    };
+    (mean, [a0, a1])
+}
+
+/// Sample rows (boundary first) of one side for continuity order `k`, on
+/// cross knots `uc` of degree `pc`: clamped-start tangent/curvature row
+/// formulas. `ll` is the linearly varying corner-exact cross scale.
+/// `t2` carries the adjacent boundaries' corner second derivatives for the
+/// tangential part of the cross second derivative.
+fn side_rows(
+    sd: &Side,
+    k: usize,
+    w: f64,
+    ll: [f64; 2],
+    uc: &[f64],
+    pc: usize,
+    t2: Option<(Vec3, Vec3)>,
+) -> SquareResult<Vec<Vec<Vec3>>> {
+    let mut rows: Vec<Vec<Vec3>> = vec![sd.points.clone()];
+    if k == 0 || !sd.has_surface() {
+        return Ok(rows);
+    }
+    if pc == 0 {
+        return Err("Square degree must be at least 1".into());
+    }
+    let u1 = uc[pc + 1] - uc[0];
+    let u2 = if pc + 2 < uc.len() {
+        uc[pc + 2] - uc[0]
+    } else {
+        u1
+    };
+    let normals = sd.normals.as_ref().unwrap();
+    let cross = sd.cross.as_ref().unwrap();
+    let curv = sd.curvature.as_ref().unwrap();
+    let mut row1: Vec<Vec3> = Vec::with_capacity(sd.points.len());
+    let mut d1s: Vec<Vec3> = Vec::with_capacity(sd.points.len());
+    for i in 0..sd.points.len() {
+        let t = sd.param[i];
+        let a = w * ((1.0 - t) * ll[0] + t * ll[1]);
+        let d1 = cross[if sd.points.is_empty() { 0 } else { i }] * a;
+        d1s.push(d1);
+        row1.push(sd.points[i] + d1 * (u1 / pc as f64));
+    }
+    rows.push(row1.clone());
+    if k >= 2 {
+        if pc < 2 {
+            return Err("Square G2 needs degree at least 2 across the side".into());
+        }
+        let mut row2: Vec<Vec3> = Vec::with_capacity(sd.points.len());
+        for i in 0..sd.points.len() {
+            let t = sd.param[i];
+            let a = w * ((1.0 - t) * ll[0] + t * ll[1]);
+            let nn = normals[i].normalized().unwrap_or(normals[i]);
+            let mut d2v = nn * (curv[i] * a * a);
+            if w == 1.0 {
+                if let Some((t0v, t1v)) = t2 {
+                    let blend = t0v * (1.0 - t) + t1v * t;
+                    d2v += blend - nn * blend.dot(nn);
+                }
+            }
+            row2.push(
+                row1[i]
+                    + ((d2v * (u1 / (pc as f64 * (pc - 1) as f64)))
+                        + (row1[i] - sd.points[i]) / u1)
+                        * u2,
+            );
+        }
+        rows.push(row2);
+    }
+    Ok(rows)
+}
+
+/// Least-squares fit of several sample rows on ONE knot vector at the given
+/// parameters (ends exact by the clamped knots).
+fn fit_rows(
+    rows: &[Vec<Vec3>],
+    knots: &[f64],
+    p: usize,
+    n_cvs: usize,
+    t: &[f64],
+) -> Vec<Vec<Vec3>> {
+    let m = t.len();
+    // Basis matrix (m x n_cvs) at t.
+    let mut amat = vec![vec![0.0; n_cvs]; m];
+    for (i, &tt) in t.iter().enumerate() {
+        let span = find_span(p, knots, n_cvs, tt);
+        let b = basis_derivs(span, tt, p, 0, knots);
+        for (j, v) in b[0].iter().enumerate() {
+            amat[i][span - p + j] = *v;
+        }
+    }
+    let mut ata = vec![vec![0.0; n_cvs]; n_cvs];
+    for i in 0..m {
+        for a in 0..n_cvs {
+            let va = amat[i][a];
+            if va == 0.0 {
+                continue;
+            }
+            for b in a..n_cvs {
+                ata[a][b] += va * amat[i][b];
+            }
+        }
+    }
+    for a in 0..n_cvs {
+        for b in 0..a {
+            ata[a][b] = ata[b][a];
+        }
+    }
+    let solve_all = |ata: &[Vec<f64>]| -> Option<Vec<Vec<Vec3>>> {
+        let mut ata = ata.to_vec();
+        // Tiny ridge for rank safety (constant rows).
+        let trace: f64 = (0..n_cvs).map(|i| ata[i][i]).sum();
+        let ridge = 1e-12 * (trace / n_cvs as f64).max(1e-300);
+        for i in 0..n_cvs {
+            ata[i][i] += ridge;
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut atq = vec![vec![0.0; 3]; n_cvs];
+            for i in 0..m {
+                for a in 0..n_cvs {
+                    for c in 0..3 {
+                        atq[a][c] += amat[i][a] * row[i].component(c);
+                    }
+                }
+            }
+            let mut a2 = ata.clone();
+            crate::math::solve_dense_multi(&mut a2, &mut atq)?;
+            out.push(
+                (0..n_cvs)
+                    .map(|i| Vec3::new(atq[i][0], atq[i][1], atq[i][2]))
+                    .collect(),
+            );
+        }
+        Some(out)
+    };
+    solve_all(&ata).expect("Square row fit is singular")
+}
+
+/// CV rows 0..len(first)-1 from `first`, the last ones from `last`
+/// (reversed order: last[0] is the boundary), interior rows linear in
+/// Greville abscissae.
+fn blend_grid(first: &[Vec<Vec3>], last: &[Vec<Vec3>], n: usize, gre: &[f64]) -> Vec<Vec<Vec3>> {
+    let mut g: Vec<Option<Vec<Vec3>>> = vec![None; n];
+    for (j, r) in first.iter().enumerate() {
+        if j < n {
+            g[j] = Some(r.clone());
+        }
+    }
+    for (j, r) in last.iter().enumerate() {
+        if j < n {
+            g[n - 1 - j] = Some(r.clone());
+        }
+    }
+    let a = first.len().saturating_sub(1);
+    let b = n.saturating_sub(last.len());
+    if a < b && a < n && b < n {
+        if let (Some(ga), Some(gb)) = (&g[a], &g[b]) {
+            let (ga, gb) = (ga.clone(), gb.clone());
+            for j in (a + 1)..b {
+                let s = (gre[j] - gre[a]) / ((gre[b] - gre[a]).abs().max(1e-300)).copysign(1.0);
+                let s = ((gre[j] - gre[a]) / (gre[b] - gre[a])).clamp(0.0, 1.0);
+                let _ = s;
+                let f = ((gre[j] - gre[a]) / (gre[b] - gre[a]));
+                let f = if (gre[b] - gre[a]).abs() < 1e-300 {
+                    0.0
+                } else {
+                    f.clamp(0.0, 1.0)
+                };
+                g[j] = Some(
+                    ga.iter()
+                        .zip(&gb)
+                        .map(|(x, y)| (*x) * (1.0 - f) + (*y) * f)
+                        .collect(),
+                );
+            }
+        }
+    }
+    g.into_iter()
+        .map(|r| r.unwrap_or_else(|| vec![Vec3::zero()]))
+        .collect()
+}
+
+/// Number of crossed quad corners of the CV net.
+fn net_folds(x: &[Vec<Vec3>]) -> usize {
+    let nu = x.len();
+    if nu < 2 {
+        return 0;
+    }
+    let nv = x[0].len();
+    if nv < 2 {
+        return 0;
+    }
+    let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for row in x {
+        for p in row {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+    }
+    let tiny = 1e-9 * (hi - lo).abs_max().max(1e-300);
+    let mut folds = 0usize;
+    for i in 0..nu - 1 {
+        for j in 0..nv - 1 {
+            let (a, b, c, d) = (x[i][j], x[i + 1][j], x[i + 1][j + 1], x[i][j + 1]);
+            let shortest = (b - a)
+                .norm()
+                .min((c - b).norm())
+                .min((d - c).norm())
+                .min((a - d).norm());
+            let cr = [
+                (b - a).cross(d - a),
+                (c - b).cross(a - b),
+                (d - c).cross(b - c),
+                (a - d).cross(c - d),
+            ];
+            let nq = cr[0] + cr[1] + cr[2] + cr[3];
+            let ln = nq.norm();
+            if shortest < tiny || ln < 1e-14 {
+                continue;
+            }
+            for v in cr {
+                if v.dot(nq) / ln < -0.05 * ln / 4.0 {
+                    folds += 1;
+                }
+            }
+        }
+    }
+    folds
+}
+
+/// A side's G1 can be impossible at a corner (the two neighbours' tangent
+/// planes differ there, or the adjacent edge leaves the plane): ease its
+/// rows to zero toward such corners over half the side. Returns
+/// (fade1, fade2) per side.
+fn corner_fades(sides: &[Side], ks: &[usize], free: &[bool]) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let mut fade1: Vec<Vec<f64>> = sides.iter().map(|sd| vec![1.0; sd.points.len()]).collect();
+    let mut fade2: Vec<Vec<f64>> = sides.iter().map(|sd| vec![1.0; sd.points.len()]).collect();
+    // (side a, a_at_start, side b, b_at_start) for the four corners.
+    let corners = [
+        (0usize, true, 3usize, true),
+        (0, false, 1, true),
+        (2, true, 3, false),
+        (2, false, 1, false),
+    ];
+    let mut limit: std::collections::HashMap<(usize, bool), usize> = Default::default();
+    for &(ia, ea_start, ib, eb_start) in &corners {
+        for &(i, e_start, j, f_start) in
+            &[(ia, ea_start, ib, eb_start), (ib, eb_start, ia, ea_start)]
+        {
+            let k = ks[i];
+            let s = &sides[i];
+            let t = &sides[j];
+            if k == 0 || !s.has_surface() || free[j] {
+                continue;
+            }
+            let normals = s.normals.as_ref().unwrap();
+            let n_raw = normals[if e_start { 0 } else { normals.len() - 1 }];
+            let n = match n_raw.normalized() {
+                Some(v) => v,
+                None => continue,
+            };
+            let tp = &t.points;
+            if tp.len() < 2 {
+                continue;
+            }
+            let tb_raw = if f_start {
+                tp[1] - tp[0]
+            } else {
+                tp[tp.len() - 2] - tp[tp.len() - 1]
+            };
+            let tb = match tb_raw.normalized() {
+                Some(v) => v,
+                None => continue,
+            };
+            let mut bad = tb.dot(n).abs() > (1.0f64).to_radians().sin();
+            if ks[j] >= 1 && t.has_surface() {
+                let tn = t.normals.as_ref().unwrap();
+                let m_raw = tn[if f_start { 0 } else { tn.len() - 1 }];
+                if let Some(m) = m_raw.normalized() {
+                    if n.dot(m).abs().clamp(0.0, 1.0).acos().to_degrees() > 1.0 {
+                        bad = true;
+                    }
+                }
+            }
+            if bad {
+                let e = limit.entry((i, e_start)).or_insert(3);
+                *e = (*e).min(0);
+            }
+        }
+    }
+    for ((i, e_start), c) in &limit {
+        let sd = &sides[*i];
+        for k in 0..sd.points.len() {
+            let t = if *e_start {
+                sd.param[k]
+            } else {
+                1.0 - sd.param[k]
+            };
+            let x = (t / CORNER_FADE).clamp(0.0, 1.0);
+            let ramp = x * x * (3.0 - 2.0 * x);
+            if *c < 1 {
+                fade1[*i][k] = fade1[*i][k].min(ramp);
+                fade2[*i][k] = fade2[*i][k].min(ramp);
+            }
+        }
+    }
+    (fade1, fade2)
+}
+
+/// Four raw sides in any order/direction -> [bottom, right, top, left] with
+/// bottom/top along +u and left/right along +v, plus the index map into
+/// `raw` and whether each positioned side was reversed from its input.
+fn order_sides(raw: &[Side]) -> (Vec<Side>, Vec<usize>, Vec<bool>) {
+    let (order, _) = crate::xnurbs::chain(raw);
+    let oriented: Vec<Side> = order
+        .iter()
+        .map(|&(i, rev)| {
+            if rev {
+                raw[i].reversed()
+            } else {
+                raw[i].clone()
+            }
+        })
+        .collect();
+    let idx: Vec<usize> = order.iter().map(|&(i, _)| i).collect();
+    let rev: Vec<bool> = order.iter().map(|&(_, r)| r).collect();
+    let positioned = vec![
+        oriented[0].clone(),
+        oriented[1].clone(),
+        oriented[2].reversed(),
+        oriented[3].reversed(),
+    ];
+    let pidx = vec![idx[0], idx[1], idx[2], idx[3]];
+    let prev = vec![rev[0], rev[1], !rev[2], !rev[3]];
+    (positioned, pidx, prev)
+}
+
+fn mean_side_gap(a: &Side, b: &Side) -> f64 {
+    if a.points.is_empty() {
+        return 1.0;
+    }
+    let s: f64 = a
+        .param
+        .iter()
+        .map(|&t| a_point(a, t).distance(point_at(b, t)))
+        .sum();
+    (s / a.points.len() as f64).max(1e-300)
+}
+
+fn a_point(sd: &Side, t: f64) -> Vec3 {
+    point_at(sd, t)
+}
+
+/// The boolean-sum Coons net X0 from the sides' fitted CV rows.
+#[allow(clippy::too_many_arguments)]
+fn build_x0(
+    sides: &[Side],
+    ks: &[usize],
+    weights: &[f64],
+    uu: &[f64],
+    p: usize,
+    uv: &[f64],
+    q: usize,
+    t2s: &[Option<(Vec3, Vec3)>; 4],
+) -> SquareResult<Vec<Vec<Vec3>>> {
+    let (bottom, right, top, left) = (&sides[0], &sides[1], &sides[2], &sides[3]);
+    let (kb, kr, kt, kl) = (ks[0], ks[1], ks[2], ks[3]);
+    let nu = uu.len() - p - 1;
+    let nv = uv.len() - q - 1;
+    if nu < kl + kr + 2 || nv < kb + kt + 2 {
+        return Err("too few CVs".into());
+    }
+    let lv = mean_side_gap(bottom, top);
+    let lu = mean_side_gap(left, right);
+    let lb = scales(bottom, end_deriv(left, false), end_deriv(right, false), lv).1;
+    let lt = scales(top, -end_deriv(left, true), -end_deriv(right, true), lv).1;
+    let ll = scales(left, end_deriv(bottom, false), end_deriv(top, false), lu).1;
+    let lr = scales(right, -end_deriv(bottom, true), -end_deriv(top, true), lu).1;
+
+    let rows_of = |sd: &Side,
+                   k: usize,
+                   w: f64,
+                   l: [f64; 2],
+                   uc: &[f64],
+                   pc: usize,
+                   ua: &[f64],
+                   pa: usize,
+                   na: usize,
+                   t2: Option<(Vec3, Vec3)>|
+     -> SquareResult<Vec<Vec<Vec3>>> {
+        let rows = side_rows(sd, k, w, l, uc, pc, t2)?;
+        Ok(fit_rows(&rows, ua, pa, na, &sd.param))
+    };
+    let fb = rows_of(bottom, kb, weights[0], lb, uv, q, uu, p, nu, t2s[0])?;
+    let ft = rows_of(top, kt, weights[2], lt, uv, q, uu, p, nu, t2s[2])?;
+    let fl = rows_of(left, kl, weights[3], ll, uu, p, uv, q, nv, t2s[3])?;
+    let fr = rows_of(right, kr, weights[1], lr, uu, p, uv, q, nv, t2s[1])?;
+
+    let gu = greville_params(p, uu, nu);
+    let gv = greville_params(q, uv, nv);
+    // LV[i][j]: bottom/top rows blended along v, transposed to (nu, nv).
+    let lv_grid = blend_grid(&fb, &ft, nv, &gv); // [j][i]
+    let mut lv_mat = vec![vec![Vec3::zero(); nv]; nu];
+    for j in 0..nv {
+        for i in 0..nu {
+            lv_mat[i][j] = lv_grid[j][i];
+        }
+    }
+    let lu_mat = blend_grid(&fl, &fr, nu, &gu); // [i][j]
+    let t_first: Vec<Vec<Vec3>> = (0..fl.len()).map(|i| lv_mat[i].clone()).collect();
+    let t_last: Vec<Vec<Vec3>> = (0..fr.len()).map(|i| lv_mat[nu - 1 - i].clone()).collect();
+    let t_mat = blend_grid(&t_first, &t_last, nu, &gu);
+    let mut s: Vec<Vec<Vec3>> = (0..nu)
+        .map(|i| {
+            (0..nv)
+                .map(|j| lu_mat[i][j] + lv_mat[i][j] - t_mat[i][j])
+                .collect()
+        })
+        .collect();
+    // CVs inside a side's rows belong to that side; ties average.
+    let (nl, nr_, nb_, nt) = (fl.len(), fr.len(), fb.len(), ft.len());
+    for i in 0..nu {
+        for j in 0..nv {
+            let di: Option<usize> = if i < nl {
+                Some(i)
+            } else if i >= nu.saturating_sub(nr_) && nr_ > 0 {
+                Some(nu - 1 - i)
+            } else {
+                None
+            };
+            let dj: Option<usize> = if j < nb_ {
+                Some(j)
+            } else if j >= nv.saturating_sub(nt) && nt > 0 {
+                Some(nv - 1 - j)
+            } else {
+                None
+            };
+            match (di, dj) {
+                (None, None) => {}
+                (Some(di_), None) => {
+                    let _ = di_;
+                    s[i][j] = lu_mat[i][j];
+                }
+                (None, Some(_)) => s[i][j] = lv_mat[i][j],
+                (Some(di_), Some(dj_)) => {
+                    if di_ < dj_ {
+                        s[i][j] = lu_mat[i][j];
+                    } else if dj_ < di_ {
+                        s[i][j] = lv_mat[i][j];
+                    } else {
+                        s[i][j] = (lu_mat[i][j] + lv_mat[i][j]) * 0.5;
+                    }
+                }
+            }
+        }
+    }
+    Ok(s)
+}
+
+/// End stencil weights for value / first / second cross derivative at a
+/// clamped end (mirrored to an inward parameter when `at_end`).
+fn end_stencil(uc: &[f64], pc: usize, at_end: bool) -> ([f64; 3], [f64; 3]) {
+    let u: Vec<f64> = if at_end {
+        let last = *uc.last().unwrap();
+        uc.iter().rev().map(|x| last - x).collect()
+    } else {
+        uc.to_vec()
+    };
+    let u1 = u[pc + 1] - u[0];
+    let u2 = if pc + 2 < u.len() {
+        u[pc + 2] - u[0]
+    } else {
+        u1
+    };
+    let d1 = [-(pc as f64) / u1, pc as f64 / u1, 0.0];
+    let d2 = if pc >= 2 {
+        let c = pc as f64 * (pc - 1) as f64 / u1;
+        [c / u1, -c * (1.0 / u1 + 1.0 / u2), c / u2]
+    } else {
+        [0.0; 3]
+    };
+    (d1, d2)
+}
+
+fn eval_sparse_local(row: &[(usize, f64)], x: &[Vec3]) -> Vec3 {
+    let mut s = Vec3::zero();
+    for &(c, v) in row {
+        s += x[c] * v;
+    }
+    s
+}
+
+struct LsSide {
+    stencil0: Vec<Vec<(usize, f64)>>,
+    stencil1: Vec<Vec<(usize, f64)>>,
+    stencil2: Option<Vec<Vec<(usize, f64)>>>,
+    d1pref: Vec<Vec3>,
+    d2pref: Vec<Vec3>,
+    s1: f64,
+}
+
+/// Weighted least-squares refinement of the boolean-sum net (see module
+/// docs). `prefs` are the per-side linear cross scales.
+#[allow(clippy::too_many_arguments)]
+fn ls_solve(
+    x0: &[Vec<Vec3>],
+    sides: &[Side],
+    ks: &[usize],
+    free: &[bool],
+    weights: &[f64],
+    prefs: &[[f64; 2]; 4],
+    fade1: &[Vec<f64>],
+    fade2: &[Vec<f64>],
+    uu: &[f64],
+    p: usize,
+    uv: &[f64],
+    q: usize,
+    size: f64,
+) -> SquareResult<Vec<Vec<Vec3>>> {
+    let nu = x0.len();
+    let nv = x0[0].len();
+    let ncv = nu * nv;
+    let x0f: Vec<Vec3> = x0.iter().flatten().copied().collect();
+    // (line0, step, along knots/deg, cross knots/deg, at_end, transposed)
+    let geo: [(i64, i64, &[f64], usize, &[f64], usize, bool, bool); 4] = [
+        (0, 1, uu, p, uv, q, false, false),
+        (nu as i64 - 1, -1, uv, q, uu, p, true, true),
+        (nv as i64 - 1, -1, uu, p, uv, q, true, false),
+        (0, 1, uv, q, uu, p, false, true),
+    ];
+    let mut eqs: Vec<LsSide> = Vec::with_capacity(4);
+    for si in 0..4 {
+        let sd = &sides[si];
+        let (line0, step, ua, pa, uc, pc, at_end, transp) = geo[si];
+        let na = ua.len() - pa - 1;
+        let lim = if transp { nu as i64 } else { nv as i64 };
+        let mut lines: Vec<i64> = Vec::new();
+        for r in 0..3 {
+            let l = line0 + step * r;
+            if l >= 0 && l < lim {
+                lines.push(l);
+            }
+        }
+        // Along-basis matrix (samples x na).
+        let mut amat = vec![vec![0.0; na]; sd.points.len()];
+        for (i, &tt) in sd.param.iter().enumerate() {
+            let span = find_span(pa, ua, na, tt);
+            let b = basis_derivs(span, tt, pa, 0, ua);
+            for (j, v) in b[0].iter().enumerate() {
+                amat[i][span - pa + j] = *v;
+            }
+        }
+        let stencil = |d: &[f64]| -> Vec<Vec<(usize, f64)>> {
+            let used = d.len().min(lines.len());
+            (0..sd.points.len())
+                .map(|s| {
+                    let mut row: Vec<(usize, f64)> = Vec::new();
+                    for r in 0..used {
+                        let line = lines[r] as usize;
+                        for a in 0..na {
+                            let v = d[r] * amat[s][a];
+                            if v != 0.0 {
+                                let col = if transp { line * nv + a } else { a * nv + line };
+                                row.push((col, v));
+                            }
+                        }
+                    }
+                    row
+                })
+                .collect()
+        };
+        let (d1, d2) = end_stencil(uc, pc, at_end);
+        let stencil0 = stencil(&[1.0]);
+        let stencil1 = stencil(&d1[..2]);
+        let stencil2 = if lines.len() >= 3 && pc >= 2 {
+            Some(stencil(&d2))
+        } else {
+            None
+        };
+        // Natural tangential preferences from the boolean-sum net.
+        let al = |i: usize| -> f64 {
+            weights[si] * ((1.0 - sd.param[i]) * prefs[si][0] + sd.param[i] * prefs[si][1])
+        };
+        let mut d1pref: Vec<Vec3> = Vec::with_capacity(sd.points.len());
+        let mut d2pref: Vec<Vec3> = Vec::with_capacity(sd.points.len());
+        if sd.has_surface() {
+            let normals = sd.normals.as_ref().unwrap();
+            let curv = sd.curvature.as_ref().unwrap();
+            for i in 0..sd.points.len() {
+                let nn = normals[i].normalized().unwrap_or(normals[i]);
+                let v1 = eval_sparse_local(&stencil1[i], &x0f);
+                let d1p = v1 - nn * v1.dot(nn);
+                d1pref.push(d1p);
+                let d2raw = nn * (curv[i] * al(i) * al(i));
+                let d2p = match &stencil2 {
+                    Some(st) => {
+                        let v2 = eval_sparse_local(&st[i], &x0f);
+                        v2 - nn * v2.dot(nn) + nn * d2raw.dot(nn)
+                    }
+                    None => d2raw,
+                };
+                d2pref.push(d2p);
+            }
+        }
+        let s1 = if d1pref.is_empty() {
+            1.0
+        } else {
+            (d1pref.iter().map(|v| v.norm()).sum::<f64>() / d1pref.len() as f64).max(1e-300)
+        };
+        eqs.push(LsSide {
+            stencil0,
+            stencil1,
+            stencil2,
+            d1pref,
+            d2pref,
+            s1,
+        });
+    }
+
+    let ext0 = {
+        let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for sd in sides {
+            for pt in &sd.points {
+                lo = lo.min(*pt);
+                hi = hi.max(*pt);
+            }
+        }
+        (hi - lo).abs_max().max(1e-300)
+    };
+
+    let solve_at_scale = |scale: f64| -> SquareResult<Vec<Vec<Vec3>>> {
+        let dim = 3 * ncv;
+        let mut qm = vec![0.0; dim * dim];
+        let mut b = vec![0.0; dim];
+        let add_plain = |qm: &mut Mat,
+                         b: &mut Vec<f64>,
+                         rows: &[Vec<(usize, f64)>],
+                         targets: &[Vec3],
+                         ws: &[f64]| {
+            for (s, row) in rows.iter().enumerate() {
+                let w = ws[s];
+                if w == 0.0 {
+                    continue;
+                }
+                for d in 0..3 {
+                    let row3: Vec<(usize, f64)> =
+                        row.iter().map(|&(c, v)| (c * 3 + d, w * v)).collect();
+                    crate::xnurbs::ata_add(qm, dim, std::slice::from_ref(&row3));
+                    let rhs = w * targets[s].component(d);
+                    for &(c, v) in &row3 {
+                        b[c] += v * rhs;
+                    }
+                }
+            }
+        };
+        let add_joined = |qm: &mut Mat,
+                          b: &mut Vec<f64>,
+                          rows: &[Vec<(usize, f64)>],
+                          normals: &[Vec3],
+                          targets: &[f64],
+                          ws: &[f64]| {
+            for (s, row) in rows.iter().enumerate() {
+                let w = ws[s];
+                if w == 0.0 {
+                    continue;
+                }
+                let nn = normals[s];
+                let mut row3: Vec<(usize, f64)> = Vec::with_capacity(row.len() * 3);
+                for &(c, v) in row {
+                    for d in 0..3 {
+                        row3.push((c * 3 + d, w * v * nn.component(d)));
+                    }
+                }
+                crate::xnurbs::ata_add(qm, dim, std::slice::from_ref(&row3));
+                let rhs = w * targets[s];
+                for &(c, v) in &row3 {
+                    b[c] += v * rhs;
+                }
+            }
+        };
+        for si in 0..4 {
+            if free[si] {
+                continue;
+            }
+            let sd = &sides[si];
+            let eq = &eqs[si];
+            let m = sd.points.len();
+            // G0 position.
+            add_plain(&mut qm, &mut b, &eq.stencil0, &sd.points, &vec![W_G0; m]);
+            if !sd.has_surface() || ks[si] == 0 {
+                continue;
+            }
+            let normals_raw = sd.normals.as_ref().unwrap();
+            let normals: Vec<Vec3> = normals_raw
+                .iter()
+                .map(|n| n.normalized().unwrap_or(*n))
+                .collect();
+            let s1 = eq.s1;
+            let s2 = s1 * s1 / size;
+            let w_g1: Vec<f64> = fade1[si].iter().map(|f| f * W_G1 / s1).collect();
+            add_joined(
+                &mut qm,
+                &mut b,
+                &eq.stencil1,
+                &normals,
+                &vec![0.0; m],
+                &w_g1,
+            );
+            let w_p1: Vec<f64> = fade1[si].iter().map(|f| f * W_PREF1 / s1).collect();
+            add_plain(&mut qm, &mut b, &eq.stencil1, &eq.d1pref, &w_p1);
+            if ks[si] >= 2 {
+                if let Some(st2) = &eq.stencil2 {
+                    let w_g2: Vec<f64> = fade2[si].iter().map(|f| f * W_G2 / s2).collect();
+                    let targets2: Vec<f64> = eq
+                        .d2pref
+                        .iter()
+                        .zip(&normals)
+                        .map(|(d2v, nn)| d2v.dot(*nn))
+                        .collect();
+                    add_joined(&mut qm, &mut b, st2, &normals, &targets2, &w_g2);
+                    let w_p2: Vec<f64> = fade2[si].iter().map(|f| f * W_PREF2 / s2).collect();
+                    add_plain(&mut qm, &mut b, st2, &eq.d2pref, &w_p2);
+                }
+            }
+        }
+        // Net fairness: second differences toward the boolean-sum net's.
+        {
+            let wfair = scale * 1.0 / size;
+            let mut rows: Vec<Vec<(usize, f64)>> = Vec::new();
+            let mut targets: Vec<Vec3> = Vec::new();
+            for i in 1..nu.saturating_sub(1) {
+                for j in 0..nv {
+                    rows.push(vec![
+                        ((i - 1) * nv + j, 1.0),
+                        (i * nv + j, -2.0),
+                        ((i + 1) * nv + j, 1.0),
+                    ]);
+                    targets.push(x0[i - 1][j] - x0[i][j] * 2.0 + x0[i + 1][j]);
+                }
+            }
+            for i in 0..nu {
+                for j in 1..nv.saturating_sub(1) {
+                    rows.push(vec![
+                        (i * nv + j - 1, 1.0),
+                        (i * nv + j, -2.0),
+                        (i * nv + j + 1, 1.0),
+                    ]);
+                    targets.push(x0[i][j - 1] - x0[i][j] * 2.0 + x0[i][j + 1]);
+                }
+            }
+            let ws = vec![wfair; rows.len()];
+            add_plain(&mut qm, &mut b, &rows, &targets, &ws);
+        }
+        // Weak pull to the boolean-sum net.
+        {
+            let wf = W_FILL / size;
+            for cv in 0..ncv {
+                for d in 0..3 {
+                    let idx = cv * 3 + d;
+                    qm[idx * dim + idx] += wf * wf;
+                    b[idx] += wf * wf * x0f[cv].component(d);
+                }
+            }
+        }
+        let sol = crate::xnurbs::solve_net(&qm, &b, ncv, nu, p.max(q))?;
+        Ok((0..nu)
+            .map(|i| (0..nv).map(|j| sol[i * nv + j]).collect())
+            .collect())
+    };
+
+    let mut grid = solve_at_scale(FAIR_STEPS[0])?;
+    for &scale in &FAIR_STEPS[1..] {
+        let ext = {
+            let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for row in &grid {
+                for pt in row {
+                    lo = lo.min(*pt);
+                    hi = hi.max(*pt);
+                }
+            }
+            (hi - lo).abs_max()
+        };
+        if net_folds(&grid) == 0 && ext <= NET_EXT_MAX * ext0 {
+            break;
+        }
+        grid = solve_at_scale(scale)?;
+    }
+    Ok(grid)
+}
+
+type Mat = Vec<f64>;
+
+fn eval6(
+    grid: &[Vec<Vec3>],
+    uu: &[f64],
+    p: usize,
+    uv: &[f64],
+    q: usize,
+    u: f64,
+    v: f64,
+) -> (Vec3, Vec3, Vec3, Vec3, Vec3, Vec3) {
+    let nu = grid.len();
+    let nv = grid[0].len();
+    let flat: Vec<Vec3> = grid.iter().flatten().copied().collect();
+    let su = find_span(p, uu, nu, u);
+    let sv = find_span(q, uv, nv, v);
+    let du = basis_derivs(su, u, p, 2, uu);
+    let dv = basis_derivs(sv, v, q, 2, uv);
+    let row = |da: usize, db: usize| -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        for i in 0..=p {
+            for j in 0..=q {
+                let val = du[da][i] * dv[db][j];
+                if val != 0.0 {
+                    out.push(((su - p + i) * nv + (sv - q + j), val));
+                }
+            }
+        }
+        out
+    };
+    let ev = |r: &[(usize, f64)]| eval_sparse_local(r, &flat);
+    (
+        ev(&row(0, 0)),
+        ev(&row(1, 0)),
+        ev(&row(0, 1)),
+        ev(&row(2, 0)),
+        ev(&row(1, 1)),
+        ev(&row(0, 2)),
+    )
+}
+
+fn lstsq2_local(su: &[Vec3], sv: &[Vec3], r: &[Vec3]) -> Vec<[f64; 2]> {
+    su.iter()
+        .zip(sv)
+        .zip(r)
+        .map(|((x, y), rr)| {
+            let (a, b, c) = (x.dot(*x), x.dot(*y), y.dot(*y));
+            let det = a * c - b * b;
+            if det <= 1e-14 * a.max(c).powi(2) {
+                [0.0, 0.0]
+            } else {
+                [
+                    (c * x.dot(*rr) - b * y.dot(*rr)) / det,
+                    (a * y.dot(*rr) - b * x.dot(*rr)) / det,
+                ]
+            }
+        })
+        .collect()
+}
+
+/// Achieved continuity along the 4 sides (interior samples): max gap, max
+/// normal angle (G1/G2 sides, fade-weighted) and max curvature mismatch
+/// (G2 sides, relative), per positioned side.
+#[allow(clippy::too_many_arguments)]
+fn measure(
+    grid: &[Vec<Vec3>],
+    uu: &[f64],
+    p: usize,
+    uv: &[f64],
+    q: usize,
+    sides: &[Side],
+    ks: &[usize],
+    free: &[bool],
+    fade1: &[Vec<f64>],
+    fade2: &[Vec<f64>],
+) -> ([SquareFit; 4], f64) {
+    let size = bbox_size(sides);
+    let mut kref = 1.0 / size;
+    for (sd, &k) in sides.iter().zip(ks) {
+        if k >= 2 && sd.has_surface() {
+            if let Some(curv) = &sd.curvature {
+                kref = kref.max(curv.iter().fold(0.0f64, |a, c| a.max(c.abs())));
+            }
+        }
+    }
+    let mut fits = [SquareFit {
+        gap: 0.0,
+        angle_deg: 0.0,
+        curv_rel: 0.0,
+    }; 4];
+    let mut score = 0.0f64;
+    for si in 0..4 {
+        if free[si] {
+            continue;
+        }
+        let sd = &sides[si];
+        let k = ks[si];
+        let n = sd.points.len();
+        if n < 3 {
+            continue;
+        }
+        let mut idxs: Vec<usize> = (0..15)
+            .map(|i| {
+                let f = if i == 0 { 0.0 } else { i as f64 / 14.0 };
+                (1.0 + f * (n as f64 - 3.0)).round() as usize
+            })
+            .collect();
+        idxs.dedup();
+        let mut gap = 0.0f64;
+        let mut ang = 0.0f64;
+        let mut curv = 0.0f64;
+        for &i in &idxs {
+            let t = sd.param[i];
+            let (u, v) = match si {
+                0 => (t, 0.0),
+                1 => (1.0, t),
+                2 => (t, 1.0),
+                _ => (0.0, t),
+            };
+            let (s, su, sv, suu, suv, svv) = eval6(grid, uu, p, uv, q, u, v);
+            gap = gap.max(s.distance(sd.points[i]));
+            if k == 0 || !sd.has_surface() {
+                continue;
+            }
+            let Some(nrm) = su.cross(sv).normalized() else {
+                continue;
+            };
+            let normals = sd.normals.as_ref().unwrap();
+            ang = ang.max(
+                fade1[si][i]
+                    * nrm
+                        .dot(normals[i])
+                        .abs()
+                        .clamp(0.0, 1.0)
+                        .acos()
+                        .to_degrees(),
+            );
+            if k >= 2 {
+                let braw = sd.cross.as_ref().unwrap()[i];
+                let Some(b) = braw.normalized() else { continue };
+                let ac = lstsq2_local(&[su], &[sv], &[b])[0];
+                let (a_, c_) = (ac[0], ac[1]);
+                let kp = (a_ * a_ * suu.dot(nrm)
+                    + 2.0 * a_ * c_ * suv.dot(nrm)
+                    + c_ * c_ * svv.dot(nrm))
+                    * nrm.dot(normals[i]).signum();
+                let kt = sd.curvature.as_ref().unwrap()[i];
+                curv = curv.max(fade2[si][i] * (kp - kt).abs() / kref);
+            }
+        }
+        fits[si] = SquareFit {
+            gap,
+            angle_deg: ang,
+            curv_rel: curv,
+        };
+    }
+    let trim_side = sides
+        .iter()
+        .zip(ks)
+        .any(|(sd, &k)| k > 0 && sd.has_surface());
+    let gap_rel = if trim_side { 1e-3 } else { 1e-4 };
+    for f in &fits {
+        score = score
+            .max(f.gap / (gap_rel * size))
+            .max(f.angle_deg / 0.1)
+            .max(f.curv_rel / 0.10);
+    }
+    (fits, score)
+}
+
+/// One Square through 3 or 4 sampled sides (any order and direction).
+/// `sides_in`/`conts_in` are in the caller's pick order.
+pub fn square_surface(
+    sides_in: &[Side],
+    conts_in: &[SquareCont],
+    opts: &SquareOptions,
+) -> SquareResult<SquareSolution> {
+    if sides_in.len() != 3 && sides_in.len() != 4 {
+        return Err("Square needs 4 boundaries (or 3: one corner collapses to a point)".into());
+    }
+    if !conts_in.is_empty() && conts_in.len() != sides_in.len() {
+        return Err("Square continuity count does not match the picked sides".into());
+    }
+    let conts: Vec<SquareCont> = if conts_in.is_empty() {
+        vec![SquareCont::G0; sides_in.len()]
+    } else {
+        conts_in.to_vec()
+    };
+    let weights_in: Vec<f64> = if opts.weights.is_empty() {
+        vec![1.0; sides_in.len()]
+    } else if opts.weights.len() == sides_in.len() {
+        opts.weights.clone()
+    } else {
+        return Err("Square weights count does not match the picked sides".into());
+    };
+
+    // Raw 4 sides + per-raw conts/weights/input-index (MAX = collapsed).
+    let (raw, raw_conts, raw_weights, raw_input): (
+        Vec<Side>,
+        Vec<SquareCont>,
+        Vec<f64>,
+        Vec<usize>,
+    ) = if sides_in.len() == 3 {
+        let (order3, _) = crate::xnurbs::chain(sides_in);
+        let mut raw: Vec<Side> = order3
+            .iter()
+            .map(|&(i, rev)| {
+                if rev {
+                    sides_in[i].reversed()
+                } else {
+                    sides_in[i].clone()
+                }
+            })
+            .collect();
+        let pt = raw[0].points[0];
+        let m = raw[0].points.len();
+        raw.push(Side::curve(vec![pt; m])?);
+        let mut rc: Vec<SquareCont> = order3.iter().map(|&(i, _)| conts[i]).collect();
+        rc.push(SquareCont::G0);
+        let mut rw: Vec<f64> = order3.iter().map(|&(i, _)| weights_in[i]).collect();
+        rw.push(1.0);
+        let mut ri: Vec<usize> = order3.iter().map(|&(i, _)| i).collect();
+        ri.push(usize::MAX);
+        (raw, rc, rw, ri)
+    } else {
+        (
+            sides_in.to_vec(),
+            conts.clone(),
+            weights_in.clone(),
+            vec![0, 1, 2, 3],
+        )
+    };
+
+    let (sides, pidx, prev) = order_sides(&raw);
+    let pconts: Vec<SquareCont> = pidx.iter().map(|&i| raw_conts[i]).collect();
+    let pweights: Vec<f64> = pidx.iter().map(|&i| raw_weights[i]).collect();
+    let porder: [usize; 4] = [
+        raw_input[pidx[0]],
+        raw_input[pidx[1]],
+        raw_input[pidx[2]],
+        raw_input[pidx[3]],
+    ];
+    let free: Vec<bool> = pconts.iter().map(|c| *c == SquareCont::Free).collect();
+    let ks: Vec<usize> = pconts
+        .iter()
+        .zip(&sides)
+        .map(|(c, sd)| if sd.has_surface() { c.order() } else { 0 })
+        .collect();
+    let size = bbox_size(&sides);
+    let (fade1, fade2) = corner_fades(&sides, &ks, &free);
+
+    let (kb, kr, kt, kl) = (ks[0], ks[1], ks[2], ks[3]);
+    let du_auto = (1 + kl + kr).max(3);
+    let dv_auto = (1 + kb + kt).max(3);
+    let (p, q) = match (opts.degree_u, opts.degree_v) {
+        (None, None) => {
+            let d = du_auto.max(dv_auto);
+            (d, d)
+        }
+        (Some(a), None) => (a, dv_auto),
+        (None, Some(b)) => (du_auto, b),
+        (Some(a), Some(b)) => (a, b),
+    };
+    if p == 0 || q == 0 {
+        return Err("Square degree must be at least 1".into());
+    }
+
+    // Tangential corner second derivatives per side (adjacent boundaries).
+    let t2s: [Option<(Vec3, Vec3)>; 4] = [
+        if kb >= 2 && sides[0].has_surface() {
+            Some((end_deriv2(&sides[3], false), end_deriv2(&sides[1], false)))
+        } else {
+            None
+        },
+        if kr >= 2 && sides[1].has_surface() {
+            Some((end_deriv2(&sides[0], true), end_deriv2(&sides[2], true)))
+        } else {
+            None
+        },
+        if kt >= 2 && sides[2].has_surface() {
+            Some((end_deriv2(&sides[3], true), end_deriv2(&sides[1], true)))
+        } else {
+            None
+        },
+        if kl >= 2 && sides[3].has_surface() {
+            Some((end_deriv2(&sides[0], false), end_deriv2(&sides[2], false)))
+        } else {
+            None
+        },
+    ];
+    // Soft-preference cross scales (corner-exact linear).
+    let lv = mean_side_gap(&sides[0], &sides[2]);
+    let lu = mean_side_gap(&sides[3], &sides[1]);
+    let prefs: [[f64; 2]; 4] = [
+        scales(
+            &sides[0],
+            end_deriv(&sides[3], false),
+            end_deriv(&sides[1], false),
+            lv,
+        )
+        .1,
+        scales(
+            &sides[1],
+            -end_deriv(&sides[0], true),
+            -end_deriv(&sides[2], true),
+            lu,
+        )
+        .1,
+        scales(
+            &sides[2],
+            -end_deriv(&sides[3], true),
+            -end_deriv(&sides[1], true),
+            lv,
+        )
+        .1,
+        scales(
+            &sides[3],
+            end_deriv(&sides[0], false),
+            end_deriv(&sides[2], false),
+            lu,
+        )
+        .1,
+    ];
+
+    struct Built {
+        grid: Vec<Vec<Vec3>>,
+        uu: Vec<f64>,
+        uv: Vec<f64>,
+        spans: (usize, usize),
+        fits: [SquareFit; 4],
+        score: f64,
+        folds: usize,
+    }
+    let build_one = |spans_u: usize, spans_v: usize| -> SquareResult<Built> {
+        let nu = p + spans_u;
+        let nv = q + spans_v;
+        let uu = uniform_clamped_knots(p, spans_u);
+        let uv = uniform_clamped_knots(q, spans_v);
+        let x0 = build_x0(&sides, &ks, &pweights, &uu, p, &uv, q, &t2s)?;
+        let grid = ls_solve(
+            &x0, &sides, &ks, &free, &pweights, &prefs, &fade1, &fade2, &uu, p, &uv, q, size,
+        )?;
+        let folds = net_folds(&grid);
+        let (fits, mut score) = measure(&grid, &uu, p, &uv, q, &sides, &ks, &free, &fade1, &fade2);
+        if folds > 0 {
+            score += 100.0 * folds as f64;
+        }
+        let _ = (nu, nv);
+        Ok(Built {
+            grid,
+            uu,
+            uv,
+            spans: (spans_u, spans_v),
+            fits,
+            score,
+            folds,
+        })
+    };
+
+    let best: Built = if opts.spans_u > 0 && opts.spans_v > 0 {
+        build_one(opts.spans_u, opts.spans_v)?
+    } else {
+        let mut best: Option<Built> = None;
+        for s in 1..=6usize {
+            let su = if opts.spans_u > 0 { opts.spans_u } else { s };
+            let sv = if opts.spans_v > 0 { opts.spans_v } else { s };
+            let cand = match build_one(su, sv) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            let done = cand.score <= 1.0;
+            match &best {
+                None => best = Some(cand),
+                Some(b) if cand.score < b.score => best = Some(cand),
+                _ => {}
+            }
+            if done {
+                break;
+            }
+        }
+        match best {
+            Some(b) => b,
+            None => {
+                return Err(format!(
+                    "degree {p} x {q}: too few CVs for the chosen continuity"
+                ))
+            }
+        }
+    };
+
+    Ok(SquareSolution {
+        cvs: best.grid,
+        knots_u: best.uu,
+        knots_v: best.uv,
+        degree: (p, q),
+        spans: best.spans,
+        order: porder,
+        reversed: [prev[0], prev[1], prev[2], prev[3]],
+        fits: best.fits,
+        score: best.score,
+        folds: best.folds,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(a: [f64; 3], b: [f64; 3], n: usize) -> Vec<Vec3> {
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / (n - 1) as f64;
+                Vec3::new(
+                    a[0] + (b[0] - a[0]) * t,
+                    a[1] + (b[1] - a[1]) * t,
+                    a[2] + (b[2] - a[2]) * t,
+                )
+            })
+            .collect()
+    }
+
+    fn square_sides(with_surface: bool) -> Vec<Side> {
+        let c = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        let nrm = Vec3::new(0.0, 0.0, 1.0);
+        (0..4)
+            .map(|i| {
+                let pts = line(c[i], c[(i + 1) % 4], 17);
+                if with_surface {
+                    let t = (pts[1] - pts[0]).normalized().unwrap();
+                    let b = t.cross(nrm);
+                    let m = pts.len();
+                    Side::surface(pts, vec![nrm; m], vec![b; m], vec![0.0; m]).unwrap()
+                } else {
+                    Side::curve(pts).unwrap()
+                }
+            })
+            .collect()
+    }
+
+    fn eval_pt(sol: &SquareSolution, u: f64, v: f64) -> Vec3 {
+        eval6(
+            &sol.cvs,
+            &sol.knots_u,
+            sol.degree.0,
+            &sol.knots_v,
+            sol.degree.1,
+            u,
+            v,
+        )
+        .0
+    }
+
+    #[test]
+    fn square_g0_is_the_plane() {
+        let sides = square_sides(false);
+        let sol = square_surface(&sides, &[SquareCont::G0; 4], &SquareOptions::default()).unwrap();
+        for (si, f) in sol.fits.iter().enumerate() {
+            assert!(f.gap < 1e-6, "side {si} gap {}", f.gap);
+        }
+        let mid = eval_pt(&sol, 0.5, 0.5);
+        assert!(mid.z.abs() < 1e-6, "centre {mid:?}");
+        assert_eq!(sol.folds, 0);
+    }
+
+    #[test]
+    fn square_g1_coplanar_neighbours() {
+        let sides = square_sides(true);
+        let sol = square_surface(&sides, &[SquareCont::G1; 4], &SquareOptions::default()).unwrap();
+        for (si, f) in sol.fits.iter().enumerate() {
+            assert!(f.gap < 1e-4, "side {si} gap {}", f.gap);
+            assert!(f.angle_deg < 0.1, "side {si} angle {}", f.angle_deg);
+        }
+    }
+
+    /// Paraboloid neighbours (see xnurbs tests): a degree-2 polynomial the
+    /// net can follow to G2.
+    fn paraboloid_sides() -> Vec<Side> {
+        let surf = |x: f64, y: f64| Vec3::new(x, y, (x * x + y * y) / 20.0);
+        let su = |x: f64, y: f64| Vec3::new(1.0, 0.0, x / 10.0);
+        let sv = |x: f64, y: f64| Vec3::new(0.0, 1.0, y / 10.0);
+        let triples: [([f64; 2], [f64; 2], [f64; 2]); 4] = [
+            ([0.0, 0.0], [10.0, 0.0], [0.0, 1.0]),
+            ([10.0, 0.0], [10.0, 10.0], [-1.0, 0.0]),
+            ([10.0, 10.0], [0.0, 10.0], [0.0, -1.0]),
+            ([0.0, 10.0], [0.0, 0.0], [1.0, 0.0]),
+        ];
+        triples
+            .iter()
+            .map(|(a, b, d)| {
+                let n = 17;
+                let mut pts = Vec::new();
+                let mut normals = Vec::new();
+                let mut cross = Vec::new();
+                let mut curv = Vec::new();
+                for i in 0..n {
+                    let t = i as f64 / (n - 1) as f64;
+                    let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                    pts.push(surf(x, y));
+                    let nn = su(x, y).cross(sv(x, y)).normalized().unwrap();
+                    normals.push(nn);
+                    let bdir = (su(x, y) * d[0] + sv(x, y) * d[1]).normalized().unwrap();
+                    cross.push(bdir);
+                    let (e, f, g) = (
+                        su(x, y).dot(su(x, y)),
+                        su(x, y).dot(sv(x, y)),
+                        sv(x, y).dot(sv(x, y)),
+                    );
+                    let (pp, qq) = (bdir.dot(su(x, y)), bdir.dot(sv(x, y)));
+                    let det = e * g - f * f;
+                    let (ca, cb) = ((pp * g - qq * f) / det, (qq * e - pp * f) / det);
+                    curv.push(0.1 * nn.z * (ca * ca + cb * cb));
+                }
+                Side::surface(pts, normals, cross, curv).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn square_g2_holds_to_a_paraboloid_neighbour() {
+        let sides = paraboloid_sides();
+        let sol = square_surface(&sides, &[SquareCont::G2; 4], &SquareOptions::default()).unwrap();
+        for (si, f) in sol.fits.iter().enumerate() {
+            assert!(f.gap < 1e-3, "side {si} gap {}", f.gap);
+            assert!(f.angle_deg < 0.1, "side {si} angle {}", f.angle_deg);
+            assert!(f.curv_rel < 0.1, "side {si} curv_rel {}", f.curv_rel);
+        }
+        let mid = eval_pt(&sol, 0.5, 0.5);
+        let expect = (mid.x * mid.x + mid.y * mid.y) / 20.0;
+        assert!((mid.z - expect).abs() < 0.05, "mid {mid:?}");
+    }
+
+    #[test]
+    fn square_shuffled_picks_order() {
+        let mut sides = square_sides(false);
+        sides = vec![
+            sides.remove(2),
+            sides.remove(0),
+            sides.remove(1),
+            sides.remove(0),
+        ];
+        let sol = square_surface(&sides, &[SquareCont::G0; 4], &SquareOptions::default()).unwrap();
+        for f in &sol.fits {
+            assert!(f.gap < 1e-4, "gap {}", f.gap);
+        }
+    }
+
+    #[test]
+    fn square_three_sided_collapses_a_corner() {
+        let tri = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let sides: Vec<Side> = (0..3)
+            .map(|i| Side::curve(line(tri[i], tri[(i + 1) % 3], 17)).unwrap())
+            .collect();
+        let sol = square_surface(&sides, &[SquareCont::G0; 3], &SquareOptions::default()).unwrap();
+        // The collapsed side's two corners are the same apex point.
+        let bl = eval_pt(&sol, 0.0, 0.0);
+        let tl = eval_pt(&sol, 0.0, 1.0);
+        assert!(bl.distance(tl) < 1e-6, "collapsed corners {bl:?} {tl:?}");
+    }
+
+    #[test]
+    fn square_free_side_carries_no_condition() {
+        let sides = square_sides(true);
+        let conts = [
+            SquareCont::G2,
+            SquareCont::G2,
+            SquareCont::Free,
+            SquareCont::G2,
+        ];
+        let sol = square_surface(&sides, &conts, &SquareOptions::default()).unwrap();
+        // Top is free: its fit entry stays zeroed (skipped by measure).
+        let top = sol.fits[2];
+        assert_eq!(top.gap, 0.0);
+        assert_eq!(top.angle_deg, 0.0);
+    }
+}

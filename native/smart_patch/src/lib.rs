@@ -14,4 +14,5 @@ pub mod refine;
 pub mod render;
 pub mod solver;
 pub mod spec;
+pub mod square;
 pub mod xnurbs;
