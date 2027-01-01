@@ -11,6 +11,20 @@
 //! * `Font` -- `UbuntuLight`, built in, or the path of a .ttf, .otf or .woff2 file.
 //! * `Height` -- the height of a capital letter.
 //!
+//! * `Rotation` -- degrees about the start point, counterclockwise in the CPlane.
+//! * `Horizontal` (Left/Center/Right) and `Vertical` (Bottom/Middle/Top) -- MEASURED
+//!   "Text alignment": where the start point is on the text. OURS: the option names; the
+//!   width is the line's advance (its text box), Bottom is the baseline, Top the capital
+//!   height.
+//! * `GroupOutput` -- MEASURED "The output geometry of the entire text string is treated as
+//!   a single group"; `GroupGlyphOutput` (MEASURED, -TextObject) groups the parts of each
+//!   character made of more than one part.
+//! * MEASURED "The text string, font, height, italic, and bold settings will be added to
+//!   the output objects' attribute user text": keys `Text`, `Font`, `Height`, `Italic`,
+//!   `Bold` (OURS: the key names).
+//! * `Bold` / `Italic`: `No`; `Yes` says "not implemented yet" (a bold or italic face is
+//!   its own font file: choose it with `Font`).
+//!
 //! OURS: the wording and the first values; fonts are not looked up by the names installed on
 //! the system. Font outlines are always closed, so `AllowOpenCurves=Yes` (single-stroke
 //! fonts) says "not implemented yet", as do overlapping outlines and variable fonts.
@@ -46,6 +60,25 @@ pub(super) struct Session {
     height: f64,
     output: Output,
     thickness: f64,
+    /// Degrees.
+    rotation: f64,
+    /// 0 Left, 1 Center, 2 Right.
+    horizontal: usize,
+    /// 0 Bottom, 1 Middle, 2 Top.
+    vertical: usize,
+    group: bool,
+    group_glyphs: bool,
+}
+
+const HORIZONTAL: [&str; 3] = ["Left", "Center", "Right"];
+const VERTICAL: [&str; 3] = ["Bottom", "Middle", "Top"];
+
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "Yes"
+    } else {
+        "No"
+    }
 }
 
 impl Default for Session {
@@ -57,6 +90,11 @@ impl Default for Session {
             height: 1.0,
             output: Output::Curves,
             thickness: 1.0,
+            rotation: 0.0,
+            horizontal: 0,
+            vertical: 0,
+            group: false,
+            group_glyphs: false,
         }
     }
 }
@@ -88,6 +126,13 @@ impl Session {
             format!("Height={}", py_format_g(self.height)),
             format!("Output={}", output.expect("every output is listed").0),
             format!("Thickness={}", py_format_g(self.thickness)),
+            format!("Rotation={}", py_format_g(self.rotation)),
+            format!("Horizontal={}", HORIZONTAL[self.horizontal]),
+            format!("Vertical={}", VERTICAL[self.vertical]),
+            format!("GroupOutput={}", yes_no(self.group)),
+            format!("GroupGlyphOutput={}", yes_no(self.group_glyphs)),
+            "Bold=No".into(),
+            "Italic=No".into(),
             "AllowOpenCurves=No".into(),
         ]
     }
@@ -138,6 +183,40 @@ impl Session {
                 self.output = known
                     .ok_or_else(|| format!("Output={v} is not implemented yet"))?
                     .1;
+            }
+            ("Rotation", v) => {
+                self.rotation = v
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .ok_or("Rotation: type Rotation=<degrees>")?
+            }
+            ("Horizontal" | "Vertical", v) => {
+                let (names, at) = match opt {
+                    "Horizontal" => (HORIZONTAL, &mut self.horizontal),
+                    _ => (VERTICAL, &mut self.vertical),
+                };
+                *at = match v {
+                    None => (*at + 1) % 3,
+                    Some(v) => names
+                        .iter()
+                        .position(|n| n.eq_ignore_ascii_case(v))
+                        .ok_or_else(|| format!("{opt}: type {opt}={}", names.join("|")))?,
+                };
+            }
+            ("GroupOutput" | "GroupGlyphOutput", v) => {
+                let at = match opt {
+                    "GroupOutput" => &mut self.group,
+                    _ => &mut self.group_glyphs,
+                };
+                *at = yes(v.map(String::from), *at)
+                    .ok_or_else(|| format!("{opt}: type {opt}=Yes|No"))?;
+            }
+            ("Bold" | "Italic", Some(v)) if yes(Some(v.into()), false) == Some(false) => {}
+            ("Bold" | "Italic", _) => {
+                return Err(format!(
+                    "{opt}=Yes is not implemented yet; choose a {} font file with Font",
+                    opt.to_lowercase()
+                ));
             }
             ("AllowOpenCurves", Some(v)) if yes(Some(v.into()), false) == Some(false) => {}
             ("AllowOpenCurves", _) => {
@@ -261,12 +340,14 @@ struct Place {
     frame: [P3; 4],
     height: f64,
     cap: f64,
+    /// The font point that lands on the start point (the alignment).
+    shift: P2,
 }
 
 impl Place {
     fn at(&self, p: P2) -> P3 {
         let [o, x, y, _] = self.frame;
-        let [u, v] = p.map(|c| c * self.height / self.cap);
+        let [u, v] = [0, 1].map(|k| (p[k] - self.shift[k]) * self.height / self.cap);
         std::array::from_fn(|i| o[i] + x[i] * u + y[i] * v)
     }
 
@@ -320,29 +401,43 @@ impl Place {
     }
 }
 
-/// What a run makes.
-enum Built {
-    Curves(Vec<(Made, Option<hd::Id>)>),
-    Solids(Vec<Geometry>),
+/// One object a run makes: an exact curve or an exact surface or solid, with the index of
+/// its glyph.
+enum Part {
+    Curve(Made),
+    Solid(Geometry),
 }
 
-fn build(s: &Session, frame: [P3; 4]) -> Result<Built, String> {
+fn build(s: &Session, frame: [P3; 4]) -> Result<Vec<(Part, usize)>, String> {
     let text = Session::read(s.font.as_deref(), s.text.as_deref().unwrap_or_default())?;
     if text.glyphs.is_empty() {
         return Err("the text has nothing to draw".into());
     }
+    // Rotation turns the CPlane's x and y about its z: a rigid motion, exact.
+    let (sin, cos) = s.rotation.to_radians().sin_cos();
+    let [o, x, y, z] = frame;
+    let frame = [
+        o,
+        std::array::from_fn(|i| cos * x[i] + sin * y[i]),
+        std::array::from_fn(|i| -sin * x[i] + cos * y[i]),
+        z,
+    ];
     let place = Place {
         frame,
         height: s.height,
         cap: text.cap_height,
+        shift: [
+            text.width * s.horizontal as f64 / 2.0,
+            text.cap_height * s.vertical as f64 / 2.0,
+        ],
     };
-    let (mut curves, mut solids) = (Vec::new(), Vec::new());
-    for g in &text.glyphs {
+    let mut made = Vec::new();
+    for (gi, g) in text.glyphs.iter().enumerate() {
         let parts = regions(&g.contours).map_err(|e| format!("\"{}\": {e}", g.text))?;
         for (outer, holes) in parts {
             if s.output == Output::Curves {
                 for k in std::iter::once(outer).chain(holes) {
-                    curves.push((joined(&place.pieces(&g.contours[k]))?, None));
+                    made.push((Part::Curve(joined(&place.pieces(&g.contours[k]))?), gi));
                 }
                 continue;
             }
@@ -353,13 +448,28 @@ fn build(s: &Session, frame: [P3; 4]) -> Result<Built, String> {
                 let dir = frame[3].map(|c| c * s.thickness);
                 json!({"kind": "prism", "a": face, "dir": dir, "both": false, "solid": true})
             };
-            solids.push(crate::app::exact_solid(NAME, recipe)?);
+            made.push((Part::Solid(crate::app::exact_solid(NAME, recipe)?), gi));
         }
     }
-    Ok(match s.output {
-        Output::Curves => Built::Curves(curves),
-        _ => Built::Solids(solids),
-    })
+    Ok(made)
+}
+
+/// MEASURED: the text string, font, height, italic and bold go to every output object's
+/// attribute user text. OURS: the key names and the number format.
+fn user_text(s: &Session) -> Vec<(String, String)> {
+    let font = s
+        .font
+        .as_deref()
+        .map_or(BUILT_IN.to_string(), |p| p.display().to_string());
+    [
+        ("Text", s.text.clone().unwrap_or_default()),
+        ("Font", font),
+        ("Height", py_format_g(s.height)),
+        ("Italic", "No".into()),
+        ("Bold", "No".into()),
+    ]
+    .map(|(k, v)| (k.to_string(), v))
+    .into()
 }
 
 impl App {
@@ -404,24 +514,14 @@ impl App {
     pub(super) fn text_object_point(&mut self, q: P3) -> Changed {
         let s = self.crv_tool.as_ref().expect("running").text_object.clone();
         let [_, x, y, z] = self.scene.camera().cplane;
-        let done = build(&s, [q, x, y, z]).and_then(|b| match b {
-            Built::Curves(c) => {
-                let n = c.len();
-                self.commit_exact_layered(NAME, &[], c)
-                    .map(|_| (n, "curve"))
-            }
-            Built::Solids(g) => {
-                let n = g.len();
-                let kind = if s.output == Output::Solids {
-                    "solid"
-                } else {
-                    "surface"
-                };
-                self.add_named(NAME, g, vec![None; n]).map(|_| (n, kind))
-            }
-        });
+        let done = build(&s, [q, x, y, z]).and_then(|made| self.text_object_commit(&s, made));
         match done {
-            Ok((n, kind)) => {
+            Ok(n) => {
+                let kind = match s.output {
+                    Output::Curves => "curve",
+                    Output::Surfaces => "surface",
+                    Output::Solids => "solid",
+                };
                 let many = if n == 1 { "" } else { "s" };
                 self.curve_tool_end(format!("{NAME}: added {n} {kind}{many}"), true)
             }
@@ -434,6 +534,90 @@ impl App {
                 false,
             ),
         }
+    }
+
+    /// The objects with their user text and groups, added as ONE Undo step.
+    fn text_object_commit(
+        &mut self,
+        s: &Session,
+        made: Vec<(Part, usize)>,
+    ) -> Result<usize, String> {
+        let names: Vec<Option<String>> = (made.iter())
+            .map(|(p, _)| matches!(p, Part::Solid(_)).then(|| self.history.next_name(NAME)))
+            .collect();
+        let a = (self.history.authority.as_mut())
+            .ok_or("no document: edits need the native document")?;
+        let layer = a.layer()?;
+        let text = user_text(s);
+        // Group indices per object: the whole string, and each glyph of several parts.
+        let mut wanted: Vec<Vec<usize>> = vec![Vec::new(); made.len()];
+        let mut count = 0;
+        if s.group && !made.is_empty() {
+            wanted.iter_mut().for_each(|w| w.push(0));
+            count = 1;
+        }
+        if s.group_glyphs {
+            let mut k = 0;
+            while k < made.len() {
+                let g = made[k].1;
+                let end = (k..made.len())
+                    .find(|&j| made[j].1 != g)
+                    .unwrap_or(made.len());
+                if end - k > 1 {
+                    (k..end).for_each(|j| wanted[j].push(count));
+                    count += 1;
+                }
+                k = end;
+            }
+        }
+        let mut objects = Vec::new();
+        for ((part, _), name) in made.into_iter().zip(names) {
+            let mut o = match part {
+                Part::Curve(m) => {
+                    (a.doc.new_object(m.parts().1, layer)).map_err(|e| e.message().to_string())?
+                }
+                Part::Solid(Geometry::Solid(src)) => a.master_object(&src, layer)?,
+                Part::Solid(g) => return Err(format!("not an exact solid: {g:?}")),
+            };
+            if let Some(n) = name {
+                o.attributes.name = n;
+            }
+            o.attributes.user_strings.extend(text.iter().cloned());
+            objects.push(o);
+        }
+        let mut taken: Vec<String> = (a.doc.groups().iter())
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let group_names: Vec<String> = (0..count)
+            .map(|_| {
+                let n = (1..)
+                    .map(|n| format!("Group{n:02}"))
+                    .find(|n| !taken.contains(&n.to_lowercase()))
+                    .expect("unbounded");
+                taken.push(n.to_lowercase());
+                n
+            })
+            .collect();
+        let n = objects.len();
+        let mut tx = a.doc.begin(NAME);
+        let done = (|| {
+            let ids = (group_names.iter())
+                .map(|g| tx.add_group(g))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (mut o, w) in objects.into_iter().zip(wanted) {
+                o.attributes.groups.extend(w.into_iter().map(|k| ids[k]));
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(n)
     }
 }
 
@@ -503,7 +687,8 @@ mod tests {
         assert_eq!(
             a.prompt(),
             "Start point ( Font=UbuntuLight  Height=10  Output=Curves  Thickness=1  \
-             AllowOpenCurves=No ):"
+             Rotation=0  Horizontal=Left  Vertical=Bottom  GroupOutput=No  \
+             GroupGlyphOutput=No  Bold=No  Italic=No  AllowOpenCurves=No ):"
         );
         typed(&mut a, "3,4,5\n");
         assert!(said(&a, "TextObject: added 1 curve"));
@@ -521,6 +706,128 @@ mod tests {
         assert_eq!(undos(&a), before + 1);
         typed(&mut a, "Undo\n");
         assert!(a.scene.doc.objects.is_empty());
+    }
+
+    fn attrs(a: &App) -> Vec<hd::Attributes> {
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        d.objects().map(|o| o.attributes.clone()).collect()
+    }
+
+    /// MEASURED: the text, font, height, italic and bold are the outputs' user text.
+    #[test]
+    fn the_outputs_carry_the_text_as_user_text() {
+        let mut a = app();
+        typed(&mut a, "TextObject\no\nHeight=2.5\n0,0,0\n");
+        let all = attrs(&a);
+        assert_eq!(all.len(), 2);
+        for at in &all {
+            let get = |k: &str| {
+                at.user_strings
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.as_str())
+            };
+            assert_eq!(
+                [
+                    get("Text"),
+                    get("Font"),
+                    get("Height"),
+                    get("Italic"),
+                    get("Bold")
+                ],
+                [
+                    Some("o"),
+                    Some("UbuntuLight"),
+                    Some("2.5"),
+                    Some("No"),
+                    Some("No")
+                ]
+            );
+        }
+    }
+
+    /// Rotation turns the text about the start point; the alignment moves that point on it.
+    #[test]
+    fn rotation_and_alignment_place_the_text() {
+        let b = |line: &str| {
+            let mut a = app();
+            typed(&mut a, &format!("TextObject\nI\nHeight=10\n{line}0,0,0\n"));
+            crate::geom::bounds(&a.scene.doc.objects[0].geometry).unwrap()
+        };
+        let (lo, hi) = b("");
+        assert!(lo[0] > 0.0 && lo[1].abs() < 1e-9 && (hi[1] - 10.0).abs() < 1e-9);
+        let (r0, r1) = b("Rotation=90\n");
+        assert!(
+            (r0[0] + 10.0).abs() < 1e-9 && r1[0].abs() < 1e-9,
+            "{r0:?} {r1:?}"
+        );
+        assert!((r0[1] - lo[0]).abs() < 1e-9 && (r1[1] - hi[0]).abs() < 1e-9);
+        let (t0, t1) = b("Vertical=Top\nHorizontal=Right\n");
+        assert!(
+            (t1[1]).abs() < 1e-9 && (t0[1] + 10.0).abs() < 1e-9,
+            "{t0:?} {t1:?}"
+        );
+        assert!(t1[0] < 0.0 && t1[0] > -10.0, "{t1:?}");
+        let (c0, c1) = b("Horizontal=Center\nVertical=Middle\n");
+        assert!(
+            c0[0] < 0.0 && c1[0] > 0.0 && (c0[1] + 5.0).abs() < 1e-9,
+            "{c0:?} {c1:?}"
+        );
+        assert!(
+            ((c1[0] - c0[0]) - (hi[0] - lo[0])).abs() < 1e-9,
+            "same size"
+        );
+    }
+
+    /// MEASURED GroupOutput: the whole string is one group; GroupGlyphOutput: each
+    /// character of several parts is a group of its own. One Undo step.
+    #[test]
+    fn group_output_and_group_glyph_output() {
+        let mut a = app();
+        let before = undos(&a);
+        typed(
+            &mut a,
+            "TextObject\ni8\nGroupOutput=Yes\nGroupGlyphOutput\n0,0,0\n",
+        );
+        assert_eq!(undos(&a), before + 1);
+        let all = attrs(&a);
+        assert_eq!(all.len(), 2 + 3);
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(d.groups().len(), 3);
+        let whole = all[0].groups[0];
+        assert!(all
+            .iter()
+            .all(|o| o.groups[0] == whole && o.groups.len() == 2));
+        assert_eq!(all[0].groups[1], all[1].groups[1]);
+        assert_ne!(all[1].groups[1], all[2].groups[1]);
+        assert!(all[2..].iter().all(|o| o.groups[1] == all[2].groups[1]));
+        typed(&mut a, "Undo\n");
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert!(d
+            .groups()
+            .iter()
+            .all(|g| d.objects().all(|o| !o.attributes.groups.contains(&g.id))));
+        assert_eq!(d.objects().count(), 0);
+        // No grouping by default.
+        typed(&mut a, "TextObject\ni\n0,0,0\n");
+        assert!(attrs(&a).iter().all(|o| o.groups.is_empty()));
+    }
+
+    #[test]
+    fn bold_and_italic_yes_are_refused_by_name() {
+        let mut a = app();
+        typed(&mut a, "TextObject\nI\nBold=No\nItalic=No\n");
+        for (line, says) in [
+            ("Bold=Yes", "Bold=Yes is not implemented yet"),
+            ("Italic", "Italic=Yes is not implemented yet"),
+            ("Rotation=x", "type Rotation=<degrees>"),
+            ("Horizontal=Up", "type Horizontal=Left|Center|Right"),
+            ("GroupOutput=Maybe", "type GroupOutput=Yes|No"),
+        ] {
+            typed(&mut a, &format!("{line}\n"));
+            assert!(said(&a, says), "{line}: {:?}", a.hud.cmd.transcript());
+        }
+        assert!(a.prompt().contains("Bold=No  Italic=No"), "{}", a.prompt());
     }
 
     /// Every curve is the font's own: the degree 2 poles are the font's points, scaled.

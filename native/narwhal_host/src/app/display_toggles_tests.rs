@@ -98,6 +98,52 @@ fn print_display_widens_a_1mm_curve_and_off_restores_it() {
     assert_eq!(style(&a, owner).half_width_px, 0.0);
 }
 
+/// MEASURED help options: Scale (Thickness still accepted), Color=Print|Display,
+/// Viewport=Model|Layout, Scope=Document|Global, DetailBorder. What this app cannot do is
+/// refused by name and changes nothing.
+#[test]
+fn print_display_scale_color_viewport_scope() {
+    let (mut a, id, owner) = dashed_line();
+    let auth = a.history.authority.as_mut().unwrap();
+    auth.set_object_print_width(&[id], hd::SOURCE_OBJECT, 1.0)
+        .unwrap();
+    a.sync();
+    typed(&mut a, "PrintDisplay State=On Scale=1\n");
+    let w = style(&a, owner).half_width_px as f64;
+    assert!(w > 0.0, "{}", last(&a));
+    assert_eq!(last(&a), "Print display on (Scale=1)");
+    typed(
+        &mut a,
+        "PrintDisplay State=On Scale=3 Color=Display Viewport=Model Scope=Document\n",
+    );
+    let w3 = style(&a, owner).half_width_px as f64;
+    assert!((w3 - 3.0 * w).abs() < 1e-3, "{w3}: {}", last(&a));
+    typed(&mut a, "PrintDisplay State=On Thickness=2\n");
+    assert!((style(&a, owner).half_width_px as f64 - 2.0 * w).abs() < 1e-3);
+    for (bad, says) in [
+        ("Color=Print", "Color=Print is not implemented yet"),
+        ("Viewport=Layout", "Viewport=Layout is not implemented yet"),
+        ("Scope=Global", "Scope=Global is not implemented yet"),
+        (
+            "DetailBorder=AlwaysVisible",
+            "DetailBorder option is not implemented yet",
+        ),
+        ("Color=Red", "Color must be Print or Display"),
+        ("Scale=x", "Scale must be a number"),
+    ] {
+        typed(&mut a, &format!("PrintDisplay State=Off Scale=5 {bad}\n"));
+        assert!(
+            last(&a).contains(says) && last(&a).contains("nothing changed"),
+            "{bad}: {}",
+            last(&a)
+        );
+        assert!(
+            (style(&a, owner).half_width_px as f64 - 2.0 * w).abs() < 1e-3,
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn display_toggles_record_no_undo_and_undo_keeps_them() {
     let (mut a, _, owner) = dashed_line();

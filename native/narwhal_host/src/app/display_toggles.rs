@@ -132,19 +132,47 @@ impl App {
                 let (k, v) = w.split_once('=').unwrap_or(("State", w));
                 if k.eq_ignore_ascii_case("State") {
                     on = state(v, t.print_widths)?;
-                } else if k.eq_ignore_ascii_case("Thickness") {
+                } else if k.eq_ignore_ascii_case("Scale") || k.eq_ignore_ascii_case("Thickness") {
+                    // MEASURED help: "Scale (Model viewports only) ... increases or
+                    // decreases the thickness with a factor". `Thickness` (this app's
+                    // earlier name) is still accepted.
                     let x: f64 = v
                         .parse()
-                        .map_err(|_| format!("Thickness must be a number, not \"{v}\""))?;
+                        .map_err(|_| format!("Scale must be a number, not \"{v}\""))?;
                     if !(x.is_finite() && x > 0.0) {
-                        return Err("Thickness must be above 0".into());
+                        return Err("Scale must be above 0".into());
                     }
                     t.print_thickness = x;
                 } else if k.eq_ignore_ascii_case("Color") {
-                    return Err("the Color option is not implemented yet".into());
+                    // MEASURED Color=Print|Display: Display is how objects draw now.
+                    match v.to_ascii_lowercase().as_str() {
+                        "display" => {}
+                        "print" => return Err("Color=Print is not implemented yet".into()),
+                        _ => return Err(format!("Color must be Print or Display, not \"{v}\"")),
+                    }
+                } else if k.eq_ignore_ascii_case("Viewport") {
+                    // MEASURED Viewport=Model|Layout: this app has model viewports only.
+                    match v.to_ascii_lowercase().as_str() {
+                        "model" => {}
+                        "layout" => {
+                            return Err("Viewport=Layout is not implemented yet (no layouts)".into())
+                        }
+                        _ => return Err(format!("Viewport must be Model or Layout, not \"{v}\"")),
+                    }
+                } else if k.eq_ignore_ascii_case("Scope") {
+                    // MEASURED Scope=Document|Global: the setting is the document's.
+                    match v.to_ascii_lowercase().as_str() {
+                        "document" => {}
+                        "global" => return Err("Scope=Global is not implemented yet".into()),
+                        _ => return Err(format!("Scope must be Document or Global, not \"{v}\"")),
+                    }
+                } else if k.eq_ignore_ascii_case("DetailBorder") {
+                    return Err(
+                        "the DetailBorder option is not implemented yet (no layouts)".into(),
+                    );
                 } else {
                     return Err(format!(
-                        "unknown option '{w}' (State=On|Off|Toggle, Thickness=<number>)"
+                        "unknown option '{w}' (State=On|Off|Toggle, Color=Display, Scale=<number>, Viewport=Model, Scope=Document)"
                     ));
                 }
             }
@@ -158,7 +186,7 @@ impl App {
             )
         } else {
             format!(
-                "Print display {} (Thickness={})",
+                "Print display {} (Scale={})",
                 if t.print_widths { "on" } else { "off" },
                 t.print_thickness
             )

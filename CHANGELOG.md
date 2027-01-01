@@ -15,6 +15,11 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **RebuildUV:** takes `Type=Normal` (other types say they are not available yet) and `ReTrim=No`, which rebuilds a trimmed surface whole without its trims.
 - **ExtrudeMesh:** `Basis=WCS|UVN` with `Direction=Free|X|Y|Z|V|N` (N moves each vertex along its normal), `SetBasePoint`, and a distance picked in the viewport or typed as a point.
 - **Heightfield:** `Output=Mesh` makes a quad mesh with its vertices at the samples; a surface takes at most 10000 samples and reports its sample count.
+- **LayerBook:** every layer is a page now, counted from 1 from the top of the Layers panel; type a layer number to jump to it (negative numbers count from the last layer), and header layers (names ending in `>`) are skipped. New `Stop` option: quits on the current layer, and the next LayerBook continues from it. `Advanced` is listed but not implemented yet.
+- **TCone:** now runs TruncatedCone, with its prompts and options; the TCone name still works.
+- **TextObject:** the outputs carry the text, font, height, italic and bold as user text. New options `Rotation`, `Horizontal` (Left/Center/Right) and `Vertical` (Bottom/Middle/Top) alignment, `GroupOutput` and `GroupGlyphOutput`. `Bold` and `Italic` are listed; `Yes` is not implemented yet (choose a bold or italic font file with `Font`).
+- **PrintDisplay:** the width factor is now called `Scale` (`Thickness` still works). New options `Color=Display`, `Viewport=Model` and `Scope=Document`; `Color=Print`, `Viewport=Layout`, `Scope=Global` and `DetailBorder` are refused as not implemented yet.
+- **Make2D:** `Layout=ThirdAngle` and `Layout=FirstAngle` make four-view drawings from World Top, Front and Right (or Left), in the US or European layout; the fourth view is the active view when it is a parallel one (a perspective fourth view is not implemented yet).
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).
 - **FitSrf:** `Tolerance=0` now fits at the document tolerance instead of being refused.
 - **RebuildCrvNonUniform:** the tolerance option is now called `RequestedTolerance` (the old name still works when typed).

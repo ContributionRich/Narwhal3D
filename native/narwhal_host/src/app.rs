@@ -6290,6 +6290,13 @@ impl App {
                 return self.run_name(&full);
             }
         }
+        // MEASURED: the help documents TruncatedCone; TCone (#1829) is this app's earlier
+        // name for it, kept as an alias that runs TruncatedCone itself.
+        let bare = first.trim_start_matches(['_', '-', '!']);
+        if bare.eq_ignore_ascii_case("TCone") {
+            let rest = line.trim_start()[first.len()..].to_string();
+            return self.run_name(&format!("TruncatedCone{rest}"));
+        }
         // Today's app prints the command's help line when the command starts.
         let first = first.trim_start_matches(['_', '-', '!']);
         // A host-run name of its own (Options) never borrows a neighbour's line.
@@ -11671,6 +11678,36 @@ pub(crate) mod tests {
 
     pub(super) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    /// TCone runs TruncatedCone (MEASURED: the help documents TruncatedCone), with its
+    /// prompts, options and result, typed with a prefix too.
+    #[test]
+    fn tcone_runs_truncated_cone() {
+        let run = |word: &str| {
+            let mut a = app();
+            typed(&mut a, &format!("{word}\n0,0,0\n3\n0,0,4\n1\n"));
+            let t: Vec<String> = a
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .map(|l| l.replace(word, "TruncatedCone"))
+                .collect();
+            (t, a.scene.doc.objects.len())
+        };
+        let want = run("TruncatedCone");
+        assert!(
+            want.0.iter().any(|l| l.starts_with("TruncatedCone: Draw")),
+            "{want:?}"
+        );
+        for word in ["TCone", "tcone", "_TCone"] {
+            assert_eq!(run(word), want, "{word}");
+        }
+        if cfg!(feature = "exact") {
+            assert_eq!(want.1, 1, "{want:?}");
+            assert_eq!(want.0.last().unwrap(), "Created TruncatedCone1");
+        }
     }
 
     /// RT-05: a default alias runs its host-dispatched command, as typing it does.

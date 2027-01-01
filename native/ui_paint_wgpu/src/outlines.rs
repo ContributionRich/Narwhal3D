@@ -49,6 +49,8 @@ pub struct Glyph {
 pub struct Outlines {
     /// The height of a capital H.
     pub cap_height: f64,
+    /// The advance width of the line (its text box), in font units.
+    pub width: f64,
     pub glyphs: Vec<Glyph>,
 }
 
@@ -164,12 +166,14 @@ pub fn outlines(data: &[u8], text: &str) -> Result<Outlines, String> {
     let Some(run) = runs.next() else {
         return Ok(Outlines {
             cap_height: f64::from(cap_height),
+            width: 0.0,
             glyphs,
         });
     };
     if runs.next().is_some() {
         return Err("text of more than one line is not implemented yet".into());
     }
+    let line_w = run.line_w;
     for g in run.glyphs {
         let chars = run.text.get(g.start..g.end).unwrap_or_default().to_string();
         if g.glyph_id == 0 && !chars.trim().is_empty() {
@@ -193,6 +197,7 @@ pub fn outlines(data: &[u8], text: &str) -> Result<Outlines, String> {
     }
     Ok(Outlines {
         cap_height: f64::from(cap_height),
+        width: f64::from(line_w),
         glyphs,
     })
 }
