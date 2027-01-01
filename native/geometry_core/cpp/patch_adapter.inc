@@ -147,17 +147,23 @@ double patch_edge_angle(const PatchInput& in, const Handle(Geom_Surface)& surfac
 
 // Stack in (pushed by Rust): `curve_count` wires (the input curves), then `surface_count`
 // shapes whose naked edges are inputs, then (has_start) the starting surface on top.
-// flags: bit 0 AdjustTangency (naked edges are G1 constraints), bit 1 AutomaticTrim.
+// flags: bit 0 AdjustTangency (naked edges are G1 constraints), bit 1 AutomaticTrim,
+// bit 2 PreserveEdges (the starting surface's boundary edges are G0 constraints; needs
+// has_start). sample_spacing > 0: each input curve/edge is sampled every sample_spacing
+// along its length, at least 8 points (MEASURED help: "The minimum is eight points per
+// curve"), at most 2000 (OURS cap); <= 0 keeps the OURS default max(30, 4 * spans).
 // report[0..8]: curve deviation, point deviation, edge angle (deg), spans u, spans v,
-// trimmed (0/1), plate G0 error, constraint count.
+// trimmed (0/1), plate G0 error, constraint count, total curve sample points.
 extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     void* const context, const std::size_t curve_count, const std::size_t surface_count,
     const std::uint32_t has_start, const double* const points, const std::size_t point_count,
     const std::uint32_t spans_u, const std::uint32_t spans_v, const std::uint32_t flags,
-    const double tolerance, const double stiffness, double* const report) noexcept {
+    const double tolerance, const double stiffness, const double sample_spacing,
+    double* const report) noexcept {
   if (report == nullptr || (point_count != 0 && points == nullptr) || spans_u < 1 ||
       spans_v < 1 || spans_u > 100 || spans_v > 100 || !(tolerance > 0.0) ||
-      !(stiffness >= 1.0) || !std::isfinite(stiffness)) {
+      !(stiffness >= 1.0) || !std::isfinite(stiffness) || !std::isfinite(sample_spacing) ||
+      ((flags & 4U) != 0 && !has_start)) {
     return kInvalidArgument;
   }
   return surface_guard(context, [&](RecipeReplay& replay) {
@@ -167,12 +173,24 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     }
     const bool tangency = (flags & 1U) != 0;
     const bool trim = (flags & 2U) != 0;
+    const bool preserve = (flags & 4U) != 0;
     Handle(Geom_Surface) start;
+    std::vector<TopoDS_Edge> clamped;
     if (has_start) {
       const TopoDS_Shape s = pop_shape(replay);
       TopExp_Explorer f(s, TopAbs_FACE);
       if (!f.More()) throw SurfaceRefusal{};
       start = BRep_Tool::Surface(TopoDS::Face(f.Current()));
+      if (preserve) {
+        // OURS: "clamps the edges of the starting surface in place" (MEASURED help) as G0
+        // curve constraints on the starting face's outer boundary.
+        const TopoDS_Wire outer = BRepTools::OuterWire(TopoDS::Face(f.Current()));
+        for (TopExp_Explorer e(outer, TopAbs_EDGE); e.More(); e.Next()) {
+          if (!BRep_Tool::Degenerated(TopoDS::Edge(e.Current()))) {
+            clamped.push_back(TopoDS::Edge(e.Current()));
+          }
+        }
+      }
     }
     std::vector<PatchInput> inputs;
     std::vector<TopoDS_Shape> surfaces(replay.stack.end() - static_cast<std::ptrdiff_t>(surface_count),
@@ -201,15 +219,30 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     const int npt = static_cast<int>(std::max<std::uint32_t>(30, 4 * std::max(spans_u, spans_v)));
     GeomPlate_BuildPlateSurface plate(3, npt, 3, 1e-5, tolerance, 0.01, 0.1, false);
     if (!start.IsNull()) plate.LoadInitSurface(start);
+    std::size_t samples = 0;
+    const auto count = [&](const TopoDS_Edge& e) -> int {
+      if (!(sample_spacing > 0.0)) return npt;
+      BRepAdaptor_Curve c(e);
+      const double len = GCPnts_AbscissaPoint::Length(c, 1.0e-9);
+      const double n = std::ceil(len / sample_spacing) + 1.0;
+      return static_cast<int>(std::clamp(n, 8.0, 2000.0));
+    };
+    for (const TopoDS_Edge& e : clamped) {
+      const int n = count(e);
+      samples += static_cast<std::size_t>(n);
+      plate.Add(new GeomPlate_CurveConstraint(new BRepAdaptor_Curve(e), 0, n, tolerance));
+    }
     for (const PatchInput& in : inputs) {
+      const int n = count(in.edge);
+      samples += static_cast<std::size_t>(n);
       if (!in.support.IsNull() && tangency) {
         Handle(BRepAdaptor_Surface) hs = new BRepAdaptor_Surface(in.support);
         Handle(BRepAdaptor_Curve2d) hc = new BRepAdaptor_Curve2d(in.edge, in.support);
         Handle(Adaptor3d_CurveOnSurface) cos = new Adaptor3d_CurveOnSurface(hc, hs);
-        plate.Add(new BRepFill_CurveConstraint(cos, 1, npt, tolerance));
+        plate.Add(new BRepFill_CurveConstraint(cos, 1, n, tolerance));
       } else {
         Handle(BRepAdaptor_Curve) c = new BRepAdaptor_Curve(in.edge);
-        plate.Add(new GeomPlate_CurveConstraint(c, 0, npt, tolerance));
+        plate.Add(new GeomPlate_CurveConstraint(c, 0, n, tolerance));
       }
     }
     for (std::size_t i = 0; i < point_count; ++i) {
@@ -269,6 +302,9 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
       curve_dev = std::max(curve_dev, patch_curve_deviation(in.edge, surface, 4 * npt));
       if (!in.support.IsNull()) edge_angle = std::max(edge_angle, patch_edge_angle(in, surface, 4 * npt));
     }
+    for (const TopoDS_Edge& e : clamped) {
+      curve_dev = std::max(curve_dev, patch_curve_deviation(e, surface, 4 * npt));
+    }
     for (std::size_t i = 0; i < point_count; ++i) {
       GeomAPI_ProjectPointOnSurf proj(gp_Pnt(points[3 * i], points[3 * i + 1], points[3 * i + 2]),
                                       surface);
@@ -318,7 +354,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     report[4] = static_cast<double>(surface->NbVKnots() - 1);
     report[5] = trimmed ? 1.0 : 0.0;
     report[6] = plate.G0Error();
-    report[7] = static_cast<double>(inputs.size() + point_count);
+    report[7] = static_cast<double>(inputs.size() + clamped.size() + point_count);
+    report[8] = static_cast<double>(samples);
     replay.stack.push_back(face);
     return kOk;
   });
