@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **New commands:** ThicknessAnalysis false-colours closed solids by their wall thickness, measured on the exact solid (red at `MinDistance` or less, white beyond `MaxDistance`, with a report of the share of each; display only) and ThicknessAnalysisOff turns it off; SphereTangentToThreeSurfaces makes an exact spherical surface of a given radius tangent to three surfaces picked near the tangency points, and says so when no such sphere exists.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

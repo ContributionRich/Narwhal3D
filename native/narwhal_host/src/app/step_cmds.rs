@@ -34,6 +34,8 @@ pub(super) const NAMES: &[&str] = &[
     "FilletSrfToRail",
     "FilletSrfCrv",
     "ExtrudeSrfToBoundary",
+    // SphereTangentToThreeSurfaces (#1866): `sphere_tangent`.
+    "SphereTangentToThreeSurfaces",
 ];
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
@@ -113,6 +115,10 @@ pub(super) struct State {
     pub(super) clip_tangent: P3,
     /// ContinueInterpCrv EndTangent: the direction's picked start (None: not asked).
     end_tan: Option<Vec<P3>>,
+    /// SphereTangentToThreeSurfaces: the surfaces picked so far, each with its pick.
+    pub(super) sphere_picks: Vec<(String, P3)>,
+    /// ... and a surface typed by name, waiting for its point.
+    pub(super) sphere_pending: Option<String>,
 }
 
 impl Default for State {
@@ -137,6 +143,8 @@ impl Default for State {
             clip_curve: None,
             clip_tangent: [0.0; 3],
             end_tan: None,
+            sphere_picks: Vec::new(),
+            sphere_pending: None,
         }
     }
 }
@@ -187,6 +195,8 @@ pub(super) struct Sticky {
     pub(super) to_boundary: super::srf_to_boundary::Sticky,
     /// FitCurveToSurface: Tolerance and Deformation.
     pub(super) to_surface: super::fit_crv_to_srf::Sticky,
+    /// SphereTangentToThreeSurfaces: Radius.
+    pub(super) sphere: super::sphere_tangent::Sticky,
 }
 
 impl Default for Sticky {
@@ -222,6 +232,7 @@ impl Default for Sticky {
             clip_depth: 1.0,
             clip_target: Vec::new(),
             new_spot: false,
+            sphere: Default::default(),
         }
     }
 }
@@ -255,6 +266,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
         "ArraySrf" => Ask::Base,
         "Bounce" => Ask::Start,
         "ApplyCrv" | "FilletSrfCrv" | "ExtrudeSrfToBoundary" => Ask::Surface,
+        "SphereTangentToThreeSurfaces" => Ask::Face,
         _ => Ask::Curve,
     }
 }
@@ -281,6 +293,9 @@ pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::prompt(name, st, s);
+    }
+    if name == super::sphere_tangent::CMD {
+        return super::sphere_tangent::prompt(st, &s.sphere);
     }
     let move_opts = || format!("( End={}  Copy={} )", yes(s.end_only), yes(s.copy));
     match st.ask {
@@ -441,6 +456,9 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     let not_yet = |k: &str| Err(format!("{name}: {k} is not implemented yet"));
     match name {
         "FilletSrfToRail" => return super::fillet_to_rail::option(word, &mut s.rail),
+        "SphereTangentToThreeSurfaces" => {
+            return super::sphere_tangent::option(word, &mut s.sphere)
+        }
         "FilletSrfCrv" => return super::fillet_srf_crv::option(word, &mut s.ball),
         "ExtrudeSrfToBoundary" => return super::srf_to_boundary::option(word, &mut s.to_boundary),
         "FitCurveToSurface" => return super::fit_crv_to_srf::option(word, &mut s.to_surface),
@@ -573,7 +591,7 @@ fn typed_point(word: &str) -> Option<P3> {
 }
 
 impl App {
-    fn step_state(&mut self) -> Option<(&'static str, &mut State)> {
+    pub(super) fn step_state(&mut self) -> Option<(&'static str, &mut State)> {
         let r = self.shapec.as_mut()?;
         Some((r.name, &mut r.step))
     }
@@ -624,6 +642,13 @@ impl App {
                 Ok(true) => return self.step_say(String::new()),
                 Ok(false) => {}
                 Err(e) => return self.step_say(e),
+            }
+        }
+        if name == super::sphere_tangent::CMD {
+            let st = self.step_state().expect("running").1;
+            if let (Some(_), Some(p)) = (&st.sphere_pending, typed_point(word)) {
+                let id = st.sphere_pending.take().expect("pending");
+                return self.sphere_tangent_pick(id, Some(p));
             }
         }
         match ask {
@@ -810,7 +835,10 @@ impl App {
                 });
                 match hit {
                     Some((id, p)) => self.step_object(id, Some(p)),
-                    None => self.step_say("RevolvedHole: pick a face of a solid".into()),
+                    None => {
+                        let name = self.shapec.as_ref().map_or("RevolvedHole", |r| r.name);
+                        self.step_say(format!("{name}: pick a face of a solid"))
+                    }
                 }
             }
             // An object snap, else where the pick ray meets the plane of the picked face.
@@ -845,6 +873,9 @@ impl App {
         }
         if ask == Ask::EdgeSrf {
             return self.orient_edge_surface(id, near);
+        }
+        if ask == Ask::Face && name == super::sphere_tangent::CMD {
+            return self.sphere_tangent_pick(id, near);
         }
         if ask == Ask::Face {
             let Some(p) = near else {
@@ -1122,7 +1153,7 @@ impl App {
         self.revolved_hole_run(solid, (curve, profile), face, points, delete)
     }
 
-    fn step_finish(&mut self, made: Result<String, String>) -> Changed {
+    pub(super) fn step_finish(&mut self, made: Result<String, String>) -> Changed {
         match made {
             Ok(msg) => {
                 self.scene.rebuild();

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! DraftAngleAnalysis' display data: the draft angle at every display vertex of the
 //! analysed faces, from the exact surface normals, and its false colour. Nothing here
-//! changes geometry.
+//! changes geometry. ThicknessAnalysis (#1864) shares it: the same exact normals, each
+//! vertex coloured by the exact wall thickness along its inward normal.
 
 use crate::{document::Object, tess::Shaded, tess::P3};
 use std::sync::Arc;
@@ -15,6 +16,8 @@ pub struct Draft {
     pub max: f64,
     /// The analysed objects and their exact BinTools shapes.
     pub objects: Vec<([u8; 16], Arc<[u8]>)>,
+    /// ThicknessAnalysis: colour by the wall thickness (`min` / `max` are distances).
+    pub thickness: bool,
 }
 
 /// The draft angle in degrees of a surface with outward unit normal `normal`: 0 where the
@@ -33,10 +36,63 @@ pub fn colour(angle: f64, min: f64, max: f64) -> [f32; 4] {
     [ramp(2.0 - h), ramp(h.min(4.0 - h)), ramp(h - 2.0), 1.0]
 }
 
+/// ThicknessAnalysis' colour of a wall `t` thick (MEASURED, reference help: red at or
+/// below the minimum distance, white beyond the maximum, between them from red towards
+/// blue). The in-between ramp is the draft angle's hue ramp (OURS).
+pub fn thickness_colour(t: f64, min: f64, max: f64) -> [f32; 4] {
+    if t <= min {
+        [1.0, 0.0, 0.0, 1.0]
+    } else if t > max {
+        [1.0, 1.0, 1.0, 1.0]
+    } else {
+        colour(t, min, max)
+    }
+}
+
 impl Draft {
     /// The draft angle per vertex of `shaded` (None: not analysed, or no normal there).
     /// `objects` are the drawn objects `shaded`'s owners index.
     pub fn angles(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<f64>> {
+        self.normals(objects, shaded)
+            .into_iter()
+            .map(|n| n.map(|n| draft_angle(n, self.direction)))
+            .collect()
+    }
+
+    /// The exact wall thickness per vertex of `shaded`: along the inward normal to the
+    /// solid's other side (None: not analysed, no normal, or the ray meets nothing).
+    pub fn thicknesses(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<f64>> {
+        let normals = self.normals(objects, shaded);
+        let mut out = vec![None; normals.len()];
+        for (id, bytes) in &self.objects {
+            let Some(owner) = objects.iter().position(|o| &o.id == id) else {
+                continue;
+            };
+            let (mut at, mut rays) = (Vec::new(), Vec::new());
+            for s in shaded
+                .face_spans
+                .iter()
+                .filter(|s| s.owner as usize == owner)
+            {
+                for k in s.start as usize..(s.start + s.len) as usize {
+                    if let (Some(Some(n)), Some(&p)) = (normals.get(k), shaded.positions.get(k)) {
+                        at.push(k);
+                        rays.push((p, [-n[0], -n[1], -n[2]]));
+                    }
+                }
+            }
+            let Ok(t) = crate::exact::wall_thickness(bytes, &rays) else {
+                continue;
+            };
+            for (k, t) in at.into_iter().zip(t) {
+                out[k] = t.is_finite().then_some(t);
+            }
+        }
+        out
+    }
+
+    /// The exact unit surface normal per vertex of `shaded` (None: not analysed, or none).
+    pub fn normals(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<P3>> {
         let mut out = vec![None; shaded.positions.len()];
         for (id, bytes) in &self.objects {
             let Some(owner) = objects.iter().position(|o| &o.id == id) else {
@@ -70,14 +126,21 @@ impl Draft {
                 continue;
             };
             for (k, n) in at.into_iter().zip(normals) {
-                out[k] = (n != [0.0; 3]).then(|| draft_angle(n, self.direction));
+                out[k] = (n != [0.0; 3]).then_some(n);
             }
         }
         out
     }
 
-    /// [`Draft::angles`] as colours.
+    /// [`Draft::angles`] as colours; ThicknessAnalysis' [`thickness_colour`]s.
     pub fn colors(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<[f32; 4]>> {
+        if self.thickness {
+            return self
+                .thicknesses(objects, shaded)
+                .into_iter()
+                .map(|t| t.map(|t| thickness_colour(t, self.min, self.max)))
+                .collect();
+        }
         self.angles(objects, shaded)
             .into_iter()
             .map(|a| a.map(|a| colour(a, self.min, self.max)))
@@ -98,5 +161,15 @@ mod tests {
         assert_eq!(colour(-9.0, -5.0, 5.0), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(colour(0.0, -5.0, 5.0), [0.0, 1.0, 0.0, 1.0]);
         assert_eq!(colour(9.0, -5.0, 5.0), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    /// Thickness: red at or below the minimum, white beyond the maximum, blue at it.
+    #[test]
+    fn thickness_colours() {
+        assert_eq!(thickness_colour(1.0, 1.0, 5.0), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(thickness_colour(0.2, 1.0, 5.0), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(thickness_colour(5.0, 1.0, 5.0), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(thickness_colour(5.5, 1.0, 5.0), [1.0; 4]);
+        assert_eq!(thickness_colour(3.0, 1.0, 5.0), [0.0, 1.0, 0.0, 1.0]);
     }
 }

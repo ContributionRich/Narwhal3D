@@ -86,12 +86,16 @@ mod curv_graph;
 mod cut_plane;
 mod display_cmds;
 mod draft_angle;
+// SphereTangentToThreeSurfaces (#1866): `step_cmds`, `sphere_tangent`.
+mod sphere_tangent;
+// ThicknessAnalysis / ThicknessAnalysisOff (#1864): `shape_cmds`, `thickness`.
 mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
 mod show_knots;
+mod thickness;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
 mod face_colors;
@@ -1419,6 +1423,11 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CopyCPlaneToAll",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
+    // ThicknessAnalysis / ThicknessAnalysisOff (#1864): `shape_cmds`, `thickness`.
+    "ThicknessAnalysis",
+    "ThicknessAnalysisOff",
+    // SphereTangentToThreeSurfaces (#1866): `step_cmds`, `sphere_tangent`.
+    "SphereTangentToThreeSurfaces",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -2104,6 +2113,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "copycplanetoall",
     "draftangleanalysis",
     "draftangleanalysisoff",
+    "thicknessanalysis",
+    "thicknessanalysisoff",
+    "spheretangenttothreesurfaces",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
