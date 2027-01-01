@@ -2152,6 +2152,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
     "meshbooleanunion",
     "weldvertices",
+    // #1746 (`mesh_bool`): the Mesh Tools and SubD Tools Stitch buttons.
+    "stitch",
     "polylineonmesh",
     "meshsplit",
     "meshtrim",

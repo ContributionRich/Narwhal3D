@@ -1303,7 +1303,10 @@ mod tests {
             said(&a)
         );
         let opts = a.crv_tool.as_ref().unwrap().end_bulge.options().join(" ");
-        assert_eq!(opts, "Continuity1=Tangency Continuity2=Curvature");
+        assert_eq!(
+            opts,
+            "Continuity1=Tangency Continuity2=Curvature PreserveOtherEnd=Position"
+        );
     }
 
     /// Polysurfaces, trimmed surfaces and too-small surfaces are refused by name.
