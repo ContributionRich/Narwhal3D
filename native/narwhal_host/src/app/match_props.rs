@@ -151,7 +151,25 @@ impl App {
     }
 }
 
+/// MatchAnnotation's targets and source: a text, leader or dimension (no dot, no hatch).
+fn matchable_annotation(doc: &hd::Document, id: hd::Id) -> bool {
+    doc.object(id)
+        .is_some_and(|o| o.geometry.class != "ON_TextDot")
+        && doc
+            .annotation_info(id)
+            .is_ok_and(|i| i.kind != hd::annotation::AnnotationKind::Hatch)
+}
+
 impl App {
+    /// MatchAnnotation's pick filter: is scene object `k` a text, leader or dimension?
+    pub(super) fn match_annotation_pickable(&self, k: u32) -> bool {
+        let Some(o) = self.scene.doc.objects.get(k as usize) else {
+            return false;
+        };
+        (self.history.authority.as_ref())
+            .is_some_and(|a| matchable_annotation(&a.doc, hd::Id(o.id)))
+    }
+
     /// MatchAnnotation: every annotation of `targets` takes the style and own text height
     /// of `source`, as ONE Undo step.
     pub(super) fn match_annotation_apply(
@@ -178,14 +196,7 @@ impl App {
             .authority
             .as_mut()
             .ok_or_else(|| "no document".to_string())?;
-        let is_annotation = |id: hd::Id| {
-            a.doc
-                .object(id)
-                .is_some_and(|o| o.geometry.class != "ON_TextDot")
-                && a.doc
-                    .annotation_info(id)
-                    .is_ok_and(|i| i.kind != hd::annotation::AnnotationKind::Hatch)
-        };
+        let is_annotation = |id: hd::Id| matchable_annotation(&a.doc, id);
         if !is_annotation(src) {
             return Err("the object to match is not a text, leader or dimension".into());
         }
@@ -399,7 +410,14 @@ mod tests {
         a.scene.selected = vec![pos(&a, d1), pos(&a, line)];
         a.sync();
         typed(&mut a, "MatchAnnotation\n");
+        // The select prompt takes only annotations: the curve is blocked from picks
+        // (clicks and windows alike), the dimensions are not.
+        assert!(!a.pick_admits(pos(&a, line) as usize));
+        assert!(a.pick_blocked().contains(&line.0));
+        assert!(a.pick_admits(pos(&a, d2) as usize));
         a.shapec_pick_solid_for_test(pos(&a, d2));
+        // Outside the command the curve is pickable again.
+        assert!(a.pick_admits(pos(&a, line) as usize));
         let t = a.hud.cmd.transcript().join("\n");
         assert!(
             t.contains(

@@ -6638,6 +6638,26 @@ mod tests {
         assert!(a.crv_tool.is_none(), "Enter after a report finishes");
     }
 
+    /// MEASURED commands/curvature.htm: the help's command is `Curvature` (menu "Curvature
+    /// Circle"), and it takes curves AND surfaces. That command already exists in
+    /// command_core (curvature.rs, #978), so typing Curvature must start it, never this
+    /// curve-only tool (CurvatureCircle is OURS, a host alias).
+    #[test]
+    fn curvature_is_the_command_core_tool_not_curvature_circle() {
+        let mut a = app();
+        typed(&mut a, "Curvature\n");
+        assert!(
+            a.crv_tool.is_none(),
+            "Curvature is not the host CurvatureCircle tool"
+        );
+        assert!(
+            a.prompt()
+                .starts_with("Select curve or surface for curvature measurement"),
+            "{}",
+            a.prompt()
+        );
+    }
+
     /// CurvatureCircle (#1849): a circle of radius 7 reports 7; MarkCurvature adds the
     /// point and the exact circle (one Undo step); a line reports an infinite radius and
     /// adds nothing without MarkCurvature; a surface is refused by name.

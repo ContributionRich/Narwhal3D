@@ -592,6 +592,16 @@ impl App {
                 format,
             )
             .map_err(err)?;
+            // The help: "The degree option cannot be set smaller than the default degree."
+            // The kernel raises a lower Degree to the surface's own, so refuse it by name
+            // instead of silently fitting at a degree nobody asked for.
+            let used = r.report.first().copied().unwrap_or(0.0);
+            if degree > 0 && used > f64::from(degree) {
+                return Err(format!(
+                    "{label}: Degree {degree} is below the surface's own degree {used}; \
+                     use Default or a Degree of {used} or more"
+                ));
+            }
             let out = r.bytes.ok_or("nothing changed")?;
             Ok(FaceEditMade::replaced(
                 id,
@@ -886,6 +896,26 @@ mod tests {
             .count();
         assert_eq!(refused, 3, "{said:?}");
         assert_eq!(doc(&a).undo_count(), undos + 1);
+        // The help: Degree cannot be smaller than the surface's own (the patch is degree 3,
+        // MEASURED in geometry_core's flat-patch test): refused by name, nothing recorded.
+        let (mut b, flat) = with(6);
+        let before = doc(&b).undo_count();
+        let mut low = Vec::new();
+        for e in 0..4 {
+            if b.exc.is_none() {
+                typed(&mut b, "RefitTrim\n");
+            }
+            typed(&mut b, "Degree=2\n");
+            b.refit_edge_pick(flat, e);
+            low.push(last(&b));
+        }
+        assert!(
+            low.iter()
+                .any(|s| s.contains("Degree 2 is below the surface's own degree 3")),
+            "{low:?}"
+        );
+        assert!(!low.iter().any(|s| s.contains("now untrimmed")), "{low:?}");
+        assert_eq!(doc(&b).undo_count(), before);
         let s = summary(&a, id);
         assert_eq!(s["face_types"], serde_json::json!({"BSPLINE": 1}), "{s:?}");
         let (mut c, cyl) = with(1);

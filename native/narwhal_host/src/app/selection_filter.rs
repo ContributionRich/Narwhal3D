@@ -128,6 +128,14 @@ fn describe(filter: Option<u16>) -> String {
 impl App {
     /// Whether object row `k` passes the selection filter.
     pub(super) fn pick_admits(&self, k: usize) -> bool {
+        // DERIVED (commands/matchannotation.htm: it changes annotations' properties):
+        // MatchAnnotation's select prompts take only texts, leaders and dimensions, as a
+        // GetObject filter would; a curve cannot be picked there at all.
+        if (self.shapec.as_ref()).is_some_and(|r| r.name == "MatchAnnotation")
+            && !self.match_annotation_pickable(k as u32)
+        {
+            return false;
+        }
         match (self.sel_type_filter, self.scene.doc.objects.get(k)) {
             (Some(mask), Some(o)) => {
                 let class = (self.history.authority.as_ref())
