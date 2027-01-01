@@ -8808,7 +8808,7 @@ impl Session {
             CommandId::Box => self.rectangle.as_ref()?.upright_axis(&self.cplane),
             CommandId::MeshBox if self.protocol.step_index == 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
-            CommandId::Cylinder | CommandId::Cone | CommandId::TruncatedCone
+            CommandId::Cylinder | CommandId::Cone | CommandId::TruncatedCone | CommandId::Tube
                 if self
                     .prims
                     .mode_height_axis(self.command?, &self.protocol, &self.cplane)

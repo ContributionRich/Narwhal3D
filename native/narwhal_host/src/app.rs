@@ -14736,6 +14736,42 @@ mod command_breadth {
                 "Created TruncatedCone1",
             ),
             (
+                "Torus\nAroundCurve\n{L}\n3,1,0\n2\n1\n",
+                4.0 * PI * PI,
+                [2.0, -3.0, -3.0],
+                "Created Torus1",
+            ),
+            (
+                "Torus\nFitPoints\n{P}\n\n1\n",
+                4.0 * PI * PI,
+                [-3.0, -3.0, -1.0],
+                "Created Torus1",
+            ),
+            (
+                "Torus\n2Point\n0,0,0\n4,0,0\n1\n",
+                4.0 * PI * PI,
+                [-1.0, -3.0, -1.0],
+                "Created Torus1",
+            ),
+            (
+                "Tube\nAroundCurve\n{L}\n3,1,0\n2\n1\n5\n",
+                15.0 * PI,
+                [3.0, -2.0, -2.0],
+                "Created Tube1",
+            ),
+            (
+                "Tube\nFitPoints\n{P}\n\n1\n5\n",
+                15.0 * PI,
+                [-2.0, -2.0, 0.0],
+                "Created Tube1",
+            ),
+            (
+                "Tube\n2Point\n0,0,0\n4,0,0\nDiameter\n2\n5\n",
+                15.0 * PI,
+                [0.0, -2.0, 0.0],
+                "Created Tube1",
+            ),
+            (
                 "TruncatedCone\nVertical\n0,0,0\n2\n5,0,0\n3\n1\n",
                 7.0 * PI,
                 [-2.0, -2.0, 0.0],
@@ -15108,6 +15144,20 @@ mod command_breadth {
                 Some(true),
                 PI * 5.0 * (4.0 + 2.0 + 1.0) / 3.0,
                 "Created TruncatedCone1",
+            ),
+            (
+                "Torus\nDirectionConstraint=None\n0,0,0\n3,0,4\n1\n",
+                serde_json::json!({"TORUS": 1}),
+                Some(true),
+                2.0 * PI * PI * 5.0,
+                "Created Torus1",
+            ),
+            (
+                "Tube\nDirectionConstraint=None\n0,0,0\nDiameter\n4\n2\n3,0,4\n",
+                serde_json::json!({"CYLINDER": 2, "PLANE": 2}),
+                Some(true),
+                PI * 5.0 * (4.0 - 1.0),
+                "Created Tube1",
             ),
             (
                 "Pyramid\n0,0,0\n2\n\n3\n",

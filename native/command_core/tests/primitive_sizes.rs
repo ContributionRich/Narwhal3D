@@ -1,5 +1,5 @@
-//! Issue #59: Torus `Diameter`, Tube `BothSides`, and every option of TruncatedCone (the
-//! size modes, the ways of making the base, `DirectionConstraint`). Expected values are
+//! Issue #59: the options of Torus, Tube and TruncatedCone (the size modes, the ways of
+//! making the base, `DirectionConstraint`, Tube's `BothSides`). Expected values are
 //! worked by hand.
 use narwhal_command_core::engine::{CommandId, Input, Payload, Reply, Session, Transition};
 use narwhal_command_core::primitives::{PrimitiveRequest, Shape, Supplied, Wanted};
@@ -443,13 +443,306 @@ fn without_a_host_the_document_modes_are_refused_by_name() {
     }
 }
 
+const RING: CommandId = CommandId::Torus;
+const TUBE: CommandId = CommandId::Tube;
+
+/// The base circle: centre, axis, radius, with the frame checked.
+fn base(r: &Run) -> (P3, P3, f64) {
+    let m = r.made();
+    let c = [
+        m.x[1] * m.y[2] - m.x[2] * m.y[1],
+        m.x[2] * m.y[0] - m.x[0] * m.y[2],
+        m.x[0] * m.y[1] - m.x[1] * m.y[0],
+    ];
+    assert!(same(c, m.z) && near(dot(m.x, m.y), 0.0) && near(dot(m.x, m.x), 1.0));
+    match m.shape {
+        Shape::Torus { major, minor } => {
+            assert!(near(minor, 1.0), "{minor}");
+            (m.center, m.z, major)
+        }
+        // The first wall is the outer one in these tests.
+        Shape::Tube {
+            outer,
+            inner,
+            height,
+        } => {
+            assert!(near(inner, 1.0) && near(height, 5.0), "{inner} {height}");
+            (m.center, m.z, outer)
+        }
+        s => panic!("{s:?}"),
+    }
+}
+
+fn finish(r: &mut Run, cmd: CommandId) {
+    r.prompt(if cmd == TUBE {
+        "Radius"
+    } else {
+        "Second radius"
+    });
+    r.text("1");
+    if cmd == TUBE {
+        r.prompt("End of tube");
+        r.text("5");
+    }
+}
+
+/// Whether the wires of a torus (major 2, minor 1) about `c` and `z` are drawn.
+fn on_torus(w: &[Vec<P3>], c: P3, z: P3) -> bool {
+    // The first wire is the middle line of the ring.
+    w.len() > 1
+        && ring(&w[0], c, 2.0, z)
+        && w[1..].iter().flatten().all(|p| {
+            let v = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+            let h = dot(v, z);
+            let rho = (dot(v, v) - h * h).max(0.0).sqrt();
+            near(((rho - 2.0) * (rho - 2.0) + h * h).sqrt(), 1.0)
+        })
+}
+
+#[test]
+fn torus_and_tube_stand_on_each_kind_of_base() {
+    for cmd in [RING, TUBE] {
+        for (lines, axis) in [
+            (vec!["2Point", "-2,0,0", "2,0,0"], 2),
+            (vec!["3Point", "2,0,0", "0,2,0", "-2,0,0"], 2),
+            // Standing on its edge.
+            (vec!["3Point", "2,0,0", "0,0,2", "-2,0,0"], 1),
+            // A typed radius, then a click that only confirms it.
+            (vec!["Vertical", "0,0,0", "2", "9,0,0"], 2),
+        ] {
+            let mut r = run(cmd, &lines);
+            finish(&mut r, cmd);
+            let (c, z, radius) = base(&r);
+            assert!(same(c, [0.0; 3]) && near(radius, 2.0), "{lines:?} {c:?}");
+            assert!(near(z[axis].abs(), 1.0), "{lines:?} {z:?}");
+        }
+    }
+}
+
+#[test]
+fn torus_and_tube_ask_in_their_own_words() {
+    let mut r = run(RING, &["Vertical"]);
+    r.prompt("Center of torus (");
+    r.text("0,0,0");
+    r.prompt("Radius");
+    let mut r = run(TUBE, &["Vertical"]);
+    r.prompt("Base of tube (");
+    r.text("0,0,0");
+    r.prompt("Radius");
+}
+
+#[test]
+fn torus_and_tube_go_around_a_curve_and_fit_points() {
+    for cmd in [RING, TUBE] {
+        let line = narwhal_command_core::curvature::CurvatureTarget::NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 10.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0],
+            rational: false,
+            closed: false,
+        };
+        let mut r = run(cmd, &["AroundCurve", "Line1"]);
+        assert_eq!(r.s.primitive_wanted(), Some(Wanted::Curve("Line1".into())));
+        r.supply(Supplied::Curve(Some(line)));
+        r.prompt(if cmd == RING {
+            "Center of torus on curve"
+        } else {
+            "Base of tube on curve"
+        });
+        r.at([4.0, 1.0, 0.0]);
+        r.text("2");
+        finish(&mut r, cmd);
+        let (c, z, radius) = base(&r);
+        assert!(same(c, [4.0, 0.0, 0.0]) && near(z[0].abs(), 1.0) && near(radius, 2.0));
+
+        let mut r = run(cmd, &["FitPoints", "Cloud", ""]);
+        let pts = vec![[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [-2.0, 0.0, 0.0]];
+        r.supply(Supplied::FitPoints(vec![("Cloud".into(), pts)]));
+        finish(&mut r, cmd);
+        let (c, _, radius) = base(&r);
+        assert!(same(c, [0.0; 3]) && near(radius, 2.0));
+    }
+}
+
+#[test]
+fn torus_and_tube_stand_on_a_tangent_circle() {
+    for cmd in [RING, TUBE] {
+        let f = PrimitiveFrame {
+            center: [3.0, 2.0, 0.0],
+            radius: 2.0,
+            xaxis: [0.0, -1.0, 0.0],
+            yaxis: [1.0, 0.0, 0.0],
+            zaxis: UP,
+        };
+        let mut r = run(cmd, &["Tangent"]);
+        assert_eq!(r.s.primitive_wanted(), Some(Wanted::Tangent));
+        r.supply(Supplied::Tangent(Ok(f)));
+        finish(&mut r, cmd);
+        assert_eq!(base(&r), (f.center, UP, 2.0));
+    }
+}
+
+#[test]
+fn picked_second_sizes_count_from_the_base_that_was_made() {
+    // The ring stands in the XZ plane about the origin: 1 outside it.
+    let mut r = run(RING, &["3Point", "2,0,0", "0,0,2", "-2,0,0"]);
+    let (at, y) = ([0.0, 0.0, 3.0], [0.0, 1.0, 0.0]);
+    assert!(on_torus(&r.wires(at), [0.0; 3], y));
+    r.at(at);
+    assert_eq!(base(&r).2, 2.0);
+    // The tube's base is about (4,0,0): a wall 1 from there.
+    let mut r = run(TUBE, &["2Point", "2,0,0", "6,0,0"]);
+    let c = [4.0, 0.0, 0.0];
+    assert!(rings(&r.wires([4.0, 1.0, 0.0]), c, 1.0, UP));
+    r.at([4.0, 1.0, 0.0]);
+    assert_eq!(r.s.axis_constraint(), Some((c, UP)));
+    let w = r.wires([4.0, 0.0, 5.0]);
+    assert!(rings(&w, c, 2.0, UP) && rings(&w, [4.0, 0.0, 5.0], 1.0, UP));
+    r.at([4.0, 0.0, 5.0]);
+    assert!(same(base(&r).0, c));
+}
+
+#[test]
+fn torus_tilts_to_the_picked_radius_point() {
+    let none = "DirectionConstraint=None";
+    // The default keeps the ring flat and counts the whole distance.
+    let mut r = run(RING, &["0,0,0"]);
+    r.at([1.2, 0.0, 1.6]);
+    r.text("1");
+    assert_eq!(base(&r).1, UP);
+    let (at, z) = ([1.2, 0.0, 1.6], [-0.8, 0.0, 0.6]);
+    let mut r = run(RING, &[none, "0,0,0"]);
+    let w = r.wires(at);
+    assert!(ring(&w[0], [0.0; 3], 2.0, z), "the circle tilts");
+    r.at(at);
+    // 1 off the tilted ring, along its axis.
+    let off = [0.4, 0.0, 2.2];
+    assert!(on_torus(&r.wires(off), [0.0; 3], z));
+    r.at(off);
+    let (c, axis, radius) = base(&r);
+    assert!(same(c, [0.0; 3]) && same(axis, z) && near(radius, 2.0));
+    // Straight above the centre: an upright ring through the point.
+    let mut r = run(RING, &[none, "0,0,0"]);
+    r.at([0.0, 0.0, 2.0]);
+    r.text("1");
+    let (_, axis, radius) = base(&r);
+    assert!(near(axis[2], 0.0) && near(radius, 2.0), "{axis:?}");
+    // A typed radius has no direction.
+    let mut r = run(RING, &[none, "0,0,0", "2"]);
+    r.text("1");
+    assert_eq!(base(&r).1, UP);
+}
+
+#[test]
+fn torus_tilts_with_a_diameter_too() {
+    let mut r = run(RING, &["DirectionConstraint=None", "Diameter", "0,0,0"]);
+    let (at, z) = ([2.4, 0.0, 3.2], [-0.8, 0.0, 0.6]);
+    assert!(ring(&r.wires(at)[0], [0.0; 3], 2.0, z));
+    r.at(at);
+    r.text("2");
+    let (_, axis, radius) = base(&r);
+    assert!(same(axis, z) && near(radius, 2.0));
+}
+
+#[test]
+fn tube_leans_to_the_picked_end() {
+    let (end, z) = ([3.0, 0.0, 4.0], [0.6, 0.0, 0.8]);
+    let mut r = run(TUBE, &["DirectionConstraint=None", "0,0,0", "2", "1"]);
+    assert_eq!(r.s.axis_constraint(), None);
+    let w = r.wires(end);
+    assert!(rings(&w, [0.0; 3], 2.0, z) && rings(&w, end, 1.0, z));
+    r.at(end);
+    let (c, axis, _) = base(&r);
+    assert!(same(c, [0.0; 3]) && same(axis, z));
+    // Both ways along the leaning axis.
+    let lines = ["DirectionConstraint=None", "BothSides", "0,0,0", "2", "1"];
+    let mut r = run(TUBE, &lines);
+    let w = r.wires(end);
+    assert!(rings(&w, [-3.0, 0.0, -4.0], 2.0, z) && rings(&w, end, 1.0, z));
+    r.at(end);
+    let m = r.made();
+    assert!(same(m.center, [-3.0, 0.0, -4.0]) && same(m.z, z));
+}
+
+fn walls(r: &Run) -> (f64, f64) {
+    match r.made().shape {
+        Shape::Tube { outer, inner, .. } => (outer, inner),
+        s => panic!("{s:?}"),
+    }
+}
+
+#[test]
+fn tube_diameter_counts_from_the_prompt_it_is_typed_at() {
+    let mut r = run(TUBE, &["0,0,0", "Diameter"]);
+    r.prompt("Diameter");
+    assert!(ring(&r.wires([8.0, 0.0, 0.0])[0], [0.0; 3], 4.0, UP));
+    r.at([8.0, 0.0, 0.0]);
+    r.prompt("Diameter");
+    assert!(rings(&r.wires([6.0, 0.0, 0.0]), [0.0; 3], 3.0, UP));
+    r.at([6.0, 0.0, 0.0]);
+    let w = r.wires([0.0, 0.0, 5.0]);
+    assert!(rings(&w, [0.0; 3], 4.0, UP) && rings(&w, [0.0; 3], 3.0, UP));
+    r.text("5");
+    assert_eq!(walls(&r), (4.0, 3.0));
+    // Only the second wall, and only the first.
+    let r = run(TUBE, &["0,0,0", "4", "Diameter", "6", "5"]);
+    assert_eq!(walls(&r), (4.0, 3.0));
+    let r = run(TUBE, &["0,0,0", "Diameter", "8", "Radius", "3", "5"]);
+    assert_eq!(walls(&r), (4.0, 3.0));
+    // After a base made of points it still applies to the second wall.
+    let r = run(TUBE, &["2Point", "-4,0,0", "4,0,0", "Diameter", "6", "5"]);
+    assert_eq!(walls(&r), (4.0, 3.0));
+}
+
+#[test]
+fn tube_sizes_are_settled_at_the_height() {
+    let mut r = run(TUBE, &["0,0,0", "4", "3"]);
+    r.text("Diameter");
+    assert!(r.last.effect.is_none());
+    assert!(
+        r.last.message.contains("before the second radius"),
+        "{}",
+        r.last.message
+    );
+    r.text("5");
+    assert_eq!(walls(&r), (4.0, 3.0), "the walls stay as they were given");
+}
+
+#[test]
+fn torus_and_tube_bases_refuse_by_name() {
+    for cmd in [RING, TUBE] {
+        for (lines, why) in [
+            (vec!["2Point", "1,0,0", "1,0,0"], "same point"),
+            (vec!["3Point", "0,0,0", "1,0,0", "2,0,0"], "in a line"),
+            (vec!["0,0,0", "2Point"], "before the first point"),
+        ] {
+            let r = run(cmd, &lines);
+            assert!(r.last.effect.is_none(), "{lines:?}");
+            let m = &r.last.message;
+            assert!(m.contains(why), "{lines:?}: {m}");
+        }
+        // Half a base: nothing to show yet.
+        let r = run(cmd, &["3Point", "2,0,0"]);
+        assert!(r.s.dynamic_preview(Some([0.0, 2.0, 0.0])).is_none());
+        for mode in ["Tangent", "AroundCurve", "FitPoints"] {
+            let ctx = Context::default();
+            let (s, _) = Session::new(cmd, 0, &ctx);
+            let (_, r) = s.feed(1, 0, Input::Text(mode), &ctx).unwrap();
+            let want = format!("the {mode} option is not implemented yet");
+            assert!(r.message.contains(&want), "{}", r.message);
+        }
+    }
+    let r = run(RING, &["2Point", "-2,0,0", "2,0,0", "3"]);
+    assert!(r.last.message.contains("got major 2, minor 3"));
+    let r = run(TUBE, &["2Point", "-2,0,0", "2,0,0", "2", "5"]);
+    assert!(r.last.message.contains("same radius"), "{}", r.last.message);
+}
+
 #[test]
 fn what_is_still_missing_says_so() {
     for (cmd, option) in [
         (CommandId::Torus, "FixInnerDimension"),
-        (CommandId::Torus, "2Point"),
         (CommandId::Tube, "WallThickness"),
-        (CommandId::Tube, "Diameter"),
     ] {
         let r = run(cmd, &[option]);
         let want = format!("the {option} option is not implemented yet");

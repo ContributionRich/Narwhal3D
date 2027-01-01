@@ -276,7 +276,7 @@ fn name_of(cmd: CommandId) -> &'static str {
     }
 }
 
-/// Commands with `SizeStepMixin`, and (OURS, #59) the two that take a second size.
+/// Commands with `SizeStepMixin`, and (OURS, #59) the three that take a second size.
 fn sized(cmd: CommandId) -> bool {
     matches!(
         cmd,
@@ -284,16 +284,20 @@ fn sized(cmd: CommandId) -> bool {
     ) || two_sizes(cmd)
 }
 
-/// Torus (ring and tube) and TruncatedCone (base and top) ask for two sizes. A size mode
-/// counts from the prompt it is typed at, so the first size keeps the one it was given in.
+/// Torus (ring and tube), TruncatedCone (base and top) and Tube (its two walls) ask for
+/// two sizes. A size mode counts from the prompt it is typed at, so the first size keeps
+/// the one it was given in; after the second size there is none left to change.
 fn two_sizes(cmd: CommandId) -> bool {
-    matches!(cmd, CommandId::Torus | CommandId::TruncatedCone)
+    matches!(
+        cmd,
+        CommandId::Torus | CommandId::TruncatedCone | CommandId::Tube
+    )
 }
 
 fn has_height(cmd: CommandId) -> bool {
     matches!(
         cmd,
-        CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone
+        CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone | CommandId::Tube
     )
 }
 
@@ -338,32 +342,17 @@ pub enum Supplied {
 }
 
 fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
-    match (cmd, name) {
-        (
-            CommandId::Sphere | CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone,
-            "2Point",
-        ) => Some(Mode::TwoPoint),
-        (
-            CommandId::Sphere | CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone,
-            "3Point",
-        ) => Some(Mode::ThreePoint),
-        (
-            CommandId::Sphere | CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone,
-            "AroundCurve",
-        ) => Some(Mode::AroundCurve),
-        (
-            CommandId::Sphere | CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone,
-            "FitPoints",
-        ) => Some(Mode::FitPoints),
-        (
-            CommandId::Sphere | CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone,
-            "Tangent",
-        ) => Some(Mode::Tangent),
-        (CommandId::Cone | CommandId::Cylinder | CommandId::TruncatedCone, "Vertical") => {
-            Some(Mode::Vertical)
-        }
-        (CommandId::Sphere, "4Point") => Some(Mode::FourPoint),
-        (CommandId::Sphere, "Orientation") => Some(Mode::Orientation),
+    let base = has_height(cmd) || cmd == CommandId::Torus;
+    let sphere = cmd == CommandId::Sphere;
+    match name {
+        "2Point" if base || sphere => Some(Mode::TwoPoint),
+        "3Point" if base || sphere => Some(Mode::ThreePoint),
+        "AroundCurve" if base || sphere => Some(Mode::AroundCurve),
+        "FitPoints" if base || sphere => Some(Mode::FitPoints),
+        "Tangent" if base || sphere => Some(Mode::Tangent),
+        "Vertical" if base => Some(Mode::Vertical),
+        "4Point" if sphere => Some(Mode::FourPoint),
+        "Orientation" if sphere => Some(Mode::Orientation),
         _ => None,
     }
 }
@@ -538,13 +527,8 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 o,
             )
         }
-        CommandId::Torus => (
-            st(&[
-                ("Center of torus:", p),
-                ("Radius:", d),
-                ("Second radius:", d),
-            ]),
-            modes(&[
+        CommandId::Torus => {
+            let mut o = modes(&[
                 "Vertical",
                 "AroundCurve",
                 "2Point",
@@ -552,10 +536,18 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 "Tangent",
                 "FitPoints",
                 "Diameter",
-                "DirectionConstraint",
-                "FixInnerDimension",
-            ]),
-        ),
+            ]);
+            o.push(direction());
+            o.extend(modes(&["FixInnerDimension"]));
+            (
+                st(&[
+                    ("Center of torus:", p),
+                    ("Radius:", d),
+                    ("Second radius:", d),
+                ]),
+                o,
+            )
+        }
         CommandId::Ellipsoid => (
             st(&[
                 ("Ellipsoid center:", p),
@@ -588,8 +580,8 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
             )
         }
         CommandId::Tube => {
-            let mut o = modes(&[
-                "DirectionConstraint",
+            let mut o = vec![direction()];
+            o.extend(modes(&[
                 "Vertical",
                 "AroundCurve",
                 "2Point",
@@ -598,7 +590,7 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 "FitPoints",
                 "Diameter",
                 "WallThickness",
-            ]);
+            ]));
             o.push(toggle("BothSides", false));
             (
                 st(&[
@@ -714,6 +706,46 @@ fn aimed(
     }
 }
 
+/// Torus's `DirectionConstraint=None`: `f` turned as little as needed for its circle to run
+/// through the picked radius point (OURS: a torus has no end to face).
+fn tilted(
+    f: narwhal_pure_core::primitive_modes::PrimitiveFrame,
+    at: Option<&Arg>,
+    free: bool,
+) -> narwhal_pure_core::primitive_modes::PrimitiveFrame {
+    let Some(Arg::Point(p)) = at.filter(|_| free) else {
+        return f;
+    };
+    let v = sub(*p, f.center);
+    let l = dot(v, v).sqrt();
+    let x = v.map(|k| k / l);
+    if !x.iter().all(|k| k.is_finite()) {
+        return f;
+    }
+    // A point straight above the centre leaves the plane open: its y axis stays.
+    let flat = add_scaled(f.zaxis, x, -dot(f.zaxis, x));
+    let m = dot(flat, flat).sqrt();
+    let z = if m > 1e-9 {
+        flat.map(|k| k / m)
+    } else {
+        cross(x, f.yaxis)
+    };
+    narwhal_pure_core::primitive_modes::PrimitiveFrame {
+        xaxis: x,
+        yaxis: cross(z, x),
+        zaxis: z,
+        ..f
+    }
+}
+
+/// The distance of `p` from the circle of `f`.
+fn from_ring(f: &narwhal_pure_core::primitive_modes::PrimitiveFrame, p: [f64; 3]) -> f64 {
+    let v = sub(p, f.center);
+    let h = dot(v, f.zaxis);
+    let rho = (dot(v, v) - h * h).max(0.0).sqrt();
+    (rho - f.radius).dhypot(h)
+}
+
 impl PrimState {
     /// The base a Cone or Cylinder preview draws at the height step where the construction
     /// plane alone does not give it: a construction mode's own, and with
@@ -773,6 +805,108 @@ impl PrimState {
         }
     }
 
+    /// The construction plane at the picked centre, while the base size is asked for.
+    /// `None` in a construction mode, whose first points make no circle yet.
+    fn centre_frame(
+        &self,
+        protocol: &Protocol,
+        cplane: &CPlane,
+    ) -> Option<narwhal_pure_core::primitive_modes::PrimitiveFrame> {
+        match protocol.args.first() {
+            Some(Arg::Point(center)) if self.mode.is_none() => {
+                Some(narwhal_pure_core::primitive_modes::PrimitiveFrame {
+                    center: *center,
+                    radius: 0.0,
+                    xaxis: cplane.x,
+                    yaxis: cplane.y,
+                    zaxis: cplane.z,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Torus's wireframe, drawn from the values its build would use.
+    fn torus_preview(
+        &self,
+        protocol: &Protocol,
+        cursor: [f64; 3],
+        cplane: &CPlane,
+    ) -> Option<Vec<Vec<[f64; 3]>>> {
+        let (a, free) = (&protocol.args, free_direction(protocol));
+        let (f, at, minor, stage) = if a.len() < self.base_steps() {
+            let f = self.centre_frame(protocol, cplane)?;
+            let f = tilted(f, Some(&Arg::Point(cursor)), free);
+            (f, self.sized_cursor(f.center, cursor), 0.0, 1)
+        } else {
+            let mut f = self.base_frame(CommandId::Torus, protocol, cplane)?;
+            if self.mode.is_none() {
+                f = tilted(f, a.get(1), free);
+            }
+            let minor = self.size.radius_from(from_ring(&f, cursor));
+            (f, cursor, minor, 3)
+        };
+        let data = [
+            &f.center[..],
+            &at,
+            &f.xaxis,
+            &f.yaxis,
+            &f.zaxis,
+            &[f.radius, minor],
+        ]
+        .concat();
+        let rows = narwhal_pure_core::preview_compute_torus::compute_torus_rows(
+            &data,
+            PREVIEW_SEGMENTS,
+            stage,
+        );
+        Some(rows.unwrap_or_default())
+    }
+
+    /// Tube's wireframe, drawn from the values its build would use.
+    fn tube_preview(
+        &self,
+        protocol: &Protocol,
+        cursor: [f64; 3],
+        cplane: &CPlane,
+    ) -> Option<Vec<Vec<[f64; 3]>>> {
+        let (cmd, a) = (CommandId::Tube, &protocol.args);
+        let second = self.base_steps();
+        let (f, from, at, r2, stage) = if a.len() < second {
+            let f = self.centre_frame(protocol, cplane)?;
+            (f, f.center, self.sized_cursor(f.center, cursor), 0.0, 1)
+        } else if a.len() == second {
+            let f = self.base_frame(cmd, protocol, cplane)?;
+            (f, f.center, self.sized_cursor(f.center, cursor), 0.0, 2)
+        } else {
+            let f = self.base_frame(cmd, protocol, cplane)?;
+            let r2 = match a.get(second)? {
+                Arg::Number(v) => *v,
+                Arg::Point(p) => text::dist(f.center, *p),
+                _ => return None,
+            };
+            let f = aimed(f, Some(&Arg::Point(cursor)), free_direction(protocol));
+            // What the build makes of the cursor's distance, one way or both.
+            let h = text::dist(f.center, cursor);
+            let both = matches!(protocol.option_value("BothSides"), Some(Value::Bool(true)));
+            let from = add_scaled(f.center, f.zaxis, if both { -h } else { 0.0 });
+            let end = add_scaled(f.center, f.zaxis, h);
+            (f, from, end, self.size.radius_from(r2), 3)
+        };
+        let data = [
+            &from[..],
+            &f.xaxis,
+            &f.yaxis,
+            &f.zaxis,
+            &at,
+            &[f.radius, r2],
+        ]
+        .concat();
+        let rows =
+            narwhal_pure_core::preview_compute_tube::tube_preview(&data, PREVIEW_SEGMENTS, stage);
+        Some(rows.unwrap_or_default())
+    }
+
     /// TruncatedCone's wireframe, drawn from the values its build would use. Before a
     /// construction mode's base is complete the host's rubber band shows.
     fn truncated_preview(
@@ -804,17 +938,8 @@ impl PrimState {
             .unwrap_or_default()
         };
         if a.len() < hi {
-            let Some(Arg::Point(c)) = a.first().filter(|_| self.mode.is_none()) else {
-                return None;
-            };
-            let base = narwhal_pure_core::primitive_modes::PrimitiveFrame {
-                center: *c,
-                radius: 0.0,
-                xaxis: cplane.x,
-                yaxis: cplane.y,
-                zaxis: cplane.z,
-            };
-            return Some(rows(1, base, self.sized_cursor(*c, cursor), 0.0));
+            let base = self.centre_frame(protocol, cplane)?;
+            return Some(rows(1, base, self.sized_cursor(base.center, cursor), 0.0));
         }
         let f = self.base_frame(cmd, protocol, cplane)?;
         let here = Arg::Point(cursor);
@@ -838,10 +963,10 @@ impl PrimState {
         self.first_size.unwrap_or(self.size)
     }
 
-    /// The step of the second size: Torus's tube, TruncatedCone's top.
+    /// The step of the second size: Torus's tube, Tube's other wall, TruncatedCone's top.
     fn second_size_step(&self, cmd: CommandId) -> Option<usize> {
         match cmd {
-            CommandId::Torus => Some(2),
+            CommandId::Torus | CommandId::Tube => Some(self.base_steps()),
             CommandId::TruncatedCone => self.height_step(cmd).map(|i| i + 1),
             _ => None,
         }
@@ -909,16 +1034,18 @@ impl PrimState {
         Some((f.center, f.zaxis))
     }
 
-    /// Cone's height step (MEASURED `_height_step_index`).
+    /// Cone's height step (MEASURED `_height_step_index`); Tube's second wall comes first.
     fn height_step(&self, cmd: CommandId) -> Option<usize> {
-        if !has_height(cmd) {
-            return None;
-        }
-        Some(match self.mode {
+        has_height(cmd).then(|| self.base_steps() + usize::from(cmd == CommandId::Tube))
+    }
+
+    /// How many steps give the base circle.
+    fn base_steps(&self) -> usize {
+        match self.mode {
             Some(Mode::ThreePoint | Mode::AroundCurve) => 3,
             Some(Mode::FitPoints | Mode::Tangent) => 1,
             _ => 2,
-        })
+        }
     }
 
     /// The solved base frame of a construction mode (needs all its base points).
@@ -1137,10 +1264,9 @@ impl PrimState {
                     return Ok(Step::stay(None));
                 }
                 // Nobody could pick the curves without a host: refused by name below.
-                // So are TruncatedCone's modes that need the document.
+                // So are the modes that need the document, in the commands of #59.
                 let needs_host = mode == "Tangent"
-                    || (cmd == CommandId::TruncatedCone
-                        && matches!(mode.as_str(), "AroundCurve" | "FitPoints"));
+                    || (two_sizes(cmd) && matches!(mode.as_str(), "AroundCurve" | "FitPoints"));
                 let hosted = self.host_modes || !needs_host;
                 if let Some(s) = hosted
                     .then(|| self.apply_mode(cmd, protocol, &mode, ctx))
@@ -1261,7 +1387,8 @@ impl PrimState {
         // soon as the height step is reached.
         if self.mode.is_some()
             && protocol.step_index != step
-            && Some(protocol.step_index) == self.height_step(cmd)
+            && cmd != CommandId::Sphere
+            && protocol.step_index == self.base_steps()
         {
             if let Some(Err(e)) = self.mode_frame(cmd, &protocol.args, &ctx.cplane) {
                 return Ok(Step::finish(Some(format!("{name}: {e}"))));
@@ -1283,11 +1410,17 @@ impl PrimState {
             let kind = match cmd {
                 CommandId::Sphere => "sphere",
                 CommandId::TruncatedCone => "truncated cone",
+                CommandId::Torus => "torus",
+                CommandId::Tube => "tube",
                 _ => "cone",
             };
-            // Past its base, TruncatedCone still has its top's size to take.
-            let second = cmd == CommandId::TruncatedCone
-                && Some(protocol.step_index) >= self.height_step(cmd);
+            if cmd == CommandId::Tube && Some(protocol.step_index) == self.height_step(cmd) {
+                return Some(Step::stay(Some(format!(
+                    "{name}: {mode} is chosen before the second radius is committed"
+                ))));
+            }
+            // Past the base there is still the second size to take.
+            let second = two_sizes(cmd) && protocol.step_index >= self.base_steps();
             match self.mode.filter(|_| !second) {
                 Some(m @ (Mode::TwoPoint | Mode::ThreePoint | Mode::FourPoint | Mode::Tangent)) => {
                     return Some(Step::stay(Some(format!(
@@ -1329,19 +1462,19 @@ impl PrimState {
                 CommandId::Sphere => "sphere",
                 CommandId::Cone => "cone",
                 CommandId::TruncatedCone => "truncated cone",
+                CommandId::Torus => "torus",
+                CommandId::Tube => "tube",
                 _ => "cylinder",
             };
-            let base = format!("Base of {noun}:");
+            let centred = matches!(cmd, CommandId::Sphere | CommandId::Torus);
+            let at = if centred { "Center" } else { "Base" };
+            let base = format!("{at} of {noun}:");
             let radius = if cmd == CommandId::TruncatedCone {
                 "Radius at base:"
             } else {
                 "Radius:"
             };
-            let on_curve = if cmd == CommandId::Sphere {
-                "Center of sphere on curve:".to_owned()
-            } else {
-                format!("Base of {noun} on curve:")
-            };
+            let on_curve = format!("{at} of {noun} on curve:");
             let mut steps: Vec<(String, StepKind)> = match m {
                 Mode::TwoPoint => vec![
                     ("Start of diameter:".into(), p),
@@ -1378,8 +1511,15 @@ impl PrimState {
             if cmd == CommandId::TruncatedCone {
                 steps.push((format!("Top of {noun}:"), d));
                 steps.push(("Radius at top:".into(), d));
-            } else if has_height(cmd) {
-                steps.push((format!("End of {noun}:"), d));
+            } else if cmd == CommandId::Torus {
+                steps.push(("Second radius:".into(), d));
+            } else {
+                if cmd == CommandId::Tube {
+                    steps.push((radius.into(), d));
+                }
+                if has_height(cmd) {
+                    steps.push((format!("End of {noun}:"), d));
+                }
             }
             protocol.set_steps(steps);
             self.waiting = m == Mode::Tangent;
@@ -1487,6 +1627,71 @@ impl PrimState {
             };
             Ok(req(f.center, f.xaxis, f.yaxis, f.zaxis, shape))
         };
+        // Torus with the base circle `f` as the middle line of its ring.
+        let torus = |f: narwhal_pure_core::primitive_modes::PrimitiveFrame, i: usize| {
+            let major = f.radius;
+            let minor = match a.get(i) {
+                Some(Arg::Number(v)) => *v,
+                // MEASURED `TorusCmd._parse_distance`: a picked second radius is
+                // measured from the base circle.
+                Some(Arg::Point(p)) => from_ring(&f, *p),
+                _ => return Err(format!("{name}: missing the second radius")),
+            };
+            let minor = self.size.radius_from(minor);
+            // MEASURED: the shared `torus` recipe's refusal.
+            if !(pos(major) && pos(minor)) || minor >= major {
+                return Err(format!(
+                    "Torus: a torus needs 0 < minor radius < major radius (got major {}, \
+                     minor {}); a spindle or horn torus intersects itself",
+                    text::format_g(major),
+                    text::format_g(minor)
+                ));
+            }
+            let shape = Shape::Torus { major, minor };
+            Ok(req(f.center, f.xaxis, f.yaxis, f.zaxis, shape))
+        };
+        // Tube with the base circle `f` as its first wall.
+        let tube = |f: narwhal_pure_core::primitive_modes::PrimitiveFrame, i: usize| {
+            let (r1, r2) = (f.radius, self.size.radius_from(val(i, f.center)?));
+            let h = match a.get(i + 1) {
+                Some(Arg::Number(v)) => *v,
+                Some(Arg::Point(p)) => text::dist(f.center, *p),
+                _ => return Err(format!("{name}: missing the height")),
+            };
+            // MEASURED `TubeCmd._make`: equal radii end the command; anything else the
+            // shared `tube` recipe refuses with this text.
+            if r1 == r2 {
+                return Err(
+                    "Tube: the two walls have the same radius -- a tube needs a wall".into(),
+                );
+            }
+            let (outer, inner) = (r1.max(r2), r1.min(r2));
+            if !(pos(inner) && pos(h)) {
+                return Err(format!(
+                    "Tube: a tube needs 0 < inner radius < outer radius and a positive \
+                     height (got outer {}, inner {}, height {})",
+                    text::format_g(outer),
+                    text::format_g(inner),
+                    text::format_g(h)
+                ));
+            }
+            let f = aimed(f, a.get(i + 1), free_direction(protocol));
+            let (base, height) = span(f.center, f.zaxis, h);
+            let shape = Shape::Tube {
+                outer,
+                inner,
+                height,
+            };
+            Ok(req(base, f.xaxis, f.yaxis, f.zaxis, shape))
+        };
+        // The base on the construction plane.
+        let plain = |radius: f64| narwhal_pure_core::primitive_modes::PrimitiveFrame {
+            center: c,
+            radius,
+            xaxis: cplane.x,
+            yaxis: cplane.y,
+            zaxis: cplane.z,
+        };
         if self.mode.is_some() {
             let f = match self.mode_frame(cmd, a, cplane) {
                 Some(Ok(f)) => f,
@@ -1494,8 +1699,11 @@ impl PrimState {
                 Some(Err(e)) => return Err(format!("{name}: {e}")),
                 None => return Err(format!("{name}: missing a point")),
             };
-            if cmd == CommandId::TruncatedCone {
-                return truncated(f, self.height_step(cmd).unwrap_or(2));
+            match cmd {
+                CommandId::TruncatedCone => return truncated(f, self.base_steps()),
+                CommandId::Torus => return torus(f, self.base_steps()),
+                CommandId::Tube => return tube(f, self.base_steps()),
+                _ => {}
             }
             return Ok(if cmd == CommandId::Sphere {
                 // MEASURED `SphereCmd.execute`: Orientation, AroundCurve and 3Point keep the
@@ -1545,20 +1753,19 @@ impl PrimState {
             });
         }
         // DirectionConstraint=None: the base turns to face the picked end.
-        let (x, y, z) =
-            if has_height(cmd) && cmd != CommandId::TruncatedCone && free_direction(protocol) {
-                let base = narwhal_pure_core::primitive_modes::PrimitiveFrame {
-                    center: c,
-                    radius: 0.0,
-                    xaxis: x,
-                    yaxis: y,
-                    zaxis: z,
-                };
-                let f = aimed(base, a.get(2), true);
-                (f.xaxis, f.yaxis, f.zaxis)
-            } else {
-                (x, y, z)
+        let (x, y, z) = if has_height(cmd) && !two_sizes(cmd) && free_direction(protocol) {
+            let base = narwhal_pure_core::primitive_modes::PrimitiveFrame {
+                center: c,
+                radius: 0.0,
+                xaxis: x,
+                yaxis: y,
+                zaxis: z,
             };
+            let f = aimed(base, a.get(2), true);
+            (f.xaxis, f.yaxis, f.zaxis)
+        } else {
+            (x, y, z)
+        };
         let r = match cmd {
             CommandId::Sphere => {
                 let r = size(1)?;
@@ -1624,39 +1831,8 @@ impl PrimState {
                 }
             }
             CommandId::Torus => {
-                let major = size(1)?;
-                let minor = match a.get(2) {
-                    Some(Arg::Number(v)) => *v,
-                    // MEASURED `TorusCmd._parse_distance`: a picked second radius is
-                    // measured from the base circle.
-                    Some(Arg::Point(p)) => {
-                        let v = sub(*p, c);
-                        let h = dot(v, z);
-                        let rho = (dot(v, v) - h * h).max(0.0).sqrt();
-                        (rho - major).dhypot(h)
-                    }
-                    _ => return Err(format!("{name}: missing the second radius")),
-                };
-                let minor = self.size.radius_from(minor);
-                if !(pos(major) && pos(minor)) {
-                    return Err(format!(
-                        "Torus: a torus needs 0 < minor radius < major radius (got major {}, \
-                         minor {}); a spindle or horn torus intersects itself",
-                        text::format_g(major),
-                        text::format_g(minor)
-                    ));
-                }
-                // MEASURED: Python passes the radii to the shared `torus` recipe, whose
-                // refusal is this text; the command ends with it, nothing built.
-                if minor >= major {
-                    return Err(format!(
-                        "Torus: a torus needs 0 < minor radius < major radius (got major {}, \
-                         minor {}); a spindle or horn torus intersects itself",
-                        text::format_g(major),
-                        text::format_g(minor)
-                    ));
-                }
-                req(c, x, y, z, Shape::Torus { major, minor })
+                let free = free_direction(protocol);
+                torus(tilted(plain(size(1)?), a.get(1), free), 2)?
             }
             CommandId::Ellipsoid => {
                 let Some(Arg::Point(e1)) = a.get(1) else {
@@ -1693,49 +1869,8 @@ impl PrimState {
                     },
                 )
             }
-            CommandId::TruncatedCone => {
-                let base = narwhal_pure_core::primitive_modes::PrimitiveFrame {
-                    center: c,
-                    radius: size(1)?,
-                    xaxis: cplane.x,
-                    yaxis: cplane.y,
-                    zaxis: cplane.z,
-                };
-                truncated(base, 2)?
-            }
-            CommandId::Tube => {
-                let (r1, r2, h) = (val(1, c)?, val(2, c)?, height(3)?);
-                // MEASURED `TubeCmd._make`: equal radii end the command; anything else the
-                // shared `tube` recipe refuses with this text.
-                if r1 == r2 {
-                    return Err(
-                        "Tube: the two walls have the same radius -- a tube needs a wall".into(),
-                    );
-                }
-                let (ro, ri) = (r1.max(r2), r1.min(r2));
-                if !(pos(ri) && pos(h)) {
-                    return Err(format!(
-                        "Tube: a tube needs 0 < inner radius < outer radius and a positive \
-                         height (got outer {}, inner {}, height {})",
-                        text::format_g(ro),
-                        text::format_g(ri),
-                        text::format_g(h)
-                    ));
-                }
-                let (fx, fy, fz) = (x, y, z);
-                let (base, len) = span(c, fz, h);
-                req(
-                    base,
-                    fx,
-                    fy,
-                    fz,
-                    Shape::Tube {
-                        outer: r1.max(r2),
-                        inner: r1.min(r2),
-                        height: len,
-                    },
-                )
-            }
+            CommandId::TruncatedCone => truncated(plain(size(1)?), 2)?,
+            CommandId::Tube => tube(plain(size(1)?), 2)?,
             _ => {
                 let truncated = cmd == CommandId::TruncatedPyramid;
                 let n = self.sides;
@@ -1887,8 +2022,7 @@ impl PrimState {
     ) -> Option<Vec<Vec<[f64; 3]>>> {
         use narwhal_pure_core::{
             preview_compute_cone as cone, preview_compute_pyramid as pyr,
-            preview_compute_sphere as sph, preview_compute_torus as tor,
-            preview_compute_tube as tube, preview_primitives as prim,
+            preview_compute_sphere as sph, preview_primitives as prim,
         };
         let a = &protocol.args;
         let n = PREVIEW_SEGMENTS;
@@ -1908,8 +2042,11 @@ impl PrimState {
             .concat();
             return Some(cone::compute_cone(&data, n, 2, 1).unwrap_or_default());
         }
-        if cmd == CommandId::TruncatedCone {
-            return self.truncated_preview(protocol, cursor, cplane);
+        match cmd {
+            CommandId::TruncatedCone => return self.truncated_preview(protocol, cursor, cplane),
+            CommandId::Torus => return self.torus_preview(protocol, cursor, cplane),
+            CommandId::Tube => return self.tube_preview(protocol, cursor, cplane),
+            _ => {}
         }
         let c = a.iter().find_map(|v| match v {
             Arg::Point(p) => Some(*p),
@@ -1940,41 +2077,6 @@ impl PrimState {
                 let data = cat(&[&c, &x, &y, &z, &cursor, &[r]]);
                 let st = if a.len() == 1 { 1 } else { 2 };
                 cone::compute_cone(&data, n, st, u32::from(explicit && st == 2))
-            }
-            CommandId::Torus => {
-                let major = self.base_size().radius_from(num(1).unwrap_or(0.0));
-                // The tube's size as the build measures it, under the current size mode.
-                let v = sub(cursor, c);
-                let h = dot(v, z);
-                let rho = (dot(v, v) - h * h).max(0.0).sqrt();
-                let minor = self.size.radius_from((rho - major).dhypot(h));
-                let (at, stage) = if stage == 1 {
-                    (self.sized_cursor(c, cursor), 1)
-                } else {
-                    (cursor, 3)
-                };
-                let data = cat(&[&c, &at, &x, &y, &z, &[major, minor]]);
-                tor::compute_torus_rows(&data, n, stage)
-            }
-            CommandId::Tube => {
-                // At the height step: what the build makes of the cursor's distance.
-                let (mut from, mut at) = (c, cursor);
-                if stage == 3 {
-                    let h = text::dist(c, cursor);
-                    at = add_scaled(c, z, h);
-                    if matches!(protocol.option_value("BothSides"), Some(Value::Bool(true))) {
-                        from = add_scaled(c, z, -h);
-                    }
-                }
-                let data = cat(&[
-                    &from,
-                    &x,
-                    &y,
-                    &z,
-                    &at,
-                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
-                ]);
-                tube::tube_preview(&data, n, stage)
             }
             CommandId::Ellipsoid => {
                 if a.len() == 1 {
@@ -2090,7 +2192,7 @@ impl PrimState {
                     }
                 }
                 self.fit = Some(pts);
-                if !has_height(cmd) {
+                if cmd == CommandId::Sphere {
                     return Ok(Step::execute());
                 }
                 if let Some(Err(e)) = self.mode_frame(cmd, &protocol.args, cplane) {
