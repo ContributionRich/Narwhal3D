@@ -809,6 +809,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Transform", "Scale", "scalebyplane", "Scale by Plane"),
     ("Transform", "Scale", "scaletextheight", "Scale Text Height"),
     ("Transform", "Deform", "stretch", "Stretch"),
+    ("Transform", "Deform", "maelstrom", "Maelstrom"),
     ("Transform", "Deform", "flowalongsrf", "Flow Along Surface"),
     ("Analyze", "Measure", "evaluateuvpt", "Evaluate UV Point"),
     ("Analyze", "Inspect", "gcon", "Geometric Continuity"),

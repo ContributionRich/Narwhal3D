@@ -81,6 +81,9 @@ pub(in crate::app) mod bend;
 // OffsetMultiple (#1532): the same.
 #[path = "offset_multiple.rs"]
 mod offset_multiple;
+// Maelstrom (#1884): the same.
+#[path = "maelstrom.rs"]
+mod maelstrom;
 // Taper (#94): the same.
 #[path = "taper.rs"]
 mod taper;
@@ -273,6 +276,7 @@ pub(super) enum Kind {
     SetPt,
     Fair,
     Bend,
+    Maelstrom,
     Taper,
     OffsetMultiple,
     OffsetMesh,
@@ -415,6 +419,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
+    ("Maelstrom", Kind::Maelstrom),
     ("Taper", Kind::Taper),
     ("OffsetMultiple", Kind::OffsetMultiple),
     ("OffsetMesh", Kind::OffsetMesh),
@@ -611,6 +616,8 @@ pub(super) struct Running {
     end_bulge: end_bulge::Session,
     /// Bend's options.
     bend: bend::Session,
+    /// Maelstrom's options and radii.
+    maelstrom: maelstrom::Session,
     /// OffsetMultiple's option, distance and sides.
     offsets: offset_multiple::Session,
     /// Taper's options and distances.
@@ -1236,6 +1243,7 @@ impl Kind {
                 }
                 out
             }
+            Kind::Maelstrom if r.first.is_some() => r.maelstrom.options(),
             Kind::Taper if r.first.is_some() => r.taper.options(),
             Kind::OffsetMultiple => r.offsets.options(),
             // MEASURED (help): Length is the new overall length of the stretch axis.
@@ -1500,6 +1508,9 @@ impl Kind {
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
+            // NEW (OURS prompts, #1884).
+            Kind::Maelstrom if r.first.is_some() => r.maelstrom.prompt(r.points.len()),
+            Kind::Maelstrom => "Select objects to twist around an axis:",
             // NEW (OURS prompts, #1459).
             Kind::Ribbon => ribbon::prompt(r),
             // NEW (OURS prompts, #1720).
@@ -1694,7 +1705,10 @@ impl Kind {
             || (self == Kind::Align && r.align_mode.is_some())
             || (matches!(self, Kind::SetPt | Kind::Ribbon) && r.first.is_some())
             || (self == Kind::OffsetMultiple && r.offsets.wants_side())
-            || (matches!(self, Kind::Bend | Kind::Taper | Kind::Stretch) && r.first.is_some())
+            || (matches!(
+                self,
+                Kind::Bend | Kind::Maelstrom | Kind::Taper | Kind::Stretch
+            ) && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
             || (self == Kind::ExtractMeshFacesByDraftAngle && !r.mx.ids.is_empty())
             || mesh_prims::is_mesh_prim(self)
@@ -1824,6 +1838,7 @@ impl App {
             soft_edit: Default::default(),
             end_bulge: Default::default(),
             bend: Default::default(),
+            maelstrom: Default::default(),
             taper: Default::default(),
             offsets: Default::default(),
             stretch_copy: false,
@@ -2084,7 +2099,9 @@ impl App {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
-            Kind::Align | Kind::Bend | Kind::Taper | Kind::Stretch if !ids.is_empty() => {
+            Kind::Align | Kind::Bend | Kind::Maelstrom | Kind::Taper | Kind::Stretch
+                if !ids.is_empty() =>
+            {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
@@ -2693,6 +2710,7 @@ impl App {
             Kind::Align => self.align_run(Some(q)),
             Kind::SetPt => self.set_pt_run(q),
             Kind::Bend => self.bend_point(q),
+            Kind::Maelstrom => self.maelstrom_point(q),
             Kind::Ribbon => self.ribbon_run(q),
             Kind::Taper => self.taper_point(q),
             Kind::OffsetMultiple => self.offsets_side(q),
@@ -2835,7 +2853,12 @@ impl App {
                 let s = r.planar_boolean;
                 self.planar_union(&ids, s)
             }
-            Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper | Kind::Stretch => {
+            Kind::Align
+            | Kind::SetPt
+            | Kind::Bend
+            | Kind::Maelstrom
+            | Kind::Taper
+            | Kind::Stretch => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -3020,6 +3043,9 @@ impl App {
             }
             if let (Kind::Bend, 2, Ok(degrees)) = (kind, r.points.len(), text.parse::<f64>()) {
                 return self.bend_angle(degrees);
+            }
+            if let (Kind::Maelstrom, 1, Ok(number)) = (kind, r.points.len(), text.parse::<f64>()) {
+                return self.maelstrom_number(number);
             }
             if let (Kind::Taper, 2, Ok(distance)) = (kind, r.points.len(), text.parse::<f64>()) {
                 return self.taper_distance(distance);
@@ -3505,6 +3531,13 @@ impl App {
             },
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Maelstrom, _) => {
+                if let Err(e) = r.maelstrom.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

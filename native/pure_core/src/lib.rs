@@ -126,6 +126,7 @@ pub mod linetype_table;
 pub mod loft;
 pub mod macro_parse;
 pub mod macro_plan;
+pub mod maelstrom;
 pub mod make_nonperiodic;
 pub mod make_periodic;
 pub mod make_uniform;
