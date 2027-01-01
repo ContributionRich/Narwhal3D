@@ -376,7 +376,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Redo", "Re-apply the most recently undone change."),
     ("RedoView", "Step forward through view changes undone by UndoView."),
     ("ReduceMesh", "Reduce the polygon count of meshes by a percent, keeping their shape and outline."),
-    ("RefitTrim", "Replace the trims of a trimmed face with exact projections of its edges within a tolerance."),
+    ("RefitTrim", "Refit a surface so a trimmed edge across its full U or V range becomes an untrimmed edge."),
     ("RefreshShade", "Rebuild the display meshes of the selected objects from their exact geometry."),
     ("RemapCPlane", "Move objects from the current CPlane to another CPlane, keeping their CPlane coordinates."),
     ("RemoveKnot", "Remove a knot of a curve, or a knot line of a surface, near a picked point when the shape stays within the document tolerance; Enter when done."),

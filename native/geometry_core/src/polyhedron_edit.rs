@@ -1,14 +1,20 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
 //! OURS: exact edits of polysurfaces whose faces are planar and edges straight
-//! (`cpp/polyhedron_edit.inc`), and RefitTrim's exact new trims.
+//! (`cpp/polyhedron_edit.inc`), and RefitTrim's refit of a trimmed surface.
 //!
 //! * op 0 describes the polyhedron (its vertices, edges, faces with their planes and loops);
 //! * op 1 / op 2 rebuild it with its vertices at new points (SolidPtOn): every face is
 //!   rebuilt exactly by OCCT from its corners -- a plane where they stay coplanar; with op 2
 //!   a four-sided face that does not is the exact bilinear surface through its corners;
-//! * op 3 refits the trims of one face (RefitTrim): each edge's exact 3-D curve projected
-//!   onto the face's own surface within a tolerance, the surface untouched;
+//! * op 3 (RefitTrim) refits the one face of a trimmed surface so that the picked trimmed
+//!   edge (`index`), which crosses the full U or V range of its surface, becomes an
+//!   untrimmed boundary: params [tolerance, degree]. The new surface is an OCCT B-spline
+//!   fit of the kept side (never facets), its degree in the fitting direction at least the
+//!   original's and `degree`; report [that degree, largest distance from the original
+//!   edge, new area, largest distance from the original surface]. DERIVED from the
+//!   command's help (a trimmed edge across the full range becomes untrimmed, the max
+//!   deviation is shown, Degree is not below the default); the sampled fit is OURS;
 //! * op 4 folds a planar face about one of its straight edges (FoldFace): the face's plane
 //!   turns exactly about the edge and the corners off the edge move to where the turned
 //!   plane meets the planes of their other faces, so the neighbours keep their planes and
@@ -60,13 +66,24 @@ pub const REASON_INVALID: i32 = 4;
 pub const REASON_NOT_CLOSED: i32 = 5;
 pub const REASON_NO_SUCH_FACE: i32 = 6;
 pub const REASON_UNTRIMMED: i32 = 7;
-pub const REASON_TOLERANCE: i32 = 8;
 pub const REASON_POINT_COUNT: i32 = 9;
 pub const REASON_NOT_AN_EDGE_OF_FACE: i32 = 10;
 pub const REASON_PLANES_DO_NOT_MEET: i32 = 11;
 pub const REASON_INSIDE_OUT: i32 = 12;
 pub const REASON_AXIS_OFF_FACE: i32 = 13;
 pub const REASON_FACE_HAS_HOLES: i32 = 14;
+/// RefitTrim: the edge does not cross the full U or V range of its surface.
+pub const REASON_NOT_ACROSS: i32 = 20;
+/// RefitTrim: the edge turns back in the direction it crosses.
+pub const REASON_TURNS_BACK: i32 = 21;
+/// RefitTrim: the face is not on exactly one side of the edge.
+pub const REASON_NO_KEPT_SIDE: i32 = 22;
+/// RefitTrim: the face has holes.
+pub const REASON_HOLES: i32 = 23;
+/// RefitTrim: the face has trims other than the picked edge.
+pub const REASON_OTHER_TRIMS: i32 = 24;
+/// RefitTrim: the B-spline fit failed.
+pub const REASON_FIT_FAILED: i32 = 25;
 
 type P3 = [f64; 3];
 
@@ -616,8 +633,8 @@ pub fn polyhedron_edit(
 /// (`param_count` doubles), output at BinTools `format` (1..=4; op 0 writes its
 /// description). Returns the bytes written (`capacity == 0`: the size needed; 0: nothing
 /// changed) or a negative error; refusals are `ERROR_POLICY_REFUSED` with `*reason` set.
-/// `report[4]`: op 1/2/4 [faces changed, bilinear faces, volume, 0]; op 3 [trims refit,
-/// largest distance, face area, 0].
+/// `report[4]`: op 1/2/4 [faces changed, bilinear faces, volume, 0]; op 3 [degree in the
+/// fitting direction, edge deviation, new area, surface deviation].
 /// # Safety
 /// `input` readable for `length`, `params` for `param_count` doubles, `output` writable for
 /// `capacity`, `report` for 4 doubles, `reason` writable.
@@ -701,7 +718,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_polyhedron_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 4 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 6 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
@@ -968,28 +985,79 @@ mod tests {
         assert!((inspect(&out).volume - 4.0 * 3.0 / 3.0).abs() < 1e-9);
     }
 
-    /// #1713: the circle-trimmed plane's trim refit: area pi r^2 within the tolerance, the
-    /// plane untouched; the untrimmed square is refused (nothing to refit).
+    /// The fixture's edges, each tried as RefitTrim's edge: (index, result).
+    fn refit_each(b: &[u8], degree: f64) -> Vec<(u32, Result<(Vec<u8>, [f64; 4]), i32>)> {
+        let n = inspect(b).edge_count as u32;
+        (0..n)
+            .map(|e| (e, edit(b, OP_REFIT_TRIM, e, &[0.001, degree])))
+            .collect()
+    }
+
+    /// RefitTrim (DERIVED from its help): on the flat patch trimmed by u(v) across the full
+    /// V range, the trim is the only edge that refits; the result is one untrimmed B-spline
+    /// face of the kept side's exact area 8 (1 - 0.35) = 5.2, every edge of which is then
+    /// refused as not trimmed. The boundary edges are refused by name.
     #[test]
-    fn refit_trim_of_a_disc_keeps_its_exact_area() {
-        let d = fixture(2);
-        let (out, report) = edit(&d, OP_REFIT_TRIM, 0, &[0.001]).unwrap();
-        assert_eq!(report[0], 1.0);
-        assert!(report[1] <= 0.001, "{report:?}");
-        let pi_r2 = std::f64::consts::PI * 4.0;
-        assert!(
-            (report[2] - pi_r2).abs() < 0.001 * 2.0 * std::f64::consts::PI * 2.0,
-            "{report:?}"
-        );
-        let i = inspect(&out);
-        assert_eq!((i.valid, i.face_count, i.plane_faces), (1, 1, 1));
+    fn refit_trim_flat_patch_becomes_untrimmed_with_its_area() {
+        let all = refit_each(&fixture(6), 0.0);
+        let made: Vec<_> = all
+            .iter()
+            .filter_map(|(e, r)| r.as_ref().ok().map(|r| (*e, r)))
+            .collect();
+        assert_eq!(made.len(), 1, "{all:?}");
+        let (out, report) = made[0].1;
+        assert!((report[2] - 5.2).abs() < 1e-6, "{report:?}");
+        assert!(report[1] <= 1e-4 && report[3] < 1e-9, "{report:?}");
+        assert_eq!(report[0], 3.0, "the patch's own degree");
+        let i = inspect(out);
+        assert_eq!((i.valid, i.face_count, i.bspline_faces), (1, 1, 1), "{i:?}");
+        let mut reasons: Vec<i32> = all.iter().filter_map(|(_, r)| r.clone().err()).collect();
+        reasons.sort_unstable();
+        // u = 1, v = 0 and v = 1 lie on the patch's own boundary: not trims.
+        assert_eq!(reasons, vec![REASON_UNTRIMMED; 3]);
+        for (_, r) in refit_each(out, 0.0) {
+            assert_eq!(
+                r.map(|_| ()),
+                Err(REASON_UNTRIMMED),
+                "the refit face is untrimmed"
+            );
+        }
+    }
+
+    /// On the curved patch the refit stays within the tolerance of the original surface and
+    /// edge; Degree raises the fitting direction's degree and never lowers it.
+    #[test]
+    fn refit_trim_curved_patch_within_tolerance_and_degree() {
+        let d = fixture(5);
+        let trim = refit_each(&d, 0.0)
+            .into_iter()
+            .find(|(_, r)| r.is_ok())
+            .expect("the trim refits")
+            .0;
+        let (out, report) = edit(&d, OP_REFIT_TRIM, trim, &[0.001, 0.0]).unwrap();
+        assert!(report[1] <= 0.001 && report[3] <= 0.001, "{report:?}");
+        assert_eq!(inspect(&out).bspline_faces, 1);
+        let (_, r5) = edit(&d, OP_REFIT_TRIM, trim, &[0.001, 5.0]).unwrap();
+        assert!(r5[0] >= 5.0, "{r5:?}");
+        let (_, r1) = edit(&d, OP_REFIT_TRIM, trim, &[0.001, 1.0]).unwrap();
+        assert!(r1[0] >= 3.0, "{r1:?}");
+    }
+
+    /// Refused by name: the disc's circle (does not cross a full range), a face of a
+    /// polysurface (the cylinder), a missing edge.
+    #[test]
+    fn refit_trim_refusals() {
         assert_eq!(
-            edit(&fixture(3), OP_REFIT_TRIM, 0, &[0.001]),
-            Err(REASON_UNTRIMMED)
+            edit(&fixture(2), OP_REFIT_TRIM, 0, &[0.001, 0.0]).map(|_| ()),
+            Err(REASON_NOT_ACROSS)
         );
         assert_eq!(
-            edit(&d, OP_REFIT_TRIM, 5, &[0.001]),
+            edit(&fixture(1), OP_REFIT_TRIM, 0, &[0.001, 0.0]).map(|_| ()),
             Err(REASON_NO_SUCH_FACE)
+        );
+        assert_eq!(
+            edit(&fixture(6), OP_REFIT_TRIM, 9, &[0.001, 0.0]).map(|_| ()),
+            Err(REASON_NOT_AN_EDGE_OF_FACE)
         );
     }
 }

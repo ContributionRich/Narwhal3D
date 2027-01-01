@@ -12,10 +12,14 @@
 //!   angle opens a face outward. Curved faces or edges, faces with holes and non-planar
 //!   neighbours (MEASURED: adjusted faces must be planar or extruded; extruded ones are not
 //!   implemented yet) are refused by name.
-//! * RefitTrim (in `exactcmds`): a trimmed face of a solid or polysurface, or a trimmed
-//!   surface; each trim becomes the projection of its exact 3-D edge onto the face's own
-//!   surface within `Tolerance` (the document tolerance); the surface is not changed. An
-//!   untrimmed face is refused: nothing to refit.
+//! * RefitTrim (in `exactcmds`): a trimmed edge of a single trimmed surface that crosses the
+//!   full U or V range of its surface; the surface is refit (an exact B-spline, never
+//!   facets) so that the edge becomes an untrimmed boundary, and the max deviation between
+//!   the new and the original edge is reported (DERIVED from the command's help). `Degree`
+//!   (default: the surface's own, never lower) is the degree in the fitting direction;
+//!   `Tolerance` (OURS, the document tolerance) is the fit's. The input is replaced.
+//!   CreateBeziers, DeleteInput=No, ShowGrips and EditKnots are not implemented yet; edges
+//!   that cannot be fitted are refused by name.
 //! * SolidPtOn: the vertices of the selected solids with planar faces and straight edges
 //!   become grips (the grip machinery of `grips`: pick, window, drag, Gumball, MoveUVN...).
 //!   Moving them rebuilds the faces at those corners exactly: a plane while the corners
@@ -23,8 +27,8 @@
 //!   corners; anything else is refused by name. PointsOff turns them off.
 //!
 //! OURS: prompt wording; FoldFace's angle default 10 degrees and B's default is A's; axis
-//! points snap, else land where the pick ray meets the picked face's plane; one Undo record
-//! per change; Esc changes nothing.
+//! points snap, else land where the pick ray meets the picked face's plane; RefitTrim's
+//! Tolerance; one Undo record per change; Esc changes nothing.
 use super::exactcmds::{quiet, Kind, Running, Step};
 use super::facecmds::{prepared, FaceEditMade};
 use super::{App, Changed};
@@ -285,14 +289,13 @@ impl App {
             r.limit = self.fold_angle;
             return self.face_pick_start(r);
         }
+        // RefitTrim: an edge pick (Step::Faces routes its clicks to `poly_edits_click`).
         r.limit = self.doc_tol();
-        // A preselected single surface runs at once (its one face).
-        if let [id] = self.selected_ids()[..] {
-            if self.sel_parts.is_empty() && self.single_face_surface(id) {
-                r.faces.push((id, 0));
-            }
-        }
-        self.face_pick_start(r)
+        r.direction = 0;
+        r.step = Step::Faces;
+        self.exc = Some(r);
+        self.sync();
+        quiet()
     }
 
     fn doc_tol(&self) -> f64 {
@@ -304,14 +307,8 @@ impl App {
         }
     }
 
-    fn single_face_surface(&self, id: hd::Id) -> bool {
-        self.scene.doc.objects.iter().any(|o| {
-            o.id == id.0 && matches!(&o.geometry, Geometry::Brep { faces, .. } if faces.len() == 1)
-        })
-    }
-
     /// After a face pick (`face_split_merge::face_pick_advance`): FoldFace asks for the
-    /// edge, RefitTrim runs.
+    /// edge (RefitTrim picks an edge, not a face).
     pub(super) fn poly_face_picked(&mut self) -> Option<Changed> {
         let r = self.exc.as_mut()?;
         let name = r.kind.name();
@@ -329,7 +326,8 @@ impl App {
             self.sync();
             return Some(quiet());
         }
-        Some(self.refit_trim_run(id, face))
+        r.faces.clear();
+        Some(self.exc_say(format!("{name}: pick a trimmed edge")))
     }
 
     pub(super) fn poly_edits_prompt(&self, r: &Running) -> String {
@@ -351,7 +349,11 @@ impl App {
             }
             (Kind::FoldFace, _) => "Select planar face to fold:".into(),
             _ => format!(
-                "Select trimmed surface or face to refit its trims ( Tolerance={} ):",
+                "Select trimmed edge to refit ( Degree={} Tolerance={} ):",
+                match r.direction {
+                    0 => "Default".to_string(),
+                    d => d.to_string(),
+                },
                 g(r.limit)
             ),
         }
@@ -413,6 +415,26 @@ impl App {
                 self.sync();
                 quiet()
             }
+            (Kind::RefitTrim, _) if opt == "degree" => {
+                // The kernel never goes below the surface's own degree (the help).
+                match val.map(|v| v.parse::<u32>()) {
+                    Some(Ok(d)) if d <= 11 => r.direction = d,
+                    _ if val.is_some_and(|v| v.eq_ignore_ascii_case("default")) => r.direction = 0,
+                    _ => {
+                        return self.exc_say(format!(
+                            "{name}: Degree is Default or a whole number from 1 to 11"
+                        ))
+                    }
+                }
+                self.sync();
+                quiet()
+            }
+            (Kind::RefitTrim, _)
+                if ["createbeziers", "deleteinput", "showgrips", "editknots"]
+                    .contains(&opt.as_str()) =>
+            {
+                self.exc_say(format!("{name}: {text} is not implemented yet"))
+            }
             _ if text.is_empty() => self.exc_end(format!("{name} cancelled"), false),
             (Kind::FoldFace, _) => self.exc_say(format!("{name}: pick a point on the face")),
             _ => self.exc_say(format!("{name}: unknown option {text}")),
@@ -431,15 +453,19 @@ impl App {
                 None => self.exc_say("FoldFace: pick a point on the face".into()),
             },
             Some((Kind::RefitTrim, Step::Faces)) => {
-                let Some(k) = self.pick_object(x, y) else {
-                    return Changed::default();
-                };
-                let id = hd::Id(self.scene.doc.objects[k as usize].id);
-                if !self.single_face_surface(id) {
-                    return self
-                        .exc_say("RefitTrim: pick a face of it, or a trimmed surface".into());
+                let hit = self.edge_at(x, y).and_then(|(name, i)| {
+                    let o = self
+                        .scene
+                        .doc
+                        .objects
+                        .iter()
+                        .find(|o| o.id_string() == name)?;
+                    Some((hd::Id(o.id), i as u32))
+                });
+                match hit {
+                    Some((id, i)) => self.refit_edge_pick(id, i.saturating_sub(1)),
+                    None => self.exc_say("RefitTrim: there is no edge under the cursor".into()),
                 }
-                self.refit_trim_run(id, 0)
             }
             _ => quiet(),
         }
@@ -535,8 +561,17 @@ impl App {
         })
     }
 
-    fn refit_trim_run(&mut self, id: hd::Id, face: u32) -> Changed {
-        let tolerance = self.exc.as_ref().map_or(0.001, |r| r.limit);
+    /// RefitTrim: the picked edge (0-based, the object's OCCT edge order); the kernel refuses
+    /// anything but a single trimmed surface by name.
+    pub(super) fn refit_edge_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
+        self.refit_trim_run(id, edge)
+    }
+
+    fn refit_trim_run(&mut self, id: hd::Id, edge: u32) -> Changed {
+        let (tolerance, degree) = self
+            .exc
+            .as_ref()
+            .map_or((0.001, 0), |r| (r.limit, r.direction));
         let label = self.label_of(id);
         let Some(a) = self.history.authority.as_ref() else {
             return self.exc_end("RefitTrim: no document".into(), false);
@@ -549,19 +584,25 @@ impl App {
         self.face_edit_spawn(Kind::RefitTrim, move || {
             let err = |e: hd::Error| format!("{label}: {}", e.message());
             let bytes = input.shape().map_err(err)?;
-            let r =
-                hd::Document::polyhedron_edited(&bytes, OP_REFIT_TRIM, face, &[tolerance], format)
-                    .map_err(err)?;
+            let r = hd::Document::polyhedron_edited(
+                &bytes,
+                OP_REFIT_TRIM,
+                edge,
+                &[tolerance, f64::from(degree)],
+                format,
+            )
+            .map_err(err)?;
             let out = r.bytes.ok_or("nothing changed")?;
             Ok(FaceEditMade::replaced(
                 id,
                 prepared(out)?.0,
                 format!(
-                    "RefitTrim: {} trim(s) of {label} refit within {} (largest distance {}); \
-                     face area {}",
-                    r.report[0],
-                    py_format_g(tolerance),
+                    "RefitTrim: edge {} of {label} is now untrimmed; max deviation {} \
+                     (surface within {}); degree {} in the fitting direction; area {}",
+                    edge + 1,
                     py_format_g(r.report[1]),
+                    py_format_g(r.report[3]),
+                    r.report[0],
                     py_format_g(r.report[2])
                 ),
             ))
@@ -798,33 +839,60 @@ mod tests {
         assert!(c.points_on.is_empty());
     }
 
-    /// #1713: a circle-trimmed plane's trim refit keeps its area pi r^2 within the
-    /// tolerance in one Undo step; the untrimmed square is refused (nothing to refit).
+    /// RefitTrim (DERIVED from its help): on the flat patch trimmed across its full V range
+    /// the picked trim becomes an untrimmed edge in one Undo step, the area of the kept side
+    /// exact (8 (1 - 0.35)); the patch's own boundary edges and a polysurface are refused
+    /// by name and record nothing.
     #[test]
-    fn refit_trim_disc_area_and_untrimmed_refused() {
-        let (mut a, id) = with(2);
+    fn refit_trim_edge_becomes_untrimmed_in_one_undo() {
+        let (mut a, id) = with(6);
         let undos = doc(&a).undo_count();
         typed(&mut a, "RefitTrim\n");
         assert_eq!(
             a.prompt(),
-            "Select trimmed surface or face to refit its trims ( Tolerance=0.01 ):"
+            "Select trimmed edge to refit ( Degree=Default Tolerance=0.01 ):"
         );
-        a.exc_pick_face(id, 1);
-        assert!(a.face_pick_advance().is_some());
-        let said = last(&a);
-        assert!(said.contains("1 trim(s)"), "{said}");
-        let area: f64 = said.rsplit("face area ").next().unwrap().parse().unwrap();
+        typed(&mut a, "Degree=4\n");
+        assert_eq!(
+            a.prompt(),
+            "Select trimmed edge to refit ( Degree=4 Tolerance=0.01 ):"
+        );
+        typed(&mut a, "EditKnots\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        let mut said = Vec::new();
+        for e in 0..4 {
+            if a.exc.is_none() {
+                typed(&mut a, "RefitTrim\n");
+                typed(&mut a, "Degree=4\n");
+            }
+            a.refit_edge_pick(id, e);
+            said.push(last(&a));
+        }
+        let made: Vec<&String> = said
+            .iter()
+            .filter(|s| s.contains("now untrimmed"))
+            .collect();
+        assert_eq!(made.len(), 1, "{said:?}");
         assert!(
-            (area - std::f64::consts::PI * 4.0).abs() < 0.01 * 4.0 * std::f64::consts::PI,
-            "{area}"
+            made[0].contains("degree 4 in the fitting direction"),
+            "{}",
+            made[0]
         );
+        let area: f64 = made[0].rsplit("area ").next().unwrap().parse().unwrap();
+        assert!((area - 5.2).abs() < 1e-6, "{area}");
+        let refused = said
+            .iter()
+            .filter(|s| s.contains("nothing to refit"))
+            .count();
+        assert_eq!(refused, 3, "{said:?}");
         assert_eq!(doc(&a).undo_count(), undos + 1);
-        let (mut b, sq) = with(3);
-        let undos = doc(&b).undo_count();
-        typed(&mut b, "RefitTrim\n");
-        b.exc_pick_face(sq, 1);
-        b.face_pick_advance();
-        assert!(last(&b).contains("nothing to refit"), "{}", last(&b));
-        assert_eq!(doc(&b).undo_count(), undos);
+        let s = summary(&a, id);
+        assert_eq!(s["face_types"], serde_json::json!({"BSPLINE": 1}), "{s:?}");
+        let (mut c, cyl) = with(1);
+        let undos = doc(&c).undo_count();
+        typed(&mut c, "RefitTrim\n");
+        c.refit_edge_pick(cyl, 0);
+        assert!(last(&c).contains("single trimmed surface"), "{}", last(&c));
+        assert_eq!(doc(&c).undo_count(), undos);
     }
 }
