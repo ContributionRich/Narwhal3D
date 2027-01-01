@@ -99,6 +99,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("IsolateLock", "Select objects to keep unlocked:"),
     // MEASURED (reference UngroupAll with nothing selected).
     ("UngroupAll", "Select objects to ungroup:"),
+    // OURS prompt (help PointsOn: "Select objects"; it did nothing with no selection).
+    ("PointsOn", "Select objects for points on:"),
 ];
 
 /// The commands whose objects picked at the selection prompt are left unselected.

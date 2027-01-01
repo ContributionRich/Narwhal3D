@@ -243,9 +243,14 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ClearDrawOrder" => "1 without a draw order skipped",
             "Isolate" | "IsolateLock" => "object(s) changed",
             "RebuildUV" | "FitSrf" => "'Line1' is not a surface; nothing changed",
+            // PointsOn says nothing; its points are checked below.
+            "PointsOn" => "",
             _ => "Flipped 1 object",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");
+        if *name == "PointsOn" {
+            assert_eq!(a.points_on.len(), 1, "PointsOn did not turn the points on");
+        }
     }
     // Esc cancels by name; What then reports the typed object.
     let mut a = app();

@@ -488,7 +488,7 @@ edit Line;-5,-6,0;-9,-6,0 >> MatchCrvDir;Line1;Line3
 edit Line;-5,1,0;0,1,0 >> Symmetry;Line3;0,1,0;0,0,0;0,5,0
 edit Line;-9,1,0;-12,3,0 >> BlendCrv;@-9.2,1.13,0;@-3.05,1.85,0
 edit +Point1;Hide >> ShowSelected;Point1;
-edit +Sheet2;Rotate3D;6,10,1;6,13,1;90 >> Connect;#Sheet1;2.9,11,0;#Sheet2;6,11,1
+edit Line;20,20,0;24,20,0;Line;25,21,0;25,25,0 >> Connect;@23,20,0;@25,22,0
 view UndoView
 skip Undo: what the test itself is made of
 skip Redo: likewise

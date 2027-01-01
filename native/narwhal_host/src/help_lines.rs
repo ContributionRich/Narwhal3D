@@ -54,7 +54,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ClosestPt", "Create a point at the exact closest location on selected objects to a picked point and report the distance."),
     ("Cone", "Draw a cone. Center then base radius then height."),
     ("Conic", "Draw a conic from start, end, apex and a through point or rho."),
-    ("Connect", "Extend or trim two planar surfaces at their picked edges so they meet on the line where their planes cross."),
+    ("Connect", "Extend or trim two curves at their picked ends so they meet; each piece stays exact."),
     ("Copy", "Copy selected objects: a point to copy from, then a point to copy to -- for EACH copy. Press Enter to end the command."),
     ("CopyHole", "Copy a round hole of a solid to other places on its face, exactly."),
     ("CopyToClipboard", "Copy selected document objects to the clipboard."),
