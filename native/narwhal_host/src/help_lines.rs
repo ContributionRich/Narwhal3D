@@ -142,7 +142,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ExtrudeCrvAlongCrv", "Move curves along a path curve into exact translational surfaces (the profile never turns); Solid=Yes caps closed planar profiles."),
     ("ExtrudeCrvTapered", "Extrude a curve straight, tapering at a draft angle."),
     ("ExtrudeCrvToPoint", "Extrude a curve straight to a picked apex point."),
-    ("ExtrudeSrf", "Extrude a surface straight. Select it, then a distance."),
+    ("ExtrudeSrf", "Extrude a surface straight. Select it, then a distance, or ToBoundary and the surface that trims the extrusion exactly."),
     ("ExtrudeSrfAlongCrv", "Extrude a planar surface along a path curve into an exact solid (the surface translates, never turns)."),
     ("ExtrudeSrfToBoundary", "Extrude a surface until it meets a boundary surface, which trims it exactly. The boundary must cover the whole extrusion."),
     ("ExtrudeSrfToPoint", "Extrude a planar surface to a picked apex point: an exact cone or pyramid solid."),

@@ -97,6 +97,11 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **FitCurveToSurface:** adjusts curves so that they lie on a surface (trimmed or not) within Tolerance, degree kept, and reports the largest measured deviation. Deformation=Free pulls a curve to the nearest points of the surface (control points are added where it needs them), Deformation=Rigid only moves and turns it. A curve that cannot meet the tolerance or reaches past the border of the surface is named and nothing changes. Under Curve > Modify.
 
+## Unreleased
+
+- **ExtrudeSrfToBoundary (native host):** extrudes a surface until it meets a boundary surface, which trims it exactly: a square up to a sloped plane gives an airtight solid of six planes. `Solid=No` keeps only the walls and `DeleteInput=Yes` removes the surface. A boundary that does not cover the whole extrusion, cuts the surface itself or folds back over it is refused by name.
+- **ExtrudeSrf ToBoundary (native host):** pick a surface instead of a distance and it ends the extrusion, trimmed exactly. `Solid`, `DeleteInput` and a picked `Direction` apply; `BothSides`, and a boundary that does not cover the whole extrusion, are refused by name.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

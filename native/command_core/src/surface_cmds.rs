@@ -33,6 +33,7 @@ pub const SURFACE_MAINTAIN_HEIGHT: u32 = 32;
 /// command-layer convention documented in pure_core `sweep_options`).
 pub const SURFACE_REFIT_RAILS: u32 = 64;
 /// MoveFace ToBoundary: the move target is the boundary object (`boundary`), not two points.
+/// ExtrudeSrf ToBoundary: the extrusion ends at `boundary`, not at a distance.
 pub const SURFACE_TO_BOUNDARY: u32 = 128;
 /// MoveFace ToBoundary + DeleteBoundary=Yes: the host deletes the boundary object after
 /// the move (a second history record; see effects_move_parts).
@@ -123,8 +124,8 @@ pub struct SurfaceRequest {
     /// removes the face nearest it).
     pub faces: Vec<u32>,
     pub picks: Vec<[f64; 3]>,
-    /// MoveFace ToBoundary (OURS): the boundary object the face is moved onto; set only
-    /// with `SURFACE_TO_BOUNDARY`.
+    /// MoveFace ToBoundary (OURS): the boundary object the face is moved onto. ExtrudeSrf
+    /// ToBoundary: the object that ends the extrusion. Set only with `SURFACE_TO_BOUNDARY`.
     pub boundary: Option<String>,
     /// The active CPlane normal: the default direction's side (`extrude_plan::default_direction`).
     pub cplane_z: [f64; 3],
@@ -1098,6 +1099,9 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
                 "four-corner"
             }
         ),
+        CommandId::ExtrudeSrf if r.flag(SURFACE_TO_BOUNDARY) => {
+            format!("Created {text} (ToBoundary)")
+        }
         CommandId::ExtrudeSrf | CommandId::ExtrudeCrvTapered => {
             format!("Created {text} (h={})", crate::text::format_g(r.distance))
         }
