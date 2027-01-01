@@ -1234,6 +1234,11 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "PrintDisplay",
     "SelNakedMeshEdgePt",
     "SelConnectedMeshFaces",
+    // SelMeshFacesBy* (#1920-#1922): `mesh_extract_cmds`, `sel_mesh`.
+    "SelMeshFacesByArea",
+    "SelMeshFacesByAspectRatio",
+    "SelMeshFacesByDraftAngle",
+    "SelMeshFacesByEdgeLength",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1795,6 +1800,10 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "printdisplay",
     "selnakedmeshedgept",
     "selconnectedmeshfaces",
+    "selmeshfacesbyarea",
+    "selmeshfacesbyaspectratio",
+    "selmeshfacesbydraftangle",
+    "selmeshfacesbyedgelength",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",

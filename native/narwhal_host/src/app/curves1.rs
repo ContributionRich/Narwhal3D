@@ -363,6 +363,10 @@ pub(super) enum Kind {
     ExtractMeshFacesByAspectRatio,
     ExtractMeshFacesByDraftAngle,
     ExtractMeshFacesByEdgeLength,
+    SelMeshFacesByArea,
+    SelMeshFacesByAspectRatio,
+    SelMeshFacesByDraftAngle,
+    SelMeshFacesByEdgeLength,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -523,6 +527,10 @@ const NAMES: &[(&str, Kind)] = &[
         "ExtractMeshFacesByEdgeLength",
         Kind::ExtractMeshFacesByEdgeLength,
     ),
+    ("SelMeshFacesByArea", Kind::SelMeshFacesByArea),
+    ("SelMeshFacesByAspectRatio", Kind::SelMeshFacesByAspectRatio),
+    ("SelMeshFacesByDraftAngle", Kind::SelMeshFacesByDraftAngle),
+    ("SelMeshFacesByEdgeLength", Kind::SelMeshFacesByEdgeLength),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -1434,7 +1442,11 @@ impl Kind {
             | Kind::ExtractMeshFacesByArea
             | Kind::ExtractMeshFacesByAspectRatio
             | Kind::ExtractMeshFacesByDraftAngle
-            | Kind::ExtractMeshFacesByEdgeLength => r.mx.prompt(r.kind, r.points.len()),
+            | Kind::ExtractMeshFacesByEdgeLength
+            | Kind::SelMeshFacesByArea
+            | Kind::SelMeshFacesByAspectRatio
+            | Kind::SelMeshFacesByDraftAngle
+            | Kind::SelMeshFacesByEdgeLength => r.mx.prompt(r.kind, r.points.len()),
             k @ (Kind::CollapseMeshFacesByArea
             | Kind::CollapseMeshFacesByEdgeLength
             | Kind::CollapseMeshFacesByAspectRatio
@@ -1604,7 +1616,21 @@ impl Kind {
                 | Kind::ExtractMeshFacesByAspectRatio
                 | Kind::ExtractMeshFacesByDraftAngle
                 | Kind::ExtractMeshFacesByEdgeLength
+                | Kind::SelMeshFacesByArea
+                | Kind::SelMeshFacesByAspectRatio
+                | Kind::SelMeshFacesByDraftAngle
+                | Kind::SelMeshFacesByEdgeLength
         )
+    }
+    /// SelMeshFacesBy* (#1920-#1922): the ExtractMeshFacesBy* filter each one selects by.
+    pub(super) fn face_filter_base(self) -> Kind {
+        match self {
+            Kind::SelMeshFacesByArea => Kind::ExtractMeshFacesByArea,
+            Kind::SelMeshFacesByAspectRatio => Kind::ExtractMeshFacesByAspectRatio,
+            Kind::SelMeshFacesByDraftAngle => Kind::ExtractMeshFacesByDraftAngle,
+            Kind::SelMeshFacesByEdgeLength => Kind::ExtractMeshFacesByEdgeLength,
+            k => k,
+        }
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
     fn is_region(self) -> bool {
@@ -1692,7 +1718,8 @@ impl Kind {
             || (self == Kind::OffsetMultiple && r.offsets.wants_side())
             || (matches!(self, Kind::Bend | Kind::Taper | Kind::Stretch) && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
-            || (self == Kind::ExtractMeshFacesByDraftAngle && !r.mx.ids.is_empty())
+            || (self.face_filter_base() == Kind::ExtractMeshFacesByDraftAngle
+                && !r.mx.ids.is_empty())
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
@@ -2693,7 +2720,9 @@ impl App {
             Kind::Taper => self.taper_point(q),
             Kind::OffsetMultiple => self.offsets_side(q),
             Kind::Stretch => self.stretch_point(q),
-            Kind::ExtractMeshFacesByDraftAngle => self.draft_point(q),
+            Kind::ExtractMeshFacesByDraftAngle | Kind::SelMeshFacesByDraftAngle => {
+                self.draft_point(q)
+            }
             _ => quiet(),
         }
     }
@@ -3063,7 +3092,9 @@ impl App {
                     let z = self.scene.camera().cplane[3];
                     self.curve_tool_point([o[0] + z[0], o[1] + z[1], o[2] + z[2]])
                 }
-                Kind::ExtractMeshFacesByDraftAngle => self.extract_filtered_faces(),
+                Kind::ExtractMeshFacesByDraftAngle | Kind::SelMeshFacesByDraftAngle => {
+                    self.extract_filtered_faces()
+                }
                 Kind::SrfPtGrid | Kind::SrfControlPtGrid => {
                     let missing =
                         format!("{}: the grid is not complete (Esc cancels)", kind.name());

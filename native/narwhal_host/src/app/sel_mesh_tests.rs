@@ -175,3 +175,142 @@ fn naked_mesh_points_refuse_what_is_not_a_mesh() {
     assert_eq!(last(&a), "SelNakedMeshEdgePt: no mesh objects");
     assert!(a.sel_parts.is_empty());
 }
+
+/// Three quads along x: areas 1, 1 and 3 (the last from x = 2 to 5).
+fn grid() -> (Vec<[f64; 3]>, Vec<Face>) {
+    let mut v = Vec::new();
+    for x in [0., 1., 2., 5.] {
+        v.push([x, 0., 0.]);
+        v.push([x, 1., 0.]);
+    }
+    let f = (0..3)
+        .map(|k| [2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1])
+        .collect();
+    (v, f)
+}
+
+/// Runs `line` with nothing selected, then picks the first object with Enter.
+fn run_on_first(a: &mut App, line: &str) {
+    a.scene.selected.clear();
+    typed(a, line);
+    a.scene.selected = vec![0];
+    typed(a, "\n");
+}
+
+/// The SelMeshFacesBy* commands change nothing: no Undo step, no new object, the mesh
+/// keeps every face and is deselected for its parts.
+fn selected_only(a: &App, id: hd::Id, all: usize, before: usize) {
+    assert_eq!(a.prompt(), "Command:", "{}", last(a));
+    assert_eq!(steps(a), before);
+    assert_eq!(a.scene.doc.objects.len(), 1);
+    let doc = &a.history.authority.as_ref().unwrap().doc;
+    assert_eq!(doc.mesh_faces(id).unwrap().1.len(), all);
+    assert!(a.scene.selected.is_empty());
+}
+
+#[test]
+fn faces_are_sub_selected_by_area() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let mut a = app();
+    let (v, f) = grid();
+    let id = add(&mut a, &v, &f);
+    let before = steps(&a);
+    a.scene.selected.clear();
+    typed(&mut a, "SelMeshFacesByArea\n");
+    assert_eq!(
+        a.prompt(),
+        "Select meshes to select faces of ( MinimumArea=0  MaximumArea=1  SelectSmallestFace  \
+         SelectLargestFace  RangeFromFace ):"
+    );
+    a.curve_tool_escape();
+    run_on_first(&mut a, "SelMeshFacesByArea\nMinimumArea=2\nMaximumArea=4\n");
+    assert_eq!(picked(&a, PartKind::Face), vec![2]);
+    assert_eq!(last(&a), "SelMeshFacesByArea: 1 mesh face selected");
+    selected_only(&a, id, 3, before);
+    run_on_first(
+        &mut a,
+        "SelMeshFacesByArea\nMinimumArea=0\nMaximumArea=1.5\n",
+    );
+    assert_eq!(picked(&a, PartKind::Face), vec![0, 1]);
+    selected_only(&a, id, 3, before);
+}
+
+#[test]
+fn long_thin_faces_are_sub_selected_by_aspect_ratio() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let mut a = app();
+    let h = 3f64.sqrt() / 2.0;
+    let v = [[0., 0., 0.], [1., 0., 0.], [0.5, h, 0.], [0.5, -0.01, 0.]];
+    let id = add(&mut a, &v, &[[0, 1, 2, 2], [1, 0, 3, 3]]);
+    let before = steps(&a);
+    run_on_first(&mut a, "SelMeshFacesByAspectRatio\n");
+    assert_eq!(picked(&a, PartKind::Face), vec![1]);
+    selected_only(&a, id, 2, before);
+}
+
+#[test]
+fn faces_are_sub_selected_by_edge_length() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let mut a = app();
+    let (mut v, mut f) = grid();
+    v.push([5.005, 0., 0.]);
+    f.push([6, 8, 7, 7]);
+    let id = add(&mut a, &v, &f);
+    let before = steps(&a);
+    run_on_first(&mut a, "SelMeshFacesByEdgeLength\nEdgeLength=0.01\n");
+    assert_eq!(picked(&a, PartKind::Face), vec![3]);
+    selected_only(&a, id, 4, before);
+    run_on_first(
+        &mut a,
+        "SelMeshFacesByEdgeLength\nEdgeLength=2\nMode=Longer\n",
+    );
+    assert_eq!(picked(&a, PartKind::Face), vec![2]);
+    selected_only(&a, id, 4, before);
+    run_on_first(
+        &mut a,
+        "SelMeshFacesByEdgeLength\nEdgeLength=9\nMode=Shorter\n",
+    );
+    assert_eq!(picked(&a, PartKind::Face), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn faces_are_sub_selected_by_draft_angle() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let (v, f) = quad_box(0.0);
+    let mut a = app();
+    a.scene.camera_mut().set_named("Top");
+    let id = add(&mut a, &v, &f);
+    let before = steps(&a);
+    run_on_first(&mut a, "SelMeshFacesByDraftAngle\n");
+    assert!(
+        a.prompt().contains("Press Enter for the view direction"),
+        "{}",
+        a.prompt()
+    );
+    typed(&mut a, "\n");
+    // Seen from the top the four sides are at 0 degrees.
+    assert_eq!(picked(&a, PartKind::Face), vec![2, 3, 4, 5]);
+    selected_only(&a, id, 6, before);
+    run_on_first(
+        &mut a,
+        "SelMeshFacesByDraftAngle\nMinAngle=85\nMaxAngle=90\n",
+    );
+    typed(&mut a, "0,0,0\n1,0,0\n");
+    // The face looking along x.
+    assert_eq!(picked(&a, PartKind::Face), vec![3]);
+    selected_only(&a, id, 6, before);
+}
+
+#[test]
+fn a_filter_with_no_match_selects_nothing() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let mut a = app();
+    let (v, f) = grid();
+    add(&mut a, &v, &f);
+    run_on_first(
+        &mut a,
+        "SelMeshFacesByArea\nMinimumArea=10\nMaximumArea=20\n",
+    );
+    assert_eq!(last(&a), "SelMeshFacesByArea: no faces match");
+    assert!(a.sel_parts.is_empty());
+}
