@@ -264,6 +264,7 @@ pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)])
                     "Custom Depth" => Some(F::ClipDepth),
                     "Objects Clipped" => Some(F::ClipObjectsMode),
                     "Views Clipped" => Some(F::ClipViews),
+                    "Label" => Some(F::ClipLabel),
                     _ => None,
                 };
                 rows.push(text(k, v.clone(), field));
@@ -300,6 +301,8 @@ pub enum PropField {
     ClipObjectsMode,
     /// A clipping plane's Views Clipped row: toggle a pane, or Reset Views.
     ClipViews,
+    /// A clipping plane's Label row: None, Dot or Text (its name in viewports).
+    ClipLabel,
 }
 
 /// Everything the chrome shows that the host owns.

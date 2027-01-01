@@ -380,6 +380,9 @@ pub struct Attributes {
     /// (Id::NIL: every viewport not named by another entry) and a display mode id. An
     /// entry with the mode id [`HIDDEN_IN_DETAIL`] hides the object in a layout's detail.
     pub display_modes: Vec<(Id, Id)>,
+    /// ON_3dmObjectAttributes::ClippingPlaneLabelStyle (ON::SectionLabelStyle: 0 none,
+    /// 1 dot, 2 text): how a clipping plane shows its name in viewports.
+    pub clip_label: u8,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1511,6 +1514,7 @@ impl Document {
                 linetype_scale: 1.0,
                 draw_order: 0,
                 display_modes: Vec::new(),
+                clip_label: 0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {

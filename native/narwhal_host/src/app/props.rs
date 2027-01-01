@@ -29,6 +29,8 @@ pub(super) enum Choice {
     /// Its Views Clipped row: toggle pane `k`, or Reset Views.
     ClipView(usize),
     ClipResetViews,
+    /// Its Label row: ON::SectionLabelStyle (0 None, 1 Dot, 2 Text).
+    ClipLabel(u8),
 }
 
 /// What the display worker already knows of a selected solid (no UI-thread OCCT).
@@ -122,6 +124,11 @@ fn clip_views_row(c: &hd::display::ClippingPlane, views: &[PaneIds]) -> (String,
     ("Views Clipped".into(), v)
 }
 
+#[cfg(test)]
+pub(super) fn special_rows_for_test(d: &hd::Document, id: hd::Id) -> Vec<(String, String)> {
+    special_rows(d, id, &d.what(id).unwrap()).unwrap_or_default()
+}
+
 /// A clipping plane's or a light's rows (what it is, whether it is on, where it is).
 fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<(String, String)>> {
     let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
@@ -154,6 +161,17 @@ fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<
                 p.objects.len(),
                 p.layers.len()
             ),
+        ));
+        // MEASURED (help: Label): None / Dot / Text; a picker row (OURS).
+        let label = d.object(id).map_or(0, |o| o.attributes.clip_label);
+        rows.push((
+            "Label".into(),
+            match label {
+                crate::special::LABEL_DOT => "Dot",
+                crate::special::LABEL_TEXT => "Text",
+                _ => "None",
+            }
+            .into(),
         ));
         rows.push(("Origin".into(), p3(c.plane[0])));
         rows.push(("Normal".into(), p3(c.plane[3])));
@@ -769,6 +787,11 @@ impl App {
                 v.push(("Reset Views".into(), None, Choice::ClipResetViews));
                 v
             }
+            PropField::ClipLabel => ["None", "Dot", "Text"]
+                .iter()
+                .enumerate()
+                .map(|(k, w)| (w.to_string(), None, Choice::ClipLabel(k as u8)))
+                .collect(),
             PropField::Material => {
                 let mut v = by(|s| Choice::Material(s, hd::Id::NIL));
                 v.push(("Default".into(), None, Choice::Material(1, hd::Id::NIL)));
@@ -825,6 +848,7 @@ impl App {
                 Choice::Linetype(s, l) => a.set_object_linetype(&ids, s, l),
                 Choice::Material(s, m) => a.set_object_material(&ids, s, m),
                 Choice::PrintWidth(s, w) => a.set_object_print_width(&ids, s, w),
+                Choice::ClipLabel(l) => a.set_object_clip_label(&ids, l),
                 _ => unreachable!("clipping plane choices are handled above"),
             },
         }
@@ -1025,6 +1049,11 @@ mod tests {
                 .expect("the clipping plane row");
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
         };
+        // The Label row is a clickable row that opens its None / Dot / Text picker.
+        click(&mut a, PropField::ClipLabel);
+        let (_, rows) = a.hud.prop_popup.take().expect("label picker open");
+        let words: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(words, ["None", "Dot", "Text"]);
         let before = clip(&a);
         assert!(before.clips([0.0, 0.0, 1.0]) && !before.clips([0.0, 0.0, -1.0]));
         let u0 = undo(&a);

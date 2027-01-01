@@ -234,6 +234,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             display_modes: (0..r.u32()?)
                 .map(|_| Ok((r.id()?, r.id()?)))
                 .collect::<Result<_>>()?,
+            clip_label: r.u8()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -707,6 +708,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
                 w.id(*view);
                 w.id(*mode);
             }
+            w.u8(a.clip_label);
         }
     }
     // the hatch scaling is saved in the annotation settings (below), never as document text
