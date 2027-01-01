@@ -262,6 +262,67 @@ ON_UUID component_id(const ONX_Model& m, ON_ModelComponent::Type type, int index
     return c ? c->Id() : ON_nil_uuid;
 }
 
+// What a file uses that the document's own tables do not show, so Purge keeps it (#67):
+// dimension styles a centre mark is drawn in; the current hatch pattern and those of section
+// styles; the embedded files named by a material's other
+// textures, by render content, or as a background or view image.
+// Names are compared without their folder and case.
+void put_held(Out& o, const ONX_Model& m) {
+    auto each = [&](ON_ModelComponent::Type type, const std::function<void(const ON_ModelComponent&)>& f) {
+        ONX_ModelComponentIterator it(m, type);
+        for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent()) f(*c);
+    };
+    std::vector<ON_UUID> styles, patterns;
+    ON_wString uses;
+    auto section = [&](const ON_SectionStyle* s) {
+        if (s) patterns.push_back(component_id(m, ON_ModelComponent::Type::HatchPattern, s->HatchIndex()));
+    };
+    auto names = [&](const ON_wString& text) { uses += text; uses += L"\n"; };
+    each(ON_ModelComponent::Type::Layer, [&](const ON_ModelComponent& c) { section(ON_Layer::Cast(&c)->CustomSectionStyle()); });
+    each(ON_ModelComponent::Type::ModelGeometry, [&](const ON_ModelComponent& c) {
+        const auto* g = ON_ModelGeometryComponent::Cast(&c);
+        if (!g) return;
+        if (const auto* a = g->Attributes(nullptr)) section(a->CustomSectionStyle());
+        if (const auto* mark = ON_Centermark::Cast(g->Geometry(nullptr))) styles.push_back(mark->DimensionStyleId());
+    });
+    patterns.push_back(m.m_settings.CurrentHatchPatternId());
+    each(ON_ModelComponent::Type::RenderMaterial, [&](const ON_ModelComponent& c) {
+        const ON_Material* mat = ON_Material::Cast(&c);
+        // the first bitmap texture is the one the document shows and edits (`texture`)
+        const int shown = mat->FindTexture(nullptr, ON_Texture::TYPE::bitmap_texture);
+        for (int i = 0; i < mat->m_textures.Count(); ++i)
+            if (i != shown) names(mat->m_textures[i].m_image_file_reference.FullPath());
+    });
+    // render content (textures, environments, decals' textures) is this document data's XML
+    for (int i = 0; i < m.m_userdata_table.Count(); ++i) {
+        ON_wString xml;
+        if (m.m_userdata_table[i] && ONX_Model::GetRDKDocumentInformation(*m.m_userdata_table[i], xml)) names(xml);
+    }
+    names(m.m_settings.m_RenderSettings.m_background_bitmap_filename);
+    for (const auto* views : {&m.m_settings.m_views, &m.m_settings.m_named_views})
+        for (int i = 0; i < views->Count(); ++i) {
+            names((*views)[i].m_wallpaper_image.m_image_file_reference.FullPath());
+            names((*views)[i].m_trace_image.m_image_file_reference.FullPath());
+        }
+    uses.MakeUpperOrdinal();
+    o.u32(static_cast<uint32_t>(styles.size()));
+    for (const ON_UUID& id : styles) o.id(id);
+    o.u32(static_cast<uint32_t>(patterns.size()));
+    for (const ON_UUID& id : patterns) o.id(id);
+    std::vector<ON_wString> files;
+    each(ON_ModelComponent::Type::EmbeddedFile, [&](const ON_ModelComponent& c) {
+        const ON_wString full = ON_EmbeddedFile::Cast(&c)->Filename();
+        ON_wString name = full.Mid(std::max(full.ReverseFind(L'/'), full.ReverseFind(L'\\')) + 1);
+        name.MakeUpperOrdinal();
+        ON_wString in_xml(name);
+        in_xml.Replace(L"&", L"&AMP;");
+        const bool background = c.Id() == m.m_settings.m_RenderSettings.m_embedded_image_file_id;
+        if (background || name.IsEmpty() || uses.Find(name) >= 0 || uses.Find(in_xml) >= 0) files.push_back(full);
+    });
+    o.u32(static_cast<uint32_t>(files.size()));
+    for (const ON_wString& name : files) o.str(name);
+}
+
 void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m) {
     o.i32(a.m_layer_index);
     o.str(a.m_name);
@@ -605,6 +666,7 @@ Bytes export_model(const ONX_Model& m) {
     // annotation settings: hatch scaling enabled, model space hatch scale
     o.u8(m.m_settings.m_AnnotationSettings.IsHatchScalingEnabled() ? 1 : 0);
     o.f64(m.m_settings.m_AnnotationSettings.WorldViewHatchScale());
+    put_held(o, m);
     return o.b;
 }
 
@@ -2159,6 +2221,7 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
         }
         // dimension styles: [id, flag 0 keep / 1 edit / 2 new or replaced, (2) name, archive,
         // text height, arrow size]; current id
+        // after them the hatch patterns and styles purged from the opened file
         const uint32_t nds = in.u32();
         for (uint32_t i = 0; i < nds; ++i) {
             const ON_UUID id = in.id();
@@ -2188,6 +2251,54 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
             const ON_ModelComponent* c = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, current).ModelComponent();
             if (!c) throw std::runtime_error("the current dimension style is not in the document");
             fresh.m_settings.SetCurrentDimensionStyleId(current);
+        }
+        // Styles and patterns purged from the opened file: [id, name]. By name when the id is
+        // not there: openNURBS makes up a style, with a new id at every read, for a file that
+        // has none.
+        auto purged = [&](ON_ModelComponent::Type type) {
+            std::vector<ON_UUID> ids;
+            for (uint32_t i = 0, count = in.u32(); i < count; ++i) {
+                const ON_UUID id = in.id();
+                const ON_wString name = in.str();
+                ON_UUID found = ON_nil_uuid;
+                ONX_ModelComponentIterator it(fresh, type);
+                for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                    if (c->Id() == id || (found == ON_nil_uuid && c->Name() == name)) found = c->Id();
+                if (found == ON_nil_uuid) throw std::runtime_error("a purged entry is not in the opened file");
+                ids.push_back(found);
+            }
+            return ids;
+        };
+        auto drop = [&](ON_ModelComponent::Type type, const std::vector<ON_UUID>& gone, const char* refused) {
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(type, id).IsEmpty()) throw std::runtime_error(refused);
+        };
+        drop(ON_ModelComponent::Type::DimStyle, purged(ON_ModelComponent::Type::DimStyle), "openNURBS refused to delete a dimension style");
+        const std::vector<ON_UUID> gone_patterns = purged(ON_ModelComponent::Type::HatchPattern);
+        // MEASURED: openNURBS writes a section style's hatch pattern as the bare index of this
+        // model (ON_SectionStyle::Write), not as the pattern's place in the new file as a
+        // hatch's is. So a style behind a removed pattern gets the new place itself.
+        std::map<int, int> moved_patterns;
+        {
+            int place = 0;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::HatchPattern);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (std::find(gone_patterns.begin(), gone_patterns.end(), c->Id()) == gone_patterns.end()) moved_patterns[c->Index()] = place++;
+        }
+        drop(ON_ModelComponent::Type::HatchPattern, gone_patterns, "openNURBS refused to delete a hatch pattern");
+        auto follow_pattern = [&](auto& holder) {  // a layer or an object's attributes
+            const ON_SectionStyle* own = holder.CustomSectionStyle();
+            if (!own) return;
+            const auto at = moved_patterns.find(own->HatchIndex());
+            if (at == moved_patterns.end() || at->second == at->first) return;
+            ON_SectionStyle style(*own);
+            style.SetHatchIndex(at->second);
+            holder.SetCustomSectionStyle(style);
+        };
+        {
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::Layer);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                follow_pattern(*const_cast<ON_Layer*>(ON_Layer::Cast(c)));
         }
         if (in.u8() == 1) {  // current layer
             const ON_UUID current = in.id();
@@ -2323,10 +2434,12 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
                 const auto it = held.find(key(a.id));
                 const auto* g = it == held.end() ? nullptr : ON_ModelGeometryComponent::Cast(it->second.ModelComponent());
                 if (!g) throw std::runtime_error("a kept object is not in the opened file");
+                follow_pattern(*const_cast<ON_3dmObjectAttributes*>(g->Attributes(nullptr)));
                 ref = fresh.AddModelGeometryComponentForExperts(
                     false, const_cast<ON_Geometry*>(g->Geometry(nullptr)),
                     false, const_cast<ON_3dmObjectAttributes*>(g->Attributes(nullptr)), false);
             } else {
+                follow_pattern(*a.attrs);
                 ref = fresh.AddManagedModelGeometryComponent(a.geom.get(), a.attrs.get(), false);
                 if (!ref.IsEmpty()) { a.geom.release(); a.attrs.release(); }
             }
@@ -2914,4 +3027,5 @@ extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
         return 0.0;
     return ON::UnitScale(a, b);
 }
+#include "purge_fixture.inc"
 #include "annotation.inc"

@@ -130,6 +130,8 @@ edit +Point1;SetObjectName;Zed
 edit +Point1;Rename;Zed
 edit -Layer;L2
 edit -Layer;L2 >> Purge
+edit -Layer;L2 >> Purge Layers
+view -Layer;L2 >> Purge Groups
 edit -Layer;L2 >> +Point1;ChangeLayer;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
 edit +Point1;SetLinetype;ByParent

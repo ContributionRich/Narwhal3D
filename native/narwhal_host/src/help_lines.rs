@@ -406,7 +406,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Properties", "Show the Properties panel for the selected objects."),
     ("ProjectOsnap", "Project object snaps to the construction plane."),
     ("ProjectToCPlane", "Flatten selected objects onto the active construction plane."),
-    ("Purge", "Purge unused block definitions, layers, groups, linetypes or materials; options such as Layers=No keep a table (the other unused types are not implemented)."),
+    ("Purge", "Purge unused block definitions, layers, groups, materials and linetypes (options such as Layers=No keep a table), or one type only: Purge Groups, Annotation Styles, Bitmaps, Hatch Patterns, Layers ..."),
     ("Pull", "Copy points to their exact closest points on a surface or polysurface (pulling curves is not implemented yet)."),
     ("Pyramid", "Draw a pyramid: base centre, corner, apex height."),
     ("Radius", "Report the radius of a curve (or a round surface) at a picked point."),
