@@ -20,6 +20,10 @@
 //! * Vertical: two corners of the bottom edge; the picture stands perpendicular to the
 //!   construction plane, upward along its z axis;
 //! * Center: the center, then a corner (the width is twice the corner's CPlane-x offset);
+//! * 1to1 (reference help: the size comes from the image's resolution; one point): the
+//!   first corner only; the width is pixels / DPI inches in model units, along the CPlane
+//!   x axis, and the height follows. The DPI is the PNG `pHYs` chunk or the JPEG JFIF
+//!   density ([`image_dpi`]); with none recorded, 72 DPI (OURS);
 //! * AroundCurve (MATCH `narwhal3d/commands.py` `PictureCmd`, OURS #71 there): select a
 //!   curve (a click on it, or its typed name), pick the center (snapped to the curve's
 //!   exact closest point), then a corner or a positive width; the picture stands
@@ -61,6 +65,54 @@ pub(super) struct Pending {
     /// AroundCurve: the selected curve, then the center's tangent (`first` is the center).
     curve: Option<crate::document::NurbsCurve>,
     tangent: Option<P3>,
+    /// The image's recorded resolution (1to1), when it has one.
+    dpi: Option<f64>,
+}
+
+/// 1to1 with no resolution in the image (OURS).
+const DEFAULT_DPI: f64 = 72.0;
+
+/// The resolution recorded in a PNG (`pHYs`, unit metre) or JPEG (JFIF APP0, dots per
+/// inch or per centimetre) image, in dots per inch. None when the image records none.
+pub(crate) fn image_dpi(bytes: &[u8]) -> Option<f64> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut at = 8;
+        while at + 8 <= bytes.len() {
+            let n = u32::from_be_bytes(bytes[at..at + 4].try_into().ok()?) as usize;
+            let kind = &bytes[at + 4..at + 8];
+            let body = bytes.get(at + 8..at + 8 + n)?;
+            if kind == b"pHYs" && n == 9 && body[8] == 1 {
+                let x = u32::from_be_bytes(body[0..4].try_into().ok()?);
+                return (x > 0).then(|| f64::from(x) * 0.0254);
+            }
+            if kind == b"IDAT" || kind == b"IEND" {
+                return None;
+            }
+            at += 12 + n;
+        }
+        return None;
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2;
+        while at + 4 <= bytes.len() && bytes[at] == 0xFF {
+            let marker = bytes[at + 1];
+            let n = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+            let body = bytes.get(at + 4..at + 2 + n)?;
+            if marker == 0xE0 && body.starts_with(b"JFIF\0") && body.len() >= 12 {
+                let x = f64::from(u16::from_be_bytes([body[8], body[9]]));
+                return match body[7] {
+                    1 if x > 0.0 => Some(x),
+                    2 if x > 0.0 => Some(x * 2.54),
+                    _ => None,
+                };
+            }
+            if marker == 0xDA {
+                return None;
+            }
+            at += 2 + n;
+        }
+    }
+    None
 }
 
 /// How the picked points define the rectangle.
@@ -72,6 +124,7 @@ pub(crate) enum Shape {
     Vertical,
     Center,
     AroundCurve,
+    OneToOne,
 }
 
 impl Shape {
@@ -79,6 +132,7 @@ impl Shape {
     fn more(self) -> usize {
         match self {
             Shape::ThreePoint | Shape::EdgeMidpoint => 2,
+            Shape::OneToOne => 0,
             _ => 1,
         }
     }
@@ -144,7 +198,7 @@ pub(crate) fn shaped(shape: Shape, pts: &[P3], axes: [P3; 3], aspect: f64) -> Op
 
 /// The first prompt, with the options (MEASURED help names).
 const FIRST: &str =
-    "First corner of the picture (3Point EdgeMidpoint Vertical Center AroundCurve):";
+    "First corner of the picture (3Point EdgeMidpoint Vertical Center AroundCurve 1to1):";
 
 fn quiet() -> Changed {
     Changed {
@@ -469,6 +523,7 @@ impl App {
             std::fs::read(&path).map_err(|e| format!("Picture: {}: {e}", path.display()))?;
         let (w, h, rgba) =
             crate::document::decode_image(&bytes).map_err(|e| format!("Picture: {e}"))?;
+        let dpi = image_dpi(&bytes);
         let cam = &self.scene.views[self.scene.active].camera;
         self.picturing = Some(Pending {
             path: path.display().to_string(),
@@ -486,6 +541,7 @@ impl App {
             axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
             curve: None,
             tangent: None,
+            dpi,
         });
         self.hud.cmd.set_last("Picture");
         if let Some(n) = notice {
@@ -501,6 +557,13 @@ impl App {
         if pending.mode == Shape::AroundCurve {
             // `PictureCmd.live_frame`: the final step only, through the same frame.
             let (corner, x, y) = around_frame(pending, Arg::Corner(at)).ok()?;
+            return Some(crate::preview::PicturePreview {
+                image: pending.image.clone(),
+                corners: picture_corners(corner, x, y),
+            });
+        }
+        if pending.mode == Shape::OneToOne {
+            let (corner, x, y) = self.picture_one_to_one(at)?;
             return Some(crate::preview::PicturePreview {
                 image: pending.image.clone(),
                 corners: picture_corners(corner, x, y),
@@ -534,6 +597,14 @@ impl App {
         {
             return self.picture_around_point(q);
         }
+        if let Some((corner, x, y)) = self
+            .picturing
+            .as_ref()
+            .filter(|p| p.mode == Shape::OneToOne)
+            .and_then(|_| self.picture_one_to_one(q))
+        {
+            return self.picture_finish(corner, x, y);
+        }
         let Some(p) = self.picturing.as_mut() else {
             return Changed::default();
         };
@@ -546,6 +617,7 @@ impl App {
                 Shape::Vertical => "End of edge:",
                 Shape::Center => "Corner:",
                 Shape::AroundCurve => "Select curve:",
+                Shape::OneToOne => "First corner of the picture:",
             };
             self.hud.cmd.message(next);
             self.sync();
@@ -581,6 +653,7 @@ impl App {
             "vertical" => Shape::Vertical,
             "center" => Shape::Center,
             "aroundcurve" => Shape::AroundCurve,
+            "1to1" => Shape::OneToOne,
             _ => return None,
         };
         p.mode = mode;
@@ -591,6 +664,27 @@ impl App {
             _ => "First corner of the picture:",
         });
         Some(quiet())
+    }
+
+    /// 1to1: the rectangle at `corner`, pixels / DPI inches wide in model units along the
+    /// CPlane x axis, the height by the image aspect. None without a known model unit.
+    fn picture_one_to_one(&self, corner: P3) -> Option<(P3, P3, P3)> {
+        let p = self.picturing.as_ref()?;
+        let code = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(0, |a| a.doc.units().0);
+        let per_unit = super::measure::meters_per_unit(code);
+        if per_unit <= 0.0 {
+            return None;
+        }
+        let inch = 0.0254 / per_unit;
+        let dpi = p.dpi.unwrap_or(DEFAULT_DPI);
+        let w = f64::from(p.image.width) / dpi * inch;
+        let h = f64::from(p.image.height) / dpi * inch;
+        let ax = p.axes;
+        Some((corner, ax[0].map(|v| v * w), ax[1].map(|v| v * h)))
     }
 
     /// A typed length: the width along the CPlane x axis from the first corner.
@@ -743,6 +837,7 @@ impl App {
             (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)
         });
         self.picture_wait = false;
+        let dpi = image_dpi(&png);
         let cam = &self.scene.views[self.scene.active].camera;
         self.picturing = Some(Pending {
             path: format!("clipboard-{hash:016x}.png"),
@@ -760,6 +855,7 @@ impl App {
             axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
             curve: None,
             tangent: None,
+            dpi,
         });
         self.hud.cmd.message(FIRST);
         self.sync();
@@ -1082,6 +1178,81 @@ pub(super) mod tests {
             ([-3.0, -1.0, 0.0], [4.0, 0.0, 0.0], [0.0, 2.0, 0.0])
         );
         assert!(rectangle([1.0; 3], [1.0, 5.0, 1.0], axes, 0.5).is_none());
+    }
+
+    /// 1to1 (reference help: sized by the image resolution, one point): a 254 x 127 PNG at
+    /// 254 DPI (`pHYs` 10000 per metre) is exactly 1 x 0.5 inch in model units from the
+    /// one picked corner; a JFIF density is read in dots per inch and per centimetre.
+    #[test]
+    fn one_to_one_sizes_the_picture_by_its_dpi() {
+        use super::super::tests::{four_views, typed};
+        fn crc(b: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &x in b {
+                c ^= u32::from(x);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        let plain =
+            crate::document::encode_png(254, 127, &[9u8, 9, 9, 255].repeat(254 * 127)).unwrap();
+        assert_eq!(image_dpi(&plain), None);
+        let mut chunk = b"pHYs".to_vec();
+        chunk.extend(10000u32.to_be_bytes());
+        chunk.extend(10000u32.to_be_bytes());
+        chunk.push(1);
+        let mut png = plain[..33].to_vec();
+        png.extend(9u32.to_be_bytes());
+        png.extend(&chunk);
+        png.extend(crc(&chunk).to_be_bytes());
+        png.extend(&plain[33..]);
+        assert_eq!(image_dpi(&png), Some(254.0));
+        let jfif = |unit: u8| {
+            let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
+            j.extend(b"JFIF\0");
+            j.extend([1, 1, unit, 0, 118, 0, 118, 0, 0]);
+            j
+        };
+        assert_eq!(image_dpi(&jfif(1)), Some(118.0));
+        assert!((image_dpi(&jfif(2)).unwrap() - 118.0 * 2.54).abs() < 1e-12);
+        assert_eq!(image_dpi(&jfif(0)), None);
+
+        let dir = std::env::temp_dir().join(format!("nh-picture-1to1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dpi.png");
+        std::fs::write(&path, &png).unwrap();
+        let mut a = four_views();
+        a.scene.active = 0;
+        a.ensure_authority().unwrap();
+        let code = a.history.authority.as_ref().unwrap().doc.units().0;
+        let inch = 0.0254 / super::super::measure::meters_per_unit(code);
+        typed(&mut a, &format!("Picture {}\n", path.display()));
+        assert!(a.hud.cmd.transcript().iter().any(|l| l.contains("1to1")));
+        typed(&mut a, "1to1\n2,3,0\n");
+        let p = a
+            .scene
+            .doc
+            .pictures
+            .values()
+            .next()
+            .expect("a picture")
+            .clone();
+        let want = [2.0 + inch, 3.0 + 0.5 * inch, 0.0];
+        for k in 0..3 {
+            assert!(
+                (p.corners[2][k] - want[k]).abs() < 1e-9,
+                "{:?} vs {want:?}",
+                p.corners
+            );
+        }
+        assert_eq!(p.corners[0], [2.0, 3.0, 0.0]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The options keep the image aspect: 3Point and EdgeMidpoint lie on the third point's

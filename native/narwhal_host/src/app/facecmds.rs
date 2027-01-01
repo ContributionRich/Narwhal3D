@@ -15,7 +15,9 @@
 //!   never merge.
 //! * UnrollSrf (#1440): the picked faces (whole objects: all faces) developed flat into
 //!   the world XY plane, isometrically and exactly (planes, cylinders, cones; geometry_core
-//!   face edit op 7), one planar surface per face beside the source.
+//!   face edit op 7), one planar surface per face beside the source. KeepProperties=Yes
+//!   (reference help: keeps the original's properties) gives each result every attribute
+//!   of its source; No (OURS default) only its layer.
 //!
 //! All OCCT work (geometry_core `face_edit_v1`) runs on the exact worker in a live
 //! session; the result is ONE Undo record; nothing changed records none.
@@ -209,8 +211,9 @@ impl App {
             ),
             Kind::UnrollSrf => format!(
                 "Select surfaces or polysurface faces to unroll. Press Enter when done \
-                 ( Explode={}  Labels=No ):",
-                yn(r.explode)
+                 ( Explode={}  KeepProperties={}  Labels=No ):",
+                yn(r.explode),
+                yn(r.keep_props)
             ),
             _ => format!(
                 "Select surfaces or polysurface faces with holes. Press Enter when done \
@@ -265,6 +268,9 @@ impl App {
                 r.keep_trims = toggle(val.as_deref(), r.keep_trims)
             }
             Kind::UnrollSrf if is("Explode") => r.explode = toggle(val.as_deref(), r.explode),
+            Kind::UnrollSrf if is("KeepProperties") => {
+                r.keep_props = toggle(val.as_deref(), r.keep_props)
+            }
             Kind::MergeCoplanarFace if is("MergeAllCoplanar") => {
                 r.all_coplanar = toggle(val.as_deref(), r.all_coplanar);
                 if let Some(c) = self.face_pick_advance() {
@@ -414,6 +420,9 @@ impl App {
             return Changed::default();
         };
         let (name, input_layer) = (r.kind.name(), r.output_input);
+        // UnrollSrf KeepProperties=Yes (reference help: the result keeps the original's
+        // properties): every attribute of the source, else its layer only.
+        let keep_props = r.kind == Kind::UnrollSrf && r.keep_props;
         let m = match made {
             Ok(m) => m,
             Err(e) => return self.exc_end(format!("{name}: {e}"), false),
@@ -444,7 +453,11 @@ impl App {
             }
             let mut add = Vec::new();
             for (id, p) in m.add {
-                add.push(a.doc.place_prepared(p, layer_of(id)).map_err(err)?);
+                let mut o = a.doc.place_prepared(p, layer_of(id)).map_err(err)?;
+                if let (true, Some(src)) = (keep_props, a.doc.object(id)) {
+                    o.attributes = src.attributes.clone();
+                }
+                add.push(o);
             }
             for (id, g) in m.curves {
                 // DupFaceBorder honours OutputLayer, Silhouette curves go to the current
@@ -1605,6 +1618,54 @@ pub(super) mod tests {
         typed(&mut a, "\n");
         assert!(last(&a).contains("needs Smash"), "{}", last(&a));
         assert_eq!(doc(&a).undo_count(), undos);
+    }
+
+    /// UnrollSrf KeepProperties (reference help: keeps the original's properties): No puts
+    /// the flat face on the source layer only; Yes gives it the source's name and
+    /// colour too.
+    #[test]
+    fn unroll_srf_keep_properties_copies_name_and_colour() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let id = replayed(&mut a, r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        let authority = a.history.authority.as_mut().unwrap();
+        let mut named = authority.doc.object(id).unwrap().clone();
+        named.attributes.name = "Can".into();
+        named.attributes.color_source = 1;
+        named.attributes.color = [255, 0, 0, 255];
+        authority.step("Name", |t| t.replace_object(named)).unwrap();
+        a.sync();
+        let source = doc(&a).object(id).unwrap().attributes.clone();
+        for keep in [false, true] {
+            a.scene.selected.clear();
+            a.sel_parts.clear();
+            typed(&mut a, "UnrollSrf\n");
+            if keep {
+                typed(&mut a, "KeepProperties=Yes\n");
+                assert!(a.prompt().contains("KeepProperties=Yes"), "{}", a.prompt());
+            } else {
+                assert!(a.prompt().contains("KeepProperties=No"), "{}", a.prompt());
+            }
+            a.exc_pick_face(id, 1);
+            typed(&mut a, "\n");
+            assert_eq!(last(&a), "UnrollSrf: unrolled 1 face(s) flat");
+            let made: Vec<hd::Id> = a.scene.doc.objects[1..]
+                .iter()
+                .map(|o| hd::Id(o.id))
+                .collect();
+            assert_eq!(made.len(), 1);
+            for m in made {
+                let at = &doc(&a).object(m).unwrap().attributes;
+                assert_eq!(at.layer, source.layer);
+                if keep {
+                    assert_eq!(at, &source, "the source's properties");
+                } else {
+                    assert!(at.name.is_empty() && at.color_source != 1, "{at:?}");
+                }
+            }
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 1);
+        }
     }
 
     #[test]
