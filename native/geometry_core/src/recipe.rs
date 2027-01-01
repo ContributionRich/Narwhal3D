@@ -265,6 +265,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("draft", Draft),
             opt("split_at_tangents", Flag),
             opt("sweep", Dict),
+            opt("covered", Flag),
         ],
     ),
     (

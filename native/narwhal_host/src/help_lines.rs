@@ -142,6 +142,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ExtrudeCrvToPoint", "Extrude a curve straight to a picked apex point."),
     ("ExtrudeSrf", "Extrude a surface straight. Select it, then a distance."),
     ("ExtrudeSrfAlongCrv", "Extrude a planar surface along a path curve into an exact solid (the surface translates, never turns)."),
+    ("ExtrudeSrfToBoundary", "Extrude a surface until it meets a boundary surface, which trims it exactly. The boundary must cover the whole extrusion."),
     ("ExtrudeSrfToPoint", "Extrude a planar surface to a picked apex point: an exact cone or pyramid solid."),
     ("Fair", "Even out the curvature of curves without moving them farther than a tolerance."),
     ("Fillet", "Round the corner between two curves with a tangent arc."),

@@ -793,6 +793,12 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Surface", "Surface Edit Tools", "fitsrf", "Fit Surface"),
     ("Surface", "Surface Edit Tools", "setsurfacetangent", "Set Surface Tangent"),
     ("Solid", "Create and Edit", "tcone", "Truncated Cone (Two Points)"),
+    (
+        "Solid",
+        "Create and Edit",
+        "extrudesrftoboundary",
+        "Extrude Surface to Boundary",
+    ),
     ("Solid", "Create and Edit", "revolvedhole", "Revolved Hole"),
     ("Surface", "Surface Edit Tools", "refittrim", "Refit Trim"),
     ("Tools", "Clipping Planes", "clippingplane", "Clipping Plane"),

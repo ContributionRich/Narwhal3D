@@ -173,6 +173,7 @@ mod srf_blend;
 mod srf_edges;
 mod srf_extrusions;
 mod srf_fillet;
+mod srf_to_boundary;
 mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
@@ -1370,6 +1371,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "FilletSrfToRail",
     // FilletSrfCrv (#1695): `step_cmds`, `fillet_srf_crv`.
     "FilletSrfCrv",
+    // ExtrudeSrfToBoundary (#1842): `step_cmds`, `srf_to_boundary`.
+    "ExtrudeSrfToBoundary",
     "ChamferSrf",
     // VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf (#1716-#1718): `var_srf`.
     "VariableFilletSrf",
@@ -2029,6 +2032,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "filletsrftorail",
     // FilletSrfCrv (#1695): `step_cmds`, `fillet_srf_crv`.
     "filletsrfcrv",
+    // ExtrudeSrfToBoundary (#1842): `step_cmds`, `srf_to_boundary`.
+    "extrudesrftoboundary",
     "chamfersrf",
     "variablefilletsrf",
     "variablechamfersrf",

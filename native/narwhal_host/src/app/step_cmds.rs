@@ -2,7 +2,7 @@
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
 //! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`),
 //! RevolvedHole (#1640, `revolved_hole`), FilletSrfToRail (#1639, `fillet_to_rail`) and
-//! FilletSrfCrv (#1695, `fillet_srf_crv`): stepped commands run by the host inside
+//! FilletSrfCrv (#1695, `fillet_srf_crv`), ExtrudeSrfToBoundary (#1842, `srf_to_boundary`): stepped commands run by the host inside
 //! `shape_cmds` (its `Stage::Step`); the exact geometry is `step_geom`. Every run that
 //! changes the document is ONE Undo record.
 //!
@@ -31,6 +31,7 @@ pub(super) const NAMES: &[&str] = &[
     "RevolvedHole",
     "FilletSrfToRail",
     "FilletSrfCrv",
+    "ExtrudeSrfToBoundary",
 ];
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
@@ -87,7 +88,7 @@ pub(super) struct State {
     pub ask: Ask,
     base: P3,
     up: Option<P3>,
-    surface: Option<String>,
+    pub(super) surface: Option<String>,
     count_u: usize,
     count_v: usize,
     start: P3,
@@ -176,6 +177,8 @@ pub(super) struct Sticky {
     rail: super::fillet_to_rail::Sticky,
     /// FilletSrfCrv: Radius and Trim.
     ball: super::fillet_srf_crv::Sticky,
+    /// ExtrudeSrfToBoundary: Solid and DeleteInput.
+    pub(super) to_boundary: super::srf_to_boundary::Sticky,
 }
 
 impl Default for Sticky {
@@ -202,6 +205,7 @@ impl Default for Sticky {
             delete_profile: false,
             rail: Default::default(),
             ball: Default::default(),
+            to_boundary: Default::default(),
             clip_views: Default::default(),
             clip_mode: Default::default(),
             // OURS: custom depth starts off, 1 unit thick.
@@ -240,7 +244,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
     match name {
         "ArraySrf" => Ask::Base,
         "Bounce" => Ask::Start,
-        "ApplyCrv" | "FilletSrfCrv" => Ask::Surface,
+        "ApplyCrv" | "FilletSrfCrv" | "ExtrudeSrfToBoundary" => Ask::Surface,
         _ => Ask::Curve,
     }
 }
@@ -294,6 +298,14 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         Ask::Second if name == "FilletSrfCrv" => format!(
             "Select the curve {}",
             super::fillet_srf_crv::options(&s.ball)
+        ),
+        Ask::Surface if name == "ExtrudeSrfToBoundary" => format!(
+            "Select the surface to extrude {}",
+            super::srf_to_boundary::options(&s.to_boundary)
+        ),
+        Ask::Second if name == "ExtrudeSrfToBoundary" => format!(
+            "Select the boundary surface {}",
+            super::srf_to_boundary::options(&s.to_boundary)
         ),
         Ask::Surface if name == "ApplyCrv" => "Select the surface to apply them to".into(),
         Ask::Surface => "Select the target surface".into(),
@@ -417,6 +429,7 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     match name {
         "FilletSrfToRail" => return super::fillet_to_rail::option(word, &mut s.rail),
         "FilletSrfCrv" => return super::fillet_srf_crv::option(word, &mut s.ball),
+        "ExtrudeSrfToBoundary" => return super::srf_to_boundary::option(word, &mut s.to_boundary),
         "ArraySrf" => {
             if is("Mode") {
                 s.isocurve = match value {
@@ -852,6 +865,9 @@ impl App {
             st.ask = Ask::Second;
             return self.step_say(String::new());
         }
+        if name == "ExtrudeSrfToBoundary" {
+            return self.srf_to_boundary_pick(id, ask == Ask::Surface);
+        }
         if ask == Ask::Surface {
             let faces = match self.step_faces(name, &id) {
                 Ok(f) => f,
@@ -920,6 +936,14 @@ impl App {
             "FilletSrfToRail" => Ask::Surface,
             _ => Ask::Next,
         };
+        self.step_say(String::new())
+    }
+
+    /// ExtrudeSrfToBoundary: the surface is picked; the boundary comes next.
+    pub(super) fn srf_to_boundary_second(&mut self, id: String) -> Changed {
+        let st = self.step_state().expect("running").1;
+        st.surface = Some(id);
+        st.ask = Ask::Second;
         self.step_say(String::new())
     }
 
