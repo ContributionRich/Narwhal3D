@@ -197,6 +197,7 @@ mod simplify_crv;
 #[cfg(test)]
 mod snap_cache_tests;
 mod solid_cmds;
+mod split_tangents;
 mod srf_blend;
 mod srf_edges;
 mod srf_extrusions;
@@ -1187,6 +1188,7 @@ fn extrude_crv_built(
     doc: &crate::document::Document,
     r: &narwhal_command_core::extrude::ExtrudeRequest,
     picked: &std::collections::HashMap<String, crate::document::NurbsCurve>,
+    split: &std::collections::HashMap<String, serde_json::Value>,
 ) -> Result<boolean_bg::Built, String> {
     use narwhal_command_core::extrude as ex;
     let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
@@ -1219,7 +1221,8 @@ fn extrude_crv_built(
             let profile = extrusion_profile_of(doc, n, picked)?;
             exact_solid(
                 "extrusion",
-                serde_json::json!({"kind": "extrusion", "profile": profile,
+                serde_json::json!({"kind": "extrusion",
+                    "profile": split.get(n).cloned().unwrap_or(profile),
                     "dir": dir, "both": both, "solid": solid}),
             )
         })
@@ -5863,7 +5866,8 @@ impl App {
                 return self.publish_built(b, Vec::new(), None);
             }
             Effect::ExtrudeCrv(r) => {
-                let b = extrude_crv_built(&self.scene.doc, &r, &self.picked_edge_curves)?;
+                let split = self.profiles_split_at_tangents(&r);
+                let b = extrude_crv_built(&self.scene.doc, &r, &self.picked_edge_curves, &split)?;
                 return self.publish_built(b, Vec::new(), None);
             }
             e => e,

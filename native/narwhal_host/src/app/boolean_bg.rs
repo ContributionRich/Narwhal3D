@@ -408,7 +408,8 @@ impl App {
             Effect::ExtrudeCrv(r) => {
                 let doc = snapshot(doc, &r.names);
                 let picked = self.picked_edge_curves.clone();
-                Box::new(move || super::extrude_crv_built(&doc, &r, &picked))
+                let split = self.profiles_split_at_tangents(&r);
+                Box::new(move || super::extrude_crv_built(&doc, &r, &picked, &split))
             }
             Effect::Extrude(r) => {
                 let doc = snapshot(doc, &r.names);
