@@ -8808,7 +8808,7 @@ impl Session {
             CommandId::Box => self.rectangle.as_ref()?.upright_axis(&self.cplane),
             CommandId::MeshBox if self.protocol.step_index == 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
-            CommandId::Cylinder | CommandId::Cone
+            CommandId::Cylinder | CommandId::Cone | CommandId::TruncatedCone
                 if self
                     .prims
                     .mode_height_axis(self.command?, &self.protocol, &self.cplane)
@@ -8817,10 +8817,16 @@ impl Session {
                 self.prims
                     .mode_height_axis(self.command?, &self.protocol, &self.cplane)
             }
-            CommandId::Cylinder | CommandId::Cone => {
+            CommandId::Cylinder | CommandId::Cone | CommandId::TruncatedCone | CommandId::Tube => {
                 let prompt = self.protocol.prompt();
+                let end = [
+                    "End of cylinder",
+                    "End of cone",
+                    "Top of truncated cone",
+                    "End of tube",
+                ];
                 (!crate::primitives::free_direction(&self.protocol)
-                    && (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone")))
+                    && end.iter().any(|e| prompt.starts_with(e)))
                 .then_some((*points.first()?, z))
             }
             // LineCmd Vertical: the end rides the CPlane normal through the start.

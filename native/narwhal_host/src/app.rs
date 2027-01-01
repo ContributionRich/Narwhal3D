@@ -14724,6 +14724,24 @@ mod command_breadth {
                 "Created Cylinder1",
             ),
             (
+                "TruncatedCone\nAroundCurve\n{L}\n3,1,0\n2\n3\n1\n",
+                7.0 * PI,
+                [3.0, -2.0, -2.0],
+                "Created TruncatedCone1",
+            ),
+            (
+                "TruncatedCone\nFitPoints\n{P}\n\n3\n1\n",
+                7.0 * PI,
+                [-2.0, -2.0, 0.0],
+                "Created TruncatedCone1",
+            ),
+            (
+                "TruncatedCone\nVertical\n0,0,0\n2\n5,0,0\n3\n1\n",
+                7.0 * PI,
+                [-2.0, -2.0, 0.0],
+                "Created TruncatedCone1",
+            ),
+            (
                 "Cylinder\nVertical\n0,0,0\n2\n5,0,0\n3\n",
                 12.0 * PI,
                 [-2.0, -2.0, 0.0],
@@ -15061,6 +15079,35 @@ mod command_breadth {
                 Some(true),
                 PI * 7.0 * (16.0 - 9.0),
                 "Created Tube1",
+            ),
+            // #59: sizes as diameters, both ways along the axis, a base from two points.
+            (
+                "Torus\n0,0,0\nDiameter\n10\n3\n",
+                serde_json::json!({"TORUS": 1}),
+                Some(true),
+                2.0 * PI * PI * 5.0 * 2.25,
+                "Created Torus1",
+            ),
+            (
+                "Tube\n0,0,0\n3\n4\nBothSides\n7\n",
+                serde_json::json!({"CYLINDER": 2, "PLANE": 2}),
+                Some(true),
+                PI * 14.0 * (16.0 - 9.0),
+                "Created Tube1",
+            ),
+            (
+                "TruncatedCone\n2Point\n-2,0,0\n2,0,0\n8\nDiameter\n2\n",
+                serde_json::json!({"CONE": 1, "PLANE": 2}),
+                Some(true),
+                PI * 8.0 * (4.0 + 2.0 + 1.0) / 3.0,
+                "Created TruncatedCone1",
+            ),
+            (
+                "TruncatedCone\nDirectionConstraint=None\n0,0,0\n2\n3,0,4\n1\n",
+                serde_json::json!({"CONE": 1, "PLANE": 2}),
+                Some(true),
+                PI * 5.0 * (4.0 + 2.0 + 1.0) / 3.0,
+                "Created TruncatedCone1",
             ),
             (
                 "Pyramid\n0,0,0\n2\n\n3\n",

@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Torus, Tube, TruncatedCone:** Torus takes its sizes as diameters with `Diameter`; Tube has `BothSides`, which runs the height both ways from the base. TruncatedCone has the options of Cone: `Diameter`, `Circumference` and `Area` for both sizes, a base from `2Point`, `3Point`, `Vertical`, `AroundCurve`, `Tangent` or `FitPoints`, `DirectionConstraint` and `ProjectOsnap`. The height of a Tube or TruncatedCone can now be picked in the viewport along its axis.
 - **Sphere, Cone, Cylinder:** `Tangent` takes the circle touching two or three picked curves (the sphere's great circle, or the base of the cone or cylinder). Cone and Cylinder have `DirectionConstraint`: `Vertical` keeps the end above the base, `None` lets the solid lean to the point you pick. `ProjectOsnap` switches that setting without leaving the command.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.

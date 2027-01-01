@@ -7,7 +7,7 @@
 //! (radius, three lines). Prompts and messages are today's `_TANGENT_STEPS` and
 //! `_tangent_solution`. OURS: `FromFirstPoint`, and which of several circles is taken.
 //!
-//! `Tangent` of Sphere, Cone and Cylinder (#58) asks the same way, without Circle's `Point`;
+//! `Tangent` of Sphere, Cone, Cylinder (#58) and TruncatedCone (#59) asks the same way, without Circle's `Point`;
 //! the circle becomes the base (a Sphere's great circle) and the command goes on.
 
 use super::curves1::{is_closed, typed_point, under_cursor};
@@ -236,6 +236,7 @@ impl App {
         let what = match self.runner.active_name() {
             Some("Sphere") => "Sphere",
             Some("Cone") => "Cone",
+            Some("TruncatedCone") => "TruncatedCone",
             _ => "Cylinder",
         };
         self.tangent = Some(Running {
@@ -800,6 +801,12 @@ mod tests {
                 8.0 * PI,
             ),
             (
+                "TruncatedCone",
+                "3\n1\n",
+                serde_json::json!({"CONE": 1, "PLANE": 2}),
+                7.0 * PI,
+            ),
+            (
                 // Turned to the picked end, 5 from the circle's centre.
                 "Cylinder\nDirectionConstraint=None",
                 "6,2,4\n",
@@ -854,7 +861,7 @@ mod tests {
 
     #[test]
     fn a_primitive_tangent_stops_by_name_and_on_escape() {
-        for cmd in ["Sphere", "Cone", "Cylinder"] {
+        for cmd in ["Sphere", "Cone", "Cylinder", "TruncatedCone"] {
             let mut a = lines();
             typed(&mut a, &format!("{cmd}\nTangent\n3,0,0\n1\n3,4,0\n"));
             assert_eq!(
