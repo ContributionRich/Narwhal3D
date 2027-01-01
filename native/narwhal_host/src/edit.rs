@@ -294,6 +294,33 @@ impl History {
         Ok(n)
     }
 
+    /// [`History::modify_each`] with the objects `remove` deleted in the same Undo record
+    /// (curves joined into the first one).
+    pub fn modify_and_delete(
+        &mut self,
+        doc: &mut Document,
+        names: &[String],
+        remove: &[String],
+        edit: impl Fn(&[u8; 16], &mut Geometry) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let named = |names: &[String]| -> Vec<Object> {
+            doc.objects
+                .iter()
+                .filter(|o| names.contains(&o.id_string()))
+                .cloned()
+                .collect()
+        };
+        let mut removed = named(names);
+        let mut added = removed.clone();
+        for o in &mut added {
+            edit(&o.id, &mut o.geometry)?;
+        }
+        removed.extend(named(remove));
+        let n = added.len();
+        self.commit(doc, Record { removed, added })?;
+        Ok(n)
+    }
+
     /// [`History::modify_each`] with new objects appended, as ONE Undo record (a mesh that
     /// loses faces to a new mesh); returns the new objects' names.
     pub fn modify_and_add(

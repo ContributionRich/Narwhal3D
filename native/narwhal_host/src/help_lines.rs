@@ -283,7 +283,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ContinueCurve", "Add control points to an open curve from the picked end."),
     ("ContinueInterpCrv", "Continue an open degree 3 curve through picked points: an exact interpolated part joined tangent at the picked end (Sharp closes with a kink). Enter ends."),
     ("Crv2View", "Make a 3-D curve from two planar curves in different planes: the exact section of their extrusions."),
-    ("Match", "Move a curve end onto another curve's end with exact position, tangency or curvature continuity."),
+    ("Match", "Move a curve end onto another curve's end with exact position, tangency or curvature continuity (PreserveOtherEnd, AverageCurves, Join)."),
     ("OrientCrvToEdge", "Copy a curve onto points of a surface edge, turned to leave the edge across the surface (exact rigid transform)."),
     ("MoveTargetToObjects", "Move the active view's target to the centre of the selected objects."),
     ("MoveCrv", "Move one polyline segment or segment end; the neighbouring segments stretch."),
