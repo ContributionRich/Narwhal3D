@@ -5,6 +5,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 ## Unreleased
 
 - **New commands:** DimVolume (the exact volume of a closed surface, polysurface or solid as a leader or text; open or faceted objects are refused), HatchBase (moves the pattern base point of the selected hatches; saved in the file), UnweldVertex (each face round a picked mesh vertex gets its own copy; ModifyNormals) and ContinueInterpCrv (continues an open degree 3 curve through picked points with an exact interpolated part joined tangent at the end; Close and EndTangent are not implemented yet).
+- **DimVolume and ContinueInterpCrv, more input:** DimVolume now measures closed meshes (the mesh's exact volume) and closed extrusions; SubD is refused by name. ContinueInterpCrv gains Close (a periodic curve through the old curve and the new points) and EndTangent (pick a direction for the end), and continues rational curves and degree 1 or odd-degree curves exactly; even-degree curves are refused by name.
 - **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.
 - **Fix:** the Windows (MinGW) build of the geometry kernel compiles again.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).

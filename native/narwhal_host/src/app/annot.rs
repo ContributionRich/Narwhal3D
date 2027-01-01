@@ -1116,12 +1116,34 @@ impl App {
                 let Some(id) = p.target else {
                     return Ok(());
                 };
-                // The Volume command's exact measurement: OCCT on the exact master,
-                // airtight solids only (open or faceted input refused by name).
-                let r = self
-                    .measure_one(id, true)
-                    .map_err(|e| format!("refused: {e}"))?;
-                (r[0], format!(" cubic {unit}"))
+                // MEASURED (help DimVolume): "closed extrusion, surface, polysurface,
+                // mesh, or SubD". A mesh's volume is exact for the mesh (tetrahedral
+                // divergence, pure_core); a closed extrusion or solid is OCCT on the exact
+                // master, airtight only (open or faceted input refused by name). OURS: SubD
+                // is refused by name (no exact SubD limit surface here yet).
+                let class = {
+                    let a = self.history.authority.as_ref().ok_or("no document")?;
+                    a.doc.object(id).map(|o| o.geometry.class.clone())
+                };
+                if let Some(e) = class.as_deref().and_then(dim_volume_refusal) {
+                    return Err(format!("refused: {e}"));
+                }
+                let v = if let Some(Geometry::Mesh {
+                    vertices,
+                    triangles,
+                }) = self.geometry_of(id)
+                {
+                    let v: Vec<f64> = vertices.iter().flatten().copied().collect();
+                    let t: Vec<u32> = triangles.iter().flatten().copied().collect();
+                    narwhal_pure_core::volume_moments::mesh_volume_moments(&v, &t)
+                        .map_err(|e| format!("refused: not a closed mesh ({e:?})"))?
+                        .volume
+                        .abs()
+                } else {
+                    self.measure_one(id, true)
+                        .map_err(|e| format!("refused: {e}"))?[0]
+                };
+                (v, format!(" cubic {unit}"))
             }
             _ => return Ok(()),
         };
@@ -1508,6 +1530,11 @@ fn dim_placement_is_vertical(x: P3, y: P3, o: P3, a: P3, b: P3, at: P3) -> bool 
     let outside_x = u < ua.min(ub) || u > ua.max(ub);
     let inside_y = v >= va.min(vb) && v <= va.max(vb);
     outside_x && inside_y
+}
+
+/// DimVolume: why an object class is refused by name before measuring (None: measure it).
+fn dim_volume_refusal(class: &str) -> Option<&'static str> {
+    (class == "ON_SubD").then_some("SubD volume is not implemented yet")
 }
 
 /// The document's annotation, for tests.
@@ -1974,6 +2001,54 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(undos(&a), n + 3, "the Plane, nothing more");
+    }
+
+    /// DimVolume (B40.10): MEASURED help "closed extrusion, surface, polysurface, mesh, or
+    /// SubD". A closed 2x3x4 MeshBox reads 24 (the mesh's exact volume); a capped
+    /// ExtrudeCrv of a radius-1 circle by 2 reads 2*pi (OCCT on the exact master); an open
+    /// mesh is refused by name; SubD is refused by name (OURS). ONE Undo step each.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn dim_volume_meshes_and_extrusions() {
+        let mut a = app();
+        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimVolume\nType=Text\n9,9,0\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let i = info(&a, newest(&a));
+        assert!(
+            i.text == "24" || i.text.starts_with("24 cubic "),
+            "{}",
+            i.text
+        );
+        typed(&mut a, "Circle\n20,0,0\n1\n");
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n2\n");
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        let n = undos(&a);
+        typed(&mut a, "DimVolume\nType=Text\n9,9,0\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let i = info(&a, newest(&a));
+        let want = super::super::measure::fmt_g(2.0 * std::f64::consts::PI, 6);
+        assert!(i.text.starts_with(&want), "{} vs {want}", i.text);
+        // An open mesh: the mesh plane.
+        typed(&mut a, "MeshPlane\n30,0,0\n32,2,0\n");
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        let n = undos(&a);
+        typed(&mut a, "DimVolume\nType=Text\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.contains("refused: not a closed mesh")),
+            "{t:?}"
+        );
+        assert_eq!(undos(&a), n);
+        assert_eq!(
+            dim_volume_refusal("ON_SubD"),
+            Some("SubD volume is not implemented yet")
+        );
+        assert_eq!(dim_volume_refusal("ON_Mesh"), None);
     }
 
     /// DimArea: a preselected 3x4 rectangle reads 12 as a text, ONE Undo step; an open
