@@ -34,6 +34,9 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
+        if kind == Kind::ZoomWindow {
+            return Vec::new();
+        }
         if kind == Kind::SelFence {
             // MEASURED (selection_commands.htm#SelFence): Curve.
             return if self.points.is_empty() && !self.curve {
@@ -58,6 +61,8 @@ impl Session {
         match (kind, self.points.len()) {
             (Kind::SelRectangular, 0) => "First corner of selection rectangle:",
             (Kind::SelRectangular, _) => "Opposite corner:",
+            (Kind::ZoomWindow, 0) => "First corner of zoom window:",
+            (Kind::ZoomWindow, _) => "Opposite corner of zoom window:",
             (Kind::SelCircular, 0) => "Center of selection circle:",
             (Kind::SelCircular, _) => "Radius:",
             (Kind::SelFence, 0) if self.curve => "Select a curve as the fence:",
@@ -110,7 +115,11 @@ impl App {
     pub(super) fn select_region_point(&mut self, q: P3) -> Changed {
         let (kind, s) = self.region_session();
         let n = s.points.len();
-        if matches!(kind, Kind::SelRectangular | Kind::SelCircular) && n == 1 {
+        if matches!(
+            kind,
+            Kind::SelRectangular | Kind::SelCircular | Kind::ZoomWindow
+        ) && n == 1
+        {
             s.points.push(q);
             return self.select_region_run(None);
         }
@@ -176,6 +185,9 @@ impl App {
             return self.curve_tool_say(format!("{name}: a point is behind the view"), false);
         }
         let same = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9;
+        if kind == Kind::ZoomWindow {
+            return self.zoom_window_run(px[0], px[1]);
+        }
         let view = crate::mouse::view(&cam);
         let scene = self.select_scene(crate::mouse::Gesture::Whole);
         let hits = match kind {
@@ -343,4 +355,57 @@ impl App {
         s.exclude = Some(k);
         self.select_region_run(None)
     }
+}
+
+impl App {
+    /// ZoomWindow (#1821): the window between window pixels `a` and `b` of the active view
+    /// fills the view. The point of the target plane under the window's centre becomes the
+    /// target, and the distance shrinks by the window's larger share of the view, so the
+    /// view keeps its direction (and a perspective view its lens). Camera only: no Undo.
+    fn zoom_window_run(&mut self, a: [f64; 2], b: [f64; 2]) -> Changed {
+        let pane = self.scene.active;
+        let cam = self.scene.views[pane].camera;
+        let (w, h) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+        if w < 1e-9 || h < 1e-9 || cam.width <= 0.0 || cam.height <= 0.0 {
+            self.region_session().1.points.truncate(1);
+            return self.curve_tool_say(
+                "ZoomWindow: the window has no area; the view is unchanged".into(),
+                false,
+            );
+        }
+        match zoomed_to_window(&cam, a, b) {
+            Some(c) => self.scene.views[pane].camera = c,
+            None => {
+                return self.curve_tool_end(
+                    "ZoomWindow: the window centre does not meet the target plane".into(),
+                    false,
+                )
+            }
+        }
+        let mut changed = self.curve_tool_end("ZoomWindow".into(), false);
+        changed.redraw = true;
+        changed
+    }
+}
+
+/// The camera `cam` zoomed so the pixel window `a`..`b` fills it (None when the ray
+/// through the window centre misses the target plane).
+pub(super) fn zoomed_to_window(
+    cam: &crate::camera::Camera,
+    a: [f64; 2],
+    b: [f64; 2],
+) -> Option<crate::camera::Camera> {
+    let (w, h) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+    let k = (w / cam.width).max(h / cam.height);
+    let (o, d) = cam.ray((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
+    let n = cam.forward();
+    let denom: f64 = (0..3).map(|i| d[i] * n[i]).sum();
+    if !denom.is_finite() || denom.abs() < 1e-12 || !(k.is_finite() && k > 0.0) {
+        return None;
+    }
+    let t: f64 = (0..3).map(|i| (cam.target[i] - o[i]) * n[i]).sum::<f64>() / denom;
+    let mut c = *cam;
+    c.target = [0, 1, 2].map(|i| o[i] + d[i] * t);
+    c.distance *= k;
+    Some(c)
 }

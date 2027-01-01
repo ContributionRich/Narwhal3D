@@ -254,9 +254,14 @@ view SelControls
 view SelDim
 view SelDot
 view SelHatch
+view SelSolid
+view SelAnnotation
+view SelNonPlanarSrf;
+view SelKinked;
 view SelWindow;-1,-1,0;1,1,0
 view SelCrossing;-1,-1,0;1,1,0
 view SelRectangular;-1,-1,0;1,1,0
+view ZoomWindow;-1,-1,0;1,1,0
 view SelCircular;0,0,0;1,0,0
 view SelFence;-1,0,0;1,0,0;
 view Lasso;-1,-1,0;1,-1,0;0,1,0;

@@ -232,7 +232,7 @@ fn the_c_abi_returns_rows_and_the_report() {
     r.found_count = 1;
     assert_eq!(unsafe { nc_selection_report(&mut r) }, CAPACITY);
     // malformed: unknown command, bad flags, out-of-range wanted row, null record
-    let mut r = request(77, &rows, &mut out, &mut text);
+    let mut r = request(9999, &rows, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let mut bad = rows.clone();
     bad[0].flags = OBJECT_FLAGS + 1; // past the defined flag bits
@@ -2610,5 +2610,33 @@ fn new_curve_class_filters_take_the_host_matched_objects_only() {
         assert_eq!(got, ["sphere", "circle"], "matched, visible and unlocked");
         assert_eq!(apply, APPLY_ADD);
         assert!(select(command, &shapes(), &[]).unwrap().0.is_empty());
+    }
+}
+
+/// #1831, #1832, #1833, #1855: the rows the host flagged, visible and unlocked, are added.
+#[test]
+fn solid_annotation_non_planar_and_kinked_filters_take_only_flagged_rows() {
+    let f = [
+        obj("a", OBJECT_BREP, OBJECT_MATCHED, 6),
+        obj("open", OBJECT_BREP, 0, 1),
+        obj("locked", OBJECT_CURVE, OBJECT_MATCHED | OBJECT_LOCKED, 0),
+        obj("hidden", OBJECT_MESH, OBJECT_MATCHED | OBJECT_HIDDEN, 0),
+        obj("b", OBJECT_OTHER, OBJECT_MATCHED, 0),
+    ];
+    for command in [
+        SELECT_SOLIDS,
+        SELECT_ANNOTATIONS,
+        SELECT_NON_PLANAR_SURFACES,
+        SELECT_KINKED,
+    ] {
+        assert!(command >= 76, "new ids start at 76");
+        assert!(is_type_filter(command) && is_host_matched(command));
+        let (rows, apply) = select(command, &f, &[]).unwrap();
+        assert_eq!(rows, [0, 4], "command {command}");
+        assert_eq!(apply, APPLY_ADD);
+        assert_eq!(
+            report(command, &f, &[], &rows, &[]).unwrap(),
+            "1 polysurface, 1 object added to selection."
+        );
     }
 }

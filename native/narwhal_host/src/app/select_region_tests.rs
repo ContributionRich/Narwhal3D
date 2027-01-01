@@ -252,3 +252,44 @@ fn sel_rectangular_select_through_objects() {
         vec![0, 1, 2]
     );
 }
+
+/// #1821: a 10 x 10 window around (30, 40) in Top: the point becomes the view centre and
+/// the window fills the view's shorter side. Camera only; no Undo step, no selection.
+#[test]
+fn zoom_window_centres_and_fits_the_window() {
+    let mut a = top(vec![line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0])]);
+    let undos = a.history.authority.as_ref().map(|x| x.doc.undo_count());
+    typed(&mut a, "ZoomWindow\n25,35,0\n35,45,0\n");
+    assert!(a.crv_tool.is_none(), "{}", last(&a));
+    let cam = a.scene.views[a.scene.active].camera;
+    let at = |p: P3| crate::snap::project(&cam, p).unwrap();
+    let centre = (cam.x0 + cam.width / 2.0, cam.y0 + cam.height / 2.0);
+    let (cx, cy) = at([30.0, 40.0, 0.0]);
+    assert!(
+        (cx - centre.0).abs() < 1.5 && (cy - centre.1).abs() < 1.5,
+        "{cx},{cy} {centre:?}"
+    );
+    let (x0, y0) = at([25.0, 35.0, 0.0]);
+    let (x1, y1) = at([35.0, 45.0, 0.0]);
+    let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
+    // The window's larger share of the view is now all of it.
+    let fill = (w / cam.width).max(h / cam.height);
+    assert!((fill - 1.0).abs() < 1e-6, "fill {fill}");
+    assert!(a.scene.selected.is_empty());
+    assert_eq!(
+        a.history.authority.as_ref().map(|x| x.doc.undo_count()),
+        undos
+    );
+}
+
+/// Esc after the first corner leaves the camera as it was.
+#[test]
+fn zoom_window_esc_keeps_the_camera() {
+    let mut a = top(Vec::new());
+    let before = a.scene.views[a.scene.active].camera;
+    typed(&mut a, "ZoomWindow\n25,35,0\n");
+    assert!(a.crv_tool.is_some());
+    a.curve_tool_escape();
+    assert!(a.crv_tool.is_none());
+    assert_eq!(a.scene.views[a.scene.active].camera, before);
+}

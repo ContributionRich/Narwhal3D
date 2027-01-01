@@ -310,6 +310,7 @@ pub(super) enum Kind {
     SelCircular,
     SelFence,
     Lasso,
+    ZoomWindow,
     HatchScale,
     ScaleTextHeight,
     MergeSrf,
@@ -458,6 +459,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SelCircular", Kind::SelCircular),
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
+    ("ZoomWindow", Kind::ZoomWindow),
     ("HatchScale", Kind::HatchScale),
     ("ScaleTextHeight", Kind::ScaleTextHeight),
     ("MergeSrf", Kind::MergeSrf),
@@ -1397,9 +1399,11 @@ impl Kind {
             Kind::SelChain => "Select a curve of the chain:",
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
             Kind::PointGrid => r.point_grid.prompt(),
-            Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso => {
-                r.select_region.prompt(self)
-            }
+            Kind::SelRectangular
+            | Kind::SelCircular
+            | Kind::SelFence
+            | Kind::Lasso
+            | Kind::ZoomWindow => r.select_region.prompt(self),
             Kind::ScaleTextHeight if r.set.is_empty() => "Select text to scale:",
             Kind::ScaleTextHeight => "Scale factor:",
             // NEW (OURS prompts, #1383).
@@ -1621,7 +1625,11 @@ impl Kind {
     fn is_region(self) -> bool {
         matches!(
             self,
-            Kind::SelRectangular | Kind::SelCircular | Kind::SelFence | Kind::Lasso
+            Kind::SelRectangular
+                | Kind::SelCircular
+                | Kind::SelFence
+                | Kind::Lasso
+                | Kind::ZoomWindow
         )
     }
 

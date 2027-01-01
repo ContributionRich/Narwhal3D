@@ -133,6 +133,14 @@ pub const SELECT_PERIODIC: u32 = 71;
 pub const SELECT_RATIONAL: u32 = 72;
 pub const SELECT_SINGLE_SPAN: u32 = 73;
 pub const SELECT_DEGREE: u32 = 74;
+/// SelSolid (#1831): closed surfaces, polysurfaces and meshes. Host-matched.
+pub const SELECT_SOLIDS: u32 = 76;
+/// SelAnnotation (#1832): texts, dimensions, leaders and dots. Host-matched.
+pub const SELECT_ANNOTATIONS: u32 = 77;
+/// SelNonPlanarSrf (#1833): single surfaces not flat within a tolerance. Host-matched.
+pub const SELECT_NON_PLANAR_SURFACES: u32 = 78;
+/// SelKinked (#1855): curves with a kink. Host-matched.
+pub const SELECT_KINKED: u32 = 79;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -169,6 +177,10 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_RATIONAL,
     SELECT_SINGLE_SPAN,
     SELECT_DEGREE,
+    SELECT_SOLIDS,
+    SELECT_ANNOTATIONS,
+    SELECT_NON_PLANAR_SURFACES,
+    SELECT_KINKED,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -513,6 +525,7 @@ pub fn is_host_matched(command: u32) -> bool {
         || command == SELECT_ANNOTATION_STYLE
         || matches!(command, SELECT_CIRCLES | SELECT_ARCS)
         || (SELECT_ELLIPSES..=SELECT_DEGREE).contains(&command)
+        || (SELECT_SOLIDS..=SELECT_KINKED).contains(&command)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the

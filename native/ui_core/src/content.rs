@@ -630,6 +630,10 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Select", "selrational", "Select Rational Curves and Surfaces"),
     ("Edit", "Select", "selsinglespan", "Select Single-Span Curves"),
     ("Edit", "Select", "seldegree", "Select by Degree"),
+    ("Edit", "Select", "selsolid", "Select Solids"),
+    ("Edit", "Select", "selannotation", "Select Annotations"),
+    ("Edit", "Select", "selnonplanarsrf", "Select Non-Planar Surfaces"),
+    ("Edit", "Select", "selkinked", "Select Kinked Curves"),
     (
         "Edit",
         "Select",
@@ -671,6 +675,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "isometric", "Isometric View"),
     ("View", "Camera and Viewports", "linetypedisplay", "Linetype Display"),
     ("View", "Camera and Viewports", "printdisplay", "Print Display"),
+    ("View", "Camera and Viewports", "zoomwindow", "Zoom Window"),
     ("View", "Camera and Viewports", "tiltview", "Tilt View"),
     ("View", "Camera and Viewports", "rotatecamera", "Rotate Camera"),
     ("View", "Camera and Viewports", "perspectiveangle", "Perspective Angle"),
