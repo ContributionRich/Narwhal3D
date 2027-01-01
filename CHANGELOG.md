@@ -67,6 +67,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - New app icon and logo: the final narwhal N icon with an icy blue edge, used for the app, window, desktop and Windows icons and the README.
 
+## Unreleased
+
+- **Select mesh faces by value:** SelMeshFacesByArea, SelMeshFacesByAspectRatio, SelMeshFacesByDraftAngle and SelMeshFacesByEdgeLength sub-select the mesh faces the matching ExtractMeshFacesBy commands would take, under Edit > Select; nothing is changed.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

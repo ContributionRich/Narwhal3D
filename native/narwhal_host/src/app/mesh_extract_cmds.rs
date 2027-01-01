@@ -175,7 +175,8 @@ impl Session {
         }
         let o = &self.o;
         let g = py_format_g;
-        let mut v = match kind {
+        let select = kind != kind.face_filter_base();
+        let mut v = match kind.face_filter_base() {
             Kind::ExtractMeshFacesByArea => vec![
                 format!("MinimumArea={}", g(o.min_area)),
                 format!("MaximumArea={}", g(o.max_area)),
@@ -200,6 +201,10 @@ impl Session {
             ],
             _ => Vec::new(),
         };
+        // SelMeshFacesBy*: only the values; nothing is extracted.
+        if select {
+            return v;
+        }
         if kind != Kind::ExtractDuplicateMeshFaces {
             v.push(format!(
                 "BorderOnly={}",
@@ -220,7 +225,8 @@ impl Session {
             (_, Some(FacePick::Range)) => return "Select a face for the area range:",
             _ => {}
         }
-        match kind {
+        let select = kind != kind.face_filter_base();
+        match kind.face_filter_base() {
             Kind::ExtractDuplicateMeshFaces => "Select meshes to extract duplicate faces from:",
             Kind::ExtractMeshFacesByDraftAngle if !self.ids.is_empty() => {
                 match (points, self.o.pull) {
@@ -229,6 +235,8 @@ impl Session {
                     _ => "End of pull direction:",
                 }
             }
+            // DERIVED (help step "Select a mesh object"), OURS wording.
+            _ if select => "Select meshes to select faces of:",
             _ => "Select meshes to extract faces from:",
         }
     }
@@ -329,7 +337,7 @@ impl App {
     /// The meshes are picked: DraftAngle asks for the direction, the others run.
     pub(super) fn mesh_filter_objects(&mut self, ids: Vec<hd::Id>) -> Changed {
         let r = self.crv_tool.as_mut().expect("running");
-        let draft = r.kind == Kind::ExtractMeshFacesByDraftAngle;
+        let draft = r.kind.face_filter_base() == Kind::ExtractMeshFacesByDraftAngle;
         r.mx.ids = ids;
         if draft && self.pickable_meshes().iter().any(|m| self.mx_picked(m.0)) {
             self.ask_curve_tool();
@@ -347,6 +355,7 @@ impl App {
     /// DraftAngle: the pull direction from two points.
     pub(super) fn draft_point(&mut self, q: P3) -> Changed {
         let r = self.crv_tool.as_mut().expect("running");
+        let name = r.kind.name();
         let Some(&a) = r.points.first() else {
             r.points.push(q);
             self.ask_curve_tool();
@@ -354,10 +363,7 @@ impl App {
         };
         let d = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
         if d == [0.0; 3] {
-            return self.curve_tool_say(
-                "ExtractMeshFacesByDraftAngle: the direction has no length".into(),
-                false,
-            );
+            return self.curve_tool_say(format!("{name}: the direction has no length"), false);
         }
         r.mx.o.pull = Some(d);
         self.mesh_extract.pull = Some(d);
@@ -393,7 +399,7 @@ impl App {
         let picked: Vec<(hd::Id, Vec<usize>)> = meshes
             .iter()
             .map(|(id, v, f)| {
-                let take = match kind {
+                let take = match kind.face_filter_base() {
                     Kind::ExtractDuplicateMeshFaces => mesh_extract::duplicates(v, f, tolerance),
                     Kind::ExtractMeshFacesByArea => {
                         mesh_extract::by_area(v, f, o.min_area, o.max_area)
@@ -418,6 +424,9 @@ impl App {
             };
             notes.insert(0, format!("{name}: {none}"));
             return self.curve_tool_end(notes.join("\n"), false);
+        }
+        if kind != kind.face_filter_base() {
+            return self.select_filtered_faces(name, &picked, notes);
         }
         if o.border {
             return self.border_of_faces(name, &picked, false);

@@ -8,6 +8,9 @@
 //! * SelNakedMeshEdgePt: the vertices of the edges one face uses that have no coincident
 //!   twin (an unwelded seam is not naked).
 //!
+//! * SelMeshFacesByArea / AspectRatio / DraftAngle / EdgeLength (#1920-#1922): the faces
+//!   ExtractMeshFacesBy* would take (`mesh_extract_cmds`), sub-selected instead.
+//!
 //! OURS: the picks replace earlier sub-object picks, and the meshes themselves are
 //! deselected so that commands act on the parts.
 use super::*;
@@ -59,6 +62,27 @@ impl App {
             message.push_str(&format!("; {others} object(s) that are not meshes ignored"));
         }
         self.curve_tool_end(message, false)
+    }
+
+    /// SelMeshFacesBy*: `picked` faces of each mesh become the sub-object selection.
+    pub(in crate::app) fn select_filtered_faces(
+        &mut self,
+        name: &str,
+        picked: &[(hd::Id, Vec<usize>)],
+        mut notes: Vec<String>,
+    ) -> Changed {
+        let parts: Vec<_> = picked
+            .iter()
+            .flat_map(|(id, take)| {
+                let owner = u128::from_le_bytes(id.0);
+                take.iter().map(move |&k| (owner, PartKind::Face, k as u32))
+            })
+            .collect();
+        let n = parts.len();
+        self.set_mesh_parts(parts);
+        let what = if n == 1 { "face" } else { "faces" };
+        notes.insert(0, format!("{name}: {n} mesh {what} selected"));
+        self.curve_tool_end(notes.join("\n"), false)
     }
 
     pub(in crate::app) fn sel_connected_mesh_faces(&mut self, id: hd::Id, face: usize) -> Changed {
