@@ -1,0 +1,536 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//! DrapePt (#1771): where the parallel rays of a grid first meet surfaces and meshes.
+//!
+//! A surface is never faceted. Its Bezier patches are halved, and every part whose control
+//! points show that the ray passes beside it is dropped (the convex hull property), so no
+//! meeting is overlooked; what is left is solved on the surface itself by Newton steps until
+//! they stop improving. The trims are the curves in the surface's parameter plane, tested
+//! by the same halving. A mesh is met on its flat triangles.
+//!
+//! OURS: a ray within the tolerance of a border (or within 1e-4 of the size of the face or
+//! triangle, where that is less) counts as meeting it, so a ray on the common edge of two
+//! faces does not fall between them; elsewhere only rounding is allowed for. A surface or triangle seen exactly
+//! edge-on is not met.
+use crate::print2d::nurbs_bezier_points;
+use crate::project_ops::NurbsSurfaceData;
+
+type P3 = [f64; 3];
+type H = [f64; 4];
+
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// The unit axes of a parallel view: right, up and into the view.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame(pub [P3; 3]);
+
+impl Frame {
+    /// `p` as (right, up, depth).
+    pub fn local(&self, p: P3) -> P3 {
+        self.0.map(|x| dot(x, p))
+    }
+
+    pub fn world(&self, q: P3) -> P3 {
+        std::array::from_fn(|k| (0..3).map(|i| q[i] * self.0[i][k]).sum())
+    }
+}
+
+/// The rays: `count` places from `start` (right, up), `step` apart.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub start: [f64; 2],
+    pub step: [f64; 2],
+    pub count: [usize; 2],
+}
+
+impl Grid {
+    /// The grid over the rectangle between two corners, both on it when `spacing` divides
+    /// the sides. `None` when a side or the spacing is nothing or not finite.
+    pub fn over(a: [f64; 2], b: [f64; 2], spacing: f64) -> Option<Grid> {
+        if !(spacing.is_finite() && spacing > 0.0) {
+            return None;
+        }
+        let mut g = Grid {
+            start: a,
+            step: [spacing; 2],
+            count: [0; 2],
+        };
+        for k in 0..2 {
+            let side = b[k] - a[k];
+            if !side.is_finite() || side.abs() <= 1e-12 * (1.0 + a[k].abs()) {
+                return None;
+            }
+            // Rounding must not take the far side away.
+            let n = side.abs() / spacing;
+            g.count[k] = ((n * (1.0 + 1e-12) + 1e-9).floor() as usize).saturating_add(1);
+            g.step[k] = spacing * side.signum();
+        }
+        Some(g)
+    }
+
+    pub fn total(&self) -> usize {
+        self.count[0].saturating_mul(self.count[1])
+    }
+
+    pub fn at(&self, i: usize, j: usize) -> [f64; 2] {
+        [
+            self.start[0] + self.step[0] * i as f64,
+            self.start[1] + self.step[1] * j as f64,
+        ]
+    }
+
+    /// The places along direction `k` between `lo` and `hi`.
+    fn within(&self, k: usize, lo: f64, hi: f64) -> std::ops::Range<usize> {
+        let at = |x: f64| (x - self.start[k]) / self.step[k];
+        let (p, q) = (at(lo), at(hi));
+        let first = (p.min(q) - 1e-6).ceil().max(0.0);
+        let end = (p.max(q) + 1e-6).floor() + 1.0;
+        // A cast takes a negative or a huge number to the nearest end.
+        (first as usize)..(end as usize).min(self.count[k])
+    }
+}
+
+/// The least and the greatest of the projected control points.
+fn hull(c: &[H]) -> (P3, P3) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for h in c {
+        for k in 0..3 {
+            let x = h[k] / h[3];
+            lo[k] = lo[k].min(x);
+            hi[k] = hi[k].max(x);
+        }
+    }
+    (lo, hi)
+}
+
+/// Both halves of a Bezier curve given by its homogeneous points.
+fn halves(c: &[H]) -> (Vec<H>, Vec<H>) {
+    let mut row = c.to_vec();
+    let (mut left, mut right) = (vec![row[0]], vec![row[row.len() - 1]]);
+    while row.len() > 1 {
+        row = row
+            .windows(2)
+            .map(|w| std::array::from_fn(|k| 0.5 * (w[0][k] + w[1][k])))
+            .collect();
+        left.push(row[0]);
+        right.push(row[row.len() - 1]);
+    }
+    right.reverse();
+    (left, right)
+}
+
+/// A Bezier patch: its points, `n[0]` rows of `n[1]`, in the view's axes, and its place in
+/// the surface's parameters.
+#[derive(Clone, Debug)]
+struct Patch {
+    n: [usize; 2],
+    c: Vec<H>,
+    range: [[f64; 2]; 2],
+    lo: P3,
+    hi: P3,
+}
+
+impl Patch {
+    fn new(n: [usize; 2], c: Vec<H>, range: [[f64; 2]; 2]) -> Patch {
+        let (lo, hi) = hull(&c);
+        Patch {
+            n,
+            c,
+            range,
+            lo,
+            hi,
+        }
+    }
+
+    fn may_meet(&self, q: [f64; 2], tol: f64) -> bool {
+        (0..2).all(|k| self.lo[k] - tol <= q[k] && q[k] <= self.hi[k] + tol)
+    }
+
+    /// How far the patch reaches across the ray.
+    fn across(&self) -> f64 {
+        (self.hi[0] - self.lo[0]).max(self.hi[1] - self.lo[1])
+    }
+
+    fn line(&self, dir: usize, k: usize) -> Vec<H> {
+        match dir {
+            0 => (0..self.n[0]).map(|i| self.c[i * self.n[1] + k]).collect(),
+            _ => self.c[k * self.n[1]..(k + 1) * self.n[1]].to_vec(),
+        }
+    }
+
+    /// How far the patch reaches across the ray along parameter `dir`.
+    fn reach(&self, dir: usize) -> f64 {
+        (0..self.n[1 - dir]).fold(0.0, |far: f64, k| {
+            let (lo, hi) = hull(&self.line(dir, k));
+            far.max(hi[0] - lo[0]).max(hi[1] - lo[1])
+        })
+    }
+
+    fn split(&self) -> [Patch; 2] {
+        let dir = usize::from(self.reach(1) > self.reach(0));
+        let (rows, m) = (self.n[1 - dir], self.n[dir]);
+        let mut parts = [self.c.clone(), self.c.clone()];
+        for k in 0..rows {
+            let (a, b) = halves(&self.line(dir, k));
+            for (part, half) in parts.iter_mut().zip([a, b]) {
+                for (i, h) in half.into_iter().enumerate().take(m) {
+                    let at = if dir == 0 {
+                        i * self.n[1] + k
+                    } else {
+                        k * self.n[1] + i
+                    };
+                    part[at] = h;
+                }
+            }
+        }
+        let [a, b] = self.range[dir];
+        let middle = 0.5 * (a + b);
+        let [left, right] = parts;
+        [(left, [a, middle]), (right, [middle, b])].map(|(c, r)| {
+            let mut range = self.range;
+            range[dir] = r;
+            Patch::new(self.n, c, range)
+        })
+    }
+}
+
+/// A trim curve in the surface's parameter plane: order, openNURBS knots, homogeneous
+/// points.
+pub type Trim<'a> = (usize, &'a [f64], &'a [f64]);
+
+/// A trimmed surface made ready for the rays of one view.
+pub struct Face<'a> {
+    surface: &'a NurbsSurfaceData<'a>,
+    frame: Frame,
+    patches: Vec<Patch>,
+    /// The Bezier spans of every loop; empty: untrimmed.
+    trims: Vec<Vec<H>>,
+    lo: P3,
+    hi: P3,
+    /// How near a border counts as on it, and how near the ray a point has to be.
+    tol: f64,
+    fine: f64,
+}
+
+/// The Bezier spans of a curve, `degree + 1` homogeneous points each.
+fn spans(order: usize, knots: &[f64], cvs: &[f64]) -> Option<Vec<Vec<H>>> {
+    if cvs.chunks_exact(4).any(|h| h[3].is_nan() || h[3] <= 0.0) {
+        return None;
+    }
+    let flat = nurbs_bezier_points(order, knots, cvs)?;
+    let points: Vec<H> = flat
+        .chunks_exact(4)
+        .map(|h| [h[0], h[1], h[2], h[3]])
+        .collect();
+    let p = order - 1;
+    if points.len() < order || !(points.len() - 1).is_multiple_of(p) {
+        return None;
+    }
+    Some(
+        (0..(points.len() - 1) / p)
+            .map(|s| points[s * p..=(s + 1) * p].to_vec())
+            .collect(),
+    )
+}
+
+/// The ends of the Bezier spans of a knot vector (with its two outermost knots).
+fn breaks(full: &[f64], degree: usize, count: usize) -> Vec<f64> {
+    let (a, b) = (full[degree], full[count]);
+    let mut k: Vec<f64> = (full.iter().copied())
+        .filter(|&t| t >= a && t <= b)
+        .collect();
+    k.dedup();
+    k
+}
+
+impl<'a> Face<'a> {
+    /// `loops`: every loop, outer and inner, as its trims in order (none: untrimmed).
+    /// `None` when the data is no surface that can be evaluated.
+    pub fn new(
+        frame: Frame,
+        surface: &'a NurbsSurfaceData<'a>,
+        loops: &[Vec<Trim<'_>>],
+        tol: f64,
+    ) -> Option<Face<'a>> {
+        let s = surface;
+        let (du, dv) = (s.degree_u, s.degree_v);
+        if du == 0 || dv == 0 {
+            return None;
+        }
+        let inner = |full: &[f64]| full[1..full.len() - 1].to_vec();
+        let (ku, kv) = (inner(&s.full_knots_u), inner(&s.full_knots_v));
+        let (bu, bv) = (
+            breaks(&s.full_knots_u, du, s.cv_u),
+            breaks(&s.full_knots_v, dv, s.cv_v),
+        );
+        // Every column along u, then every row of those along v.
+        let mut columns = Vec::new();
+        for j in 0..s.cv_v {
+            let column: Vec<f64> = (0..s.cv_u)
+                .flat_map(|i| {
+                    let h = &s.cvs[4 * (i * s.cv_v + j)..][..4];
+                    let q = frame.local([h[0], h[1], h[2]]);
+                    [q[0] * h[3], q[1] * h[3], q[2] * h[3], h[3]]
+                })
+                .collect();
+            let made = nurbs_bezier_points(du + 1, &ku, &column)?;
+            if made.len() != 4 * (du * (bu.len() - 1) + 1) {
+                return None;
+            }
+            columns.push(made);
+        }
+        let rows = du * (bu.len() - 1) + 1;
+        let mut full: Vec<Vec<f64>> = Vec::with_capacity(rows);
+        for i in 0..rows {
+            let row: Vec<f64> = columns
+                .iter()
+                .flat_map(|c| c[4 * i..4 * i + 4].to_vec())
+                .collect();
+            let made = nurbs_bezier_points(dv + 1, &kv, &row)?;
+            if made.len() != 4 * (dv * (bv.len() - 1) + 1) {
+                return None;
+            }
+            full.push(made);
+        }
+        let mut patches = Vec::new();
+        for (a, u) in bu.windows(2).enumerate() {
+            for (b, v) in bv.windows(2).enumerate() {
+                let mut c = Vec::with_capacity((du + 1) * (dv + 1));
+                for row in &full[a * du..=(a + 1) * du] {
+                    let part = &row[4 * b * dv..4 * ((b + 1) * dv + 1)];
+                    c.extend(part.chunks_exact(4).map(|h| [h[0], h[1], h[2], h[3]]));
+                }
+                patches.push(Patch::new(
+                    [du + 1, dv + 1],
+                    c,
+                    [[u[0], u[1]], [v[0], v[1]]],
+                ));
+            }
+        }
+        let mut trims = Vec::new();
+        for ring in loops {
+            let mut parts = Vec::new();
+            for &(order, knots, cvs) in ring {
+                parts.extend(spans(order, knots, cvs)?);
+            }
+            // The ends of two trims may differ by rounding: close the loop all the same.
+            for k in 0..parts.len() {
+                let end = *parts[k].last()?;
+                let next = parts[(k + 1) % parts.len()][0];
+                trims.push(vec![end, next]);
+            }
+            trims.extend(parts);
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &patches {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p.lo[k]);
+                hi[k] = hi[k].max(p.hi[k]);
+            }
+        }
+        let size = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        let far = (0..3).fold(1.0, |m: f64, k| m.max(lo[k].abs()).max(hi[k].abs()));
+        let fine = 1e-12 * far;
+        Some(Face {
+            surface,
+            frame,
+            patches,
+            trims,
+            lo,
+            hi,
+            tol: tol.min(1e-4 * size).max(fine),
+            fine,
+        })
+    }
+
+    /// The parameters near `(u, v)` where the surface is on the ray, and the point there.
+    fn solve(&self, q: [f64; 2], mut u: f64, mut v: f64) -> Option<([f64; 2], P3, [f64; 2])> {
+        let [x, y, _] = self.frame.0;
+        let (u0, u1) = self.surface.domain_u();
+        let (v0, v1) = self.surface.domain_v();
+        let mut best: Option<(f64, [f64; 2], P3, [f64; 2])> = None;
+        for _ in 0..60 {
+            let (p, su, sv) = self.surface.eval_with_derivs(u, v);
+            let (f, g) = (dot(p, x) - q[0], dot(p, y) - q[1]);
+            let off = (f * f + g * g).sqrt();
+            // Converged when rounding, not the step, decides.
+            if best.is_some_and(|b| off >= b.0 && b.0 <= self.fine) {
+                break;
+            }
+            if best.is_none_or(|b| off < b.0) {
+                best = Some((off, [u, v], p, [norm(su), norm(sv)]));
+            }
+            let (a, b, c, d) = (dot(su, x), dot(sv, x), dot(su, y), dot(sv, y));
+            let det = a * d - b * c;
+            let step = [(b * g - d * f) / det, (c * f - a * g) / det];
+            if off == 0.0 || !step.iter().all(|s| s.is_finite()) {
+                break;
+            }
+            u = (u + step[0]).clamp(u0, u1);
+            v = (v + step[1]).clamp(v0, v1);
+        }
+        // On the surface's own border the ray may pass beside it by the tolerance.
+        let border = |at: [f64; 2]| at[0] == u0 || at[0] == u1 || at[1] == v0 || at[1] == v1;
+        best.filter(|b| b.0 <= self.fine || b.0 <= self.tol && border(b.1))
+            .map(|(_, at, p, speed)| (at, p, speed))
+    }
+
+    /// Whether the parameters lie on the face or within the tolerance of its border.
+    fn inside(&self, at: [f64; 2], speed: [f64; 2]) -> bool {
+        if self.trims.is_empty() {
+            return true;
+        }
+        // The tolerance in each parameter; where the surface stands still, all of it.
+        let (u0, u1) = self.surface.domain_u();
+        let (v0, v1) = self.surface.domain_v();
+        let near = [
+            (self.tol / speed[0]).min(u1 - u0),
+            (self.tol / speed[1]).min(v1 - v0),
+        ];
+        let mut odd = false;
+        let mut stack: Vec<(Vec<H>, u32)> = Vec::new();
+        for span in &self.trims {
+            stack.push((span.clone(), 0));
+            while let Some((c, depth)) = stack.pop() {
+                let (lo, hi) = hull(&c);
+                let x = [(lo[0] - at[0]) / near[0], (hi[0] - at[0]) / near[0]];
+                let y = [(lo[1] - at[1]) / near[1], (hi[1] - at[1]) / near[1]];
+                if x[0] <= 1.0 && x[1] >= -1.0 && y[0] <= 1.0 && y[1] >= -1.0 {
+                    if depth > 60 || x[0] >= -1.0 && x[1] <= 1.0 && y[0] >= -1.0 && y[1] <= 1.0 {
+                        return true;
+                    }
+                } else if y[0] > 0.0 || y[1] <= 0.0 || x[1] < 0.0 {
+                    continue;
+                } else if x[0] > 0.0 {
+                    let above = |h: &H| h[1] / h[3] > at[1];
+                    odd ^= above(&c[0]) != above(&c[c.len() - 1]);
+                    continue;
+                }
+                let (a, b) = halves(&c);
+                stack.push((a, depth + 1));
+                stack.push((b, depth + 1));
+            }
+        }
+        odd
+    }
+
+    /// The first point of the face on the ray at `q` (right, up) that is nearer than
+    /// `before`, with its depth.
+    pub fn first(&self, q: [f64; 2], before: f64) -> Option<(f64, P3)> {
+        let mut best: Option<(f64, P3)> = None;
+        let small = 1e-3 * (self.hi[0] - self.lo[0]).max(self.hi[1] - self.lo[1]);
+        let mut stack: Vec<Patch> = (self.patches.iter())
+            .filter(|p| p.may_meet(q, self.tol))
+            .cloned()
+            .collect();
+        stack.sort_by(|a, b| b.lo[2].total_cmp(&a.lo[2]));
+        while let Some(p) = stack.pop() {
+            if p.lo[2] >= best.map_or(before, |b| b.0) {
+                continue;
+            }
+            let across = p.across();
+            if across <= small || across <= self.tol {
+                let [[u0, u1], [v0, v1]] = p.range;
+                let (w, h) = (u1 - u0, v1 - v0);
+                let met = self
+                    .solve(q, 0.5 * (u0 + u1), 0.5 * (v0 + v1))
+                    .filter(|(at, _, _)| {
+                        // Another patch finds what lies farther away.
+                        (u0 - w..=u1 + w).contains(&at[0]) && (v0 - h..=v1 + h).contains(&at[1])
+                    });
+                if let Some((at, point, speed)) = met {
+                    let depth = dot(point, self.frame.0[2]);
+                    if depth < best.map_or(before, |b| b.0) && self.inside(at, speed) {
+                        best = Some((depth, point));
+                    }
+                    continue;
+                }
+                if across <= self.tol {
+                    continue;
+                }
+            }
+            let mut parts = p.split();
+            if parts[0].lo[2] < parts[1].lo[2] {
+                parts.swap(0, 1);
+            }
+            stack.extend(parts.into_iter().filter(|p| p.may_meet(q, self.tol)));
+        }
+        best
+    }
+}
+
+/// The depth at which the ray at `q` meets a triangle given in the view's axes.
+fn triangle(t: [P3; 3], q: [f64; 2], tol: f64) -> Option<f64> {
+    let turn =
+        |a: P3, b: P3, c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let side = |a: P3, b: P3| {
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        (x * x + y * y).sqrt()
+    };
+    let [a, b, c] = t;
+    let area = turn(a, b, [c[0], c[1]]);
+    let sides = [side(b, c), side(c, a), side(a, b)];
+    let longest = sides[0].max(sides[1]).max(sides[2]);
+    if area.is_nan() || area.abs() <= 1e-12 * longest * longest {
+        return None;
+    }
+    let tol = tol.min(1e-4 * longest);
+    let parts = [turn(b, c, q), turn(c, a, q), turn(a, b, q)].map(|x| x * area.signum());
+    if (0..3).any(|k| parts[k] < -tol * sides[k]) {
+        return None;
+    }
+    let parts = parts.map(|x| x.max(0.0));
+    let sum: f64 = parts.iter().sum();
+    Some((0..3).map(|k| parts[k] * t[k][2]).sum::<f64>() / sum)
+}
+
+/// For each ray, a row (along `right`) at a time, the first point it meets; `None` where it
+/// meets nothing. `meshes`: vertices and triangles.
+pub fn first_points(
+    frame: Frame,
+    grid: &Grid,
+    faces: &[Face<'_>],
+    meshes: &[(&[P3], &[[u32; 3]])],
+    tol: f64,
+) -> Vec<Option<P3>> {
+    let mut best: Vec<(f64, Option<P3>)> = vec![(f64::INFINITY, None); grid.total()];
+    for (vertices, triangles) in meshes {
+        let v: Vec<P3> = vertices.iter().map(|p| frame.local(*p)).collect();
+        for t in *triangles {
+            if t.iter().any(|&k| k as usize >= v.len()) {
+                continue;
+            }
+            let t = t.map(|k| v[k as usize]);
+            let range = |k: usize| {
+                let lo = t[0][k].min(t[1][k]).min(t[2][k]);
+                let hi = t[0][k].max(t[1][k]).max(t[2][k]);
+                grid.within(k, lo - tol, hi + tol)
+            };
+            for j in range(1) {
+                for i in range(0) {
+                    let q = grid.at(i, j);
+                    let b = &mut best[j * grid.count[0] + i];
+                    if let Some(d) = triangle(t, q, tol).filter(|d| *d < b.0) {
+                        *b = (d, Some(frame.world([q[0], q[1], d])));
+                    }
+                }
+            }
+        }
+    }
+    for f in faces {
+        for j in grid.within(1, f.lo[1] - tol, f.hi[1] + tol) {
+            for i in grid.within(0, f.lo[0] - tol, f.hi[0] + tol) {
+                let b = &mut best[j * grid.count[0] + i];
+                if let Some((d, p)) = f.first(grid.at(i, j), b.0) {
+                    *b = (d, Some(p));
+                }
+            }
+        }
+    }
+    best.into_iter().map(|b| b.1).collect()
+}

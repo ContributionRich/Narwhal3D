@@ -696,6 +696,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "clearallmeshes", "Clear All Display Meshes"),
     ("Curve", "Points and Basic Curves", "closestpt", "Closest Point"),
     ("Curve", "Points and Basic Curves", "pointsfromuv", "Points from UV"),
+    ("Curve", "Points and Basic Curves", "drapept", "Drape Point Grid"),
     ("Curve", "Points and Basic Curves", "pointcloud", "Point Cloud"),
     ("Curve", "Points and Basic Curves", "reducepointcloud", "Reduce Point Cloud"),
     ("Curve", "Points and Basic Curves", "revcloud", "Revision Cloud"),

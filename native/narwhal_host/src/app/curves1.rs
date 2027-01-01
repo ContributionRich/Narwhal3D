@@ -197,6 +197,9 @@ mod split_kink;
 // TCone (#1829): the same.
 #[path = "tcone.rs"]
 mod tcone;
+// DrapePt (#1771): the same.
+#[path = "drape_pt.rs"]
+mod drape_pt;
 // HatchScale (#1752): the same.
 #[path = "hatch_scale.rs"]
 mod hatch_scale;
@@ -327,6 +330,7 @@ pub(super) enum Kind {
     SelFence,
     Lasso,
     ZoomWindow,
+    DrapePt,
     HatchScale,
     ScaleTextHeight,
     MergeSrf,
@@ -482,6 +486,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
     ("ZoomWindow", Kind::ZoomWindow),
+    ("DrapePt", Kind::DrapePt),
     ("HatchScale", Kind::HatchScale),
     ("ScaleTextHeight", Kind::ScaleTextHeight),
     ("MergeSrf", Kind::MergeSrf),
@@ -678,6 +683,8 @@ pub(super) struct Running {
     point_grid: point_grid::Session,
     /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
     select_region: select_region::Session,
+    /// The first corner and the spacing of DrapePt.
+    drape_pt: drape_pt::Session,
     chain: super::sel_chain::Options,
     /// SplitKink's AngleTolerance.
     split_kink: split_kink::Session,
@@ -1229,6 +1236,7 @@ impl Kind {
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.options(),
             Kind::PointGrid => r.point_grid.options(),
             k if k.is_region() => r.select_region.options(k),
+            Kind::DrapePt => r.drape_pt.options(),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
@@ -1438,6 +1446,7 @@ impl Kind {
             | Kind::SelFence
             | Kind::Lasso
             | Kind::ZoomWindow => r.select_region.prompt(self),
+            Kind::DrapePt => r.drape_pt.prompt(),
             Kind::ScaleTextHeight if r.set.is_empty() => "Select text to scale:",
             Kind::ScaleTextHeight => "Scale factor:",
             // NEW (OURS prompts, #1383).
@@ -1734,6 +1743,7 @@ impl Kind {
                 | Kind::SelVolumeSphere
                 | Kind::TCone
                 | Kind::ZoomTarget
+                | Kind::DrapePt
         ) || self.is_region()
             || ((self.picks_on_curve()
                 || self == Kind::ExtractSubCrv
@@ -1904,6 +1914,7 @@ impl App {
             select_volume: select_volume::Session::new(kind),
             point_grid: Default::default(),
             select_region: Default::default(),
+            drape_pt: Default::default(),
             dev_loft: Default::default(),
             ribbon: Default::default(),
             chain: Default::default(),
@@ -2264,6 +2275,7 @@ impl App {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
             Some(r) if r.kind.is_region() => r.select_region.wires(r.kind, cursor),
+            Some(r) if r.kind == Kind::DrapePt => r.drape_pt.wires(self.scene.camera(), cursor),
             Some(r) if r.kind == Kind::ExtendSrf => r.first.map_or_else(Vec::new, |id| {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
@@ -2650,6 +2662,7 @@ impl App {
             Kind::TCone => self.tcone_point(q),
             Kind::ZoomTarget => self.zoom_target_point(q),
             k if k.is_region() => self.select_region_point(q),
+            Kind::DrapePt => self.drape_pt_point(q),
             Kind::Lines | Kind::RevCloud => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -3142,6 +3155,9 @@ impl App {
         if kind.is_region() {
             return self.select_region_input(&text);
         }
+        if kind == Kind::DrapePt {
+            return self.drape_pt_input(&text);
+        }
         if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
             let session = r.extend_srf;
             return self.extend_srf_length(id, session, &text);
@@ -3350,6 +3366,7 @@ impl App {
                 self.point_grid_option(&opt, value)
             }
             (k, _) if k.is_region() => self.select_region_option(opt, value),
+            (Kind::DrapePt, _) => self.drape_pt_option(opt, value),
             (Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

@@ -67,6 +67,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **New solid and surface commands:** Inset (an exact inner face on a planar face, with Depth), SolidRepair (sews small gaps between faces and reports what closed), ReplaceEdge (a surface edge becomes a curve lying on the surface) and ModelBasePoint (the document's base point, saved with it).
 - **Mesh tools:** ExtrudeMesh (an open mesh extruded into a closed mesh), MeshIntersect (polylines where meshes cross) and MeshRepair (degenerate faces, normals, holes and unused vertices, each step reported), under Mesh > Mesh Edit.
 - **SelBoundary:** select the objects inside a closed planar curve as seen in the active viewport (points, curves and meshes).
+- **DrapePt:** lay a grid of points over the visible surfaces, solids and meshes inside a rectangle in a parallel view, under Curve > Points and Basic Curves. Each point is the exact first hit of a ray along the view direction; Spacing sets the grid (#1771).
 - **ConvertDots:** turn text dots into points or text objects.
 - **Backspace deletes:** the Backspace key (the Mac "delete" key) deletes the selected objects like the Delete key when the command line is empty and no text field has focus; with text on the line it still edits the text (fixes #1764).
 - **Connected mesh faces:** ExtractConnectedMeshFaces and SelConnectedMeshFaces with AngleTolerance=0 take only the faces coplanar with the picked one (180 takes every connected face).
