@@ -31,6 +31,7 @@ mod blend_ends;
 mod boolean2;
 mod cagecmds;
 mod clipboard;
+mod connect_crv;
 mod connect_smash;
 mod cplane;
 mod ctxmenu;
@@ -19951,6 +19952,22 @@ mod control_points {
             .chunks_exact(4)
             .map(|h| [h[0], h[1], h[2], h[3]])
             .collect()
+    }
+
+    /// PointsOn with nothing selected asks for the objects; a typed name and Enter turn
+    /// that curve's points on (it used to do nothing, silently).
+    #[test]
+    fn points_on_with_nothing_selected_asks_for_objects() {
+        let mut a = four_views();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected.clear();
+        let id = a.scene.doc.objects[0].id;
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(a.prompt(), "Select objects for points on:");
+        assert!(a.points_on.is_empty());
+        let name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("{name}\n\n"));
+        assert_eq!(a.points_on, vec![id]);
     }
 
     /// PointsOn shows the curve's control points; a click picks one; Move moves just

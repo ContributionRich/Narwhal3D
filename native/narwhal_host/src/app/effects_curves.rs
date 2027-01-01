@@ -61,6 +61,11 @@ pub(super) struct Made {
 }
 
 impl Made {
+    /// A joined chain ([`join_all`]) as a new object.
+    pub(super) fn from_joined((shown, archive): Joined) -> Self {
+        Made { shown, archive }
+    }
+
     /// What is drawn and the exact archive (MeshToNURB tags the archive).
     pub(super) fn parts(self) -> (Geometry, Arc<[u8]>) {
         (self.shown, self.archive)

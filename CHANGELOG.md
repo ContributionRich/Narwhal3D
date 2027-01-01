@@ -62,6 +62,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **ArrayCrv:** the distance prompt now offers `Items`, which goes back to typing the number of items.
 - **SimplifyCrv:** where a line meets an arc, or two arcs meet, at a very small kink, the arc is adjusted so the join is exactly tangent, staying within the tolerance.
 - **RoundHole:** `Direction=Pick` works: pick a base point and a second point, and the holes are drilled along that direction.
+- **Connect:** now the curve command: pick two curves near their ends and they are extended along their end directions (or a straight end trimmed back) until they meet, every piece staying exact. `Join=Yes` makes one curve. `ExtendArcsBy=Arc`, `ExtendOtherCurvesBy=Smooth`, `SubCrv` and trimming a curved end back say they are not implemented yet. Surfaces are connected with ConnectSrf.
+- **PointsOn:** with nothing selected it asks for the objects instead of doing nothing.
+- **ExtractSubCrv:** new `Copy` option (`Copy=No` takes the part out of the curve, leaving its remaining pieces). `Join=Yes` and `OutputLayer=Current` are listed but not implemented yet.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

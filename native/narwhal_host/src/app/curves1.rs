@@ -660,6 +660,8 @@ pub(super) struct Running {
     first: Option<hd::Id>,
     /// ExtractSubCrv: the parameter where the part starts.
     from: Option<f64>,
+    /// ExtractSubCrv Copy: keep the curve whole (Yes) or take the part out of it (No).
+    extract_copy: bool,
     reported: usize,
     /// CloseCrv options.
     close_wide: bool,
@@ -805,13 +807,13 @@ pub(super) struct Running {
     ltseg: ltseg::Options,
     /// MergeSrf: its options and the document's tolerance.
     merge_srf: super::merge_srf::Session,
-    document_tolerance: f64,
+    pub(super) document_tolerance: f64,
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
     planar_bool: super::planar_bool::Session,
     planar_boolean: super::planar_boolean::Session,
     edit_points: insert_edit_point::Session,
-    pub(super) connect: super::connect_smash::Connect,
+    pub(super) connect: super::connect_crv::Connect,
     /// MeshPlane / MeshCylinder / MeshCone answers and options.
     mesh_prim: mesh_prims::Session,
     gcon: gcon::Session,
@@ -1340,6 +1342,11 @@ impl Kind {
                 ),
                 format!("DeleteInput={}", yn(r.delete_input)),
             ],
+            Kind::ExtractSubCrv => vec![
+                format!("Copy={}", yn(r.extract_copy)),
+                "Join=No".into(),
+                "OutputLayer=Input".into(),
+            ],
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
@@ -1399,6 +1406,7 @@ impl Kind {
             Kind::PlanarUnion => r.planar_boolean.shown(),
             Kind::InsertEditPoint => r.edit_points.shown(r.first.is_some()),
             Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
+            Kind::Connect => r.connect.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::MoveUVN => r.uvn.options(),
@@ -2154,6 +2162,7 @@ impl App {
             planar_boolean: Default::default(),
             edit_points: Default::default(),
             connect: Default::default(),
+            extract_copy: true,
             mesh_prim: Default::default(),
             gcon: Default::default(),
             mesh_from_lines: Default::default(),
@@ -3785,6 +3794,28 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::ExtractSubCrv, "Copy") => {
+                match yes(value, r.extract_copy) {
+                    Some(b) => r.extract_copy = b,
+                    None => return self.curve_tool_say("Copy must be Yes or No".into(), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::ExtractSubCrv, "Join" | "OutputLayer") => {
+                let kept = if opt == "Join" { "no" } else { "input" };
+                if value.as_deref().map(str::to_ascii_lowercase).as_deref() != Some(kept) {
+                    return self.curve_tool_say(
+                        format!(
+                            "ExtractSubCrv: {opt}={} is not implemented yet",
+                            value.as_deref().unwrap_or("?")
+                        ),
+                        false,
+                    );
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::MergeCrv, "DeleteInput") => {
                 match yes(value, r.delete_input) {
                     Some(b) => r.delete_input = b,
@@ -3820,6 +3851,13 @@ impl App {
             (Kind::Symmetry, _) => {
                 if let Err(e) = r.symmetry.set(value.as_deref()) {
                     return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Connect, _) => {
+                if let Err(e) = r.connect.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(format!("Connect: {e}"), false);
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -4961,6 +4999,9 @@ impl App {
                 )
             }
         };
+        if !self.crv_tool.as_ref().expect("running").extract_copy {
+            return self.extract_out(id, name, c, (from, t), (knots, cvs));
+        }
         let part = Geometry::Curve(NurbsCurve { knots, cvs, ..c });
         let layer = self.layer_id_of(id);
         match self.add_named("Curve", vec![part], vec![layer]) {
@@ -4970,6 +5011,45 @@ impl App {
                     shown(from),
                     shown(t)
                 ),
+                true,
+            ),
+            Err(e) => self.curve_tool_end(format!("ExtractSubCrv: {e}"), false),
+        }
+    }
+
+    /// ExtractSubCrv Copy=No: the curve keeps its remaining exact pieces (its id on the
+    /// first) and the part becomes a new curve beside them, as ONE Undo record.
+    fn extract_out(
+        &mut self,
+        id: hd::Id,
+        name: String,
+        c: NurbsCurve,
+        (from, to): (f64, f64),
+        (knots, cvs): (Vec<f64>, Vec<f64>),
+    ) -> Changed {
+        let closed = is_closed(&c);
+        let rest = narwhal_pure_core::subcrv::delete(
+            c.order, c.rational, &c.knots, &c.cvs, closed, from, to,
+        );
+        let Ok(rest) = rest else {
+            return self.curve_tool_say(
+                format!("{name}: taking that part out would leave nothing; nothing changed"),
+                false,
+            );
+        };
+        let mut pieces: Vec<NurbsCurve> = rest
+            .into_iter()
+            .map(|(knots, cvs)| NurbsCurve {
+                knots,
+                cvs,
+                ..c.clone()
+            })
+            .collect();
+        let left = pieces.len();
+        pieces.push(NurbsCurve { knots, cvs, ..c });
+        match self.replace_curve_with_pieces("ExtractSubCrv", id, pieces) {
+            Ok(_) => self.curve_tool_end(
+                format!("{name}: extracted a part; {left} piece(s) left"),
                 true,
             ),
             Err(e) => self.curve_tool_end(format!("ExtractSubCrv: {e}"), false),
@@ -6472,7 +6552,7 @@ mod tests {
         au.set_properties(&[line], None, Some(layer)).unwrap();
         let id = a.scene.doc.objects[0].id_string();
         typed(&mut a, "ExtractSubCrv\n");
-        assert!(said(&a, "Select curve to extract a part from:"));
+        assert!(said(&a, "Select curve to extract a part from"));
         typed(&mut a, &format!("{id}\n"));
         assert!(said(&a, "Start of the part."));
         // (3, 1, -2) and (6, 2, -4), each moved square to the line.
@@ -6490,6 +6570,41 @@ mod tests {
         }
         let new = hd::Id(a.scene.doc.objects[1].id);
         assert_eq!(a.layer_id_of(new), Some(layer), "not the current layer");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(curve(&a, 0), whole);
+    }
+
+    /// ExtractSubCrv Copy=No: the line loses its middle third (two pieces remain, the
+    /// first keeping its id) and the part exists once, in one Undo; Join=Yes and
+    /// OutputLayer=Current are refused by name.
+    #[test]
+    fn extract_sub_crv_copy_no_takes_the_part_out_and_refuses_unbuilt_options() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n9,0,0\n");
+        let whole = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "ExtractSubCrv\nJoin=Yes\n");
+        assert!(said(&a, "ExtractSubCrv: Join=Yes is not implemented yet"));
+        typed(&mut a, "OutputLayer=Current\n");
+        assert!(said(
+            &a,
+            "ExtractSubCrv: OutputLayer=Current is not implemented yet"
+        ));
+        typed(&mut a, &format!("Copy=No\n{id}\n3,1,0\n6,1,0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(a.crv_tool.is_none(), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{t}");
+        let ends = |c: &NurbsCurve| {
+            let n = c.cvs.len();
+            (c.cvs[0] / c.cvs[3], c.cvs[n - 4] / c.cvs[n - 1])
+        };
+        let mut got: Vec<(f64, f64)> = (0..3).map(|k| ends(&curve(&a, k))).collect();
+        got.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let r = |v: f64| (v * 1e9).round() / 1e9;
+        let got: Vec<(f64, f64)> = got.into_iter().map(|(p, q)| (r(p), r(q))).collect();
+        assert_eq!(got, vec![(0., 3.), (3., 6.), (6., 9.)], "{t}");
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(curve(&a, 0), whole);
