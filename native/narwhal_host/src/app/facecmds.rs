@@ -1878,6 +1878,8 @@ pub(super) mod tests {
             }
             a.exc_pick_face(id, 1);
             typed(&mut a, "\n");
+            // The second step: no curves to carry.
+            typed(&mut a, "\n");
             assert_eq!(last(&a), "UnrollSrf: unrolled 1 face(s) flat");
             let made: Vec<hd::Id> = a.scene.doc.objects[1..]
                 .iter()

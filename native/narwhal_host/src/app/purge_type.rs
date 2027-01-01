@@ -213,14 +213,15 @@ mod tests {
         assert_eq!(doc(&a).groups().len(), 4);
     }
 
-    /// `Purge` alone: the same four tables as before, never groups, styles or images.
+    /// `Purge` alone: the four tables and (the per-table options' default) empty groups,
+    /// never styles or images.
     #[test]
     fn purge_alone_is_unchanged() {
         let mut a = opened();
         typed(&mut a, "Purge\n");
         assert_eq!(
             last(&a),
-            "Purged 0 block definition(s), 0 layer(s), 0 material(s), 0 linetype(s)"
+            "Purged 0 block definition(s), 0 layer(s), 0 material(s), 0 linetype(s), 2 group(s)"
         );
         let d = doc(&a);
         assert_eq!(
@@ -229,7 +230,7 @@ mod tests {
                 d.dim_styles().len(),
                 d.hatch_patterns().len()
             ),
-            (4, 7, 7)
+            (2, 7, 7)
         );
     }
 
