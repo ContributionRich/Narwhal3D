@@ -11588,14 +11588,23 @@ pub(crate) mod tests {
                 .filter(|l| !l.starts_with("> "))
                 .cloned()
                 .collect();
-            (lines, a.runner.active_name().map(str::to_string), a.scene.doc.objects.len())
+            (
+                lines,
+                a.runner.active_name().map(str::to_string),
+                a.scene.doc.objects.len(),
+            )
         }
         let unknown = |o: &(Vec<String>, Option<String>, usize)| {
             o.0.iter().any(|l| l.starts_with("Unknown command"))
         };
         let a = app();
-        let mut names: Vec<String> =
-            a.runner.catalog().entries().iter().map(|e| e.name.clone()).collect();
+        let mut names: Vec<String> = a
+            .runner
+            .catalog()
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
         names.extend(HOST_RUN_COMMANDS.iter().map(|s| s.to_string()));
         names.push("TruncatedCone".into());
         let mut bad = Vec::new();

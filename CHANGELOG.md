@@ -4,6 +4,8 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Fix:** every command runs when typed with the `_` or `-` prefix (`_TruncatedCone` was "Unknown command").
+- **Make2D:** new options `ObjectProperties=FromInputObjects|ByOutputLayers|MaintainSourceLayers`, `SceneSilhouette` (outlines on a heavier `Make2D::Silhouettes` layer) and `GroupOutput` (one group per source object). `ClippingPlaneIntersections`, `ViewportRectangle` and `RegisterWithPrevious` are listed and say "not implemented yet"; perspective views are still refused.
 - **Windows portable ZIP:** a top-level `Narwhal3D.exe` (with the app icon) starts the app; `Narwhal3D.cmd` still works. The portable self-update only accepts packages that contain it.
 - **Fix:** the Windows (MinGW) build of the geometry kernel compiles again.
 - **Region selection:** SelRectangular, SelCircular and Lasso take `SelectionMode=InvertWindow` (objects completely outside) and `InvertCrossing` (objects partly or completely outside).

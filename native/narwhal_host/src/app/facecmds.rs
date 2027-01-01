@@ -51,6 +51,13 @@ pub(super) struct FaceIn {
 
 /// A face edit's exact result, prepared on the worker: replacements (same id), deleted
 /// objects, added objects and curves (each with the object it came from), and the report.
+/// One Make2D curve: its output layer path, its archive and the object it is drawn from.
+pub(super) struct Drawn {
+    pub(super) path: String,
+    pub(super) archive: Arc<[u8]>,
+    pub(super) source: hd::Id,
+}
+
 #[derive(Default)]
 pub(super) struct FaceEditMade {
     pub(super) replace: Vec<(hd::Id, hd::PreparedObject)>,
@@ -58,7 +65,11 @@ pub(super) struct FaceEditMade {
     add: Vec<(hd::Id, hd::PreparedObject)>,
     curves: Vec<(hd::Id, Arc<[u8]>)>,
     /// Make2D: its curves, each with the path of its layer.
-    drawing: Vec<(&'static str, Arc<[u8]>)>,
+    drawing: Vec<Drawn>,
+    /// Make2D ObjectProperties=FromInputObjects: each curve takes its source's properties.
+    pub(super) drawn_from_input: bool,
+    /// Make2D GroupOutput=Yes: one new group per source object.
+    pub(super) drawn_grouped: bool,
     pub(super) report: String,
     /// RebuildEdges: objects that stay as they are, but belong to the Undo step.
     pub(super) rewrite: Vec<hd::Id>,
@@ -113,7 +124,7 @@ impl FaceEditMade {
     }
 
     /// Curves added on layers of their own (Make2D).
-    pub(super) fn drawn(drawing: Vec<(&'static str, Arc<[u8]>)>, report: String) -> Self {
+    pub(super) fn drawn(drawing: Vec<Drawn>, report: String) -> Self {
         Self {
             drawing,
             report,
@@ -447,16 +458,50 @@ impl App {
                 add.push(a.doc.new_object(g, layer).map_err(err)?);
             }
             let mut drawing = Vec::new();
-            for (path, g) in m.drawing {
-                drawing.push((path, a.doc.new_object(g, current).map_err(err)?));
+            for d in m.drawing {
+                let mut o = a.doc.new_object(d.archive, current).map_err(err)?;
+                if let (true, Some(src)) = (m.drawn_from_input, a.doc.object(d.source)) {
+                    // OURS: what "Copies properties from the input objects" copies.
+                    let (s, t) = (&src.attributes, &mut o.attributes);
+                    t.color_source = s.color_source;
+                    t.color = s.color;
+                    t.linetype_source = s.linetype_source;
+                    t.linetype = s.linetype;
+                    t.linetype_scale = s.linetype_scale;
+                    t.print_color_source = s.print_color_source;
+                    t.print_color = s.print_color;
+                    t.print_width_source = s.print_width_source;
+                    t.print_width = s.print_width;
+                }
+                drawing.push((d.path, d.source, o));
             }
+            let mut taken: Vec<String> = (a.doc.groups().iter())
+                .map(|g| g.name.to_lowercase())
+                .collect();
             let mut tx = a.doc.begin(name);
             let done = (|| {
-                for (path, mut o) in drawing {
-                    o.attributes.layer = match tx.document().layer_by_path(path) {
+                let mut groups: Vec<(hd::Id, hd::Id)> = Vec::new();
+                for (path, source, mut o) in drawing {
+                    o.attributes.layer = match tx.document().layer_by_path(&path) {
                         Some(id) => id,
-                        None => tx.add_layer_path(path, &super::make2d::layer_settings(path))?,
+                        None => tx.add_layer_path(&path, &super::make2d::layer_settings(&path))?,
                     };
+                    if m.drawn_grouped {
+                        let g = match groups.iter().find(|(s, _)| *s == source) {
+                            Some((_, g)) => *g,
+                            None => {
+                                let n = (1..)
+                                    .map(|n| format!("Group{n:02}"))
+                                    .find(|n| !taken.contains(&n.to_lowercase()))
+                                    .expect("unbounded");
+                                taken.push(n.to_lowercase());
+                                let g = tx.add_group(&n)?;
+                                groups.push((source, g));
+                                g
+                            }
+                        };
+                        o.attributes.groups = vec![g];
+                    }
                     tx.add_object(o)?;
                 }
                 for o in replace {
