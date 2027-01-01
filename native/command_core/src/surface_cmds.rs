@@ -258,14 +258,14 @@ fn build(name: &str, steps: &[(&str, StepKind)], options: Vec<OptionSpec>) -> Ar
 
 /// Sweep1 / Sweep2: the steps that Point and ChainEdges open.
 const SWEEP_POINT_PROMPT: &str = "End point of the sweep:";
-const SWEEP_CHAIN_PROMPT: &str = "Select edges for the rail. Press Enter when done:";
+pub(crate) const SWEEP_CHAIN_PROMPT: &str = "Select edges for the rail. Press Enter when done:";
 /// Most cross-sections of one Sweep1 ClosedSweep (`narwhal_pure_core::closed_sweep`).
 pub const CLOSED_SWEEP_SECTIONS: usize = 32;
 /// Between the edges of one chained rail; each edge is named as the host picked it.
 pub const EDGE_CHAIN_SEPARATOR: char = '|';
 
 /// FilletEdge's chain choices that an exact edge walk has.
-fn chain_continuity() -> OptionSpec {
+pub(crate) fn chain_continuity() -> OptionSpec {
     option(
         "ChainContinuity",
         OptionKind::Enum(vec!["Position".into(), "Tangency".into()]),
@@ -273,12 +273,24 @@ fn chain_continuity() -> OptionSpec {
     )
 }
 
-fn chain_direction() -> OptionSpec {
+pub(crate) fn chain_direction() -> OptionSpec {
     option(
         "Direction",
         OptionKind::Enum(vec!["Forward".into(), "Backward".into(), "Both".into()]),
         Some(Value::Text("Both".into())),
     )
+}
+
+/// The one name of a rail made of these picked edges, or why they are none.
+pub(crate) fn chained_rail(edges: &[String]) -> Result<String, &'static str> {
+    let owner = |n: &String| n.split_once("#edge").map(|(o, _)| o.to_string());
+    let Some(first) = edges.first() else {
+        return Err("pick the surface edges of the rail");
+    };
+    if owner(first).is_none() || edges.iter().any(|n| owner(n) != owner(first)) {
+        return Err("ChainEdges takes the edges of one surface or solid");
+    }
+    Ok(edges.join(&EDGE_CHAIN_SEPARATOR.to_string()))
 }
 
 /// `d` with per-step visible options (`Descriptor::step_options`).
@@ -1378,20 +1390,13 @@ impl SurfaceState {
                         [] => ctx.selection.to_vec(),
                         names => names.to_vec(),
                     };
-                    let owner = |n: &str| n.split_once("#edge").map(|(o, _)| o.to_string());
-                    if edges.is_empty() {
-                        return say("pick the surface edges of the rail".into());
-                    }
                     protocol.clear_pending_multi();
-                    if edges
-                        .iter()
-                        .any(|n| owner(n).is_none() || owner(n) != owner(&edges[0]))
-                    {
-                        return say("ChainEdges takes the edges of one surface or solid".into());
-                    }
+                    let chained = match chained_rail(&edges) {
+                        Ok(name) => name,
+                        Err(why) => return say(why.into()),
+                    };
                     self.chain_for = None;
                     protocol.step_index = rail;
-                    let chained = edges.join(&EDGE_CHAIN_SEPARATOR.to_string());
                     let step = protocol.advance_arg(Arg::Text(chained));
                     return Ok(Step {
                         clear_selection: true,

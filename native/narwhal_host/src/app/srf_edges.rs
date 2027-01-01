@@ -351,6 +351,19 @@ fn curve_of_profile(p: &Value) -> Result<NurbsCurve, String> {
             }
             Ok(crate::geom::arc_curve(c, x, cross(n, x), r, end))
         }
+        // A joined rail: its pieces joined again, as one exact curve.
+        "polycurve" => {
+            let pieces: Vec<NurbsCurve> = p["segments"]
+                .as_array()
+                .ok_or_else(|| bad("segments"))?
+                .iter()
+                .map(curve_of_profile)
+                .collect::<Result<_, _>>()?;
+            match super::effects_curves::joined(&pieces)?.shown {
+                Geometry::Curve(c) => Ok(c),
+                _ => Err(bad("segments")),
+            }
+        }
         other => Err(format!("not implemented yet: a {other} rail")),
     }
 }

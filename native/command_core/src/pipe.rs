@@ -11,22 +11,26 @@
 //! exact OCCT pipe producer; a faceted fallback is never offered.
 //!
 //! Supported natively: Cap (None/Flat/Round), Thick, Diameter/Radius, ShapeBlending,
-//! Multiple, interior radius stations (not with Thick). Declared and refused by name:
-//! `FitRail`, `ChainEdges`, `Output=SubD`, and Thick with stations.
+//! Multiple, FitRail, ChainEdges (#55's edge picking, as in Sweep1), interior radius stations
+//! (two radii each with Thick). Declared and refused by name: `Output=SubD`.
 
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     strip, Arg, Context, Descriptor, Next, OptionEvent, OptionKind, OptionSpec, Protocol, Step,
     StepKind, Value,
 };
+use crate::surface_cmds::{chain_continuity, chain_direction, chained_rail, SWEEP_CHAIN_PROMPT};
 use crate::text;
 use narwhal_pure_core::pipe_options::{
-    normalize_pipe_stations, normalize_size_to_radius, resolve_pipe_plan, PipeBlendMode,
-    PipeCapMode, PipeOptionError, PipePlan, PipeSizeMode,
+    normalize_pipe_stations, normalize_size_to_radius, normalize_thick_radii, resolve_pipe_plan,
+    PipeBlendMode, PipeCapMode, PipeOptionError, PipePlan, PipeSizeMode,
 };
 use std::sync::{Arc, OnceLock};
 
 const NAME: &str = "Pipe";
+/// The options shown at Pipe's own prompts, and those at ChainEdges' edge prompt.
+const PIPE_OPTIONS: std::ops::Range<usize> = 0..8;
+const CHAIN_OPTIONS: std::ops::Range<usize> = 8..10;
 pub const SELECT_PROMPT: &str = "Select curves to pipe:";
 pub const STATION_PROMPT: &str = "Point for next radius. Press Enter for none:";
 
@@ -43,6 +47,7 @@ pub const PIPE_OUTPUT_SUBD: u32 = 64;
 /// Effect row 0 flags (`[cap, blend, flags]`).
 pub const PIPE_EFFECT_THICK: u32 = 1;
 pub const PIPE_EFFECT_TAPERED: u32 = 2;
+pub const PIPE_EFFECT_FIT_RAIL: u32 = 4;
 
 /// What the current prompt asks for (`NcPipeState.role`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +60,7 @@ pub enum Role {
     SecondEnd = 4,
     StationPoint = 5,
     StationSize = 6,
+    SecondStationSize = 7,
 }
 
 /// One validated build: the rails, the plan in radius units and the sorted stations.
@@ -62,13 +68,18 @@ pub enum Role {
 pub struct PipeRequest {
     pub names: Vec<String>,
     pub plan: PipePlan,
-    /// `(normalized arc-length position, radius)`, sorted along the rail.
+    /// `(normalized arc-length position, outer radius)`, sorted along the rail.
     pub stations: Vec<(f64, f64)>,
+    /// Thick only: the inner wall's radius at each of `stations`; else empty.
+    pub inner_stations: Vec<f64>,
+    /// `FitRail=Yes`: the host fits each rail to one smooth curve first.
+    pub fit_rail: bool,
 }
 
 impl PipeRequest {
     /// `nc_session_effect_points` rows: `[cap, blend, flags]`, `[outer_start, outer_end,
-    /// inner_start]`, `[inner_end, station_count, 0]`, then one `[param, radius, 0]` per station.
+    /// inner_start]`, `[inner_end, station_count, 0]`, then one `[param, outer radius,
+    /// inner radius]` per station (inner 0 without Thick).
     pub fn rows(&self) -> Vec<[f64; 3]> {
         let p = &self.plan;
         let mut flags = 0;
@@ -78,12 +89,18 @@ impl PipeRequest {
         if p.tapered {
             flags |= PIPE_EFFECT_TAPERED;
         }
+        if self.fit_rail {
+            flags |= PIPE_EFFECT_FIT_RAIL;
+        }
         let mut rows = vec![
             [p.cap as i32 as f64, p.blend as i32 as f64, f64::from(flags)],
             [p.outer_start, p.outer_end, p.inner_start],
             [p.inner_end, self.stations.len() as f64, 0.0],
         ];
-        rows.extend(self.stations.iter().map(|&(t, r)| [t, r, 0.0]));
+        rows.extend(self.stations.iter().enumerate().map(|(i, &(t, r))| {
+            let inner = self.inner_stations.get(i).copied().unwrap_or(0.0);
+            [t, r, inner]
+        }));
         rows
     }
 }
@@ -126,23 +143,25 @@ pub fn descriptor() -> Arc<Descriptor> {
         };
         Arc::new(Descriptor {
             name: NAME.into(),
-            steps: steps(false, false, false, "0.500".into(), None),
+            steps: steps(false, false, false, "0.500".into(), None, false),
             variable_points: false,
             options: vec![
                 choice("Cap", &["None", "Flat", "Round"], "Flat"),
                 toggle("Thick"),
                 choice("Diameter/Radius", &["Radius", "Diameter"], "Radius"),
-                mode("FitRail"),
+                toggle("FitRail"),
                 choice("ShapeBlending", &["Local", "Global"], "Local"),
                 choice("Output", &["Surface", "SubD"], "Surface"),
                 toggle("Multiple"),
                 mode("ChainEdges"),
+                chain_continuity(),
+                chain_direction(),
             ],
             preselect_names: 1,
             cancel_on_empty_set: false,
             silent_empty_cancel: false,
             mode_switches: Vec::new(),
-            step_options: Vec::new(),
+            step_options: vec![PIPE_OPTIONS.collect(); 4],
         })
     })
     .clone()
@@ -155,6 +174,7 @@ fn steps(
     diameter: bool,
     second_default: String,
     station_default: Option<f64>,
+    second_wall: bool,
 ) -> Vec<(String, StepKind)> {
     let select = if multiple {
         StepKind::ObjectsMulti
@@ -167,7 +187,13 @@ fn steps(
         Some(v) => (
             format!(
                 "{} at point <{v:.3}>:",
-                if diameter { "Diameter" } else { "Radius" }
+                match (second_wall, diameter) {
+                    (false, false) => "Radius",
+                    (false, true) => "Diameter",
+                    // OURS: Thick=Yes asks for both walls at a point, as at the ends.
+                    (true, false) => "Second radius",
+                    (true, true) => "Second diameter",
+                }
             ),
             StepKind::Distance,
         ),
@@ -210,7 +236,7 @@ pub fn refusal(error: PipeOptionError) -> String {
         }
         PipeOptionError::DuplicateStation => "duplicate radius station along the rail",
         PipeOptionError::ThickWithStations => {
-            "Thick=Yes with intermediate radius stations is not implemented yet"
+            "Thick=Yes needs two radii at each point along the rail"
         }
     };
     format!("{NAME}: {what}")
@@ -223,20 +249,30 @@ fn number(arg: Option<&Arg>) -> Option<f64> {
     }
 }
 
+/// A radius (two walls with Thick, in the order entered) at a position along the rail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Station {
+    t: f64,
+    first: f64,
+    second: Option<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PipeState {
     diameter: bool,
     thick: bool,
     multiple: bool,
-    /// Accepted stations `(t, radius)`, sorted.
-    stations: Vec<(f64, f64)>,
+    /// Accepted stations, sorted along the rail.
+    stations: Vec<Station>,
     /// The projected station position and rail point awaiting its size.
     pending_station: Option<(f64, [f64; 3])>,
-    /// The last MODE option chosen; every Pipe MODE is refused at build (MEASURED `execute`).
-    mode: Option<String>,
     /// Every selected rail is closed (the host says so): reference help (Pipe) "If the
     /// curve is closed, pick the radius for the pipe" -- one radius, no end radius.
     closed_rail: bool,
+    /// Thick: the pending station's first wall radius, once entered.
+    pending_first: Option<f64>,
+    /// ChainEdges: the rail prompt takes surface edges until Enter.
+    chaining: bool,
 }
 
 impl PipeState {
@@ -298,20 +334,33 @@ impl PipeState {
             (2, true) => Role::SecondStart,
             (2, false) | (3, true) => Role::End,
             (4, true) => Role::SecondEnd,
+            _ if self.pending_first.is_some() => Role::SecondStationSize,
             _ if self.pending_station.is_some() => Role::StationSize,
             _ => Role::StationPoint,
         }
     }
 
-    /// MEASURED `PipeCmd._station_size_default`.
+    /// MEASURED `PipeCmd._station_size_default`: the last station along the rail, else the
+    /// end size. With Thick each wall has its own default.
     fn station_default(&self, protocol: &Protocol) -> f64 {
         let factor = if self.diameter { 2.0 } else { 1.0 };
-        if let Some(&(_, r)) = self.stations.last() {
-            return factor * r;
+        let second = self.pending_first.is_some();
+        if let Some(s) = self.stations.last() {
+            return factor * s.second.filter(|_| second).unwrap_or(s.first);
         }
-        number(protocol.args.get(2))
-            .or_else(|| number(protocol.args.get(1)))
+        let (end, start) = match (self.thick, second) {
+            (false, _) => (2, 1),
+            (true, false) => (3, 1),
+            (true, true) => (4, 2),
+        };
+        number(protocol.args.get(end))
+            .or_else(|| number(protocol.args.get(start)))
             .unwrap_or(factor)
+    }
+
+    /// ChainEdges is collecting the surface edges of the rail.
+    pub fn chaining(&self) -> bool {
+        self.chaining
     }
 
     fn sync(&self, protocol: &mut Protocol) {
@@ -321,20 +370,30 @@ impl PipeState {
             None => "0.500".into(),
         };
         let station = self.pending_station.map(|_| self.station_default(protocol));
-        let mut all = steps(
+        let mut steps = steps(
             self.multiple,
             self.thick,
             self.diameter,
             second_default,
             station,
+            self.pending_first.is_some(),
         );
         if self.closed_rail {
             // Reference help (Pipe): a closed curve takes one radius.
             let default = if self.diameter { "2.000" } else { "1.000" };
             let noun = if self.diameter { "Diameter" } else { "Radius" };
-            all[1].0 = format!("{noun} <{default}>:");
+            steps[1].0 = format!("{noun} <{default}>:");
         }
-        protocol.set_steps(all);
+        if self.chaining {
+            steps[0] = (SWEEP_CHAIN_PROMPT.into(), StepKind::ObjectsMulti);
+        }
+        protocol.set_steps(steps);
+        let shown = if self.chaining {
+            CHAIN_OPTIONS
+        } else {
+            PIPE_OPTIONS
+        };
+        protocol.show_options(shown.collect());
     }
 
     /// MEASURED `PipeCmd._enter_default` (None: Enter cancels).
@@ -386,20 +445,14 @@ impl PipeState {
         let size = if self.diameter { 2.0 * d } else { d };
         Ok(match self.role(protocol) {
             Role::Select => return Err(Error::Malformed),
-            Role::StationSize => self.add_station(size),
+            Role::StationSize | Role::SecondStationSize => self.add_station(size),
             Role::StationPoint => self.begin_station(t, foot),
             _ => protocol.advance_arg(Arg::Number(size)),
         })
     }
 
     fn begin_station(&mut self, t: f64, foot: [f64; 3]) -> Step {
-        if self.thick {
-            return Step::stay(Some(format!(
-                "{NAME}: Thick=Yes with intermediate radius stations is not implemented yet \
-                 -- press Enter for none"
-            )));
-        }
-        let mut probe = self.stations.clone();
+        let mut probe: Vec<(f64, f64)> = self.stations.iter().map(|s| (s.t, s.first)).collect();
         probe.push((t, 1.0));
         if let Err(e) = normalize_pipe_stations(&probe, PipeSizeMode::Radius, false) {
             return Step::stay(Some(refusal(e)));
@@ -408,6 +461,7 @@ impl PipeState {
         Step::stay(None)
     }
 
+    /// The size at the pending station: its radius, or with Thick each wall in turn.
     fn add_station(&mut self, raw: f64) -> Step {
         let Some((t, _)) = self.pending_station else {
             return Step::stay(None);
@@ -416,19 +470,39 @@ impl PipeState {
             Ok(r) => r,
             Err(e) => return Step::stay(Some(refusal(e))),
         };
-        let mut all = self.stations.clone();
-        all.push((t, radius));
-        match normalize_pipe_stations(&all, PipeSizeMode::Radius, self.thick) {
-            Ok(sorted) => {
-                self.stations = sorted.iter().map(|s| (s.param, s.radius)).collect();
-                self.pending_station = None;
-                Step::stay(Some(format!(
-                    "{NAME}: added station radius {} at {t:.4}",
-                    text::format_g(radius)
-                )))
+        let g = text::format_g;
+        let (station, size) = match (self.thick, self.pending_first) {
+            (true, None) => {
+                self.pending_first = Some(radius);
+                return Step::stay(None);
             }
-            Err(e) => Step::stay(Some(refusal(e))),
-        }
+            (true, Some(first)) => {
+                if let Err(e) = normalize_thick_radii(first, radius, PipeSizeMode::Radius) {
+                    return Step::stay(Some(refusal(e)));
+                }
+                let second = Some(radius);
+                (
+                    Station { t, first, second },
+                    format!("radii {} and {}", g(first), g(radius)),
+                )
+            }
+            (false, _) => {
+                let second = None;
+                (
+                    Station {
+                        t,
+                        first: radius,
+                        second,
+                    },
+                    format!("radius {}", g(radius)),
+                )
+            }
+        };
+        self.stations.push(station);
+        self.stations.sort_by(|a, b| a.t.total_cmp(&b.t));
+        self.pending_station = None;
+        self.pending_first = None;
+        Step::stay(Some(format!("{NAME}: added station {size} at {t:.4}")))
     }
 
     fn text(&mut self, protocol: &mut Protocol, line: &str, ctx: &Context<'_>) -> Step {
@@ -438,9 +512,13 @@ impl PipeState {
             return self.option_event(protocol, step, event);
         }
         let role = self.role(protocol);
+        if protocol.peek_mode(stripped, ctx) == Some("ChainEdges") {
+            return self.chain_edges(role);
+        }
         let numeric = text::parse_number(stripped, ctx.model_unit).ok();
         // MEASURED `PipeCmd._feed`: a number at the station-size prompt is a size, not an option.
-        let size_number = role == Role::StationSize && numeric.is_some();
+        let size_number =
+            matches!(role, Role::StationSize | Role::SecondStationSize) && numeric.is_some();
         let option_wins =
             !stripped.is_empty() && !size_number && protocol.matches_option(stripped, ctx);
         if option_wins {
@@ -448,14 +526,14 @@ impl PipeState {
             return self.option_event(protocol, step, event);
         }
         match role {
+            Role::Select if self.chaining && stripped.is_empty() => self.chained(protocol, ctx),
             Role::Select => protocol.feed_text(line, ctx),
-            Role::StationSize => match (stripped.is_empty(), numeric) {
+            Role::StationSize | Role::SecondStationSize => match (stripped.is_empty(), numeric) {
                 (true, _) => self.add_station(self.station_default(protocol)),
                 (false, Some(v)) => self.add_station(v),
                 (false, None) => self.needs_rail(stripped, ctx),
             },
             Role::StationPoint if stripped.is_empty() => Step::execute(),
-            Role::StationPoint if self.thick => self.begin_station(0.0, [0.0; 3]),
             Role::StationPoint => self.needs_rail(stripped, ctx),
             _ if stripped.is_empty() => match self.enter_default(protocol) {
                 Some(v) => protocol.advance_arg(Arg::Number(v)),
@@ -465,6 +543,41 @@ impl PipeState {
                 Some(v) => protocol.advance_arg(Arg::Number(v)),
                 None => self.needs_rail(stripped, ctx),
             },
+        }
+    }
+
+    /// ChainEdges. OURS: as in Sweep1, the edges make ONE rail, with Multiple too.
+    fn chain_edges(&mut self, role: Role) -> Step {
+        let why = match (role, self.chaining) {
+            (Role::Select, false) => {
+                self.chaining = true;
+                return Step {
+                    clear_selection: true,
+                    ..Step::stay(None)
+                };
+            }
+            (Role::Select, true) => "pick the surface edges of the rail, then press Enter",
+            _ => "ChainEdges picks a rail; the rail is already chosen",
+        };
+        Step::stay(Some(format!("{NAME}: {why}")))
+    }
+
+    /// Enter at the edge prompt: the picked edges are the rail.
+    fn chained(&mut self, protocol: &mut Protocol, ctx: &Context<'_>) -> Step {
+        let edges = match protocol.pending_multi() {
+            [] => ctx.selection.to_vec(),
+            names => names.to_vec(),
+        };
+        protocol.clear_pending_multi();
+        match chained_rail(&edges) {
+            Ok(name) => {
+                self.chaining = false;
+                Step {
+                    clear_selection: true,
+                    ..protocol.advance_arg(Arg::Text(name))
+                }
+            }
+            Err(why) => Step::stay(Some(format!("{NAME}: {why}"))),
         }
     }
 
@@ -486,7 +599,6 @@ impl PipeState {
         event: Option<OptionEvent>,
     ) -> Step {
         match event {
-            Some(OptionEvent::Mode(name)) => self.mode = Some(name),
             Some(OptionEvent::Set(name, value)) => match (name.as_str(), value) {
                 ("Diameter/Radius", Value::Text(v)) => {
                     let diameter = v.to_ascii_lowercase().starts_with('d');
@@ -526,7 +638,8 @@ impl PipeState {
                 }
                 _ => {}
             },
-            None => {}
+            // ChainEdges, the one MODE, is taken before the options.
+            Some(OptionEvent::Mode(_)) | None => {}
         }
         step
     }
@@ -540,9 +653,6 @@ impl PipeState {
 
     /// MEASURED `PipeCmd.execute`: refusals by name first, then the validated plan.
     pub fn payload(&self, protocol: &Protocol) -> Result<Payload, String> {
-        if let Some(mode) = &self.mode {
-            return Err(format!("{NAME}: the {mode} option is not implemented yet"));
-        }
         if Self::text_option(protocol, "Output", "Surface") == "SubD" {
             return Err(format!(
                 "{NAME}: the Output=SubD option is not implemented yet"
@@ -577,7 +687,23 @@ impl PipeState {
             second_end,
         )
         .map_err(refusal)?;
-        let stations = normalize_pipe_stations(&self.stations, PipeSizeMode::Radius, plan.thick)
+        // Each station's outer and inner wall, whichever was entered first.
+        let mut walls = Vec::with_capacity(self.stations.len());
+        let mut inner_stations = Vec::new();
+        for s in &self.stations {
+            let outer = match s.second {
+                Some(second) => {
+                    let (inner, outer) =
+                        normalize_thick_radii(s.first, second, PipeSizeMode::Radius)
+                            .map_err(refusal)?;
+                    inner_stations.push(inner);
+                    outer
+                }
+                None => s.first,
+            };
+            walls.push((s.t, outer));
+        }
+        let stations = normalize_pipe_stations(&walls, PipeSizeMode::Radius, false)
             .map_err(refusal)?
             .iter()
             .map(|s| (s.param, s.radius))
@@ -586,6 +712,8 @@ impl PipeState {
             names,
             plan,
             stations,
+            inner_stations,
+            fit_rail: protocol.option_value("FitRail") == Some(&Value::Bool(true)),
         }))
     }
 
@@ -704,7 +832,7 @@ pub fn applied_message(request: &PipeRequest, names: &str) -> Option<String> {
         };
         format!(
             "Created {target} ({}, {} station(s), {cap} cap, {law})",
-            span(),
+            walls.unwrap_or_else(span),
             request.stations.len()
         )
     } else if p.tapered {

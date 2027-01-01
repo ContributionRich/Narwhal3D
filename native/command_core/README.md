@@ -338,9 +338,12 @@ sizes already entered so their physical size is kept), `ShapeBlending`, the star
 steps with their Enter defaults (start 1, or 2 as a diameter; end = start; Thick's second start
 = half the first) and the loop "Point for next radius. Press Enter for none:". A point there is
 projected on the first rail by the host (`NC_INPUT_CURVE_POINT`, text `"t,d,0"`), then its size
-is asked; stations sort along the rail and a duplicate or rail-end station is refused. Esc at
-that loop builds the pipe (`NC_PIPE_ESCAPE_COMMITS`). `FitRail`, `ChainEdges`, `Output=SubD`
-and Thick with stations are refused by name, adding nothing. Validation is
+is asked (with Thick both wall sizes, in either order); stations sort along the rail and a
+duplicate or rail-end station is refused. Esc at that loop builds the pipe
+(`NC_PIPE_ESCAPE_COMMITS`). `FitRail=Yes` (`NC_PIPE_EFFECT_FIT_RAIL`) asks the host to fit each
+rail to one smooth curve. `ChainEdges` collects surface edges until Enter, as in Sweep1
+(`Session::sweep_chain`), and names them as one rail, joined by `|`. `Output=SubD` is refused by
+name, adding nothing. Validation is
 `narwhal_pure_core::pipe_options`; the host builds each rail with the exact OCCT pipe
 (a line rail is one cylinder face, an arc rail one torus face) and never a faceted fallback.
 

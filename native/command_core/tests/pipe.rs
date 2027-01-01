@@ -7,8 +7,8 @@ use narwhal_command_core::engine::{
     CommandId, EffectKind, Error, Input, Outcome, Payload, Session, Transition,
 };
 use narwhal_command_core::pipe::{
-    Role, PIPE_DIAMETER, PIPE_ESCAPE_COMMITS, PIPE_HAS_END, PIPE_HAS_START, PIPE_MULTIPLE,
-    PIPE_THICK,
+    Role, PIPE_DIAMETER, PIPE_EFFECT_FIT_RAIL, PIPE_ESCAPE_COMMITS, PIPE_HAS_END, PIPE_HAS_START,
+    PIPE_MULTIPLE, PIPE_THICK,
 };
 use narwhal_command_core::protocol::{CPlane, Context};
 use narwhal_command_core::{
@@ -288,30 +288,180 @@ fn multiple_rails_in_one_effect_and_option_timing_refusals() {
 
 #[test]
 fn declared_options_are_refused_by_name_and_add_nothing() {
-    for (option, name) in [
-        ("FitRail", "FitRail"),
-        ("Output=SubD", "Output=SubD"),
-        ("ChainEdges", "ChainEdges"),
-    ] {
-        let (mut d, _) = Drive::new(&["R1"]);
-        let r = d.run(&[option, "1", "1", ""]);
-        assert_eq!(r.transition, Transition::Cancelled, "{option}");
-        assert!(r.effect.is_none());
+    let (mut d, _) = Drive::new(&["R1"]);
+    let r = d.run(&["Output=SubD", "1", "1", ""]);
+    assert_eq!(r.transition, Transition::Cancelled);
+    assert!(r.effect.is_none());
+    assert_eq!(
+        r.message,
+        "Pipe: the Output=SubD option is not implemented yet"
+    );
+}
+
+/// #60: ChainEdges takes surface edges until Enter and makes them one rail, as in Sweep1.
+#[test]
+fn chain_edges_makes_one_rail_of_the_picked_edges() {
+    for thick in [false, true] {
+        let (mut d, first) = Drive::new(&[]);
+        assert!(
+            !first.prompt.contains("ChainContinuity"),
+            "{}",
+            first.prompt
+        );
+        if thick {
+            let r = d.line("Thick=Yes");
+            assert!(!r.prompt.contains("Direction="), "{}", r.prompt);
+        }
+        assert_eq!(d.session.sweep_chain(), None);
+        let r = d.line("ChainEdges");
+        assert_eq!(
+            r.prompt,
+            "Select edges for the rail. Press Enter when done ( ChainContinuity=Tangency  Direction=Both ):"
+        );
+        assert_eq!(d.session.sweep_chain(), Some((true, [true, true])));
+        d.line("Direction=Forward");
+        assert_eq!(d.session.sweep_chain(), Some((true, [false, true])));
+        let r = d.line("");
+        assert_eq!(r.message, "Pipe: pick the surface edges of the rail");
+        let r = d.line("ChainEdges");
         assert_eq!(
             r.message,
-            format!("Pipe: the {name} option is not implemented yet")
+            "Pipe: pick the surface edges of the rail, then press Enter"
         );
+        d.line("o#edge3");
+        d.line("other#edge1");
+        let r = d.line("");
+        assert_eq!(
+            r.message,
+            "Pipe: ChainEdges takes the edges of one surface or solid"
+        );
+        // The picks start again.
+        d.line("o#edge3");
+        d.line("o#edge1");
+        let r = d.line("");
+        assert!(
+            r.prompt.starts_with("Start radius <1.000> ( Cap="),
+            "{}",
+            r.prompt
+        );
+        assert!(!r.prompt.contains("ChainContinuity"), "{}", r.prompt);
+        assert_eq!(d.session.sweep_chain(), None);
+        let r = d.line("ChainEdges");
+        assert_eq!(
+            r.message,
+            "Pipe: ChainEdges picks a rail; the rail is already chosen"
+        );
+        let sizes: &[&str] = if thick {
+            &["2", "1", "2", "1", ""]
+        } else {
+            &["2", "2", ""]
+        };
+        assert_eq!(request(&d.run(sizes)).names, ["o#edge3|o#edge1"]);
     }
+}
+
+/// #60: with Thick a point along the rail asks for both walls, in either order, as the ends do.
+#[test]
+fn thick_stations_ask_for_both_walls() {
     let (mut d, _) = Drive::new(&["R1"]);
-    let r = d.run(&["Thick=Yes", "2", "1", "2", "1", "5,0,0"]);
-    assert_eq!(r.transition, Transition::Prompt);
+    let r = d.run(&["Thick=Yes", "4", "2", "5", "3", "@0.5,0"]);
+    // The first wall defaults to the end, the second to the second end.
     assert!(
-        r.message.starts_with(
-            "Pipe: Thick=Yes with intermediate radius stations is not implemented yet"
-        ),
+        r.prompt.starts_with("Radius at point <5.000> ("),
         "{}",
-        r.message
+        r.prompt
     );
+    assert_eq!(d.session.pipe_state().unwrap().role, Role::StationSize);
+    let r = d.line("2.5");
+    assert!(
+        r.prompt.starts_with("Second radius at point <3.000> ("),
+        "{}",
+        r.prompt
+    );
+    let s = d.session.pipe_state().unwrap();
+    assert_eq!((s.role, s.station_count), (Role::SecondStationSize, 0));
+    assert_eq!(s.flags & PIPE_ESCAPE_COMMITS, 0);
+    // Equal walls are refused and the point keeps waiting for its second wall.
+    let r = d.line("2.5");
+    assert_eq!(
+        r.message,
+        "Pipe: Thick pipe inner and outer wall sizes must differ"
+    );
+    assert_eq!(
+        d.session.pipe_state().unwrap().role,
+        Role::SecondStationSize
+    );
+    let r = d.line("6");
+    assert_eq!(r.message, "Pipe: added station radii 2.5 and 6 at 0.5000");
+    // An earlier point, by picked distances; each wall's default is the last point's.
+    let r = d.line("@0.25,0");
+    assert!(
+        r.prompt.starts_with("Radius at point <2.500> ("),
+        "{}",
+        r.prompt
+    );
+    let r = d.line("@0,5");
+    assert!(
+        r.prompt.starts_with("Second radius at point <6.000> ("),
+        "{}",
+        r.prompt
+    );
+    d.line("1");
+    let r = d.line("");
+    let req = request(&r);
+    assert_eq!(req.stations, vec![(0.25, 5.0), (0.5, 6.0)]);
+    assert_eq!(req.inner_stations, vec![1.0, 2.5]);
+    assert_eq!(&req.rows()[3..], &[[0.25, 5.0, 1.0], [0.5, 6.0, 2.5]]);
+    let effect = r.effect.unwrap();
+    let (_, done) = d
+        .session
+        .resolve(
+            r.request,
+            effect.id,
+            Outcome::Applied {
+                revision: 1,
+                text: "Pipe_1",
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        done.message,
+        "Created Pipe_1 (outer 4..5, inner 2..3, 2 station(s), Flat cap, Local piecewise S-curve blend)"
+    );
+
+    // As diameters: the same walls, halved.
+    let (mut d, _) = Drive::new(&["R1"]);
+    let r = d.run(&[
+        "Thick=Yes",
+        "Diameter/Radius=Diameter",
+        "4",
+        "2",
+        "4",
+        "2",
+        "@0.5,0",
+        "3",
+    ]);
+    assert!(
+        r.prompt.starts_with("Second diameter at point <2.000> ("),
+        "{}",
+        r.prompt
+    );
+    let req = request(&d.run(&["6", ""]));
+    assert_eq!(req.stations, vec![(0.5, 3.0)]);
+    assert_eq!(req.inner_stations, vec![1.5]);
+}
+
+#[test]
+fn fit_rail_is_a_yes_no_option_the_effect_carries() {
+    let (mut d, first) = Drive::new(&["R1"]);
+    assert!(first.prompt.contains("FitRail=No"), "{}", first.prompt);
+    assert!(!request(&d.run(&["1", "1", ""])).fit_rail);
+    let (mut d, _) = Drive::new(&["R1"]);
+    let r = d.line("FitRail=Yes");
+    assert!(r.prompt.contains("FitRail=Yes"), "{}", r.prompt);
+    let req = request(&d.run(&["1", "1", ""]));
+    assert!(req.fit_rail && req.inner_stations.is_empty());
+    assert_eq!(req.rows()[0], [1.0, 0.0, f64::from(PIPE_EFFECT_FIT_RAIL)]);
 }
 
 #[test]
@@ -589,6 +739,24 @@ fn a_closed_rail_asks_one_radius() {
     let req = request(&d.line(""));
     close(req.plan.outer_start, 2.0);
     close(req.plan.outer_end, 2.0);
+
+    // A point on a closed hollow pipe takes both walls, offered as they are at the start.
+    let (mut d, _) = Drive::new(&["C1"]);
+    d.line("Thick=Yes");
+    d.session.set_pipe_closed_rail(true);
+    d.run(&["2", "1"]);
+    let r = d.line("@0.5,0");
+    assert!(
+        r.prompt.starts_with("Radius at point <2.000>"),
+        "{}",
+        r.prompt
+    );
+    let r = d.line("3");
+    assert!(
+        r.prompt.starts_with("Second radius at point <1.000>"),
+        "{}",
+        r.prompt
+    );
 
     // Without the report (an open rail) the end radius is still asked.
     let (mut d, _) = Drive::new(&["C1"]);

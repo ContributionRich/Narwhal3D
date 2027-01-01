@@ -183,6 +183,7 @@ mod parts;
 mod patch;
 mod pick_constraint;
 mod picture;
+mod pipe;
 mod place_cmds;
 mod planar_boolean;
 mod popup_keys;
@@ -6181,39 +6182,15 @@ impl App {
                 Ok((names.join(", "), true))
             }
             Effect::Pipe(r) => {
-                use narwhal_pure_core::pipe_options::{PipeBlendMode, PipeCapMode};
-                let p = &r.plan;
-                let cap = match p.cap {
-                    PipeCapMode::None => "None",
-                    PipeCapMode::Flat => "Flat",
-                    PipeCapMode::Round => "Round",
-                };
-                let blend = match p.blend {
-                    PipeBlendMode::Local => "Local",
-                    PipeBlendMode::Global => "Global",
-                };
+                let picked = &self.picked_edge_curves;
                 let made: Vec<Geometry> = r
                     .names
                     .iter()
                     .map(|n| {
-                        let rail = profile_of(doc, n)?;
-                        let mut j = serde_json::json!({"kind": "pipe", "rail": rail,
-                            "radius": p.outer_start, "cap": cap, "blend": blend});
-                        if p.tapered {
-                            j["end_radius"] = p.outer_end.into();
-                        }
-                        if p.thick {
-                            j["inner_radius"] = p.inner_start.into();
-                            j["inner_end_radius"] = p.inner_end.into();
-                        }
-                        if !r.stations.is_empty() {
-                            j["stations"] = serde_json::json!(r
-                                .stations
-                                .iter()
-                                .map(|(t, rad)| [*t, *rad])
-                                .collect::<Vec<_>>());
-                        }
-                        exact_solid("pipe", j)
+                        exact_solid(
+                            "pipe",
+                            pipe::recipe(h.authority.as_ref(), doc, picked, n, &r)?,
+                        )
                     })
                     .collect::<Result<_, String>>()?;
                 let names = h.replace(doc, &[], made, crate::edit::DEFAULT_COLOR)?;
@@ -6541,9 +6518,7 @@ impl App {
             }
         }
         if let Some(names) = self.runner.pipe_rails_wanted() {
-            let closed = names
-                .iter()
-                .all(|n| self.curve_data(n).is_curve() && self.curve_data(n).closed());
+            let closed = names.iter().all(|n| self.pipe_rail_closed(n));
             self.runner.set_pipe_closed_rail(closed);
         }
         if let Some(names) = self.runner.extrude_frame_wanted() {
@@ -7557,24 +7532,28 @@ impl App {
         {
             return false;
         }
-        matches!(
-            self.runner.active_name(),
-            Some(
-                "Extend"
-                    | "ExtrudeCrv"
-                    | "Extrude"
-                    | "Loft"
-                    | "EdgeSrf"
-                    | "PlanarSrf"
-                    | "Sweep1"
-                    | "Sweep2"
-                    | "ExtrudeCrvToPoint"
-                    | "ExtrudeCrvTapered"
+        // Pipe takes edges only while ChainEdges is on.
+        let chain = self.runner.sweep_chain().is_some();
+        (chain
+            || matches!(
+                self.runner.active_name(),
+                Some(
+                    "Extend"
+                        | "ExtrudeCrv"
+                        | "Extrude"
+                        | "Loft"
+                        | "EdgeSrf"
+                        | "PlanarSrf"
+                        | "Sweep1"
+                        | "Sweep2"
+                        | "ExtrudeCrvToPoint"
+                        | "ExtrudeCrvTapered"
+                )
+            ))
+            && matches!(
+                self.runner.step_kind(),
+                Some(StepKind::Objects | StepKind::ObjectsMulti)
             )
-        ) && matches!(
-            self.runner.step_kind(),
-            Some(StepKind::Objects | StepKind::ObjectsMulti)
-        )
     }
 
     /// The nearest exact edge display line under the cursor (Brep surface edges or
@@ -23507,6 +23486,9 @@ mod name_prompt_tests;
 #[cfg(test)]
 #[path = "app/parity_b24_tests.rs"]
 mod parity_b24_tests;
+#[cfg(all(test, feature = "exact"))]
+#[path = "app/pipe_tests.rs"]
+mod pipe_tests;
 #[cfg(test)]
 #[path = "app/prompt_leak_tests.rs"]
 mod prompt_leak_tests;

@@ -333,6 +333,8 @@ pub struct Runner {
     /// Curvature on a polysurface: every face's exact surface; each picked point measures
     /// the face whose surface comes nearest it (OURS).
     pub curvature_faces: Vec<narwhal_command_core::curvature::CurvatureTarget>,
+    /// Pipe's first rail while it asks for radii: points are measured from it.
+    pub pipe_rail: Option<crate::document::NurbsCurve>,
     /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
     /// (MEASURED `_StickySizeMixin`, per command class for the process).
     sticky: Vec<(CommandId, [f64; 2])>,
@@ -398,6 +400,7 @@ impl Runner {
             selection: Vec::new(),
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
+            pipe_rail: None,
             sticky: Vec::new(),
             last_axis: Vec::new(),
             extrude_distance: 0.0,
@@ -457,7 +460,7 @@ impl Runner {
         }
     }
 
-    /// Sweep1 / Sweep2 ChainEdges collecting a rail: whether only edges without a corner
+    /// Sweep1, Sweep2 or Pipe ChainEdges collecting a rail: whether only edges without a corner
     /// follow, and whether the chain goes on from the start and from the end of the edge.
     pub fn sweep_chain(&self) -> Option<(bool, [bool; 2])> {
         let session = &self.active.as_ref()?.session;
@@ -1312,6 +1315,45 @@ impl Runner {
             .flatten()
     }
 
+    /// Pipe's first rail, once it asks for radii and points along the rail.
+    pub fn pipe_rail_name(&self) -> Option<String> {
+        let st = self.active.as_ref()?.session.pipe_state().ok()?;
+        if st.role == narwhal_command_core::pipe::Role::Select {
+            return None;
+        }
+        st.names.into_iter().next()
+    }
+
+    /// A point picked or typed while Pipe asks for a radius or a point along the rail, as the
+    /// curve point command_core takes: the closest rail point, its normalized arc-length
+    /// position and the distance from it. A number, an option or a word is `None`.
+    fn pipe_point(&self, input: &Input) -> Option<([f64; 3], [f64; 3])> {
+        use narwhal_command_core::{protocol::strip, text};
+        use narwhal_pure_core::{arclength::ArcLengthTable, nearest};
+        let rail = self.pipe_rail.as_ref()?;
+        let st = self.active.as_ref()?.session.pipe_state().ok()?;
+        if st.pending_option.is_some() || st.role == narwhal_command_core::pipe::Role::Select {
+            return None;
+        }
+        let p = match input {
+            Input::Point(p) => *p,
+            Input::Text(t) | Input::TextWithCursor(t, _) => {
+                let (t, unit) = (strip(t), Context::default().model_unit);
+                if text::parse_number(t, unit).is_ok() {
+                    return None;
+                }
+                text::parse_point(t, &self.cplane, None, unit).ok()?
+            }
+            _ => return None,
+        };
+        let curve = nearest::Nurbs::new(rail.order, &rail.knots, &rail.cvs, rail.rational)?;
+        let near = nearest::search(&curve, p, false);
+        let table = ArcLengthTable::new(&curve)?;
+        let at = table.length_to(&curve, near.t)? / table.total();
+        at.is_finite()
+            .then_some((near.point, [at, near.distance, 0.0]))
+    }
+
     /// Curvature's chosen object while it has no exact target yet.
     pub fn wanted_curvature_target(&self) -> Option<String> {
         let a = self.active.as_ref()?;
@@ -1462,6 +1504,10 @@ impl Runner {
 
     /// Feed one input to the running command.
     pub fn feed(&mut self, input: Input) -> Step {
+        let input = match self.pipe_point(&input) {
+            Some((foot, v)) => Input::CurvePoint(foot, v),
+            None => input,
+        };
         let mut step = Step {
             messages: Vec::new(),
             effect: None,

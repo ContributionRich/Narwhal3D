@@ -371,6 +371,59 @@ void pipe_rail_end_frames(const TopoDS_Wire& rail, gp_Pnt& p0, gp_Vec& v0, gp_Pn
   closed = adaptor.IsClosed() || p0.Distance(p1) <= 1e-9;
 }
 
+// Whether two edges of the rail, or its end and start when closed, meet at a corner.
+bool pipe_rail_has_corner(const TopoDS_Wire& rail) {
+  std::vector<std::pair<gp_Vec, gp_Vec>> ends;
+  gp_Pnt first, last;
+  for (BRepTools_WireExplorer ex(rail); ex.More(); ex.Next()) {
+    const BRepAdaptor_Curve c(ex.Current());
+    gp_Pnt p0, p1;
+    gp_Vec v0, v1;
+    c.D1(c.FirstParameter(), p0, v0);
+    c.D1(c.LastParameter(), p1, v1);
+    if (ex.Current().Orientation() == TopAbs_REVERSED) {
+      std::swap(p0, p1);
+      std::swap(v0, v1);
+      v0.Reverse();
+      v1.Reverse();
+    }
+    if (ends.empty()) first = p0;
+    last = p1;
+    ends.emplace_back(v0, v1);
+  }
+  const auto corner = [](const gp_Vec& in, const gp_Vec& out) {
+    return in.Magnitude() > 0.0 && out.Magnitude() > 0.0 && in.Angle(out) > 1e-3;
+  };
+  for (std::size_t k = 1; k < ends.size(); ++k) {
+    if (corner(ends[k - 1].second, ends[k].first)) return true;
+  }
+  return !ends.empty() && first.Distance(last) <= 1e-9 &&
+         corner(ends.back().second, ends.front().first);
+}
+
+// A circle of one radius swept along the rail. OURS: round a corner MakePipe carries the section
+// over unturned, which flattens the next leg, so such a rail gets mitred joints instead.
+TopoDS_Shape pipe_constant_tube(const TopoDS_Wire& rail, const TopoDS_Wire& profile) {
+  if (pipe_rail_has_corner(rail)) {
+    BRepOffsetAPI_MakePipeShell ps(rail);
+    ps.SetMode(false);
+    ps.SetTolerance(1e-7, 1e-7, 1e-4);
+    ps.SetTransitionMode(BRepBuilderAPI_RightCorner);
+    ps.Add(profile, false, false);
+    ps.Build();
+    if (!ps.IsDone()) {
+      throw SurfaceKernelFailure{};
+    }
+    return ps.Shape();
+  }
+  BRepOffsetAPI_MakePipe mk(rail, profile);
+  mk.Build();
+  if (!mk.IsDone()) {
+    throw SurfaceKernelFailure{};
+  }
+  return mk.Shape();
+}
+
 TopoDS_Shape pipe_build_tube(const TopoDS_Wire& rail, const double r0, const double r1,
                              const std::uint32_t blend) {
   const BRepAdaptor_CompCurve adaptor(rail);
@@ -417,12 +470,7 @@ TopoDS_Shape pipe_build_tube(const TopoDS_Wire& rail, const double r0, const dou
   const gp_Ax2 axis(origin, gp_Dir(tangent));
   const TopoDS_Wire profile =
       BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom_Circle(axis, r0)).Edge()).Wire();
-  BRepOffsetAPI_MakePipe mk(rail, profile);
-  mk.Build();
-  if (!mk.IsDone()) {
-    throw SurfaceKernelFailure{};
-  }
-  return mk.Shape();
+  return pipe_constant_tube(rail, profile);
 }
 
 bool pipe_solid_from_closed_shell(const TopoDS_Shape& shape, TopoDS_Solid& out) {
@@ -495,69 +543,6 @@ TopoDS_Shape pipe_boolean(const TopoDS_Shape& a, const TopoDS_Shape& b, const bo
   } catch (...) {
   }
   return result;
-}
-
-TopoDS_Shape pipe_build_round_cap(const TopoDS_Wire& rail, const double r0, const double r1,
-                                  const std::uint32_t blend) {
-  const TopoDS_Shape tube = pipe_build_tube(rail, r0, r1, blend);
-  gp_Pnt p0, p1;
-  gp_Vec v0, v1;
-  bool closed = false;
-  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
-  if (closed) {
-    TopoDS_Solid solid;
-    if (!pipe_solid_from_closed_shell(tube, solid)) {
-      throw SurfaceRefusal{};
-    }
-    return solid;
-  }
-  BRepBuilderAPI_Sewing sew(1e-6);
-  for (const TopoDS_Face& face : surface_explored_faces(tube)) {
-    sew.Add(face);
-  }
-  sew.Add(pipe_hemisphere_dome_face(p0, v0.Reversed(), r0));
-  sew.Add(pipe_hemisphere_dome_face(p1, v1, r1));
-  sew.Perform();
-  const TopoDS_Shape sewed = sew.SewedShape();
-  std::vector<TopoDS_Shell> shells;
-  for (TopExp_Explorer ex(sewed, TopAbs_SHELL); ex.More(); ex.Next()) {
-    shells.push_back(TopoDS::Shell(ex.Current()));
-  }
-  if (shells.size() != 1) {
-    throw SurfaceRefusal{};
-  }
-  BRepBuilderAPI_MakeSolid mk(shells[0]);
-  if (!mk.IsDone()) {
-    throw SurfaceRefusal{};
-  }
-  TopoDS_Solid solid = mk.Solid();
-  if (!replay_airtight(solid)) {
-    throw SurfaceRefusal{};
-  }
-  if (replay_volume(solid) < 0.0) {
-    solid = TopoDS::Solid(solid.Reversed());
-  }
-  if (!BRepAlgoAPI_Check(solid, true, true).IsValid()) {
-    throw SurfaceRefusal{};
-  }
-  return solid;
-}
-
-TopoDS_Shape pipe_build_flat_cap(const TopoDS_Wire& rail, const double r0, const double r1,
-                                 const std::uint32_t blend) {
-  const TopoDS_Shape tube = pipe_build_tube(rail, r0, r1, blend);
-  gp_Pnt p0, p1;
-  gp_Vec v0, v1;
-  bool closed = false;
-  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
-  if (closed) {
-    TopoDS_Solid solid;
-    if (!pipe_solid_from_closed_shell(tube, solid)) {
-      throw SurfaceRefusal{};
-    }
-    return solid;
-  }
-  return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
 }
 
 // Variable-radius pipe tube through sorted (normalized_arc_length, radius) knots.
@@ -725,31 +710,35 @@ TopoDS_Shape pipe_build_tube_stations(const TopoDS_Wire& rail, const double* con
   return ps.Shape();
 }
 
-TopoDS_Shape pipe_cap_tube(const TopoDS_Wire& rail, const TopoDS_Shape& tube, const double r0,
-                           const double r1, const std::uint32_t cap_mode) {
-  if (cap_mode == 0) {
-    return tube;
+// The flat face that closes a pipe's end, normal along outward_dir: the disc of radius outer,
+// or with inner > 0 the ring between a hollow pipe's two walls.
+TopoDS_Face pipe_flat_end_face(const gp_Pnt& center, const gp_Vec& outward_dir,
+                               const double outer, const double inner = 0.0) {
+  const gp_Ax2 axis(center, gp_Dir(outward_dir));
+  const auto rim = [&](const double radius) {
+    return BRepBuilderAPI_MakeWire(
+               BRepBuilderAPI_MakeEdge(new Geom_Circle(axis, radius)).Edge())
+        .Wire();
+  };
+  BRepBuilderAPI_MakeFace face(gp_Pln(gp_Ax3(axis)), rim(outer), true);
+  if (inner > 0.0) {
+    face.Add(TopoDS::Wire(rim(inner).Reversed()));
   }
-  gp_Pnt p0, p1;
-  gp_Vec v0, v1;
-  bool closed = false;
-  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
-  if (closed) {
-    TopoDS_Solid solid;
-    if (!pipe_solid_from_closed_shell(tube, solid)) {
-      throw SurfaceRefusal{};
-    }
-    return solid;
+  if (!face.IsDone()) {
+    throw SurfaceKernelFailure{};
   }
-  if (cap_mode == 1) {
-    return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
-  }
+  return face.Face();
+}
+
+// An open tube (or a hollow pipe's two) and the two faces that close its ends, sewn to one checked solid.
+TopoDS_Shape pipe_sew_ends(const TopoDS_Shape& tube, const TopoDS_Face& start,
+                           const TopoDS_Face& end) {
   BRepBuilderAPI_Sewing sew(1e-6);
   for (const TopoDS_Face& face : surface_explored_faces(tube)) {
     sew.Add(face);
   }
-  sew.Add(pipe_hemisphere_dome_face(p0, v0.Reversed(), r0));
-  sew.Add(pipe_hemisphere_dome_face(p1, v1, r1));
+  sew.Add(start);
+  sew.Add(end);
   sew.Perform();
   const TopoDS_Shape sewed = sew.SewedShape();
   std::vector<TopoDS_Shell> shells;
@@ -774,6 +763,40 @@ TopoDS_Shape pipe_cap_tube(const TopoDS_Wire& rail, const TopoDS_Shape& tube, co
     throw SurfaceRefusal{};
   }
   return solid;
+}
+
+// cap_mode: 0 None, 1 Flat, 2 Round (analytic half spheres).
+TopoDS_Shape pipe_cap_tube(const TopoDS_Wire& rail, const TopoDS_Shape& tube, const double r0,
+                           const double r1, const std::uint32_t cap_mode) {
+  if (cap_mode == 0) {
+    return tube;
+  }
+  gp_Pnt p0, p1;
+  gp_Vec v0, v1;
+  bool closed = false;
+  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
+  if (closed) {
+    TopoDS_Solid solid;
+    if (!pipe_solid_from_closed_shell(tube, solid)) {
+      throw SurfaceRefusal{};
+    }
+    return solid;
+  }
+  if (cap_mode == 1) {
+    if (replay_airtight(tube)) {
+      return tube;
+    }
+    try {
+      return cap_exact_candidate(tube, 1e-6);
+    } catch (const CapRefusal&) {
+      // OURS: along a freeform rail OCCT's tube is an approximation whose edges are looser than
+      // Cap admits. The ends are still circles of known centre, normal and radius.
+      return pipe_sew_ends(tube, pipe_flat_end_face(p0, v0.Reversed(), r0),
+                           pipe_flat_end_face(p1, v1, r1));
+    }
+  }
+  return pipe_sew_ends(tube, pipe_hemisphere_dome_face(p0, v0.Reversed(), r0),
+                       pipe_hemisphere_dome_face(p1, v1, r1));
 }
 
 // Shrink a face's underlying surface to its active trim UV bounds (exact, no faceting).
@@ -973,10 +996,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe(void* const context,
     const TopoDS_Wire profile =
         BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom_Circle(axis, radius)).Edge())
             .Wire();
-    BRepOffsetAPI_MakePipe mk(rail, profile);
-    mk.Build();
-    if (!mk.IsDone()) return kKernelFailure;
-    replay.stack.push_back(mk.Shape());
+    replay.stack.push_back(pipe_constant_tube(rail, profile));
     return kOk;
   });
 }
@@ -1033,7 +1053,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_round_cap(
   if (blend > 2) return kInvalidArgument;
   return surface_guard(context, [&](RecipeReplay& replay) {
     const TopoDS_Wire rail = pop_wire(replay);
-    replay.stack.push_back(pipe_build_round_cap(rail, r0, r1, blend));
+    replay.stack.push_back(
+        pipe_cap_tube(rail, pipe_build_tube(rail, r0, r1, blend), r0, r1, 2));
     return kOk;
   });
 }
@@ -1044,7 +1065,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_flat_cap(
   if (blend > 2) return kInvalidArgument;
   return surface_guard(context, [&](RecipeReplay& replay) {
     const TopoDS_Wire rail = pop_wire(replay);
-    replay.stack.push_back(pipe_build_flat_cap(rail, r0, r1, blend));
+    replay.stack.push_back(
+        pipe_cap_tube(rail, pipe_build_tube(rail, r0, r1, blend), r0, r1, 1));
     return kOk;
   });
 }
@@ -1065,6 +1087,52 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_stations(
   });
 }
 
+// A hollow pipe of two finished tubes along rail: both tubes with cap_mode 0, else the exact
+// hollow solid. ro*/ri* are the walls' radii at the rail's ends. by_cut keeps the faces in the
+// order that recipes without stations have always given (the cut of the two capped solids).
+static TopoDS_Shape pipe_thick_of_tubes(const TopoDS_Wire& rail, const TopoDS_Shape& outer_tube,
+                                        const TopoDS_Shape& inner_tube, const double ro0,
+                                        const double ro1, const double ri0, const double ri1,
+                                        const std::uint32_t cap_mode, const bool by_cut) {
+  TopoDS_Compound walls;
+  BRep_Builder builder;
+  builder.MakeCompound(walls);
+  builder.Add(walls, outer_tube);
+  builder.Add(walls, inner_tube);
+  if (cap_mode == 0) {
+    return walls;
+  }
+  gp_Pnt p0, p1;
+  gp_Vec v0, v1;
+  bool closed = false;
+  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
+  if (cap_mode == 2 || closed) {
+    return pipe_boolean(pipe_cap_tube(rail, outer_tube, ro0, ro1, cap_mode),
+                        pipe_cap_tube(rail, inner_tube, ri0, ri1, cap_mode), false);
+  }
+  if (by_cut) {
+    const auto strict_cap = [](const TopoDS_Shape& tube) {
+      return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
+    };
+    try {
+      const TopoDS_Shape outer_solid = strict_cap(outer_tube);
+      const double overshoot = std::max(1e-2, 0.25 * std::max(ro0, ro1));
+      const TopoDS_Shape ext0 =
+          BRepPrimAPI_MakeCylinder(gp_Ax2(p0, gp_Dir(v0.Reversed())), ri0, overshoot).Shape();
+      const TopoDS_Shape ext1 =
+          BRepPrimAPI_MakeCylinder(gp_Ax2(p1, gp_Dir(v1)), ri1, overshoot).Shape();
+      const TopoDS_Shape inner_solid =
+          pipe_boolean(pipe_boolean(strict_cap(inner_tube), ext0, true), ext1, true);
+      return pipe_boolean(outer_solid, inner_solid, false);
+    } catch (const CapRefusal&) {
+      // A freeform rail's tubes are too loose for Cap (see pipe_cap_tube).
+    }
+  }
+  // OURS: the same solid is both walls closed by a flat ring at each end, without a cut.
+  return pipe_sew_ends(walls, pipe_flat_end_face(p0, v0.Reversed(), ro0, ri0),
+                       pipe_flat_end_face(p1, v1, ro1, ri1));
+}
+
 // Exact two-wall hollow pipe along rail. cap_mode: 0 None, 1 Flat, 2 Round.
 extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
     void* const context, const double ro0, const double ro1, const double ri0, const double ri1,
@@ -1072,50 +1140,29 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   if (blend > 2 || cap_mode > 2) return kInvalidArgument;
   return surface_guard(context, [&](RecipeReplay& replay) {
     const TopoDS_Wire rail = pop_wire(replay);
-    if (cap_mode == 0) {
-      const TopoDS_Shape outer_tube = pipe_build_tube(rail, ro0, ro1, blend);
-      const TopoDS_Shape inner_tube = pipe_build_tube(rail, ri0, ri1, blend);
-      TopoDS_Compound comp;
-      BRep_Builder builder;
-      builder.MakeCompound(comp);
-      builder.Add(comp, outer_tube);
-      builder.Add(comp, inner_tube);
-      replay.stack.push_back(comp);
-      return kOk;
-    }
-    if (cap_mode == 2) {
-      const TopoDS_Shape outer_solid = pipe_build_round_cap(rail, ro0, ro1, blend);
-      const TopoDS_Shape inner_solid = pipe_build_round_cap(rail, ri0, ri1, blend);
-      replay.stack.push_back(pipe_boolean(outer_solid, inner_solid, false));
-      return kOk;
-    }
-    const TopoDS_Shape outer_tube = pipe_build_tube(rail, ro0, ro1, blend);
-    const TopoDS_Shape inner_tube = pipe_build_tube(rail, ri0, ri1, blend);
-    gp_Pnt p0, p1;
-    gp_Vec v0, v1;
-    bool closed = false;
-    pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
-    TopoDS_Shape outer_solid;
-    TopoDS_Shape inner_solid;
-    if (closed) {
-      TopoDS_Solid os, is;
-      if (!pipe_solid_from_closed_shell(outer_tube, os) ||
-          !pipe_solid_from_closed_shell(inner_tube, is)) {
-        throw SurfaceRefusal{};
-      }
-      outer_solid = os;
-      inner_solid = is;
-    } else {
-      outer_solid = replay_airtight(outer_tube) ? outer_tube : cap_exact_candidate(outer_tube, 1e-6);
-      inner_solid = replay_airtight(inner_tube) ? inner_tube : cap_exact_candidate(inner_tube, 1e-6);
-      const double overshoot = std::max(1e-2, 0.25 * std::max(ro0, ro1));
-      const TopoDS_Shape ext0 =
-          BRepPrimAPI_MakeCylinder(gp_Ax2(p0, gp_Dir(v0.Reversed())), ri0, overshoot).Shape();
-      const TopoDS_Shape ext1 =
-          BRepPrimAPI_MakeCylinder(gp_Ax2(p1, gp_Dir(v1)), ri1, overshoot).Shape();
-      inner_solid = pipe_boolean(pipe_boolean(inner_solid, ext0, true), ext1, true);
-    }
-    replay.stack.push_back(pipe_boolean(outer_solid, inner_solid, false));
+    replay.stack.push_back(pipe_thick_of_tubes(rail, pipe_build_tube(rail, ro0, ro1, blend),
+                                               pipe_build_tube(rail, ri0, ri1, blend), ro0, ro1,
+                                               ri0, ri1, cap_mode, true));
+    return kOk;
+  });
+}
+
+// Exact two-wall pipe whose walls follow their own radii at the same sorted stations.
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick_stations(
+    void* const context, const double* const params, const double* const outer,
+    const double* const inner, const std::size_t count, const std::uint32_t blend,
+    const std::uint32_t cap_mode) noexcept {
+  if (blend > 2 || cap_mode > 2 || count < 2 || params == nullptr || outer == nullptr ||
+      inner == nullptr) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    const std::size_t last = count - 1;
+    replay.stack.push_back(
+        pipe_thick_of_tubes(rail, pipe_build_tube_stations(rail, params, outer, count, blend),
+                            pipe_build_tube_stations(rail, params, inner, count, blend), outer[0],
+                            outer[last], inner[0], inner[last], cap_mode, false));
     return kOk;
   });
 }

@@ -436,6 +436,7 @@ exact Line;-9,-7,0;-5,-7,0;Line;-9,-9,0;-9,-7,0 >> Sweep2;#Line1;#Line3;#Line4;
 exact Shell;#Box1;0.5,-1.5,3;
 exact Line;0.5,-5,0;0.5,2,0 >> WireCut;#Line3;#Box1;;
 exact +Line1;Pipe;0.5;0.5;
+exact +Circle1;Pipe;FitRail=Yes;Thick=Yes;0.5;0.3;0.5;0.3;
 exact Slab;#Line1;Distance=1;-7,-8,0;2
 exact +Rectangle1;PlanarSrf >> +*;OffsetSrf;1;
 view CrvDeviation;@-7,-9,0;@-5,-7,0;Esc

@@ -274,8 +274,9 @@ pub fn resolve_pipe_plan(
 ///
 /// `OURS:` Stations are parameterized by normalized arc length in `(0, 1)`.
 /// Points within `STATION_DUP_TOL` (`1e-6`) of either rail endpoint (`0` or `1`)
-/// or of another station are explicitly refused as duplicates. `Thick=Yes` with
-/// interior stations is refused by name.
+/// or of another station are explicitly refused as duplicates. `thick` is refused here:
+/// one size per station cannot give both walls, so the caller orders each station's two
+/// sizes with [`normalize_thick_radii`] and passes the outer ones without `thick`.
 pub fn normalize_pipe_stations(
     stations: &[(f64, f64)],
     mode: PipeSizeMode,
