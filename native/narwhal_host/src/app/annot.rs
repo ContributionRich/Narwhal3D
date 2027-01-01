@@ -72,9 +72,12 @@ pub(super) struct Pending {
     /// Paraboloid: the options (Vertex mode, MarkFocus, Solid).
     parab: super::paraboloid::Options,
     /// Boolean2Objects: the two solids, the result shown and DeleteInput.
-    objects: Vec<String>,
-    cycle: usize,
+    pub(super) objects: Vec<String>,
+    pub(super) cycle: usize,
     delete: bool,
+    /// Boolean2Objects: the preview wires of the result shown, for cycle `.0`
+    /// (display only, never document geometry).
+    pub(super) b2_preview: Option<(usize, Vec<Vec<P3>>)>,
     /// Text: the next typed answer is the text height (after the `Height` option).
     height_ask: bool,
     /// ExplodeBlock: GroupOutput (reference help) groups the resulting objects.
@@ -268,6 +271,7 @@ impl App {
             cycle: 0,
             // OURS: DeleteInput=Yes.
             delete: true,
+            b2_preview: None,
             height_ask: false,
             group_output: false,
         });
@@ -391,12 +395,14 @@ impl App {
         let Some(p) = &self.annotating else { return };
         let n = p.points.len();
         if p.kind == Kind::Boolean2Objects {
+            self.b2_refresh_preview();
+            let Some(p) = &self.annotating else { return };
             let yn = if p.delete { "Yes" } else { "No" };
             let t = match p.objects.len() {
                 0 => format!("Select two solids ( DeleteInput={yn} ):"),
                 1 => format!("Select the second solid ( DeleteInput={yn} ):"),
                 _ => format!(
-                    "Click to cycle the result (preview not implemented yet), Enter accepts \
+                    "Click to cycle the result, Enter accepts \
                      ( Result={}  DeleteInput={yn}  Next ):",
                     super::boolean2::RESULTS[p.cycle % super::boolean2::RESULTS.len()]
                 ),
