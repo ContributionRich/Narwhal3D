@@ -103,6 +103,7 @@ fn dashes_in(pan: [f64; 2], zoom: f64) {
     let dashed = OwnerStyle {
         pattern: 1,
         half_width_px: 0.0,
+        ..Default::default()
     };
     let Some((px, ppu)) = picture_at(Some(dashed), vec![vec![10.0, 10.0]], pan, zoom) else {
         return;
@@ -135,6 +136,7 @@ fn a_print_width_draws_wider() {
     let thick = OwnerStyle {
         pattern: 0,
         half_width_px: 4.0,
+        ..Default::default()
     };
     let Some((wide, _)) = picture(Some(thick), vec![]) else {
         return;

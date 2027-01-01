@@ -2,6 +2,14 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **SplitKink:** the pieces keep the original curve's layer, colour, name and user text.
+- **ScaleTextHeight:** now scales each text's model space scale (text and arrowheads are drawn larger) and keeps its text height property, as the reference help describes.
+- **PointGrid:** makes one point cloud object instead of separate points.
+- **OneView:** a bare `OneView` shows its options on the command prompt (Enabled, Angle, UpdateCPlane, ReturnCPlaneToTop, ViewLabel, MaximizePerspective); Enter applies them, Esc changes nothing.
+- **PrintDisplay:** `Color=Print` (the default) draws objects in their print colours while print display is on; `Color=Display` keeps the normal colours.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

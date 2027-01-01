@@ -98,6 +98,66 @@ fn print_display_widens_a_1mm_curve_and_off_restores_it() {
     assert_eq!(style(&a, owner).half_width_px, 0.0);
 }
 
+/// Color=Print (the default) draws an object in its print colour while print display is
+/// on -- its own, or its layer's -- and Color=Display keeps the display colour.
+#[test]
+fn print_display_color_print_draws_the_print_colour() {
+    let (mut a, id, owner) = dashed_line();
+    let auth = a.history.authority.as_mut().unwrap();
+    auth.set_object_print_color(&[id], hd::SOURCE_OBJECT, [200, 10, 20, 255])
+        .unwrap();
+    a.sync();
+    assert_eq!(
+        style(&a, owner).print_color,
+        None,
+        "off: the display colour"
+    );
+    typed(&mut a, "PrintDisplay State=On\n");
+    assert_eq!(
+        style(&a, owner).print_color,
+        Some([200, 10, 20]),
+        "{}",
+        last(&a)
+    );
+    assert!(last(&a).contains("Color=Print"), "{}", last(&a));
+    typed(&mut a, "PrintDisplay Color=Display State=On\n");
+    assert_eq!(style(&a, owner).print_color, None, "{}", last(&a));
+    typed(&mut a, "PrintDisplay Color=Print State=On\n");
+    // By layer: the layer's print colour (unset: the layer colour).
+    let auth = a.history.authority.as_mut().unwrap();
+    auth.set_object_print_color(&[id], hd::SOURCE_LAYER, [0, 0, 0, 255])
+        .unwrap();
+    a.sync();
+    let doc = &a.history.authority.as_ref().unwrap().doc;
+    let l = doc
+        .layer(doc.object(id).unwrap().attributes.layer)
+        .unwrap()
+        .print_color();
+    assert_eq!(style(&a, owner).print_color, Some([l[0], l[1], l[2]]));
+    typed(&mut a, "PrintDisplay Color=Grey\n");
+    assert!(
+        last(&a).contains("Color must be Print or Display"),
+        "{}",
+        last(&a)
+    );
+}
+
+/// The print colour reaches the drawn wire vertices.
+#[test]
+fn print_display_color_reaches_the_wire_vertices() {
+    let (mut a, id, owner) = dashed_line();
+    let auth = a.history.authority.as_mut().unwrap();
+    auth.set_object_print_color(&[id], hd::SOURCE_OBJECT, [255, 0, 0, 255])
+        .unwrap();
+    typed(&mut a, "PrintDisplay State=On\n");
+    let c = crate::render::owner_wire_colors_for_tests(&a.scene, owner);
+    assert!(!c.is_empty());
+    assert!(
+        c.iter().all(|c| c[0] == 1.0 && c[1] == 0.0 && c[2] == 0.0),
+        "{c:?}"
+    );
+}
+
 #[test]
 fn display_toggles_record_no_undo_and_undo_keeps_them() {
     let (mut a, _, owner) = dashed_line();
@@ -135,7 +195,7 @@ fn the_toggles_survive_save_and_reopen() {
     for name in ["t.3dm", "t.narwhal"] {
         let (mut a, ..) = dashed_line();
         typed(&mut a, "LinetypeDisplay State=Off\n");
-        typed(&mut a, "PrintDisplay State=On Thickness=3\n");
+        typed(&mut a, "PrintDisplay State=On Thickness=3 Color=Display\n");
         let path = d.join(name);
         typed(&mut a, &format!("SaveAs {}\n", path.display()));
         let mut b = app();
@@ -143,6 +203,7 @@ fn the_toggles_survive_save_and_reopen() {
         let t = b.history.authority.as_ref().unwrap().doc.display_toggles();
         assert!(!t.linetypes && t.print_widths, "{name}: {t:?} {}", last(&b));
         assert_eq!(t.print_thickness, 3.0, "{name}");
+        assert!(!t.print_colors, "{name}: Color=Display kept");
         let owner = 0;
         assert_eq!(
             style(&b, owner).pattern,

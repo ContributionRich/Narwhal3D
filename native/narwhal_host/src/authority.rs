@@ -1744,7 +1744,7 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
     };
     let n = cross(a.plane[1], a.plane[2]);
     // OURS when the document gives no size: 1 unit.
-    let size = info.map_or(1.0, |i| i.arrow_size);
+    let size = info.map_or(1.0, |i| i.arrow_size * i.model_scale);
     // An open arrowhead at `tip` pointing away from `from`, in the annotation plane,
     // `size` long, 15 degrees each side. OURS: the open shape.
     let arrow = |tip: P3, from: P3| -> Vec<P3> {
@@ -1851,7 +1851,7 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
     // a dimension's centred on its text point along the dimension. OURS: the placement.
     let strokes = match (info, at) {
         (Some(i), Some(q)) if !text.is_empty() && i.text_height > 0.0 => {
-            let h = i.text_height;
+            let h = i.text_height * i.model_scale;
             let mut x = unit(i.plane.x_axis).unwrap_or([1.0, 0.0, 0.0]);
             if a.kind == K::LinearDimension && p.len() >= 4 {
                 if let Some(d) = unit(sub(p[3], p[2])) {

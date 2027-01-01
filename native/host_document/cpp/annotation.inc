@@ -254,6 +254,25 @@ uint8_t* nhd_set_text_height_v1(const uint8_t* bytes, size_t nb, double text_hei
     return r;
 }
 
+// ScaleTextHeight (#1226): the annotation's model space scale (ON_DimStyle DimScale, as
+// an override of its style) becomes `scale` (> 0). Its text height, plane, points and
+// text stay; the drawn size is text height times model space scale.
+uint8_t* nhd_set_model_scale_v1(const uint8_t* bytes, size_t nb, double text_height, double arrow_size, double scale,
+                                size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (!(scale > 0.0) || !std::isfinite(scale)) throw std::runtime_error("a model space scale must be positive");
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        ON_Annotation* a = ON_Annotation::Cast(o.get());
+        if (!a) throw std::runtime_error("only a text, leader or dimension has a model space scale");
+        const ON_UUID sid = a->DimensionStyleId();
+        const ON_DimStyle style = nhd_parent_style(reinterpret_cast<const uint8_t*>(&sid), text_height, arrow_size);
+        a->SetDimScale(&style, scale);
+        r = nhd_give_annotation(*a, size);
+    });
+    return r;
+}
+
 // A hatch of closed, coplanar boundary curves (outer first) kept as exact 2D curves in
 // the hatch plane. plan: u32 count, then [u32 length, curve archive] each.
 uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const uint8_t* pattern16, double rotation,
@@ -407,6 +426,9 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         }
         out.u32(static_cast<uint32_t>(pts.size()));
         for (const ON_3dPoint& p : pts) { out.f64(p.x); out.f64(p.y); out.f64(p.z); }
+        // The model space scale: the annotation's own (an override), else 1 (OURS: the
+        // host's styles carry no DimScale of their own).
+        out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).DimScale() : 1.0);
         r = give(out.b, size);
     });
     return r;

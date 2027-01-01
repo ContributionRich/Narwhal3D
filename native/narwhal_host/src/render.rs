@@ -4015,9 +4015,14 @@ fn aa_wire_vertices_where(
         if !keep(wires.owner[k]) {
             continue;
         }
-        let color = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
-        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
         let st = styles.of(wires.owner[k]);
+        let mut base = owner_color(colors, wires.owner[k]);
+        if let Some(c) = st.print_color {
+            // PrintDisplay Color=Print: the print colour, the display colour's alpha.
+            base = [0, 1, 2, 3].map(|i| c.get(i).map_or(base[3], |&v| f32::from(v) / 255.0));
+        }
+        let color = tinted(base, wires.tint.get(k));
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
         // The arc length from the wire's start (only a dashed wire needs it).
         let arc = if st.pattern > 0 {
             crate::linetype::arc_lengths(&wires.points[a..b])
@@ -4047,6 +4052,18 @@ fn aa_wire_vertices_where(
         }
     }
     v
+}
+
+/// The colours `owner`'s wire vertices are drawn in (wireframe), for tests.
+#[cfg(test)]
+pub(crate) fn owner_wire_colors_for_tests(scene: &crate::Scene, owner: u32) -> Vec<[f32; 4]> {
+    let i = scene.upload_input(Mode::Wireframe);
+    aa_wire_vertices_where(&i.wires, &i.wire_wireframe, i.origin, &i.wire_styles, |o| {
+        o == owner
+    })
+    .into_iter()
+    .map(|v| v.color)
+    .collect()
 }
 
 /// Shaded views: an exact solid's edges at [`SOLID_EDGE_ALPHA`] (curves unchanged).

@@ -293,6 +293,7 @@ pub(super) enum Kind {
     MatchMeshEdge,
     TextObject,
     TiltView,
+    OneView,
     LayerBook,
     ShowEnds,
     MeshPolyline,
@@ -438,6 +439,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TextObject", Kind::TextObject),
     ("TiltView", Kind::TiltView),
+    ("OneView", Kind::OneView),
     ("LayerBook", Kind::LayerBook),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
@@ -663,6 +665,8 @@ pub(super) struct Running {
     offset_mesh: offset_mesh::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
+    /// OneView's options being set (applied on Enter).
+    pub(super) one_view: Option<super::one_view::OneView>,
     /// ShowEnds' curves and what is shown of them.
     show_ends: show_ends::Session,
     /// CenterMark's options.
@@ -1195,6 +1199,7 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
+            Kind::OneView => r.one_view.as_ref().map(|s| s.options()).unwrap_or_default(),
             Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
@@ -1441,6 +1446,10 @@ impl Kind {
             | Kind::Unweld) => mesh_collapse::prompt(k, r.first.is_some()),
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
+            Kind::OneView if r.one_view.is_some_and(|s| s.asking_angle) => {
+                super::one_view::ANGLE_PROMPT
+            }
+            Kind::OneView => super::one_view::PROMPT,
             // OURS prompt (#1546).
             Kind::LayerBook => layer_book::PROMPT,
             // OURS prompts (#1457).
@@ -1713,7 +1722,7 @@ fn prompt(base: &str, options: &[String]) -> String {
 }
 
 /// The visible option `text` names (case-insensitive, a unique prefix), and its value.
-fn match_option(text: &str, options: &[String]) -> Option<(String, Option<String>)> {
+pub(super) fn match_option(text: &str, options: &[String]) -> Option<(String, Option<String>)> {
     let (name, value) = match text.split_once('=') {
         Some((n, v)) => (n.trim(), Some(v.trim().to_string())),
         None => (text.trim(), None),
@@ -1840,6 +1849,7 @@ impl App {
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
+            one_view: (kind == Kind::OneView).then(|| self.one_view_start()),
             mesh_edges: Default::default(),
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
@@ -2389,7 +2399,7 @@ impl App {
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
         }
-        if matches!(r.kind, Kind::TiltView | Kind::LayerBook) {
+        if matches!(r.kind, Kind::TiltView | Kind::LayerBook | Kind::OneView) {
             return quiet();
         }
         if r.kind == Kind::ShowEnds && !r.show_ends.picks() {
@@ -2877,6 +2887,9 @@ impl App {
         }
         if kind == Kind::TiltView {
             return self.tilt_view_input(&text);
+        }
+        if kind == Kind::OneView {
+            return self.one_view_input(&text);
         }
         if kind == Kind::LayerBook {
             return self.layer_book_input(&text);

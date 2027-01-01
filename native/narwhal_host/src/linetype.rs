@@ -26,6 +26,8 @@ pub struct OwnerStyle {
     pub pattern: u16,
     /// Half the line width in pixels (0: the normal width).
     pub half_width_px: f32,
+    /// PrintDisplay Color=Print: the object's print colour replaces its display colour.
+    pub print_color: Option<[u8; 3]>,
 }
 
 /// Per object (draw owner) style, and the dash patterns they name.
