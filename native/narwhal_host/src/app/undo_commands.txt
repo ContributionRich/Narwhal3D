@@ -560,6 +560,7 @@ edit Text;Height=3;6,8,0;src;Esc;+*;SetObjectName;Src;Text;Height=1.5;6,10,0;dst
 edit OrientOnCrv;#Point1;3,3,0;#Line1;-7,-9,0
 edit +Sheet1;PointsFromUV;1;1;
 edit +Sheet1;InterpCrvOnSrf;0.5,10.5,0;2,12,0;
+edit +Sheet1;ShortPath;0.5,10.5,0;2,12,0
 edit Line;1,11,0;2,11,0 >> +*;ExtendCrvOnSrf;Sheet1
 view +MeshBox1;PolygonCount
 view TiltView;Angle;10

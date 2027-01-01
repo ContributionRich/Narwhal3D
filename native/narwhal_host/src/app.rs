@@ -1680,6 +1680,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DraftAnglePoint",
     // InterpCrvOnSrf (#1558): `curves1`, `interp_on_srf`.
     "InterpCrvOnSrf",
+    // ShortPath (#91): `curves1`, `short_path`.
+    "ShortPath",
     // ExtendCrvOnSrf (#1559): `curves1`, `extend_crv_on_srf`.
     "ExtendCrvOnSrf",
     "PolygonCount",
@@ -2358,6 +2360,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // DraftAnglePoint (#1900): `draft_angle_point`.
     "draftanglepoint",
     "interpcrvonsrf",
+    "shortpath",
     "extendcrvonsrf",
     "polygoncount",
     "addngonstomesh",

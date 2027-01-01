@@ -154,6 +154,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **CameraLens:** sets the lens length in mm of the active perspective view; parallel views are refused. Under View > Camera and Viewports (#1825).
 - **EdgeContinuity (native host):** how two faces meet along an edge they share, or along two naked edges beside each other: the largest distance, angle and difference in curvature, measured on the exact surfaces, and the class reached (G0, G1, G2) with the tolerances used. The command line tells them and a marker shows the worst place of each edge, until Enter or Esc. Nothing in the document changes (#1560).
 - **New commands:** SelSubD, SelOpenSubD and SelClosedSubD select all, open or closed SubD objects; WalkAbout walks through the model with the arrow keys in a perspective viewport at a constant eye height.
+- **ShortPath (native host):** the shortest curve on a surface between two points: select a surface, polysurface or solid, then pick the start and the end. The path may cross a seam or a pole; one that would leave the face or cross a hole is refused. Fitted within tolerance, with the length and the largest deviation reported; an exact line on a plane. Under Curve > Derive and Extract (#91).
 
 ## Unreleased
 

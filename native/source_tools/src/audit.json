@@ -786,6 +786,7 @@
       "native/pure_core/src/simplify_crv.rs",
       "native/pure_core/src/apply_crv.rs",
       "native/pure_core/src/fit_to_surface.rs",
+      "native/pure_core/src/short_path.rs",
       "native/pure_core/src/mapped_fit.rs",
       "native/pure_core/src/mesh_edit.rs",
       "native/pure_core/src/mesh_offset.rs",

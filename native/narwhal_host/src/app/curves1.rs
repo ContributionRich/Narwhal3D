@@ -46,6 +46,9 @@ mod draft_angle_point;
 // InterpCrvOnSrf (#1558): a child module, so it shares this module's running-tool state.
 #[path = "interp_on_srf.rs"]
 mod interp_on_srf;
+// ShortPath (#91): the same.
+#[path = "short_path.rs"]
+mod short_path;
 // ExtendCrvOnSrf (#1559): a child module, so it shares this module's running-tool state.
 #[path = "extend_crv_on_srf.rs"]
 mod extend_crv_on_srf;
@@ -410,6 +413,7 @@ pub(super) enum Kind {
     Unweld,
     ExtractRenderMesh,
     InterpCrvOnSrf,
+    ShortPath,
     ExtendCrvOnSrf,
     PolylineOnMesh,
     MeshSplit,
@@ -597,6 +601,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Unweld", Kind::Unweld),
     ("ExtractRenderMesh", Kind::ExtractRenderMesh),
     ("InterpCrvOnSrf", Kind::InterpCrvOnSrf),
+    ("ShortPath", Kind::ShortPath),
     ("ExtendCrvOnSrf", Kind::ExtendCrvOnSrf),
     ("PolylineOnMesh", Kind::PolylineOnMesh),
     ("MeshSplit", Kind::MeshSplit),
@@ -756,6 +761,8 @@ pub(super) struct Running {
     draft_pt: draft_angle_point::Session,
     /// InterpCrvOnSrf's surface and points.
     interp_srf: interp_on_srf::Session,
+    /// ShortPath's faces and start.
+    short_path: short_path::Session,
     /// ExtendCrvOnSrf's option and curves.
     ecos: extend_crv_on_srf::Session,
     /// DevLoft's options, second rail and result.
@@ -1359,6 +1366,7 @@ impl Kind {
             Kind::DraftAnglePoint => r.draft_pt.options(),
             Kind::DevLoft => r.dev_loft.options(),
             Kind::InterpCrvOnSrf => r.interp_srf.options(),
+            Kind::ShortPath => Vec::new(),
             Kind::ExtendCrvOnSrf => r.ecos.options(),
             Kind::MeshTorus => r.mesh_torus.options(),
             Kind::HatchScale => vec![format!(
@@ -1797,6 +1805,7 @@ impl Kind {
             | Kind::PointsFromUV
             | Kind::DraftAnglePoint
             | Kind::InterpCrvOnSrf
+            | Kind::ShortPath
             | Kind::ExtendCrvOnSrf
             | Kind::MeshTorus
             | Kind::HatchScale
@@ -1986,6 +1995,7 @@ impl Kind {
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
             || (self == Kind::DraftAnglePoint && r.first.is_some())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
+            || (self == Kind::ShortPath && !r.short_path.wants_object())
             || (self == Kind::PolylineOnMesh && r.on_mesh.chosen())
             || (self == Kind::PointCloud && r.point_cloud.wants_points())
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
@@ -2137,6 +2147,7 @@ impl App {
             points_uv: Default::default(),
             draft_pt: Default::default(),
             interp_srf: Default::default(),
+            short_path: Default::default(),
             ecos: Default::default(),
             mesh_torus: Default::default(),
             divide_creases: Default::default(),
@@ -2306,6 +2317,10 @@ impl App {
             Kind::InterpCrvOnSrf if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.interp_srf_objects(&ids));
+            }
+            Kind::ShortPath if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.short_path_objects(&ids));
             }
             Kind::ExtendCrvOnSrf if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2625,6 +2640,9 @@ impl App {
             let ask = draft_angle_point::Session::prompt(r.first.is_some());
             return Some(prompt(ask, &r.kind.options(r)));
         }
+        if r.kind == Kind::ShortPath {
+            return Some(r.short_path.prompt().into());
+        }
         if r.kind == Kind::InterpCrvOnSrf {
             return Some(prompt(r.interp_srf.base_prompt(), &r.kind.options(r)));
         }
@@ -2751,6 +2769,9 @@ impl App {
         }
         if r.kind == Kind::DraftAnglePoint {
             return self.draft_pt_click(x, y);
+        }
+        if r.kind == Kind::ShortPath {
+            return self.short_path_click(x, y);
         }
         if r.kind == Kind::InterpCrvOnSrf {
             return self.interp_srf_click(x, y);
@@ -2944,6 +2965,7 @@ impl App {
                 self.draft_pt_solve(id, q)
             }
             Kind::InterpCrvOnSrf => self.interp_srf_point(q),
+            Kind::ShortPath => self.short_path_point(q),
             Kind::MeshTorus => self.mesh_torus_point(q),
             Kind::TextObject => self.text_object_point(q),
             Kind::PolylineOnMesh => self.polyline_on_mesh_point(q),
@@ -3234,6 +3256,7 @@ impl App {
             Kind::PointsFromUV => self.points_uv_objects(&ids),
             Kind::DraftAnglePoint => self.draft_pt_objects(&ids),
             Kind::InterpCrvOnSrf => self.interp_srf_objects(&ids),
+            Kind::ShortPath => self.short_path_objects(&ids),
             Kind::ExtendCrvOnSrf => self.ecos_objects(&ids),
             Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
             Kind::MeshSplit => self.mesh_split_objects(&ids),
