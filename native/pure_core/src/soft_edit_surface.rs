@@ -4,15 +4,20 @@
 //! surface.
 //!
 //! Only control points move: degree, knots and weights stay, so the result is an exact edit,
-//! not a refit. Control point `i` goes by `d * f(s_i / distance) / S`: `d` the move, `f` the
-//! smooth step `1 - 3x^2 + 2x^3`, `s_i` how far along the surface its own place (the
-//! averages of its knots) is from the picked one, and `S = sum R_i f_i` with `R_i` the
+//! not a refit. Control point `i` goes by `d * f(x_i) / S`: `d` the move, `f` the smooth step
+//! `1 - 3x^2 + 2x^3`, `x_i` how far along the surface its own place (the averages of its
+//! knots) is from the picked one, as a part of the falloff distance, and `S = sum R_i f_i` with `R_i` the
 //! surface's rational basis at the picked place, which so lands exactly where it is wanted.
 //!
 //! How far along the surface is the length of the curve on it that is straight in the
 //! parameters: the shortest way on a plane or a cylinder, never shorter than that elsewhere.
 //! On a closed surface the ways over the seam count too, and so do the ways over a pole.
 //! The number only weighs the move, no geometry is made from it.
+//!
+//! U and V have their own falloff distances `U` and `V`. A piece of the way that goes `a`
+//! along U and `b` along V is measured by the distance `1 / sqrt(((a/U)^2 + (b/V)^2) /
+//! (a^2 + b^2))`, which lies between the two: where U and V are square to each other, the
+//! move ends on an ellipse. Equal distances are one distance, whatever the surface.
 
 use crate::nurbs_record::SurfaceRecord;
 use crate::surface_offset::{domain, point_at, surface_is_valid};
@@ -141,26 +146,51 @@ impl<'a> Shape<'a> {
         point_at(self.s, u, v).ok()
     }
 
-    /// The length of the curve on the surface that is straight in the parameters.
-    fn way(&self, from: [f64; 2], to: [f64; 2]) -> Option<f64> {
+    /// The length of the curve on the surface that is straight in the parameters, as a part
+    /// of the falloff distances.
+    fn way(&self, from: [f64; 2], to: [f64; 2], by: [f64; 2]) -> Option<f64> {
         if from == to {
             return Some(0.0);
         }
-        let at = |i: u32| {
+        let place = |i: u32| {
             let t = f64::from(i) / f64::from(CHORDS);
-            self.on([0, 1].map(|d| from[d] + t * (to[d] - from[d])))
+            [0, 1].map(|d| from[d] + t * (to[d] - from[d]))
         };
-        let points: Vec<P3> = (0..=CHORDS).map(at).collect::<Option<_>>()?;
-        let sum = |step: usize| {
-            let k: Vec<P3> = points.iter().step_by(step).copied().collect();
-            k.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>()
+        let points: Vec<P3> = (0..=CHORDS)
+            .map(|i| self.on(place(i)))
+            .collect::<Option<_>>()?;
+        // The distance that measures the chord over the parameters `p` to `q`.
+        let measure = |p: [f64; 2], q: [f64; 2]| {
+            if by[0] == by[1] || p[1] == q[1] {
+                return Some(by[0]);
+            }
+            if p[0] == q[0] {
+                return Some(by[1]);
+            }
+            let middle = [0, 1].map(|d| 0.5 * (p[d] + q[d]));
+            let a = dist(self.on([p[0], middle[1]])?, self.on([q[0], middle[1]])?);
+            let b = dist(self.on([middle[0], p[1]])?, self.on([middle[0], q[1]])?);
+            let (x, y) = (a / by[0], b / by[1]);
+            let part = ((x * x + y * y) / (a * a + b * b)).sqrt();
+            // Where the surface stands still the chord is nothing too.
+            Some(if part > 0.0 { 1.0 / part } else { by[0] })
+        };
+        let sum = |step: u32| {
+            (0..CHORDS / step)
+                .map(|k| {
+                    let (i, j) = (k * step, (k + 1) * step);
+                    let chord = dist(points[i as usize], points[j as usize]);
+                    Some(chord / measure(place(i), place(j))?)
+                })
+                .sum::<Option<f64>>()
         };
         // Chords are too short by the square of their length, but for the next power.
-        Some((4.0 * sum(1) - sum(2)) / 3.0)
+        Some((4.0 * sum(1)? - sum(2)?) / 3.0)
     }
 
-    /// How far along the surface it is from one place to the other.
-    fn far(&self, from: [f64; 2], to: [f64; 2]) -> Option<f64> {
+    /// How far along the surface it is from one place to the other, as a part of the falloff
+    /// distances.
+    fn far(&self, from: [f64; 2], to: [f64; 2], by: [f64; 2]) -> Option<f64> {
         let turns = |d: usize| {
             let period = self.ends[d][1] - self.ends[d][0];
             let over: &[f64] = if self.closed[d] {
@@ -173,30 +203,31 @@ impl<'a> Shape<'a> {
         let mut least = f64::INFINITY;
         for u in turns(0) {
             for v in turns(1) {
-                least = least.min(self.way(from, [u, v])?);
+                least = least.min(self.way(from, [u, v], by)?);
             }
         }
         for d in 0..2 {
             for e in (0..2).filter(|e| self.pole[d][*e]) {
                 let (mut there, mut on) = (from, to);
                 (there[d], on[d]) = (self.ends[d][e], self.ends[d][e]);
-                least = least.min(self.way(from, there)? + self.way(on, to)?);
+                least = least.min(self.way(from, there, by)? + self.way(on, to, by)?);
             }
         }
         Some(least)
     }
 
     /// What every control point takes of the move, before the place is made to arrive.
-    fn parts(&self, at: [f64; 2], distance: f64, hold: bool) -> Option<Vec<f64>> {
+    fn parts(&self, at: [f64; 2], by: [f64; 2], hold: bool) -> Option<Vec<f64>> {
         let [m, n] = self.s.count;
         let from = self.on(at)?;
+        let reach = by[0].max(by[1]);
         let mut far = vec![f64::INFINITY; m * n];
         for i in 0..m {
             for j in 0..n {
                 let to = [self.sites[0][i], self.sites[1][j]];
                 // No way is shorter than the straight one through space.
-                if dist(from, self.on(to)?) < distance {
-                    far[i * n + j] = self.far(at, to)?;
+                if dist(from, self.on(to)?) < reach {
+                    far[i * n + j] = self.far(at, to, by)?;
                 }
             }
         }
@@ -221,7 +252,7 @@ impl<'a> Shape<'a> {
                 }
             }
         }
-        Some(far.iter().map(|s| fade(s / distance)).collect())
+        Some(far.iter().map(|x| fade(*x)).collect())
     }
 
     /// How far the place goes when every control point goes by its part of 1.
@@ -236,21 +267,18 @@ impl<'a> Shape<'a> {
 
 impl SoftEdit {
     /// For the place at the parameters `at` of a surface with homogeneous control points.
+    /// `by`: the falloff distances along U and V.
     /// `hold` keeps the edges where they are; a seam or a pole is no edge.
-    pub fn new(
-        s: &SurfaceRecord,
-        at: [f64; 2],
-        distance: f64,
-        hold: bool,
-    ) -> Result<Self, Refusal> {
+    pub fn new(s: &SurfaceRecord, at: [f64; 2], by: [f64; 2], hold: bool) -> Result<Self, Refusal> {
         /// A place that takes less of the move than this would throw its control points far.
         const LEAST: f64 = 1e-6;
         let shape = Shape::new(s).ok_or(Refusal::Invalid)?;
-        if !(distance.is_finite() && distance > 0.0 && at.iter().all(|x| x.is_finite())) {
+        let good = by.iter().all(|d| d.is_finite() && *d > 0.0);
+        if !(good && at.iter().all(|x| x.is_finite())) {
             return Err(Refusal::Invalid);
         }
         let made = |hold| {
-            let parts = shape.parts(at, distance, hold).ok_or(Refusal::Invalid)?;
+            let parts = shape.parts(at, by, hold).ok_or(Refusal::Invalid)?;
             let sum = shape.sum(at, &parts).ok_or(Refusal::Invalid)?;
             Ok((parts, sum))
         };
@@ -283,7 +311,7 @@ pub fn length(s: &SurfaceRecord) -> Option<f64> {
         let (mut from, mut to) = (middle, middle);
         (from[d], to[d]) = (shape.ends[d][0], shape.ends[d][1]);
         // In halves, so that the ends of a closed one are not one place.
-        Some(shape.way(from, middle)? + shape.way(middle, to)?)
+        Some(shape.way(from, middle, [1.0; 2])? + shape.way(middle, to, [1.0; 2])?)
     };
     Some(along(0)?.max(along(1)?))
 }
@@ -390,7 +418,7 @@ mod tests {
     #[test]
     fn a_flat_square() {
         let s = flat(8);
-        let edit = SoftEdit::new(&s, [5.0, 5.0], 4.0, true).unwrap();
+        let edit = SoftEdit::new(&s, [5.0, 5.0], [4.0; 2], true).unwrap();
         let t = with(&s, edit.moved(&s.cvs, [0.0, 0.0, 2.0]));
         let z = |u: f64, v: f64| point_at(&t, u, v).unwrap()[2];
         assert!((z(5.0, 5.0) - 2.0).abs() < 1e-14);
@@ -415,15 +443,63 @@ mod tests {
         assert_eq!(t.cvs[..4], s.cvs[..4]);
     }
 
+    /// U and V with a falloff each: the move ends on an ellipse on a flat square, and along
+    /// U and along V it is the falloff of that distance alone.
+    #[test]
+    fn u_and_v_fall_off_by_their_own_distances() {
+        let s = flat(9);
+        let middle = [5.0, 5.0];
+        let edit = SoftEdit::new(&s, middle, [4.0, 2.5], false).unwrap();
+        let most = edit.parts[4 * 9 + 4];
+        for (h, f) in s.cvs.chunks(4).zip(&edit.parts) {
+            let (x, y) = ((h[0] - 5.0) / 4.0, (h[1] - 5.0) / 2.5);
+            let want = fade((x * x + y * y).sqrt()) * most;
+            assert!((f - want).abs() < 1e-9, "{h:?} {f} {want}");
+        }
+        let turned = SoftEdit::new(&s, middle, [2.5, 4.0], false).unwrap();
+        for k in 0..81 {
+            assert!((turned.parts[k] - edit.parts[9 * (k % 9) + k / 9]).abs() < 1e-12);
+        }
+        let t = with(&s, edit.moved(&s.cvs, [0.0, 0.0, 2.0]));
+        assert!((point_at(&t, 5.0, 5.0).unwrap()[2] - 2.0).abs() < 1e-14);
+        for bad in [
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [f64::NAN, 1.0],
+            [1.0, f64::INFINITY],
+        ] {
+            let e = SoftEdit::new(&s, middle, bad, false);
+            assert_eq!(e, Err(Refusal::Invalid), "{bad:?}");
+        }
+    }
+
+    /// On a cylinder each is a length along the surface, over the seam too; between them a
+    /// way counts by both, and never more than by the shorter or less than by the longer.
+    #[test]
+    fn the_two_distances_are_lengths_along_the_surface() {
+        let s = pipe(9);
+        let shape = Shape::new(&s).unwrap();
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
+        let by = [2.0, 5.0];
+        near(shape.far([0.5, 1.0], [3.5, 1.0], by).unwrap(), PI / 4.0);
+        near(shape.far([0.5, 1.0], [0.5, 3.0], by).unwrap(), 0.4);
+        let both = shape.far([1.0, 1.0], [2.0, 3.0], by).unwrap();
+        let (x, y) = (PI / 4.0, 0.4);
+        // A rational quarter is not run evenly, so the sum is near the straight one only.
+        assert!((both - (x * x + y * y).sqrt()).abs() < 2e-3, "{both}");
+        let pole = Shape::new(&ball()).unwrap().far([0.0, 1.0], [0.7, 2.0], by);
+        near(pole.unwrap(), PI / 10.0);
+    }
+
     /// Without holding, an edge moves; held, a place on it cannot.
     #[test]
     fn the_edges_and_the_distance() {
         let s = flat(8);
         let edge = [0.0, 5.0];
-        let e = SoftEdit::new(&s, edge, 4.0, false).unwrap();
+        let e = SoftEdit::new(&s, edge, [4.0; 2], false).unwrap();
         let t = with(&s, e.moved(&s.cvs, [1.0, -2.0, 3.0]));
         assert!(dist(point_at(&t, 0.0, 5.0).unwrap(), [1.0, 3.0, 3.0]) < 1e-14);
-        assert_eq!(SoftEdit::new(&s, edge, 4.0, true), Err(Refusal::Held));
+        assert_eq!(SoftEdit::new(&s, edge, [4.0; 2], true), Err(Refusal::Held));
         // Four corners only: none is near, or all are held.
         let k = vec![0.0, 10.0];
         let four = SurfaceRecord {
@@ -437,15 +513,24 @@ mod tests {
                 .collect(),
         };
         let middle = [5.0, 5.0];
-        assert_eq!(SoftEdit::new(&four, middle, 7.0, false), Err(Refusal::Far));
-        assert_eq!(SoftEdit::new(&four, middle, 7.0, true), Err(Refusal::Far));
-        assert_eq!(SoftEdit::new(&four, middle, 9.0, true), Err(Refusal::Held));
         assert_eq!(
-            SoftEdit::new(&four, middle, 9.0, false).unwrap().parts,
+            SoftEdit::new(&four, middle, [7.0; 2], false),
+            Err(Refusal::Far)
+        );
+        assert_eq!(
+            SoftEdit::new(&four, middle, [7.0; 2], true),
+            Err(Refusal::Far)
+        );
+        assert_eq!(
+            SoftEdit::new(&four, middle, [9.0; 2], true),
+            Err(Refusal::Held)
+        );
+        assert_eq!(
+            SoftEdit::new(&four, middle, [9.0; 2], false).unwrap().parts,
             [1.0; 4]
         );
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let e = SoftEdit::new(&s, middle, bad, false);
+            let e = SoftEdit::new(&s, middle, [bad; 2], false);
             assert_eq!(e, Err(Refusal::Invalid), "{bad}");
         }
     }
@@ -459,7 +544,7 @@ mod tests {
         s.cvs = (0..81)
             .flat_map(|k| [f64::from(k / 9) - 1.0, f64::from(k % 9) - 1.0, 0.0, 1.0])
             .collect();
-        let e = SoftEdit::new(&s, [3.0, 3.0], 3.5, true).unwrap();
+        let e = SoftEdit::new(&s, [3.0, 3.0], [3.5; 2], true).unwrap();
         let t = with(&s, e.moved(&s.cvs, [0.0, 0.0, 2.0]));
         assert!(dist(point_at(&t, 3.0, 3.0).unwrap(), [3.0, 3.0, 2.0]) < 1e-14);
         for i in 0..=12 {
@@ -477,12 +562,18 @@ mod tests {
         let shape = Shape::new(&s).unwrap();
         assert_eq!((shape.closed, shape.pole), ([true, false], [[false; 2]; 2]));
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
-        near(shape.far([0.0, 1.0], [2.0, 1.0]).unwrap(), PI);
-        near(shape.far([0.5, 1.0], [3.5, 1.0]).unwrap(), PI / 2.0);
-        near(shape.far([3.5, 1.0], [0.5, 1.0]).unwrap(), PI / 2.0);
+        near(shape.far([0.0, 1.0], [2.0, 1.0], [1.0; 2]).unwrap(), PI);
+        near(
+            shape.far([0.5, 1.0], [3.5, 1.0], [1.0; 2]).unwrap(),
+            PI / 2.0,
+        );
+        near(
+            shape.far([3.5, 1.0], [0.5, 1.0], [1.0; 2]).unwrap(),
+            PI / 2.0,
+        );
         near(length(&s).unwrap(), 2.0 * PI);
         for u in [0.0, 0.2, 3.9, 4.0] {
-            let e = SoftEdit::new(&s, [u, 2.0], 2.0, true).unwrap();
+            let e = SoftEdit::new(&s, [u, 2.0], [2.0; 2], true).unwrap();
             let p = point_at(&s, u, 2.0).unwrap();
             let t = with(&s, e.moved(&s.cvs, [0.5, 0.25, 0.125]));
             let want = [p[0] + 0.5, p[1] + 0.25, p[2] + 0.125];
@@ -520,7 +611,7 @@ mod tests {
             .collect();
         assert_eq!(Shape::new(&s).unwrap().closed, [true, false]);
         for u in [2.0, 2.4, 6.0, 9.9] {
-            let e = SoftEdit::new(&s, [u, 2.0], 3.0, false).unwrap();
+            let e = SoftEdit::new(&s, [u, 2.0], [3.0; 2], false).unwrap();
             assert_eq!(e.parts[..15], e.parts[40..], "{u}");
             let p = point_at(&s, u, 2.0).unwrap();
             let t = with(&s, e.moved(&s.cvs, [0.0, 0.0, 1.0]));
@@ -538,12 +629,12 @@ mod tests {
             ([true, false], [[false; 2], [true; 2]])
         );
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
-        near(shape.far([0.0, 1.0], [2.0, 1.0]).unwrap(), PI);
+        near(shape.far([0.0, 1.0], [2.0, 1.0], [1.0; 2]).unwrap(), PI);
         // At 45 degrees up on either side: over the top, not round.
         let up = 1.5;
-        near(shape.far([0.0, up], [2.0, up]).unwrap(), PI / 2.0);
+        near(shape.far([0.0, up], [2.0, up], [1.0; 2]).unwrap(), PI / 2.0);
         for at in [[0.3, 2.0], [1.7, 1.8]] {
-            let e = SoftEdit::new(&s, at, 1.2, true).unwrap();
+            let e = SoftEdit::new(&s, at, [1.2; 2], true).unwrap();
             let p = point_at(&s, at[0], at[1]).unwrap();
             let t = with(&s, e.moved(&s.cvs, [0.0, 0.0, 0.5]));
             assert!((point_at(&t, at[0], at[1]).unwrap()[2] - p[2] - 0.5).abs() < 1e-14);
@@ -563,11 +654,11 @@ mod tests {
             let (sin, cos) = (0.96, 0.28);
             (h[0], h[1]) = (cos * h[0] - sin * h[1], sin * h[0] + cos * h[1]);
         }
-        let e = SoftEdit::new(&wound, [0.3, 1.4], 3.0, false).unwrap();
+        let e = SoftEdit::new(&wound, [0.3, 1.4], [3.0; 2], false).unwrap();
         let top: Vec<f64> = e.parts.iter().skip(4).step_by(5).copied().collect();
         assert!(top[0] > 0.0 && top.iter().all(|f| *f == top[0]), "{top:?}");
         // From the pole itself all sides are alike.
-        let e = SoftEdit::new(&s, [0.3, 2.0], 2.0, false).unwrap();
+        let e = SoftEdit::new(&s, [0.3, 2.0], [2.0; 2], false).unwrap();
         let ring: Vec<f64> = e.parts.iter().skip(3).step_by(5).copied().collect();
         assert!(ring.iter().all(|f| (f - ring[0]).abs() < 1e-12), "{ring:?}");
         assert!(ring[0] > 0.0);
@@ -578,7 +669,7 @@ mod tests {
         let mut s = flat(5);
         s.cvs[3] = 0.0;
         assert_eq!(
-            SoftEdit::new(&s, [5.0; 2], 4.0, false),
+            SoftEdit::new(&s, [5.0; 2], [4.0; 2], false),
             Err(Refusal::Invalid)
         );
         s.cvs[3] = -1.0;

@@ -1,29 +1,67 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //! SoftEditSrf (#1867): a picked place on an untrimmed surface is moved to a picked point,
-//! and the move fades out smoothly along the surface over `Distance`
-//! (`narwhal_pure_core::soft_edit_surface`). Places are picked and moved until Enter, and the
-//! whole run is ONE Undo step; Esc leaves the surface as it was.
+//! and the move fades out smoothly along the surface, over `U_Distance` along U and
+//! `V_Distance` along V (`narwhal_pure_core::soft_edit_surface`). `FixEdges` keeps the edges
+//! (`FixBoundaries` is taken for it too), and `DirConstraint` keeps the move on the line
+//! through the place along the surface's normal, its U or its V direction there. Places are
+//! picked and moved until Enter, and the whole run is ONE Undo step; Esc leaves the surface
+//! as it was.
 //!
 //! Only control points move, so degree, knots and weights stay, and the picked place lands
-//! exactly on the point.
+//! exactly on the point, or with a `DirConstraint` on the point of the line nearest to it.
 //!
-//! OURS: how the distance along the surface is measured (see there); the first Distance
-//! offered is a quarter of the longer middle line of the surface; `FixBoundaries` is `No` at
-//! first, as `FixEnds` of `SoftEditCrv` is; the preview by isocurves; the wording.
+//! OURS: how the distance along the surface is measured (see there); the first distances
+//! offered are both a quarter of the longer middle line of the surface; `Distance` sets both
+//! at once; `FixEdges` is `No` at first, as `FixEnds` of `SoftEditCrv` is; the place is the
+//! picked one itself, not snapped to the closest edit point yet; the preview by isocurves;
+//! the wording.
 use super::bend::New;
 use super::end_bulge::{srf_point, srf_wires, surface_geometry};
 use super::*;
+use crate::app::dir::surface_derivs;
 use crate::document::{Face, NurbsSurface};
 use narwhal_pure_core::coords_message::py_format_g;
+use narwhal_pure_core::cplane::cross;
 use narwhal_pure_core::nearest::closest_on_nurbs_surface;
 use narwhal_pure_core::nurbs_record::SurfaceRecord;
 use narwhal_pure_core::soft_edit_surface::{length, Refusal, SoftEdit};
+
+/// The line that `DirConstraint` keeps a move on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Along {
+    #[default]
+    Any,
+    Normal,
+    U,
+    V,
+}
+
+const ALONG: [(&str, Along); 4] = [
+    ("None", Along::Any),
+    ("SrfNormal", Along::Normal),
+    ("UTangent", Along::U),
+    ("VTangent", Along::V),
+];
 
 /// A picked place, ready to be moved.
 struct Place {
     at: [f64; 2],
     from: P3,
+    /// The unit direction that DirConstraint leaves.
+    line: Option<P3>,
     edit: SoftEdit,
+}
+
+impl Place {
+    /// Where the place goes for a picked point.
+    fn target(&self, q: P3) -> P3 {
+        let Some(u) = self.line else {
+            return q;
+        };
+        let d = sub(q, self.from);
+        let t: f64 = (0..3).map(|k| d[k] * u[k]).sum();
+        std::array::from_fn(|k| self.from[k] + t * u[k])
+    }
 }
 
 /// The options, the surface after the edits so far and the place in hand.
@@ -31,8 +69,9 @@ struct Place {
 pub(super) struct Session {
     copy: bool,
     hold: bool,
-    /// The typed distance, else `quarter`.
-    distance: Option<f64>,
+    along: Along,
+    /// The typed distances along U and V, else `quarter`.
+    distance: [Option<f64>; 2],
     quarter: f64,
     work: Option<NurbsSurface>,
     edits: usize,
@@ -44,52 +83,117 @@ impl Session {
         self.place.is_none()
     }
 
-    fn distance(&self) -> f64 {
-        self.distance.unwrap_or(self.quarter)
+    fn distances(&self) -> [f64; 2] {
+        self.distance.map(|d| d.unwrap_or(self.quarter))
+    }
+
+    /// The distances as the messages tell them.
+    fn told(&self) -> String {
+        let [u, v] = self.distances();
+        if u == v {
+            return py_format_g(u);
+        }
+        format!("{} in U and {} in V", py_format_g(u), py_format_g(v))
     }
 
     pub(super) fn options(&self) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
+        let [u, v] = self.distances();
+        let along = ALONG.iter().find(|a| a.1 == self.along);
         vec![
-            format!("Distance={}", py_format_g(self.distance())),
-            format!("FixBoundaries={}", yn(self.hold)),
+            format!("U_Distance={}", py_format_g(u)),
+            format!("V_Distance={}", py_format_g(v)),
+            format!("FixEdges={}", yn(self.hold)),
+            format!("DirConstraint={}", along.map_or("", |a| a.0)),
             format!("Copy={}", yn(self.copy)),
         ]
     }
 
+    /// Names that are taken but not offered: the option and its value.
+    pub(super) fn alias(text: &str) -> Option<(&'static str, Option<String>)> {
+        let (name, value) = match text.split_once('=') {
+            Some((n, v)) => (n.trim(), Some(v.trim().to_string())),
+            None => (text.trim(), None),
+        };
+        let known = [("FixBoundaries", "FixEdges"), ("Distance", "Distance")];
+        let found = known.iter().find(|k| k.0.eq_ignore_ascii_case(name))?;
+        Some((found.1, value))
+    }
+
     fn set(&mut self, option: &str, value: Option<String>) -> Result<(), String> {
         match option {
-            "Distance" => {
+            "Distance" | "U_Distance" | "V_Distance" => {
                 let v = value
                     .and_then(|v| v.parse::<f64>().ok())
                     .filter(|v| v.is_finite() && *v > 0.0)
-                    .ok_or("Distance: type a distance above 0, as Distance=2")?;
-                self.distance = Some(v);
+                    .ok_or_else(|| format!("{option}: type a distance above 0, as {option}=2"))?;
+                if option != "V_Distance" {
+                    self.distance[0] = Some(v);
+                }
+                if option != "U_Distance" {
+                    self.distance[1] = Some(v);
+                }
+            }
+            "DirConstraint" => {
+                let now = ALONG.iter().position(|a| a.1 == self.along).unwrap_or(0);
+                let named = |v: String| ALONG.iter().position(|a| a.0.eq_ignore_ascii_case(&v));
+                let next = value.map_or(Some((now + 1) % ALONG.len()), named);
+                let next =
+                    next.ok_or("DirConstraint must be None, SrfNormal, UTangent or VTangent")?;
+                self.along = ALONG[next].1;
             }
             "Copy" => self.copy = yes(value, self.copy).ok_or("Copy must be Yes or No")?,
-            _ => self.hold = yes(value, self.hold).ok_or("FixBoundaries must be Yes or No")?,
+            _ => self.hold = yes(value, self.hold).ok_or("FixEdges must be Yes or No")?,
         }
         Ok(())
+    }
+
+    /// The direction DirConstraint leaves a move at the place.
+    fn line(&self, s: &NurbsSurface, at: [f64; 2]) -> Result<Option<P3>, String> {
+        if self.along == Along::Any {
+            return Ok(None);
+        }
+        let (_, u, v) = surface_derivs(s, at[0], at[1]).ok_or("has invalid data")?;
+        let unit = |d: P3| {
+            let n = dist(d, [0.0; 3]);
+            (n.is_finite() && n > 1e-12).then(|| d.map(|c| c / n))
+        };
+        let (along, what) = match self.along {
+            Along::U => (unit(u), "U direction"),
+            Along::V => (unit(v), "V direction"),
+            _ => {
+                let n = unit(u).zip(unit(v)).and_then(|(u, v)| cross(u, v));
+                (n.and_then(unit), "normal")
+            }
+        };
+        let none = || format!("has no {what} there; use DirConstraint=None or another place");
+        along.map(Some).ok_or_else(none)
     }
 
     /// The place at these parameters, with the options as they are.
     fn take(&self, s: &NurbsSurface, at: [f64; 2]) -> Result<Place, String> {
         let from = srf_point(s, at[0], at[1]).ok_or("has invalid data")?;
-        let edit = SoftEdit::new(&record(s), at, self.distance(), self.hold).map_err(|e| {
-            let distance = py_format_g(self.distance());
+        let edit = SoftEdit::new(&record(s), at, self.distances(), self.hold).map_err(|e| {
+            let distance = self.told();
             match e {
                 Refusal::Invalid => "has invalid data".to_string(),
                 Refusal::Far => format!(
-                    "has no control point within the Distance of {distance} to move there; \
+                    "has no control point within the distance of {distance} to move there; \
                      type a larger one, or rebuild the surface with more points"
                 ),
                 Refusal::Held => format!(
-                    "has only control points of its fixed boundaries within the Distance of \
+                    "has only control points of its fixed edges within the distance of \
                      {distance} there"
                 ),
             }
         })?;
-        Ok(Place { at, from, edit })
+        let line = self.line(s, at)?;
+        Ok(Place {
+            at,
+            from,
+            line,
+            edit,
+        })
     }
 }
 
@@ -214,6 +318,13 @@ impl App {
             .or(snapped.map(|s| s.point))
     }
 
+    /// The line that the cursor is kept on while a place is moved with a DirConstraint.
+    pub(in crate::app) fn soft_edit_srf_axis(&self) -> Option<(P3, P3)> {
+        let r = self.crv_tool.as_ref()?;
+        let place = r.soft_edit_srf.place.as_ref()?;
+        Some((place.from, place.line?))
+    }
+
     /// The place (the nearest one of the surface), then where it goes.
     pub(super) fn soft_edit_srf_point(&mut self, q: P3) -> Changed {
         let Some((id, now)) = self.soft_edit_srf_now() else {
@@ -222,6 +333,7 @@ impl App {
         let still = 1e-3 * self.model_tolerance();
         let s = &mut self.crv_tool.as_mut().expect("running").soft_edit_srf;
         if let Some(place) = s.place.take() {
+            let q = place.target(q);
             // The place was found by a search: it is where it is but for the last digits.
             if dist(q, place.from) <= still {
                 let e = "SoftEditSrf: the point is where the place is; nothing moved";
@@ -232,7 +344,7 @@ impl App {
             let said = format!(
                 "SoftEditSrf: moved by {} with a falloff of {}",
                 py_format_g(dist(q, place.from)),
-                py_format_g(s.distance())
+                s.told()
             );
             return self.curve_tool_say(said, false);
         }
@@ -266,7 +378,9 @@ impl App {
         };
         let s = &self.crv_tool.as_ref().expect("running").soft_edit_srf;
         match (&s.place, cursor) {
-            (Some(place), Some(q)) => srf_wires(&moved(&now, place, q), Some(place.at)),
+            (Some(place), Some(q)) => {
+                srf_wires(&moved(&now, place, place.target(q)), Some(place.at))
+            }
             _ if s.work.is_some() => srf_wires(&now, None),
             _ => Vec::new(),
         }
@@ -363,11 +477,11 @@ mod tests {
         typed(&mut a, &format!("{}\n", id.to_uuid_string()));
         assert_eq!(
             a.prompt(),
-            "Point on surface to move. Press Enter when done ( Distance=2.5  FixBoundaries=No  \
-             Copy=No ):"
+            "Point on surface to move. Press Enter when done ( U_Distance=2.5  V_Distance=2.5  \
+             FixEdges=No  DirConstraint=None  Copy=No ):"
         );
         // The nearest place on the surface is taken.
-        typed(&mut a, "Distance=6\nFixBoundaries=Yes\n5,5,1\n");
+        typed(&mut a, "Distance=6\nFixEdges=Yes\n5,5,1\n");
         assert!(
             a.prompt().starts_with("Point to move to ("),
             "{}",
@@ -397,6 +511,102 @@ mod tests {
         assert_eq!(surface(&a, id), after);
     }
 
+    /// U_Distance and V_Distance each set their own falloff; the old name FixBoundaries
+    /// still holds the edges.
+    #[test]
+    fn u_and_v_have_their_own_distance() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        let id = put(&mut a, plane(0.));
+        run(&mut a, id, "U_Distance=4\nv_distance=2\nFixBoundaries=Yes");
+        assert!(
+            a.prompt()
+                .contains("( U_Distance=4  V_Distance=2  FixEdges=Yes  DirConstraint=None "),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "5,5,0\n5,5,2\n\n");
+        assert!(said(&a).contains("moved by 2 with a falloff of 4 in U and 2 in V"));
+        let after = surface(&a, id);
+        let cv = |i: usize, j: usize| after.cvs[4 * (7 * i + j) + 2];
+        // The sites of rows 2 to 4 are 2.5, 5 and 7.5: 2.5 is within 4, not within 2.
+        assert!(
+            cv(2, 3) > 0.1 && cv(4, 3) > 0.1,
+            "{} {}",
+            cv(2, 3),
+            cv(4, 3)
+        );
+        assert_eq!([cv(3, 2), cv(3, 4)], [0.0; 2]);
+        assert!((z(&after, 5., 5.) - 2.).abs() < 1e-12);
+    }
+
+    /// DirConstraint takes the point of the line through the place that is nearest to the
+    /// picked one; the cursor runs along that line, and the preview shows it.
+    #[test]
+    fn a_direction_keeps_the_move_on_its_line() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        // z = x: U goes up along (1, 0, 1), V along Y, the normal is (-1, 0, 1).
+        let id = put(&mut a, plane(1.));
+        let n = undos(&a);
+        for (mode, want) in [
+            ("None", [7., 6., 9.]),
+            ("SrfNormal", [4., 5., 6.]),
+            ("UTangent", [8., 5., 8.]),
+            ("VTangent", [5., 6., 5.]),
+        ] {
+            run(&mut a, id, &format!("dirconstraint={mode}\n5,5,5\n7,6,9\n"));
+            assert!(a.crv_tool.is_none(), "{mode}: {}", said(&a));
+            let p = srf_point(&surface(&a, id), 5., 5.).unwrap();
+            assert!(dist(p, want) < 1e-9, "{mode}: {p:?}");
+            typed(&mut a, "Undo\n");
+        }
+        assert_eq!(undos(&a), n);
+        // The option changes a place in hand, and goes round without a value.
+        typed(&mut a, "ZE\n");
+        run(&mut a, id, "5,5,5");
+        assert_eq!(a.soft_edit_srf_axis(), None);
+        typed(&mut a, "DirConstraint\n");
+        assert!(
+            a.prompt().contains("DirConstraint=SrfNormal"),
+            "{}",
+            a.prompt()
+        );
+        for flag in ["osnap", "grid_snap"] {
+            if a.hud.flag(flag) {
+                a.hud.toggle(flag);
+            }
+        }
+        let to = [3., 5., 7.];
+        let cam = *a.view_camera(400., 300.).expect("a view");
+        let (x, y) = crate::snap::project(&cam, to).unwrap();
+        let p = a.snapped(x, y).expect("a point").point;
+        assert!(dist(p, to) < 1e-3, "{p:?}");
+        assert_eq!(
+            a.soft_edit_srf_wires(Some([5., 5., 9.])),
+            a.soft_edit_srf_wires(Some(to))
+        );
+        a.curve_tool_click(x, y);
+        typed(&mut a, "\n");
+        let p = srf_point(&surface(&a, id), 5., 5.).unwrap();
+        assert!(dist(p, to) < 1e-3, "{p:?}");
+        // A pick square to the line moves nothing.
+        run(&mut a, id, "DirConstraint=VTangent\n5,0,5\n9,0,1");
+        assert!(said(&a).ends_with("the point is where the place is; nothing moved"));
+        a.key(crate::app::Key::Esc, 0, "");
+        // Where a side is one point there is no direction along it.
+        let Geometry::Brep { mut faces, edges } = plane(0.) else {
+            unreachable!()
+        };
+        for h in faces[0].surface.cvs[..28].chunks_mut(4) {
+            h[1] = 5.0;
+        }
+        let tip = put(&mut a, Geometry::Brep { faces, edges });
+        run(&mut a, tip, "DirConstraint=VTangent\n-1,5,0");
+        let want = "has no V direction there; use DirConstraint=None or another place";
+        assert!(said(&a).ends_with(want), "{}", said(&a));
+    }
+
     /// Two moves on a copy are one Undo step; an option also changes a place in hand.
     #[test]
     fn a_copy_is_moved_twice() {
@@ -420,7 +630,7 @@ mod tests {
         assert_eq!(
             once.cvs[..7 * 4],
             before.cvs[..7 * 4],
-            "a Distance of 9 gets there"
+            "a distance of 9 gets there"
         );
         typed(&mut a, "0,5,0\n0,5,3\n\n");
         let s = said(&a);
@@ -525,8 +735,13 @@ mod tests {
         for (id, input, why) in [
             (
                 id,
-                "Distance=0",
-                "Distance: type a distance above 0, as Distance=2".into(),
+                "U_Distance=0",
+                "U_Distance: type a distance above 0, as U_Distance=2".into(),
+            ),
+            (
+                id,
+                "V_Distance",
+                "V_Distance: type a distance above 0, as V_Distance=2".into(),
             ),
             (
                 id,
@@ -537,13 +752,18 @@ mod tests {
             (
                 id,
                 "FixBoundaries=Maybe",
-                "FixBoundaries must be Yes or No".into(),
+                "FixEdges must be Yes or No".into(),
             ),
             (
                 id,
-                "FixBoundaries=Yes\n0,5,0",
+                "DirConstraint=Maybe",
+                "DirConstraint must be None, SrfNormal, UTangent or VTangent".into(),
+            ),
+            (
+                id,
+                "FixEdges=Yes\n0,5,0",
                 format!(
-                    "'{l}' has only control points of its fixed boundaries within the Distance \
+                    "'{l}' has only control points of its fixed edges within the distance \
                      of 2.5 there"
                 ),
             ),
@@ -551,7 +771,7 @@ mod tests {
                 four,
                 "5,5,5",
                 format!(
-                    "'{m}' has no control point within the Distance of 2.5 to move there; type \
+                    "'{m}' has no control point within the distance of 2.5 to move there; type \
                      a larger one, or rebuild the surface with more points"
                 ),
             ),
@@ -559,7 +779,7 @@ mod tests {
                 four,
                 "Distance=9\n5,5,5\nDistance=2",
                 format!(
-                    "'{m}' has no control point within the Distance of 2 to move there; type a \
+                    "'{m}' has no control point within the distance of 2 to move there; type a \
                      larger one, or rebuild the surface with more points"
                 ),
             ),

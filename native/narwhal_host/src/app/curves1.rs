@@ -3095,6 +3095,11 @@ impl App {
         if let Some((opt, value)) = match_option(&text, &options) {
             return self.curve_tool_option(&opt, value);
         }
+        if kind == Kind::SoftEditSrf && r.first.is_some() {
+            if let Some((opt, value)) = soft_edit_srf::Session::alias(&text) {
+                return self.soft_edit_srf_set(opt, value);
+            }
+        }
         if kind == Kind::ShowEnds && self.show_ends_goes_back(&text) {
             return self.show_ends_input(&text);
         }

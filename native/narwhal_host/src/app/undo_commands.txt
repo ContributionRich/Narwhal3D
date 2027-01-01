@@ -151,7 +151,7 @@ edit SoftEditCrv;#Curve1;-7,1,0;-7,3,0
 edit SoftMove;#Curve1;-7,1,0;-7,3,0
 edit SoftMove;#Sheet1;Radius=3;1.5,11.5,0;1.5,11.5,2
 edit EndBulge;#Curve1;-7,1,0;-7,3,0;
-edit SoftEditSrf;#Sheet1;Distance=3;1.5,11.5,0;1.5,11.5,2;
+edit SoftEditSrf;#Sheet1;U_Distance=3;V_Distance=4;1.5,11.5,0;1.5,11.5,2;
 edit +Curve1;FitCrv;
 edit +Curve1;RebuildCrvNonUniform;
 edit Polyline;0,0,0;1,0,0;2,0,0;2,2,0; >> +Polyline1;SimplifyCrv

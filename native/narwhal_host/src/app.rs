@@ -4607,7 +4607,11 @@ impl App {
         if hit.is_some_and(|h| matches!(h.kind, Some(snap::SnapKind::Osnap(_)))) {
             return hit;
         }
-        if let Some(axis) = self.runner.axis_constraint().or_else(|| self.crv3_axis()) {
+        let axis = self.runner.axis_constraint();
+        if let Some(axis) = axis
+            .or_else(|| self.crv3_axis())
+            .or_else(|| self.soft_edit_srf_axis())
+        {
             let (o, d) = camera.ray(x, y);
             if let Some(mut p) = snap::ray_axis_point(o, d, axis.0, axis.1) {
                 if modes.grid && modes.grid_spacing > 0.0 {

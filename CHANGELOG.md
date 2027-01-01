@@ -4,7 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
-- **SoftEditSrf (native host):** moves a picked place on an untrimmed surface exactly to a point, and the move fades out smoothly along the surface over Distance, with a preview. Repeat until Enter; a run is one Undo step. Degree, knots and weights stay. FixBoundaries=Yes holds the edges, Copy=Yes leaves the original. Trimmed surfaces, polysurfaces and solids are refused by name. Under Transform > Deform (#1867).
+- **SoftEditSrf (native host):** moves a picked place on an untrimmed surface exactly to a point, and the move fades out smoothly along the surface, over U_Distance and V_Distance, with a preview. DirConstraint keeps it on the surface's normal, U or V direction. Repeat until Enter; a run is one Undo step. Degree, knots and weights stay. FixEdges=Yes holds the edges, Copy=Yes leaves the original. Trimmed surfaces, polysurfaces and solids are refused by name. Under Transform > Deform (#1867).
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.
