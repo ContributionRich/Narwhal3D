@@ -1884,15 +1884,15 @@ impl App {
         };
         match stage {
             Stage::Objects | Stage::Solid => {
-                // Patch (Method=XNurbs/Square): a click on a surface edge
-                // picks that edge (the loop's boundary), not the whole
-                // surface; a click elsewhere picks objects as before.
+                // Patch: a click on a surface edge picks that edge (the
+                // loop's boundary), not the whole surface (switching the
+                // method to XNurbs); a click elsewhere picks objects as
+                // before.
                 if stage == Stage::Objects
                     && self
                         .shapec
                         .as_ref()
                         .is_some_and(|r| r.name == "Patch")
-                    && self.shapec_sticky.patch.method >= 1
                 {
                     if let Some(changed) = self.patch_edge_click(x, y) {
                         return changed;

@@ -108,7 +108,8 @@ pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
             )
         } else {
             format!(
-                "Select curves, points, meshes and surfaces to patch {}. Press Enter when done",
+                "Select curves, points, meshes and surfaces to patch (or click surface \
+                 edges around an opening for Method=XNurbs) {}. Press Enter when done",
                 options(s)
             )
         }
@@ -485,6 +486,7 @@ impl App {
             .get(line - 1)
             .copied()?;
         let shown = self.object_display_name(k);
+        let switched = self.shapec_sticky.patch.method == 0;
         let (already, count) = {
             let r = self.shapec.as_mut()?;
             let already = r.edges.contains(&(name.clone(), edge));
@@ -493,6 +495,9 @@ impl App {
             }
             (already, r.edges.len())
         };
+        if switched && !already {
+            self.shapec_sticky.patch.method = 1;
+        }
         if already {
             self.hud.cmd.message(format!(
                 "Patch: that edge of {shown} is already picked ({count} edges)"
@@ -507,9 +512,16 @@ impl App {
         if !self.sel_parts.contains(&part) {
             self.sel_parts.push(part);
         }
-        self.hud.cmd.message(format!(
-            "Patch: edge of {shown} picked ({count} edges)"
-        ));
+        if switched && !already {
+            self.hud.cmd.message(format!(
+                "Patch: edge of {shown} picked ({count} edges) -- Method=XNurbs; \
+                 click the edges around the opening, then Enter"
+            ));
+        } else {
+            self.hud.cmd.message(format!(
+                "Patch: edge of {shown} picked ({count} edges)"
+            ));
+        }
         Some(Changed {
             upload: true,
             ..super::exactcmds::quiet()
