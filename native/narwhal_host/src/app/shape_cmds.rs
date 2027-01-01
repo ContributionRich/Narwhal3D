@@ -62,6 +62,7 @@ pub(super) const NAMES: &[&str] = &[
     "CutPlane",
     "NetworkSrf",
     "Patch",
+    "BlendSrf",
     "CurvatureGraph",
     "ExtractCurvatureGraph",
     "CreateUVCrv",
@@ -775,6 +776,18 @@ impl App {
     pub(super) fn shapec_command(&mut self, word: &str) -> Option<Changed> {
         let name = *NAMES.iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
+        // BlendSrf (Rhino's blend command) runs the Patch flow in XNurbs
+        // mode with its own prompts; a plain Patch run clears the flag.
+        let name = if name == "BlendSrf" {
+            self.shapec_sticky.patch.method = 1;
+            self.shapec_sticky.patch.blend_srf = true;
+            "Patch"
+        } else {
+            if name == "Patch" {
+                self.shapec_sticky.patch.blend_srf = false;
+            }
+            name
+        };
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
@@ -963,6 +976,7 @@ impl App {
             ("Patch", Stage::Objects) => super::patch::prompt(
                 &self.shapec_sticky.patch,
                 r.picked.is_empty() && r.edges.is_empty(),
+                r.edges.len(),
             ),
             // OURS: the prompt wording.
             ("ShowKnots", Stage::Objects) => {
@@ -1525,7 +1539,7 @@ impl App {
                     || (name == "ThicknessAnalysis"
                         && self.draft_angle.thickness
                         && !self.draft_angle.ids.is_empty());
-                if r.picked.is_empty() && !reapply {
+                if r.picked.is_empty() && r.edges.is_empty() && !reapply {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
                 }
                 if name == "DisableClippingPlane" {

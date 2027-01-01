@@ -53,6 +53,11 @@ pub(super) struct Sticky {
     /// i.e. use `continuity`): first/second picked edge.
     pub cont_a: Option<u8>,
     pub cont_b: Option<u8>,
+    /// Bulge (tangent-length) factors for the two-edge blend (None = 1).
+    pub bulge_a: Option<f64>,
+    pub bulge_b: Option<f64>,
+    /// Running as the BlendSrf command (Rhino's prompts/behaviour).
+    pub blend_srf: bool,
 }
 
 impl Default for Sticky {
@@ -71,6 +76,9 @@ impl Default for Sticky {
             continuity: 1,
             cont_a: None,
             cont_b: None,
+            bulge_a: None,
+            bulge_b: None,
+            blend_srf: false,
         }
     }
 }
@@ -87,7 +95,7 @@ fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
          AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
-         Continuity={} ContinuityA={} ContinuityB={} )",
+         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
@@ -102,11 +110,41 @@ fn options(s: &Sticky) -> String {
         ["Plate", "XNurbs", "Square"][s.method as usize],
         ["G0", "G1", "G2"][s.continuity as usize],
         s.cont_a.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
-        s.cont_b.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize])
+        s.cont_b.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
+        s.bulge_a
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into()),
+        s.bulge_b
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into())
     )
 }
 
-pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
+pub(super) fn prompt(s: &Sticky, empty: bool, edges: usize) -> String {
+    if s.blend_srf {
+        let g = |c: u8| ["G0", "G1", "G2"][c as usize];
+        let ba = s
+            .bulge_a
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into());
+        let bb = s
+            .bulge_b
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into());
+        let opts = format!(
+            "( Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} )",
+            g(s.continuity),
+            s.cont_a.map_or("Auto", g),
+            s.cont_b.map_or("Auto", g),
+            ba,
+            bb
+        );
+        return match edges {
+            0 => format!("Select first edge to blend from {opts}"),
+            1 => format!("Select second edge to blend from {opts}"),
+            _ => format!("Press Enter to build the blend {opts}"),
+        };
+    }
     if empty {
         if s.method >= 1 {
             format!(
@@ -116,7 +154,7 @@ pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
             )
         } else {
             format!(
-                "Select curves, points, meshes and surfaces to patch (or click surface \
+                "Select curves, points, point clouds and meshes to fit surface through (or click surface \
                  edges around an opening for Method=XNurbs) {}. Press Enter when done",
                 options(s)
             )
@@ -124,6 +162,10 @@ pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
     } else {
         format!("Press Enter to build the patch {}", options(s))
     }
+}
+
+fn expr_none() -> Option<f64> {
+    None
 }
 
 /// One option word (`Key=Value`, or a bare toggle); `Err` = the message to show.
@@ -180,9 +222,9 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             }
         },
         "continuity" => match v.as_deref() {
-            Some("g0") => s.continuity = 0,
-            Some("g1") => s.continuity = 1,
-            Some("g2") => s.continuity = 2,
+            Some("g0" | "position") => s.continuity = 0,
+            Some("g1" | "tangency") => s.continuity = 1,
+            Some("g2" | "curvature") => s.continuity = 2,
             _ => {
                 return Err(format!(
                     "Patch: {word}: Continuity must be G0, G1 or G2"
@@ -190,9 +232,9 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             }
         },
         "continuitya" => match v.as_deref() {
-            Some("g0") => s.cont_a = Some(0),
-            Some("g1") => s.cont_a = Some(1),
-            Some("g2") => s.cont_a = Some(2),
+            Some("g0" | "position") => s.cont_a = Some(0),
+            Some("g1" | "tangency") => s.cont_a = Some(1),
+            Some("g2" | "curvature") => s.cont_a = Some(2),
             Some("auto") => s.cont_a = None,
             _ => {
                 return Err(format!(
@@ -201,14 +243,50 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             }
         },
         "continuityb" => match v.as_deref() {
-            Some("g0") => s.cont_b = Some(0),
-            Some("g1") => s.cont_b = Some(1),
-            Some("g2") => s.cont_b = Some(2),
+            Some("g0" | "position") => s.cont_b = Some(0),
+            Some("g1" | "tangency") => s.cont_b = Some(1),
+            Some("g2" | "curvature") => s.cont_b = Some(2),
             Some("auto") => s.cont_b = None,
             _ => {
                 return Err(format!(
                     "Patch: {word}: ContinuityB must be G0, G1, G2 or Auto"
                 ))
+            }
+        },
+        "bulge" | "bulgea" | "bulgeb" => {
+            let parsed = match v.as_deref() {
+                Some("auto") => expr_none(),
+                _ => v.as_deref()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|x| *x > 0.0 && x.is_finite())
+                    .map(Some)
+                    .unwrap_or_else(|| {
+                        // refined below by the error arm
+                        Some(f64::NAN)
+                    }),
+            };
+            match parsed {
+                Some(x) if x.is_finite() && x > 0.0 => {
+                    if k == "bulge" || k == "bulgea" {
+                        s.bulge_a = Some(x);
+                    }
+                    if k == "bulge" || k == "bulgeb" {
+                        s.bulge_b = Some(x);
+                    }
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "Patch: {word}: Bulge must be a number greater than 0 (or Auto)"
+                    ))
+                }
+                None => {
+                    if k == "bulge" || k == "bulgea" {
+                        s.bulge_a = None;
+                    }
+                    if k == "bulge" || k == "bulgeb" {
+                        s.bulge_b = None;
+                    }
+                }
             }
         },
         "startingsurfacepull" => {
@@ -736,6 +814,12 @@ impl App {
             if let Some(cb) = s.cont_b {
                 input["continuity_b"] = json!(["G0", "G1", "G2"][cb as usize]);
             }
+            if let Some(ba) = s.bulge_a {
+                input["bulge_a"] = json!(ba);
+            }
+            if let Some(bb) = s.bulge_b {
+                input["bulge_b"] = json!(bb);
+            }
             let target = names
                 .first()
                 .cloned()
@@ -815,9 +899,9 @@ mod tests {
         assert_eq!((s.u, s.v, s.tangency, s.trim), (4, 7, true, false));
         assert_eq!((s.stiffness, s.delete), (250.0, true));
         assert!(
-            prompt(&s, false).contains("Stiffness=250 "),
+            prompt(&s, false, 0).contains("Stiffness=250 "),
             "{}",
-            prompt(&s, false)
+            prompt(&s, false, 0)
         );
         assert!(option("Stiffness=0.5", &mut s)
             .unwrap_err()
@@ -833,16 +917,16 @@ mod tests {
     #[test]
     fn spacing_preserve_and_pull_options() {
         let mut s = Sticky::default();
-        assert!(prompt(&s, true).contains("SamplePointSpacing=Auto "));
+        assert!(prompt(&s, true, 0).contains("SamplePointSpacing=Auto "));
         option("SamplePointSpacing=0.5", &mut s).unwrap();
         assert_eq!(s.spacing, Some(0.5));
-        assert!(prompt(&s, false).contains("SamplePointSpacing=0.5 "));
+        assert!(prompt(&s, false, 0).contains("SamplePointSpacing=0.5 "));
         assert!(option("SamplePointSpacing=0", &mut s).is_err());
         assert_eq!(s.spacing, Some(0.5));
         option("SamplePointSpacing=Auto", &mut s).unwrap();
         assert_eq!(s.spacing, None);
         option("PreserveEdges", &mut s).unwrap();
-        assert!(s.preserve && prompt(&s, false).contains("PreserveEdges=Yes "));
+        assert!(s.preserve && prompt(&s, false, 0).contains("PreserveEdges=Yes "));
         let e = option("StartingSurfacePull=5", &mut s).unwrap_err();
         assert!(
             e.contains("StartingSurfacePull is not implemented yet"),
@@ -969,22 +1053,30 @@ mod tests {
         let mut s = Sticky::default();
         option("Method=XNurbs", &mut s).unwrap();
         assert_eq!(s.method, 1);
-        assert!(prompt(&s, true).contains("Method=XNurbs "));
+        assert!(prompt(&s, true, 0).contains("Method=XNurbs "));
         option("Method=Square", &mut s).unwrap();
         assert_eq!(s.method, 2);
-        assert!(prompt(&s, true).contains("Method=Square "));
-        assert!(prompt(&s, true).contains("Continuity=G1 "));
+        assert!(prompt(&s, true, 0).contains("Method=Square "));
+        assert!(prompt(&s, true, 0).contains("Continuity=G1 "));
         option("Continuity=G2", &mut s).unwrap();
         assert_eq!(s.continuity, 2);
         option("ContinuityA=G0", &mut s).unwrap();
         option("ContinuityB=G2", &mut s).unwrap();
         assert_eq!((s.cont_a, s.cont_b), (Some(0), Some(2)));
-        assert!(prompt(&s, true).contains("ContinuityA=G0 "));
-        assert!(prompt(&s, true).contains("ContinuityB=G2 "));
+        assert!(prompt(&s, true, 0).contains("ContinuityA=G0 "));
+        assert!(prompt(&s, true, 0).contains("ContinuityB=G2 "));
         option("ContinuityA=Auto", &mut s).unwrap();
         assert_eq!(s.cont_a, None);
+        option("BulgeA=1.5", &mut s).unwrap();
+        assert_eq!(s.bulge_a, Some(1.5));
+        assert!(option("BulgeA=0", &mut s).is_err());
+        assert_eq!(s.bulge_a, Some(1.5), "a refusal changes nothing");
+        option("Bulge=2", &mut s).unwrap();
+        assert_eq!((s.bulge_a, s.bulge_b), (Some(2.0), Some(2.0)));
+        option("Continuity=Tangency", &mut s).unwrap();
+        assert_eq!(s.continuity, 1);
         assert!(option("Continuity=G9", &mut s).is_err());
-        assert_eq!(s.continuity, 2, "a refusal changes nothing");
+        assert_eq!(s.continuity, 1, "a refusal changes nothing");
         option("Method=Plate", &mut s).unwrap();
         assert_eq!(s.method, 0);
     }
@@ -1112,6 +1204,47 @@ mod tests {
         );
         assert_eq!(a.scene.doc.objects.len(), 3);
         typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// BlendSrf (Rhino's blend command) with two preselected box edges:
+    /// first/second-edge prompts, then one lofted surface on Enter.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn blend_srf_prompts_and_builds() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let long_x = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9);
+            if top && long_x && seeded < 2 {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 2, "two top edges seeded");
+        typed(&mut a, "BlendSrf\n");
+        assert!(
+            a.prompt().starts_with("Press Enter to build the blend"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "Continuity=Curvature\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch (XNURBS): 1 surface created")),
+            "{t:?}"
+        );
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
 

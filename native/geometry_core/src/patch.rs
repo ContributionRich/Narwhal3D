@@ -187,6 +187,19 @@ extern "C" {
 }
 
 
+
+/// Parse an optional positive bulge factor ("bulge_a"/"bulge_b").
+fn parse_bulge(input: &serde_json::Map<String, Value>, key: &str) -> Result<Option<f64>, Refusal> {
+    match input.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| *x > 0.0 && x.is_finite())
+            .map(Some)
+            .ok_or_else(|| refuse(format!("the patch '{key}' must be a number greater than 0"))),
+    }
+}
+
 /// Parse the `edges` list: picked surface edges as {"surface": <recipe>,
 /// "edge": <index>} (the host's exact edge ids, TopExp::MapShapes order).
 fn parse_edge_specs(
@@ -498,6 +511,8 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     };
     let continuity_a = cont_override("continuity_a")?;
     let continuity_b = cont_override("continuity_b")?;
+    let bulge_a = parse_bulge(input, "bulge_a")?.unwrap_or(1.0);
+    let bulge_b = parse_bulge(input, "bulge_b")?.unwrap_or(1.0);
     let mut guides: Vec<Vec<Xyz>> = Vec::new();
     for g in list("guides")? {
         let arr = g
@@ -558,11 +573,13 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                     }
                 }
             };
-            let sol2 = patch_core::square::blend_loft(
+            let sol2 = patch_core::square::blend_loft_bulge(
                 &only[0],
                 &only[1],
                 ord(has_a, continuity_a),
                 ord(has_b, continuity_b),
+                bulge_a,
+                bulge_b,
             )
             .map_err(|e| refuse(format!("the XNURBS patch failed: {e}")))?;
             return finish_untrimmed(
@@ -817,6 +834,8 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     };
     let continuity_a = cont_override_sq("continuity_a")?;
     let continuity_b = cont_override_sq("continuity_b")?;
+    let bulge_a = parse_bulge(input, "bulge_a")?.unwrap_or(1.0);
+    let bulge_b = parse_bulge(input, "bulge_b")?.unwrap_or(1.0);
     let degree_u = opt_int("degree_u", 1, 7)?;
     let degree_v = opt_int("degree_v", 1, 7)?;
     let spans_u = opt_int("spans_u", 0, 20)?.unwrap_or(0);
@@ -853,11 +872,13 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                     }
                 }
             };
-            let sol2 = patch_core::square::blend_loft(
+            let sol2 = patch_core::square::blend_loft_bulge(
                 &only[0],
                 &only[1],
                 ord(sampled_sides[0].1, continuity_a),
                 ord(sampled_sides[1].1, continuity_b),
+                bulge_a,
+                bulge_b,
             )
             .map_err(|e| refuse(format!("the Square patch failed: {e}")))?;
             let poles: Vec<f64> = sol2

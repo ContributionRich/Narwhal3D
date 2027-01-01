@@ -1639,17 +1639,126 @@ pub fn loft_sections(sides: &[Side]) -> SquareResult<LoftSolution> {
     })
 }
 
+/// Duration between the rails (Rhino BlendSrf): at each end, fit circles
+/// to the neighbours' cross-sections (tangent = cross direction, curvature
+/// vector `K*N`), intersect them in the end's profile plane, and sum the
+/// arc lengths from the rails to the intersection. Averaged over the two
+/// ends; `None` when no usable intersection exists (caller falls back to
+/// the straight rail distance).
+#[allow(clippy::too_many_arguments)]
+fn blend_duration(
+    pa: &[Vec3],
+    na: &[Vec3],
+    ba: &[Vec3],
+    ka: &[f64],
+    pb: &[Vec3],
+    nb: &[Vec3],
+    bb: &[Vec3],
+    kb: &[f64],
+) -> Option<f64> {
+    let m = pa.len();
+    if m < 2 || pb.len() != m {
+        return None;
+    }
+    let mut estimates: Vec<f64> = Vec::new();
+    for &(ia, ib) in &[(0usize, 0usize), (m - 1, m - 1)] {
+        let (a, b) = (pa[ia], pb[ib]);
+        let chord_vec = b - a;
+        let chord_len = chord_vec.norm();
+        if !(chord_len > 0.0) || na.is_empty() || nb.is_empty() {
+            continue;
+        }
+        let e1 = chord_vec / chord_len;
+        let ba_v = ba[ia];
+        let perp = ba_v - e1 * ba_v.dot(e1);
+        let pn = perp.norm();
+        if pn < 1e-12 {
+            continue;
+        }
+        let e2 = perp / pn;
+        let to2 = |p: Vec3| -> [f64; 2] {
+            let d = p - a;
+            [d.dot(e1), d.dot(e2)]
+        };
+        let proj2 = |v: Vec3| -> [f64; 2] { [v.dot(e1), v.dot(e2)] };
+        let a2 = [0.0, 0.0];
+        let b2 = to2(b);
+        let na2 = proj2(na[ia]);
+        let nb2 = proj2(nb[ib]);
+        let dda = [ka[ia] * na2[0], ka[ia] * na2[1]];
+        let ddb = [kb[ib] * nb2[0], kb[ib] * nb2[1]];
+        let ka2 = dda[0].hypot(dda[1]);
+        let kb2 = ddb[0].hypot(ddb[1]);
+        if ka2 < 1e-300 || kb2 < 1e-300 {
+            continue;
+        }
+        let ca = [a2[0] + dda[0] / (ka2 * ka2), a2[1] + dda[1] / (ka2 * ka2)];
+        let cb = [b2[0] + ddb[0] / (kb2 * kb2), b2[1] + ddb[1] / (kb2 * kb2)];
+        let ra = 1.0 / ka2;
+        let rb = 1.0 / kb2;
+        let dv = [cb[0] - ca[0], cb[1] - ca[1]];
+        let d = dv[0].hypot(dv[1]);
+        if d < 1e-300 || d > ra + rb || d < (ra - rb).abs() {
+            continue;
+        }
+        let along = (ra * ra - rb * rb + d * d) / (2.0 * d);
+        let h = (ra * ra - along * along).max(0.0).sqrt();
+        let (ux, uy) = (dv[0] / d, dv[1] / d);
+        let base = [ca[0] + along * ux, ca[1] + along * uy];
+        let mut best: Option<(f64, [f64; 2])> = None;
+        for sgn in [1.0f64, -1.0] {
+            let cand = [base[0] + sgn * h * (-uy), base[1] + sgn * h * ux];
+            let cost = ((cand[0] - a2[0]).powi(2) + (cand[1] - a2[1]).powi(2)).sqrt()
+                + ((cand[0] - b2[0]).powi(2) + (cand[1] - b2[1]).powi(2)).sqrt();
+            if best.as_ref().is_none_or(|(bc, _)| cost < *bc) {
+                best = Some((cost, cand));
+            }
+        }
+        let (_, inter) = best.unwrap();
+        let ang = |c: [f64; 2], p: [f64; 2], q: [f64; 2]| -> f64 {
+            let (vx, vy) = (p[0] - c[0], p[1] - c[1]);
+            let (wx, wy) = (q[0] - c[0], q[1] - c[1]);
+            let lv = vx.hypot(vy).max(1e-300);
+            let lw = wx.hypot(wy).max(1e-300);
+            ((vx / lv) * (wx / lw) + (vy / lv) * (wy / lw)).clamp(-1.0, 1.0).acos()
+        };
+        estimates.push(ra * ang(ca, a2, inter) + rb * ang(cb, b2, inter));
+    }
+    if estimates.is_empty() {
+        None
+    } else {
+        Some(estimates.iter().sum::<f64>() / estimates.len() as f64)
+    }
+}
+
 /// Blend loft between two sides (upstream Loft's two-edge case,
 /// `geom.blend_loft`): CV rows stacked across — boundary, tangent row at
-/// `scale/n_deg` along the neighbour's cross direction, curvature row from
+/// `lam/n_deg` along the neighbour's cross direction, curvature row from
 /// the neighbour's normal curvature — single span across (degree
 /// `1 + ka + kb`), fitted along the edges. `cont_a`/`cont_b` are 0 (G0),
 /// 1 (G1) or 2 (G2) per side (ignored without a neighbour surface).
+/// The tangent length `lam` per side is `bulge * duration`, where the
+/// duration is the arc length from one rail to the other along the two
+/// neighbours' cross-section circles through their intersection (Rhino's
+/// BlendSrf construction, whose default bulge is 1); when the circles do
+/// not intersect it falls back to the straight rail distance.
 pub fn blend_loft(
     a_in: &Side,
     b_in: &Side,
     cont_a: usize,
     cont_b: usize,
+) -> SquareResult<LoftSolution> {
+    blend_loft_bulge(a_in, b_in, cont_a, cont_b, 1.0, 1.0)
+}
+
+/// `blend_loft` with per-side bulge (tangent-length) factors.
+pub fn blend_loft_bulge(
+    a_in: &Side,
+    b_in: &Side,
+    cont_a: usize,
+    cont_b: usize,
+    bulge_a: f64,
+    bulge_b: f64,
 ) -> SquareResult<LoftSolution> {
     // Resample both sides to a common count by arc length, aligned.
     let m = a_in.points.len().max(b_in.points.len()).clamp(9, 97);
@@ -1725,19 +1834,28 @@ pub fn blend_loft(
     let ka = if a_in.has_surface() { cont_a.min(2) } else { 0 };
     let kb = if b_in.has_surface() { cont_b.min(2) } else { 0 };
     let n_deg = 1 + ka + kb;
-    let scale: f64 = pa
+    // Tangent length per side: bulge * duration (Rhino's BlendSrf
+    // "duration" — the arc length between the rails along the neighbours'
+    // cross-section circles through their intersection; see
+    // blend_duration). Falls back to the mean rail distance.
+    let chord: f64 = pa
         .iter()
         .zip(&pb)
         .map(|(x, y)| x.distance(*y))
         .sum::<f64>()
         / m as f64;
-    let scale = scale.max(1e-300);
+    let duration = blend_duration(&pa, &na, &ba, &ka_curv, &pb, &nb, &bb, &kb_curv)
+        .unwrap_or(chord)
+        .max(1e-300);
+    let lam_a = bulge_a * duration;
+    let lam_b = bulge_b * duration;
 
     let side_rows = |pts: &[Vec3],
                      normals: &[Vec3],
                      cross: &[Vec3],
                      curv: &[f64],
-                     k: usize|
+                     k: usize,
+                     lam: f64|
      -> Vec<Vec<Vec3>> {
         let mut rows: Vec<Vec<Vec3>> = vec![pts.to_vec()];
         if k == 0 {
@@ -1747,18 +1865,18 @@ pub fn blend_loft(
         let p1: Vec<Vec3> = pts
             .iter()
             .zip(&th)
-            .map(|(p, t)| *p + *t * (scale / n_deg as f64))
+            .map(|(p, t)| *p + *t * (lam / n_deg as f64))
             .collect();
         rows.push(p1.clone());
         if k >= 2 {
-            // S''(0) = scale^2 * (K * N) (normal part; arc-length cross curve).
+            // S''(0) = lam^2 * (K * N) (normal part; arc-length cross curve).
             let p2: Vec<Vec3> = pts
                 .iter()
                 .zip(&p1)
                 .zip(normals)
                 .zip(curv)
                 .map(|(((p, p1), nn), kv)| {
-                    let s2 = *nn * (kv * scale * scale);
+                    let s2 = *nn * (kv * lam * lam);
                     *p1 * 2.0 - *p + (s2 / (n_deg as f64 * (n_deg - 1) as f64))
                 })
                 .collect();
@@ -1766,8 +1884,8 @@ pub fn blend_loft(
         }
         rows
     };
-    let rows_a = side_rows(&pa, &na, &ba, &ka_curv, ka);
-    let mut rows_b = side_rows(&pb, &nb, &bb, &kb_curv, kb);
+    let rows_a = side_rows(&pa, &na, &ba, &ka_curv, ka, lam_a);
+    let mut rows_b = side_rows(&pb, &nb, &bb, &kb_curv, kb, lam_b);
     rows_b.reverse();
     let rows: Vec<Vec<Vec3>> = rows_a.into_iter().chain(rows_b).collect();
     debug_assert_eq!(rows.len(), n_deg + 1);
