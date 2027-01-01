@@ -312,6 +312,7 @@ impl App {
                     minutes,
                     keep,
                     gizmo,
+                    gizmo_all_panes,
                     compact,
                     labels,
                 },
@@ -319,6 +320,7 @@ impl App {
                 let m = self.apply_options(minutes, keep);
                 self.hud.cmd.message(m);
                 self.set_view_gizmo(gizmo);
+                self.set_view_gizmo_all_panes(gizmo_all_panes);
                 self.set_layout_preset(compact, labels);
                 redraw()
             }

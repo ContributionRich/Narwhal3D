@@ -78,6 +78,8 @@ pub enum Outcome {
         minutes: i64,
         keep: i64,
         gizmo: bool,
+        /// OURS (#1617): also show the axis gizmo in parallel panes (opt-in).
+        gizmo_all_panes: bool,
         /// The compact layout preset (#1815).
         compact: bool,
         /// Category names under the toolbar icons (#1815).

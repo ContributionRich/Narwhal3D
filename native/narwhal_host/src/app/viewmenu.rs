@@ -28,6 +28,12 @@ pub(super) enum Row {
     Command(&'static str, &'static str),
     /// The "Pan, Zoom, and Rotate" popup (its rows: [`SUB_ROWS`]).
     PanZoomRotate,
+    /// The "Set View" popup (its rows: [`SET_VIEW_ROWS`]): the standard world
+    /// views, so a pane can be turned from Top to Perspective (or back) here.
+    SetView,
+    /// One row of the Set View popup: a standard world view by name, run as
+    /// `SetView World <name>` on the menu's pane (`set_pane_world_view`).
+    SetWorldView(&'static str),
     /// Close the pane: greyed as in today's menu (typed CloseViewport closes it).
     Close,
     /// A row today's app also lists greyed: reports "not implemented yet" by name.
@@ -64,7 +70,7 @@ pub(super) const ROWS: &[Row] = &[
     Row::Separator,
     Row::PanZoomRotate,
     Row::Separator,
-    Row::Todo("Set View"),
+    Row::SetView,
     Row::Command("Set CPlane", "CPlane"),
     Row::Todo("Set Camera"),
     Row::Separator,
@@ -89,6 +95,26 @@ pub(super) const TAIL: &[Row] = &[
 
 /// MEASURED viewport_menu_data.py: "Pan, Zoom, and Rotate" holds one row.
 pub(super) const SUB_ROWS: &[Row] = &[Row::Command("Zoom", "Zoom")];
+
+/// The Set View popup's standard world views, in the order the `SetView World`
+/// prompt offers them (MEASURED `viewport_cmds`: "Top Bottom Left Right Front
+/// Back Perspective"). Picking one is `SetView World <name>` on this pane.
+pub(super) const SET_VIEW_ROWS: &[Row] = &[
+    Row::SetWorldView("Top"),
+    Row::SetWorldView("Bottom"),
+    Row::SetWorldView("Left"),
+    Row::SetWorldView("Right"),
+    Row::SetWorldView("Front"),
+    Row::SetWorldView("Back"),
+    Row::SetWorldView("Perspective"),
+];
+
+/// Which title-menu submenu is open, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sub {
+    PanZoomRotate,
+    SetView,
+}
 
 /// Every top-level row, in order.
 pub(super) fn all_rows() -> Vec<Row> {
@@ -119,10 +145,41 @@ pub(crate) fn title_menu_anchor(chip: Option<[f64; 4]>, at: [f64; 2], s: f64) ->
 impl App {
     /// The rows of the open title menu (the submenu while it is open).
     fn view_menu_list(&self) -> Vec<Row> {
-        if self.view_menu_sub {
-            SUB_ROWS.to_vec()
-        } else {
-            all_rows()
+        match self.view_menu_sub {
+            Some(Sub::PanZoomRotate) => SUB_ROWS.to_vec(),
+            Some(Sub::SetView) => SET_VIEW_ROWS.to_vec(),
+            None => all_rows(),
+        }
+    }
+
+    /// Opens a title-menu submenu beside its row (OURS: to the right,
+    /// top-aligned), like the Pan, Zoom, and Rotate popup always did.
+    fn view_submenu_open(
+        &mut self,
+        k: usize,
+        row: usize,
+        at: [f64; 2],
+        rows: &[Row],
+        sub: Sub,
+    ) -> Changed {
+        let all = self.view_menu_rows(k, &all_rows());
+        let r = crate::ui::choose_rows(at, &all, self.hud.chrome_state.scale)[row];
+        self.view_menu_sub = Some(sub);
+        let labels = self.view_menu_rows(k, rows);
+        let at = crate::ui::choose_fit(
+            [r[0] + r[2], r[1]],
+            &labels,
+            self.width,
+            self.height,
+            self.hud.chrome_state.scale,
+        );
+        self.hud.choose_popup = Some((at, labels));
+        self.hud.choose_menu = None;
+        self.view_menu = Some(k);
+        self.sync();
+        Changed {
+            redraw: true,
+            ..Default::default()
         }
     }
 
@@ -148,6 +205,8 @@ impl App {
                 Row::Display(n) => lab(v.mode.name() == n, crate::render::parse_mode(n).is_ok(), n),
                 Row::Command(l, c) => lab(false, runs(c), l),
                 Row::PanZoomRotate => lab(false, true, "Pan, Zoom, and Rotate  >"),
+                Row::SetView => lab(false, true, "Set View  >"),
+                Row::SetWorldView(n) => lab(v.camera.label() == n, true, n),
                 // MEASURED today's caption menu greys Close Viewport; the typed
                 // CloseViewport command still closes the pane.
                 Row::Close => lab(false, false, "Close Viewport"),
@@ -245,7 +304,7 @@ impl App {
         self.scene.active = k;
         self.sync_cplane();
         self.sync();
-        self.view_menu_sub = false;
+        self.view_menu_sub = None;
         let rows = self.view_menu_rows(k, &all_rows());
         let at = crate::ui::choose_fit(
             title_menu_anchor(
@@ -272,7 +331,7 @@ impl App {
     pub(super) fn view_menu_pick(&mut self, k: usize, row: usize, at: [f64; 2]) -> Changed {
         self.scene.active = k;
         let rows = self.view_menu_list();
-        self.view_menu_sub = false;
+        self.view_menu_sub = None;
         let line = match rows.get(row).copied() {
             Some(Row::Display(n)) => {
                 match crate::render::parse_mode(n) {
@@ -285,26 +344,20 @@ impl App {
             // Greyed as in today's menu: picking it closes nothing (typed CloseViewport does).
             Some(Row::Close) => None,
             Some(Row::PanZoomRotate) => {
-                // The submenu opens beside its row (OURS: to the right, top-aligned).
-                let all = self.view_menu_rows(k, &all_rows());
-                let r = crate::ui::choose_rows(at, &all, self.hud.chrome_state.scale)[row];
-                self.view_menu_sub = true;
-                let sub = self.view_menu_rows(k, SUB_ROWS);
-                let at = crate::ui::choose_fit(
-                    [r[0] + r[2], r[1]],
-                    &sub,
-                    self.width,
-                    self.height,
-                    self.hud.chrome_state.scale,
-                );
-                self.hud.choose_popup = Some((at, sub));
-                self.hud.choose_menu = None;
-                self.view_menu = Some(k);
-                self.sync();
-                return Changed {
-                    redraw: true,
-                    ..Default::default()
-                };
+                return self.view_submenu_open(k, row, at, SUB_ROWS, Sub::PanZoomRotate);
+            }
+            Some(Row::SetView) => {
+                return self.view_submenu_open(k, row, at, SET_VIEW_ROWS, Sub::SetView);
+            }
+            Some(Row::SetWorldView(n)) => {
+                // `SetView World <n>` on this pane only (the menu made it active):
+                // direction and projection from the named view, target and CPlane
+                // origin kept, one UndoView step like every view change; a locked
+                // pane refuses by name (`view_locked` posts the message).
+                if !self.view_locked(k) {
+                    self.set_pane_world_view(k, n);
+                }
+                None
             }
             Some(Row::Command(label, cmd)) => {
                 if !runs(cmd) {
@@ -355,6 +408,8 @@ mod tests {
         let (_, rows) = a.hud.choose_popup.clone().expect("the title menu");
         let list = if rows.len() == SUB_ROWS.len() {
             SUB_ROWS.to_vec()
+        } else if rows.len() == SET_VIEW_ROWS.len() {
+            SET_VIEW_ROWS.to_vec()
         } else {
             all_rows()
         };
@@ -687,7 +742,7 @@ mod tests {
             "-",
             "Pan, Zoom, and Rotate  >",
             "-",
-            "Set View",
+            "Set View  >",
             "Set CPlane",
             "Set Camera",
             "-",
@@ -707,6 +762,7 @@ mod tests {
         ];
         assert_eq!(plain, today);
         assert!(rows[2].starts_with('~'), "Restore Named View is greyed");
+        assert!(!rows[23].starts_with('~'), "Set View opens its submenu");
         assert!(!rows[24].starts_with('~'), "Set CPlane runs");
         assert_eq!(
             rows[31].starts_with('~'),
@@ -753,6 +809,59 @@ mod tests {
         open(&mut a, 0);
         pick(&mut a, Row::Command("Set CPlane", "CPlane"));
         assert!(a.cplaning.is_some(), "CPlane is running");
+    }
+
+    /// The hamburger (title) menu's Set View submenu turns its own pane from
+    /// Top to Perspective and back -- the switch the greyed row refused -- as
+    /// `SetView World` does (target kept, CPlane origin kept, other panes
+    /// untouched), one UndoView step; the current view is ticked.
+    #[test]
+    fn set_view_submenu_turns_top_to_perspective_and_back() {
+        let mut a = four_views();
+        let others: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        a.scene.views[0].camera.target = [3.0, 4.0, 5.0];
+        a.sync();
+        open(&mut a, 0); // Top pane's title menu
+        pick(&mut a, Row::SetView);
+        let (sub_at, sub) = a.hud.choose_popup.clone().expect("the Set View submenu");
+        assert_eq!(sub.len(), SET_VIEW_ROWS.len());
+        assert!(sub_at[0] > 0.0, "beside its row: {sub_at:?}");
+        assert_eq!(
+            sub.iter().find(|r| r.contains("Top")).unwrap(),
+            &"* Top",
+            "the current view is ticked: {sub:?}"
+        );
+        pick(&mut a, Row::SetWorldView("Perspective"));
+        assert!(a.hud.choose_popup.is_none(), "the menu closes");
+        let c = a.scene.views[0].camera;
+        assert!(!c.parallel, "Top -> Perspective through the hamburger menu");
+        assert_eq!(a.scene.views[0].name, "Perspective");
+        assert_eq!(c.target, [3.0, 4.0, 5.0], "the target is kept");
+        for (k, cam) in others.iter().enumerate().skip(1) {
+            assert_eq!(a.scene.views[k].camera, *cam, "pane {k} untouched");
+        }
+        typed(&mut a, "UndoView\n");
+        assert!(a.scene.views[0].camera.parallel, "one UndoView step back");
+        // View history carries the camera (the pane name is not part of it, as
+        // for every view change); the camera labels Top again.
+        assert_eq!(a.scene.views[0].camera.label(), "Top");
+        typed(&mut a, "RedoView\n");
+        assert!(!a.scene.views[0].camera.parallel);
+        // And back: Perspective -> Top through its own pane's menu.
+        open(&mut a, 0);
+        pick(&mut a, Row::SetView);
+        pick(&mut a, Row::SetWorldView("Top"));
+        assert!(a.scene.views[0].camera.parallel);
+        assert_eq!(a.scene.views[0].name, "Top");
+        // A locked pane refuses by name and keeps its view.
+        typed(&mut a, "LockViewport\n");
+        assert!(a.scene.views[0].locked);
+        let before = a.scene.views[0].camera;
+        open(&mut a, 0);
+        pick(&mut a, Row::SetView);
+        pick(&mut a, Row::SetWorldView("Perspective"));
+        assert_eq!(a.scene.views[0].camera, before, "locked: nothing changed");
+        assert!(last(&a).contains("locked"), "{}", last(&a));
     }
 
     /// HiDPI: at interface scale 2 the corner button is 40 px and a real press near
@@ -807,8 +916,9 @@ mod tests {
 
     /// V18 (policy recorded in docs/VIEW_GIZMO.md): a gizmo end-point click and SetView
     /// both keep the camera target and distance and the selection; the gizmo keeps the
-    /// pane a perspective view with its CPlane, and SetView World sets that world view's
-    /// CPlane (#1605).
+    /// pane's projection with its CPlane and name, and SetView World sets that world
+    /// view's CPlane (#1605). The opt-in gizmo-in-parallel-panes preference (#1617)
+    /// changes only where the gizmo is drawn, never what its click does.
     #[test]
     fn view_gizmo_and_set_view_keep_target_scale_and_selection() {
         let mut a = four_views();
@@ -835,7 +945,11 @@ mod tests {
         a.release(x, y);
         let c = a.scene.views[k].camera;
         assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
-        assert!(!c.parallel, "the gizmo keeps the pane perspective");
+        assert!(
+            !c.parallel,
+            "the gizmo keeps the pane perspective (#1617 review: projection is \
+             the chip's and the menus' job, never the gizmo's)"
+        );
         let back = crate::camera::rotate(c.rotation, [0.0, 0.0, 1.0]);
         assert!((back[1] + 1.0).abs() < 1e-9, "{back:?}");
         assert_eq!(
@@ -843,6 +957,7 @@ mod tests {
             crate::camera::CPLANE_RIGHT,
             "the gizmo keeps the CPlane"
         );
+        assert_eq!(a.scene.views[k].name, "Perspective");
         assert_eq!(a.scene.selected, [0], "the gizmo keeps the selection");
         typed(&mut a, "SetView World Front\n");
         let c = a.scene.views[k].camera;
@@ -854,7 +969,8 @@ mod tests {
         );
         assert_eq!(a.scene.views[k].name, "Front");
         assert_eq!(a.scene.selected, [0], "SetView keeps the selection");
-        // Now parallel, the pane has no gizmo.
+        // Now parallel, the pane has no gizmo (the opt-in preference is off).
+        assert!(a.scene.views[k].camera.parallel);
         assert!(a.hud.view_gizmos.iter().all(|(p, _)| *p != k));
     }
 

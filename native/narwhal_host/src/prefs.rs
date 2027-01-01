@@ -175,6 +175,17 @@ pub fn view_gizmo(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// OURS (#1617): the opt-in axis gizmo scope (`view_gizmo_all_panes`, Options >
+/// View > Viewports "Axis gizmo in parallel views too"): off when absent, so the
+/// gizmo stays in perspective panes only (the project's default); on shows it in
+/// parallel panes too. A gizmo click never changes a pane's projection either way.
+pub fn view_gizmo_all_panes(path: &Path) -> bool {
+    read(path)
+        .get("view_gizmo_all_panes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// OURS (#1815): the saved layout preset -- `(compact_layout, toolbar_labels)`;
 /// the chrome's own default (compact, names on hover) for each key that is absent.
 pub fn layout_preset(path: &Path) -> (bool, bool) {

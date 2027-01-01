@@ -346,7 +346,7 @@ impl App {
         view_changed()
     }
 
-    fn zoom_frame(&mut self, selected: bool, every: bool) -> String {
+    pub(super) fn zoom_frame(&mut self, selected: bool, every: bool) -> String {
         let rows: Vec<usize> = if selected {
             self.scene.selected.iter().map(|&k| k as usize).collect()
         } else {
