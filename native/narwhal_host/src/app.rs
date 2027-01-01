@@ -173,6 +173,7 @@ mod step_cmds;
 mod selection_filter;
 mod solid_edits;
 mod step_geom;
+mod surface_step;
 mod symmetry;
 mod tangent;
 mod tracecmd;
@@ -5857,6 +5858,9 @@ impl App {
 
     /// The refusal for clicking/naming an object an earlier step already took.
     fn consumed_pick_refused(&mut self, name: &str, shown: &str) -> Option<Changed> {
+        if self.picking_surface() {
+            return None; // a surface may be turned or moved along its own normal
+        }
         if !self.runner.consumed_picks().iter().any(|n| n == name) {
             return None;
         }
@@ -8219,7 +8223,7 @@ impl App {
                             return c;
                         }
                     }
-                    let step = self.runner.feed(input);
+                    let step = self.feed_runner(input);
                     let c = self.log(step);
                     // Only what the set took as a name (not an option like Split=Yes).
                     if let Some(n) = typed_name {
@@ -9537,6 +9541,7 @@ impl App {
                 self.hud.cmd.message(format!("> {name}"));
                 self.run_name(&name)
             }
+            Click::Viewport if self.picking_surface() => self.surface_step_click(x, y),
             Click::Viewport
                 if matches!(
                     self.runner.step_kind(),
@@ -9670,6 +9675,20 @@ impl App {
                     let c = self.ref_click(x, y);
                     self.sync();
                     return c;
+                }
+                if let Some(at) = self.surface_point_click(x, y) {
+                    let step = match at {
+                        Some(p) => {
+                            self.one_shot_spent();
+                            self.hud.cmd.message(format!("> {}", world_pick_text(p)));
+                            self.feed_runner(Input::Point(p))
+                        }
+                        None => Step {
+                            messages: vec!["Click on the surface, or type a point".into()],
+                            effect: None,
+                        },
+                    };
+                    return self.log(step);
                 }
                 match self.snapped(x, y) {
                     Some(s) => {

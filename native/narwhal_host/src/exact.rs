@@ -1801,7 +1801,7 @@ pub fn face_plane(source: &Source, index: u32) -> Result<Option<[P3; 4]>, String
 }
 #[cfg(not(feature = "exact"))]
 pub fn face_plane(_: &Source, _: u32) -> Result<Option<[P3; 4]>, String> {
-    Err("CPlane Object requires the exact geometry feature".into())
+    Err("the plane of a face needs the exact build".into())
 }
 
 /// FilletSrf (#1588) between two one-face surfaces of any kind (geometry_core
