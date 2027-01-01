@@ -49,6 +49,11 @@ pub const FILLET_JOIN: u32 = 2;
 /// `flags` bit: Extend -- the fillet runs along the LONGER input's edge (the shorter
 /// input is enlarged within its own exact surface for the blend, then cut back).
 pub const FILLET_EXTEND: u32 = 4;
+/// `flags` bit (variable fillet only): `radii` holds `count` positions along the edge --
+/// fractions of its parameter range from the end nearer the first pick, 0 first, 1 last,
+/// strictly increasing (VariableFilletSrf handles moved or added, B38.36) -- then the
+/// `count` radii. Without it the radii are evenly spaced.
+pub const FILLET_AT: u32 = 8;
 
 /// The fillet of radius `radius` between the one-face surfaces `a` and `b` (BinTools),
 /// keeping each on the side of its pick (`picks`: 6 doubles, the first surface's then the
@@ -171,21 +176,27 @@ pub unsafe extern "C" fn narwhal_geometry_core_surface_fillet_variable_v1(
         || !span_metadata_is_valid(a, a_length)
         || !span_metadata_is_valid(b, b_length)
         || !span_metadata_is_valid(picks, 6)
-        || !span_metadata_is_valid(radii, count)
+        || !span_metadata_is_valid(radii, count * if flags & FILLET_AT != 0 { 2 } else { 1 })
         || !span_metadata_is_valid(reason, 1)
         || (capacity != 0 && !span_metadata_is_valid(output, capacity))
         || spans_overlap(a, a_length, output, capacity)
         || spans_overlap(b, b_length, output, capacity)
         || !(1..=4).contains(&format)
-        || flags > (FILLET_TRIM | FILLET_JOIN | FILLET_EXTEND)
+        || flags > (FILLET_TRIM | FILLET_JOIN | FILLET_EXTEND | FILLET_AT)
     {
         return ERROR_INVALID_ARGUMENT;
     }
+    let at = flags & FILLET_AT != 0;
+    let r0 = if at { count } else { 0 };
     if (0..6).any(|k| !unsafe { *picks.add(k) }.is_finite())
         || (0..count).any(|k| {
-            let r = unsafe { *radii.add(k) };
+            let r = unsafe { *radii.add(r0 + k) };
             !(r.is_finite() && r > 0.0)
         })
+        || (at
+            && (unsafe { *radii } != 0.0
+                || unsafe { *radii.add(count - 1) } != 1.0
+                || (1..count).any(|k| unsafe { *radii.add(k) <= *radii.add(k - 1) })))
     {
         return ERROR_INVALID_ARGUMENT;
     }
@@ -307,7 +318,11 @@ mod tests {
                     b.len(),
                     picks.as_ptr(),
                     radii.as_ptr(),
-                    radii.len(),
+                    if flags & FILLET_AT != 0 {
+                        radii.len() / 2
+                    } else {
+                        radii.len()
+                    },
                     flags,
                     4,
                     std::ptr::null_mut(),
@@ -322,5 +337,13 @@ mod tests {
         assert_eq!(run(&[1.0, -3.0], FILLET_TRIM).0, ERROR_INVALID_ARGUMENT);
         assert_eq!(run(&[1.0], FILLET_TRIM).0, ERROR_INVALID_ARGUMENT);
         assert_eq!(run(&[1.0, 3.0], FILLET_EXTEND), (ERROR_POLICY_REFUSED, 16));
+        // FILLET_AT: positions 0, 0.25, 1 then radii 1, 3, 1 builds; positions that are not
+        // 0 .. 1 strictly increasing are refused.
+        let (n, r) = run(&[0.0, 0.25, 1.0, 1.0, 3.0, 1.0], FILLET_TRIM | FILLET_AT);
+        assert!(n > 0, "{n} reason {r}");
+        let bad = run(&[0.0, 0.5, 0.5, 1.0, 3.0, 1.0], FILLET_TRIM | FILLET_AT);
+        assert_eq!(bad.0, ERROR_INVALID_ARGUMENT);
+        let bad = run(&[0.1, 0.5, 1.0, 1.0, 3.0, 1.0], FILLET_TRIM | FILLET_AT);
+        assert_eq!(bad.0, ERROR_INVALID_ARGUMENT);
     }
 }

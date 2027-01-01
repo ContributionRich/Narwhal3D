@@ -1002,7 +1002,7 @@ impl App {
         let doc = &self.scene.doc;
         let s = self.shapec_srf_sticky();
         if super::var_srf::is_var(what) {
-            return self.var_srf_run(what, picks, s.var);
+            return self.var_srf_handles(what, picks, s.var);
         }
         let planar = picks.iter().all(|(n, _)| doc_face(doc, what, n).is_ok());
         if what == "FilletSrf" && (s.join || !planar) {
@@ -1083,11 +1083,68 @@ impl App {
 impl App {
     /// VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf with all picks made:
     /// fail fast on the UI thread where it is pure maths, then build exactly (`var_srf`).
-    fn var_srf_run(
+    /// All picks made: the handle step (B38.36), or -- a fillet of curved surfaces, whose
+    /// edge is OCCT's to find -- the build at once with the handles evenly spaced (OURS).
+    fn var_srf_handles(
         &mut self,
         what: &'static str,
         picks: Picks,
         s: super::var_srf::Sticky,
+    ) -> Changed {
+        use super::var_handles::Handles;
+        let doc = &self.scene.doc;
+        let faces: Result<Vec<Face>, String> =
+            picks.iter().map(|(n, _)| doc_face(doc, what, n)).collect();
+        let h = match (what, faces) {
+            ("VariableOffsetSrf", Ok(f)) => super::var_srf::offset(what, &f[0], [0.0; 4])
+                .map(|(_, q)| Handles::corners(q, f[0].n, s.offsets)),
+            ("VariableFilletSrf", Err(_)) => return self.var_srf_run(what, picks, s, None),
+            (_, Ok(f)) => super::var_srf::edge_frame(what, &f[0], picks[0].1, &f[1], picks[1].1)
+                .map(|e| {
+                    if what == "VariableFilletSrf" {
+                        Handles::edge(what, e, true, &s.radii)
+                    } else {
+                        Handles::edge(what, e, false, &s.distances)
+                    }
+                }),
+            (_, Err(e)) => Err(e),
+        };
+        match h {
+            Ok(h) => {
+                self.shapec_var_handles_set(Some(h));
+                self.shapec_reask_quiet()
+            }
+            Err(e) => self.shapec_hole_end(e),
+        }
+    }
+
+    /// Enter at the handle step: the exact build from the handles.
+    pub(super) fn var_srf_build(&mut self, h: super::var_handles::Handles) -> Changed {
+        let what = h.what;
+        let picks = self.shapec_srf_picks();
+        let mut s = self.shapec_srf_sticky().var;
+        match what {
+            "VariableFilletSrf" => s.radii = h.values(),
+            "VariableChamferSrf" => {
+                let v = h.values();
+                s.distances = [v[0], v[v.len() - 1]];
+            }
+            _ => {
+                let v = h.values();
+                s.offsets = [v[0], v[1], v[2], v[3]];
+            }
+        }
+        // The values are sticky for the next run (the places are not: OURS).
+        self.shapec_sticky.srf.var = s.clone();
+        self.var_srf_run(what, picks, s, Some(h))
+    }
+
+    fn var_srf_run(
+        &mut self,
+        what: &'static str,
+        picks: Picks,
+        mut s: super::var_srf::Sticky,
+        h: Option<super::var_handles::Handles>,
     ) -> Changed {
         let doc = &self.scene.doc;
         let color = doc
@@ -1108,7 +1165,8 @@ impl App {
                     Ok(v) => v,
                     Err(e) => return self.shapec_hole_end(e),
                 };
-                Box::new(move || super::var_srf::built_fillet(sources, s, color))
+                let at = h.map(|h| h.pairs().iter().map(|p| p.0).collect());
+                Box::new(move || super::var_srf::built_fillet(sources, s, at, color))
             }
             "VariableChamferSrf" => {
                 let faces = (|| -> Result<[(String, Face, P3); 2], String> {
@@ -1123,24 +1181,31 @@ impl App {
                     Err(e) => return self.shapec_hole_end(e),
                 };
                 let trim = s.chamfer_tj == super::var_srf::TrimJoin::Trim;
-                if let Err(e) = super::var_srf::chamfer(
+                let pairs = h
+                    .map(|h| h.pairs())
+                    .unwrap_or_else(|| vec![(0.0, s.distances[0]), (1.0, s.distances[1])]);
+                if let Err(e) = super::var_srf::chamfer_at(
                     what,
                     &faces[0].1,
                     faces[0].2,
                     &faces[1].1,
                     faces[1].2,
-                    s.distances,
+                    &pairs,
                     trim,
                 ) {
                     return self.shapec_hole_end(e);
                 }
-                Box::new(move || super::var_srf::built_chamfer(faces, s, color))
+                Box::new(move || super::var_srf::built_chamfer(faces, s, Some(pairs), color))
             }
             _ => {
                 let face = match doc_face(doc, what, &picks[0].0) {
                     Ok(f) => f,
                     Err(e) => return self.shapec_hole_end(e),
                 };
+                // Flip: the other side of the surface (MEASURED help "Reverses the direction").
+                if h.as_ref().is_some_and(|h| h.flip) {
+                    s.offsets = s.offsets.map(|d| -d);
+                }
                 if let Err(e) = super::var_srf::offset(what, &face, s.offsets) {
                     return self.shapec_hole_end(e);
                 }

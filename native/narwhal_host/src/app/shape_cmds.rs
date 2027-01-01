@@ -181,6 +181,8 @@ pub(super) struct Running {
     hole: super::move_hole::State,
     /// FilletSrf / ChamferSrf: the picked surfaces and side points.
     srf: super::srf_fillet::Picks,
+    /// VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf: the handle step (B38.36).
+    pub(super) vh: Option<super::var_handles::Handles>,
     /// FitCrv: the typed tolerance (none: the document's).
     tolerance: Option<f64>,
     /// CutPlane: the start of the line being picked.
@@ -197,7 +199,7 @@ pub(super) struct Running {
 pub(super) struct Sticky {
     radius: f64,
     depth: Option<f64>,
-    srf: super::srf_fillet::Sticky,
+    pub(super) srf: super::srf_fillet::Sticky,
     fit: super::fit_crv::Sticky,
     nonuniform: super::rebuild_nonuniform::Sticky,
     convert: super::convert::Sticky,
@@ -838,6 +840,7 @@ impl App {
             drilled: Vec::new(),
             hole: Default::default(),
             srf: Vec::new(),
+            vh: None,
             tolerance: None,
             cut: None,
             cut3: None,
@@ -1011,6 +1014,9 @@ impl App {
             ("Patch", Stage::Solid) => super::patch::START_PROMPT.to_string(),
             (n, Stage::Solid) if hole_cmd(n) => "Select the solid with the hole".to_string(),
             (n, Stage::Hole) => super::move_hole::prompt(n, &r.hole),
+            (_, Stage::Srf) if r.vh.is_some() => {
+                r.vh.as_ref().map(|h| h.prompt()).unwrap_or_default()
+            }
             (n, Stage::Srf) => super::srf_fillet::prompt(n, r.srf.len(), &self.shapec_sticky.srf),
             (_, Stage::Solid) => "Select the solid to cut".to_string(),
             (_, Stage::Centre) => super::round_hole::prompt(&self.roundh_sticky, r.drilled.len()),
@@ -1172,6 +1178,7 @@ impl App {
             drilled: Vec::new(),
             hole: Default::default(),
             srf: Vec::new(),
+            vh: None,
             tolerance: None,
             cut: None,
             cut3: None,
@@ -1708,6 +1715,7 @@ impl App {
                     }
                 }
             }
+            Stage::Srf if r.vh.is_some() => self.var_handles_word(word),
             Stage::Srf => {
                 if word.is_empty() {
                     return self.shapec_end(format!("{name} cancelled"), false);
@@ -1843,6 +1851,9 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Stage::Srf if self.shapec.as_ref().is_some_and(|r| r.vh.is_some()) => {
+                self.var_handles_click(x, y)
+            }
             Stage::Srf => {
                 let name = self.shapec.as_ref().expect("running").name;
                 self.srf_click(name, x, y)
@@ -2682,6 +2693,17 @@ impl App {
     pub(super) fn shapec_set_target(&mut self, name: String) {
         if let Some(r) = self.shapec.as_mut() {
             r.solid = Some(name);
+        }
+    }
+
+    /// The handle step's state (B38.36).
+    pub(super) fn shapec_var_handles(&self) -> Option<&super::var_handles::Handles> {
+        self.shapec.as_ref()?.vh.as_ref()
+    }
+
+    pub(super) fn shapec_var_handles_set(&mut self, h: Option<super::var_handles::Handles>) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.vh = h;
         }
     }
 
