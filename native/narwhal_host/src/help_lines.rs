@@ -364,7 +364,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("OptionsImport", "Import aliases from a text file (Alias scope only)."),
     ("Orient", "Move, rotate (and optionally scale) objects from two reference points to two target points."),
     ("Orient3Pt", "Orient objects from three reference points to three target points."),
-    ("OrientOnSrf", "Place objects on a surface: two reference points onto the exact surface point, normal and U direction at a pick."),
+    ("OrientOnSrf", "Place objects on a surface: two reference points onto the exact surface point, normal and U direction at each target pick (Copy makes one per pick until Enter); Scale and Rotation shape each copy."),
     ("Ortho", "Toggle ortho: restrict picks to multiples of the ortho angle."),
     ("OrthoAngle", "Set the angle ortho restricts picks to multiples of."),
     ("OrientOnCrv", "Move or copy objects onto a curve, turned so the CPlane X follows the curve tangent (exact rigid transform)."),

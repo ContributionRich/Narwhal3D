@@ -67,6 +67,11 @@ pub const FACE_PICK: &str = "\u{1}face ";
 /// The host's edge pick at the MoveEdge edge prompts: this prefix, the solid's name, a space
 /// and the 1-based edge id (MEASURED `MoveEdgeCmd.pick_edge`).
 pub const EDGE_PICK: &str = "\u{1}edge ";
+/// OrientOnSrf's first target prompt; later targets add "Press Enter when done".
+pub const ORIENT_TARGET_PROMPT: &str = "Point on surface to orient to:";
+/// OrientOnSrf: the rows per target in `SurfaceRequest::picks` after the two reference
+/// points -- the target pick, the `[x, y, z]` scale, then `[angle_degrees, 0, 0]`.
+pub const ORIENT_ROWS: usize = 3;
 /// WireCut KeepAll=No: a viewport click here is a point on the solid's surface.
 pub const CUT_AWAY_PROMPT: &str = "Select part to cut away";
 
@@ -224,6 +229,10 @@ fn choice(name: &str, choices: &[&str]) -> OptionSpec {
         OptionKind::Enum(choices.iter().map(|c| (*c).into()).collect()),
         Some(Value::Text(choices[0].into())),
     )
+}
+
+fn number_opt(name: &str, v: f64) -> OptionSpec {
+    option(name, OptionKind::NumberValue, Some(Value::Number(v)))
 }
 
 fn mode(name: &str) -> OptionSpec {
@@ -544,9 +553,13 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 )],
                 vec![toggle("DeleteInput", true)],
             ),
-            // OURS: the rigid placement only -- two reference points (origin, then the X
-            // direction; the active CPlane normal is up), the target surface, one target
-            // pick. Flip reverses the normal; Copy keeps the originals.
+            // Two reference points (origin, then the X direction; the active CPlane normal
+            // is up), the target surface, then target points: with Copy=Yes one copy per
+            // pick until Enter (`SurfaceState::feed_orient`). Flip reverses the normal;
+            // Scale (None / Prompt / Uniform / XYZ) and Rotation (None / Prompt / Angle,
+            // about the normal at the target) shape each copy. OURS: the option value
+            // names, a typed scale factor / angle at the Prompt steps. OnSurface, Rigid,
+            // ConstrainNormal and IP are not implemented yet and say so.
             build(
                 "OrientOnSrf",
                 &[
@@ -554,9 +567,23 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     ("Base point:", Point),
                     ("Reference point for scale and rotation:", Point),
                     ("Surface to orient on:", ObjectsMulti),
-                    ("Point on surface to orient to:", Point),
+                    (ORIENT_TARGET_PROMPT, Point),
                 ],
-                vec![toggle("Flip", false), toggle("Copy", true)],
+                vec![
+                    toggle("Flip", false),
+                    toggle("Copy", true),
+                    choice("Scale", &["None", "Prompt", "Uniform", "XYZ"]),
+                    number_opt("ScaleFactor", 1.0),
+                    number_opt("XScale", 1.0),
+                    number_opt("YScale", 1.0),
+                    number_opt("ZScale", 1.0),
+                    choice("Rotation", &["None", "Prompt", "Angle"]),
+                    number_opt("Angle", 0.0),
+                    mode("OnSurface"),
+                    mode("Rigid"),
+                    mode("ConstrainNormal"),
+                    mode("IP"),
+                ],
             ),
             // OURS: points first; the target is one surface or polysurface. DeleteInput
             // defaults to No (the pulled points are new objects).
@@ -979,14 +1006,18 @@ pub fn payload(
                 Some(Arg::Point(p)) => Some(*p),
                 _ => None,
             };
-            let (Some(base), Some(reference), Some(target)) = (point(1), point(2), point(4)) else {
+            let (Some(base), Some(reference)) = (point(1), point(2)) else {
                 return Err("OrientOnSrf: pick the reference points and the target point".into());
             };
+            if state.orient.is_empty() {
+                return Err("OrientOnSrf: pick the reference points and the target point".into());
+            }
             r.sections = names_at(protocol, 3);
             if r.sections.len() != 1 {
                 return Err("OrientOnSrf: select one surface to orient on".into());
             }
-            r.picks = vec![base, reference, target];
+            r.picks = vec![base, reference];
+            r.picks.extend(state.orient.iter().flatten());
             r.flags |= bit("Flip", SURFACE_FLIP) | bit("Copy", SURFACE_COPY);
         }
         CommandId::OffsetNormal => {
@@ -1238,6 +1269,18 @@ pub struct SurfaceState {
     pub closed_sweep: bool,
     /// Sweep1 / Sweep2 ChainEdges: the rail step the edges are collected for.
     pub chain_for: Option<usize>,
+    /// OrientOnSrf: the completed targets, `ORIENT_ROWS` rows each.
+    pub orient: Vec<[[f64; 3]; ORIENT_ROWS]>,
+    /// OrientOnSrf: the target being completed at a Scale / Rotation Prompt step.
+    pub orient_pending: Option<OrientPending>,
+}
+
+/// An OrientOnSrf target still waiting for its prompted scale and/or angle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrientPending {
+    pub target: [f64; 3],
+    pub scale: Option<[f64; 3]>,
+    pub angle: Option<f64>,
 }
 
 impl SurfaceState {
@@ -1597,6 +1640,171 @@ impl SurfaceState {
         }
         set_steps(protocol);
         Ok(step)
+    }
+
+    /// OrientOnSrf's target step (index 4): each target point is completed with its scale
+    /// and rotation (asked for when the option is Prompt). Copy=No runs on the first
+    /// completed target; Copy=Yes keeps asking until Enter, one copy per target, and
+    /// the host places them all in one Undo record.
+    pub fn feed_orient(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        const NAME: &str = "OrientOnSrf";
+        if matches!(input, Input::Cancel) {
+            return Ok(Step::finish(Some(format!("{NAME} cancelled"))));
+        }
+        if protocol.step_index < 4 || protocol.has_pending_option() {
+            let step = match input {
+                Input::Point(p) => protocol.feed_point(p).ok_or(Error::Unsupported)?,
+                Input::CurvePoint(..) => return Err(Error::Malformed),
+                Input::Enter => protocol.feed_text("", ctx),
+                Input::Text(t) | Input::TextWithCursor(t, _) => protocol.feed_text(t, ctx),
+                Input::Cancel => unreachable!(),
+            };
+            self.orient_prompt(protocol);
+            return Ok(step);
+        }
+        let line = match input {
+            Input::Point(p) => return Ok(self.orient_point(protocol, p)),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+            Input::Cancel => unreachable!(),
+        };
+        let raw = strip(line);
+        if raw.is_empty() {
+            return Ok(match &self.orient_pending {
+                // Enter keeps the default shown in the prompt.
+                Some(p) if p.scale.is_none() => self.orient_number(protocol, 1.0),
+                Some(_) => self.orient_number(protocol, 0.0),
+                None if self.orient.is_empty() => Step::finish(Some(format!("{NAME} cancelled"))),
+                None => Step::execute(),
+            });
+        }
+        if let Some(step) = protocol.try_feed_option(line, ctx) {
+            self.orient_prompt(protocol);
+            return Ok(step);
+        }
+        if self.orient_pending.is_some() {
+            return Ok(match crate::text::parse_number(raw, ctx.model_unit) {
+                Ok(v) => self.orient_number(protocol, v),
+                Err(e) => Step::stay(Some(e)),
+            });
+        }
+        let last = self.orient.last().map(|t| t[0]);
+        Ok(
+            match crate::text::parse_point(raw, &ctx.cplane, last, ctx.model_unit) {
+                Ok(p) => self.orient_point(protocol, p),
+                Err(e) => Step::stay(Some(e)),
+            },
+        )
+    }
+
+    /// A target pick, or at the Scale Prompt step a point whose distance from the target
+    /// over the reference distance is the factor (OURS).
+    fn orient_point(&mut self, protocol: &mut Protocol, p: [f64; 3]) -> Step {
+        match &self.orient_pending {
+            Some(pend) if pend.scale.is_none() => {
+                let pt = |i: usize| match protocol.args.get(i) {
+                    Some(Arg::Point(q)) => Some(*q),
+                    _ => None,
+                };
+                let d = |a: [f64; 3], b: [f64; 3]| crate::text::dist(a, b);
+                let reference = match (pt(1), pt(2)) {
+                    (Some(b), Some(r)) => d(b, r),
+                    _ => 0.0,
+                };
+                if reference <= 0.0 {
+                    return Step::stay(Some(
+                        "OrientOnSrf: the reference points coincide -- type the scale factor"
+                            .into(),
+                    ));
+                }
+                let f = d(p, pend.target) / reference;
+                self.orient_number(protocol, f)
+            }
+            Some(_) => Step::stay(Some("OrientOnSrf: type the rotation angle".into())),
+            None => {
+                let scale = match protocol.option_value("Scale") {
+                    Some(Value::Text(t)) if t == "Prompt" => None,
+                    Some(Value::Text(t)) if t == "Uniform" => {
+                        Some([number(protocol, "ScaleFactor", 1.0); 3])
+                    }
+                    Some(Value::Text(t)) if t == "XYZ" => {
+                        Some(["XScale", "YScale", "ZScale"].map(|n| number(protocol, n, 1.0)))
+                    }
+                    _ => Some([1.0; 3]),
+                };
+                let angle = match protocol.option_value("Rotation") {
+                    Some(Value::Text(t)) if t == "Prompt" => None,
+                    Some(Value::Text(t)) if t == "Angle" => Some(number(protocol, "Angle", 0.0)),
+                    _ => Some(0.0),
+                };
+                self.orient_pending = Some(OrientPending {
+                    target: p,
+                    scale,
+                    angle,
+                });
+                self.orient_complete(protocol)
+            }
+        }
+    }
+
+    /// The typed scale factor or angle for the pending target.
+    fn orient_number(&mut self, protocol: &mut Protocol, v: f64) -> Step {
+        let Some(pend) = self.orient_pending.as_mut() else {
+            return Step::stay(None);
+        };
+        if pend.scale.is_none() {
+            if !(v.is_finite() && v != 0.0) {
+                return Step::stay(Some(
+                    "OrientOnSrf: the scale factor must be a non-zero number".into(),
+                ));
+            }
+            pend.scale = Some([v; 3]);
+        } else if v.is_finite() {
+            pend.angle = Some(v);
+        } else {
+            return Step::stay(Some("OrientOnSrf: the angle must be a number".into()));
+        }
+        self.orient_complete(protocol)
+    }
+
+    fn orient_complete(&mut self, protocol: &mut Protocol) -> Step {
+        if let Some(OrientPending {
+            target,
+            scale: Some(scale),
+            angle: Some(angle),
+        }) = self.orient_pending.clone()
+        {
+            self.orient_pending = None;
+            self.orient.push([target, scale, [angle, 0.0, 0.0]]);
+            if !on(protocol, "Copy") {
+                return Step::execute();
+            }
+        }
+        self.orient_prompt(protocol);
+        Step::stay(None)
+    }
+
+    /// The target step's prompt and input kind for where the session is.
+    fn orient_prompt(&self, protocol: &mut Protocol) {
+        if protocol.step_index < 4 {
+            return;
+        }
+        let step = match &self.orient_pending {
+            Some(p) if p.scale.is_none() => ("Scale factor or point <1>:".into(), StepKind::Point),
+            Some(_) => ("Rotation angle <0>:".into(), StepKind::Number),
+            None if self.orient.is_empty() => (ORIENT_TARGET_PROMPT.into(), StepKind::Point),
+            None => (
+                "Point on surface to orient to. Press Enter when done:".into(),
+                StepKind::Point,
+            ),
+        };
+        protocol.replace_steps_from(4, vec![step]);
     }
 
     /// MEASURED `ShellCmd._feed` / `pick_face` / `on_option_set`.
