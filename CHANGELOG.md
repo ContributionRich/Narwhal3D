@@ -184,6 +184,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Conic SubCrv (native host, #38):** after `Tangent` or `Perpendicular`, `SubCrv` picks a curve and the start and end of a part of it; the conic then follows only that part, also where other curves cross it. The curve itself is only read and the conic stays one exact rational quadratic.
 - **ExtrudeCrv ToBoundary (native host):** pick a surface instead of a distance and it ends the extrusion, trimmed exactly. A closed planar curve gives a solid, an open curve its walls. `BothSides`, `SplitAtTangents` and a boundary that does not cover the whole extrusion are refused by name.
 - **ShowZBuffer:** show the active viewport's depth buffer as greys, nearest white and farthest black, and back again (display only).
+- **AI reads:** the document summary has a `revision` that changes with every change, Undo and Redo and stays the same while nothing changes, and `narwhal_components` returns the selected faces, edges and vertices by object, kind and index (#83).
 
 ## 0.5.2
 

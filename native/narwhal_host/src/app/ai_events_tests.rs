@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 const S: &str = "0123456789abcdef0123456789abcdef";
 
 #[derive(Default)]
-struct Pipe {
+pub(super) struct Pipe {
     incoming: VecDeque<u8>,
     sent: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
-struct Fake(Rc<RefCell<Pipe>>);
+pub(super) struct Fake(Rc<RefCell<Pipe>>);
 
 impl Channel for Fake {
     fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
@@ -40,7 +40,7 @@ impl Channel for Fake {
 }
 
 /// An app with an MCP client on its link.
-fn linked() -> (App, Fake) {
+pub(super) fn linked() -> (App, Fake) {
     let pipe = Fake::default();
     let mut a = app();
     let link = crate::automation::Automation::new(Box::new(pipe.clone()), S, "test", false);
@@ -51,12 +51,12 @@ fn linked() -> (App, Fake) {
     (a, pipe)
 }
 
-fn ask(pipe: &Fake, seq: u64, tool: &str, args: Value) {
+pub(super) fn ask(pipe: &Fake, seq: u64, tool: &str, args: Value) {
     let line = json!({"session":S,"seq":seq,"tool":tool,"arguments":args}).to_string() + "\n";
     pipe.0.borrow_mut().incoming.extend(line.as_bytes());
 }
 
-fn reply(pipe: &Fake) -> Option<Value> {
+pub(super) fn reply(pipe: &Fake) -> Option<Value> {
     let sent = std::mem::take(&mut pipe.0.borrow_mut().sent);
     (!sent.is_empty()).then(|| serde_json::from_slice::<Value>(&sent).unwrap()["result"].clone())
 }

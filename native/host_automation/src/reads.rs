@@ -431,7 +431,7 @@ pub(crate) fn read(
                 "current_layer_index": current_layer_index,
                 "title": text(&facts.title),
                 "modified": doc.is_modified(),
-                "revision": Value::Null,
+                "revision": auto.document_revision(doc, facts),
             }))
         }
         "narwhal.objects" => {
@@ -562,8 +562,11 @@ pub(crate) fn read(
             Ok(result)
         }
         "narwhal.components" => {
-            // MEASURED: no component snapshot connected.
-            let mut v = unavailable("component_snapshot_not_connected");
+            let mut v = match &facts.parts {
+                Some(parts) => components(doc, parts)?,
+                None => unavailable("component_snapshot_not_connected"),
+            };
+            v["document_revision"] = json!(auto.document_revision(doc, facts));
             v["provenance"] = provenance("component_snapshot");
             Ok(v)
         }
@@ -678,6 +681,65 @@ pub(crate) fn object_attributes(
         .collect();
     Ok(
         json!({"objects":rows,"truncated":truncated,"provenance":provenance("host_document_attributes")}),
+    )
+}
+
+/// Selected parts returned by one `narwhal.components` read; the rest is marked truncated.
+pub const MAX_COMPONENTS: usize = 64;
+
+/// `narwhal.components` (#83): the selected faces, edges and vertices in pick order. A part is
+/// named by its object, its kind, its index and the `source_revision` of
+/// `narwhal.sub_objects`. One that the exact shape does not number has a code, never a guess.
+fn components(doc: &Document, parts: &[crate::SelectedPart]) -> Result<Value, &'static str> {
+    use std::collections::HashMap;
+    // Measured once per object, and once per kind of it.
+    let mut shapes: HashMap<Id, Option<String>> = HashMap::new();
+    let mut totals: HashMap<(Id, u32), u64> = HashMap::new();
+    let mut rows = Vec::new();
+    for part in parts.iter().take(MAX_COMPONENTS) {
+        let id = part.object;
+        let mut row = json!({"object_id":id.to_uuid_string(),"kind":match part.kind {
+            SubObjectKind::Face => "faces",
+            SubObjectKind::Edge => "edges",
+            SubObjectKind::Vertex => "vertices",
+        }});
+        let found = if doc.object(id).is_none() {
+            Err("object_not_found")
+        } else if let Some(index) = part.index
+            && let Some(revision) = shapes
+                .entry(id)
+                .or_insert_with(|| doc.shape_revision(id).ok())
+        {
+            let total = *totals.entry((id, part.kind as u32)).or_insert_with(|| {
+                doc.sub_objects(id, part.kind, 0, 1)
+                    .ok()
+                    .and_then(|p| p["total"].as_u64())
+                    .unwrap_or(0)
+            });
+            if (1..=total).contains(&u64::from(index)) {
+                Ok((index, revision.clone()))
+            } else {
+                Err("sub_object_not_found")
+            }
+        } else {
+            Err("exact_geometry_required")
+        };
+        match found {
+            Ok((index, revision)) => {
+                row["available"] = json!(true);
+                row["index"] = json!(index);
+                row["source_revision"] = json!(revision);
+            }
+            Err(code) => {
+                row["available"] = json!(false);
+                row["code"] = json!(code);
+            }
+        }
+        rows.push(row);
+    }
+    Ok(
+        json!({"available":true,"components":rows,"total_count":parts.len(),
+        "truncated":parts.len() > MAX_COMPONENTS}),
     )
 }
 
