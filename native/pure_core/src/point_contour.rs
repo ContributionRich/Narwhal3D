@@ -191,6 +191,7 @@ fn chains(mut free: Vec<P3>) -> Vec<(Vec<P3>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
 
     /// `rings` rings of `around` points on the cylinder of radius 5 about Z, at z = 0.5,
     /// 1.5, ... (between the planes) each jittered up and down by 0.1.
@@ -200,7 +201,7 @@ mod tests {
             let z = k as f64 * 0.25 + if k % 2 == 0 { 0.03 } else { -0.03 };
             for i in 0..around {
                 let a = (i as f64 + 0.37 * k as f64) * std::f64::consts::TAU / around as f64;
-                out.push([5.0 * a.cos(), 5.0 * a.sin(), z]);
+                out.push([5.0 * a.dcos(), 5.0 * a.dsin(), z]);
             }
         }
         out
@@ -233,7 +234,7 @@ mod tests {
                 assert!((r - 5.0).abs() < 1e-12);
             }
             // In order round the circle: every link is one step of 6 degrees.
-            let step = 2.0 * 5.0 * (std::f64::consts::PI / 60.0).sin();
+            let step = 2.0 * 5.0 * (std::f64::consts::PI / 60.0).dsin();
             for w in ring.points.windows(2) {
                 assert!((dist(w[0], w[1]) - step).abs() < 1e-9);
             }

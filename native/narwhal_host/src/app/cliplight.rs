@@ -1565,7 +1565,7 @@ mod tests {
         let u0 = doc(&a).undo_count();
         set(&mut a, 2);
         assert_eq!(label(&a), crate::special::LABEL_TEXT);
-        assert_eq!(shown(&a).1, true, "text strokes in the plane");
+        assert!(shown(&a).1, "text strokes in the plane");
         assert!(rows(&a).contains(&("Label".into(), "Text".into())));
         assert_eq!(doc(&a).undo_count(), u0 + 1);
         assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
@@ -1573,7 +1573,7 @@ mod tests {
         assert_eq!(shown(&a), (None, false), "None");
         typed(&mut a, "Undo\n");
         assert_eq!(label(&a), crate::special::LABEL_TEXT, "one Undo step");
-        assert_eq!(shown(&a).1, true);
+        assert!(shown(&a).1);
     }
 
     /// The depth point (help: "The custom depth can be adjusted interactively by moving

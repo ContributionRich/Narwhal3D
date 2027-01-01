@@ -708,8 +708,9 @@ fn solve(mut a: Vec<Vec<f64>>, mut y: Vec<f64>) -> Option<Vec<f64>> {
         y.swap(c, piv);
         for r in c + 1..n {
             let f = a[r][c] / a[c][c];
-            for k in c..n {
-                a[r][k] -= f * a[c][k];
+            let (above, below) = a.split_at_mut(r);
+            for (x, p) in below[0][c..n].iter_mut().zip(&above[c][c..n]) {
+                *x -= f * p;
             }
             y[r] -= f * y[c];
         }

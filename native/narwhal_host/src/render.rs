@@ -5353,6 +5353,7 @@ pub struct WiresPart {
     buffers: Option<WireBuffers>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wires_part(
     wires: &Wires,
     shaded: &[[f32; 4]],

@@ -758,8 +758,8 @@ impl Handles {
                     .map(|i| self.value_point(i, self.items[i].value))
                     .collect();
                 let mut out = vec![vec![o[0], o[1], o[2], o[3], o[0]]];
-                for i in 0..self.items.len() {
-                    let v = self.value_point(i, self.items[i].value);
+                for (i, item) in self.items.iter().enumerate() {
+                    let v = self.value_point(i, item.value);
                     out.push(vec![if i < 4 { q[i] } else { self.base(i) }, v]);
                 }
                 out
@@ -848,9 +848,7 @@ impl super::App {
             .enumerate()
             .filter(|(k, _)| only.is_none_or(|o| o == *k))
             .filter_map(|(_, o)| match &o.geometry {
-                crate::document::Geometry::Curve(c) => {
-                    super::curves1::radius_near(c, p).map(|(d, r)| (d, r))
-                }
+                crate::document::Geometry::Curve(c) => super::curves1::radius_near(c, p),
                 _ => None,
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
