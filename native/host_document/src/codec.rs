@@ -330,6 +330,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
                 name: r.str()?,
                 text_height: r.f64()?,
                 arrow_size: r.f64()?,
+                archive: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -605,13 +606,21 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
                 .unwrap_or(Id::NIL));
         }
     }
+    // dimension styles: 0 keep, 1 edit (two sizes), 2 new or replaced (name, archive, sizes)
     w.u32(doc.dim_styles.len() as u32);
     for ds in &doc.dim_styles {
         w.id(ds.id);
         if doc.base.dim_styles.iter().any(|b| b == ds) {
             w.u8(0);
         } else {
-            w.u8(1);
+            match &ds.archive {
+                Some(archive) => {
+                    w.u8(2);
+                    w.str(&ds.name);
+                    w.blob(archive);
+                }
+                None => w.u8(1),
+            }
             w.f64(ds.text_height);
             w.f64(ds.arrow_size);
         }

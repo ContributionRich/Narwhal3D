@@ -250,6 +250,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("JoinEdge", "Join two naked edges that are slightly apart, after showing how far."),
     ("Layer", "Show the Layers panel; -Layer types a name to create a layer, or Rename OldName->NewName, Current <name>, Delete <name>."),
     ("LayerBook", "Page through the layers, showing the objects of one layer at a time."),
+    ("ImportAnnotationStyles", "Copy the annotation styles of a .3dm file into this document; Overwrite=Yes replaces styles of the same name, No keeps them."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),

@@ -130,6 +130,7 @@ edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
 edit CPlane;1,1,0
 edit NamedCPlane;SaveAs;Base
+edit ImportAnnotationStyles;$DIR/styles.3dm
 edit LayerStateManager;Save;One
 edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
 edit +Point1;NamedSelections;Save;One

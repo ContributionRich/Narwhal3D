@@ -185,6 +185,8 @@ fn files(wanted: bool) -> Files {
     for i in (0..40 * 20).filter(|i| i % 40 > 10 && i % 40 < 30 && i / 40 > 5 && i / 40 < 15) {
         rgba[i * 4..i * 4 + 3].fill(0);
     }
+    let styles = dir.join("styles.3dm");
+    narwhal_host_document::testing::write_styles_fixture(&styles, false).ok();
     let png = crate::document::encode_png(40, 20, &rgba).unwrap();
     std::fs::write(dir.join("block.png"), png).unwrap();
     Files(dir.to_string_lossy().replace('\\', "/"))

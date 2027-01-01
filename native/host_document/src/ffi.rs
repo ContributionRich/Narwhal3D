@@ -164,6 +164,27 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_dim_style_v1(
+            model: crate::read_only_model::ReadOnly,
+            id16: *const u8,
+            scale: f64,
+            unit: u32,
+            as16: *const u8,
+            name: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_write_styles_fixture(
+            path: *const c_char,
+            inches: c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_testing_dim_style(
+            path: *const c_char,
+            name: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_object_archive(
             model: crate::read_only_model::ReadOnly,
             id: *const u8,
@@ -769,6 +790,24 @@ mod imp {
         }
         pub fn export(&self) -> Result<Vec<u8>, Error> {
             call!(nhd_export(self.read()))
+        }
+        /// Style `id` scaled into `unit`, as style `new_id` named `name` (hostdoc.cpp).
+        pub fn dim_style(
+            &self,
+            id: &[u8; 16],
+            (scale, unit): (f64, u32),
+            new_id: &[u8; 16],
+            name: &str,
+        ) -> Result<Vec<u8>, Error> {
+            let name = cstr(name)?;
+            call!(nhd_dim_style_v1(
+                self.read(),
+                id.as_ptr(),
+                scale,
+                unit,
+                new_id.as_ptr(),
+                name.as_ptr()
+            ))
         }
         pub fn object_archive(&self, id: &[u8; 16], attributes: bool) -> Result<Vec<u8>, Error> {
             call!(nhd_object_archive(
@@ -1438,6 +1477,21 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_styles_fixture(path: &Path, inches: bool) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let inches = i32::from(inches);
+        match locked(|| unsafe {
+            sys::nhd_testing_write_styles_fixture(p.as_ptr(), inches, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn dim_style_in_words(path: &Path, name: &str) -> Result<Vec<u8>, Error> {
+        let (p, name) = (cpath(path)?, cstr(name)?);
+        call!(nhd_testing_dim_style(p.as_ptr(), name.as_ptr()))
+    }
     pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
@@ -1492,6 +1546,15 @@ mod imp {
             no()
         }
         pub fn export(&self) -> Result<Vec<u8>, Error> {
+            no()
+        }
+        pub fn dim_style(
+            &self,
+            _: &[u8; 16],
+            _: (f64, u32),
+            _: &[u8; 16],
+            _: &str,
+        ) -> Result<Vec<u8>, Error> {
             no()
         }
         pub fn object_archive(&self, _: &[u8; 16], _: bool) -> Result<Vec<u8>, Error> {
@@ -1799,6 +1862,12 @@ mod imp {
         no()
     }
     pub fn testing_write_limit(_: usize) {}
+    pub fn write_styles_fixture(_: &Path, _: bool) -> Result<(), Error> {
+        no()
+    }
+    pub fn dim_style_in_words(_: &Path, _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {
         no()
     }

@@ -723,6 +723,38 @@ uint8_t* nhd_object_archive(const void* model, const uint8_t* id16, int attribut
     return r;
 }
 
+// ImportAnnotationStyles (#1785): dimension style `id16` of the opened file with ALL its
+// settings, its lengths times `scale` (into length unit `unit`), as style `as16` named
+// `name` (UTF-8). u8 1: it draws its arrows
+// with blocks of the file; u8 0: f64 text height, f64 arrow size, archive.
+uint8_t* nhd_dim_style_v1(const void* model, const uint8_t* id16, double scale, uint32_t unit, const uint8_t* as16,
+                          const char* name, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_UUID id, as; std::memcpy(&id, id16, 16); std::memcpy(&as, as16, 16);
+        const auto& m = static_cast<const Model*>(model)->model;
+        const auto* found = ON_DimStyle::Cast(m.ComponentFromId(ON_ModelComponent::Type::DimStyle, id).ModelComponent());
+        if (!found) throw std::runtime_error("no such dimension style in the file");
+        const auto block = ON_Arrowhead::arrow_type::UserBlock;
+        Out o;
+        if (found->ArrowType1() == block || found->ArrowType2() == block || found->LeaderArrowType() == block) {
+            o.u8(1);
+        } else {
+            ON_DimStyle s(*found);
+            s.ClearIndex(); s.SetId(as); s.SetName(ON_wString(name));
+            if (scale != 1.0) {
+                s.Scale(scale);
+                if (s.UnitSystemIsSet()) s.SetUnitSystem(ON::LengthUnitSystemFromUnsigned(unit));
+            }
+            o.u8(0); o.f64(s.TextHeight()); o.f64(s.ArrowSize());
+            const Bytes a = archive_of(s);
+            o.bytes(a.data(), a.size());
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // Default attributes archive for a new object (layer, name and the rest come from the plan).
 uint8_t* nhd_default_attributes(size_t* size, char** error) {
     uint8_t* r = nullptr;
@@ -2040,11 +2072,25 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
                 l->SetLinetypeIndex(index);
             }
         }
-        // dimension styles: [id, flag 0 keep / 1 edit, text height, arrow size]; current id
+        // dimension styles: [id, flag 0 keep / 1 edit / 2 new or replaced, (2) name, archive,
+        // text height, arrow size]; current id
         const uint32_t nds = in.u32();
         for (uint32_t i = 0; i < nds; ++i) {
             const ON_UUID id = in.id();
-            if (in.u8() == 0) continue;
+            const uint8_t flag = in.u8();
+            if (flag == 0) continue;
+            if (flag == 2) {
+                const ON_wString name = in.str();
+                auto style = typed_from<ON_DimStyle>(in.blob(), "dimension style");
+                style->ClearIndex(); style->SetId(id); style->SetName(name);
+                style->SetTextHeight(in.f64()); style->SetArrowSize(in.f64());
+                if (!fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, id).IsEmpty()
+                    && fresh.RemoveModelComponent(ON_ModelComponent::Type::DimStyle, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to replace a dimension style");
+                const ON_ModelComponent* c = fresh.AddModelComponent(*style, false).ModelComponent();
+                if (!c || c->Id() != id || c->Name() != name) throw std::runtime_error("openNURBS refused a new dimension style");
+                continue;
+            }
             const double text_height = in.f64(), arrow_size = in.f64();
             ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, id);
             ON_DimStyle* ds = const_cast<ON_DimStyle*>(ON_DimStyle::Cast(ref.ModelComponent()));
@@ -2295,6 +2341,58 @@ uint8_t* nhd_records(const char* path, size_t* size, char** error) {
             o.u32(static_cast<uint32_t>(t)); o.u32(count); o.bytes(table.b.data(), table.b.size());
         }
         r = give(o.b, size);
+    });
+    return r;
+}
+
+// Test fixture for ImportAnnotationStyles, a file in inches or millimetres: "Mech" (id AC 1,
+// unlike the structures fixture's), "Shop" (id AC 2, that fixture's "Arch"), "Default" and "Blocks"
+// (its arrow is a block).
+int nhd_testing_write_styles_fixture(const char* path, int inches, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        const auto unit = inches ? ON::LengthUnitSystem::Inches : ON::LengthUnitSystem::Millimeters;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(unit);
+        model.AddDefaultLayer(L"Default", ON_Color::Black);
+        const auto style = [&](uint8_t tag, const wchar_t* name, double height, auto&& more) {
+            ON_DimStyle s(ON_DimStyle::Default);
+            ON_UUID id = ON_nil_uuid; id.Data4[6] = 0xAC; id.Data4[7] = tag;
+            s.SetId(id); s.SetName(name); s.SetUnitSystem(unit);
+            s.SetTextHeight(height); s.SetArrowSize(height / 2);
+            s.SetSuffix(L" pcs"); s.SetLengthResolution(5); s.SetExtOffset(0.75);
+            s.SetArrowType1And2(ON_Arrowhead::arrow_type::Dot);
+            more(s);
+            if (model.AddModelComponent(s, false).IsEmpty()) throw std::runtime_error("style");
+        };
+        const auto plain = [](ON_DimStyle&) {};
+        style(1, L"Mech", 8.0, plain);
+        style(2, L"Shop", 6.0, plain);
+        style(3, L"Default", 4.0, plain);
+        style(4, L"Blocks", 4.0, [](ON_DimStyle& s) {
+            ON_UUID b = ON_nil_uuid; b.Data4[7] = 9;
+            s.SetArrowType1(ON_Arrowhead::arrow_type::UserBlock); s.SetArrowBlockId1(b);
+        });
+        ON_TextLog log;
+        if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
+    });
+}
+
+// Test support: style `name` of a .3dm file in words, settings host_document does not model included.
+uint8_t* nhd_testing_dim_style(const char* path, const char* name, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ONX_Model m;
+        if (!m.Read(ON_wString(path), nullptr)) throw std::runtime_error("read");
+        const auto* s = ON_DimStyle::Cast(m.ComponentFromName(ON_ModelComponent::Type::DimStyle, ON_nil_uuid, ON_wString(name)).ModelComponent());
+        if (!s) throw std::runtime_error("no such dimension style");
+        ON_wString t;
+        t.Format(L"height %.6g arrow %.6g offset %.6g digits %d suffix '%ls' arrowhead %d unit %u",
+                 s->TextHeight(), s->ArrowSize(), s->ExtOffset(), s->LengthResolution(),
+                 static_cast<const wchar_t*>(s->Suffix()), static_cast<int>(s->ArrowType1()),
+                 static_cast<unsigned>(s->UnitSystem()));
+        const ON_String u(t);
+        const auto* p = reinterpret_cast<const uint8_t*>(static_cast<const char*>(u));
+        r = give(Bytes(p, p + u.Length()), size);
     });
     return r;
 }

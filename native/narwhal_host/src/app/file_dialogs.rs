@@ -201,6 +201,12 @@ impl App {
                 vec![row("Narwhal 3D Projects and 3DM", &[PROJECT_EXT, "3dm"])],
                 None,
             ),
+            "importannotationstyles" => (
+                "Import Annotation Styles",
+                true,
+                vec![row("3DM Models", &["3dm"])],
+                None,
+            ),
             "picture" => ("Picture", true, picture_filters(), None),
             "export" => {
                 // export_commands: <folder>/<document title stem>.3dm
