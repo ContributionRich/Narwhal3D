@@ -513,6 +513,10 @@ pub struct App {
     pub background_exact: bool,
     /// The exact effect computing on its worker ([`App::exact_jobs_poll`] commits it).
     exact_job: Option<boolean_bg::ExactJob>,
+    /// [`App::shutdown`] ran: no job is started or committed any more (#233).
+    closed: bool,
+    /// How long shutdown waits for a cancelled worker before leaving it (#233).
+    pub shutdown_wait: std::time::Duration,
     /// Turned Gumball frames' boxes of exact solids, measured on a worker in a live
     /// session (`frame_boxes`).
     frame_boxes: std::cell::RefCell<frame_boxes::FrameBoxes>,
@@ -2909,6 +2913,8 @@ impl App {
             library_jobs: Default::default(),
             background_exact: false,
             exact_job: None,
+            closed: false,
+            shutdown_wait: lifecycle::SHUTDOWN_WAIT,
             frame_boxes: Default::default(),
             library_ui: Default::default(),
             library_thumbs: Default::default(),
