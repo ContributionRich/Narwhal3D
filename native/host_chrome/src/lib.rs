@@ -915,6 +915,11 @@ pub struct Chrome {
     ai_max: std::cell::Cell<usize>,
     layers_max: std::cell::Cell<usize>,
     library_max: std::cell::Cell<f64>,
+    /// Properties panel scroll (px down from the top), its limit as last drawn, and
+    /// the selection it belongs to (a new selection starts at the top).
+    props_scroll: std::cell::Cell<f64>,
+    props_max: std::cell::Cell<f64>,
+    props_key: std::cell::RefCell<Vec<String>>,
     /// Category strip horizontal scroll (physical px) and the strip/limit last drawn.
     category_scroll: f64,
     category_strip: Rect,
@@ -1227,6 +1232,9 @@ impl Chrome {
             report_rows: std::cell::RefCell::new(Vec::new()),
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0.0),
+            props_scroll: std::cell::Cell::new(0.0),
+            props_max: std::cell::Cell::new(0.0),
+            props_key: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -2550,6 +2558,16 @@ impl Chrome {
                     - notches.signum() * notches.abs().round().max(1.0) * by)
                     .clamp(0.0, max);
             }
+            // Three property rows per notch, clamped by the content as drawn.
+            DockTab::Properties => {
+                let by = 3.0 * m::PROPS_ROW_H * state.scale;
+                let max = self.props_max.get();
+                self.props_scroll.set(
+                    (self.props_scroll.get().min(max)
+                        - notches.signum() * notches.abs().round().max(1.0) * by)
+                        .clamp(0.0, max),
+                );
+            }
             // The transcript: up shows older lines (scroll counts from the newest).
             DockTab::AiAssistant => {
                 let max = self.ai_max.get();
@@ -3137,10 +3155,42 @@ impl Chrome {
             (body[2] - body[0]) as i32,
             (body[3] - body[1]).max(0.0) as i32,
         )?;
-        let mut y = body[3] - pad - size;
-        for row in property_rows(&state.selection, &state.properties_details) {
-            if y < body[1] + pad {
+        let rows = property_rows(&state.selection, &state.properties_details);
+        // A new selection starts at the top.
+        let key: Vec<String> = state.selection.iter().map(|o| o.name.clone()).collect();
+        if *self.props_key.borrow() != key {
+            self.props_scroll.set(0.0);
+            *self.props_key.borrow_mut() = key;
+        }
+        let content: f64 = 2.0 * pad
+            + rows
+                .iter()
+                .map(|r| match r {
+                    PropRow::Details => line_h + pad,
+                    _ => line_h,
+                })
+                .sum::<f64>();
+        let view_h = (body[3] - body[1]).max(0.0);
+        let max = (content - view_h).max(0.0);
+        self.props_max.set(max);
+        let offset = self.props_scroll.get().clamp(0.0, max);
+        self.props_scroll.set(offset);
+        // Hit rects stay inside the panel so a row scrolled out takes no click.
+        let keep = |r: Rect| -> Option<Rect> {
+            let c = [r[0], r[1].max(body[1]), r[2], r[3].min(body[3])];
+            (c[3] - c[1] >= line_h / 2.0).then_some(c)
+        };
+        let mut y = body[3] - pad - size + offset;
+        for row in rows {
+            if y < body[1] + pad - line_h {
                 break;
+            }
+            if y - pad > body[3] {
+                y -= match row {
+                    PropRow::Details => line_h + pad,
+                    _ => line_h,
+                };
+                continue;
             }
             match row {
                 PropRow::Blank => y -= line_h,
@@ -3156,7 +3206,9 @@ impl Chrome {
                     };
                     l.rect([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0], fill)?;
                     l.text(b[0] + 2.0 * pad, y, size, 0, rgb8([26, 26, 26]), b"Details")?;
-                    hits.push((b, Target::PropertiesDetails));
+                    if let Some(b) = keep(b) {
+                        hits.push((b, Target::PropertiesDetails));
+                    }
                     y -= line_h + pad;
                 }
                 PropRow::Text {
@@ -3171,10 +3223,12 @@ impl Chrome {
                             body[2],
                             y + size + (line_h - size) / 2.0,
                         ];
-                        if self.hover.as_ref() == Some(&Target::Property(f.clone())) {
-                            l.rect(r, rgba(t, "LAYER_HOVER"))?;
+                        if let Some(r) = keep(r) {
+                            if self.hover.as_ref() == Some(&Target::Property(f.clone())) {
+                                l.rect(r, rgba(t, "LAYER_HOVER"))?;
+                            }
+                            hits.push((r, Target::Property(f)));
                         }
-                        hits.push((r, Target::Property(f)));
                     }
                     if !label.is_empty() {
                         let lt = clip_text(&label, label_w - pad, size, measure);
@@ -3188,6 +3242,20 @@ impl Chrome {
             }
         }
         l.clip_pop()?;
+        // The tool grid's overflow indicator (CHIP_BG track, BORDER_STRONG thumb).
+        if let Ok(Some(bar)) = toolbar::scroll_indicator(
+            body,
+            offset,
+            max,
+            content,
+            m::SCROLL_W * s,
+            m::SCROLL_INSET * s,
+            m::SCROLL_MIN * s,
+        ) {
+            let radius = m::SCROLL_RADIUS * s;
+            round_rect(l, bar.track, radius, rgba(t, "CHIP_BG"), None)?;
+            round_rect(l, bar.thumb, radius, rgba(t, "BORDER_STRONG"), None)?;
+        }
         Ok(())
     }
 

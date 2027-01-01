@@ -83,6 +83,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **OneView:** a bare `OneView` shows its options on the command prompt (Enabled, Angle, UpdateCPlane, ReturnCPlaneToTop, ViewLabel, MaximizePerspective); Enter applies them, Esc changes nothing.
 - **PrintDisplay:** `Color=Print` (the default) draws objects in their print colours while print display is on; `Color=Display` keeps the normal colours.
 
+## Unreleased
+
+- **Fix:** the Properties panel scrolls. When an object has more rows than fit (for example a clipping plane or a long details list), the mouse wheel over the panel scrolls it and a scrollbar appears. A new selection starts back at the top.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
