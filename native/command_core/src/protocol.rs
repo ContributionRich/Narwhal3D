@@ -145,8 +145,9 @@ impl Descriptor {
 
 /// Commands whose later selection steps may take an object an earlier step took.
 /// OURS: Trim's cutting objects may also be the objects trimmed; Fillet and Chamfer
-/// take two picks on one polyline to round or bevel its corner.
-pub const PICK_REUSE_ALLOWED: &[&str] = &["Trim", "Fillet", "Chamfer"];
+/// take two picks on one polyline to round or bevel its corner. MEASURED (reference help,
+/// commands/booleansplit.htm): BooleanSplit's cutting objects may be the objects to split.
+pub const PICK_REUSE_ALLOWED: &[&str] = &["Trim", "Fillet", "Chamfer", "BooleanSplit"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arg {

@@ -396,8 +396,7 @@ mod tests {
             &mut a,
             r#"{"kind":"box","dx":10,"dy":10,"dz":10,"xform":[1,0,0,4,0,1,0,0,0,0,1,0,0,0,0,1]}"#,
         );
-        // The pick steps refuse an earlier pick (a reported bug, 2026-12-30), so the request is
-        // the one a script or the worker would send.
+        // The request a script or the worker would send.
         let r = SurfaceRequest {
             command: narwhal_command_core::engine::CommandId::BooleanSplit,
             names: vec![bx.clone(), other.clone()],
@@ -424,6 +423,15 @@ mod tests {
                 inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap()
             })
             .collect();
+        check_common_once(&pieces);
+    }
+
+    fn said(a: &App) -> String {
+        a.hud.cmd.transcript().join("\n")
+    }
+
+    /// A-B, B-A and ONE common part, airtight boxes, volumes summing to the union's.
+    fn check_common_once(pieces: &[Inspection]) {
         assert_eq!(pieces.len(), 3, "{pieces:?}");
         assert!(pieces.iter().all(|p| p.airtight == 1 && p.face_count == 6));
         let mut v: Vec<f64> = pieces.iter().map(|p| p.volume).collect();
@@ -433,6 +441,38 @@ mod tests {
             "{v:?}"
         );
         assert!(close(v.iter().sum(), 1400.0), "union volume");
+    }
+
+    /// Host level: the same two boxes typed at both pick steps are accepted (reference help,
+    /// commands/booleansplit.htm) and make the exact pieces, the common part once; ONE Undo.
+    #[test]
+    fn the_same_boxes_picked_in_both_sets_split_with_the_common_part_once() {
+        let mut a = app();
+        let bx = solid(&mut a, BOX10);
+        let other = solid(
+            &mut a,
+            r#"{"kind":"box","dx":10,"dy":10,"dz":10,"xform":[1,0,0,4,0,1,0,0,0,0,1,0,0,0,0,1]}"#,
+        );
+        let before = a.scene.doc.objects.clone();
+        typed(
+            &mut a,
+            &format!("BooleanSplit\n{bx}\n{other}\n\n{bx}\n{other}\n\n"),
+        );
+        for _ in 0..40 {
+            super::super::boolean_bg_tests::wait(&mut a);
+            if a.runner.active_name().is_none() {
+                break;
+            }
+        }
+        assert!(
+            !said(&a).contains("already selected for an earlier prompt"),
+            "{}",
+            said(&a)
+        );
+        assert!(last(&a).starts_with("Split into "), "{}", said(&a));
+        check_common_once(&all(&a));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects, before, "ONE Undo step");
     }
 
     /// A cylinder through a box: the drilled box and the slug keep their CYLINDER faces.
@@ -509,12 +549,13 @@ mod tests {
         assert!(last(&a).contains("do not overlap"), "{}", last(&a));
         typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{open}\n\n"));
         assert!(last(&a).contains("is not a closed solid"), "{}", last(&a));
-        // The same solid as its own cutter is refused at the pick (owner bug 2026-12-30).
-        typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{bx}\n"));
+        // The same solid as its own cutter: reuse is allowed (reference help), but a cutter
+        // never cuts itself, so nothing changes.
+        typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{bx}\n\n"));
         assert!(
-            last(&a).contains("already selected for an earlier prompt"),
+            !said(&a).contains("already selected for an earlier prompt"),
             "{}",
-            last(&a)
+            said(&a)
         );
         a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert_eq!(a.scene.doc.objects, before);

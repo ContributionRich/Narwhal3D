@@ -5,6 +5,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 ## Unreleased
 
 - **BooleanSplit:** when the same solids are both split and cutting, the part they share is made once instead of twice.
+- **BooleanSplit:** the cutting objects can now be the same objects picked to split; the pick is no longer refused. Other commands (for example Sweep1 rail and cross-sections) still refuse an earlier pick.
 - **InsertKnot:** type a parameter value to put a knot exactly there; `Undo` takes back the last knot and keeps the command running.
 - **MergeCrv:** merges any number of curves connected end to end. New `Tolerance` (ends up to that far apart merge) and `Roundness` options; `Roundness=0` joins corners as they are (rounding a corner is not implemented yet).
 - **SetPt:** remembers its options, so running it again offers the last settings.
