@@ -116,7 +116,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_join_edges_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 7 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 8 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;

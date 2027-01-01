@@ -129,6 +129,8 @@ edit -Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
 edit CPlane;1,1,0
+edit CPlane;All=Yes;Elevation=2;
+edit CPlane;All=Yes;Rotate;0,0,0;0,0,1;30
 edit NamedCPlane;SaveAs;Base
 edit ImportAnnotationStyles;$DIR/styles.3dm
 edit LayerStateManager;Save;One

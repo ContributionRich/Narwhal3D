@@ -707,6 +707,18 @@ pub fn nearest_face_radius(source: &Source, point: P3) -> Result<Option<FaceRadi
 /// `du`, `dv` and the outward normal, or `None` when no face query completes.
 #[cfg(feature = "exact")]
 pub fn nearest_face_frame(bytes: &[u8], point: P3) -> Result<Option<[P3; 4]>, String> {
+    face_frame(bytes, 1, point)
+}
+
+/// The same on the WHOLE surface of that nearest face, also outside its trims (mode 3; of
+/// faces that share the nearest border, the one whose whole surface is nearest).
+#[cfg(feature = "exact")]
+pub fn nearest_surface_frame(bytes: &[u8], point: P3) -> Result<Option<[P3; 4]>, String> {
+    face_frame(bytes, 3, point)
+}
+
+#[cfg(feature = "exact")]
+fn face_frame(bytes: &[u8], mode: u32, point: P3) -> Result<Option<[P3; 4]>, String> {
     extern "C" {
         fn narwhal_geometry_core_nearest_face_v1(
             data: *const u8,
@@ -721,7 +733,7 @@ pub fn nearest_face_frame(bytes: &[u8], point: P3) -> Result<Option<[P3; 4]>, St
         narwhal_geometry_core_nearest_face_v1(
             bytes.as_ptr(),
             bytes.len(),
-            1,
+            mode,
             point.as_ptr(),
             r.as_mut_ptr(),
         )
@@ -738,6 +750,11 @@ pub fn nearest_face_frame(bytes: &[u8], point: P3) -> Result<Option<[P3; 4]>, St
 
 #[cfg(not(feature = "exact"))]
 pub fn nearest_face_frame(_: &[u8], _: P3) -> Result<Option<[P3; 4]>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn nearest_surface_frame(_: &[u8], _: P3) -> Result<Option<[P3; 4]>, String> {
     Err("exact solids need the exact build".into())
 }
 
