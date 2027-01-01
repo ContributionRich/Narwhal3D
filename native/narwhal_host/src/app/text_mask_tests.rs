@@ -373,7 +373,13 @@ fn a_mask_and_a_scaled_text_height_keep_each_other() {
             margin: 0.5,
             ..BACKGROUND
         };
-        assert_eq!((info.text_height, info.mask), (6.0, want), "{}", last(&a));
+        // ScaleTextHeight scales the model space scale; the text height stays.
+        assert_eq!(
+            (info.text_height, info.model_scale, info.mask),
+            (3.0, 2.0, want),
+            "{}",
+            last(&a)
+        );
         // "AB" is 4.5 by 3 at height 3.
         assert!(close(size(&a), (10.0, 7.0)), "{:?}", size(&a));
     }

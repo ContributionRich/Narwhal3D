@@ -710,7 +710,7 @@ mod flat_shade_tests {
             .position(|v| v.name == "Perspective")
             .unwrap();
         a.scene.active = k;
-        typed(&mut a, "Zoom\nExtents\n");
+        typed(&mut a, "Zoom\n");
         a.scene.views[k].mode = Mode::Wireframe;
         let colours = |a: &super::App| {
             let (w, h, px) = a.scene.capture(&dev, k).unwrap();
