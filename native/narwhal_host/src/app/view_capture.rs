@@ -334,7 +334,7 @@ mod tests {
     fn a_wrong_answer_asks_again() {
         let mut a = quad_app();
         for (lines, said, prompt) in [
-            ("shot.jpg\n", "only PNG files", "Width=300"),
+            ("shot.gif\n", "BMP, JPG, PNG or TIFF", "Width=300"),
             ("Scale=0\n", "Scale must be a number above 0", "Scale=1 "),
             ("Scale\n-1\n", "Scale must be a number above 0", "Scale of"),
             (

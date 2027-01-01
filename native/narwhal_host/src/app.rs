@@ -3847,6 +3847,12 @@ impl App {
             }
             (_, p) => p,
         };
+        // Purge's per-table options (reference help), typed on the line:
+        // `Purge Layers=No Groups=No`. Every table defaults to Yes.
+        let mut tables = narwhal_host_document::PurgeTables::default();
+        if let ("purge", Some(p)) = (word, &path) {
+            tables = purge_tables(&p.to_string_lossy())?;
+        }
         let path = match (word, path) {
             ("purge", _) => std::path::PathBuf::new(),
             (_, Some(p)) => p,
@@ -3888,7 +3894,7 @@ impl App {
                         format!("Exported {} object(s) to {}", ids.len(), path.display())
                     })
                 }),
-                _ => a.purge(),
+                _ => a.purge(tables),
             }
         }
         .map_err(|e| format!("{title}: {e}"))?;
@@ -21048,6 +21054,33 @@ mod typed_selection {
     }
 }
 
+/// Purge's per-table options from the reference help. The document keeps blocks,
+/// layers, materials, linetypes and groups; it holds no annotation styles, bitmaps,
+/// environments, hatch patterns or textures, so those options have nothing to purge.
+fn purge_tables(text: &str) -> Result<narwhal_host_document::PurgeTables, String> {
+    let mut t = narwhal_host_document::PurgeTables::default();
+    for word in text.split_whitespace() {
+        let (name, value) = word
+            .split_once('=')
+            .ok_or_else(|| format!("Purge: type an option as Name=Yes or Name=No, not {word}"))?;
+        let on = match value.to_ascii_lowercase().as_str() {
+            "yes" | "y" | "true" => true,
+            "no" | "n" | "false" => false,
+            _ => return Err(format!("Purge: {name} must be Yes or No")),
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "blockdefinitions" | "blocks" => t.blocks = on,
+            "layers" => t.layers = on,
+            "materials" => t.materials = on,
+            "linetypes" => t.linetypes = on,
+            "groups" => t.groups = on,
+            "annotationstyles" | "bitmaps" | "environments" | "hatchpatterns" | "textures" => {}
+            _ => return Err(format!("Purge: unknown option {name}")),
+        }
+    }
+    Ok(t)
+}
+
 #[cfg(test)]
 mod exchange {
     use super::tests::{app, last, typed};
@@ -21110,6 +21143,24 @@ mod exchange {
         assert_eq!(doc(&a).blocks().len(), 0);
         typed(&mut a, "Undo\n");
         assert_eq!(doc(&a).blocks().len(), 1);
+        // Per-table options: BlockDefinitions=No keeps the unused definition.
+        typed(&mut a, "Purge BlockDefinitions=No\n");
+        assert!(
+            last(&a).starts_with("Purged 0 block definition(s)"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).blocks().len(), 1);
+        typed(&mut a, "Purge Blocks=Maybe\n");
+        assert_eq!(last(&a), "Purge: Blocks must be Yes or No");
+    }
+
+    #[test]
+    fn purge_options_choose_the_tables() {
+        let t = purge_tables("Layers=No Groups=no Textures=Yes").unwrap();
+        assert!(!t.layers && !t.groups && t.blocks && t.materials && t.linetypes);
+        assert!(purge_tables("Frobs=No").is_err());
+        assert!(purge_tables("").unwrap() == Default::default());
     }
 
     /// The menus' Import..., Export..., Insert... and Purge rows are enabled: the host runs

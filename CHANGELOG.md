@@ -6,6 +6,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
+- **Helix / Spiral:** the coil now starts at the picked radius point instead of always on the construction plane's X axis; a typed radius keeps its size and takes the pick's direction.
+- **Purge:** per-table options typed on the line (for example `Purge Layers=No Groups=No`); empty groups are now purged too.
+- **ViewCaptureToFile:** saves BMP, JPG and TIFF files as well as PNG, chosen by the file extension.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

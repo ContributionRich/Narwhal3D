@@ -2238,8 +2238,20 @@ impl<'a> Transaction<'a> {
     /// freed by that too), layer (no objects, no sublayers, not current; one is kept),
     /// material and linetype (named by no object or layer). One Undo record.
     pub fn purge(&mut self) -> Result<crate::PurgeReport> {
+        self.purge_tables(crate::PurgeTables {
+            groups: false,
+            ..Default::default()
+        })
+    }
+
+    /// Purge the chosen tables only (the Purge command's per-table options). Groups
+    /// go when no object is in them.
+    pub fn purge_tables(&mut self, tables: crate::PurgeTables) -> Result<crate::PurgeReport> {
         let mut report = crate::PurgeReport::default();
         loop {
+            if !tables.blocks {
+                break;
+            }
             let used: std::collections::HashSet<Id> = self
                 .doc
                 .objects
@@ -2267,6 +2279,9 @@ impl<'a> Transaction<'a> {
             report.blocks.push(block.id);
         }
         loop {
+            if !tables.layers {
+                break;
+            }
             let doc = &*self.doc;
             let unused = doc.layers.iter().map(|l| l.id).find(|id| {
                 doc.layers.len() > 1
@@ -2284,7 +2299,8 @@ impl<'a> Transaction<'a> {
             .iter()
             .map(|m| m.id)
             .filter(|id| {
-                !doc.objects.values().any(|o| o.attributes.material == *id)
+                tables.materials
+                    && !doc.objects.values().any(|o| o.attributes.material == *id)
                     && !doc.layer_materials.values().any(|m| m == id)
             })
             .collect();
@@ -2293,7 +2309,8 @@ impl<'a> Transaction<'a> {
             .iter()
             .map(|l| l.id)
             .filter(|id| {
-                !doc.objects.values().any(|o| o.attributes.linetype == *id)
+                tables.linetypes
+                    && !doc.objects.values().any(|o| o.attributes.linetype == *id)
                     && !doc.layer_linetypes.values().any(|l| l == id)
             })
             .collect();
@@ -2304,6 +2321,23 @@ impl<'a> Transaction<'a> {
         })?;
         report.materials = materials;
         report.linetypes = linetypes;
+        if tables.groups {
+            let doc = &*self.doc;
+            let empty: Vec<Id> = doc
+                .groups
+                .iter()
+                .map(|g| g.id)
+                .filter(|id| {
+                    !doc.objects
+                        .values()
+                        .any(|o| o.attributes.groups.contains(id))
+                })
+                .collect();
+            for id in &empty {
+                self.delete_group(*id)?;
+            }
+            report.groups = empty;
+        }
         Ok(report)
     }
 
