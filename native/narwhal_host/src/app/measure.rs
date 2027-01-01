@@ -97,7 +97,7 @@ pub(super) struct Pending {
     /// BoundingBox options.
     world: bool,
     cumulative: bool,
-    /// BoundingBox `Output`: "Solids", "Curves" or "Meshes".
+    /// BoundingBox `Output`: "Solids", "Curves", "Meshes" or "None" (report only).
     output: &'static str,
     /// RemoveFromGroup, Intersect and ReducePolyline `Copy` (ReducePolyline: Yes adds
     /// the reduced polylines and keeps the input).
@@ -1011,6 +1011,7 @@ impl App {
                 p.output = match p.output {
                     "Solids" => "Curves",
                     "Curves" => "Meshes",
+                    "Meshes" => "None",
                     _ => "Solids",
                 }
             }
@@ -1774,6 +1775,7 @@ impl App {
                     "output=solids" => p.output = "Solids",
                     "output=curves" => p.output = "Curves",
                     "output=meshes" => p.output = "Meshes",
+                    "output=none" => p.output = "None",
                     _ => {
                         // Python: a typed object name runs the command on it at once.
                         return match self.object_named(&text) {
@@ -2097,7 +2099,44 @@ impl App {
                 }
             }
             Some(Geometry::Curve(_)) => return Err("open curve".into()),
-            Some(Geometry::Mesh { .. }) => return Err("meshes are not supported yet".into()),
+            // Reference help (areacentroid.htm) lists meshes: the mesh IS the geometry, so
+            // its closed-form triangle moments are exact (pure_core).
+            Some(Geometry::Mesh {
+                vertices,
+                triangles,
+            }) => {
+                let c = |p: [f64; 3], e: [f64; 3]| [p[0], p[1], p[2], e[0], e[1], e[2]];
+                return if volume {
+                    let flat: Vec<f64> = vertices.iter().flatten().copied().collect();
+                    let tris: Vec<u32> = triangles.iter().flatten().copied().collect();
+                    match narwhal_pure_core::volume_moments::mesh_volume_moments(&flat, &tris) {
+                        Ok(m) => {
+                            let k = c(m.centroid, m.centroid_err);
+                            Ok([
+                                m.volume.abs(),
+                                m.volume_err,
+                                k[0],
+                                k[1],
+                                k[2],
+                                k[3],
+                                k[4],
+                                k[5],
+                            ])
+                        }
+                        Err(_) => Err("not a closed mesh".into()),
+                    }
+                } else {
+                    let tris: Vec<[usize; 3]> =
+                        triangles.iter().map(|t| t.map(|i| i as usize)).collect();
+                    match narwhal_pure_core::area_moments::mesh_area_moments(&vertices, &tris) {
+                        Ok(m) => {
+                            let k = c(m.centroid, m.centroid_err);
+                            Ok([m.area.abs(), m.area_err, k[0], k[1], k[2], k[3], k[4], k[5]])
+                        }
+                        Err(_) => Err("a mesh with no area".into()),
+                    }
+                };
+            }
             Some(Geometry::Point(_) | Geometry::Annotation { .. }) | None => {
                 return Err(if volume {
                     "not a solid"
@@ -2599,6 +2638,16 @@ impl App {
             measured_boxes
         };
         let lohi = |g: &[f64; 6]| ([g[0], g[1], g[2]], [g[3], g[4], g[5]]);
+        // Reference help: Output=None "Reports the dimensions of the bounding box at the
+        // command line" -- nothing is added, no Undo step.
+        if p.output == "None" {
+            for g in &groups {
+                let (lo, hi) = lohi(g);
+                self.hud.cmd.message(bbox_report("BoundingBox", lo, hi));
+            }
+            self.sync();
+            return quiet();
+        }
         let world = |u: f64, v: f64, w: f64| {
             [0, 1, 2].map(|i| f[0][i] + u * f[1][i] + v * f[2][i] + w * f[3][i])
         };
@@ -4004,6 +4053,48 @@ mod tests {
             &a,
             "BoundingBox: Output=Meshes is not implemented yet"
         ));
+    }
+
+    /// AreaCentroid / VolumeCentroid on a closed mesh box (reference help lists meshes):
+    /// the centroid point lands at the box centre.
+    #[test]
+    fn centroids_of_a_mesh_box() {
+        let mut a = app();
+        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        for cmd in ["AreaCentroid", "VolumeCentroid"] {
+            select(&mut a, &[k]);
+            typed(&mut a, &format!("{cmd}\n"));
+            let t = a.hud.cmd.transcript().join("\n");
+            let Geometry::Point(c) = a.scene.doc.objects.last().unwrap().geometry else {
+                panic!("{cmd}: no centroid point: {t}")
+            };
+            assert!(
+                (c[0] - 1.0).abs() < 1e-9 && (c[1] - 1.5).abs() < 1e-9 && (c[2] - 2.0).abs() < 1e-9,
+                "{cmd}: {c:?} {t}"
+            );
+        }
+    }
+
+    /// BoundingBox Output=None (reference help): the size is reported, nothing is added.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn bounding_box_output_none_reports_only() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.selected.clear();
+        a.sync();
+        let n = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("BoundingBox\nOutput=None\nCoordinateSystem=World\n{n}\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("BoundingBox: min (-2, -2, 0) max (2, 2, 5) size (4 x 4 x 5)"),
+            "{t}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{t}");
     }
 
     /// ChangeDegree: an exact raise (same curve, one Undo), and a tolerance-checked lowering

@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Ellipsoid:** the Diameter, Corner, FromFoci and Vertical options now work, each making an exact NURBS ellipsoid. MarkFoci and AroundCurve are still refused by name.
+- **BoundingBox:** Output=None reports the box's size at the command line and adds nothing.
+- **AreaCentroid / VolumeCentroid:** meshes are measured too (a closed mesh for VolumeCentroid) instead of being refused.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.
