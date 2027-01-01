@@ -71,6 +71,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **Select mesh faces by value:** SelMeshFacesByArea, SelMeshFacesByAspectRatio, SelMeshFacesByDraftAngle and SelMeshFacesByEdgeLength sub-select the mesh faces the matching ExtractMeshFacesBy commands would take, under Edit > Select; nothing is changed.
 
+## Unreleased
+
+- **New selection commands:** SelU, SelV and SelUV add the rows of control points in the u, v or both directions through the selected control points; SelDimOrdinate selects ordinate dimensions and SelDimCentermark centermark objects.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.

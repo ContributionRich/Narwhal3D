@@ -62,6 +62,7 @@ mod object_display_mode;
 mod one_view;
 mod paraboloid;
 mod planar_bool;
+mod sel_uv;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -1251,6 +1252,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDimLinear",
     "SelDimAngular",
     "SelDimRadial",
+    // SelDimOrdinate, SelDimCentermark (#1936, #1937): `selcmds`.
+    "SelDimOrdinate",
+    "SelDimCentermark",
     "SelSelfIntersectingCrv",
     // SelCircle, SelArc, SelNonPlanarCrv (#1834, #1835, #1851): `selcmds`.
     "SelCircle",
@@ -1480,6 +1484,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "HidePt",
     "ShowPt",
     "InvertPt",
+    // SelU / SelV / SelUV (#1932-#1934): `sel_uv`.
+    "SelU",
+    "SelV",
+    "SelUV",
     "SelControls",
     // AddNextU/V, AddPrevU/V (#1895-#1898): `grips`.
     "AddNextU",
@@ -1866,6 +1874,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "seldimlinear",
     "seldimangular",
     "seldimradial",
+    "seldimordinate",
+    "seldimcentermark",
     "selselfintersectingcrv",
     "selcircle",
     "selarc",
@@ -1912,6 +1922,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "hidept",
     "showpt",
     "invertpt",
+    "selu",
+    "selv",
+    "seluv",
     "selcontrols",
     "addnextu",
     "addnextv",
@@ -6638,6 +6651,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.add_next_points_command(word) {
+            return c;
+        }
+        if let Some(c) = self.sel_uv_command(word) {
             return c;
         }
         if let Some(c) = self.structure_command(word) {

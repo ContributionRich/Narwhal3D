@@ -141,6 +141,10 @@ pub const SELECT_ANNOTATIONS: u32 = 77;
 pub const SELECT_NON_PLANAR_SURFACES: u32 = 78;
 /// SelKinked (#1855): curves with a kink. Host-matched.
 pub const SELECT_KINKED: u32 = 79;
+/// SelDimOrdinate, SelDimCentermark (#1936, #1937): ordinate dimensions and centermark
+/// objects, flagged [`OBJECT_MATCHED`] by the host from their openNURBS class.
+pub const SELECT_ORDINATE_DIMENSIONS: u32 = 90;
+pub const SELECT_CENTERMARKS: u32 = 91;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -181,6 +185,8 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_ANNOTATIONS,
     SELECT_NON_PLANAR_SURFACES,
     SELECT_KINKED,
+    SELECT_ORDINATE_DIMENSIONS,
+    SELECT_CENTERMARKS,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -526,6 +532,7 @@ pub fn is_host_matched(command: u32) -> bool {
         || matches!(command, SELECT_CIRCLES | SELECT_ARCS)
         || (SELECT_ELLIPSES..=SELECT_DEGREE).contains(&command)
         || (SELECT_SOLIDS..=SELECT_KINKED).contains(&command)
+        || matches!(command, SELECT_ORDINATE_DIMENSIONS | SELECT_CENTERMARKS)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the

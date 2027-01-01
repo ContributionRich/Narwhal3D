@@ -3694,6 +3694,10 @@ pub mod testing {
     ) -> Result<()> {
         ffi::write_linetype_fixture(path, units, model_distances, scale)
     }
+    /// Write a `.3dm` holding one centermark (ON_Centermark) and one line (#1937).
+    pub fn write_centermark_fixture(path: &Path) -> Result<()> {
+        ffi::write_centermark_fixture(path)
+    }
     /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
     /// them: the necessary work of a save, for timing (#1263).
     pub fn save_bytes(doc: &super::Document, path: &Path) -> Result<Vec<u8>> {

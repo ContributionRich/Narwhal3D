@@ -2696,6 +2696,28 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
     });
 }
 
+// A fixture `.3dm` with one centermark (ON_Centermark) at (5, 5, 0), radius 2, and one
+// line: the native host makes no centermark objects, so SelDimCentermark reads one here.
+extern "C" int nhd_write_centermark_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        const int base = model.AddDefaultLayer(L"Default", ON_Color(0, 0, 0));
+        ON_3dmObjectAttributes a; a.m_layer_index = base;
+        ON_Centermark* mark = new ON_Centermark();
+        if (!mark->Create(ON_DimStyle::Default.Id(), ON_Plane::World_xy, ON_3dPoint(5, 5, 0), 2.0))
+            throw std::runtime_error("centermark");
+        a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = 1;
+        model.AddModelGeometryComponent(mark, &a); delete mark;
+        ON_LineCurve* line = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0));
+        a.m_uuid.Data4[7] = 2;
+        model.AddModelGeometryComponent(line, &a); delete line;
+        ON_wString log_text; ON_TextLog log(log_text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(log_text));
+    });
+}
+
 // The factor that converts lengths in unit system `from` to `to` (0 when either has none).
 extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
     const ON::LengthUnitSystem a = ON::LengthUnitSystemFromUnsigned(from), b = ON::LengthUnitSystemFromUnsigned(to);
