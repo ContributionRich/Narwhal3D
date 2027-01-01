@@ -59,6 +59,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **InsertKnot:** type a parameter value to put a knot exactly there; `Undo` takes back the last knot and keeps the command running.
 - **MergeCrv:** merges any number of curves connected end to end. New `Tolerance` (ends up to that far apart merge) and `Roundness` options; `Roundness=0` joins corners as they are (rounding a corner is not implemented yet).
 - **SetPt:** remembers its options, so running it again offers the last settings.
+- **ArrayCrv:** the distance prompt now offers `Items`, which goes back to typing the number of items.
+- **SimplifyCrv:** where a line meets an arc, or two arcs meet, at a very small kink, the arc is adjusted so the join is exactly tangent, staying within the tolerance.
+- **RoundHole:** `Direction=Pick` works: pick a base point and a second point, and the holes are drilled along that direction.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

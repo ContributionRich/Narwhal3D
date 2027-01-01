@@ -270,7 +270,9 @@ impl Session {
             return match self.step {
                 Step::Path => vec!["Basepoint".into(), "SubCrv".into()],
                 Step::Count => vec!["Distance".into(), o],
-                Step::Distance => vec![o],
+                // The help lists Items and Distance as the two ways to space the array, so
+                // the Distance prompt offers Items back.
+                Step::Distance => vec!["Items".into(), o],
                 _ => Vec::new(),
             };
         }
@@ -635,6 +637,11 @@ impl App {
         }
         if opt == "Distance" {
             self.xf().step = Step::Distance;
+            self.sync();
+            return quiet();
+        }
+        if opt == "Items" && self.xf().step == Step::Distance {
+            self.xf().step = Step::Count;
             self.sync();
             return quiet();
         }
@@ -1382,6 +1389,40 @@ mod tests {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// Items at the Distance prompt goes back to the count: on a 10 line, Distance,
+    /// Items, 3 gives copies at 5 and 10 (3 read as a distance would give 3, 6 and 9).
+    #[test]
+    fn array_crv_items_from_the_distance_prompt() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Circle\n0,2,0\n0.5\n");
+        let o = ids(&a);
+        let path = id_of(&a, o[0]);
+        a.scene.selected = vec![1];
+        a.sync();
+        typed(&mut a, &format!("ArrayCrv\n{path}\nDistance\n"));
+        assert!(
+            said(
+                &a,
+                "Distance between items ( Items  Orientation=Freeform ):"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Items\n3\n");
+        assert!(
+            said(&a, "ArrayCrv: 2 copies"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let b = new_bounds(&a, &o);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert!(
+            near(centre(b[0])[0], 5.0) && near(centre(b[1])[0], 10.0),
+            "{b:?}"
+        );
     }
 
     /// A closed circle and 4 items: three copies at 90, 180 and 270 degrees, none doubled
