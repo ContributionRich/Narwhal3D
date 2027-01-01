@@ -623,6 +623,8 @@ fn extrudesrftopoint_alongcrv_and_slab_collect_their_inputs() {
     // Unported modes say so.
     for (id, mode) in [
         (CommandId::ExtrudeSrfToPoint, "ToBoundary"),
+        (CommandId::ExtrudeCrvToPoint, "SplitAtTangents"),
+        (CommandId::ExtrudeCrvTapered, "SplitAtTangents"),
         (CommandId::ExtrudeSrfAlongCrv, "SubCurve"),
         (CommandId::Slab, "Loose"),
     ] {

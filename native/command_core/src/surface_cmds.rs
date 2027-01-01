@@ -290,10 +290,12 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     ("Select curve to extrude:", Objects),
                     ("Point to extrude to:", Point),
                 ],
+                // Help: SplitAtTangents is offered; not built yet, so refused by name.
                 vec![
                     toggle("Solid", true),
                     toggle("DeleteInput", false),
                     mode("ToBoundary"),
+                    mode("SplitAtTangents"),
                 ],
             ),
             build(
@@ -318,6 +320,7 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     toggle("DeleteInput", false),
                     toggle("FlipAngle", false),
                     mode("ToBoundary"),
+                    mode("SplitAtTangents"),
                     mode("SetBasePoint"),
                 ],
             ),

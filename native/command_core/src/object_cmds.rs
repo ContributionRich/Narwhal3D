@@ -497,6 +497,22 @@ impl Session {
         }
     }
 
+    /// TweenCurves at its accept step (help: "Click a curve endpoint to change direction.
+    /// A preview of the curves changes each time the endpoint is clicked").
+    pub fn tween_accepting(&self) -> bool {
+        self.kind == Kind::TweenCurves
+            && self.proto.step_index == 2
+            && !self.proto.has_pending_option()
+    }
+
+    /// An endpoint click at the accept step: the same toggle as the `Flip` option.
+    pub fn click_endpoint(&mut self) -> Option<String> {
+        if !self.tween_accepting() {
+            return None;
+        }
+        self.option_event(OptionEvent::Mode("Flip".into()))
+    }
+
     /// A viewport click on an object at a selection step (its name), as the runner's
     /// Objects branch feeds a click.
     pub fn feed_pick(&mut self, name: &str, ctx: &Context) -> Step {

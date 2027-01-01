@@ -813,6 +813,9 @@ impl PrimState {
         if self.size_step(cmd) == Some(i) && self.size != SizeMode::Radius {
             label = format!("{}:", self.size.label());
         }
+        if cmd == CommandId::Tube && matches!(i, 1 | 2) && self.size != SizeMode::Radius {
+            label = format!("{}:", self.size.label());
+        }
         if is_pyramid(cmd) && i == 0 {
             let which = if self.inscribed {
                 "inscribed"
@@ -1023,6 +1026,25 @@ impl PrimState {
         ctx: &Context,
     ) -> Option<Step> {
         let name = name_of(cmd);
+        // Tube: both wall steps take a radius or, after `Diameter`, a diameter (help: "pick
+        // the radius/diameter for the second tube wall"); `Radius` switches back.
+        if cmd == CommandId::Tube && matches!(mode, "Diameter" | "Radius") {
+            if protocol.step_index > 2 {
+                return Some(Step::stay(Some(format!(
+                    "{name}: {mode} is chosen before the tube walls are committed"
+                ))));
+            }
+            self.size = if mode == "Diameter" {
+                SizeMode::Diameter
+            } else {
+                SizeMode::Radius
+            };
+            protocol.set_descriptor(descriptor_for(cmd, self.size == SizeMode::Diameter));
+            let m = mode.to_lowercase();
+            return Some(Step::stay(Some(format!(
+                "{name}: size mode is now {m} -- type a {m} value at the next prompt."
+            ))));
+        }
         if SIZE_MODES.contains(&mode) && sized(cmd) {
             // MEASURED `_PrimitiveModesMixin.on_mode` before `SizeStepMixin.on_mode`.
             let kind = if cmd == CommandId::Sphere {
@@ -1402,7 +1424,7 @@ impl PrimState {
                 )
             }
             CommandId::Tube => {
-                let (r1, r2, h) = (val(1, c)?, val(2, c)?, height(3)?);
+                let (r1, r2, h) = (size(1)?, size(2)?, height(3)?);
                 // MEASURED `TubeCmd._make`: equal radii end the command; anything else the
                 // shared `tube` recipe refuses with this text.
                 if r1 == r2 {
