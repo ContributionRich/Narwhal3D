@@ -6,6 +6,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **ExtrudeSrfToBoundary (native host):** extrudes a surface until it meets a boundary surface, which trims it exactly: a square up to a sloped plane gives an airtight solid of six planes. `Solid=No` keeps only the walls and `DeleteInput=Yes` removes the surface. A boundary that does not cover the whole extrusion, cuts the surface itself or folds back over it is refused by name.
 - **ExtrudeSrf ToBoundary (native host):** pick a surface instead of a distance and it ends the extrusion, trimmed exactly. `Solid`, `DeleteInput` and a picked `Direction` apply; `BothSides`, and a boundary that does not cover the whole extrusion, are refused by name.
+- **ExtrudeCrv ToBoundary (native host):** pick a surface instead of a distance and it ends the extrusion, trimmed exactly. A closed planar curve gives a solid, an open curve its walls. `BothSides`, `SplitAtTangents` and a boundary that does not cover the whole extrusion are refused by name.
 
 ## 0.5.2
 

@@ -16,10 +16,11 @@
 //!
 //! The result comes on the layer of the extruded surface (OURS).
 //!
-//! ExtrudeSrf's `ToBoundary` option (#51) builds through the same `extruded`.
+//! ExtrudeSrf's `ToBoundary` option (#51) builds through the same `extruded`, ExtrudeCrv's
+//! through `extruded_curve`.
 use super::boolean_bg::{Build, Built};
 use super::{App, Changed};
-use crate::document::Geometry;
+use crate::document::{Geometry, NurbsCurve};
 use crate::exact::Source;
 use crate::tess::P3;
 use narwhal_host_document as hd;
@@ -137,22 +138,68 @@ pub(super) fn extruded(
             towards(axis, bounds(surface)?, bounds(boundary)?)
         }
     };
-    let (surface, boundary) = (
-        recipe(surface).map_err(fail)?,
-        recipe(boundary).map_err(fail)?,
-    );
+    let source = json!({"source_kind": "shape", "solid": solid,
+        "source": recipe(surface).map_err(fail)?});
+    trimmed(cmd, source, boundary, first, matches!(way, Way::Picked(_)))
+}
+
+/// The exact extrusion of one curve up to `boundary`, for the command `cmd`: along `axis` to
+/// the side where the boundary is, or only along it when it was `picked`. A closed planar
+/// curve gives a solid when asked; any other curve gives walls, as with a distance.
+pub(super) fn extruded_curve(
+    cmd: &str,
+    curve: &NurbsCurve,
+    boundary: &Source,
+    axis: P3,
+    picked: bool,
+    solid: bool,
+) -> Result<Geometry, String> {
+    let first = if picked {
+        axis
+    } else {
+        let points = crate::tess::sample_curve(curve, 0.0);
+        let side = |start: f64, of: fn(f64, f64) -> f64| -> P3 {
+            std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(start, of))
+        };
+        let bounds = (side(f64::MAX, f64::min), side(f64::MIN, f64::max));
+        let to = crate::exact::tight_bounds(boundary)
+            .map_err(|e| format!("{e}. Nothing was changed."))?;
+        towards(axis, bounds, to)
+    };
+    let profile = super::extrusion_profile(curve);
+    let source = if super::closed_planar(curve) {
+        json!({"source_kind": "shape", "solid": solid,
+            "source": {"kind": "planar_face", "loops": [[profile]]}})
+    } else {
+        json!({"source_kind": "curve", "solid": false, "source": profile})
+    };
+    trimmed(cmd, source, boundary, first, picked).map_err(|e| e.replace("the surface", "the curve"))
+}
+
+/// Runs the recipe along `first`, then, unless that way was `picked`, along the other way.
+fn trimmed(
+    cmd: &str,
+    source: Value,
+    boundary: &Source,
+    first: P3,
+    picked: bool,
+) -> Result<Geometry, String> {
+    let fail = |e: String| format!("{e}. Nothing was changed.");
+    let boundary = recipe(boundary).map_err(fail)?;
     let run = |dir: P3| {
-        let r = json!({"kind": "extrude_to_boundary", "source_kind": "shape", "covered": true,
-            "source": surface, "boundary": boundary, "dir": dir, "solid": solid});
+        let mut r = source.clone();
+        r["kind"] = "extrude_to_boundary".into();
+        r["covered"] = true.into();
+        r["boundary"] = boundary.clone();
+        r["dir"] = json!(dir);
         super::exact_solid(cmd, r).map_err(reason)
     };
-    match (run(first), way) {
-        (Ok(made), _) => Ok(made),
-        (Err(e), Way::Picked(_)) => Err(fail(e)),
-        (Err(e), Way::Nearest(_)) => {
-            run(first.map(|v| -v)).map_err(|other| fail(if e == BEHIND { other } else { e }))
+    run(first).or_else(|e| {
+        if picked {
+            return Err(fail(e));
         }
-    }
+        run(first.map(|v| -v)).map_err(|other| fail(if e == BEHIND { other } else { e }))
+    })
 }
 
 /// The whole build (on a worker in a live session); refusals leave everything as it is.
@@ -664,5 +711,245 @@ mod extrude_srf_tests {
             assert_eq!((undos(&a), count(&a)), before, "{why}");
         }
         assert!(!said(&a, "not implemented yet"));
+    }
+}
+
+/// ExtrudeCrv's ToBoundary option (#51).
+#[cfg(all(test, feature = "exact"))]
+mod extrude_crv_tests {
+    use super::super::fillet_to_rail::app_tests::{area, count, drawn, said, undos};
+    use super::super::tests::{app, solid, typed};
+    use super::*;
+    use std::f64::consts::PI;
+
+    /// The plane z = 3 + x / 2 over x and y from -5 to 5.
+    const SLOPE: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-5,-5,0.5],[5,-5,5.5],[5,5,5.5],[-5,5,0.5],[-5,-5,0.5]]}]]}"#;
+    const CORNER: &str = "Polyline\n0,0,0\n2,0,0\n2,2,0\n\n";
+
+    /// The boundary and then the curve that `words` draw.
+    fn start(boundary: &str, words: &str) -> (App, String, String) {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let b = solid(&mut a, boundary);
+        let c = drawn(&mut a, words);
+        a.scene.selected.clear();
+        a.sync();
+        (a, c, b)
+    }
+
+    fn level(z: f64) -> String {
+        format!(
+            r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[[-20,-20,{z}],[20,-20,{z}],[20,20,{z}],[-20,20,{z}],[-20,-20,{z}]]}}]]}}"#
+        )
+    }
+
+    fn last(a: &App) -> &Geometry {
+        &a.scene.doc.objects.last().unwrap().geometry
+    }
+
+    fn inspect(g: &Geometry) -> crate::exact::Inspection {
+        let Geometry::Solid(s) = g else {
+            panic!("not exact: {g:?}")
+        };
+        crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap()
+    }
+
+    /// `curves` (names, one a line) selected beforehand, then the command.
+    fn run(a: &mut App, curves: &str, lines: &str, boundary: &str) {
+        let objects = a.scene.doc.objects.iter().enumerate();
+        let named = objects.filter(|(_, o)| curves.lines().any(|n| n == o.id_string()));
+        a.scene.selected = named.map(|(k, _)| k as u32).collect();
+        a.sync();
+        typed(a, &format!("ExtrudeCrv\n{lines}\n{boundary}\n"));
+    }
+
+    /// Acceptance: exact faces, closed-form volume, one Undo step, both inputs stay, and the
+    /// toolbar's spelling works. Solid starts at Yes, as for a distance.
+    #[test]
+    fn a_circle_up_to_a_sloped_plane_is_an_exact_cylinder_cut_by_it() {
+        for word in ["ToBoundary", "_ToBoundary=_Yes"] {
+            let (mut a, circle, slope) = start(SLOPE, "Circle\n0,0,0\n2\n");
+            let n = undos(&a);
+            run(&mut a, &circle, word, &slope);
+            assert!(said(&a, "(ToBoundary)"), "{:?}", a.hud.cmd.transcript());
+            assert_eq!((undos(&a), count(&a)), (n + 1, 3));
+            let i = inspect(last(&a));
+            assert_eq!((i.valid, i.airtight, i.face_count), (1, 1, 3));
+            assert_eq!((i.kinds[0], i.kinds[1]), (2, 1), "{:?}", i.kinds);
+            assert!((i.volume - 12.0 * PI).abs() < 1e-7, "{}", i.volume);
+            typed(&mut a, "Undo\n");
+            assert_eq!((undos(&a), count(&a)), (n, 2));
+        }
+    }
+
+    /// An open curve gives its walls whatever Solid says; a closed one only with Solid=No.
+    #[test]
+    fn open_curves_and_solid_no_give_the_walls() {
+        let (mut a, corner, slope) = start(SLOPE, CORNER);
+        run(&mut a, &corner, "ToBoundary", &slope);
+        let i = inspect(last(&a));
+        assert_eq!((i.airtight, i.face_count, i.kinds[0]), (0, 2, 2));
+        assert!((area(last(&a)) - 15.0).abs() < 1e-7);
+        let circle = drawn(&mut a, "Circle\n0,0,0\n2\n");
+        run(&mut a, &circle, "Solid=No\nToBoundary", &slope);
+        let i = inspect(last(&a));
+        assert_eq!((i.airtight, i.face_count, i.kinds[1]), (0, 1, 1));
+        assert!((area(last(&a)) - 12.0 * PI).abs() < 1e-7);
+    }
+
+    /// Two curves in one Undo step; DeleteInput takes both and never the boundary.
+    #[test]
+    fn several_curves_are_one_step_and_delete_input_keeps_the_boundary() {
+        let (mut a, corner, slope) = start(SLOPE, CORNER);
+        let circle = drawn(&mut a, "Circle\n-2,-2,0\n1\n");
+        let n = undos(&a);
+        let both = format!("{corner}\n{circle}");
+        run(&mut a, &both, "DeleteInput=Yes\nToBoundary", &slope);
+        assert!(
+            said(&a, "Created 2 extrusions"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((undos(&a), count(&a)), (n + 1, 3));
+        assert_eq!(a.scene.doc.objects[0].id_string(), slope);
+        typed(&mut a, "Undo\n");
+        assert_eq!((undos(&a), count(&a)), (n, 3));
+        assert!(a.scene.doc.objects.iter().any(|o| o.id_string() == corner));
+    }
+
+    /// Without Direction the side of the boundary is taken; a picked one is followed as it
+    /// is, so a boundary behind it is refused.
+    #[test]
+    fn a_picked_direction_is_followed_and_never_reversed() {
+        let (mut a, corner, floor) = start(&level(-4.0), CORNER);
+        run(&mut a, &corner, "ToBoundary", &floor);
+        assert!((area(last(&a)) - 16.0).abs() < 1e-7);
+        // Down and sideways: the wall along x keeps its area, the other one leans.
+        run(
+            &mut a,
+            &corner,
+            "Direction\n0,0,0\n3,0,-4\nToBoundary",
+            &floor,
+        );
+        assert_eq!(count(&a), 4, "{:?}", a.hud.cmd.transcript());
+        assert!((area(last(&a)) - 18.0).abs() < 1e-7);
+        let before = (undos(&a), count(&a));
+        let up = "Direction\n0,0,0\n0,0,1\nToBoundary";
+        run(&mut a, &corner, up, &floor);
+        assert!(
+            said(&a, &format!("ExtrudeCrv: {BEHIND}. Nothing was changed.")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((undos(&a), count(&a)), before);
+    }
+
+    /// A box around the curve ends the extrusion on both sides; more of it lies below.
+    #[test]
+    fn of_two_sides_the_one_with_more_of_the_boundary_is_taken() {
+        let around =
+            r#"{"kind":"box","dx":20,"dy":20,"dz":8,"xform":[1,0,0,-9,0,1,0,-9,0,0,1,-6,0,0,0,1]}"#;
+        let (mut a, corner, around) = start(around, CORNER);
+        run(&mut a, &corner, "ToBoundary", &around);
+        assert_eq!(count(&a), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(last(&a)) - 24.0).abs() < 1e-7);
+    }
+
+    /// At the boundary step a click takes the whole object, also on one of its edges: the
+    /// curve step's edge picking is over then.
+    #[test]
+    fn a_click_on_an_edge_of_the_boundary_takes_the_boundary() {
+        let (mut a, corner, slope) = start(SLOPE, CORNER);
+        typed(&mut a, &format!("ExtrudeCrv\n{corner}\nToBoundary\n"));
+        assert!(a.prompt().starts_with("Select boundary surface"));
+        let (x, y) = crate::snap::project(a.scene.camera(), [0.0, -5.0, 3.0]).unwrap();
+        assert!(a.edge_curve_at(x, y).is_some(), "the click is on an edge");
+        a.click(x, y);
+        assert_eq!(count(&a), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(last(&a)) - 15.0).abs() < 1e-7);
+        let _ = slope;
+    }
+
+    #[test]
+    fn the_result_survives_save_and_reload() {
+        let (mut a, corner, slope) = start(SLOPE, CORNER);
+        run(&mut a, &corner, "ToBoundary", &slope);
+        let dir = std::env::temp_dir().join(format!("nw-crv-to-boundary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("made.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", path.display()));
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", path.display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(count(&b), 3, "{:?}", b.hud.cmd.transcript());
+        let kept = b.scene.doc.objects.iter().any(|o| {
+            matches!(&o.geometry, Geometry::Solid(Source::Recipe(r))
+                if r.contains("extrude_to_boundary") && (area(&o.geometry) - 15.0).abs() < 1e-7)
+        });
+        assert!(kept, "the recipe was lost");
+    }
+
+    /// Acceptance: what cannot be done is refused by name; nothing changes, no Undo step,
+    /// and one curve that fails leaves the others undone too.
+    #[test]
+    fn what_cannot_end_the_extrusion_is_refused_by_name() {
+        let half = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[1,-5,3],[9,-5,3],[9,9,3],[1,9,3],[1,-5,3]]}]]}"#;
+        let (mut a, corner, half) = start(half, CORNER);
+        let circle = drawn(&mut a, "Circle\n0,0,0\n2\n");
+        let inside = drawn(&mut a, "Circle\n4,4,0\n1\n");
+        let wall = solid(
+            &mut a,
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[1,-5,-5],[1,5,-5],[1,5,5],[1,-5,5],[1,-5,-5]]}]]}"#,
+        );
+        let before = (undos(&a), count(&a));
+        let both = format!("{inside}\n{circle}");
+        for (curves, lines, boundary, why) in [
+            (
+                &corner,
+                "ToBoundary",
+                &half,
+                "does not fully cover the extrusion",
+            ),
+            (
+                &circle,
+                "ToBoundary",
+                &half,
+                "does not fully cover the extrusion",
+            ),
+            (
+                &both,
+                "ToBoundary",
+                &half,
+                "does not fully cover the extrusion",
+            ),
+            (
+                &circle,
+                "ToBoundary",
+                &wall,
+                "the boundary cuts the curve itself",
+            ),
+            (&corner, "ToBoundary", &circle, "is not an exact surface"),
+            (
+                &corner,
+                "BothSides=Yes\nToBoundary",
+                &half,
+                "ToBoundary cannot be combined with BothSides",
+            ),
+            (
+                &corner,
+                "SplitAtTangents=Yes\nToBoundary",
+                &half,
+                "SplitAtTangents is not implemented yet with ToBoundary",
+            ),
+        ] {
+            a.hud.cmd.message("--");
+            run(&mut a, curves, lines, boundary);
+            let t = a.hud.cmd.transcript().to_vec();
+            let from = t.iter().rposition(|l| l == "--").unwrap();
+            assert!(t[from..].iter().any(|l| l.contains(why)), "{why}: {t:?}");
+            a.key(crate::app::Key::Esc, 0, "");
+            assert_eq!((undos(&a), count(&a)), before, "{why}");
+        }
+        assert!(!said(&a, "extrude_to_boundary"));
     }
 }

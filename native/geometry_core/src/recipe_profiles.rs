@@ -80,6 +80,11 @@ extern "C" {
         split_at_tangents: u32,
         reason: *mut u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_extrude_curve_to_covering_boundary(
+        context: *mut c_void,
+        d: *const f64,
+        reason: *mut u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_extrude_to_covering_boundary(
         context: *mut c_void,
         d: *const f64,
@@ -102,7 +107,7 @@ extern "C" {
 }
 
 /// Why `extrude_to_boundary` with `covered` is refused, by the kernel's reason (from 1).
-/// ExtrudeSrfToBoundary shows these words.
+/// ExtrudeSrfToBoundary shows these words, ExtrudeCrv with "curve" for "surface".
 pub const COVERED_REFUSALS: [&str; 9] = [
     "the surface to extrude must have exactly one face",
     "the surface or the boundary has no finite bounds",
@@ -609,24 +614,48 @@ pub(crate) fn eval_profile_kind(
             let boundary = need("boundary")?;
             if truthy(recipe.get("covered"), false) {
                 // ExtrudeSrfToBoundary: one face, and a boundary that covers its extrusion.
-                if source_kind != 1 || truthy(recipe.get("split_at_tangents"), false) {
+                // ExtrudeCrv ToBoundary: a curve, which gives walls only.
+                let curve = source_kind == 0;
+                let solid = truthy(recipe.get("solid"), true);
+                if source_kind == 2
+                    || (curve && solid)
+                    || truthy(recipe.get("split_at_tangents"), false)
+                {
                     return Err(refuse(
-                        "'covered' needs a \"shape\" source without split_at_tangents",
+                        "'covered' needs a \"shape\" source, or a curve with \"solid\" false, \
+                         without split_at_tangents",
                     ));
                 }
-                operand(source)?;
+                if curve {
+                    push_curve(replay, source)?;
+                } else {
+                    operand(source)?;
+                }
                 operand(boundary)?;
-                let solid = u32::from(truthy(recipe.get("solid"), true));
                 let mut reason: u32 = 0;
+                let (context, d) = (replay.context(), d.as_ptr());
                 let status = unsafe {
-                    narwhal_occt_adapter_replay_extrude_to_covering_boundary(
-                        replay.context(),
-                        d.as_ptr(),
-                        solid,
-                        &mut reason,
-                    )
+                    if curve {
+                        narwhal_occt_adapter_replay_extrude_curve_to_covering_boundary(
+                            context,
+                            d,
+                            &mut reason,
+                        )
+                    } else {
+                        narwhal_occt_adapter_replay_extrude_to_covering_boundary(
+                            context,
+                            d,
+                            u32::from(solid),
+                            &mut reason,
+                        )
+                    }
                 };
                 if let Some(why) = COVERED_REFUSALS.get((reason as usize).wrapping_sub(1)) {
+                    let why = if curve {
+                        why.replace("surface", "curve")
+                    } else {
+                        (*why).into()
+                    };
                     return Err(refuse(format!("extrude_to_boundary: {why}")));
                 }
                 replay.check(status, kind)?;
@@ -1751,6 +1780,129 @@ mod covering_boundary_tests {
         assert!(e.contains("must have exactly one face"), "{e}");
         let e = run(&square, &flat, "[0,0,1]", r#","split_at_tangents":true"#).unwrap_err();
         assert!(e.contains("without split_at_tangents"), "{e}");
+    }
+
+    /// `covered` with a curve: ExtrudeCrv's ToBoundary.
+    fn walls(
+        profile: &str,
+        boundary: &str,
+        dir: &str,
+    ) -> Result<(crate::NarwhalBrepInspectionV1, f64), String> {
+        let curve = r#"{"kind":"extrude_to_boundary","covered":true,"solid":false,"source":"#;
+        let json = format!(r#"{curve}{profile},"boundary":{boundary},"dir":{dir}}}"#);
+        let bytes = replay_recipe(json.as_bytes(), 0).map_err(|e| e.detail)?;
+        let mut report = crate::NarwhalBrepInspectionV1::default();
+        let status = unsafe {
+            crate::narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut report)
+        };
+        assert_eq!(status, 0);
+        let mut area = [0.0; 5];
+        let status = unsafe {
+            crate::narwhal_geometry_core_surface_properties_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                1e-9,
+                area.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        Ok((report, area[0]))
+    }
+
+    fn polyline(points: &str) -> String {
+        format!(r#"{{"ctype":"polyline","points":{points}}}"#)
+    }
+
+    #[test]
+    fn a_curve_up_to_a_sloped_plane_gives_its_exact_walls() {
+        let slope = sloped(-5.0, 5.0);
+        // An open corner, its closed square, and a half circle of radius 2.
+        let half = r#"{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":2,"start":0,"end":3.141592653589793}"#;
+        let pi = std::f64::consts::PI;
+        for (profile, area, planes, cylinders) in [
+            (polyline("[[0,0,0],[2,0,0],[2,2,0]]"), 7.0 + 8.0, 2, 0),
+            (polyline(SQUARE), 28.0, 4, 0),
+            (half.to_string(), 6.0 * pi, 0, 1),
+        ] {
+            let (r, got) = walls(&profile, &slope, "[0,0,1]").unwrap();
+            assert_eq!((r.valid, r.airtight), (1, 0), "{r:?}");
+            assert_eq!((r.plane_faces, r.cylinder_faces), (planes, cylinders));
+            assert_eq!(r.face_count, planes + cylinders);
+            assert!((got - area).abs() < 1e-7, "{got} {area}");
+        }
+        // Down from above, a boundary that touches the end of the line, and a solid one.
+        let line = polyline("[[0,1,9],[2,1,9]]");
+        let (_, got) = walls(&line, &slope, "[0,0,-3]").unwrap();
+        assert!(close(got, 11.0), "{got}");
+        let plane = face("[[-5,-5,-5],[5,-5,5],[5,5,5],[-5,5,-5],[-5,-5,-5]]");
+        let low = polyline("[[0,1,0],[2,1,0]]");
+        let (_, got) = walls(&low, &plane, "[0,0,1]").unwrap();
+        assert!(close(got, 2.0), "{got}");
+        let slab = r#"{"kind":"box","dx":20,"dy":20,"dz":3,"xform":[1,0,0,-9,0,1,0,-9,0,0,1,1.5,0,0,0,1]}"#;
+        let (_, got) = walls(&low, slab, "[0,0,1]").unwrap();
+        assert!(close(got, 3.0), "{got}");
+    }
+
+    #[test]
+    fn a_boundary_that_does_not_end_the_walls_of_a_curve_is_refused_by_name() {
+        let corner = polyline("[[0,0,0],[2,0,0],[2,2,0]]");
+        let sheet = |points: &str| {
+            format!(
+                r#"{{"kind":"extrusion","solid":false,"dir":[0,12,0],"profile":{{"ctype":"polyline","points":{points}}}}}"#
+            )
+        };
+        for (boundary, dir, why) in [
+            (
+                sloped(5.0, 9.0),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            // It ends the first wall half way, or only the second one.
+            (
+                sloped(1.0, 9.0),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            (
+                sheet("[[1.5,-3,3],[9,-3,3]]"),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            (
+                sloped(-5.0, 5.0),
+                "[0,0,-1]",
+                "is not reached in this direction",
+            ),
+            (
+                face("[[1,-5,-5],[1,5,-5],[1,5,5],[1,-5,5],[1,-5,-5]]"),
+                "[0,0,1]",
+                "the boundary cuts the curve itself",
+            ),
+            (
+                sheet("[[1,-3,1],[9,-3,1],[9,-3,2],[-3,-3,2]]"),
+                "[0,0,1]",
+                "ends inside the extrusion",
+            ),
+            (
+                sheet("[[-3,-3,4],[1.5,-3,4],[0.5,-3,3],[9,-3,3]]"),
+                "[0,0,1]",
+                "folds back over the extrusion",
+            ),
+            (
+                face("[[9,-5,-5],[9,5,-5],[9,5,5],[9,-5,5],[9,-5,-5]]"),
+                "[1,0,0]",
+                "the curve cannot be extruded in this direction",
+            ),
+        ] {
+            let e = walls(&corner, &boundary, dir).unwrap_err();
+            assert!(e.contains(why), "{why}: {e}");
+        }
+        let json = format!(
+            r#"{{"kind":"extrude_to_boundary","covered":true,"source":{corner},"boundary":{},"dir":[0,0,1]}}"#,
+            sloped(-5.0, 5.0)
+        );
+        let e = replay_recipe(json.as_bytes(), 0).unwrap_err().detail;
+        assert!(e.contains(r#"a curve with "solid" false"#), "{e}");
     }
 }
 

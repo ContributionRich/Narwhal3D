@@ -18,6 +18,9 @@ pub const EXTRUDE_DELETE_INPUT: u32 = 4;
 pub const EXTRUDE_SPLIT_AT_TANGENTS: u32 = 8;
 /// The last effect name is the boundary object and there is no distance.
 pub const EXTRUDE_TO_BOUNDARY: u32 = 16;
+/// With `EXTRUDE_TO_BOUNDARY`: the direction was picked, so the host follows it as it is;
+/// without it the host turns the default one to the side where the boundary is.
+pub const EXTRUDE_DIRECTION: u32 = 32;
 
 /// Bits of the unified `Extrude` command's request flags (`EffectKind::Extrude`).
 pub const EXTRUDE_CMD_BOTH_SIDES: u32 = 1;
@@ -445,10 +448,10 @@ impl ExtrudeState {
             Some(Value::Bool(true)) => bit,
             _ => 0,
         };
-        let boundary = if self.boundary {
-            EXTRUDE_TO_BOUNDARY
-        } else {
-            0
+        let boundary = match (self.boundary, self.direction_index) {
+            (false, _) => 0,
+            (true, None) => EXTRUDE_TO_BOUNDARY,
+            (true, Some(_)) => EXTRUDE_TO_BOUNDARY | EXTRUDE_DIRECTION,
         };
         bit("BothSides", EXTRUDE_BOTH_SIDES)
             | bit("Solid", EXTRUDE_SOLID)
@@ -469,6 +472,11 @@ impl ExtrudeState {
                 if flags & EXTRUDE_BOTH_SIDES != 0 {
                     return Err(format!(
                         "{NAME}: ToBoundary cannot be combined with BothSides"
+                    ));
+                }
+                if flags & EXTRUDE_SPLIT_AT_TANGENTS != 0 {
+                    return Err(format!(
+                        "{NAME}: SplitAtTangents is not implemented yet with ToBoundary"
                     ));
                 }
                 names.push(boundary.clone());
