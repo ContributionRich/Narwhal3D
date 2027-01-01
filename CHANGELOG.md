@@ -119,6 +119,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **DraftAnglePoint (native host):** places a point where a surface reaches a given draft angle to the pull direction (the CPlane Z axis unless `PullDirection` is typed), solved on the exact surface near the pick. `Edge=Yes` is refused as not implemented yet.
 - **RemoveAllNakedMicroEdges (native host):** removes naked edges shorter than the absolute tolerance from surfaces and polysurfaces in one Undo step; all other edges stay exactly as they are, and an object with nothing to remove is left unchanged.
 - **New commands:** Fullscreen fills the screen with the viewports (Esc returns); DragCopy leaves a copy behind while dragging objects with the Gumball, in the same Undo step as the drag; Balloon adds a numbered balloon leader, numbered in turn through the document.
+- **Radius and Diameter:** `SubCrv` measures only a part of a curve: choose the curve, then the start and the end of the part. The curve itself stays as it is. On a closed curve the part follows the curve's own direction.
 
 ## 0.5.2
 

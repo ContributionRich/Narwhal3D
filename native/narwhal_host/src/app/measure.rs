@@ -16,7 +16,7 @@
 //! - Typed object names match the object's name, else its id string (the native host has no
 //!   Python display names).
 //! - BoundingBox Output=Curves groups its rectangles in a second Undo step after the add.
-//! - Angle `SubCrv` is refused by name (Python declares it, unimplemented).
+//! - Angle `SubCrv`: the start and the end of the part are the two points of the line.
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;

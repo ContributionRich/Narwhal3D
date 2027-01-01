@@ -244,6 +244,9 @@ mod mesh_on_split;
 // MeshTrim (#1744): the same.
 #[path = "mesh_trim.rs"]
 mod mesh_trim;
+// Radius and Diameter SubCrv (#62): the same.
+#[path = "radius_part.rs"]
+mod radius_part;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -646,6 +649,8 @@ pub(super) struct Running {
     /// `Mark<primary>`, and `Units`.
     select_curve: bool,
     limit: Option<hd::Id>,
+    /// Radius / Diameter: `SubCrv`.
+    part: radius_part::Session,
     mark: bool,
     units: &'static str,
     /// Radius / Diameter: a bare `Units` (a clicked option) asks for the unit next.
@@ -1404,6 +1409,7 @@ impl Kind {
             ],
             // MEASURED commands/curvature.htm: the one option MarkCurvature.
             Kind::CurvatureCircle => vec![format!("MarkCurvature={}", yn(r.mark))],
+            Kind::Radius | Kind::Diameter if r.part.asking() => Vec::new(),
             Kind::Radius | Kind::Diameter => vec![
                 "SelectCurve".into(),
                 format!("Mark{}={}", self.name(), yn(r.mark)),
@@ -1634,6 +1640,7 @@ impl Kind {
             Kind::Connect => r.connect.prompt(),
             Kind::Smash => "Select surfaces to smash. Press Enter when done:",
             Kind::GCon => r.gcon.prompt(),
+            Kind::Radius | Kind::Diameter if r.part.asking() => r.part.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             // OURS: the prompt wording (MEASURED steps: select a curve, then pick).
             Kind::CurvatureCircle if r.limit.is_none() => "Select curve for curvature evaluation:",
@@ -1919,7 +1926,8 @@ impl Kind {
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
             || (self == Kind::CSec && r.csec.wants_points())
             || (matches!(self, Kind::Radius | Kind::Diameter)
-                && (!r.select_curve || r.limit.is_some()))
+                && !r.part.wants_curve()
+                && (!r.select_curve || r.limit.is_some() || r.part.wants_point()))
             || (self == Kind::CurvatureCircle && r.limit.is_some())
     }
 }
@@ -2003,6 +2011,7 @@ impl App {
             symmetrical: false,
             select_curve: false,
             limit: None,
+            part: radius_part::Session::default(),
             mark: false,
             units: "ModelUnits",
             units_ask: false,
@@ -2824,6 +2833,7 @@ impl App {
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
             || (r.kind == Kind::SoftMove && r.first.is_none())
             || (r.kind == Kind::EndBulge && r.first.is_none())
+            || r.part.wants_curve()
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -2984,6 +2994,7 @@ impl App {
                     Err(e) => self.curve_tool_end(e, false),
                 }
             }
+            Kind::Radius | Kind::Diameter if r.part.asking() => self.radius_part_point(q),
             Kind::Radius | Kind::Diameter | Kind::CurvatureCircle => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
             Kind::SrfSeam => self.srf_seam_at(q),
@@ -3169,6 +3180,7 @@ impl App {
             // A surface runs the surface curvature tool (MEASURED curvature help: "Select
             // a surface... two half-circles display... Maximum and Minimum principal
             // curvature, Gaussian curvature, Mean curvature"), MarkCurvature carried.
+            Kind::Radius | Kind::Diameter if r.part.asking() => self.radius_part_curve(&ids),
             Kind::CurvatureCircle if not_curve => {
                 let mark = r.mark;
                 self.crv_tool = None;
@@ -3827,6 +3839,16 @@ impl App {
                     return self.curve_tool_say(m, false);
                 }
                 r.select_curve = true;
+                // The whole of the curve that is chosen next, not a part chosen before.
+                r.part = radius_part::Session::default();
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, "SubCrv") => {
+                // The part takes the place of a curve chosen with SelectCurve.
+                r.select_curve = false;
+                r.limit = None;
+                r.part.start();
                 self.ask_curve_tool();
                 quiet()
             }
@@ -5122,7 +5144,9 @@ impl App {
     /// One Radius / Diameter pick (Python `_CurvatureRadiusCmd.execute`).
     fn radius_at(&mut self, q: P3) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
-        let (kind, limit, mark, units) = (r.kind, r.limit, r.mark, r.units);
+        let (kind, mark, units) = (r.kind, r.mark, r.units);
+        let part = r.part.chosen().cloned();
+        let limit = part.as_ref().map(|(id, _)| *id).or(r.limit);
         let cmd = kind.name();
         let candidates: Vec<hd::Id> = match limit {
             Some(id) => vec![id],
@@ -5153,7 +5177,11 @@ impl App {
         // (distance, id, measurement, size, is_curve)
         let mut best: Option<(f64, hd::Id, Measured, f64, bool)> = None;
         for id in candidates {
-            let (d, m, size, is_curve) = match self.geometry_of(id) {
+            let geometry = match &part {
+                Some((_, c)) => Some(Geometry::Curve(c.clone())),
+                None => self.geometry_of(id),
+            };
+            let (d, m, size, is_curve) = match geometry {
                 Some(Geometry::Curve(c)) if nurbs(&c).is_some() => {
                     let n = nurbs(&c).expect("checked");
                     let hit = narwhal_pure_core::nearest::search(&n, q, is_closed(&c));
@@ -5213,10 +5241,17 @@ impl App {
         let name = self.label_of(id);
         if d > (0.05 * size).max(1e-9) {
             return self.curve_tool_say(
-                format!(
-                    "{cmd}: that point is not on a curve or surface (nearest is {name}, {} away)",
-                    num(d)
-                ),
+                if part.is_some() {
+                    format!(
+                        "{cmd}: that point is not on the chosen part of {name} ({} away)",
+                        num(d)
+                    )
+                } else {
+                    format!(
+                        "{cmd}: that point is not on a curve or surface (nearest is {name}, {} away)",
+                        num(d)
+                    )
+                },
                 false,
             );
         }
