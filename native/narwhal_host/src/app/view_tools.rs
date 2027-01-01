@@ -31,7 +31,7 @@ use crate::camera::Camera;
 use crate::render::Mode;
 use crate::tess::P3;
 
-pub(super) fn names() -> [&'static str; 7] {
+pub(super) fn names() -> [&'static str; 8] {
     [
         "LockViewport",
         "DragMode",

@@ -349,8 +349,6 @@ pub struct Runner {
     line_mode: Option<&'static str>,
     /// Rotate UseLastCenter: the centre of the last applied Rotate.
     last_center: Option<[f64; 3]>,
-    /// Rotate3D UseLastAxis: the axis ends of the last applied Rotate3D.
-    last_axis: Option<[[f64; 3]; 2]>,
 }
 
 impl Default for Runner {
@@ -407,7 +405,6 @@ impl Runner {
             tangent: None,
             line_mode: None,
             last_center: None,
-            last_axis: None,
         }
     }
 
@@ -1159,7 +1156,6 @@ impl Runner {
                 }
                 match (a.id, a.rotation.as_deref()) {
                     (CommandId::Rotate, Some([c])) => self.last_center = Some(*c),
-                    (CommandId::Rotate3D, Some([s, e])) => self.last_axis = Some([*s, *e]),
                     _ => {}
                 }
                 if let Some(axis) = a.remember_axis {
@@ -1392,10 +1388,6 @@ impl Runner {
             CommandId::Rotate => (
                 self.last_center.map(|c| vec![c]),
                 "Rotate: there is no previous center of rotation yet",
-            ),
-            CommandId::Rotate3D => (
-                self.last_axis.map(|[s, e]| vec![s, e]),
-                "Rotate3D: there is no previous rotation axis yet",
             ),
             _ => return None,
         };

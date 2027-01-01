@@ -15582,13 +15582,8 @@ mod command_breadth {
             assert!(a.scene.doc.objects.is_empty(), "{script}");
         }
         // Refused by name, nothing built; Esc builds nothing.
-        for (script, needle) in [
-            (
-                "Tube\nWallThickness\n",
-                "Tube: the WallThickness option is not implemented yet",
-            ),
-            ("Torus\n0,0,0\n2\n3\n", "spindle or horn"),
-        ] {
+        // (Tube WallThickness is built now -- B41 item 12 -- and tested in primitives.)
+        for (script, needle) in [("Torus\n0,0,0\n2\n3\n", "spindle or horn")] {
             let mut a = app();
             typed(&mut a, script);
             assert!(

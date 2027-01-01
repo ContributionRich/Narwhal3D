@@ -213,12 +213,30 @@ impl App {
                 }
             }
             Some(Row::Grid) => {
-                let v = &mut self.scene.views[k];
-                v.grid.show_grid = !v.grid.show_grid;
-                let on = v.grid.show_grid;
-                self.hud
-                    .cmd
-                    .message(format!("Grid {}", if on { "on" } else { "off" }));
+                // The panes' grids live in the document (Undo / reload), so the toggle is
+                // one "Grid" transaction, as the Grid command's.
+                let mut grids: Vec<_> = self.scene.views.iter().map(|v| v.grid).collect();
+                grids[k].show_grid = !grids[k].show_grid;
+                let on = grids[k].show_grid;
+                let json = Self::grids_json(&grids);
+                let msg = match self.history.authority.as_mut() {
+                    None => {
+                        self.scene.views[k].grid.show_grid = on;
+                        format!("Grid {}", if on { "on" } else { "off" })
+                    }
+                    Some(a) => {
+                        let mut tx = a.doc.begin("Grid");
+                        match tx.set_viewport_grids(&json) {
+                            Ok(()) => {
+                                tx.commit();
+                                self.sync_history_grids();
+                                format!("Grid {}", if on { "on" } else { "off" })
+                            }
+                            Err(e) => format!("Grid: {}", e.message()),
+                        }
+                    }
+                };
+                self.hud.cmd.message(msg);
             }
             _ => {}
         }
