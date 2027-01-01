@@ -12,7 +12,7 @@
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts, Provider};
 use narwhal_command_core::engine::{
-    CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
+    CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, SurfaceStep, Transition,
 };
 use narwhal_command_core::evaluate_uv_pt::EvaluateUvPtRequest;
 use narwhal_command_core::protocol::{Arg, CPlane, Context, StepKind};
@@ -312,6 +312,8 @@ struct Active {
     remember: Option<[f64; 2]>,
     /// Rotate's centre or Rotate3D's axis ends, remembered once the effect is applied.
     rotation: Option<Vec<[f64; 3]>>,
+    /// The axis the pending rotation turns about, remembered once it is applied.
+    remember_axis: Option<[[f64; 3]; 2]>,
     id: CommandId,
 }
 
@@ -330,6 +332,8 @@ pub struct Runner {
     /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
     /// (MEASURED `_StickySizeMixin`, per command class for the process).
     sticky: Vec<(CommandId, [f64; 2])>,
+    /// Rotate's and Rotate3D's last axis (UseLastCenter, UseLastAxis).
+    last_axis: Vec<(CommandId, [[f64; 3]; 2])>,
     /// The last acknowledged extrusion distance (ExtrudeCrv, Extrude, ExtrudeSrf): the
     /// next extrusion's Enter default, as command_core's session registry keeps it.
     extrude_distance: f64,
@@ -393,6 +397,7 @@ impl Runner {
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
             sticky: Vec::new(),
+            last_axis: Vec::new(),
             extrude_distance: 0.0,
             options: StickyStore::new(),
             tangent: None,
@@ -841,6 +846,13 @@ impl Runner {
                 session = s;
             }
         }
+        if let Some(&(_, axis)) = self.last_axis.iter().find(|(c, _)| *c == id) {
+            if let Ok(s) = session.set_last_axis(axis) {
+                session = s;
+            }
+        }
+        // `App::feed_runner` answers the surface steps.
+        session = session.enable_surface_normal();
         self.active = Some(Active {
             name,
             session,
@@ -849,6 +861,7 @@ impl Runner {
             framed: false,
             remember: None,
             rotation: None,
+            remember_axis: None,
             id,
         });
         self.apply(reply, &mut step);
@@ -892,6 +905,7 @@ impl Runner {
                     }
                     _ => None,
                 };
+                a.remember_axis = a.session.axis_remembers();
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
                     Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
@@ -1127,6 +1141,11 @@ impl Runner {
                     (CommandId::Rotate, Some([c])) => self.last_center = Some(*c),
                     (CommandId::Rotate3D, Some([s, e])) => self.last_axis = Some([*s, *e]),
                     _ => {}
+                }
+                if let Some(axis) = a.remember_axis {
+                    let id = a.id;
+                    self.last_axis.retain(|(c, _)| *c != id);
+                    self.last_axis.push((id, axis));
                 }
             }
         }
@@ -1371,6 +1390,34 @@ impl Runner {
             .feed(self.request + 1, self.revision, *input, &ctx)
             .ok()?;
         (reply.message == no_history).then_some(points)
+    }
+
+    /// The surface the running command's step asks for.
+    pub fn surface_step(&self) -> Option<SurfaceStep> {
+        self.active.as_ref()?.session.surface_step()
+    }
+
+    /// The session `input` would lead to; the running one is not changed.
+    pub fn trial(&self, input: Input) -> Option<Session> {
+        let ctx = Context {
+            selection: &self.selection,
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        let a = self.active.as_ref()?;
+        a.session
+            .feed(self.request + 1, self.revision, input, &ctx)
+            .ok()
+            .map(|(session, _)| session)
+    }
+
+    /// Answer a surface step: the point `at` and the surface's unit normal there.
+    pub fn feed_normal(&mut self, at: [f64; 3], normal: [f64; 3]) -> Step {
+        let plane = self.cplane;
+        self.cplane.z = normal;
+        let step = self.feed(Input::Point(at));
+        self.cplane = plane;
+        step
     }
 
     /// Feed one input to the running command.

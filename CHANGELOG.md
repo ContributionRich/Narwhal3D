@@ -126,6 +126,11 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - **Offset:** `SubCrv` works. Pick a curve, then the start and end of the part you want, and only that part is offset, exactly; the curve itself does not change. At the side prompt `SubCrv` asks for the part of the curve you already chose.
 
+## Unreleased
+
+- **Rotate and Rotate3D:** `UseLastCenter` and `UseLastAxis` take the center or axis of the last rotation, and Rotate3D `SurfaceNormal` turns objects about the normal of a surface at a picked point (#61).
+- **Fix:** Mirror `Object` mirrors across the plane of the picked planar surface or face, typed or clicked, and refuses a curved one. Move `Normal` moves along the picked surface's normal. Both used the construction plane's normal before (#61).
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
