@@ -47,6 +47,8 @@ narwhal-host-automation = { path = "../host_automation" }
 narwhal-automation = { path = "../automation_core" }
 narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
 narwhal_command_core = { path = "../command_core" }
+# The Patch command's energy-minimisation solver core (native/smart_patch).
+patch_core = { path = "../smart_patch" }
 # The preferences file (application_core's user settings, shared with the Blender host).
 narwhal-application-core = { path = "../application_core" }
 # The shared recent-files list (the welcome window reads the same store).

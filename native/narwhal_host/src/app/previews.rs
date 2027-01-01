@@ -5,7 +5,302 @@
 //! command_core's `transform_preview` matrix -- the wireframe today's app draws
 //! (`ui._draw_transform_ghost`); no shaded copy (today draws none).
 
+thread_local! {
+    /// Last Patch preview solve: `(key, iso-curves)`. The solver runs only
+    /// when the selection, the dialog settings or the document size change,
+    /// never per cursor move.
+    static PATCH_PREVIEW: std::cell::RefCell<Option<(String, Vec<Vec<crate::tess::P3>>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl super::App {
+    /// The live Patch preview: the surface the current selection and dialog
+    /// settings solve to, drawn as iso-curves; `None` when the selection
+    /// cannot patch yet (the refusal is named when the command executes).
+    pub(super) fn patch_preview_lines(&self) -> Option<Vec<Vec<crate::tess::P3>>> {
+        use narwhal_command_core::protocol::Arg;
+        use narwhal_command_core::surface_cmds as sc;
+        if self
+            .runner
+            .active_name()
+            .is_none_or(|n| !n.eq_ignore_ascii_case("Patch"))
+        {
+            return None;
+        }
+        let protocol = self.runner.session_protocol()?;
+        let mut names: Vec<String> = protocol.pending_multi().to_vec();
+        if names.is_empty() {
+            names = match protocol.args.first() {
+                Some(Arg::Names(n)) => n.clone(),
+                Some(Arg::Text(n)) if !n.is_empty() => vec![n.clone()],
+                _ => Vec::new(),
+            };
+        }
+        if names.is_empty() {
+            names = self.selection_names();
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let st = sc::patch_settings(protocol).ok()?;
+        let key = format!("{names:?}|{st:?}|{}", self.scene.doc.objects.len());
+        if let Some((k, lines)) = PATCH_PREVIEW.with(|c| c.borrow().clone()) {
+            if k == key {
+                return Some(lines);
+            }
+        }
+        let built = Self::patch_built(&self.scene.doc, &names, &st).ok()?;
+        let result = patch_core::solver::solve(&built.spec).ok()?;
+        let s = &result.surface;
+        let (du, dv) = (s.degree_u, s.degree_v);
+        let (nu, nv) = (s.nu(), s.nv());
+        if nu <= du || nv <= dv {
+            return None;
+        }
+        let (u0, u1) = (s.knots_u[du], s.knots_u[nu]);
+        let (v0, v1) = (s.knots_v[dv], s.knots_v[nv]);
+        let at = |u: f64, v: f64| {
+            let p = s.eval(u, v);
+            [p.x, p.y, p.z]
+        };
+        let mut lines = Vec::with_capacity(18);
+        for i in 0..=8 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 8.0;
+            lines.push(
+                (0..=16)
+                    .map(|j| at(u, v0 + (v1 - v0) * f64::from(j) / 16.0))
+                    .collect(),
+            );
+        }
+        for j in 0..=8 {
+            let v = v0 + (v1 - v0) * f64::from(j) / 8.0;
+            lines.push(
+                (0..=16)
+                    .map(|i| at(u0 + (u1 - u0) * f64::from(i) / 16.0, v))
+                    .collect(),
+            );
+        }
+        PATCH_PREVIEW.with(|c| *c.borrow_mut() = Some((key, lines.clone())));
+        Some(lines)
+    }
+
+    /// Opens the Patch toolbox panel at the viewport's top-right, mirroring
+    /// the running session's options.
+    pub(super) fn open_patch_popup(&mut self) {
+        let v = self.hud.bands(self.width, self.height).viewport;
+        let mut p = crate::ui::PatchPopup {
+            at: [v[0] + v[2] - crate::ui::PATCH_W - 16.0, v[1] + 44.0],
+            continuity_all: 0,
+            per_edge: [255; 4],
+            quad_sided: true,
+            auto_fit: true,
+            satisfy: true,
+            quality: 0,
+            tension: 0.5,
+            fit_tolerance: 0.001,
+            degree: [3, 3],
+            spans: [4, 4],
+        };
+        self.refresh_patch_popup_values(&mut p);
+        self.hud.patch_popup = Some(p);
+    }
+
+    /// Rewrites `p`'s values from the running session's protocol options.
+    fn refresh_patch_popup_values(&self, p: &mut crate::ui::PatchPopup) {
+        use narwhal_command_core::protocol::Value;
+        let Some(protocol) = self.runner.session_protocol() else {
+            return;
+        };
+        let cont = |v: Option<&Value>| match v {
+            Some(Value::Text(t)) => match t.as_str() {
+                "G1" => 1,
+                "G2" => 2,
+                "G3" => 3,
+                "Auto" => 255,
+                _ => 0,
+            },
+            _ => 255,
+        };
+        p.continuity_all = match cont(protocol.option_value("Continuity")) {
+            255 => 0,
+            c => c,
+        };
+        for (i, slot) in p.per_edge.iter_mut().enumerate() {
+            *slot = cont(protocol.option_value(&format!("Edge{}Continuity", i + 1)));
+        }
+        let flag = |n: &str, d: bool| match protocol.option_value(n) {
+            Some(Value::Bool(b)) => *b,
+            _ => d,
+        };
+        p.quad_sided = flag("QuadSided", true);
+        p.auto_fit = flag("AutoFit", true);
+        p.satisfy = flag("SatisfyTolerances", true);
+        p.quality = match protocol.option_value("Quality") {
+            Some(Value::Text(t)) if t == "High" => 1,
+            Some(Value::Text(t)) if t == "Max" => 2,
+            _ => 0,
+        };
+        let num = |n: &str, d: f64| match protocol.option_value(n) {
+            Some(Value::Number(v)) if v.is_finite() => *v,
+            _ => d,
+        };
+        p.tension = num("Tension", 0.5);
+        p.fit_tolerance = num("FitTolerance", 0.001);
+        p.degree = [
+            num("DegreeU", 3.0).round().clamp(1.0, 7.0) as usize,
+            num("DegreeV", 3.0).round().clamp(1.0, 7.0) as usize,
+        ];
+        p.spans = [
+            num("SpansU", 4.0).round().clamp(1.0, 64.0) as usize,
+            num("SpansV", 4.0).round().clamp(1.0, 64.0) as usize,
+        ];
+    }
+
+    /// Keeps the toolbox in step with the session: closes it when Patch is
+    /// no longer running, otherwise mirrors typed option edits.
+    pub(super) fn refresh_patch_popup(&mut self) {
+        if self.hud.patch_popup.is_none() {
+            return;
+        }
+        if self
+            .runner
+            .active_name()
+            .is_none_or(|n| !n.eq_ignore_ascii_case("Patch"))
+        {
+            self.hud.patch_popup = None;
+            return;
+        }
+        let mut p = self.hud.patch_popup.take().expect("checked above");
+        self.refresh_patch_popup_values(&mut p);
+        self.hud.patch_popup = Some(p);
+    }
+
+    /// A Patch toolbox click: edits the running session's option (the same
+    /// values the prompt shows), refreshes the preview, or creates/cancels.
+    pub(super) fn patch_popup_click(&mut self, c: crate::ui::PatchControl) -> super::Changed {
+        use crate::ui::PatchControl as C;
+        use narwhal_command_core::engine::Input;
+        use narwhal_command_core::protocol::{StepKind, Value};
+        let redraw = super::Changed {
+            redraw: true,
+            geometry: true,
+            upload: true,
+        };
+        match c {
+            C::Create => {
+                if matches!(
+                    self.runner.step_kind(),
+                    Some(StepKind::Objects | StepKind::ObjectsMulti)
+                ) {
+                    self.runner.selection = self.selection_names();
+                }
+                let step = self.runner.feed(Input::Enter);
+                return self.log(step);
+            }
+            C::Cancel => {
+                if self.runner.active_name().is_some() {
+                    let step = self.runner.feed(Input::Cancel);
+                    return self.log(step);
+                }
+                return redraw;
+            }
+            C::Continuity { edge, value } => {
+                let name = match edge {
+                    None => "Continuity".to_string(),
+                    Some(e) => format!("Edge{}Continuity", e + 1),
+                };
+                let text = match value {
+                    255 => "Auto",
+                    1 => "G1",
+                    2 => "G2",
+                    3 => "G3",
+                    _ => "G0",
+                };
+                self.runner
+                    .set_session_option(&name, Value::Text(text.to_string()));
+            }
+            C::Toggle(name) => {
+                let cur = matches!(
+                    self.runner
+                        .session_protocol()
+                        .and_then(|p| p.option_value(name)),
+                    Some(Value::Bool(true))
+                );
+                self.runner.set_session_option(name, Value::Bool(!cur));
+            }
+            C::Quality(i) => {
+                let text = ["Auto", "High", "Max"][i.min(2)];
+                self.runner
+                    .set_session_option("Quality", Value::Text(text.to_string()));
+            }
+            C::Tension(step) => {
+                if step != 0 {
+                    let cur = match self
+                        .runner
+                        .session_protocol()
+                        .and_then(|p| p.option_value("Tension"))
+                    {
+                        Some(Value::Number(v)) => *v,
+                        _ => 0.5,
+                    };
+                    let v = ((cur + 0.1 * step as f64) * 10.0).round() / 10.0;
+                    self.runner
+                        .set_session_option("Tension", Value::Number(v.clamp(0.1, 1.0)));
+                }
+            }
+            C::FitTolerance(step) => {
+                if step != 0 {
+                    let cur = match self
+                        .runner
+                        .session_protocol()
+                        .and_then(|p| p.option_value("FitTolerance"))
+                    {
+                        Some(Value::Number(v)) => *v,
+                        _ => 0.001,
+                    };
+                    let v = if step > 0 { cur * 10.0 } else { cur / 10.0 };
+                    self.runner
+                        .set_session_option("FitTolerance", Value::Number(v.clamp(1e-6, 10.0)));
+                }
+            }
+            C::Degree { axis, step } => {
+                if step != 0 {
+                    let name = if axis == 0 { "DegreeU" } else { "DegreeV" };
+                    let cur = match self
+                        .runner
+                        .session_protocol()
+                        .and_then(|p| p.option_value(name))
+                    {
+                        Some(Value::Number(v)) => *v,
+                        _ => 3.0,
+                    };
+                    let v = (cur.round() as i64 + step as i64).clamp(1, 7);
+                    self.runner
+                        .set_session_option(name, Value::Number(v as f64));
+                }
+            }
+            C::Spans { axis, step } => {
+                if step != 0 {
+                    let name = if axis == 0 { "SpansU" } else { "SpansV" };
+                    let cur = match self
+                        .runner
+                        .session_protocol()
+                        .and_then(|p| p.option_value(name))
+                    {
+                        Some(Value::Number(v)) => *v,
+                        _ => 4.0,
+                    };
+                    let v = (cur.round() as i64 + step as i64).clamp(1, 64);
+                    self.runner
+                        .set_session_option(name, Value::Number(v as f64));
+                }
+            }
+        }
+        self.refresh_patch_popup();
+        self.sync();
+        redraw
+    }
+
     /// Sample exact construction data only for drawing. Neither these curves nor their
     /// samples enter document objects, the analytic master store, or Undo history.
     pub(super) fn command_curve_preview(
@@ -18,6 +313,11 @@ impl super::App {
         }
         if let Some(w) = self.array_srf_preview() {
             return Some(w);
+        }
+        // Patch previews its solved surface (iso-curves) live while the
+        // command is open; solving is cached per selection + settings.
+        if let Some(lines) = self.patch_preview_lines() {
+            return Some(lines);
         }
         let curves = if let Some(c) = self.offset_preview(cursor) {
             c

@@ -68,7 +68,7 @@ pub const EDGE_PICK: &str = "\u{1}edge ";
 pub const CUT_AWAY_PROMPT: &str = "Select part to cut away";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 27] = [
+pub const COMMANDS: [CommandId; 28] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -96,6 +96,7 @@ pub const COMMANDS: [CommandId; 27] = [
     CommandId::BlendSrf,
     CommandId::MatchSrf,
     CommandId::WireCut,
+    CommandId::Patch,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -128,6 +129,42 @@ pub struct SurfaceRequest {
     pub boundary: Option<String>,
     /// The active CPlane normal: the default direction's side (`extrude_plan::default_direction`).
     pub cplane_z: [f64; 3],
+    /// Patch only: the dialog settings the host solver consumes.
+    pub patch: Option<PatchSettings>,
+}
+
+/// Patch dialog settings: continuity per selected boundary curve (by
+/// selection index, `0..=3` = G0..G3, `255` = use `continuity_all`), the
+/// quality/tension/tolerance controls, and the explicit span setup used
+/// when automatic fitting is off or a quad-sided patch is requested.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatchSettings {
+    pub continuity_all: u8,
+    pub per_edge: [u8; 8],
+    pub auto_fit: bool,
+    pub quad_sided: bool,
+    pub satisfy_tolerances: bool,
+    /// Solver fairness in `[0.1, 1]`: low is a relaxed membrane, high
+    /// tightens the curvature transition toward the middle of the patch.
+    pub tension: f64,
+    pub fit_tolerance: f64,
+    /// Automatic-refinement span cap from the Quality setting (Auto 16,
+    /// High 24, Max 32).
+    pub max_spans: usize,
+    pub degree_u: usize,
+    pub degree_v: usize,
+    pub spans_u: usize,
+    pub spans_v: usize,
+}
+
+impl PatchSettings {
+    /// The continuity for the boundary curve picked at `selection_index`.
+    pub fn continuity_at(&self, selection_index: usize) -> u8 {
+        match self.per_edge.get(selection_index) {
+            Some(&255) | None => self.continuity_all,
+            Some(&c) => c,
+        }
+    }
 }
 
 impl SurfaceRequest {
@@ -190,6 +227,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::BlendSrf => EffectKind::BlendSrf,
         CommandId::MatchSrf => EffectKind::MatchSrf,
         CommandId::WireCut => EffectKind::WireCut,
+        CommandId::Patch => EffectKind::CreatePatch,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -645,6 +683,61 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ))
                 .clone()
             }),
+            // Patch: one mixed selection (boundary curves, adjacent surfaces,
+            // interior curves and points), then an options step -- Enter
+            // creates. `EdgeNContinuity` is indexed by selection order;
+            // `Auto` follows the global `Continuity`.
+            build(
+                "Patch",
+                &[
+                    (
+                        "Select boundary curves, adjacent surfaces, interior curves and points. Press Enter when done:",
+                        ObjectsMulti,
+                    ),
+                    ("Patch -- press Enter to create:", Text),
+                ],
+                vec![
+                    choice("Continuity", &["G0", "G1", "G2", "G3"]),
+                    choice("Edge1Continuity", &["Auto", "G0", "G1", "G2", "G3"]),
+                    choice("Edge2Continuity", &["Auto", "G0", "G1", "G2", "G3"]),
+                    choice("Edge3Continuity", &["Auto", "G0", "G1", "G2", "G3"]),
+                    choice("Edge4Continuity", &["Auto", "G0", "G1", "G2", "G3"]),
+                    toggle("QuadSided", true),
+                    toggle("AutoFit", true),
+                    option(
+                        "Tension",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(0.5)),
+                    ),
+                    option(
+                        "FitTolerance",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(0.001)),
+                    ),
+                    choice("Quality", &["Auto", "High", "Max"]),
+                    toggle("SatisfyTolerances", true),
+                    option(
+                        "DegreeU",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(3.0)),
+                    ),
+                    option(
+                        "DegreeV",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(3.0)),
+                    ),
+                    option(
+                        "SpansU",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(4.0)),
+                    ),
+                    option(
+                        "SpansV",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(4.0)),
+                    ),
+                ],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -696,6 +789,73 @@ fn number(protocol: &Protocol, name: &str, default: f64) -> f64 {
     }
 }
 
+/// Patch dialog settings from the session options (the host's live preview
+/// reads the same values the effect will).
+pub fn patch_settings(protocol: &Protocol) -> Result<PatchSettings, String> {
+    // The host classifies the mixed selection and refuses by name
+    // when no boundary loop can be formed; the session only carries
+    // the dialog settings.
+    let cont = |v: Option<&Value>| match v {
+        Some(Value::Text(t)) => match t.as_str() {
+            "G1" => 1,
+            "G2" => 2,
+            "G3" => 3,
+            "Auto" => 255,
+            _ => 0,
+        },
+        _ => 255,
+    };
+    let mut per_edge = [255u8; 8];
+    for (i, slot) in per_edge.iter_mut().enumerate() {
+        let key = format!("Edge{}Continuity", i + 1);
+        *slot = cont(protocol.option_value(&key));
+    }
+    let whole = |n: &str, d: f64| {
+        let v = number(protocol, n, d);
+        if v.is_finite() {
+            v.round() as i64
+        } else {
+            d as i64
+        }
+    };
+    let degree = |n: &str| whole(n, 3.0).clamp(1, 7) as usize;
+    let spans = |n: &str| whole(n, 4.0).clamp(1, 64) as usize;
+    let tension = number(protocol, "Tension", 0.5);
+    let fit_tolerance = number(protocol, "FitTolerance", 0.001);
+    if !tension.is_finite() || !(0.1..=1.0).contains(&tension) {
+        return Err("Patch: Tension must be between 0.1 and 1".into());
+    }
+    if !fit_tolerance.is_finite() || fit_tolerance <= 0.0 {
+        return Err("Patch: FitTolerance must be positive".into());
+    }
+    let quality = match protocol.option_value("Quality") {
+        Some(Value::Text(t)) if t == "High" => 24,
+        Some(Value::Text(t)) if t == "Max" => 32,
+        _ => 16,
+    };
+    Ok(PatchSettings {
+        continuity_all: {
+            let c = cont(protocol.option_value("Continuity"));
+            if c == 255 {
+                1
+            } else {
+                c
+            }
+        },
+        per_edge,
+        auto_fit: on(protocol, "AutoFit"),
+        quad_sided: on(protocol, "QuadSided"),
+        satisfy_tolerances: on(protocol, "SatisfyTolerances"),
+        tension,
+        fit_tolerance,
+        max_spans: quality,
+        degree_u: degree("DegreeU"),
+        degree_v: degree("DegreeV"),
+        spans_u: spans("SpansU"),
+        spans_v: spans("SpansV"),
+    })
+}
+
 /// The effect for a completed session, or the refusal (MEASURED messages where Python has one).
 pub fn payload(
     c: CommandId,
@@ -730,6 +890,7 @@ pub fn payload(
             picks: corners,
             boundary: None,
             cplane_z,
+            patch: None,
         })));
     }
     if names.is_empty() {
@@ -753,6 +914,7 @@ pub fn payload(
         picks: Vec::new(),
         boundary: None,
         cplane_z,
+        patch: None,
     };
     let bit = |n: &str, b: u32| if on(protocol, n) { b } else { 0 };
     r.flags = bit("Solid", SURFACE_SOLID)
@@ -1028,6 +1190,12 @@ pub fn payload(
                 return Err(format!("{name}: nothing to move"));
             }
         }
+        CommandId::Patch => {
+            // The host classifies the mixed selection and refuses by name
+            // when no boundary loop can be formed; the session only carries
+            // the dialog settings.
+            r.patch = Some(patch_settings(protocol)?);
+        }
         CommandId::Shell => {
             r.distance = number(protocol, "Thickness", 1.0);
             if state.edit_thickness {
@@ -1129,6 +1297,38 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
                 crate::text::format_num(r.distance)
             )
         }
+        // The host APPLIES "<names>\n<max deviation>\n<pass>\n<refit deviation>".
+        CommandId::Patch => {
+            let mut it = text.split('\n');
+            let (names, dev, pass, refit, note) = (
+                it.next()?,
+                it.next().unwrap_or(""),
+                it.next().unwrap_or(""),
+                it.next().unwrap_or(""),
+                it.next().unwrap_or(""),
+            );
+            let mut msg = format!("Created {names}");
+            if let Ok(d) = dev.parse::<f64>() {
+                if d > 0.0 {
+                    msg.push_str(&format!(" (max deviation {})", crate::text::format_g(d)));
+                }
+            }
+            if pass == "fail" {
+                msg.push_str(" -- continuity/tolerance check failed, see report");
+            }
+            if let Ok(d) = refit.parse::<f64>() {
+                if d > 0.0 {
+                    msg.push_str(&format!(
+                        "; a rational edge was refit (max deviation {})",
+                        crate::text::format_g(d)
+                    ));
+                }
+            }
+            if !note.is_empty() {
+                msg.push_str(&format!("; {note}"));
+            }
+            msg
+        }
         _ => format!("Created {text}"),
     })
 }
@@ -1175,6 +1375,28 @@ impl SurfaceState {
         if let Some(m @ ("Freeform" | "Roadlike")) = protocol.peek_mode(line, ctx) {
             self.style = Some(m.to_string());
             return Ok(Step::stay(Some(format!("Sweep1: frame style {m}"))));
+        }
+        Ok(protocol.feed_text(line, ctx))
+    }
+
+    /// Patch: the selection step is the ordinary multi-object protocol; at
+    /// the options step an empty Enter creates (the generic protocol would
+    /// cancel there), and option lines set the dialog values in place.
+    pub fn feed_patch(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some("Patch cancelled".into()))),
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if protocol.step_index >= 1 && strip(line).is_empty() && !protocol.has_pending_option() {
+            return Ok(protocol.advance_arg(Arg::Text(String::new())));
         }
         Ok(protocol.feed_text(line, ctx))
     }

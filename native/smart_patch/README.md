@@ -28,7 +28,8 @@ follows that convention and makes the solver core the root package at
 `native/smart_patch`, so the application can link it directly as
 `patch_core = { path = "../smart_patch" }`.  The workspace pins the same
 locked registry versions already used by the existing native crates
-(`serde 1.0.229`, `serde_json 1.0.154`, `thiserror 2.0.21`).  Its
+(`serde 1.0.230` — 1.0.229 was yanked upstream — `serde_json 1.0.154`,
+`thiserror 2.0.21`).  Its
 `Cargo.lock` is 155 lines and contains only those dependencies and their
 transitive closure.
 
@@ -37,9 +38,18 @@ second windowing stack: the host renders controls from `patch_ui`'s
 `PatchController` commands and uploads the software-rendered preview image
 from `patch_ui`'s preview worker.  The application's UI is `native/ui_core`
 plus the Blender host, which is not an egui application, so a separate
-eframe window cannot drive it.  This PR does not wire that host UI or touch
-the application/host FFI; that integration belongs with the app UI layer.
-`patch_ui` therefore ships the controller contract, not an egui window.
+eframe window cannot drive it.  `patch_ui` therefore ships the controller
+contract, not an egui window.
+
+The native host's `Patch` command links this crate directly
+(`patch_core = { path = "../smart_patch" }`): one mixed selection
+(boundary curves, adjacent faces, interior curves and points) is
+classified by the host, the dialog settings travel as command options
+(per-edge continuity, quad-sided/auto-fit, tension, fit tolerance,
+quality), the host previews the solved surface's iso-curves live while the
+command is open, and Enter creates the result as one exact NURBS surface
+object.  Rational boundary edges are refit as polynomial edges by the host
+with the deviation reported in the result line.
 
 `patch_core` modules: `math` (Vec3/Vec4, small dense and banded linear
 algebra), `nurbs` (rational curves and surfaces, basis derivatives, knot
@@ -242,7 +252,9 @@ cargo run --locked -p patch_ui                # host-neutral controller/preview 
    patches (~50 ms typical, sub-second for 16x16 auto patches) but does not
    yet use multiple cores.
 8. `patch_ui` carries the controller and software preview worker only; the
-   popup chrome is not yet wired into the application UI layer.
+   native host's `Patch` command drives this solver core directly (command
+   options plus a cached live iso-curve preview), not the `patch_ui`
+   popup controller.
 9. The workspace is registered in the `native/source_tools` publication and
    audit sets.
 

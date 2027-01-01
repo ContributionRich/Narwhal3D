@@ -904,3 +904,59 @@ fn extrudesrf_distance_is_picked_or_typed_with_direction_and_base_point() {
         reply.prompt
     );
 }
+
+#[test]
+fn patch_selection_options_and_applied_message() {
+    // One mixed selection step, then the dialog options, then Enter creates.
+    let (p, r, m) = run(
+        CommandId::Patch,
+        &[
+            Input::Text("id1"),
+            Input::Text("id2"),
+            Input::Text("id3"),
+            Input::Text("id4"),
+            Input::Enter,
+            Input::Text("Edge1Continuity=G2"),
+            Input::Text("Tension=0.8"),
+            Input::Enter,
+        ],
+    );
+    assert!(
+        p[0].starts_with("Select boundary curves, adjacent surfaces"),
+        "{p:?}"
+    );
+    assert!(p[0].contains("Continuity=G0"), "{}", p[0]);
+    let r = r.unwrap_or_else(|| panic!("{p:?} {m}"));
+    assert_eq!(r.names, ["id1", "id2", "id3", "id4"]);
+    let st = r.patch.as_ref().expect("Patch carries its dialog settings");
+    assert_eq!(st.continuity_all, 0);
+    assert_eq!(st.continuity_at(0), 2);
+    assert_eq!(st.continuity_at(1), 0);
+    assert!((st.tension - 0.8).abs() < 1e-12);
+    assert!(st.auto_fit && st.quad_sided && st.satisfy_tolerances);
+    assert_eq!(st.max_spans, 16);
+    // The applied line reports the host's deviation verdict.
+    assert_eq!(
+        sc::applied_message(&r, "Surface 1\n0.00025\npass\n0\n").as_deref(),
+        Some("Created Surface 1 (max deviation 0.00025)")
+    );
+    assert_eq!(
+        sc::applied_message(&r, "Surface 1\n0\nfail\n0.001\n").as_deref(),
+        Some(
+            "Created Surface 1 -- continuity/tolerance check failed, see report; \
+             a rational edge was refit (max deviation 0.001)"
+        )
+    );
+    // An out-of-range tension is refused by name and nothing is created.
+    let (_, r, m) = run(
+        CommandId::Patch,
+        &[
+            Input::Text("id1"),
+            Input::Enter,
+            Input::Text("Tension=2"),
+            Input::Enter,
+        ],
+    );
+    assert!(r.is_none(), "{m}");
+    assert_eq!(m, "Patch: Tension must be between 0.1 and 1");
+}

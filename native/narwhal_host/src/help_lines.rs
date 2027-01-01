@@ -268,7 +268,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshFromLines", "Make one mesh from line segments: each closed region of 3 or 4 lines becomes a face."),
     ("MeshFromPoints", "Make a triangle mesh through selected points (Delaunay in their best-fit plane or the CPlane); each vertex is one point."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
-    ("Patch", "Fit one exact NURBS surface through curves, points, mesh vertices and naked surface edges, optionally from a starting surface with a Stiffness (an approximate plate fit: the deviation to every input is reported)."),
+    ("Patch", "Fill boundary curves with one smooth energy-minimised NURBS surface: adjacent faces take G0-G3 continuity, interior curves and points constrain it, with a live preview (the achieved deviation is reported)."),
     ("PlanarUnion", "Unite closed curves in one plane into the exact boundary curves of all they enclose."),
     ("PlanarMesh", "Make a flat mesh of the area closed planar curves enclose (inner curves are holes)."),
     ("CollapseMeshFace", "Collapse picked mesh faces, each to one vertex at its centre. Click faces, press Enter."),

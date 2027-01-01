@@ -513,6 +513,12 @@ extern "C" {
 #define NC_EFFECT_CLOSEST_PT 120u
 #define NC_EFFECT_OFFSET_NORMAL 121u
 
+/* Patch: a surface_cmds session; nc_session_effect_names gives every selected object
+ * (boundary curves, adjacent surfaces, interior curves and points, classified by the
+ * host); the dialog settings travel on the Rust-level SurfaceRequest. */
+#define NC_COMMAND_PATCH 103u
+#define NC_EFFECT_CREATE_PATCH 102u
+
 /* ExtrudeSrfToPoint (#1216), ExtrudeSrfAlongCrv (#1375) and Slab (#1218): surface_cmds
  * sessions; nc_session_effect_names gives the surface (then the path) or the curve. */
 #define NC_COMMAND_EXTRUDE_SRF_TO_POINT 145u

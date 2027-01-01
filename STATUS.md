@@ -23,7 +23,7 @@ Each release's checks are described in [the release procedure](packaging/RELEASI
 
 ## Command completeness
 
-Narwhal is **not at full parity with established NURBS CAD workflows**. A command that runs does not necessarily have every option or selection route, and unavailable menu and toolbar entries say "Not implemented". Examples of what is missing: `Twist`, `Patch`, SubD modelling, paper layouts and detail views, materials, lights and rendering output, and many less common options. The [gap inventory](docs/gaps.md) is the detailed list, and the issue tracker holds bounded work; fully specified tasks carry the [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) label.
+Narwhal is **not at full parity with established NURBS CAD workflows**. A command that runs does not necessarily have every option or selection route, and unavailable menu and toolbar entries say "Not implemented". Examples of what is missing: `Twist`, SubD modelling, paper layouts and detail views, materials, lights and rendering output, and many less common options. The [gap inventory](docs/gaps.md) is the detailed list, and the issue tracker holds bounded work; fully specified tasks carry the [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) label.
 
 Unsupported behavior must be reported explicitly. Narwhal never silently runs a different command or substitutes faceted manufacturing geometry.
 

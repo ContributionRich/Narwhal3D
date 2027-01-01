@@ -50,7 +50,6 @@ pub(super) const NAMES: &[&str] = &[
     "MoveCrv",
     "CutPlane",
     "NetworkSrf",
-    "Patch",
     "CurvatureGraph",
     "ExtractCurvatureGraph",
     "CreateUVCrv",
@@ -208,7 +207,6 @@ pub(super) struct Sticky {
     fin: super::fin::Sticky,
     offset_srf: super::offset_on_srf::Sticky,
     matchp: super::match_props::Sticky,
-    pub(super) patch: super::patch::Sticky,
     uvn: super::apply_mesh_uvn::Sticky,
     pub(super) step: super::step_cmds::Sticky,
 }
@@ -229,7 +227,6 @@ impl Default for Sticky {
             offset_srf: Default::default(),
             // OURS: every MatchProperties toggle on.
             matchp: [true; 8],
-            patch: Default::default(),
             uvn: Default::default(),
             step: Default::default(),
         }
@@ -819,7 +816,7 @@ impl App {
             } else {
                 Stage::Solid
             }
-        } else if picked.is_empty() || name == "NetworkSrf" || name == "Patch" {
+        } else if picked.is_empty() || name == "NetworkSrf" {
             Stage::Objects
         } else {
             match name {
@@ -896,9 +893,6 @@ impl App {
                 super::netsrf::PROMPT_PICK.to_string()
             }
             ("NetworkSrf", Stage::Objects) => super::netsrf::PROMPT_GO.to_string(),
-            ("Patch", Stage::Objects) => {
-                super::patch::prompt(&self.shapec_sticky.patch, r.picked.is_empty())
-            }
             // OURS: the prompt wording.
             ("ShowKnots", Stage::Objects) => {
                 "Select curves to show knots ( Off ). Press Enter when done".to_string()
@@ -1011,7 +1005,6 @@ impl App {
                 super::crv_along::options(&self.shapec_sticky.along)
             ),
             ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
-            ("Patch", Stage::Solid) => super::patch::START_PROMPT.to_string(),
             (n, Stage::Solid) if hole_cmd(n) => "Select the solid with the hole".to_string(),
             (n, Stage::Hole) => super::move_hole::prompt(n, &r.hole),
             (_, Stage::Srf) if r.vh.is_some() => {
@@ -1397,13 +1390,6 @@ impl App {
                 if !word.is_empty() && matches!(name, "Boss" | "MatchProperties" | "ApplyMeshUVN") {
                     return self.shapec_own_option(name, word);
                 }
-                if name == "Patch" && !word.is_empty() {
-                    if let Err(e) = super::patch::option(word, &mut self.shapec_sticky.patch) {
-                        self.hud.cmd.message(e);
-                    }
-                    self.shapec_ask();
-                    return quiet();
-                }
                 if name == "NetworkSrf" && !word.is_empty() {
                     if let Err(e) = super::netsrf::option(word) {
                         self.hud.cmd.message(e);
@@ -1443,17 +1429,6 @@ impl App {
                 if name == "LineThroughPt" {
                     let picked = r.picked.clone();
                     return self.shapec_line_through(picked);
-                }
-                if name == "Patch" && self.shapec_sticky.patch.start {
-                    // StartingSurface=Yes: the starting surface is picked on its own.
-                    r.stage = Stage::Solid;
-                    self.scene.selected.clear();
-                    self.shapec_ask();
-                    return quiet();
-                }
-                if name == "Patch" {
-                    let picked = r.picked.clone();
-                    return self.patch_run(picked, None);
                 }
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
@@ -1669,7 +1644,6 @@ impl App {
                     super::fin::flow_input(&mut flow, word, point, &mut self.shapec_sticky.fin);
                 self.fin_act(flow, act)
             }
-            Stage::Solid if name == "Patch" => self.patch_start_typed(word),
             // OURS: the annotation to match may be typed by its id.
             Stage::Solid
                 if name == "MatchAnnotation"
@@ -1795,10 +1769,6 @@ impl App {
                     }
                     if r.name == "ExtrudeCrvAlongCrv" {
                         return self.crv_along_path(id, Some((x, y)));
-                    }
-                    if r.name == "Patch" {
-                        let picked = r.picked.clone();
-                        return self.patch_run(picked, Some(id));
                     }
                     if matches!(
                         r.name,
@@ -2908,7 +2878,6 @@ impl App {
             "VariableChamferSrf" => HostCmd::VariableChamferSrf,
             "VariableOffsetSrf" => HostCmd::VariableOffsetSrf,
             "NetworkSrf" => HostCmd::NetworkSrf,
-            "Patch" => HostCmd::Patch,
             "ExtrudeCrvAlongCrv" => HostCmd::ExtrudeCrvAlongCrv,
             _ => HostCmd::MoveHole,
         };

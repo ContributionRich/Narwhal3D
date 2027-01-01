@@ -434,6 +434,20 @@ impl Runner {
         }
     }
 
+    /// The running session's protocol (its collected args and options), for
+    /// host-side live previews that read the same inputs the effect will.
+    pub fn session_protocol(&self) -> Option<&narwhal_command_core::protocol::Protocol> {
+        self.active.as_ref().map(|a| a.session.protocol())
+    }
+
+    /// Sets one option of the running session (the Patch toolbox edits the
+    /// same options the prompt shows).
+    pub fn set_session_option(&mut self, name: &str, value: narwhal_command_core::protocol::Value) {
+        if let Some(a) = self.active.as_mut() {
+            a.session.protocol_mut().set_option_value(name, value);
+        }
+    }
+
     /// The running command's prompt, or `None` when idle.
     pub fn prompt(&self) -> Option<&str> {
         self.active.as_ref().map(|a| a.prompt.as_str())
