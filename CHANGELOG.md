@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **TweenCurves:** the tween curves are previewed at the accept step, and clicking an end of either curve flips the direction (the preview follows each click).
+- **Tube:** `Diameter` works: both wall sizes are typed as diameters (`Radius` switches back).
+- **ExtrudeCrvToPoint / ExtrudeCrvTapered:** `SplitAtTangents` is listed and says it is not available yet, instead of being an unknown option.
 - **EndBulge:** on a surface, after the place near the edge you can pick the start and end of an area along the edge (Enter edits the whole edge); the change tapers off to nothing at each end of the area.
 - **RebuildUV:** `ReTrim=Yes` now works on trimmed surfaces, including single trimmed faces that came in as exact solids: the rebuilt surface keeps its outer boundary and its holes.
 - **Heightfield:** `Output=Interpolate` makes a surface that passes through every sample, and `VertexColors=Yes` (with `Output=Mesh`) colours each mesh vertex from the image.

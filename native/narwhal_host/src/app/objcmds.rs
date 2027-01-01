@@ -23,8 +23,10 @@
 //!   Bezier of the lowest degree carrying the continuity; Join=Yes joins the (trimmed)
 //!   inputs and the blend into ONE exact curve, all in one Undo step.
 //!
-//! OURS: these commands draw no live preview in the native host yet (display only; the
-//! result is unaffected).
+//! TweenCurves previews its curves at the accept step, and a click near an end of
+//! either input curve there flips the direction (as the `Flip` option). OURS: the other
+//! commands draw no live preview in the native host yet (display only; the result is
+//! unaffected).
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -225,8 +227,63 @@ impl App {
                 Some(p) => self.objc_point(p.point),
                 None => Changed::default(),
             },
+            _ if self.objc.as_ref().is_some_and(oc::Session::tween_accepting) => {
+                self.objc_tween_end_click(x, y)
+            }
             _ => Changed::default(),
         }
+    }
+
+    /// TweenCurves' accept step: a click within the pick distance of an end of either
+    /// input curve flips the direction; anywhere else does nothing.
+    fn objc_tween_end_click(&mut self, x: f64, y: f64) -> Changed {
+        let Some(Request::TweenCurves { first, second, .. }) =
+            self.objc.as_ref().and_then(oc::Session::request)
+        else {
+            return Changed::default();
+        };
+        let Some(cam) = self.view_camera(x, y) else {
+            return Changed::default();
+        };
+        let near = [first, second]
+            .iter()
+            .filter_map(|n| self.objc_curve(n))
+            .flat_map(|c| {
+                let k = to_core(&c);
+                let (t0, t1) = k.domain();
+                [k.point(t0), k.point(t1)]
+            })
+            .flatten()
+            .filter_map(|p| crate::snap::project(cam, p))
+            .any(|(u, v)| (u - x).hypot(v - y) <= narwhal_host_select::SUBOBJECT_PICK_PX);
+        if !near {
+            return Changed::default();
+        }
+        let s = self.objc.as_mut().expect("running");
+        if let Some(m) = s.click_endpoint() {
+            self.hud.cmd.message(m);
+        }
+        self.objc_ask();
+        quiet()
+    }
+
+    /// The live preview of a running TweenCurves at its accept step: the curves Enter
+    /// would make with the current options, as display polylines (nothing when the
+    /// options cannot build).
+    pub(super) fn objc_preview_wires(&self) -> Vec<Vec<P3>> {
+        let Some(s) = self.objc.as_ref().filter(|s| s.tween_accepting()) else {
+            return Vec::new();
+        };
+        let Some(r) = s.request() else {
+            return Vec::new();
+        };
+        self.objc_tween_curves(&r)
+            .map(|cs| {
+                cs.iter()
+                    .map(|c| crate::tess::sample_curve(c, 0.0))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn objc_point(&mut self, p: P3) -> Changed {
@@ -456,11 +513,40 @@ impl App {
         let Request::TweenCurves {
             first,
             second,
-            number,
             output_layer,
+            ..
+        } = r
+        else {
+            unreachable!()
+        };
+        let curves = self.objc_tween_curves(r)?;
+        let layer = match output_layer.as_str() {
+            "StartCrv" => self.objc_layer(first),
+            "EndCrv" => self.objc_layer(second),
+            _ => None,
+        };
+        let count = curves.len();
+        let items = curves
+            .into_iter()
+            .map(|c| ("Tween", layer, Geometry::Curve(c)))
+            .collect();
+        self.objc_publish(items, &[])?;
+        Ok(format!(
+            "Created {count} tween curve{}",
+            if count != 1 { "s" } else { "" }
+        ))
+    }
+
+    /// The exact tween curves a TweenCurves request makes (the result and the preview).
+    fn objc_tween_curves(&self, r: &Request) -> Result<Vec<NurbsCurve>, String> {
+        let Request::TweenCurves {
+            first,
+            second,
+            number,
             method,
             sample_number,
             flip,
+            ..
         } = r
         else {
             unreachable!()
@@ -509,21 +595,7 @@ impl App {
                 .map(from_core)
                 .collect(),
         };
-        let layer = match output_layer.as_str() {
-            "StartCrv" => self.objc_layer(first),
-            "EndCrv" => self.objc_layer(second),
-            _ => None,
-        };
-        let count = curves.len();
-        let items = curves
-            .into_iter()
-            .map(|c| ("Tween", layer, Geometry::Curve(c)))
-            .collect();
-        self.objc_publish(items, &[])?;
-        Ok(format!(
-            "Created {count} tween curve{}",
-            if count != 1 { "s" } else { "" }
-        ))
+        Ok(curves)
     }
 
     /// The single untrimmed surface an object is, exactly as the document stores it.
@@ -1230,6 +1302,55 @@ mod tests {
         let p = add(&mut a, Geometry::Point([0.0; 3]));
         typed(&mut a, &format!("TweenCurves\n{c0}\n{p}\n\n"));
         assert_eq!(last(&a), "TweenCurves: select two curves");
+    }
+
+    /// Help: at the accept step a preview of the tweens is shown, and clicking a curve
+    /// endpoint changes the direction (the preview follows each click).
+    #[test]
+    fn tween_curves_previews_and_an_end_click_flips() {
+        let mut a = app();
+        let c0 = add(&mut a, line([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]));
+        let c1 = add(&mut a, line([0.0, 40.0, 0.0], [20.0, 40.0, 0.0]));
+        assert!(a.objc_preview_wires().is_empty());
+        typed(&mut a, &format!("TweenCurves\n{c0}\n{c1}\nNumber=3\n"));
+        let wires = a.objc_preview_wires();
+        assert_eq!(wires.len(), 3, "preview count = Number");
+        let start = |w: &[Vec<P3>]| w[1][0];
+        assert!(narwhal_command_core::text::dist(start(&wires), [0.0, 20.0, 0.0]) < 1e-9);
+        // A click away from every end does nothing.
+        let far = crate::snap::project(a.scene.camera(), [10.0, 10.0, 0.0]).unwrap();
+        a.click(far.0, far.1);
+        assert_eq!(a.objc_preview_wires(), wires);
+        // A click on an end of the first curve flips the second: the middle tween now
+        // starts halfway between (0,0) and (20,40).
+        let end = crate::snap::project(a.scene.camera(), [0.0, 0.0, 0.0]).unwrap();
+        a.click(end.0, end.1);
+        let said = a.hud.cmd.transcript();
+        assert!(
+            said.iter()
+                .rev()
+                .take(2)
+                .any(|l| l == "TweenCurves: Flip=Yes"),
+            "{said:?}"
+        );
+        let flipped = a.objc_preview_wires();
+        assert!(
+            narwhal_command_core::text::dist(start(&flipped), [10.0, 20.0, 0.0]) < 1e-9,
+            "{:?}",
+            start(&flipped)
+        );
+        a.click(end.0, end.1);
+        assert_eq!(a.objc_preview_wires(), wires, "a second click flips back");
+        a.click(end.0, end.1);
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Created 3 tween curves");
+        assert!(a.objc_preview_wires().is_empty(), "no preview after Enter");
+        let t = &curves(&a)[3];
+        assert_eq!(
+            &t.cvs[..3],
+            &[10.0, 20.0, 0.0],
+            "the flip reached the result"
+        );
     }
 
     #[test]
