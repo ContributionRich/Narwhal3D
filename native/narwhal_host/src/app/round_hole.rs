@@ -11,7 +11,8 @@
 //! Direction=SrfNormal; the centre is the foot of the picked or typed point on the
 //! solid's nearest exact face, and the tool starts `2 * radius` outside it along the
 //! normal; a direction pointing out of the solid at that face is refused by name;
-//! Direction=Pick is not implemented yet and says so.
+//! Direction=Pick takes two points (a base, then a second point) and drills every next
+//! hole along base -> second, the direction remembered with the other options.
 use super::{App, Changed};
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -27,6 +28,11 @@ pub(super) struct Sticky {
     pub through: bool,
     /// Direction=CPlaneNormal (else SrfNormal).
     pub cplane: bool,
+    /// Direction=Pick: the picked unit direction (wins over `cplane`).
+    pub pick: Option<P3>,
+    /// Direction=Pick in progress: `Some(None)` waits for the base point, `Some(Some(b))`
+    /// for the second point.
+    pub picking: Option<Option<P3>>,
 }
 
 impl Default for Sticky {
@@ -38,6 +44,8 @@ impl Default for Sticky {
             angle: 180.0,
             through: false,
             cplane: false,
+            pick: None,
+            picking: None,
         }
     }
 }
@@ -141,6 +149,10 @@ pub(super) enum Input {
 /// Applies an option word (`Radius=2`, `Through=Yes`, ...) or reads a point.
 pub(super) fn parse(word: &str, s: &mut Sticky) -> Input {
     if word.is_empty() {
+        if s.picking.take().is_some() {
+            // Enter while picking the direction keeps the one before.
+            return Input::Set;
+        }
         return Input::Done;
     }
     if word.eq_ignore_ascii_case("Undo") {
@@ -196,14 +208,17 @@ pub(super) fn parse(word: &str, s: &mut Sticky) -> Input {
         },
         "direction" => match val.to_ascii_lowercase().as_str() {
             "srfnormal" => {
-                s.cplane = false;
+                (s.cplane, s.pick, s.picking) = (false, None, None);
                 Input::Set
             }
             "cplanenormal" => {
-                s.cplane = true;
+                (s.cplane, s.pick, s.picking) = (true, None, None);
                 Input::Set
             }
-            "pick" => Input::Refused("Direction=Pick is not implemented yet".into()),
+            "pick" => {
+                s.picking = Some(None);
+                Input::Set
+            }
             _ => Input::Refused("Direction is SrfNormal, CPlaneNormal or Pick".into()),
         },
         _ => Input::Refused(format!("{word}: not implemented yet")),
@@ -217,6 +232,11 @@ fn py_g(v: f64) -> String {
 
 /// The centre prompt with the current options.
 pub(super) fn prompt(s: &Sticky, made: usize) -> String {
+    match s.picking {
+        Some(None) => return "Base point of the hole direction:".into(),
+        Some(Some(_)) => return "Second point of the hole direction:".into(),
+        None => {}
+    }
     format!(
         "Centre of the hole{} ( Radius={}  Depth={}  DrillPointAngle={}  Through={}  \
          Direction={}{} ):",
@@ -229,7 +249,9 @@ pub(super) fn prompt(s: &Sticky, made: usize) -> String {
         py_g(s.depth),
         py_g(s.angle),
         if s.through { "Yes" } else { "No" },
-        if s.cplane {
+        if s.pick.is_some() {
+            "Pick"
+        } else if s.cplane {
             "CPlaneNormal"
         } else {
             "SrfNormal"
@@ -241,6 +263,35 @@ pub(super) fn prompt(s: &Sticky, made: usize) -> String {
 impl App {
     /// Drills one hole at `q` on the running RoundHole's solid; refusals keep it running.
     pub(super) fn round_hole_at(&mut self, q: P3) -> Changed {
+        // Direction=Pick's two points come first.
+        match self.roundh_sticky.picking {
+            Some(None) => {
+                self.roundh_sticky.picking = Some(Some(q));
+                self.shapec_reask();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            Some(Some(b)) => {
+                match unit(sub(q, b)) {
+                    Some(d) => {
+                        self.roundh_sticky.pick = Some(d);
+                        self.roundh_sticky.picking = None;
+                    }
+                    None => self
+                        .hud
+                        .cmd
+                        .message("RoundHole: the two direction points are the same"),
+                }
+                self.shapec_reask();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            None => {}
+        }
         let Some(solid) = self.shapec.as_ref().and_then(|r| r.solid_name()) else {
             return Changed::default();
         };
@@ -322,7 +373,9 @@ impl App {
         let [c, _, _, n] = crate::exact::nearest_face_frame(&bytes, q)?
             .ok_or("no face of the solid is near that point")?;
         let s = self.roundh_sticky.clone();
-        let d = if s.cplane {
+        let d = if let Some(p) = s.pick {
+            p
+        } else if s.cplane {
             mul(self.scene.camera().cplane[3], -1.0)
         } else {
             mul(n, -1.0)
@@ -404,10 +457,12 @@ mod tests {
         ));
         assert_eq!(parse("Direction=CPlaneNormal", &mut s), Input::Set);
         assert!(s.cplane);
-        assert_eq!(
-            parse("Direction=Pick", &mut s),
-            Input::Refused("Direction=Pick is not implemented yet".into())
-        );
+        assert_eq!(parse("Direction=Pick", &mut s), Input::Set);
+        assert_eq!(s.picking, Some(None));
+        assert_eq!(prompt(&s, 0), "Base point of the hole direction:");
+        // Enter while picking keeps the direction before and does not finish.
+        assert_eq!(parse("", &mut s), Input::Set);
+        assert_eq!((s.picking, s.pick, s.cplane), (None, None, true));
         assert_eq!(parse("1,2,3", &mut s), Input::Centre([1.0, 2.0, 3.0]));
         assert_eq!(parse("", &mut s), Input::Done);
         assert_eq!(parse("undo", &mut s), Input::Undo);
@@ -555,19 +610,45 @@ mod tests {
             typed(&mut a, "\n");
         }
 
-        /// Open surfaces are refused by name; Direction=Pick is not implemented yet.
+        /// Direction=Pick: base (0,0,0), second (1,0,-1) drills at 45 degrees. A through
+        /// hole at (5,5,10) leaves by the x=10 side, so the wall is 5 sqrt 2 long: the
+        /// volume is 1000 - pi r^2 5 sqrt 2 (straight down it would be pi r^2 10).
         #[test]
-        fn round_hole_refuses_non_solids_and_pick_by_name() {
+        fn round_hole_direction_pick_drills_along_the_two_points() {
             let mut a = app();
             drilled_box(&mut a);
-            typed(&mut a, "RoundHole\nDirection=Pick\n");
-            assert!(a
-                .hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|l| l == "RoundHole: Direction=Pick is not implemented yet"));
-            typed(&mut a, "\n");
+            typed(
+                &mut a,
+                "RoundHole\nThrough=Yes\nRadius=0.5\nDirection=Pick\n0,0,0\n1,0,-1\n",
+            );
+            assert!(
+                a.hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .any(|l| l.contains("Direction=Pick")),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            typed(&mut a, "5,5,10\n\n");
+            assert_eq!(
+                last(&a),
+                "RoundHole: 1 hole drilled",
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            let s = summary(&a);
+            assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 1}), "{s:?}");
+            assert_eq!(s["airtight"], true);
+            let want = 1000.0 - std::f64::consts::PI * 0.25 * 5.0 * 2f64.sqrt();
+            assert!((s["volume"].as_f64().unwrap() - want).abs() < 1e-6, "{s:?}");
+        }
+
+        /// Open surfaces are refused by name.
+        #[test]
+        fn round_hole_refuses_non_solids_by_name() {
+            let mut a = app();
+            drilled_box(&mut a);
             typed(&mut a, "Line\n0,0,0\n1,0,0\n");
             a.scene.selected = vec![1];
             typed(&mut a, "RoundHole\n0,0,0\n");
