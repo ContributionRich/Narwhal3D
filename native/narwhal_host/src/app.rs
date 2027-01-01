@@ -66,6 +66,7 @@ mod gumball_object_frame;
 mod hatch_regions;
 mod import_styles;
 mod input;
+mod layouts;
 mod object_display_mode;
 // SelControlPointRegion (#1935).
 mod one_view;
@@ -1552,6 +1553,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Hatch",
     "ImportAnnotationStyles",
     "LayerStateManager",
+    "Layout",
+    "Layouts",
     "NamedSelections",
     "Workspace",
     "Audit",
@@ -2350,6 +2353,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "joincopy",
     "importannotationstyles",
     "layerstatemanager",
+    "layout",
+    "layouts",
     "leader",
     "balloon",
     "length",

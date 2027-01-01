@@ -185,6 +185,15 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_testing_write_layout_fixture(
+            path: *const c_char,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_testing_view_table(
+            path: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_object_archive(
             model: crate::read_only_model::ReadOnly,
             id: *const u8,
@@ -1512,6 +1521,18 @@ mod imp {
         let (p, name) = (cpath(path)?, cstr(name)?);
         call!(nhd_testing_dim_style(p.as_ptr(), name.as_ptr()))
     }
+    pub fn write_layout_fixture(path: &Path) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe { sys::nhd_testing_write_layout_fixture(p.as_ptr(), &mut error) }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn view_table(path: &Path) -> Result<Vec<u8>, Error> {
+        let p = cpath(path)?;
+        call!(nhd_testing_view_table(p.as_ptr()))
+    }
     pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
@@ -1892,6 +1913,12 @@ mod imp {
         no()
     }
     pub fn write_purge_fixture(_: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_layout_fixture(_: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn view_table(_: &Path) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {

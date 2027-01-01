@@ -46,6 +46,7 @@ pub use history::{HistorySteps, HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
 mod iges;
 mod io;
+pub mod layouts;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
@@ -739,6 +740,7 @@ pub(crate) struct Tables {
     pub relative_tolerance: f64,
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
+    pub layouts: Vec<layouts::LayoutPage>,
     pub views: Vec<NamedView>,
     pub materials: Vec<Material>,
     pub layer_materials: HashMap<Id, Id>,
@@ -756,6 +758,7 @@ pub(crate) struct Tables {
 pub(crate) struct SettingsBase {
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
+    pub layouts: Vec<layouts::LayoutPage>,
     pub views: Vec<NamedView>,
     pub layer_materials: HashMap<Id, Id>,
     pub layer_linetypes: HashMap<Id, Id>,
@@ -905,6 +908,7 @@ pub struct Document {
     pub(crate) blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
+    pub(crate) layouts: Vec<layouts::LayoutPage>,
     pub(crate) views: Vec<NamedView>,
     /// Standard .3dm viewport table, separate from named views and Undo.
     viewport_views: Vec<NamedView>,
@@ -1075,11 +1079,13 @@ impl Document {
             base_materials: export.materials.iter().map(|m| (m.id, m.clone())).collect(),
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
+            layouts: export.layouts.clone(),
             views: export.views.clone(),
             viewport_views: export.viewport_views,
             base: SettingsBase {
                 document_text: export.document_text,
                 cplanes: export.cplanes,
+                layouts: export.layouts,
                 views: export.views,
                 layer_materials: export.layer_materials.clone(),
                 layer_linetypes: export.layer_linetypes.clone(),
@@ -1301,6 +1307,7 @@ impl Document {
             relative_tolerance: self.relative_tolerance,
             document_text: self.document_text.clone(),
             cplanes: self.cplanes.clone(),
+            layouts: self.layouts.clone(),
             views: self.views.clone(),
             materials: self.materials.clone(),
             layer_materials: self.layer_materials.clone(),
@@ -1323,6 +1330,7 @@ impl Document {
         self.document_text = t.document_text.clone();
         self.keep_display_toggles(toggles);
         self.cplanes = t.cplanes.clone();
+        self.layouts = t.layouts.clone();
         self.views = t.views.clone();
         self.materials = t.materials.clone();
         self.layer_materials = t.layer_materials.clone();
@@ -3890,6 +3898,16 @@ pub mod testing {
         let words = ffi::dim_style_in_words(path, name)?;
         Ok(String::from_utf8_lossy(&words).into_owned())
     }
+    /// Layout pages' fixture: Sheet A with a line on it, Sheet B, and a model viewport Top.
+    pub fn write_layout_fixture(path: &Path) -> Result<()> {
+        ffi::write_layout_fixture(path)
+    }
+    /// The viewport table of a `.3dm`, one view a line: "model Top" or a page in words.
+    pub fn view_table(path: &Path) -> Result<Vec<String>> {
+        let words = ffi::view_table(path)?;
+        let words = String::from_utf8_lossy(&words).into_owned();
+        Ok(words.lines().map(str::to_string).collect())
+    }
     /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
@@ -4164,10 +4182,12 @@ mod settings_unit_tests {
             blocks: Vec::new(),
             document_text: Vec::new(),
             cplanes: Vec::new(),
+            layouts: Vec::new(),
             views: Vec::new(),
             base: SettingsBase {
                 document_text: Vec::new(),
                 cplanes: Vec::new(),
+                layouts: Vec::new(),
                 views: Vec::new(),
                 layer_materials: HashMap::new(),
                 layer_linetypes: HashMap::new(),

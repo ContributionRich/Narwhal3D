@@ -269,6 +269,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("LayerBook", "Page through the layers, showing the objects of one layer at a time."),
     ("ImportAnnotationStyles", "Copy the annotation styles of a .3dm file into this document; Overwrite=Yes replaces styles of the same name, No keeps them."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
+    ("Layout", "Add a layout page with a name and a size: Width, Height, Units. Details are not implemented yet."),
+    ("Layouts", "List the layout pages, or rename, move, copy or delete one."),
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),
     ("LineThroughPt", "Fit one line through selected point objects (orthogonal least squares)."),

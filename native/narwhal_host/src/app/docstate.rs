@@ -29,6 +29,10 @@ pub(super) enum DocPrompt {
     Workspace(Option<super::workspaces::Choice>),
     /// `ImportAnnotationStyles`: its option, then a file (`import_styles`).
     ImportStyles { overwrite: bool },
+    /// `Layout`: its options and the page's name (`layouts`).
+    Layout(super::layouts::NewPage),
+    /// `Layouts`: what to do, to which page, and what it becomes (`layouts`).
+    Layouts(super::layouts::Manage),
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
     Units(super::units_typed::UnitsAsk),
     /// Discard changes and revert to the saved file? (Yes/No) (`revert`).
@@ -99,6 +103,12 @@ impl App {
         if word.eq_ignore_ascii_case(super::import_styles::NAME) {
             return Some(self.import_styles_command(typed));
         }
+        if word.eq_ignore_ascii_case(super::layouts::LAYOUT) {
+            return Some(self.layout_command(typed));
+        }
+        if word.eq_ignore_ascii_case(super::layouts::LAYOUTS) {
+            return Some(self.layouts_command(typed));
+        }
         let selections = if word.eq_ignore_ascii_case("NamedSelections") {
             true
         } else if word.eq_ignore_ascii_case("LayerStateManager") {
@@ -153,6 +163,8 @@ impl App {
             Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             Some(DocPrompt::ImportStyles { overwrite }) => App::import_styles_question(*overwrite),
+            Some(DocPrompt::Layout(p)) => self.layout_question(p),
+            Some(DocPrompt::Layouts(m)) => self.layouts_question(m),
             None => return,
         };
         if matches!(self.doc_prompt, Some(DocPrompt::Recover(_))) {
@@ -174,6 +186,8 @@ impl App {
             Some(DocPrompt::Units(_)) => "Units cancelled".into(),
             Some(DocPrompt::Revert(_)) => "Revert cancelled".into(),
             Some(DocPrompt::ImportStyles { .. }) => "ImportAnnotationStyles cancelled".into(),
+            Some(DocPrompt::Layout(_)) => "Layout cancelled".into(),
+            Some(DocPrompt::Layouts(_)) => "Layouts cancelled".into(),
             _ => "Cancelled".into(),
         };
         self.hud.cmd.message(what);
@@ -193,6 +207,8 @@ impl App {
             DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
             DocPrompt::ImportStyles { overwrite } => self.import_styles_input(overwrite, line),
+            DocPrompt::Layout(p) => self.layout_input(p, line),
+            DocPrompt::Layouts(m) => self.layouts_input(m, line),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()
