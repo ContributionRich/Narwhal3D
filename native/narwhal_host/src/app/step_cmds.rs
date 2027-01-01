@@ -953,17 +953,16 @@ impl App {
                 _ => self.match_run(id, c),
             };
         }
-        if matches!(
-            name,
-            "ContinueCurve" | "ContinueInterpCrv" | "Match" | "RevolvedHole"
-        ) && sg::is_closed(&c)
-        {
         if name == "PlaceHole" && super::shape_cmds::curve_plane(&c).is_err() {
             return self.step_say(format!(
                 "{name}: '{label}' is not closed and planar; select a closed planar curve"
             ));
         }
-        if matches!(name, "ContinueCurve" | "Match" | "RevolvedHole") && sg::is_closed(&c) {
+        if matches!(
+            name,
+            "ContinueCurve" | "ContinueInterpCrv" | "Match" | "RevolvedHole"
+        ) && sg::is_closed(&c)
+        {
             return self.step_say(format!("{name}: '{label}' is closed; select an open curve"));
         }
         if name == "MoveCrv" && c.order != 2 {

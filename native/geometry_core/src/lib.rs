@@ -19,10 +19,10 @@ pub mod edge_continuity;
 pub mod face_edit;
 pub mod inside_solid;
 pub mod join_edges;
+pub mod kernel_cmds;
 pub mod merge_edges;
 pub mod polyhedron_edit;
 pub mod rebuild_edges;
-pub mod kernel_cmds;
 pub mod solid_edit;
 // Test-only exports (the host suites' fixtures and oracles); never in a release library.
 #[cfg(any(test, feature = "test-fixtures"))]

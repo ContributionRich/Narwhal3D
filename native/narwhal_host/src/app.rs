@@ -71,9 +71,9 @@ mod planar_bool;
 mod sel_cp_region;
 mod sel_uv;
 mod soft_transform;
-mod text_mask;
 mod sweep_chain;
 mod sweep_ends;
+mod text_mask;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -237,6 +237,7 @@ mod make2d;
 // PointCloudContour (#1930).
 #[cfg(test)]
 mod menu_reach_tests;
+mod micro_edges;
 #[cfg(test)]
 mod open_display_tests;
 #[cfg(test)]
@@ -249,7 +250,6 @@ mod popup_fit_tests;
 mod props;
 mod push_pull;
 mod rail_revolve;
-mod micro_edges;
 mod rebuild_edges;
 mod report;
 mod save_bg;
