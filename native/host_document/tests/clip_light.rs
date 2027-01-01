@@ -4,7 +4,7 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::display::{
-    ClippingPlane, DisplayGeometry, Light, LIGHT_POINT, LIGHT_SPOT,
+    ClippingPlane, DisplayGeometry, Light, Participation, LIGHT_POINT, LIGHT_SPOT,
 };
 use narwhal_host_document::{Document, Id};
 
@@ -22,6 +22,13 @@ fn plane() -> ClippingPlane {
         // Custom depth is kept through save and reopen (ON_ClippingPlane Depth).
         depth_enabled: true,
         depth: 2.5,
+        // Objects Clipped lists are kept too (ON_ClippingPlane participation lists).
+        participation: Participation {
+            enabled: true,
+            exclusion: false,
+            objects: vec![Id([3; 16]), Id([4; 16])],
+            layers: vec![0, 2],
+        },
     }
 }
 
@@ -52,6 +59,7 @@ fn same_plane(a: &ClippingPlane, b: &ClippingPlane) {
     assert_eq!(a.enabled, b.enabled);
     assert_eq!(a.viewports, b.viewports);
     assert_eq!((a.depth_enabled, a.depth), (b.depth_enabled, b.depth));
+    assert_eq!(a.participation, b.participation);
 }
 
 fn same_light(a: &Light, b: &Light) {
@@ -228,4 +236,27 @@ fn custom_depth_clips_beyond_the_depth() {
         !clipped(&c, 40.0),
         "no custom depth: all of the far side stays"
     );
+}
+
+/// Objects Clipped (help: commands/clippingplane): All clips everything; Include Selected
+/// only the listed objects or layers; Exclude Selected all but them.
+#[test]
+fn objects_clipped_lists_choose_what_is_clipped() {
+    let mut p = Participation::default();
+    let (listed, other) = (Id([3; 16]), Id([5; 16]));
+    assert!(p.clips(other, 1), "All");
+    p.enabled = true;
+    p.objects = vec![listed];
+    p.layers = vec![2];
+    assert!(
+        p.clips(listed, 1) && p.clips(other, 2),
+        "include: listed id or layer"
+    );
+    assert!(!p.clips(other, 1), "include: the rest is not clipped");
+    p.exclusion = true;
+    assert!(
+        !p.clips(listed, 1) && !p.clips(other, 2),
+        "exclude: listed spared"
+    );
+    assert!(p.clips(other, 1), "exclude: the rest is clipped");
 }

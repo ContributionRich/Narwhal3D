@@ -38,7 +38,9 @@ pub(super) const NAMES: &[&str] = &[
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
 pub(super) fn is_step(name: &str) -> bool {
-    NAMES.contains(&name) || super::cliplight::STEPPED.contains(&name)
+    NAMES.contains(&name)
+        || super::cliplight::STEPPED.contains(&name)
+        || name == super::cliplight::CLIP_OBJECTS
 }
 
 /// Objects come first, a preselection too.
@@ -46,7 +48,7 @@ pub(super) fn takes_objects(name: &str) -> bool {
     matches!(
         name,
         "ArraySrf" | "Bounce" | "ApplyCrv" | "FitCurveToSurface" | "DisableClippingPlane"
-    )
+    ) || name == super::cliplight::CLIP_OBJECTS
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +159,8 @@ pub(super) struct Sticky {
     /// ClippingPlane CustomDepth and Depth (sticky between runs; OURS).
     pub(super) clip_depth_on: bool,
     pub(super) clip_depth: f64,
+    /// The clipping planes whose Objects list a Properties pick adds to.
+    pub(super) clip_target: Vec<narwhal_host_document::Id>,
     pub(super) new_spot: bool,
     count_u: usize,
     count_v: usize,
@@ -216,6 +220,7 @@ impl Default for Sticky {
             // OURS: custom depth starts off, 1 unit thick.
             clip_depth_on: false,
             clip_depth: 1.0,
+            clip_target: Vec::new(),
             new_spot: false,
         }
     }
@@ -257,6 +262,9 @@ pub(super) fn first_ask(name: &str) -> Ask {
 pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
     match name {
         "DisableClippingPlane" => super::cliplight::objects_prompt(),
+        n if n == super::cliplight::CLIP_OBJECTS => {
+            "Select objects for custom clipping. Press Enter when done".into()
+        }
         "ArraySrf" => "Select objects to array on the surface. Press Enter when done".into(),
         "ApplyCrv" => {
             "Select curves and points on the world XY plane to apply. Press Enter when done".into()

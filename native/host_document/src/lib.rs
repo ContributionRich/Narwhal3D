@@ -1273,6 +1273,22 @@ impl Document {
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
     }
+    /// A layer's index in the layer table (what openNURBS layer lists hold). DERIVED: the
+    /// document keeps the table's order, so the position is the index.
+    pub fn layer_index(&self, id: Id) -> Option<i32> {
+        self.layers
+            .iter()
+            .position(|l| l.id == id)
+            .map(|k| k as i32)
+    }
+    /// Whether clipping plane `c` clips object `id` (its Objects Clipped lists).
+    pub fn clip_applies(&self, c: &display::ClippingPlane, id: Id) -> bool {
+        let layer = self
+            .object(id)
+            .and_then(|o| self.layer_index(o.attributes.layer))
+            .unwrap_or(-1);
+        c.participation.clips(id, layer)
+    }
     /// The opened file's current layer (Id::NIL when it names none).
     pub fn current_layer(&self) -> Id {
         self.current_layer

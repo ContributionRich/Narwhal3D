@@ -71,6 +71,7 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
         id: [2; 16],
         equation: [1.0, 0.0, 0.0, 0.0],
         viewports: vec![special::view_id(0)],
+        spares: Vec::new(),
     }];
     let (w, _, before, _) = drawn(&plain, &g, 0);
     let (_, _, after, _) = drawn(&clipped, &g, 0);
@@ -113,6 +114,59 @@ fn a_clipping_plane_removes_pixels_on_its_clipped_side_in_its_view_only() {
     assert_eq!(b1, a1, "Front is not clipped");
 }
 
+/// Objects Clipped: a plane whose lists spare the square (its `spares`) leaves it whole in
+/// the view it clips, while the same plane without the spare clips it; a second object
+/// the plane does clip loses its +x half in the same draw. Fails if the renderer ignores
+/// the per-object exemption or applies it to every object.
+#[test]
+fn a_clipping_plane_spares_the_objects_its_lists_leave_out() {
+    let Some(g) = gpu() else { return };
+    let clip = |spares: Vec<[u8; 16]>| Clip {
+        id: [2; 16],
+        equation: [1.0, 0.0, 0.0, 0.0],
+        viewports: vec![special::view_id(0)],
+        spares,
+    };
+    let mut clipped = square_scene();
+    clipped.doc.clips = vec![clip(Vec::new())];
+    let mut spared = square_scene();
+    spared.doc.clips = vec![clip(vec![[1; 16]])];
+    let (_, _, plain, _) = drawn(&square_scene(), &g, 0);
+    let (_, _, cut, _) = drawn(&clipped, &g, 0);
+    let (_, _, kept, _) = drawn(&spared, &g, 0);
+    let count = |m: &[bool]| m.iter().filter(|b| **b).count();
+    assert!(count(&plain) > 2000, "the square draws");
+    assert!(
+        (count(&cut) as f64) < 0.6 * count(&plain) as f64,
+        "clipped: {} of {}",
+        count(&cut),
+        count(&plain)
+    );
+    assert!(
+        (count(&kept) as f64) > 0.98 * count(&plain) as f64,
+        "spared: {} of {}",
+        count(&kept),
+        count(&plain)
+    );
+    assert_eq!(special::exempt_masks(&spared.doc), vec![1]);
+    assert_eq!(special::exempt_masks(&clipped.doc), vec![0]);
+    // A second square the plane does clip, beside the spared one.
+    let mut two = square_scene();
+    let mut other = two.doc.objects[0].clone();
+    other.id = [3; 16];
+    if let Geometry::Mesh { vertices, .. } = &mut other.geometry {
+        for v in vertices.iter_mut() {
+            v[1] += 20.0;
+        }
+    }
+    two.doc.objects.push(other);
+    two.doc.clips = vec![clip(vec![[1; 16]])];
+    assert_eq!(special::exempt_masks(&two.doc), vec![1, 0]);
+    // Pane 0 clips with slot 0 only; pane 1 with none.
+    assert_eq!(special::clip_slots(&two.doc, 0).1, 1);
+    assert_eq!(special::clip_slots(&two.doc, 1).1, 0);
+}
+
 /// A Picture is clipped too: the same plane removes the picture's +x half in Top. The
 /// picture's object has no faces of its own drawn (its image is what shows), so this fails
 /// if the picture pass ignores the view's clipping planes.
@@ -144,6 +198,7 @@ fn a_clipping_plane_clips_pictures() {
         id: [2; 16],
         equation: [1.0, 0.0, 0.0, 0.0],
         viewports: vec![special::view_id(0)],
+        spares: Vec::new(),
     }];
     let (w, _, before, rgba) = drawn(&plain, &g, 0);
     let (_, _, after, _) = drawn(&clipped, &g, 0);
@@ -177,6 +232,15 @@ fn a_clipping_plane_clips_pictures() {
         kept_right as f64 <= 0.02 * right as f64,
         "+x clipped: {kept_right}/{right}"
     );
+    // A view the plane does not clip shows the whole picture (the plane is still one of
+    // the document's clipping slots there, masked off for that view).
+    let (_, _, b1, _) = drawn(&plain, &g, 1);
+    let (_, _, a1, _) = drawn(&clipped, &g, 1);
+    assert!(
+        b1.iter().filter(|b| **b).count() > 2000,
+        "Perspective shows it"
+    );
+    assert_eq!(b1, a1, "Perspective's picture is not clipped");
 }
 
 /// Rendered uses the document's lights: a light straight down onto the square lights it
@@ -230,6 +294,7 @@ fn display_cache_collects_planes_and_lights() {
         enabled,
         viewports: vec![Id(special::view_id(1))],
         depth_enabled: false,
+        participation: Default::default(),
         depth: 0.0,
     };
     let light = |on| Light {
@@ -263,6 +328,73 @@ fn display_cache_collects_planes_and_lights() {
         special::view_clips(&shown, 0).is_empty(),
         "Top is not named"
     );
+    assert!(shown.clips[0].spares.is_empty(), "All clips every object");
     assert_eq!(shown.lights.len(), 1, "only the light that is on");
     assert_eq!(shown.lights[0].location, [0.0, 0.0, 5.0]);
+}
+
+/// Objects Clipped in the display cache: Include Selected spares every object that is not
+/// listed (by id or by layer), Exclude Selected spares only the listed ones.
+#[test]
+fn display_cache_spares_by_the_objects_clipped_lists() {
+    use narwhal_host_document::display::{ClippingPlane, Participation};
+    use narwhal_host_document::{Document as Hd, Id};
+    if !narwhal_host_document::opennurbs_available() {
+        return;
+    }
+    let mut doc = Hd::new().unwrap();
+    let l = doc.current_layer();
+    let mut t = doc.begin("add");
+    let a = t.add_text_dot([0.0, 0.0, 0.0], "a").unwrap();
+    let b = t.add_text_dot([1.0, 0.0, 0.0], "b").unwrap();
+    assert!(t.commit());
+    let with = |doc: &mut Hd, p: Participation| {
+        let c = ClippingPlane {
+            plane: [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+            extents: [-1.0, 1.0, -1.0, 1.0],
+            enabled: true,
+            viewports: vec![Id(special::view_id(0))],
+            depth_enabled: false,
+            depth: 0.0,
+            participation: p,
+        };
+        let mut t = doc.begin("clip");
+        let id = t.add_clipping_plane(&c, l).unwrap();
+        assert!(t.commit());
+        let shown = crate::authority::display_cache(doc).unwrap();
+        let mut t = doc.begin("rm");
+        t.delete_object(id).unwrap();
+        assert!(t.commit());
+        let mut s = shown.clips[0].spares.clone();
+        s.sort();
+        s
+    };
+    let include = Participation {
+        enabled: true,
+        exclusion: false,
+        objects: vec![a],
+        layers: vec![],
+    };
+    let spared = with(&mut doc, include.clone());
+    assert!(
+        spared.contains(&b.0) && !spared.contains(&a.0),
+        "include: b spared"
+    );
+    let exclude = Participation {
+        exclusion: true,
+        ..include.clone()
+    };
+    let spared = with(&mut doc, exclude);
+    assert_eq!(spared, vec![a.0], "exclude: only a spared");
+    let layer = doc.layer_index(l).unwrap();
+    let by_layer = Participation {
+        objects: vec![],
+        layers: vec![layer],
+        ..include
+    };
+    let spared = with(&mut doc, by_layer);
+    assert!(
+        !spared.contains(&a.0) && !spared.contains(&b.0),
+        "their layer is listed"
+    );
 }

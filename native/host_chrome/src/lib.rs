@@ -257,10 +257,13 @@ pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)])
                 // on/off").
                 // A clipping plane's Flip Direction and Custom Depth rows edit it (help:
                 // commands/clippingplane, Clipping Plane properties).
+                // Objects Clipped (with its lists) and Views Clipped edit it too.
                 let field = match k.as_str() {
                     "On" => Some(F::LightOn),
                     "Flip Direction" => Some(F::ClipFlip),
                     "Custom Depth" => Some(F::ClipDepth),
+                    "Objects Clipped" => Some(F::ClipObjectsMode),
+                    "Views Clipped" => Some(F::ClipViews),
                     _ => None,
                 };
                 rows.push(text(k, v.clone(), field));
@@ -292,6 +295,11 @@ pub enum PropField {
     ClipFlip,
     /// A clipping plane's Custom Depth row: a click turns custom depth on or off.
     ClipDepth,
+    /// A clipping plane's Objects Clipped row: All / Include Selected / Exclude Selected,
+    /// and its Objects / Layers lists (add, remove, clear).
+    ClipObjectsMode,
+    /// A clipping plane's Views Clipped row: toggle a pane, or Reset Views.
+    ClipViews,
 }
 
 /// Everything the chrome shows that the host owns.

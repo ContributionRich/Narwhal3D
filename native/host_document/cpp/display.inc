@@ -98,6 +98,19 @@ void put_clipping_plane(Out& o, const ON_ClippingPlaneSurface& s) {
     // Custom depth (ON_ClippingPlane DepthEnabled / Depth): the visible thickness.
     o.u8(s.m_clipping_plane.DepthEnabled() ? 1 : 0);
     o.f64(s.m_clipping_plane.Depth());
+    // Objects Clipped (ON_ClippingPlane participation lists): enabled, exclusion, the
+    // object ids and the layer indices.
+    const ON_ClippingPlane& c = s.m_clipping_plane;
+    o.u8(c.ParticipationListsEnabled() ? 1 : 0);
+    o.u8(c.ClipParticipationListsAreExclusionLists() ? 1 : 0);
+    const ON_UuidList* objs = c.ObjectClipParticipationList();
+    const int no = objs ? objs->Count() : 0;
+    o.u32(static_cast<uint32_t>(no));
+    for (int i = 0; i < no; ++i) o.id(objs->Array()[i]);
+    const ON_SimpleArray<int>* lays = c.LayerClipParticipationList();
+    const int nl = lays ? lays->Count() : 0;
+    o.u32(static_cast<uint32_t>(nl));
+    for (int i = 0; i < nl; ++i) o.i32((*lays)[i]);
 }
 
 // A light: its style (ON::light_style), on/off, location, direction, length and width
@@ -145,6 +158,13 @@ extern "C" uint8_t* nhd_special_make(uint32_t kind, const uint8_t* base, size_t 
             for (uint32_t i = 0; i < k; ++i) s->m_clipping_plane.m_viewport_ids.AddUuid(in.id(), true);
             s->m_clipping_plane.SetDepthEnabled(in.u8() != 0);
             s->m_clipping_plane.SetDepth(in.f64());
+            const bool lists_on = in.u8() != 0, exclusion = in.u8() != 0;
+            ON_SimpleArray<ON_UUID> objs;
+            for (uint32_t i = 0, no = in.u32(); i < no; ++i) objs.Append(in.id());
+            ON_SimpleArray<int> lays;
+            for (uint32_t i = 0, nl = in.u32(); i < nl; ++i) lays.Append(in.i32());
+            s->m_clipping_plane.SetParticipationLists(&objs, &lays, exclusion);
+            s->m_clipping_plane.SetParticipationListsEnabled(lists_on);
             if (in.at != n) throw std::runtime_error("clipping plane record has trailing bytes");
             if (!s->IsValid()) throw std::runtime_error("the clipping plane is not valid");
             r = give(archive_of(*s), size);

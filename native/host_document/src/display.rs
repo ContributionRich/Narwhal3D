@@ -144,6 +144,33 @@ pub struct ClippingPlane {
     /// thickness of the visible portion of a clipped object".
     pub depth_enabled: bool,
     pub depth: f64,
+    /// Objects Clipped (openNURBS ON_ClippingPlane participation lists).
+    pub participation: Participation,
+}
+
+/// MEASURED (help: commands/clippingplane, Objects Clipped): "All: Clips all objects in
+/// clipped views. Include Selected: Only clips the objects selected for custom clipping.
+/// Exclude Selected: Only clips the objects not selected for custom clipping", by
+/// objects or layers. openNURBS: ParticipationListsEnabled (off = All) and
+/// ClipParticipationListsAreExclusionLists.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Participation {
+    pub enabled: bool,
+    pub exclusion: bool,
+    pub objects: Vec<crate::Id>,
+    /// Layer indices (the document's layer table).
+    pub layers: Vec<i32>,
+}
+
+impl Participation {
+    /// Whether a plane with these lists clips an object `id` on layer `layer`.
+    pub fn clips(&self, id: crate::Id, layer: i32) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        let listed = self.objects.contains(&id) || self.layers.contains(&layer);
+        listed != self.exclusion
+    }
 }
 
 impl ClippingPlane {
@@ -246,6 +273,17 @@ pub fn clipping_plane_archive(c: &ClippingPlane, base: Option<&[u8]>) -> Result<
     }
     o.push(c.depth_enabled as u8);
     put_f64(&mut o, c.depth);
+    let p = &c.participation;
+    o.push(p.enabled as u8);
+    o.push(p.exclusion as u8);
+    o.extend_from_slice(&(p.objects.len() as u32).to_le_bytes());
+    for id in &p.objects {
+        o.extend_from_slice(&id.0);
+    }
+    o.extend_from_slice(&(p.layers.len() as u32).to_le_bytes());
+    for l in &p.layers {
+        o.extend_from_slice(&l.to_le_bytes());
+    }
     ffi::special_make(9, base.unwrap_or(&[]), &o)
 }
 
@@ -400,7 +438,23 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
                 .collect::<Result<Vec<_>>>()?;
             let depth_enabled = r.u8()? != 0;
             let depth = r.f64()?;
+            let enabled_lists = r.u8()? != 0;
+            let exclusion = r.u8()? != 0;
+            let n = r.count(16)?;
+            let objects = (0..n)
+                .map(|_| Ok(crate::Id(r.take(16)?.try_into().unwrap())))
+                .collect::<Result<Vec<_>>>()?;
+            let n = r.count(4)?;
+            let layers = (0..n)
+                .map(|_| Ok(r.u32()? as i32))
+                .collect::<Result<Vec<_>>>()?;
             DisplayGeometry::ClippingPlane(ClippingPlane {
+                participation: Participation {
+                    enabled: enabled_lists,
+                    exclusion,
+                    objects,
+                    layers,
+                },
                 plane,
                 extents,
                 enabled,

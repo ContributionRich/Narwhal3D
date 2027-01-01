@@ -1438,6 +1438,10 @@ impl App {
                     let picked = r.picked.clone();
                     return self.disable_clipping_planes(picked);
                 }
+                if name == super::cliplight::CLIP_OBJECTS {
+                    let picked = r.picked.clone();
+                    return self.clip_objects_picked(picked);
+                }
                 if super::step_cmds::is_step(name) {
                     r.stage = Stage::Step;
                     r.step.ask = super::step_cmds::first_ask(name);
