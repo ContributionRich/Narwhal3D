@@ -22,6 +22,7 @@ fn cube(at: [f32; 3], s: f32) -> Vec<[Vertex; 3]> {
         normal: n,
         color: [1.0; 4],
         render: [255; 4],
+        exempt: 0,
     };
     faces
         .iter()

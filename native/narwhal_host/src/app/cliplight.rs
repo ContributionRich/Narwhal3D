@@ -32,8 +32,13 @@
 //! * A 3Point, EdgeMidpoint or Vertical plane's normal faces the viewer.
 //! * AroundCurve: after the centre, a corner gives the size (the rectangle is centred on
 //!   the curve, framed as Picture AroundCurve with the CPlane Z as up); its normal is the
-//!   curve tangent there, so what lies ahead along the curve is clipped. The depth point
-//!   is typed (`Depth=`), not dragged. CustomDepth and Depth are remembered (off, 1).
+//!   curve tangent there, so what lies ahead along the curve is clipped. CustomDepth and
+//!   Depth are remembered (off, 1).
+//! * The depth point (help: "adjusted interactively by moving this point") drags while the
+//!   plane is selected, along its normal from the rectangle's centre; it applies on
+//!   release. Objects Clipped is one Properties row whose picker holds the three choices
+//!   and the Objects / Layers lists' buttons; Views Clipped is one row whose picker
+//!   toggles each pane ("[x]" / "[ ]") and holds Reset Views.
 //! * PointLight: a location. Spotlight: the centre of the cone's base, its radius (a point
 //!   or a typed number), then the light's location (the cone's apex). New lights are
 //!   white, on, at full intensity.
@@ -57,6 +62,20 @@ pub(super) const STEPPED: &[&str] = &[
     "SetViewToSpotlight",
     "SetSpotlightToView",
 ];
+
+/// A running drag of a clipping plane's depth point ([`App::clip_depth_press`]).
+#[derive(Clone, Debug)]
+pub(super) struct ClipDepthDrag {
+    view: usize,
+    press: [f64; 2],
+    /// The depth under the pointer now.
+    depth: f64,
+    moved: bool,
+    plane: ClippingPlane,
+}
+
+/// The Objects row's object pick (a run, not a command: it cannot be typed).
+pub(super) const CLIP_OBJECTS: &str = "Objects Clipped";
 
 /// Every command here.
 #[cfg(test)]
@@ -266,6 +285,7 @@ pub(super) fn rectangle(a: P3, b: P3, cplane: [P3; 4]) -> Option<ClippingPlane> 
         enabled: true,
         viewports: Vec::new(),
         depth_enabled: false,
+        participation: Default::default(),
         depth: 0.0,
     })
 }
@@ -330,6 +350,7 @@ fn three_point(a: P3, b: P3, s: P3, forward: P3) -> Option<ClippingPlane> {
         enabled: true,
         viewports: Vec::new(),
         depth_enabled: false,
+        participation: Default::default(),
         depth: 0.0,
     })
 }
@@ -349,6 +370,7 @@ fn around_curve(c: P3, tangent: P3, corner: P3, up: P3) -> Option<ClippingPlane>
         enabled: true,
         viewports: Vec::new(),
         depth_enabled: false,
+        participation: Default::default(),
         depth: 0.0,
     })
 }
@@ -592,15 +614,47 @@ impl App {
     /// of every selected plane (help: "Swaps the clipped and unclipped directions"),
     /// `Custom Depth` turns custom depth on or off; one Undo step.
     pub(super) fn edit_selected_clips(&mut self, what: &'static str) -> Changed {
-        let ids = self.selected_ids();
-        let names = self.selection_names();
+        let flip = what == "Flip Direction";
+        let on = !self.selected_clips().iter().any(|(_, c)| c.depth_enabled);
+        self.edit_clips(what, |c| {
+            if flip {
+                // The y axis and normal reversed: the same rectangle, the other side.
+                let [o, x, y, z] = c.plane;
+                c.plane = [o, x, y.map(|v| -v), z.map(|v| -v)];
+                let [x0, x1, y0, y1] = c.extents;
+                c.extents = [x0, x1, -y1, -y0];
+            } else {
+                c.depth_enabled = on;
+            }
+            match (flip, on) {
+                (true, _) => "flipped",
+                (false, true) => "custom depth on for",
+                (false, false) => "custom depth off for",
+            }
+            .to_string()
+        })
+    }
+
+    /// The selected clipping planes.
+    pub(super) fn selected_clips(&self) -> Vec<(hd::Id, ClippingPlane)> {
         let Some(a) = self.history.authority.as_ref() else {
-            return Changed::default();
+            return Vec::new();
         };
-        let clips: Vec<(hd::Id, ClippingPlane)> = ids
+        self.selected_ids()
             .iter()
             .filter_map(|id| a.doc.clipping_plane(*id).map(|c| (*id, c)))
-            .collect();
+            .collect()
+    }
+
+    /// Edits every selected clipping plane with `edit` (which says what it did, as
+    /// "flipped"), ONE Undo step named `what`; the planes stay selected.
+    pub(super) fn edit_clips(
+        &mut self,
+        what: &str,
+        mut edit: impl FnMut(&mut ClippingPlane) -> String,
+    ) -> Changed {
+        let names = self.selection_names();
+        let clips = self.selected_clips();
         if clips.is_empty() {
             self.hud
                 .cmd
@@ -610,35 +664,32 @@ impl App {
                 ..Default::default()
             };
         }
-        let flip = what == "Flip Direction";
-        let on = !clips.iter().any(|(_, c)| c.depth_enabled);
         let n = clips.len();
+        let mut said = String::new();
         let made = self.special_commit(what, |t, _| {
+            let mut changed = 0;
             for (id, mut c) in clips {
-                if flip {
-                    // The y axis and normal reversed: the same rectangle, the other side.
-                    let [o, x, y, z] = c.plane;
-                    c.plane = [o, x, y.map(|v| -v), z.map(|v| -v)];
-                    let [x0, x1, y0, y1] = c.extents;
-                    c.extents = [x0, x1, -y1, -y0];
-                } else {
-                    c.depth_enabled = on;
+                let before = c.clone();
+                said = edit(&mut c);
+                if c == before {
+                    continue;
                 }
                 let o = t
                     .document()
                     .object_with_clipping_plane(id, &c)
                     .map_err(|e| e.message().to_string())?;
                 t.replace_object(o).map_err(|e| e.message().to_string())?;
+                changed += 1;
             }
-            Ok(n)
+            Ok(changed)
         });
         let s = if n == 1 { "" } else { "s" };
         let done = made
-            .map(|n| match (flip, on) {
-                (true, _) => format!("Properties: flipped {n} clipping plane{s}"),
-                (false, true) => format!("Properties: custom depth on for {n} clipping plane{s}"),
-                (false, false) => {
-                    format!("Properties: custom depth off for {n} clipping plane{s}")
+            .map(|k| {
+                if k == 0 {
+                    "Properties: nothing changed".to_string()
+                } else {
+                    format!("Properties: {said} {k} clipping plane{s}")
                 }
             })
             .map_err(|e| format!("Properties: {e}"));
@@ -646,6 +697,229 @@ impl App {
         self.select_names(&names);
         self.sync();
         c
+    }
+
+    /// Views Clipped row `k` (pane `k`) clicked: the selected planes clip that view, or
+    /// stop clipping it. MEASURED (help): "The checkboxes toggle the clipping state of the
+    /// selected clipping plane in the viewports."
+    pub(super) fn toggle_clip_view(&mut self, k: usize) -> Changed {
+        if k >= self.scene.views.len() {
+            return Changed::default();
+        }
+        let mine = hd::Id(crate::special::view_id(k));
+        let file = self.scene.doc.view_ids.get(k).copied().map(hd::Id);
+        let is = move |v: &hd::Id| *v == mine || Some(*v) == file;
+        let on = !self
+            .selected_clips()
+            .iter()
+            .any(|(_, c)| c.viewports.iter().any(is));
+        let name = self.scene.views[k].name.clone();
+        self.edit_clips("Views Clipped", |c| {
+            c.viewports.retain(|v| !is(v));
+            if on {
+                c.viewports.push(mine);
+            }
+            format!(
+                "{} {name} for",
+                if on { "clips" } else { "no longer clips" }
+            )
+        })
+    }
+
+    /// Reset Views: MEASURED (help) "Disables the current Clipping Plane in all
+    /// viewports" (it clips none; the plane stays enabled).
+    pub(super) fn reset_clip_views(&mut self) -> Changed {
+        self.edit_clips("Reset Views", |c| {
+            c.viewports.clear();
+            "reset the views of".into()
+        })
+    }
+
+    /// Objects Clipped picked: All, Include Selected or Exclude Selected.
+    pub(super) fn set_objects_clipped(&mut self, enabled: bool, exclusion: bool) -> Changed {
+        self.edit_clips("Objects Clipped", |c| {
+            c.participation.enabled = enabled;
+            if enabled {
+                c.participation.exclusion = exclusion;
+            }
+            format!(
+                "Objects Clipped {} for",
+                super::props::objects_clipped_word(&c.participation)
+            )
+        })
+    }
+
+    /// The Objects or Layers list cleared (MEASURED help: "Click the button to clear the
+    /// list").
+    pub(super) fn clear_clip_list(&mut self, layers: bool) -> Changed {
+        self.edit_clips("Objects Clipped", |c| {
+            if layers {
+                c.participation.layers.clear();
+                "cleared the layer list of".into()
+            } else {
+                c.participation.objects.clear();
+                "cleared the object list of".into()
+            }
+        })
+    }
+
+    /// A layer added to (or, listed already, removed from) the Layers list.
+    pub(super) fn toggle_clip_layer(&mut self, layer: i32) -> Changed {
+        let on = !self
+            .selected_clips()
+            .iter()
+            .any(|(_, c)| c.participation.layers.contains(&layer));
+        self.edit_clips("Objects Clipped", |c| {
+            c.participation.layers.retain(|l| *l != layer);
+            if on {
+                c.participation.layers.push(layer);
+            }
+            if on {
+                "added a layer to"
+            } else {
+                "removed a layer from"
+            }
+            .into()
+        })
+    }
+
+    /// The Objects row's "Add objects": MEASURED (help) "Click the button to add objects
+    /// for custom clipping". The selected plane is remembered, objects are picked (Enter
+    /// ends), then added to its list ([`App::clip_objects_picked`]).
+    pub(super) fn begin_clip_objects(&mut self) -> Changed {
+        let clips = self.selected_clips();
+        if clips.is_empty() {
+            self.hud
+                .cmd
+                .message("Properties: no clipping plane selected");
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        self.shapec_sticky.step.clip_target = clips.iter().map(|(id, _)| *id).collect();
+        self.scene.selected.clear();
+        self.step_begin_for(CLIP_OBJECTS);
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// The objects picked for the remembered planes' Objects lists (not the planes
+    /// themselves); ONE Undo step; the planes are selected again.
+    pub(super) fn clip_objects_picked(&mut self, picked: Vec<String>) -> Changed {
+        let targets = std::mem::take(&mut self.shapec_sticky.step.clip_target);
+        let ids: Vec<hd::Id> = picked
+            .iter()
+            .filter_map(|p| self.scene.doc.objects.iter().find(|o| o.id_string() == *p))
+            .map(|o| hd::Id(o.id))
+            .filter(|id| !targets.contains(id))
+            .collect();
+        self.shapec = None;
+        self.scene.selected = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| targets.contains(&hd::Id(o.id)))
+            .map(|(k, _)| k as u32)
+            .collect();
+        let n = ids.len();
+        let c = self.edit_clips("Objects Clipped", |c| {
+            for id in &ids {
+                if !c.participation.objects.contains(id) {
+                    c.participation.objects.push(*id);
+                }
+            }
+            format!("added {n} object(s) to the list of")
+        });
+        self.shapec_ask();
+        c
+    }
+
+    /// A press on the selected clipping plane's depth point (custom depth on, one plane
+    /// selected, within the curve pick aperture) starts a depth drag. MEASURED (help):
+    /// "The custom depth can be adjusted interactively by moving this point". OURS: the
+    /// point is live while the plane is selected (no PointsOn needed), moves along the
+    /// plane's normal only, and the new depth applies on release.
+    pub(super) fn clip_depth_press(&mut self, x: f64, y: f64) -> bool {
+        let [k] = self.scene.selected[..] else {
+            return false;
+        };
+        let Some(o) = self.scene.doc.objects.get(k as usize) else {
+            return false;
+        };
+        let id = hd::Id(o.id);
+        let Some(c) = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.clipping_plane(id))
+        else {
+            return false;
+        };
+        let (Some(p), Some(view)) = (crate::special::depth_point(&c), self.scene.view_at(x, y))
+        else {
+            return false;
+        };
+        let Some((sx, sy)) = crate::snap::project(&self.scene.views[view].camera, p) else {
+            return false;
+        };
+        if (sx - x).hypot(sy - y) > crate::pick::CURVE_PICK_PX {
+            return false;
+        }
+        self.clip_depth_drag = Some(ClipDepthDrag {
+            view,
+            press: [x, y],
+            depth: c.depth,
+            moved: false,
+            plane: c,
+        });
+        self.hud.cmd.message("Drag the depth point");
+        true
+    }
+
+    /// Pointer motion during a depth drag.
+    pub(super) fn clip_depth_motion(&mut self, x: f64, y: f64) {
+        let Some(g) = self.clip_depth_drag.as_ref() else {
+            return;
+        };
+        let (o, d) = self.scene.views[g.view].camera.ray(x, y);
+        let depth = crate::special::depth_from_ray(&g.plane, o, d);
+        let g = self.clip_depth_drag.as_mut().expect("checked");
+        if let Some(depth) = depth {
+            g.depth = depth;
+        }
+        if !narwhal_ui_core::selection_gesture::is_click(g.press[0], g.press[1], x, y) {
+            g.moved = true;
+        }
+    }
+
+    /// The release: the new depth as ONE Undo step (none for a click).
+    pub(super) fn clip_depth_release(&mut self, x: f64, y: f64) -> Changed {
+        self.clip_depth_motion(x, y);
+        let g = self.clip_depth_drag.take().expect("checked");
+        if !g.moved || g.depth == g.plane.depth {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let depth = g.depth;
+        self.edit_clips("Depth", |c| {
+            c.depth = depth;
+            format!(
+                "depth {} for",
+                narwhal_command_core::text::format_num(depth)
+            )
+        })
+    }
+
+    /// Esc during a depth drag: nothing applied.
+    pub(super) fn clip_depth_cancel(&mut self) -> bool {
+        self.clip_depth_drag.take().is_some()
     }
 
     /// The viewport ids ClippingPlane's `Viewports=` names.
@@ -1130,6 +1404,197 @@ mod tests {
         assert_eq!(doc(&a).undo_count(), undo + 1);
         typed(&mut a, "Undo\n");
         assert!(doc(&a).clipping_planes()[0].1.enabled);
+    }
+
+    /// Clipping Plane properties, Views Clipped and Objects Clipped (help: commands/
+    /// clippingplane): each view toggles, Reset Views clears them, Objects Clipped picks
+    /// All / Include / Exclude, Add objects picks objects on the command line (the plane
+    /// itself never joins its list), Clear empties it, a layer toggles in the Layers list;
+    /// every edit is ONE Undo step, the plane stays selected and the display follows.
+    #[test]
+    fn clipping_plane_views_and_objects_clipped() {
+        use narwhal_host_chrome::PropField as F;
+        let mut a = app();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n-2,1,-1\n2,1,-1\n");
+        typed(&mut a, "ClippingPlane\n-5,-5,0\n5,5,0\n");
+        typed(&mut a, "SelClippingPlane\n");
+        let clip = |a: &App| doc(a).clipping_planes()[0].1.clone();
+        let undo = |a: &App| doc(a).undo_count();
+        let views = a.scene.views.len();
+        assert_eq!(clip(&a).viewports.len(), views, "Viewports=All");
+        let u0 = undo(&a);
+        let view = |a: &mut App, k: usize| {
+            a.edit_property(F::ClipViews, None);
+            a.pick_property(k);
+        };
+        view(&mut a, 1);
+        let c = clip(&a);
+        assert_eq!(c.viewports.len(), views - 1);
+        assert!(!c.viewports.contains(&hd::Id(crate::special::view_id(1))));
+        assert_eq!(undo(&a), u0 + 1);
+        assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
+        assert!(crate::special::view_clips(&a.scene.doc, 1).is_empty());
+        assert_eq!(crate::special::view_clips(&a.scene.doc, 0).len(), 1);
+        view(&mut a, 1);
+        assert!(clip(&a)
+            .viewports
+            .contains(&hd::Id(crate::special::view_id(1))));
+        view(&mut a, views);
+        assert!(clip(&a).viewports.is_empty(), "Reset Views");
+        assert!(crate::special::view_clips(&a.scene.doc, 0).is_empty());
+        assert_eq!(undo(&a), u0 + 3);
+        view(&mut a, 0);
+        // Objects Clipped: Exclude Selected.
+        a.edit_property(F::ClipObjectsMode, None);
+        let layers = doc(&a).layers().len();
+        assert_eq!(a.prop_choices.len(), 5 + layers + 1);
+        a.pick_property(2);
+        let p = clip(&a).participation;
+        assert!(p.enabled && p.exclusion, "{p:?}");
+        // Add objects: the line is picked, Enter ends.
+        a.edit_property(F::ClipObjectsMode, None);
+        a.pick_property(3);
+        // A click on the picker's row closes it; here the pick is called directly.
+        a.hud.prop_popup = None;
+        assert!(
+            a.prompt().contains("Select objects for custom clipping"),
+            "{}",
+            a.prompt()
+        );
+        let line = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| doc(&a).clipping_plane(hd::Id(o.id)).is_none())
+            .unwrap();
+        let line_id = a.scene.doc.objects[line].id;
+        let (x, y) = crate::snap::project(a.scene.camera(), [0.0, 1.0, -1.0]).unwrap();
+        eprintln!(
+            "DBG xy {x} {y} pick {:?} view {:?} cam {:?}",
+            a.pick_object(x, y),
+            a.scene.view_at(x, y),
+            (
+                a.scene.active,
+                a.scene.camera().x0,
+                a.scene.camera().y0,
+                a.scene.camera().width
+            )
+        );
+        a.click(x, y);
+        typed(&mut a, "\n");
+        let p = clip(&a).participation;
+        assert_eq!(
+            p.objects,
+            vec![hd::Id(line_id)],
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.selected.len(), 1, "the plane is selected again");
+        assert!(doc(&a).clipping_plane(a.selected_ids()[0]).is_some());
+        // Exclude Selected: the listed line is spared by the plane.
+        assert_eq!(a.scene.doc.clips[0].spares, vec![line_id]);
+        let u1 = undo(&a);
+        // Layers: the line's layer toggles in, then out.
+        a.edit_property(F::ClipObjectsMode, None);
+        let layer = doc(&a)
+            .layer_index(doc(&a).object(hd::Id(line_id)).unwrap().attributes.layer)
+            .unwrap();
+        a.pick_property(5 + layer as usize);
+        assert_eq!(clip(&a).participation.layers, vec![layer]);
+        a.edit_property(F::ClipObjectsMode, None);
+        a.pick_property(5 + layer as usize);
+        assert!(clip(&a).participation.layers.is_empty());
+        // Clear the object list.
+        a.edit_property(F::ClipObjectsMode, None);
+        a.pick_property(4);
+        assert!(clip(&a).participation.objects.is_empty());
+        assert_eq!(undo(&a), u1 + 3);
+        assert!(
+            a.scene.doc.clips[0].spares.is_empty(),
+            "nothing listed: none spared"
+        );
+        // Include Selected with an empty list spares everything; All clips everything.
+        a.edit_property(F::ClipObjectsMode, None);
+        a.pick_property(1);
+        assert_eq!(a.scene.doc.clips[0].spares.len(), a.scene.doc.objects.len());
+        a.edit_property(F::ClipObjectsMode, None);
+        a.pick_property(0);
+        assert!(!clip(&a).participation.enabled);
+        a.hud.prop_popup = None;
+        typed(&mut a, "Undo\n");
+        assert!(clip(&a).participation.enabled, "one Undo step");
+    }
+
+    /// The depth point (help: "The custom depth can be adjusted interactively by moving
+    /// this point"): a plane in Top with custom depth 1 shows its dotted depth line; a
+    /// drag of the point in Front to 3 below the plane sets Depth 3 as ONE Undo step and
+    /// the view's second clipping equation follows; Esc abandons a drag.
+    #[test]
+    fn dragging_the_depth_point_sets_the_depth() {
+        let mut a = super::super::tests::four_views();
+        a.scene.active = 0;
+        typed(
+            &mut a,
+            "ClippingPlane\nCustomDepth=Yes\nDepth=1\n-5,-5,0\n5,5,0\n",
+        );
+        typed(&mut a, "SelClippingPlane\n");
+        let clip = |a: &App| doc(a).clipping_planes()[0].1.clone();
+        assert!(clip(&a).depth_enabled && (clip(&a).depth - 1.0).abs() < 1e-12);
+        let p = crate::special::depth_point(&clip(&a)).unwrap();
+        assert!(close(p, [0.0, 0.0, -1.0]), "{p:?}");
+        // The widget draws the dotted line and the point.
+        let crate::document::Geometry::Annotation { lines, .. } =
+            crate::special::clipping_plane_widget(&clip(&a))
+        else {
+            panic!("widget");
+        };
+        let no_depth = {
+            let mut c = clip(&a);
+            c.depth_enabled = false;
+            let crate::document::Geometry::Annotation { lines, .. } =
+                crate::special::clipping_plane_widget(&c)
+            else {
+                panic!("widget");
+            };
+            lines.len()
+        };
+        assert!(lines.len() > no_depth + 2, "{} vs {no_depth}", lines.len());
+        let front = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Front")
+            .unwrap();
+        let at = |a: &App, p: P3| crate::snap::project(&a.scene.views[front].camera, p).unwrap();
+        let u0 = doc(&a).undo_count();
+        // Esc abandons.
+        let (x, y) = at(&a, [0.0, 0.0, -1.0]);
+        a.press_with(x, y, false, false);
+        let (mx, my) = at(&a, [0.0, 0.0, -2.0]);
+        a.cursor(mx, my);
+        assert!(a.clip_depth_drag.is_some(), "{:?}", a.hud.cmd.transcript());
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.clip_depth_drag.is_none(), "Esc abandons the drag");
+        a.release(mx, my);
+        assert_eq!(doc(&a).undo_count(), u0, "nothing applied");
+        // A drag to 3 below the plane.
+        a.press_with(x, y, false, false);
+        assert!(a.clip_depth_drag.is_some(), "{:?}", a.hud.cmd.transcript());
+        let (qx, qy) = at(&a, [1.0, 0.0, -3.0]);
+        a.cursor(qx, qy);
+        a.release(qx, qy);
+        assert!((clip(&a).depth - 3.0).abs() < 1e-6, "{}", clip(&a).depth);
+        assert_eq!(doc(&a).undo_count(), u0 + 1);
+        assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
+        let e = &a.scene.doc.clips[1].equation;
+        assert!(
+            (e[3] + 3.0).abs() < 1e-6 && (e[2] + 1.0).abs() < 1e-9,
+            "{e:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert!((clip(&a).depth - 1.0).abs() < 1e-12, "one Undo step");
     }
 
     #[test]

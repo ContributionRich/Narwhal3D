@@ -536,6 +536,8 @@ pub struct App {
     auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
     /// A running direct grip drag (`grips`).
     grip_drag: Option<grips::GripDrag>,
+    /// A clipping plane's depth point being dragged.
+    clip_depth_drag: Option<cliplight::ClipDepthDrag>,
     /// A Gumball relocation armed by a double-click (`gumball_follow`).
     gum_follow: Option<gumball_follow::GumFollow>,
     /// The last plain click on a Gumball handle (double-click detection).
@@ -2688,6 +2690,7 @@ impl App {
             cull: Default::default(),
             auto_points_off: Default::default(),
             grip_drag: None,
+            clip_depth_drag: None,
             gum_follow: None,
             gum_last_click: None,
             sel_rect_cmd: None,
@@ -7454,7 +7457,7 @@ impl App {
     fn undo(&mut self, redo: bool) -> Changed {
         // No history step may race a held Gumball or grip drag: the first Undo
         // abandons it (nothing applied), like Esc.
-        if self.gumball_drag_cancel() || self.grip_cancel() {
+        if self.gumball_drag_cancel() || self.grip_cancel() || self.clip_depth_cancel() {
             self.sync();
             return Changed {
                 redraw: true,
@@ -8137,6 +8140,10 @@ impl App {
                 upload: true,
                 ..Default::default()
             },
+            Action::Cancel if self.clip_depth_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Action::Cancel if self.grip_cancel() => Changed {
                 redraw: true,
                 ..Default::default()
@@ -8406,6 +8413,9 @@ impl App {
         }
         if self.grip_drag.is_some() {
             self.grip_motion(x, y);
+        }
+        if self.clip_depth_drag.is_some() {
+            self.clip_depth_motion(x, y);
         }
         if self.gum_follow.is_some() {
             self.gumball_follow_motion(x, y);
@@ -8808,6 +8818,9 @@ impl App {
         }
         if self.grip_drag.is_some() {
             return self.grip_release(x, y);
+        }
+        if self.clip_depth_drag.is_some() {
+            return self.clip_depth_release(x, y);
         }
         if let Some(c) = self.end_bulge_release(x, y) {
             return c;
@@ -9549,6 +9562,11 @@ impl App {
                 }
             }
             Click::Viewport if self.gum_follow.is_some() => self.gumball_follow_commit(),
+            // The depth point is a smaller target than the Gumball's handles it may sit on.
+            Click::Viewport if self.clip_depth_press(x, y) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
                 redraw: true,
                 ..Default::default()
@@ -9557,6 +9575,7 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
+
             Click::Viewport => {
                 self.press = Some((
                     [x, y],

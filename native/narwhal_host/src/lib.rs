@@ -1040,7 +1040,8 @@ impl Scene {
 
     /// Gives `renderer` view `k`'s clipping planes and the document's lights.
     pub fn view_extras(&self, renderer: &Renderer, k: usize) {
-        renderer.set_view_extras(&special::view_clips(&self.doc, k), &self.doc.lights);
+        let (clips, mask) = special::clip_slots(&self.doc, k);
+        renderer.set_view_extras(&clips, mask, &self.doc.lights);
     }
 
     /// Draws every visible view (the first clears the target).
@@ -1281,6 +1282,7 @@ impl Scene {
             face_colors: self.colors(mode, false),
             render_colors: self.colors(Mode::Rendered, false),
             skip,
+            clip_exempt: special::exempt_masks(&self.doc),
             analysis: self.analysis_colors(),
             outline_colors: wire_shaded.clone(),
             wire_wireframe: hide(self.colors(Mode::Wireframe, true)),
