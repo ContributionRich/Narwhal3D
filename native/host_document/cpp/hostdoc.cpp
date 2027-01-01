@@ -496,7 +496,8 @@ Bytes export_model(const ONX_Model& m) {
     for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
     o.u32(static_cast<uint32_t>(m.m_settings.m_views.Count()));
     for (int i = 0; i < m.m_settings.m_views.Count(); ++i) put_view(o, m.m_settings.m_views[i]);
-    // linetypes: id, name, segments [length, 1 line / 2 space]
+    // linetypes: id, name, segments [length, 1 line / 2 space], then AlwaysModelDistances
+    // (1: the pattern is model units; 0: millimetres, ON_Linetype's print lengths)
     Out lts; uint32_t nlt = 0;
     ONX_ModelComponentIterator lti(m, ON_ModelComponent::Type::LinePattern);
     for (const ON_ModelComponent* c = lti.FirstComponent(); c; c = lti.NextComponent())
@@ -507,9 +508,12 @@ Bytes export_model(const ONX_Model& m) {
                 const ON_LinetypeSegment seg = lt->Segment(i);
                 lts.f64(seg.m_length); lts.u8(static_cast<uint8_t>(seg.m_seg_type));
             }
+            lts.u8(lt->AlwaysModelDistances() ? 1 : 0);
             ++nlt;
         }
     o.u32(nlt); o.bytes(lts.b.data(), lts.b.size());
+    // the model space linetype scale (ON_3dmSettings::m_linetype_display_scale)
+    o.f64(m.m_settings.m_linetype_display_scale);
     // each layer's linetype (nil: continuous)
     Out llts; uint32_t nllt = 0;
     ONX_ModelComponentIterator llti(m, ON_ModelComponent::Type::Layer);
@@ -2544,6 +2548,38 @@ extern "C" int nhd_reference_resave(const char* src, const char* dst, char** err
         ON_TextLog log(text);
         if (!model.Read(ON_wString(src), &log)) throw std::runtime_error("reference read failed: " + log_string(text));
         if (!model.Write(ON_wString(dst), 8, &log)) throw std::runtime_error("reference write failed: " + log_string(text));
+    });
+}
+
+// A line from (0,0,0) to (10,0,0) whose object linetype "Dash1" is 1 line, 1 space, in a
+// model of `units` (ON::LengthUnitSystem); the linetype's AlwaysModelDistances and the model
+// space linetype scale as given. Tests of linetype unit conversion and segment extraction.
+extern "C" int nhd_write_linetype_fixture(const char* path, uint32_t units, int model_distances,
+                                          double scale, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystemFromUnsigned(units));
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        model.m_settings.m_linetype_display_scale = scale;
+        const int base = model.AddDefaultLayer(L"Default", ON_Color::Black);
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        ON_Linetype lt; ON_UUID ltid = ON_nil_uuid; ltid.Data4[6] = 0xAB; ltid.Data4[7] = 9;
+        lt.SetId(ltid); lt.SetName(L"Dash1");
+        lt.AppendSegment(ON_LinetypeSegment(1.0, ON_LinetypeSegment::eSegType::stLine));
+        lt.AppendSegment(ON_LinetypeSegment(1.0, ON_LinetypeSegment::eSegType::stSpace));
+        lt.SetAlwaysModelDistances(model_distances != 0);
+        const int lt_index = ON_Linetype::Cast(model.AddModelComponent(lt, false).ModelComponent())->Index();
+        ON_3dmObjectAttributes a;
+        a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = 1; a.m_layer_index = base;
+        a.SetLinetypeSource(ON::linetype_from_object); a.m_linetype_index = lt_index;
+        a.SetColorSource(ON::color_from_object); a.m_color = ON_Color(10, 20, 30);
+        a.SetName(L"Dashed line", true);
+        ON_LineCurve* line = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(10, 0, 0));
+        model.AddModelGeometryComponent(line, &a);
+        delete line;
+        ON_wString text;
+        ON_TextLog log(text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("linetype fixture write failed: " + log_string(text));
     });
 }
 

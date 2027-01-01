@@ -1577,6 +1577,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "EqualizeKnots",
     "ChamferCorners",
     "TCone",
+    // ExtractLineTypeSegments (#1888): `curves1::ltseg`.
+    "ExtractLineTypeSegments",
     "RemoveControlPoint",
     "Weight",
     "MoveUVN",
@@ -2298,6 +2300,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "chamfercorners",
     // TCone (#1829).
     "tcone",
+    "extractlinetypesegments",
     "rename",
     "selchain",
     "centermark",

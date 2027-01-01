@@ -149,6 +149,7 @@ pub(crate) struct Export {
     pub viewport_views: Vec<NamedView>,
     pub linetypes: Vec<Linetype>,
     pub layer_linetypes: HashMap<Id, Id>,
+    pub linetype_scale: f64,
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
     pub hatch_patterns: Vec<HatchPattern>,
@@ -308,8 +309,15 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let segments = (0..r.u32()?)
             .map(|_| Ok((r.f64()?, r.u8()? == 1)))
             .collect::<Result<Vec<_>>>()?;
-        linetypes.push(Linetype { id, name, segments });
+        let model_distances = r.u8()? == 1;
+        linetypes.push(Linetype {
+            id,
+            name,
+            segments,
+            model_distances,
+        });
     }
+    let linetype_scale = r.f64()?;
     let mut layer_linetypes = HashMap::new();
     for _ in 0..r.u32()? {
         let layer = r.id()?;
@@ -375,6 +383,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         viewport_views,
         linetypes,
         layer_linetypes,
+        linetype_scale,
         dim_styles,
         current_dim_style,
         hatch_patterns,

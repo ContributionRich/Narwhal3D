@@ -393,6 +393,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ChamferCorners", "Chamfer every corner of polylines with exact straight segments (Distance1 in, Distance2 out)."),
     ("RemovePerFaceColors", "Remove the face colours of solids, surfaces, SubDs and meshes; they keep their object colour."),
     ("RemoveMultiKnot", "Take repeated knots out of curves where the shape does not need them."),
+    ("ExtractLineTypeSegments", "Turn the dashes of a curve's linetype into separate exact curves (dots into points)."),
     ("MakeNonPeriodic", "Give periodic curves and surfaces clamped end knots without changing their shape."),
     ("MakeUniformUV", "Give untrimmed surfaces a uniform knot vector in U, V or both; control points are kept."),
     ("Reparameterize", "Give curves and untrimmed surfaces a new parameter domain; the shape stays exactly the same."),

@@ -487,6 +487,13 @@ mod sys {
         ) -> c_int;
         pub fn nhd_reads_nested_xml(levels: c_int) -> c_int;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_write_linetype_fixture(
+            path: *const c_char,
+            units: u32,
+            model_distances: c_int,
+            scale: f64,
+            error: *mut *mut c_char,
+        ) -> c_int;
         pub fn nhd_reference_resave(
             src: *const c_char,
             dst: *const c_char,
@@ -1370,6 +1377,22 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_linetype_fixture(
+        path: &Path,
+        units: u32,
+        model_distances: bool,
+        scale: f64,
+    ) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let md = std::ffi::c_int::from(model_distances);
+        match locked(|| unsafe {
+            sys::nhd_write_linetype_fixture(p.as_ptr(), units, md, scale, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
 }
 
 #[cfg(not(has_opennurbs))]
@@ -1685,6 +1708,9 @@ mod imp {
     }
     pub fn testing_write_limit(_: usize) {}
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_linetype_fixture(_: &Path, _: u32, _: bool, _: f64) -> Result<(), Error> {
         no()
     }
     pub fn reference_resave(_: &Path, _: &Path) -> Result<(), Error> {
