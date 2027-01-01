@@ -193,6 +193,9 @@ pub struct View {
     pub flat: bool,
     /// ShadeSelected (#1796): a Wireframe pane draws the selected objects shaded.
     pub shade_selected: bool,
+    /// AutoAlignCPlane (#1801): this pane's own construction plane, while the selected
+    /// object's is shown.
+    pub auto_cplane: Option<app::auto_cplane::Over>,
 }
 
 impl View {
@@ -352,6 +355,7 @@ impl Scene {
                 locked: false,
                 flat: false,
                 shade_selected: false,
+                auto_cplane: None,
             })
             .collect();
         let mut scene = Self {
@@ -727,6 +731,7 @@ impl Scene {
                     locked: false,
                     flat: false,
                     shade_selected: false,
+                    auto_cplane: None,
                 }
             })
             .collect();
@@ -765,6 +770,7 @@ impl Scene {
                 locked: false,
                 flat: false,
                 shade_selected: false,
+                auto_cplane: None,
             })
             .collect();
         self.rects = rects;
@@ -809,6 +815,7 @@ impl Scene {
                     locked: false,
                     flat: false,
                     shade_selected: false,
+                    auto_cplane: None,
                 }
             })
             .collect();

@@ -55,6 +55,8 @@ impl App {
             // OneView (#1755): the CPlane follows the turned view.
             self.one_view_update();
         }
+        // AutoAlignCPlane: the plane turns with the view, in the same frame.
+        self.sync_history_cplanes();
         Changed {
             redraw: true,
             ..Default::default()
