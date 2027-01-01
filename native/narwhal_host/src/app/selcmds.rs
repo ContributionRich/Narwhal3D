@@ -2345,6 +2345,7 @@ mod tests {
     /// #1833: a bent surface past the tolerance is taken, one bent by half the tolerance and
     /// a flat one are not; a typed tolerance replaces the document's.
     #[test]
+    #[cfg(feature = "exact")]
     fn sel_non_planar_srf_measures_the_exact_surface_against_the_tolerance() {
         let mut a = app();
         let tol = a.model_tolerance();
@@ -2400,6 +2401,7 @@ mod tests {
     }
 
     /// A bilinear patch at x0 with one corner raised by `lift`.
+    #[cfg(feature = "exact")]
     fn patch(x0: f64, lift: f64) -> Geometry {
         let p = [
             [x0, 0.0, 0.0],
