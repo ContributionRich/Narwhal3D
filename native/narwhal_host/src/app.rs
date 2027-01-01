@@ -2573,7 +2573,9 @@ pub(crate) fn choose_file(
     start: &std::path::Path,
     filters: &[(&str, &[&str])],
 ) -> Chosen {
-    if std::env::var_os("NARWHAL3D_NO_DIALOGS").is_some() {
+    // Unit tests never open the system chooser: a command sweep (bare Heightfield, say)
+    // would otherwise wait on a portal that never answers under a private D-Bus.
+    if cfg!(test) || std::env::var_os("NARWHAL3D_NO_DIALOGS").is_some() {
         return Chosen::Unavailable;
     }
     #[cfg(target_os = "linux")]
