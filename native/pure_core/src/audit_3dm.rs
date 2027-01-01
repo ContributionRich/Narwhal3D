@@ -65,6 +65,7 @@ pub const TCODE_PROPERTIES_OPENNURBS_VERSION: u32 = TCODE_TABLEREC | TCODE_SHORT
 pub const TCODE_SETTINGS_UNITSANDTOLS: u32 = TCODE_TABLEREC | TCODE_CRC | 0x0031;
 
 pub const TCODE_USER_TABLE_UUID: u32 = TCODE_TABLEREC | TCODE_CRC | 0x0080;
+pub const TCODE_USER_TABLE_RECORD_HEADER: u32 = TCODE_TABLEREC | TCODE_CRC | 0x0082;
 pub const TCODE_USER_RECORD: u32 = TCODE_TABLEREC | 0x0081;
 
 pub const TCODE_OBJECT_RECORD: u32 = TCODE_TABLEREC | TCODE_CRC | 0x0070;
@@ -773,6 +774,43 @@ fn verify_chunk_crc(bytes: &[u8], chunk: Chunk, report: &mut Audit3dmReport) -> 
         return false;
     };
     let (data, crc_bytes) = payload.split_at(body_len);
+    verify_stored_crc(data, crc_bytes, chunk, report)
+}
+
+/// The user table's UUID record: openNURBS writes a header chunk with a checksum of its own
+/// after the UUID, and a record's checksum covers only the bytes that are in no inner chunk.
+fn verify_user_table_uuid_crc(
+    bytes: &[u8],
+    length_size: usize,
+    chunk: Chunk,
+    report: &mut Audit3dmReport,
+) {
+    let inner = chunk.data.saturating_add(16);
+    let crc_at = chunk.end.saturating_sub(4);
+    if inner >= crc_at || read_u32_le(bytes, inner) != Some(TCODE_USER_TABLE_RECORD_HEADER) {
+        let _ = verify_chunk_crc(bytes, chunk, report);
+        return;
+    }
+    match read_chunk(bytes, length_size, inner, crc_at) {
+        Ok(header) => {
+            let _ = verify_chunk_crc(bytes, header, report);
+            let direct = bytes
+                .get(chunk.data..inner)
+                .zip(bytes.get(header.end..crc_at));
+            if let (Some((uuid, rest)), Some(stored)) = (direct, bytes.get(crc_at..chunk.end)) {
+                let _ = verify_stored_crc(&[uuid, rest].concat(), stored, chunk, report);
+            }
+        }
+        Err(err) => record_chunk_read_error(report, err, "user table header"),
+    }
+}
+
+fn verify_stored_crc(
+    data: &[u8],
+    crc_bytes: &[u8],
+    chunk: Chunk,
+    report: &mut Audit3dmReport,
+) -> bool {
     let Ok(arr): Result<[u8; 4], _> = crc_bytes.try_into() else {
         return false;
     };
@@ -1550,7 +1588,7 @@ fn scan_table(
             }
             TableKind::User => {
                 if child.tcode == TCODE_USER_TABLE_UUID && options.verify_crc {
-                    let _ = verify_chunk_crc(bytes, child, report);
+                    verify_user_table_uuid_crc(bytes, length_size, child, report);
                 }
             }
             _ => {

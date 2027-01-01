@@ -109,7 +109,7 @@ fn py_g(v: f64) -> String {
 }
 
 impl App {
-    fn objc_cplane(&self) -> CPlane {
+    pub(super) fn objc_cplane(&self) -> CPlane {
         let [origin, x, y, z] = self.scene.camera().cplane;
         CPlane { origin, x, y, z }
     }

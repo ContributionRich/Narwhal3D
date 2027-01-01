@@ -217,6 +217,10 @@ fn selection_commands_prompt_for_objects_then_run() {
                 assert!(a.prompt().starts_with("IGES file name"));
                 ""
             }
+            "ExportWithOrigin" => {
+                assert!(a.prompt().starts_with("Base point"));
+                ""
+            }
             "UnifyMeshNormals"
             | "CullDegenerateMeshFaces"
             | "RebuildMeshNormals"
