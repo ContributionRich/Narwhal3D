@@ -538,6 +538,7 @@ view SynchronizeCPlanes;Esc
 edit +Curve1;Taper;-9,0,0;-3,0,0;2;1
 view Workspace List
 edit +Curve1 Point1;ApplyCrv;#Sheet1
+edit Line;0.5,10.5,1;1.5,11.5,2 >> +*;FitCurveToSurface;#Sheet1
 edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
 edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
 edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;

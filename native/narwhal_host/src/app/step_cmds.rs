@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ArraySrf (#1523), Bounce (#1524), ContinueCurve (#1525), MoveCrv (#1526), Crv2View
 //! (#1561), Match (#1562), OrientCrvToEdge (#1563), ApplyCrv (#1555, `apply_crv`),
-//! RevolvedHole (#1640, `revolved_hole`), FilletSrfToRail (#1639, `fillet_to_rail`) and
-//! FilletSrfCrv (#1695, `fillet_srf_crv`): stepped commands run by the host inside
+//! RevolvedHole (#1640, `revolved_hole`), FilletSrfToRail (#1639, `fillet_to_rail`),
+//! FilletSrfCrv (#1695, `fillet_srf_crv`) and FitCurveToSurface (#1887, `fit_crv_to_srf`): stepped commands run by the host inside
 //! `shape_cmds` (its `Stage::Step`); the exact geometry is `step_geom`. Every run that
 //! changes the document is ONE Undo record.
 //!
@@ -20,6 +20,7 @@ use narwhal_host_document as hd;
 
 pub(super) const NAMES: &[&str] = &[
     "ApplyCrv",
+    "FitCurveToSurface",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -41,7 +42,7 @@ pub(super) fn is_step(name: &str) -> bool {
 pub(super) fn takes_objects(name: &str) -> bool {
     matches!(
         name,
-        "ArraySrf" | "Bounce" | "ApplyCrv" | "DisableClippingPlane"
+        "ArraySrf" | "Bounce" | "ApplyCrv" | "FitCurveToSurface" | "DisableClippingPlane"
     )
 }
 
@@ -162,6 +163,8 @@ pub(super) struct Sticky {
     rail: super::fillet_to_rail::Sticky,
     /// FilletSrfCrv: Radius and Trim.
     ball: super::fillet_srf_crv::Sticky,
+    /// FitCurveToSurface: Tolerance and Deformation.
+    pub(super) to_surface: super::fit_crv_to_srf::Sticky,
 }
 
 impl Default for Sticky {
@@ -188,6 +191,7 @@ impl Default for Sticky {
             delete_profile: false,
             rail: Default::default(),
             ball: Default::default(),
+            to_surface: Default::default(),
             clip_views: Default::default(),
             clip_mode: Default::default(),
             new_spot: false,
@@ -223,7 +227,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
     match name {
         "ArraySrf" => Ask::Base,
         "Bounce" => Ask::Start,
-        "ApplyCrv" | "FilletSrfCrv" => Ask::Surface,
+        "ApplyCrv" | "FitCurveToSurface" | "FilletSrfCrv" => Ask::Surface,
         _ => Ask::Curve,
     }
 }
@@ -385,6 +389,7 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     match name {
         "FilletSrfToRail" => return super::fillet_to_rail::option(word, &mut s.rail),
         "FilletSrfCrv" => return super::fillet_srf_crv::option(word, &mut s.ball),
+        "FitCurveToSurface" => return super::fit_crv_to_srf::option(word, &mut s.to_surface),
         "ArraySrf" => {
             if is("Mode") {
                 s.isocurve = match value {
@@ -766,6 +771,10 @@ impl App {
         if name == "ApplyCrv" {
             let picked = self.shapec.as_ref().expect("running").picked.clone();
             return self.apply_crv_surface(&picked, &id);
+        }
+        if name == "FitCurveToSurface" {
+            let picked = self.shapec.as_ref().expect("running").picked.clone();
+            return self.fit_crv_to_srf(&picked, &id);
         }
         if name == "FilletSrfToRail" && ask != Ask::Curve {
             return self.fillet_rail_surface(id, near);

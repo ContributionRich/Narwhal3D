@@ -590,6 +590,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/set_coordinates.rs",
             "native/pure_core/src/simplify_crv.rs",
             "native/pure_core/src/apply_crv.rs",
+            "native/pure_core/src/fit_to_surface.rs",
             "native/pure_core/src/mapped_fit.rs",
             "native/pure_core/src/mesh_edit.rs",
             "native/pure_core/src/mesh_offset.rs",

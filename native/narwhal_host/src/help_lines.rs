@@ -186,6 +186,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("VariableOffsetSrf", "Offset a four-cornered planar surface by a different distance at each corner (Distances=d1,d2,d3,d4) into one exact NURBS surface; the corner offsets are measured and reported against Tolerance."),
     ("Fin", "Sweep curves lying on a surface along its normal or tangent to a height, exactly."),
     ("RebuildCrvNonUniform", "Rebuild curves with knots where they bend most, within a tolerance or up to a point count (an approximation)."),
+    ("FitCurveToSurface", "Adjust curves so that they lie on a surface within a tolerance, their degree kept (Free or Rigid)."),
     ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
     ("Flow", "Carry objects from a base curve to a target curve, exactly (straight curves or Rigid)."),
     ("FoldFace", "Turn a planar face of a solid about one of its edges by an angle; its neighbours follow, exactly."),

@@ -40,13 +40,13 @@ pub enum Refusal {
 /// The most control points of a result.
 pub const MOST: usize = 40_000;
 /// The most control points in one direction.
-const MOST_ALONG: usize = 2_000;
+pub(crate) const MOST_ALONG: usize = 2_000;
 
 /// One direction: a degree and knots with one more at either end than openNURBS has.
 #[derive(Clone)]
-struct Axis {
-    degree: usize,
-    knots: Vec<f64>,
+pub(crate) struct Axis {
+    pub(crate) degree: usize,
+    pub(crate) knots: Vec<f64>,
 }
 
 impl Axis {
@@ -76,11 +76,11 @@ impl Axis {
         })
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.knots.len() - self.degree - 1
     }
 
-    fn spans(&self) -> Vec<usize> {
+    pub(crate) fn spans(&self) -> Vec<usize> {
         (self.degree..self.count())
             .filter(|&j| self.knots[j] < self.knots[j + 1])
             .collect()
@@ -98,7 +98,7 @@ impl Axis {
     }
 
     /// The basis functions `span - degree ..= span` at `t`.
-    fn basis(&self, span: usize, t: f64) -> Vec<f64> {
+    pub(crate) fn basis(&self, span: usize, t: f64) -> Vec<f64> {
         let u = &self.knots;
         let mut c = vec![1.0];
         for d in 1..=self.degree {
@@ -115,7 +115,7 @@ impl Axis {
     }
 
     /// Of degree `q`, clamped, with the breaks and the smoothness at them this has.
-    fn raised(&self, q: usize) -> Self {
+    pub(crate) fn raised(&self, q: usize) -> Self {
         if self.degree == 0 {
             return self.clone();
         }
@@ -143,7 +143,7 @@ impl Axis {
     }
 
     /// The averages of the knots, one for each control point.
-    fn sites(&self) -> Vec<f64> {
+    pub(crate) fn sites(&self) -> Vec<f64> {
         if self.degree == 0 {
             return vec![0.5];
         }
@@ -155,7 +155,7 @@ impl Axis {
     }
 
     /// Parameters inside each span, with the number of the span.
-    fn inside(&self, each: usize) -> Vec<(usize, f64)> {
+    pub(crate) fn inside(&self, each: usize) -> Vec<(usize, f64)> {
         if self.degree == 0 {
             return vec![(0, 0.5)];
         }
@@ -171,7 +171,7 @@ impl Axis {
 
     /// Control points that take the lines of `values`, one for each site, at the sites. The
     /// matrix has positive minors, so its banded elimination needs no exchange of rows.
-    fn through<const N: usize>(
+    pub(crate) fn through<const N: usize>(
         &self,
         mut values: Vec<Vec<[f64; N]>>,
     ) -> Option<Vec<Vec<[f64; N]>>> {
@@ -367,7 +367,7 @@ pub(crate) fn apart(a: P3, b: P3) -> f64 {
 
 /// A net that can be evaluated.
 pub(crate) struct Shape<'a> {
-    axes: [Axis; 2],
+    pub(crate) axes: [Axis; 2],
     cvs: &'a [f64],
 }
 
