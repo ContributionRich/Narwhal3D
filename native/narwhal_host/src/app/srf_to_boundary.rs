@@ -15,6 +15,8 @@
 //!   it is refused by name. Extruding a polysurface is not implemented yet.
 //!
 //! The result comes on the layer of the extruded surface (OURS).
+//!
+//! ExtrudeSrf's `ToBoundary` option (#51) builds through the same `extruded`.
 use super::boolean_bg::{Build, Built};
 use super::{App, Changed};
 use crate::document::Geometry;
@@ -101,6 +103,58 @@ fn reason(e: String) -> String {
     }
 }
 
+/// Which way `extruded` runs.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Way {
+    /// Along the plane normal, else this CPlane Z, to the side where the boundary is.
+    Nearest(P3),
+    /// Along this picked direction only, never against it.
+    Picked(P3),
+}
+
+/// The exact extrusion of one surface up to `boundary`, for the command `cmd`.
+pub(super) fn extruded(
+    cmd: &str,
+    surface: &Source,
+    boundary: &Source,
+    way: Way,
+    solid: bool,
+) -> Result<Geometry, String> {
+    let fail = |e: String| format!("{e}. Nothing was changed.");
+    let bytes = crate::exact::brep_bytes(surface).map_err(fail)?;
+    if crate::exact::inspect_brep(&bytes).map_err(fail)?.face_count != 1 {
+        return Err(fail(
+            "the surface has more than one face; extruding polysurfaces is not implemented yet"
+                .into(),
+        ));
+    }
+    let first = match way {
+        Way::Picked(axis) => axis,
+        Way::Nearest(cplane_z) => {
+            let plane = crate::exact::face_plane(surface, 0).map_err(fail)?;
+            let bounds = |s: &Source| crate::exact::tight_bounds(s).map_err(fail);
+            let axis = plane.map_or(cplane_z, |frame| frame[3]);
+            towards(axis, bounds(surface)?, bounds(boundary)?)
+        }
+    };
+    let (surface, boundary) = (
+        recipe(surface).map_err(fail)?,
+        recipe(boundary).map_err(fail)?,
+    );
+    let run = |dir: P3| {
+        let r = json!({"kind": "extrude_to_boundary", "source_kind": "shape", "covered": true,
+            "source": surface, "boundary": boundary, "dir": dir, "solid": solid});
+        super::exact_solid(cmd, r).map_err(reason)
+    };
+    match (run(first), way) {
+        (Ok(made), _) => Ok(made),
+        (Err(e), Way::Picked(_)) => Err(fail(e)),
+        (Err(e), Way::Nearest(_)) => {
+            run(first.map(|v| -v)).map_err(|other| fail(if e == BEHIND { other } else { e }))
+        }
+    }
+}
+
 /// The whole build (on a worker in a live session); refusals leave everything as it is.
 fn built(
     (name, surface): (String, Source),
@@ -109,32 +163,7 @@ fn built(
     s: Sticky,
     color: [u8; 4],
 ) -> Result<Built, String> {
-    let fail = |e: String| format!("{e}. Nothing was changed.");
-    let bytes = crate::exact::brep_bytes(&surface).map_err(fail)?;
-    if crate::exact::inspect_brep(&bytes).map_err(fail)?.face_count != 1 {
-        return Err(fail(
-            "the surface has more than one face; extruding polysurfaces is not implemented yet"
-                .into(),
-        ));
-    }
-    let axis = match crate::exact::face_plane(&surface, 0).map_err(fail)? {
-        Some(frame) => frame[3],
-        None => cplane_z,
-    };
-    let bounds = |s: &Source| crate::exact::tight_bounds(s).map_err(fail);
-    let first = towards(axis, bounds(&surface)?, bounds(&boundary)?);
-    let (surface, boundary) = (
-        recipe(&surface).map_err(fail)?,
-        recipe(&boundary).map_err(fail)?,
-    );
-    let run = |dir: P3| {
-        let r = json!({"kind": "extrude_to_boundary", "source_kind": "shape", "covered": true,
-            "source": surface, "boundary": boundary, "dir": dir, "solid": s.solid});
-        super::exact_solid(CMD, r).map_err(reason)
-    };
-    let made = run(first).or_else(|e| {
-        run(first.map(|v| -v)).map_err(|other| fail(if e == BEHIND { other } else { e }))
-    })?;
+    let made = extruded(CMD, &surface, &boundary, Way::Nearest(cplane_z), s.solid)?;
     let what = if s.solid { "solid" } else { "surface" };
     Ok(Built {
         made: vec![made],
@@ -479,5 +508,161 @@ mod app_tests {
             a.layer_id_of(hd::Id(a.scene.doc.objects[1].id)),
             Some(layer)
         );
+    }
+}
+
+/// ExtrudeSrf's ToBoundary option (#51).
+#[cfg(all(test, feature = "exact"))]
+mod extrude_srf_tests {
+    use super::super::fillet_to_rail::app_tests::{area, count, said, setup, undos};
+    use super::super::tests::{app, solid, typed};
+    use super::*;
+    use std::f64::consts::PI;
+
+    const SQUARE: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,2,0],[0,2,0],[0,0,0]]}]]}"#;
+    /// The disc of radius 2 about the origin.
+    const DISC: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":2}]]}"#;
+    /// The plane z = 3 + x / 2 over x and y from -5 to 5.
+    const SLOPE: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-5,-5,0.5],[5,-5,5.5],[5,5,5.5],[-5,5,0.5],[-5,-5,0.5]]}]]}"#;
+
+    fn inspect(g: &Geometry) -> crate::exact::Inspection {
+        let Geometry::Solid(s) = g else {
+            panic!("not exact: {g:?}")
+        };
+        crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap()
+    }
+
+    fn last(a: &App) -> &Geometry {
+        &a.scene.doc.objects.last().unwrap().geometry
+    }
+
+    fn run(a: &mut App, surface: &str, lines: &str, boundary: &str) {
+        typed(a, &format!("ExtrudeSrf\n{surface}\n{lines}\n{boundary}\n"));
+    }
+
+    /// Acceptance: exact faces, closed-form volume, one Undo step, both inputs stay, and
+    /// the button's own words (`_ToBoundary=_Yes`) work.
+    #[test]
+    fn a_disc_up_to_a_sloped_plane_is_an_exact_cylinder_cut_by_it() {
+        for word in ["ToBoundary", "_ToBoundary=_Yes"] {
+            let (mut a, [disc, slope]) = setup(DISC, SLOPE);
+            let n = undos(&a);
+            run(&mut a, &disc, &format!("Solid=Yes\n{word}"), &slope);
+            assert!(said(&a, "(ToBoundary)"), "{:?}", a.hud.cmd.transcript());
+            assert_eq!((undos(&a), count(&a)), (n + 1, 3));
+            let i = inspect(last(&a));
+            assert_eq!((i.valid, i.airtight, i.face_count), (1, 1, 3));
+            assert_eq!((i.kinds[0], i.kinds[1]), (2, 1), "{:?}", i.kinds);
+            // The mean height over the disc is 3.
+            assert!((i.volume - 12.0 * PI).abs() < 1e-7, "{}", i.volume);
+            typed(&mut a, "Undo\n");
+            assert_eq!((undos(&a), count(&a)), (n, 2));
+        }
+    }
+
+    /// Solid starts at No, as for a distance: only the walls. DeleteInput takes the surface,
+    /// never the boundary.
+    #[test]
+    fn solid_no_gives_the_walls_and_delete_input_removes_the_surface_only() {
+        let (mut a, [square, slope]) = setup(SQUARE, SLOPE);
+        let n = undos(&a);
+        run(&mut a, &square, "DeleteInput=Yes\nToBoundary", &slope);
+        assert_eq!((undos(&a), count(&a)), (n + 1, 2));
+        assert_eq!(a.scene.doc.objects[0].id_string(), slope);
+        let i = inspect(last(&a));
+        assert_eq!((i.airtight, i.face_count), (0, 4));
+        assert!((area(last(&a)) - 28.0).abs() < 1e-7);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects[0].id_string(), square);
+    }
+
+    /// Without Direction the side of the boundary is taken; a picked Direction is followed
+    /// as it is, so a boundary behind it is refused.
+    #[test]
+    fn a_picked_direction_is_followed_and_never_reversed() {
+        let below = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[-20,-20,-4],[20,-20,-4],[20,20,-4],[-20,20,-4],[-20,-20,-4]]}]]}"#;
+        let (mut a, [square, floor]) = setup(SQUARE, below);
+        run(&mut a, &square, "Solid=Yes\nToBoundary", &floor);
+        assert!((inspect(last(&a)).volume - 16.0).abs() < 1e-9);
+        // Down and sideways: the same height, sheared three along x.
+        let way = "Solid=Yes\nDirection\n0,0,0\n3,0,-4\nToBoundary";
+        run(&mut a, &square, way, &floor);
+        assert_eq!(count(&a), 4, "{:?}", a.hud.cmd.transcript());
+        assert!((inspect(last(&a)).volume - 16.0).abs() < 1e-9);
+        let Geometry::Solid(s) = last(&a) else {
+            panic!()
+        };
+        let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
+        assert!((lo[0]).abs() < 1e-6 && (hi[0] - 5.0).abs() < 1e-6, "{hi:?}");
+        let before = (undos(&a), count(&a));
+        let up = "Solid=Yes\nDirection\n0,0,0\n0,0,1\nToBoundary";
+        run(&mut a, &square, up, &floor);
+        assert!(
+            said(&a, &format!("ExtrudeSrf: {BEHIND}. Nothing was changed.")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!((undos(&a), count(&a)), before);
+    }
+
+    /// The result keeps its recipe through a save and works in a boolean afterwards.
+    #[test]
+    fn the_result_survives_save_and_reload_and_booleans() {
+        let (mut a, [square, slope]) = setup(SQUARE, SLOPE);
+        run(&mut a, &square, "Solid=Yes\nToBoundary", &slope);
+        let dir = std::env::temp_dir().join(format!("nw-srf-to-boundary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("made.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", path.display()));
+        assert!(path.exists(), "{:?}", a.hud.cmd.transcript());
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", path.display()));
+        assert_eq!(count(&b), 3, "{:?}", b.hud.cmd.transcript());
+        let made = (b.scene.doc.objects.iter())
+            .find(|o| inspect(&o.geometry).airtight == 1)
+            .unwrap();
+        let Geometry::Solid(Source::Recipe(recipe)) = &made.geometry else {
+            panic!("the recipe was lost")
+        };
+        assert!(recipe.contains("extrude_to_boundary"));
+        assert!((inspect(&made.geometry).volume - 14.0).abs() < 1e-9);
+        let made = made.id_string();
+        let cube = solid(&mut b, r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        typed(&mut b, &format!("BooleanDifference\n{made}\n\n{cube}\n\n"));
+        assert!(
+            (inspect(last(&b)).volume - 13.0).abs() < 1e-9,
+            "{:?}",
+            b.hud.cmd.transcript()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Acceptance: what cannot be done is refused by name; nothing changes, no Undo step.
+    #[test]
+    fn what_cannot_end_the_extrusion_is_refused_by_name() {
+        let (mut a, [square, slope]) = setup(SQUARE, SLOPE);
+        let half = solid(
+            &mut a,
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[1,-5,3],[9,-5,3],[9,9,3],[1,9,3],[1,-5,3]]}]]}"#,
+        );
+        typed(&mut a, "Line\n0,0,7\n0,10,7\n");
+        let line = a.scene.doc.objects.last().unwrap().id_string();
+        let before = (undos(&a), count(&a));
+        for (lines, boundary, why) in [
+            ("ToBoundary", &half, "does not fully cover the extrusion"),
+            ("ToBoundary", &line, "is not an exact surface"),
+            (
+                "BothSides=Yes\nToBoundary",
+                &slope,
+                "ToBoundary cannot be combined with BothSides",
+            ),
+        ] {
+            run(&mut a, &square, lines, boundary);
+            assert!(said(&a, why), "{why}: {:?}", a.hud.cmd.transcript());
+            assert!(!said(&a, "ExtrudeSrf: ExtrudeSrf:"));
+            a.key(crate::app::Key::Esc, 0, "");
+            assert_eq!((undos(&a), count(&a)), before, "{why}");
+        }
+        assert!(!said(&a, "not implemented yet"));
     }
 }

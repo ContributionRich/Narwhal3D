@@ -799,7 +799,7 @@ fn wirecut_collects_the_curve_the_solids_and_the_depth() {
 /// ExtrudeSrf's distance step is ExtrudeCrv's: the host's surface frame, a picked point
 /// measured along the axis from the surface (the pointer side sets the sign), a typed
 /// positive distance taking the hovered side, Enter repeating the remembered distance,
-/// Direction and SetBasePoint working, and ToBoundary refused by name.
+/// Direction and SetBasePoint working, and ToBoundary asking for its boundary.
 #[test]
 fn extrudesrf_distance_is_picked_or_typed_with_direction_and_base_point() {
     let ctx = Context::default();
@@ -891,16 +891,100 @@ fn extrudesrf_distance_is_picked_or_typed_with_direction_and_base_point() {
         ],
     );
     assert_eq!(surface(reply).distance, 1.5);
-    // ToBoundary is not implemented and never acts.
+    // ToBoundary needs the surface first; then the last step asks for the boundary (#51).
     let (s, _) = Session::new(CommandId::ExtrudeSrf, 1, &ctx);
-    let (_, reply) = feed(s, &[Input::Text("id2"), Input::Text("ToBoundary")]);
-    assert_eq!(
-        reply.message,
-        "ExtrudeSrf: ToBoundary is not implemented yet"
-    );
+    let (s, reply) = feed(s, &[Input::Text("_ToBoundary=_Yes")]);
+    assert_eq!(reply.message, "ExtrudeSrf: choose the surface first");
+    let (_, reply) = feed(s, &[Input::Text("id2"), frame, Input::Text("ToBoundary")]);
+    assert_eq!(reply.message, "ExtrudeSrf: select a boundary surface");
     assert!(
-        reply.prompt.starts_with("Extrusion distance"),
+        reply.prompt.starts_with("Select boundary surface"),
         "{}",
         reply.prompt
+    );
+}
+
+/// #51 ExtrudeSrf ToBoundary: the boundary object replaces the distance. It goes in the
+/// request with its flag and distance 0, keeps a picked Direction, is taken back by `=No`,
+/// leaves the remembered distance alone and refuses BothSides and the surface itself.
+#[test]
+fn extrudesrf_to_boundary_asks_for_the_boundary_instead_of_a_distance() {
+    use narwhal_command_core::engine::{Outcome, Reply, Transition};
+    use narwhal_command_core::surface_cmds as sc;
+    let ctx = Context::default();
+    let frame = Input::CurvePoint([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    let run = |lines: &[&str]| -> (Session, Reply, u64) {
+        let (mut s, _) = Session::new_with_extrude_distance(CommandId::ExtrudeSrf, 1, &ctx, 4.0);
+        let inputs = [Input::Text("id2"), frame].into_iter();
+        let (mut n, mut last) = (0, None);
+        for input in inputs.chain(lines.iter().map(|l| Input::Text(l))) {
+            n += 1;
+            let (next, reply) = s.feed(n, 1, input, &ctx).unwrap();
+            (s, last) = (next, Some(reply));
+        }
+        (s, last.unwrap(), n)
+    };
+    let request = |r: &Reply| match r.effect.as_ref().map(|e| &e.payload) {
+        Some(Payload::Surface(r)) => (**r).clone(),
+        other => panic!("{other:?} {}", r.message),
+    };
+    for on in ["ToBoundary", "_ToBoundary=_Yes"] {
+        let (s, reply, n) = run(&["Solid=Yes", "DeleteInput=Yes", on, "id7"]);
+        let r = request(&reply);
+        assert_eq!((r.names.len(), r.names[0].as_str()), (1, "id2"));
+        assert_eq!(r.boundary.as_deref(), Some("id7"));
+        assert_eq!((r.distance, r.point), (0.0, None));
+        let want = sc::SURFACE_TO_BOUNDARY | sc::SURFACE_SOLID | sc::SURFACE_DELETE_INPUT;
+        assert_eq!(r.flags, want);
+        // Done: the message names the option, the remembered distance stays.
+        let id = reply.effect.unwrap().id;
+        let applied = Outcome::Applied {
+            revision: 2,
+            text: "Solid3",
+        };
+        let (s, reply) = s.resolve(n, id, applied).unwrap();
+        assert_eq!(reply.transition, Transition::Done);
+        assert_eq!(reply.message, "Created Solid3 (ToBoundary)");
+        assert_eq!(s.remembered_extrude_distance(), None);
+    }
+    // A picked Direction goes along, chosen before or after ToBoundary.
+    for lines in [
+        ["Direction", "0,0,0", "0,3,4", "ToBoundary", "id7"],
+        ["ToBoundary", "Direction", "0,0,0", "0,3,4", "id7"],
+    ] {
+        let r = request(&run(&lines).1);
+        assert_eq!(r.boundary.as_deref(), Some("id7"), "{lines:?}");
+        assert_eq!(r.point, Some([0.0, 0.6, 0.8]), "{lines:?}");
+        assert!(r.flag(sc::SURFACE_DIRECTION) && r.flag(sc::SURFACE_TO_BOUNDARY));
+    }
+    // =No asks for the distance again.
+    let (_, reply, _) = run(&["ToBoundary", "ToBoundary=No"]);
+    assert!(
+        reply.prompt.starts_with("Extrusion distance <4>"),
+        "{}",
+        reply.prompt
+    );
+    let r = request(&run(&["ToBoundary", "ToBoundary=No", "3"]).1);
+    assert_eq!((r.distance, r.boundary.as_deref()), (3.0, None));
+    assert!(!r.flag(sc::SURFACE_TO_BOUNDARY));
+    // Refused by name, no effect.
+    let (_, reply, _) = run(&["BothSides=Yes", "ToBoundary", "id7"]);
+    assert!(reply.effect.is_none());
+    assert_eq!(reply.transition, Transition::Cancelled);
+    assert_eq!(
+        reply.message,
+        "ExtrudeSrf: ToBoundary cannot be combined with BothSides"
+    );
+    // The surface itself cannot be the boundary: the step asks again.
+    let (_, reply, _) = run(&["ToBoundary", "id2"]);
+    assert!(reply.effect.is_none());
+    assert_eq!(
+        reply.message,
+        "id2 was already selected for an earlier prompt"
+    );
+    let (_, reply, _) = run(&["ToBoundary", "SetBasePoint"]);
+    assert_eq!(
+        reply.message,
+        "ExtrudeSrf: SetBasePoint does not apply in ToBoundary mode"
     );
 }
