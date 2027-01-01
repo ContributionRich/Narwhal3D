@@ -164,30 +164,23 @@ pub struct Selection {
 
 /// `select.apply`: Add appends new hits, Remove drops them, Replace becomes the hits
 /// (so a plain click on nothing clears; Shift/Ctrl on nothing changes nothing).
-pub fn apply<T: PartialEq + Copy>(current: &[T], hits: &[T], action: SelectionAction) -> Vec<T> {
-    let mut cur: Vec<T> = Vec::new();
-    for c in current {
-        if !cur.contains(c) {
-            cur.push(*c);
-        }
-    }
-    let mut h: Vec<T> = Vec::new();
-    for c in hits {
-        if !h.contains(c) {
-            h.push(*c);
-        }
-    }
+pub fn apply<T: Eq + std::hash::Hash + Copy>(
+    current: &[T],
+    hits: &[T],
+    action: SelectionAction,
+) -> Vec<T> {
+    // By hash: a rectangle can catch every vertex of a mesh.
+    let once = |v: &mut dyn Iterator<Item = &T>| -> Vec<T> {
+        let mut seen = std::collections::HashSet::new();
+        v.copied().filter(|x| seen.insert(*x)).collect()
+    };
     match action {
-        SelectionAction::Add => {
-            for x in h {
-                if !cur.contains(&x) {
-                    cur.push(x);
-                }
-            }
-            cur
+        SelectionAction::Add => once(&mut current.iter().chain(hits)),
+        SelectionAction::Remove => {
+            let gone: std::collections::HashSet<T> = hits.iter().copied().collect();
+            once(&mut current.iter().filter(|x| !gone.contains(x)))
         }
-        SelectionAction::Remove => cur.into_iter().filter(|x| !h.contains(x)).collect(),
-        SelectionAction::Replace => h,
+        SelectionAction::Replace => once(&mut hits.iter()),
     }
 }
 

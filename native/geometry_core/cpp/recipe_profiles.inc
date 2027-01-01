@@ -867,6 +867,160 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
   });
 }
 
+constexpr std::uint32_t kCoveredReasonNone = 0;
+constexpr std::uint32_t kCoveredReasonNotOneFace = 1;
+constexpr std::uint32_t kCoveredReasonInvalidBbox = 2;
+constexpr std::uint32_t kCoveredReasonNotReached = 3;
+constexpr std::uint32_t kCoveredReasonInvalidPrism = 4;
+constexpr std::uint32_t kCoveredReasonCutsSurface = 5;
+constexpr std::uint32_t kCoveredReasonNotCovered = 6;
+constexpr std::uint32_t kCoveredReasonHangingFace = 7;
+constexpr std::uint32_t kCoveredReasonFoldsBack = 8;
+constexpr std::uint32_t kCoveredReasonNotAirtight = 9;
+
+// ExtrudeSrfToBoundary (`extrude_to_boundary` with source_kind "shape" and `covered`): the
+// ONE face under the boundary on replay.stack is prismed along `d` past the boundary, the
+// prism split by it, and the piece that holds the face kept. Unlike the older route, which
+// keeps whatever piece lies near the profile, the piece is followed through the splitter's
+// history, and it is refused when it still reaches the far end of the prism: then the
+// boundary does not cover the extrusion. `solid` 0 keeps only the walls of that piece.
+extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_covering_boundary(
+    void* const context, const double* const d, const std::uint32_t solid,
+    std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) *reason = kCoveredReasonNone;
+  if (d == nullptr || solid > 1) return kInvalidArgument;
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    auto refuse_with = [&](const std::uint32_t code) -> std::int32_t {
+      if (reason != nullptr) *reason = code;
+      return kPolicyRefused;
+    };
+    const TopoDS_Shape boundary = pop_shape(replay);
+    const TopoDS_Shape source = pop_shape(replay);
+    if (source.IsNull() || boundary.IsNull()) return kInvalidArgument;
+    if (replay_count(source, TopAbs_FACE) != 1) return refuse_with(kCoveredReasonNotOneFace);
+    TopExp_Explorer only(source, TopAbs_FACE);
+    const TopoDS_Face face = TopoDS::Face(only.Current());
+
+    const gp_Dir along(d[0], d[1], d[2]);
+    const std::array<double, 3> unit = {along.X(), along.Y(), along.Z()};
+    std::array<double, 3> src_lo{}, src_hi{}, bnd_lo{}, bnd_hi{};
+    if (!replay_tight_bbox(face, src_lo, src_hi) ||
+        !replay_tight_bbox(boundary, bnd_lo, bnd_hi)) {
+      return refuse_with(kCoveredReasonInvalidBbox);
+    }
+    const double reach = replay_project_box(bnd_lo, bnd_hi, unit).second -
+                         replay_project_box(src_lo, src_hi, unit).first;
+    const double diag =
+        std::max(replay_box_diag(src_lo, src_hi), replay_box_diag(bnd_lo, bnd_hi));
+    if (!std::isfinite(reach) || reach <= 1e-9 * std::max(1.0, diag)) {
+      return refuse_with(kCoveredReasonNotReached);
+    }
+    const double over = reach + std::max(1.0, 0.25 * std::max(reach, diag));
+    const double v[3] = {unit[0] * over, unit[1] * over, unit[2] * over};
+
+    BRepPrimAPI_MakePrism maker(face, gp_Vec(v[0], v[1], v[2]));
+    maker.Build();
+    if (!maker.IsDone()) return kKernelFailure;
+    const TopoDS_Shape raw = maker.Shape();
+    // As replay_make_prism_shape: for a planar face its own check decides, which is cheaper.
+    const bool valid = replay_count(raw, TopAbs_SOLID) == 1 &&
+                       (replay_planar_prism_base(face, v)
+                            ? BRepAlgoAPI_Check(face, true, true).IsValid() &&
+                                  BRepCheck_Analyzer(raw, true).IsValid()
+                            : BRepAlgoAPI_Check(raw, true, true).IsValid());
+    if (!valid) return refuse_with(kCoveredReasonInvalidPrism);
+
+    TopTools_ListOfShape args;
+    TopTools_ListOfShape tools;
+    args.Append(raw);
+    tools.Append(boundary);
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    splitter.Build();
+    if (!splitter.IsDone() || splitter.HasErrors()) return kKernelFailure;
+
+    using FaceMap = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
+    auto add_images = [&](const TopoDS_Shape& of, FaceMap& to) {
+      if (splitter.IsDeleted(of)) return;
+      const TopTools_ListOfShape& images = splitter.Modified(of);
+      if (images.IsEmpty()) to.Add(of);
+      for (const TopoDS_Shape& image : images) to.Add(image);
+    };
+    FaceMap start, far_end, of_prism;
+    add_images(maker.FirstShape(), start);
+    add_images(maker.LastShape(), far_end);
+    for (TopExp_Explorer e(raw, TopAbs_FACE); e.More(); e.Next()) {
+      add_images(e.Current(), of_prism);
+    }
+    if (start.Extent() != 1) return refuse_with(kCoveredReasonCutsSurface);
+
+    TopoDS_Shape kept;
+    for (TopExp_Explorer e(splitter.Shape(), TopAbs_SOLID); e.More() && kept.IsNull();
+         e.Next()) {
+      for (TopExp_Explorer f(e.Current(), TopAbs_FACE); f.More(); f.Next()) {
+        if (f.Current().IsSame(start.FindKey(1))) {
+          kept = e.Current();
+          break;
+        }
+      }
+    }
+    if (kept.IsNull()) return kKernelFailure;
+    if (replay_volume(kept) < 0.0) kept = kept.Reversed();
+
+    std::vector<TopoDS_Shape> walls;
+    std::vector<TopoDS_Face> lid;
+    for (TopExp_Explorer f(kept, TopAbs_FACE); f.More(); f.Next()) {
+      const TopoDS_Shape& here = f.Current();
+      if (far_end.Contains(here)) return refuse_with(kCoveredReasonNotCovered);
+      if (here.Orientation() == TopAbs_INTERNAL || here.Orientation() == TopAbs_EXTERNAL) {
+        return refuse_with(kCoveredReasonHangingFace);
+      }
+      if (!of_prism.Contains(here)) {
+        lid.push_back(TopoDS::Face(here));
+      } else if (!here.IsSame(start.FindKey(1))) {
+        walls.push_back(here);
+      }
+    }
+    // The boundary must be the FIRST thing met everywhere: a lid that faces back towards the
+    // surface closes a pocket behind an overhang. OURS: sampled at 9 x 9 points per face.
+    for (const TopoDS_Face& part : lid) {
+      BRepGProp_Face surface(part);
+      double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+      surface.Bounds(u0, u1, v0, v1);
+      BRepTopAdaptor_FClass2d inside(part, 1e-9);
+      for (int i = 0; i < 81; ++i) {
+        const double u = u0 + (u1 - u0) * (i % 9 + 0.5) / 9.0;
+        const double w = v0 + (v1 - v0) * (i / 9 + 0.5) / 9.0;
+        if (inside.Perform(gp_Pnt2d(u, w)) != TopAbs_IN) continue;
+        gp_Pnt at;
+        gp_Vec normal;
+        surface.Normal(u, w, at, normal);
+        if (normal.Dot(gp_Vec(along)) < -1e-6 * normal.Magnitude()) {
+          return refuse_with(kCoveredReasonFoldsBack);
+        }
+      }
+    }
+    if (!replay_airtight(kept) || !BRepCheck_Analyzer(kept, true).IsValid()) {
+      return refuse_with(kCoveredReasonNotAirtight);
+    }
+    if (solid == 1) {
+      replay.stack.push_back(kept);
+      return kOk;
+    }
+    if (walls.size() == 1) {
+      replay.stack.push_back(walls[0]);
+      return kOk;
+    }
+    BRepBuilderAPI_Sewing sewing(1e-6);
+    for (const TopoDS_Shape& wall : walls) sewing.Add(wall);
+    sewing.Perform();
+    if (sewing.SewedShape().IsNull()) return kKernelFailure;
+    replay.stack.push_back(sewing.SewedShape());
+    return kOk;
+  });
+}
+
 // revolve (retired Python occt_backend.make_revolve). v = origin(3), axis(3), angle (degrees, validated by Rust).
 extern "C" std::int32_t narwhal_occt_adapter_replay_revolve(void* const context,
                                                             const double* const v) noexcept {

@@ -18,6 +18,19 @@ pub(super) enum Choice {
     Material(u8, hd::Id),
     PrintColor(u8, [u8; 3]),
     PrintWidth(u8, f64),
+    /// A clipping plane's Objects Clipped (lists enabled, exclusion).
+    ClipMode(bool, bool),
+    /// Its Objects row: pick objects to add, or clear the list.
+    ClipAddObjects,
+    ClipClearObjects,
+    /// Its Layers row: add or remove a layer (its index), or clear the list.
+    ClipLayer(i32),
+    ClipClearLayers,
+    /// Its Views Clipped row: toggle pane `k`, or Reset Views.
+    ClipView(usize),
+    ClipResetViews,
+    /// Its Label row: ON::SectionLabelStyle (0 None, 1 Dot, 2 Text).
+    ClipLabel(u8),
 }
 
 /// What the display worker already knows of a selected solid (no UI-thread OCCT).
@@ -76,6 +89,46 @@ fn describe(o: &hd::Object) -> &'static str {
     }
 }
 
+/// MEASURED (help: commands/clippingplane, Objects Clipped): the three choices' names.
+pub(super) fn objects_clipped_word(
+    p: &narwhal_host_document::display::Participation,
+) -> &'static str {
+    match (p.enabled, p.exclusion) {
+        (false, _) => "All",
+        (true, false) => "Include Selected",
+        (true, true) => "Exclude Selected",
+    }
+}
+
+/// A pane's name, host viewport id and the opened file's id for it.
+type PaneIds = (String, [u8; 16], Option<[u8; 16]>);
+
+/// A clipping plane's Views Clipped row: the panes it clips (MEASURED help: "Lists all
+/// the viewports in the model. The checkboxes toggle the clipping state"; OURS: one row
+/// whose picker toggles each pane, so the panel keeps its height).
+fn clip_views_row(c: &hd::display::ClippingPlane, views: &[PaneIds]) -> (String, String) {
+    let on: Vec<&str> = views
+        .iter()
+        .filter(|(_, mine, file)| {
+            c.viewports
+                .iter()
+                .any(|v| v.0 == *mine || Some(v.0) == *file)
+        })
+        .map(|(n, _, _)| n.as_str())
+        .collect();
+    let v = if on.is_empty() {
+        "none".to_string()
+    } else {
+        on.join(", ")
+    };
+    ("Views Clipped".into(), v)
+}
+
+#[cfg(test)]
+pub(super) fn special_rows_for_test(d: &hd::Document, id: hd::Id) -> Vec<(String, String)> {
+    special_rows(d, id, &d.what(id).unwrap()).unwrap_or_default()
+}
+
 /// A clipping plane's or a light's rows (what it is, whether it is on, where it is).
 fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<(String, String)>> {
     let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
@@ -95,6 +148,31 @@ fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<
             ));
         }
         rows.push(("Flip Direction".into(), "click to flip".into()));
+        // help: Objects Clipped (All / Include Selected / Exclude Selected, Objects (n),
+        // Layers (n)) as ONE row whose picker holds the choices and the lists' buttons
+        // (OURS: the panel keeps its height); Views Clipped follows (`clip_views_row`).
+        // The editable rows come before the plane's placement.
+        let p = &c.participation;
+        rows.push((
+            "Objects Clipped".into(),
+            format!(
+                "{}, objects ({}), layers ({})",
+                objects_clipped_word(p),
+                p.objects.len(),
+                p.layers.len()
+            ),
+        ));
+        // MEASURED (help: Label): None / Dot / Text; a picker row (OURS).
+        let label = d.object(id).map_or(0, |o| o.attributes.clip_label);
+        rows.push((
+            "Label".into(),
+            match label {
+                crate::special::LABEL_DOT => "Dot",
+                crate::special::LABEL_TEXT => "Text",
+                _ => "None",
+            }
+            .into(),
+        ));
         rows.push(("Origin".into(), p3(c.plane[0])));
         rows.push(("Normal".into(), p3(c.plane[3])));
         let [x0, x1, y0, y1] = c.extents;
@@ -106,7 +184,6 @@ fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<
                 narwhal_command_core::text::format_num(y1 - y0)
             ),
         ));
-        rows.push(("Viewports".into(), c.viewports.len().to_string()));
         return Some(rows);
     }
     let l = d.light(id)?;
@@ -481,6 +558,19 @@ impl App {
                 _ => None,
             })
             .collect();
+        let views: Vec<PaneIds> = self
+            .scene
+            .views
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                (
+                    v.name.clone(),
+                    crate::special::view_id(k),
+                    self.scene.doc.view_ids.get(k).copied(),
+                )
+            })
+            .collect();
         let exact = &self.scene.exact;
         let background = self.scene.exact_in_background();
         let known = |id: hd::Id| match sources.get(&id.0) {
@@ -524,10 +614,17 @@ impl App {
                 );
                 let color = d.object_color(*id, None).map(rgb).unwrap_or_default();
                 let report = d.what(*id).ok();
-                let geometry = report
+                let mut geometry = report
                     .as_ref()
                     .map(|w| geometry_rows(d, *id, o, w, known(*id)))
                     .unwrap_or_default();
+                if let Some(c) = d.clipping_plane(*id) {
+                    let at = geometry
+                        .iter()
+                        .position(|(k, _)| k == "Objects Clipped")
+                        .map_or(geometry.len(), |k| k + 1);
+                    geometry.insert(at, clip_views_row(&c, &views));
+                }
                 let type_name = geometry
                     .iter()
                     .find(|(k, _)| k == "Type")
@@ -620,6 +717,81 @@ impl App {
                 );
                 v
             }
+            // MEASURED (help: commands/clippingplane, Objects Clipped): the choices and
+            // the lists' add / clear buttons, as a picker (OURS: the existing one).
+            PropField::ClipObjectsMode => {
+                let clips = self.selected_clips();
+                let listed: Vec<i32> = clips
+                    .iter()
+                    .flat_map(|(_, c)| c.participation.layers.clone())
+                    .collect();
+                let objects: usize = clips
+                    .iter()
+                    .map(|(_, c)| c.participation.objects.len())
+                    .sum();
+                let mut v = vec![
+                    ("All".to_string(), None, Choice::ClipMode(false, false)),
+                    (
+                        "Include Selected".into(),
+                        None,
+                        Choice::ClipMode(true, false),
+                    ),
+                    (
+                        "Exclude Selected".into(),
+                        None,
+                        Choice::ClipMode(true, true),
+                    ),
+                    ("Add objects".into(), None, Choice::ClipAddObjects),
+                    (
+                        format!("Clear objects ({objects})"),
+                        None,
+                        Choice::ClipClearObjects,
+                    ),
+                ];
+                v.extend(a.doc.layers().iter().enumerate().map(|(k, l)| {
+                    let k = k as i32;
+                    let verb = if listed.contains(&k) {
+                        "Remove layer"
+                    } else {
+                        "Add layer"
+                    };
+                    (format!("{verb} {}", l.name), None, Choice::ClipLayer(k))
+                }));
+                v.push((
+                    format!("Clear layers ({})", listed.len()),
+                    None,
+                    Choice::ClipClearLayers,
+                ));
+                v
+            }
+            // MEASURED (help): "The checkboxes toggle the clipping state of the selected
+            // clipping plane in the viewports"; Reset Views "Disables the current Clipping
+            // Plane in all viewports". OURS: a checkbox is a "[x] " / "[ ] " row.
+            PropField::ClipViews => {
+                let clips = self.selected_clips();
+                let mut v: Vec<_> = self
+                    .scene
+                    .views
+                    .iter()
+                    .enumerate()
+                    .map(|(k, view)| {
+                        let mine = hd::Id(crate::special::view_id(k));
+                        let file = self.scene.doc.view_ids.get(k).copied().map(hd::Id);
+                        let on = clips.iter().any(|(_, c)| {
+                            c.viewports.iter().any(|v| *v == mine || Some(*v) == file)
+                        });
+                        let mark = if on { "[x]" } else { "[ ]" };
+                        (format!("{mark} {}", view.name), None, Choice::ClipView(k))
+                    })
+                    .collect();
+                v.push(("Reset Views".into(), None, Choice::ClipResetViews));
+                v
+            }
+            PropField::ClipLabel => ["None", "Dot", "Text"]
+                .iter()
+                .enumerate()
+                .map(|(k, w)| (w.to_string(), None, Choice::ClipLabel(k as u8)))
+                .collect(),
             PropField::Material => {
                 let mut v = by(|s| Choice::Material(s, hd::Id::NIL));
                 v.push(("Default".into(), None, Choice::Material(1, hd::Id::NIL)));
@@ -655,6 +827,16 @@ impl App {
                 ..Default::default()
             };
         };
+        match choice {
+            Choice::ClipMode(on, ex) => return self.set_objects_clipped(on, ex),
+            Choice::ClipAddObjects => return self.begin_clip_objects(),
+            Choice::ClipClearObjects => return self.clear_clip_list(false),
+            Choice::ClipLayer(k) => return self.toggle_clip_layer(k),
+            Choice::ClipClearLayers => return self.clear_clip_list(true),
+            Choice::ClipView(k) => return self.toggle_clip_view(k),
+            Choice::ClipResetViews => return self.reset_clip_views(),
+            _ => {}
+        }
         let ids = self.selected_ids();
         let done = match self.history.authority.as_mut() {
             None => Err("no document".to_string()),
@@ -666,6 +848,8 @@ impl App {
                 Choice::Linetype(s, l) => a.set_object_linetype(&ids, s, l),
                 Choice::Material(s, m) => a.set_object_material(&ids, s, m),
                 Choice::PrintWidth(s, w) => a.set_object_print_width(&ids, s, w),
+                Choice::ClipLabel(l) => a.set_object_clip_label(&ids, l),
+                _ => unreachable!("clipping plane choices are handled above"),
             },
         }
         .map(|n| format!("Properties: changed {n} object(s)"))
@@ -865,6 +1049,11 @@ mod tests {
                 .expect("the clipping plane row");
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
         };
+        // The Label row is a clickable row that opens its None / Dot / Text picker.
+        click(&mut a, PropField::ClipLabel);
+        let (_, rows) = a.hud.prop_popup.take().expect("label picker open");
+        let words: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(words, ["None", "Dot", "Text"]);
         let before = clip(&a);
         assert!(before.clips([0.0, 0.0, 1.0]) && !before.clips([0.0, 0.0, -1.0]));
         let u0 = undo(&a);
@@ -891,6 +1080,56 @@ mod tests {
         assert!(!clip(&a).depth_enabled);
         typed(&mut a, "Undo\n");
         assert!(clip(&a).depth_enabled);
+        // Objects Clipped and Views Clipped rows are shown and editable.
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let has = |a: &App, f: PropField| {
+            a.hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&Target::Property(f))
+                .is_some()
+        };
+        for f in [PropField::ClipObjectsMode, PropField::ClipViews] {
+            assert!(has(&a, f), "{f:?} row");
+        }
+        let n = clip(&a).viewports.len();
+        click(&mut a, PropField::ClipViews);
+        let (at, rows) = a.hud.prop_popup.clone().expect("views picker open");
+        assert_eq!(
+            rows.len(),
+            a.scene.views.len() + 1,
+            "each pane, then Reset Views"
+        );
+        assert!(rows[1].0.starts_with("[x] "), "{rows:?}");
+        let q = narwhal_ui_core::layer_popup::menu_row(at, 1);
+        a.click(q[0] + 5.0, q[1] + q[3] / 2.0);
+        assert_eq!(
+            clip(&a).viewports.len(),
+            n - 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        click(&mut a, PropField::ClipViews);
+        let (_, rows) = a.hud.prop_popup.clone().expect("views picker open");
+        assert!(rows[1].0.starts_with("[ ] "), "{rows:?}");
+        a.hud.prop_popup = None;
+        // Objects Clipped opens its three choices.
+        click(&mut a, PropField::ClipObjectsMode);
+        let (_, rows) = a.hud.prop_popup.clone().expect("picker open");
+        let names: Vec<_> = rows.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            names[..5],
+            [
+                "All",
+                "Include Selected",
+                "Exclude Selected",
+                "Add objects",
+                "Clear objects (0)"
+            ]
+        );
+        assert_eq!(names.last(), Some(&"Clear layers (0)"));
     }
     /// The Display panel's controls change the panes: a mode button sets the active
     /// pane only, or every pane with "Apply to: All"; a viewport row activates it.

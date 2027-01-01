@@ -27,6 +27,8 @@ pub(super) enum DocPrompt {
     Unsaved { action: super::unsaved::Replace },
     /// `Workspace`: the choice, then a name or a file (`workspaces`).
     Workspace(Option<super::workspaces::Choice>),
+    /// `ImportAnnotationStyles`: its option, then a file (`import_styles`).
+    ImportStyles { overwrite: bool },
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
     Units(super::units_typed::UnitsAsk),
     /// Discard changes and revert to the saved file? (Yes/No) (`revert`).
@@ -88,10 +90,14 @@ impl App {
         if word.eq_ignore_ascii_case("Audit") {
             return Some(self.audit(&rest.join(" ")));
         }
+        // The rest as typed: a file name may have two spaces in a row.
+        let typed = line.trim_start().split_once(char::is_whitespace);
+        let typed = typed.map_or("", |r| r.1.trim());
         if word.eq_ignore_ascii_case("Workspace") {
-            // The rest as typed: a file name may have two spaces in a row.
-            let rest = line.trim_start().split_once(char::is_whitespace);
-            return Some(self.workspace_command(rest.map_or("", |r| r.1.trim())));
+            return Some(self.workspace_command(typed));
+        }
+        if word.eq_ignore_ascii_case(super::import_styles::NAME) {
+            return Some(self.import_styles_command(typed));
         }
         let selections = if word.eq_ignore_ascii_case("NamedSelections") {
             true
@@ -146,6 +152,7 @@ impl App {
             Some(DocPrompt::Units(u)) => u.prompt(),
             Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
+            Some(DocPrompt::ImportStyles { overwrite }) => App::import_styles_question(*overwrite),
             None => return,
         };
         if matches!(self.doc_prompt, Some(DocPrompt::Recover(_))) {
@@ -166,6 +173,7 @@ impl App {
             }
             Some(DocPrompt::Units(_)) => "Units cancelled".into(),
             Some(DocPrompt::Revert(_)) => "Revert cancelled".into(),
+            Some(DocPrompt::ImportStyles { .. }) => "ImportAnnotationStyles cancelled".into(),
             _ => "Cancelled".into(),
         };
         self.hud.cmd.message(what);
@@ -184,6 +192,7 @@ impl App {
             DocPrompt::Units(u) => self.units_input(u, line),
             DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
+            DocPrompt::ImportStyles { overwrite } => self.import_styles_input(overwrite, line),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()

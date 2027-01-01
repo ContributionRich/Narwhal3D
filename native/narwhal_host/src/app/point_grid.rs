@@ -1,15 +1,16 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
-//! PointGrid (#1295): a rectangular grid (or 3-D matrix) of point objects.
+//! PointGrid (#1295): a rectangular grid (or 3-D matrix) of points, as ONE point cloud.
 //!
 //! MEASURED (help): draw a base rectangle; XPointCount, YPointCount and ZPointCount set
 //! the number of points along each direction. The rectangle lies on the active
 //! construction plane (through its first corner) and the grid follows that plane's axes.
+//! MEASURED (help Steps): "A point cloud object is created with points placed in a
+//! rectangular array" -- one point cloud object, not separate points.
 //!
-//! OURS: the points are separate point objects (the help makes one point cloud object);
-//! the counts start at 10, 10 and 1; with ZPointCount above 1 a height is asked (a number
+//! OURS: the counts start at 10, 10 and 1; with ZPointCount above 1 a height is asked (a number
 //! or a point) and the layers span it; a count of 1 puts the points at the first corner
 //! along that direction; a direction with more than one point must have a size; more than
-//! [`MAX_POINTS`] points are refused; the wording. Every point of a run is one Undo step.
+//! [`MAX_POINTS`] points are refused; the wording. The cloud is one Undo step.
 use super::*;
 
 /// OURS: the largest grid made at once.
@@ -182,9 +183,11 @@ impl App {
         let size = [over(b, a, axes[0]), over(b, a, axes[1]), height];
         let pts = grid(a, axes, size, s.counts);
         let n = pts.len();
-        let geometry: Vec<Geometry> = pts.into_iter().map(Geometry::Point).collect();
-        match self.add_named("Point", geometry, vec![None; n]) {
-            Ok(_) => self.curve_tool_end(format!("PointGrid: {n} point(s) added"), true),
+        match self.add_named("PointCloud", vec![Geometry::Points(pts)], vec![None]) {
+            Ok(_) => self.curve_tool_end(
+                format!("PointGrid: added 1 point cloud of {n} points"),
+                true,
+            ),
             Err(e) => self.curve_tool_end(format!("PointGrid: {e}"), false),
         }
     }
@@ -195,16 +198,33 @@ mod tests {
     use super::*;
     use crate::app::tests::{app, typed};
 
+    /// The points of the document's point clouds; no separate point objects exist.
     fn points(a: &App) -> Vec<P3> {
+        assert!(
+            !a.scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| matches!(o.geometry, Geometry::Point(_))),
+            "PointGrid makes no separate point objects"
+        );
         a.scene
             .doc
             .objects
             .iter()
-            .filter_map(|o| match o.geometry {
-                Geometry::Point(p) => Some(p),
-                _ => None,
+            .flat_map(|o| match &o.geometry {
+                Geometry::Points(p) => p.clone(),
+                _ => Vec::new(),
             })
             .collect()
+    }
+    fn clouds(a: &App) -> usize {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| matches!(o.geometry, Geometry::Points(_)))
+            .count()
     }
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
@@ -230,7 +250,8 @@ mod tests {
         );
         let p = points(&a);
         assert_eq!(p.len(), 60, "{:?}", a.hud.cmd.transcript());
-        assert!(said(&a, "PointGrid: 60 point(s) added"));
+        assert_eq!(clouds(&a), 1, "one point cloud object");
+        assert!(said(&a, "PointGrid: added 1 point cloud of 60 points"));
         assert_eq!(undos(&a), n + 1);
         for (i, j, k) in [(0, 0, 0), (2, 3, 4), (1, 2, 3)] {
             let want = [f64::from(i), f64::from(j), f64::from(k)];

@@ -148,7 +148,7 @@ impl ExtrudeState {
         self.unified_active = on;
     }
 
-    /// Mark this session as `ExtrudeSrf` (its messages use its own name; no ToBoundary).
+    /// Mark this session as `ExtrudeSrf` (its messages use its own name).
     pub fn set_srf_active(&mut self, on: bool) {
         self.srf_active = on;
     }
@@ -266,12 +266,8 @@ impl ExtrudeState {
             }
             protocol.set_steps(steps);
         };
-        if self.srf_active && name == "ToBoundary" {
-            return Step::stay(Some(format!(
-                "{SRF_NAME}: ToBoundary is not implemented yet"
-            )));
-        }
         let message = match name {
+            _ if at < 1 && self.srf_active => "choose the surface first",
             _ if at < 1 => "choose the curve first",
             "Direction" if self.direction_index.is_some() => "choose the curve first",
             "Direction" if self.base_pending(protocol) => {
@@ -606,22 +602,40 @@ impl ExtrudeState {
     /// `ExtrudeSrf`'s exact request: the surfaces, the signed distance and, when a
     /// Direction was picked, its unit axis in `point` (`SURFACE_DIRECTION`); otherwise the
     /// host extrudes along the surface's plane normal or the CPlane Z, as before.
+    /// ToBoundary (#51): the last step answered the boundary object instead of a distance;
+    /// it goes in `boundary` with `SURFACE_TO_BOUNDARY` and distance 0.
     pub fn srf_payload(&self, protocol: &Protocol, cplane_z: [f64; 3]) -> Result<Payload, String> {
         use crate::surface_cmds as sc;
         let names = sc::names_at(protocol, 0);
         if names.is_empty() {
             return Err(format!("{SRF_NAME}: nothing selected -- nothing changed"));
         }
-        let (distance, direction) = self.signed_distance(protocol, cplane_z)?;
         let bit = |name: &str, bit: u32| match protocol.option_value(name) {
             Some(Value::Bool(true)) => bit,
             _ => 0,
         };
         let picked = self.direction_index.is_some();
-        let flags = bit("Solid", sc::SURFACE_SOLID)
+        let mut flags = bit("Solid", sc::SURFACE_SOLID)
             | bit("BothSides", sc::SURFACE_BOTH_SIDES)
             | bit("DeleteInput", sc::SURFACE_DELETE_INPUT)
             | if picked { sc::SURFACE_DIRECTION } else { 0 };
+        let mut boundary = None;
+        let (distance, direction) = if self.boundary {
+            // MATCH ExtrudeCrv's ToBoundary: one side only.
+            if flags & sc::SURFACE_BOTH_SIDES != 0 {
+                return Err(format!(
+                    "{SRF_NAME}: ToBoundary cannot be combined with BothSides"
+                ));
+            }
+            let last = protocol.active_steps().len() - 1;
+            let name = (sc::names_at(protocol, last).into_iter().next())
+                .ok_or_else(|| format!("{SRF_NAME}: no boundary surface selected"))?;
+            boundary = Some(name);
+            flags |= sc::SURFACE_TO_BOUNDARY;
+            (0.0, self.axis(protocol, cplane_z)?)
+        } else {
+            self.signed_distance(protocol, cplane_z)?
+        };
         Ok(Payload::Surface(Box::new(sc::SurfaceRequest {
             command: crate::engine::CommandId::ExtrudeSrf,
             names,
@@ -633,7 +647,7 @@ impl ExtrudeState {
             flags,
             faces: Vec::new(),
             picks: Vec::new(),
-            boundary: None,
+            boundary,
             cplane_z,
         })))
     }

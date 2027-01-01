@@ -131,6 +131,7 @@ edit -Layer;L2 >> Purge
 edit -Layer;L2 >> +Point1;ChangeLayer;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
 edit +Point1;SetLinetype;ByParent
+edit +Line1;SetLinetype;Dash1 >> +Line1;ExtractLineTypeSegments
 edit -Layer;L2 >> +Point1;CopyToLayer;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;OneLayerOff
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2
@@ -138,6 +139,7 @@ edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
 edit CPlane;1,1,0
 edit NamedCPlane;SaveAs;Base
+edit ImportAnnotationStyles;$DIR/styles.3dm
 edit LayerStateManager;Save;One
 edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
 edit +Point1;NamedSelections;Save;One
@@ -175,6 +177,7 @@ edit +Circle1;AreaCentroid
 edit +Line1 Line2;Intersect
 edit +Circle1;Hatch;
 edit +Circle1;Hatch; >> +*;HatchScale;2
+edit +Circle1;Hatch; >> +*;HatchBase;1,1,0
 edit Text;1,1,0;abc >> +*;ScaleTextHeight;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc
@@ -188,6 +191,7 @@ edit DimRadius;@-5.5,-3,0;-4,-2,0
 edit DimDiameter;@-5.5,-3,0;-4,-2,0
 edit +Circle1;DimArea;-7,-3,0
 edit +Circle1;DimCurveLength;-7,-3,0;-8,-8,0;
+exact +Box1;DimVolume;Type=Text;-7,-3,0
 edit +MeshBox1;RebuildMeshNormals
 edit +MeshBox1;RebuildMesh
 view +MeshBox1;RemovePerFaceColors
@@ -236,6 +240,9 @@ view SelOpenMesh
 view SelClosedMesh
 view +Circle1;SelBoundary
 view SelPtCloud
+view SelU
+view SelV
+view SelUV
 view SelLine
 view SelPolyline
 view SelPlanarCrv
@@ -251,6 +258,8 @@ view SetCurrentAnnotationStyle;Default
 view SelDimLinear
 view SelDimAngular
 view SelDimRadial
+view SelDimOrdinate
+view SelDimCentermark
 view SelSelfIntersectingCrv
 view SelCircle
 view SelArc
@@ -262,7 +271,15 @@ view SelSingleSpan
 view SelDegree;3
 view SelLinetype;Continuous
 view Import $DIR/two.obj >> +*;SelNakedMeshEdgePt
+view Import $DIR/two.obj >> +*;SelMeshEdges
+view Import $DIR/two.obj >> SelEdgeLoop;
 view Import $DIR/two.obj >> SelConnectedMeshFaces;@0.5,0.5,0
+view Import $DIR/two.obj >> +*;SelMeshFacesByArea;MaximumArea=0.6;
+view Import $DIR/two.obj >> +*;SelMeshFacesByAspectRatio;AspectRatio=1.5;
+view +MeshBox1;SelMeshFacesByDraftAngle;;0,0,0;0,0,1
+view Import $DIR/two.obj >> +*;SelMeshFacesByEdgeLength;EdgeLength=1.2;Mode=Longer;
+view Import $DIR/two.obj >> SelMeshPart;@0.5,0.5,0
+view +Curve1;PointsOn >> SelControlPointRegion;#Curve1;-9,0,0;-6,-1,0
 view SelControls
 view SelDim
 view SelDot
@@ -319,6 +336,7 @@ view ShowEdgesOff
 view ShowOsnap
 view NoEcho
 view +Line1;DimRecenterText
+view +Line1;TextMask
 view DollyZoom Lens=100
 view +Sheet1;ZoomNaked
 view +Sheet1;ZoomNonManifold
@@ -338,6 +356,10 @@ view GetDocumentUserText;
 view HidePt
 view ShowPt
 view InvertPt
+view AddNextU
+view AddNextV
+view AddPrevU
+view AddPrevV
 view Weight
 view CheckForUpdates
 view Options
@@ -429,6 +451,7 @@ edit Spotlight;0,0,0;3;0,0,4 >> +*;SetSpotlightToView
 exact ExtractSrf;@0,-2,3;
 exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1
+edit +Point1 Point2 Point3;PointCloudContour;0,0,0;0,0,1;1
 exact SplitFace;@0,-2,3;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> Untrim;@8,-6.5,0
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
@@ -450,6 +473,8 @@ exact FilletEdge;@0.5,-3,3;;
 exact ChamferEdge;@0.5,-3,3;;
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> FilletSrf;Radius=1;7,-7,0;5,-7,2
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf;Line;7,-9,0;7,-4,0 >> FilletSrfToRail;#*;@8,-5,0;@5,-7,2
+exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf >> ExtrudeSrfToBoundary;#*;@7,-6,3
+exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf >> ExtrudeSrf;#*;ToBoundary;@7,-6,3
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-9,1;6,-4,1 >> FilletSrfCrv;Radius=1.5;@7.9,-6.3,0;#*
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> ChamferSrf;Distances=1;7,-7,0;5,-7,2
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> VariableFilletSrf;Radii=1,1.5;7,-8,0;5,-8,2;
@@ -508,6 +533,7 @@ edit MeshCylinder;0,0,0;3,0,0;5
 edit MeshCone;0,0,0;3;5
 edit Polyline;0,0,0;2,2,0;2,0,0;0,2,0; >> +*;IntersectSelf
 edit +Line1;IntersectTwoSets;+Line2;
+edit Line;20,0,0;24,0,0;Line;20,2,0;24,2,0 >> +Line3 Line4;CSec;22,-1,0;22,3,0;
 edit +Line1;MatchProperties;@-5,-7,0
 edit Text;Height=3;6,8,0;src;Esc;+*;SetObjectName;Src;Text;Height=1.5;6,10,0;dst;Esc >> +*;MatchAnnotation;#Src
 edit OrientOnCrv;#Point1;3,3,0;#Line1;-7,-9,0
@@ -552,6 +578,7 @@ edit RevCloud;0,0,0;4,0,0;4,4,0;0,4,0;
 view Revert
 edit Line;-9,-8,1;-5,-8,1 >> DevLoft;#Line1;#*;
 edit Ribbon;#Line1;Distance=1;-7,-8,0
+edit RibbonOffset;#Circle1;Distance=1;-3,-3,0
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.5,-1.5,3;90
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3;;0.5,-2,3;2;
 view SetActiveViewport Top
@@ -559,19 +586,22 @@ view NextViewport
 view SetMaximizedViewport Right
 exact SplitFace;@0,-2,3;0.5,-1.5,3
 view 4View >> SwapView;Top
-view OneView
+view OneView;
 edit +MeshBox1;ExtractMeshEdges
 view +MeshBox1;ExtractNonManifoldMeshEdges
 view Isometric SE
 edit Curve;40,0,0;40,6,0;46,6,0;46,0,0;;InsertKnot;#*;43,4.5,0;43,4.5,0; >> +*;RemoveMultiKnot
 view RotateCamera;Left;
 view SynchronizeCPlanes;Esc
+edit +Point1;Maelstrom;0,0,0;40;80;90
 edit +Curve1;Taper;-9,0,0;-3,0,0;2;1
 view Workspace List
 edit +Curve1 Point1;ApplyCrv;#Sheet1
+edit Line;0.5,10.5,1;1.5,11.5,2 >> +*;FitCurveToSurface;#Sheet1
 edit +Point1;ArraySrf;0,0,0;;#Sheet1;2;2
 edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
 edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;
+edit ContinueInterpCrv;#Curve1;-9,5,0;-8,6,0;
 edit Polyline;40,0,0;41,0,0;42,0,0; >> MoveCrv;#*;41.4,0,0;41.4,2,0
 edit Match;#Curve1;#Arc1
 edit OrientCrvToEdge;#Curve1;@1.5,10.05,0;1,10,0;2,10,0;
@@ -581,6 +611,8 @@ view +Line1;LayerBook;Next;
 view LockViewport
 view FlatShade
 view ShadeSelected
+view GradientView
+view GradientView Top=10,20,30 Bottom=#ffffff
 view DragMode World
 view +Line1;RefreshShade
 view OrientCameraToSrf;
@@ -599,6 +631,7 @@ view NamedView;List
 view OrthoAngle;45
 view SetPlanar;On
 view CullControlPolygon;Toggle
+view SoftTransform;Enable=Yes;
 view MoveUVN
 edit +Circle1 Arc1;OffsetMultiple;0.5;-7,-3,0;-7,5,0
 edit +Curve1;Stretch;-9,0,0;-3,0,0;-1,0,0
@@ -625,6 +658,8 @@ edit =Top;MeshPlane;29,1,0;33,3,0;Line;30.3,0,7;31.2,4,7 >> +MeshPlane1;MeshSpli
 edit =Top;MeshPlane;29,1,0;33,3,0;Line;30.3,0,7;31.2,4,7 >> +MeshPlane1;MeshTrim;+Line3;;29.5,2,0
 view EditText;Esc
 exact +Box1;Section;-2,-1.5,0;5,-1.5,0;
+edit DimAligned;0,0,0;3,1,0;1,2,0 >> +*;TextMask;Background
+edit Text;1,1,0;abc >> +*;TextMask Mask=Solid Color=200,10,30 Margin=0.5
 edit +Circle1;BringToFront
 edit +Circle1;SendToBack
 edit +Line1;BringForward
@@ -638,6 +673,11 @@ edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByEdgeLength;EdgeLength=0.5;
 edit Import $DIR/sliver.obj >> +*;CollapseMeshFacesByAspectRatio;
 edit +MeshBox1;Unweld;
 edit Import $DIR/pair.obj >> UnweldEdge;@0.5,0.5,0;
+edit Import $DIR/pair.obj >> UnweldVertex;@0,0,0;
 edit Import $DIR/seam.obj >> WeldEdge;@0.5,0.5,0;
 edit +MeshBox1;OffsetMesh;0.5;
 edit +MeshBox1;OffsetMesh;Solid=Yes;BothSides=Yes;DeleteInput=Yes;
+edit Import $DIR/twice.obj >> +*;RepairMesh;
+edit Import $DIR/flat.obj >> +*;RepairMesh;Yes
+view Import $DIR/twice.obj >> +*;RepairMesh;No
+view +MeshBox1;RepairMesh

@@ -380,6 +380,9 @@ pub struct Attributes {
     /// (Id::NIL: every viewport not named by another entry) and a display mode id. An
     /// entry with the mode id [`HIDDEN_IN_DETAIL`] hides the object in a layout's detail.
     pub display_modes: Vec<(Id, Id)>,
+    /// ON_3dmObjectAttributes::ClippingPlaneLabelStyle (ON::SectionLabelStyle: 0 none,
+    /// 1 dot, 2 text): how a clipping plane shows its name in viewports.
+    pub clip_label: u8,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -534,12 +537,27 @@ pub struct PurgeReport {
     pub linetypes: Vec<Id>,
 }
 
-/// A linetype: its pattern as (length in mm, line or space) segments.
+/// A linetype: its pattern as (length, line or space) segments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Linetype {
     pub id: Id,
     pub name: String,
     pub segments: Vec<(f64, bool)>,
+    /// openNURBS `ON_Linetype::AlwaysModelDistances`: the lengths are model units; when
+    /// false (the default, and every file written before it existed) they are millimetres.
+    pub model_distances: bool,
+}
+
+impl Linetype {
+    /// The unit system its pattern lengths are in (ON::LengthUnitSystem): millimetres, or
+    /// the model's `model_units` when [`Self::model_distances`].
+    pub fn pattern_units(&self, model_units: u32) -> u32 {
+        if self.model_distances {
+            model_units
+        } else {
+            UNITS_MILLIMETERS
+        }
+    }
 }
 
 /// A dimension style (the settings host_document edits; every other setting is kept).
@@ -549,6 +567,9 @@ pub struct DimStyle {
     pub name: String,
     pub text_height: f64,
     pub arrow_size: f64,
+    /// All settings of a style taken from another file (`import_dim_styles`), as the
+    /// archive a save writes; the two sizes above win over it. None: the opened file's own.
+    pub(crate) archive: Option<Arc<[u8]>>,
 }
 
 /// A hatch pattern of the file (read-only).
@@ -796,6 +817,8 @@ pub struct Document {
     pub(crate) linetypes: Vec<Linetype>,
     pub(crate) base_linetypes: HashMap<Id, Linetype>,
     pub(crate) layer_linetypes: HashMap<Id, Id>,
+    /// The model space linetype scale (ON_3dmSettings::m_linetype_display_scale), as read.
+    linetype_scale: f64,
     pub(crate) dim_styles: Vec<DimStyle>,
     pub(crate) current_dim_style: Id,
     hatch_patterns: Vec<HatchPattern>,
@@ -988,6 +1011,7 @@ impl Document {
             linetypes: export.linetypes.clone(),
             base_linetypes: export.linetypes.iter().map(|l| (l.id, l.clone())).collect(),
             layer_linetypes: export.layer_linetypes.clone(),
+            linetype_scale: export.linetype_scale,
             dim_styles: export.dim_styles.clone(),
             current_dim_style: export.current_dim_style,
             hatch_patterns: export.hatch_patterns.clone(),
@@ -1218,7 +1242,7 @@ impl Document {
         self.layer_materials = t.layer_materials.clone();
         self.linetypes = t.linetypes.clone();
         self.layer_linetypes = t.layer_linetypes.clone();
-        self.dim_styles = t.dim_styles.clone();
+        self.set_dim_styles(&t.dim_styles);
         self.current_dim_style = t.current_dim_style;
         self.blocks = t.blocks.clone();
         self.current_layer = t.current_layer;
@@ -1251,6 +1275,22 @@ impl Document {
     }
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
+    }
+    /// A layer's index in the layer table (what openNURBS layer lists hold). DERIVED: the
+    /// document keeps the table's order, so the position is the index.
+    pub fn layer_index(&self, id: Id) -> Option<i32> {
+        self.layers
+            .iter()
+            .position(|l| l.id == id)
+            .map(|k| k as i32)
+    }
+    /// Whether clipping plane `c` clips object `id` (its Objects Clipped lists).
+    pub fn clip_applies(&self, c: &display::ClippingPlane, id: Id) -> bool {
+        let layer = self
+            .object(id)
+            .and_then(|o| self.layer_index(o.attributes.layer))
+            .unwrap_or(-1);
+        c.participation.clips(id, layer)
     }
     /// The opened file's current layer (Id::NIL when it names none).
     pub fn current_layer(&self) -> Id {
@@ -1474,6 +1514,7 @@ impl Document {
                 linetype_scale: 1.0,
                 draw_order: 0,
                 display_modes: Vec::new(),
+                clip_label: 0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {
@@ -1548,6 +1589,27 @@ impl Document {
                 .unwrap_or(Id::NIL),
         };
         Ok(self.linetypes.iter().find(|l| l.id == lt && lt != Id::NIL))
+    }
+    /// The model space linetype scale (ON_3dmSettings::m_linetype_display_scale; 1 in a
+    /// new document).
+    pub fn linetype_scale(&self) -> f64 {
+        self.linetype_scale
+    }
+    /// Model units per unit of `lt`'s pattern lengths ([`Linetype::pattern_units`] to the
+    /// model's unit system; a custom unit through its stored scale). Refused for a model
+    /// without units, or a custom unit with no stored scale.
+    pub fn linetype_to_model(&self, lt: &Linetype) -> Result<f64> {
+        let from = lt.pattern_units(self.units);
+        if from == self.units {
+            return Ok(1.0);
+        }
+        if self.units == CUSTOM_UNITS {
+            let metres = self.custom_unit_scale()?.ok_or_else(|| {
+                Error::new("refused: the custom unit has no stored scale to convert linetypes")
+            })?;
+            return Ok(Self::unit_scale(from, UNITS_METERS)? / metres);
+        }
+        Self::unit_scale(from, self.units)
     }
     pub fn dim_styles(&self) -> &[DimStyle] {
         &self.dim_styles
@@ -3639,10 +3701,35 @@ pub mod testing {
             )
         })
     }
+    /// ImportAnnotationStyles' fixture: styles Mech, Shop, Default, Blocks (a block for its
+    /// arrow) and a child of Mech, in inches or millimetres.
+    pub fn write_styles_fixture(path: &Path, inches: bool) -> Result<()> {
+        ffi::write_styles_fixture(path, inches)
+    }
+    /// Dimension style `name` of a `.3dm` in words, with settings the document does not model.
+    pub fn dim_style_in_words(path: &Path, name: &str) -> Result<String> {
+        let words = ffi::dim_style_in_words(path, name)?;
+        Ok(String::from_utf8_lossy(&words).into_owned())
+    }
     /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
+    }
+    /// Write a `.3dm` in `units` holding one 10 long line on the X axis whose object
+    /// linetype "Dash1" is 1 line, 1 space (AlwaysModelDistances `model_distances`), with
+    /// model space linetype scale `scale`.
+    pub fn write_linetype_fixture(
+        path: &Path,
+        units: u32,
+        model_distances: bool,
+        scale: f64,
+    ) -> Result<()> {
+        ffi::write_linetype_fixture(path, units, model_distances, scale)
+    }
+    /// Write a `.3dm` holding one centermark (ON_Centermark) and one line (#1937).
+    pub fn write_centermark_fixture(path: &Path) -> Result<()> {
+        ffi::write_centermark_fixture(path)
     }
     /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
     /// them: the necessary work of a save, for timing (#1263).
@@ -3884,6 +3971,7 @@ mod settings_unit_tests {
             linetypes: Vec::new(),
             base_linetypes: HashMap::new(),
             layer_linetypes: HashMap::new(),
+            linetype_scale: 1.0,
             dim_styles: Vec::new(),
             current_dim_style: Id::NIL,
             hatch_patterns: Vec::new(),

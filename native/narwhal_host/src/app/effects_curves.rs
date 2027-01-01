@@ -67,7 +67,7 @@ impl Made {
     }
 }
 
-fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
+pub(super) fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
     let shown = Geometry::Curve(c.clone());
     let archive = crate::authority::encode(&shown)?;
     Ok(Made { shown, archive })
@@ -1828,42 +1828,61 @@ impl App {
         id: hd::Id,
         pieces: Vec<NurbsCurve>,
     ) -> Result<Vec<String>, String> {
-        let extra: Vec<String> = (1..pieces.len())
-            .map(|_| self.history.next_name("Curve"))
+        self.replace_curves_with_pieces(label, vec![(id, pieces)], true)
+    }
+
+    /// [`App::replace_curve_with_pieces`] for several curves in ONE record (SplitKink):
+    /// every piece keeps its curve's attributes (layer, colour, user text, groups), and
+    /// its name too unless `rename` gives the further pieces new names.
+    pub(super) fn replace_curves_with_pieces(
+        &mut self,
+        label: &str,
+        split: Vec<(hd::Id, Vec<NurbsCurve>)>,
+        rename: bool,
+    ) -> Result<Vec<String>, String> {
+        let extra: Vec<Vec<String>> = split
+            .iter()
+            .map(|(_, p)| {
+                (1..if rename { p.len() } else { 1 })
+                    .map(|_| self.history.next_name("Curve"))
+                    .collect()
+            })
             .collect();
         let a = self
             .history
             .authority
             .as_mut()
             .ok_or("no document: edits need the native document")?;
-        let old = a
-            .doc
-            .object(id)
-            .ok_or_else(|| format!("{label}: the curve vanished"))?
-            .clone();
         let mut objects = Vec::new();
-        for (k, piece) in pieces.iter().enumerate() {
-            let mut o = a
+        for ((id, pieces), extra) in split.iter().zip(&extra) {
+            let old = a
                 .doc
-                .new_object(nurbs(piece)?.archive, old.attributes.layer)
-                .map_err(|e| e.message().to_string())?;
-            o.attributes = old.attributes.clone();
-            if k == 0 {
-                o.id = old.id;
-            } else {
-                o.attributes.name = extra[k - 1].clone();
+                .object(*id)
+                .ok_or_else(|| format!("{label}: the curve vanished"))?
+                .clone();
+            for (k, piece) in pieces.iter().enumerate() {
+                let mut o = a
+                    .doc
+                    .new_object(nurbs(piece)?.archive, old.attributes.layer)
+                    .map_err(|e| e.message().to_string())?;
+                o.attributes = old.attributes.clone();
+                if k == 0 {
+                    o.id = old.id;
+                } else if rename {
+                    o.attributes.name = extra[k - 1].clone();
+                }
+                objects.push((k == 0, o));
             }
-            objects.push(o);
         }
-        let ids: Vec<hd::Id> = objects.iter().map(|o| o.id).collect();
+        let ids: Vec<hd::Id> = objects.iter().map(|(_, o)| o.id).collect();
         let mut tx = a.doc.begin(label);
         let done = (|| {
-            let mut objects = objects.into_iter();
-            if let Some(first) = objects.next() {
-                tx.replace_object(first)?;
-            }
-            for o in objects {
-                tx.add_object(o)?;
+            for (first, o) in objects {
+                if first {
+                    tx.replace_object(o)?;
+                } else {
+                    tx.add_object(o)?;
+                }
             }
             Ok::<_, hd::Error>(())
         })();

@@ -262,3 +262,51 @@ fn bad_answers_and_other_objects_are_refused() {
     assert!(said(&a, "is not a mesh; not changed"));
     assert_eq!(undos(&a), steps);
 }
+
+/// UnweldVertex (#1914): the picked corner (4,4) that both strip quads share becomes
+/// two vertices, one per face, in ONE Undo step on the same object; the other shared
+/// corner (4,0) stays welded. A Ctrl+Shift picked vertex runs at once; a vertex only one
+/// face uses changes nothing.
+#[test]
+fn unweld_vertex_splits_only_the_picked_vertex() {
+    let mut a = app();
+    let id = add(&mut a, &STRIP, &STRIP_FACES);
+    a.scene.selected.clear();
+    let (before, steps) = (stored(&a, id), undos(&a));
+    typed(&mut a, "UnweldVertex\n");
+    assert_eq!(
+        a.prompt(),
+        "Select mesh vertices to unweld. Press Enter when done ( ModifyNormals=Yes ):"
+    );
+    typed(&mut a, "ModifyNormals=No\n");
+    assert!(a.prompt().contains("ModifyNormals=No"), "{}", a.prompt());
+    click_at(&mut a, [4.0, 4.0, 0.0]);
+    assert!(said(&a, "1 vertex picked"));
+    typed(&mut a, "\n");
+    let (v, f) = stored(&a, id);
+    assert_eq!((v.len(), f.len()), (7, 2), "{f:?}");
+    for (old, new) in STRIP_FACES.iter().zip(&f) {
+        assert_eq!(old.map(|k| STRIP[k as usize]), new.map(|k| v[k as usize]));
+    }
+    assert_ne!(f[0][2], f[1][3], "the picked corner is no longer shared");
+    assert_eq!(f[0][1], f[1][0], "the other corner stays shared");
+    one_step(&mut a, id, before.clone(), steps);
+    a.sel_parts = vec![(
+        u128::from_le_bytes(id.0),
+        narwhal_host_select::PartKind::Vertex,
+        1,
+    )];
+    typed(&mut a, "UnweldVertex\n");
+    let (v, f) = stored(&a, id);
+    assert_eq!(v.len(), 7);
+    assert_ne!(f[0][1], f[1][0], "the preselected vertex split at once");
+    typed(&mut a, "Undo\n");
+    a.sel_parts = vec![(
+        u128::from_le_bytes(id.0),
+        narwhal_host_select::PartKind::Vertex,
+        0,
+    )];
+    typed(&mut a, "UnweldVertex\n");
+    assert!(said(&a, "no picked vertex of"));
+    assert_eq!(stored(&a, id), before);
+}

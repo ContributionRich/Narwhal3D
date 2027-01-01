@@ -121,15 +121,17 @@ fn skipped_line(n: usize) -> String {
 impl App {
     pub(super) fn split_kinks(&mut self, ids: &[hd::Id], angle: f64) -> Changed {
         const NAME: &str = "SplitKink";
-        let (mut skipped, mut remove, mut made) = (0, Vec::new(), Vec::new());
+        let (mut skipped, mut remove, mut made, mut split) =
+            (0, Vec::new(), Vec::new(), Vec::new());
         for &id in ids {
             let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
                 skipped += 1;
                 continue;
             };
             if let Some(pieces) = split_at_kinks(&c, angle) {
-                remove.push(self.display_name(id).expect("listed"));
-                made.extend(pieces.into_iter().map(Geometry::Curve));
+                remove.push(id);
+                made.push(pieces.len());
+                split.push((id, pieces));
             }
         }
         let mut lines = Vec::new();
@@ -140,14 +142,11 @@ impl App {
             lines.push(format!("{NAME}: no kink found; nothing changed"));
             return self.curve_tool_end(lines.join("\n"), false);
         }
-        let (n, m) = (remove.len(), made.len());
-        let done = self.history.replace(
-            &mut self.scene.doc,
-            &remove,
-            made,
-            crate::edit::DEFAULT_COLOR,
-        );
-        self.scene.rebuild();
+        let (n, m) = (remove.len(), made.iter().sum::<usize>());
+        // Every piece keeps its curve's attributes (layer, colour, name, user text), as
+        // the reference application's split pieces do (OURS: the first piece keeps the
+        // curve's id).
+        let done = self.replace_curves_with_pieces(NAME, split, false);
         match done {
             Ok(names) => {
                 lines.push(format!("{NAME}: split {n} curve(s) into {m} curves"));
@@ -268,6 +267,55 @@ mod tests {
         assert_eq!(undo_count(&a), steps + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(curves(&a), before);
+    }
+
+    /// Every piece keeps the split curve's layer, colour, name and user text (a piece on
+    /// the current layer with default attributes was the defect).
+    #[test]
+    fn split_kink_pieces_keep_the_curves_attributes() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\n4,3,5\n\n");
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let au = a.history.authority.as_mut().unwrap();
+        let mut l = au.doc.layers()[0].clone();
+        l.name = "Kinked".into();
+        l.id = hd::Id::new_random();
+        au.step("t", |t| {
+            let layer = t.add_layer(l)?;
+            t.set_object_layer(id, layer)?;
+            t.set_object_color(id, 1, [12, 34, 56, 255])?;
+            t.set_object_name(id, "Rail")?;
+            t.set_object_user_text(id, "part", Some("A7"))
+        })
+        .unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        let want = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .attributes
+            .clone();
+        let steps = undo_count(&a);
+        a.scene.selected = vec![0];
+        typed(&mut a, "SplitKink\n");
+        assert_eq!(curves(&a).len(), 3, "{}", said(&a));
+        assert_eq!(undo_count(&a), steps + 1);
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(d.objects().count(), 3);
+        for o in d.objects() {
+            assert_eq!(o.attributes.layer, want.layer);
+            assert_eq!(o.attributes.name, "Rail");
+            assert_eq!(o.attributes.color_source, 1);
+            assert_eq!(o.attributes.color, want.color);
+            assert_eq!(o.attributes.user_strings, want.user_strings);
+        }
     }
 
     /// A smooth curve is unchanged and no Undo step is recorded; a corner below the

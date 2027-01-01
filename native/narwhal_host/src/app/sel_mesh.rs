@@ -8,6 +8,9 @@
 //! * SelNakedMeshEdgePt: the vertices of the edges one face uses that have no coincident
 //!   twin (an unwelded seam is not naked).
 //!
+//! * SelMeshFacesByArea / AspectRatio / DraftAngle / EdgeLength (#1920-#1922): the faces
+//!   ExtractMeshFacesBy* would take (`mesh_extract_cmds`), sub-selected instead.
+//!
 //! OURS: the picks replace earlier sub-object picks, and the meshes themselves are
 //! deselected so that commands act on the parts.
 use super::*;
@@ -17,7 +20,7 @@ use narwhal_pure_core::mesh_extract;
 
 impl App {
     /// Makes `parts` the sub-object selection; the objects holding them are deselected.
-    fn set_mesh_parts(&mut self, parts: Vec<(u128, PartKind, u32)>) {
+    pub(in crate::app) fn set_mesh_parts(&mut self, parts: Vec<(u128, PartKind, u32)>) {
         let owners: std::collections::HashSet<[u8; 16]> =
             parts.iter().map(|p| p.0.to_le_bytes()).collect();
         let objects = &self.scene.doc.objects;
@@ -61,6 +64,27 @@ impl App {
         self.curve_tool_end(message, false)
     }
 
+    /// SelMeshFacesBy*: `picked` faces of each mesh become the sub-object selection.
+    pub(in crate::app) fn select_filtered_faces(
+        &mut self,
+        name: &str,
+        picked: &[(hd::Id, Vec<usize>)],
+        mut notes: Vec<String>,
+    ) -> Changed {
+        let parts: Vec<_> = picked
+            .iter()
+            .flat_map(|(id, take)| {
+                let owner = u128::from_le_bytes(id.0);
+                take.iter().map(move |&k| (owner, PartKind::Face, k as u32))
+            })
+            .collect();
+        let n = parts.len();
+        self.set_mesh_parts(parts);
+        let what = if n == 1 { "face" } else { "faces" };
+        notes.insert(0, format!("{name}: {n} mesh {what} selected"));
+        self.curve_tool_end(notes.join("\n"), false)
+    }
+
     pub(in crate::app) fn sel_connected_mesh_faces(&mut self, id: hd::Id, face: usize) -> Changed {
         let angle = self.mesh_session().connected.angle();
         let Some((_, v, f)) = self.pickable_meshes().into_iter().find(|m| m.0 == id) else {
@@ -85,3 +109,26 @@ impl App {
 #[cfg(test)]
 #[path = "sel_mesh_tests.rs"]
 mod tests;
+
+impl App {
+    /// SelMeshPart (#1931): the faces reached from the picked one across WELDED edges
+    /// (pure_core `mesh_edit::welded_part`, ExtractMeshPart's rule), up to naked and unwelded
+    /// edges. MEASURED (help: select mesh faces commands): "selects all mesh faces radiating
+    /// out from the selected face to naked or unwelded edges in the parent mesh object".
+    /// OURS: an edge that three or more faces share is crossed (the help lists no stop there).
+    pub(in crate::app) fn sel_mesh_part(&mut self, id: hd::Id, face: usize) -> Changed {
+        let Some((_, _, f)) = self.pickable_meshes().into_iter().find(|m| m.0 == id) else {
+            return quiet();
+        };
+        let take = mesh_edit::welded_part(&f, face, false);
+        let n = take.len();
+        let owner = u128::from_le_bytes(id.0);
+        self.set_mesh_parts(
+            take.into_iter()
+                .map(|k| (owner, PartKind::Face, k as u32))
+                .collect(),
+        );
+        let what = if n == 1 { "face" } else { "faces" };
+        self.curve_tool_end(format!("SelMeshPart: {n} mesh {what} selected"), false)
+    }
+}

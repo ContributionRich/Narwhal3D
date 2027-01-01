@@ -51,17 +51,25 @@ mod extend_srf;
 mod extract;
 mod file_dialogs;
 mod file_entry;
+mod fit_crv_to_srf;
 mod gizmo_input;
+mod gradient_view;
 mod grips;
 mod gumball_follow;
 mod gumball_menu;
 mod gumball_object_frame;
 mod hatch_regions;
+mod import_styles;
 mod input;
 mod object_display_mode;
+// SelControlPointRegion (#1935).
 mod one_view;
 mod paraboloid;
 mod planar_bool;
+mod sel_cp_region;
+mod sel_uv;
+mod soft_transform;
+mod text_mask;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
 mod boolean_bg;
@@ -172,6 +180,7 @@ mod srf_blend;
 mod srf_edges;
 mod srf_extrusions;
 mod srf_fillet;
+mod srf_to_boundary;
 mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
@@ -208,12 +217,14 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 mod make2d;
+// PointCloudContour (#1930).
 #[cfg(test)]
 mod menu_reach_tests;
 #[cfg(test)]
 mod open_display_tests;
 #[cfg(test)]
 mod open_save_tests;
+mod pc_contour;
 #[cfg(test)]
 mod pick_latency;
 #[cfg(test)]
@@ -341,6 +352,8 @@ pub struct App {
     prop_prompt: Option<&'static str>,
     /// SetObjectDisplayMode's Viewport option while it asks for the mode: All, not Active.
     object_mode_all: bool,
+    /// TextMask's options while it asks for them.
+    text_mask: text_mask::Ask,
     /// SetObjectName's AppendCounter option (MEASURED default No).
     name_counter: bool,
     /// Hatch's options while it asks them (with `prop_prompt` "Hatch").
@@ -417,7 +430,7 @@ pub struct App {
     /// ShowEdges' persistent edge display.
     show_edges: show_edges::ShowEdges,
     /// What the wire styles were last resolved from (`display_toggles`).
-    wire_styles_key: Option<(u64, u64, bool, bool, u64)>,
+    wire_styles_key: Option<(u64, u64, bool, bool, u64, bool)>,
     /// DraftAngleAnalysis' objects and options.
     draft_angle: draft_angle::DraftAngle,
     /// ShowOsnap hid the Osnap panel (#1797).
@@ -581,10 +594,14 @@ pub struct App {
     pub hidden_points: Vec<([u8; 16], usize, usize)>,
     /// CullControlPolygon (#1538): the points on the far side of surfaces are hidden.
     cull: cull_points::Cull,
+    /// SoftTransform (#1874): moved points take their neighbours along.
+    soft: soft_transform::Soft,
     /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
     auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
     /// A running direct grip drag (`grips`).
     grip_drag: Option<grips::GripDrag>,
+    /// A clipping plane's depth point being dragged.
+    clip_depth_drag: Option<cliplight::ClipDepthDrag>,
     /// A Gumball relocation armed by a double-click (`gumball_follow`).
     gum_follow: Option<gumball_follow::GumFollow>,
     /// The last plain click on a Gumball handle (double-click detection).
@@ -1214,11 +1231,32 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 /// See [`App::thumbnail`].
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
+/// The typed line with the `_` English-name markers dropped from its command word,
+/// keeping a leading `'` (nested) and `-` (scripted): `_-Make2D` and `-_Make2D` are
+/// `-Make2D`, `'_Zoom` is `'Zoom`. The rest of the line is unchanged.
+fn normalize_command_prefix(line: &str) -> String {
+    let body = line.trim_start();
+    let word_len = body.find(char::is_whitespace).unwrap_or(body.len());
+    let (word, rest) = body.split_at(word_len);
+    let quote = word.starts_with('\'');
+    let word = word.trim_start_matches('\'');
+    let marks = word.len() - word.trim_start_matches(['_', '-']).len();
+    let (prefix, name) = word.split_at(marks);
+    if !prefix.contains('_') || name.is_empty() {
+        return line.to_string();
+    }
+    let dash = if prefix.contains('-') { "-" } else { "" };
+    let quote = if quote { "'" } else { "" };
+    format!("{quote}{dash}{name}{rest}")
+}
+
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
 pub const HOST_RUN_COMMANDS: &[&str] = &[
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "ApplyCrv",
+    // FitCurveToSurface (#1887): `step_cmds`, `fit_crv_to_srf`.
+    "FitCurveToSurface",
     // Draw order (#1660-#1664): `draw_order`.
     "BringToFront",
     "SendToBack",
@@ -1232,6 +1270,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelDimLinear",
     "SelDimAngular",
     "SelDimRadial",
+    // SelDimOrdinate, SelDimCentermark (#1936, #1937): `selcmds`.
+    "SelDimOrdinate",
+    "SelDimCentermark",
     "SelSelfIntersectingCrv",
     // SelCircle, SelArc, SelNonPlanarCrv (#1834, #1835, #1851): `selcmds`.
     "SelCircle",
@@ -1251,7 +1292,17 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LinetypeDisplay",
     "PrintDisplay",
     "SelNakedMeshEdgePt",
+    "SelMeshEdges",
+    "SelEdgeLoop",
     "SelConnectedMeshFaces",
+    // SelMeshFacesBy* (#1920-#1922): `mesh_extract_cmds`, `sel_mesh`.
+    "SelMeshFacesByArea",
+    "SelMeshFacesByAspectRatio",
+    "SelMeshFacesByDraftAngle",
+    "SelMeshFacesByEdgeLength",
+    // SelMeshPart, SelControlPointRegion (#1931, #1935).
+    "SelMeshPart",
+    "SelControlPointRegion",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "Crv2View",
     "Match",
@@ -1260,9 +1311,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
+    "ContinueInterpCrv",
     "MoveCrv",
     "ExtractSrf",
     "Contour",
+    // PointCloudContour (#1930): `pc_contour`.
+    "PointCloudContour",
     "Section",
     "MergeEdge",
     "JoinEdge",
@@ -1341,6 +1395,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "FilletSrfToRail",
     // FilletSrfCrv (#1695): `step_cmds`, `fillet_srf_crv`.
     "FilletSrfCrv",
+    // ExtrudeSrfToBoundary (#1842): `step_cmds`, `srf_to_boundary`.
+    "ExtrudeSrfToBoundary",
     "ChamferSrf",
     // VariableFilletSrf / VariableChamferSrf / VariableOffsetSrf (#1716-#1718): `var_srf`.
     "VariableFilletSrf",
@@ -1355,6 +1411,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ShowOsnap",
     "NoEcho",
     "DimRecenterText",
+    // TextMask (#1839): `text_mask`.
+    "TextMask",
     "DollyZoom",
     "ZoomNaked",
     "ZoomNonManifold",
@@ -1381,11 +1439,14 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DimAngle",
     "DimCurveLength",
     "DimArea",
+    "DimVolume",
     "DimRotated",
     "DimOrdinate",
     "Paraboloid",
     "Boolean2Objects",
+    "HatchBase",
     "Hatch",
+    "ImportAnnotationStyles",
     "LayerStateManager",
     "NamedSelections",
     "Workspace",
@@ -1453,7 +1514,16 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "HidePt",
     "ShowPt",
     "InvertPt",
+    // SelU / SelV / SelUV (#1932-#1934): `sel_uv`.
+    "SelU",
+    "SelV",
+    "SelUV",
     "SelControls",
+    // AddNextU/V, AddPrevU/V (#1895-#1898): `grips`.
+    "AddNextU",
+    "AddNextV",
+    "AddPrevU",
+    "AddPrevV",
     // SelDim, SelDot, SelHatch (#1733-#1735): `selcmds`.
     "SelDim",
     "SelDot",
@@ -1550,9 +1620,12 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AlignVertices",
     "MatchMeshEdge",
     "TextObject",
+    "RepairMesh",
     "LockViewport",
     "FlatShade",
     "ShadeSelected",
+    // #1868 (`gradient_view`).
+    "GradientView",
     "DragMode",
     "RefreshShade",
     "ClearAllMeshes",
@@ -1577,6 +1650,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "EqualizeKnots",
     "ChamferCorners",
     "TCone",
+    // ExtractLineTypeSegments (#1888): `curves1::ltseg`.
+    "ExtractLineTypeSegments",
     "RemoveControlPoint",
     "Weight",
     "MoveUVN",
@@ -1588,7 +1663,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SoftMove",
     "EndBulge",
     "Bend",
+    "Maelstrom",
     "Ribbon",
+    // RibbonOffset (#1910): `ribbon`.
+    "RibbonOffset",
     "DevLoft",
     "Taper",
     "OffsetMultiple",
@@ -1698,6 +1776,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ProjectOsnap",
     "SnapToLocked",
     "CullControlPolygon",
+    "SoftTransform",
     "Rename",
     "SetUserText",
     "SetDocumentUserText",
@@ -1741,6 +1820,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CollapseMeshFacesByAspectRatio",
     "Unweld",
     "UnweldEdge",
+    "UnweldVertex",
     "WeldEdge",
     "ExtractRenderMesh",
     // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
@@ -1748,6 +1828,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshSplit",
     // IntersectTwoSets (#91): `intersect_two_sets`.
     "IntersectTwoSets",
+    // CSec (#1869): `csec`.
+    "CSec",
     // MeshTrim (#1744): `mesh_trim`.
     "MeshTrim",
     // Repeat, SystemInfo, About (#1611-#1613): `repeat_info`.
@@ -1826,11 +1908,15 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "setobjectdisplaymode",
     // ApplyCrv (#1555): `step_cmds`, `apply_crv`.
     "applycrv",
+    // FitCurveToSurface (#1887): `step_cmds`, `fit_crv_to_srf`.
+    "fitcurvetosurface",
     // Selection commands (#1686-#1693).
     "selleader",
     "seldimlinear",
     "seldimangular",
     "seldimradial",
+    "seldimordinate",
+    "seldimcentermark",
     "selselfintersectingcrv",
     "selcircle",
     "selarc",
@@ -1845,7 +1931,15 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "linetypedisplay",
     "printdisplay",
     "selnakedmeshedgept",
+    "selmeshedges",
+    "seledgeloop",
     "selconnectedmeshfaces",
+    "selmeshfacesbyarea",
+    "selmeshfacesbyaspectratio",
+    "selmeshfacesbydraftangle",
+    "selmeshfacesbyedgelength",
+    "selmeshpart",
+    "selcontrolpointregion",
     // Crv2View, Match, OrientCrvToEdge (#1561-#1563): `step_cmds`, `crv_match`.
     "crv2view",
     "match",
@@ -1854,6 +1948,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "arraysrf",
     "bounce",
     "continuecurve",
+    "continueinterpcrv",
     // LineThroughPt (#352): `line_through_pt`.
     "linethroughpt",
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
@@ -1872,7 +1967,14 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "hidept",
     "showpt",
     "invertpt",
+    "selu",
+    "selv",
+    "seluv",
     "selcontrols",
+    "addnextu",
+    "addnextv",
+    "addprevu",
+    "addprevv",
     "seldim",
     "seldot",
     "selhatch",
@@ -1892,6 +1994,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "drapept",
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
+    "hatchbase",
     "scaletextheight",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
@@ -1904,6 +2007,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "planarunion",
     "extractsrf",
     "contour",
+    "pointcloudcontour",
     "section",
     "mergeedge",
     // JoinEdge (#1545): `join_edge`.
@@ -1963,6 +2067,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // Curve > Curve from objects > Intersect self (#1462).
     "intersectself",
     "intersecttwosets",
+    "csec",
     "simplifycrv",
     "movehole",
     "filletsrf",
@@ -1970,6 +2075,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "filletsrftorail",
     // FilletSrfCrv (#1695): `step_cmds`, `fillet_srf_crv`.
     "filletsrfcrv",
+    // ExtrudeSrfToBoundary (#1842): `step_cmds`, `srf_to_boundary`.
+    "extrudesrftoboundary",
     "chamfersrf",
     "variablefilletsrf",
     "variablechamfersrf",
@@ -1990,6 +2097,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "showosnap",
     "noecho",
     "dimrecentertext",
+    "textmask",
     "dollyzoom",
     "zoomnaked",
     "zoomnonmanifold",
@@ -2096,6 +2204,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "invert",
     "isolate",
     "joincopy",
+    "importannotationstyles",
     "layerstatemanager",
     "leader",
     "length",
@@ -2147,6 +2256,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "collapsemeshfacesbyaspectratio",
     "unweld",
     "unweldedge",
+    "unweldvertex",
     "weldedge",
     "extractrendermesh",
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
@@ -2197,6 +2307,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "matchmeshedge",
     // TextObject (#1751): `curves1::text_object`.
     "textobject",
+    // RepairMesh (#1792): `curves1::repair_mesh`.
+    "repairmesh",
     // #1527-#1530 (`view_tools`).
     "lockviewport",
     "dragmode",
@@ -2204,6 +2316,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "clearallmeshes",
     "flatshade",
     "shadeselected",
+    "gradientview",
     // #1577-#1579 (`view_session`).
     "movetargettoobjects",
     "turntable",
@@ -2263,6 +2376,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "volumecentroid",
     "what",
     "bend",
+    "maelstrom",
     "taper",
     "offsetmultiple",
     "offsetmesh",
@@ -2273,6 +2387,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "softmove",
     "endbulge",
     "ribbon",
+    "ribbonoffset",
     "devloft",
     "getdocumentusertext",
     "setcurrentannotationstyle",
@@ -2298,6 +2413,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "chamfercorners",
     // TCone (#1829).
     "tcone",
+    "extractlinetypesegments",
     "rename",
     "selchain",
     "centermark",
@@ -2326,6 +2442,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "snaptolocked",
     // CullControlPolygon (#1538): `cull_points`.
     "cullcontrolpolygon",
+    // SoftTransform (#1874): `soft_transform`.
+    "softtransform",
     "splitdisjointmesh",
     // ExtrudeMesh, MeshIntersect, MeshRepair (#1743, #1745, #1748), ConvertDots (#1754).
     "extrudemesh",
@@ -2814,6 +2932,7 @@ impl App {
             selection_rows_key: None,
             prop_prompt: None,
             object_mode_all: false,
+            text_mask: Default::default(),
             name_counter: false,
             hatch_ask: None,
             doc_prompt: None,
@@ -2942,8 +3061,10 @@ impl App {
             picked_edge_curves: Default::default(),
             hidden_points: Vec::new(),
             cull: Default::default(),
+            soft: Default::default(),
             auto_points_off: Default::default(),
             grip_drag: None,
+            clip_depth_drag: None,
             gum_follow: None,
             gum_last_click: None,
             sel_rect_cmd: None,
@@ -3436,6 +3557,11 @@ impl App {
         // OneView (#1755): the CPlane follows the view (`one_view`).
         if name.eq_ignore_ascii_case("OneView") {
             let args: Vec<&str> = words.collect();
+            if args.is_empty() {
+                // The option prompt (`one_view`, a curve tool); Enter applies.
+                let _ = self.curve_tool_command("OneView");
+                return Some(Ok(()));
+            }
             return Some(self.one_view_command(&args));
         }
         if name.eq_ignore_ascii_case("MaxViewport") {
@@ -4691,6 +4817,7 @@ impl App {
         let (compact, labels) = crate::prefs::layout_preset(&path);
         self.hud.chrome_state.compact = compact;
         self.hud.chrome_state.toolbar_labels = labels;
+        self.scene.gradient = crate::prefs::gradient_view(&path);
         self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),
@@ -5052,16 +5179,24 @@ impl App {
         }
         // Control points (PointsOn): the control polygon and the points, selected ones
         // in the selection colour.
-        let shown_points = self.shown_points();
+        let shown_points: Vec<_> = self
+            .shown_points()
+            .into_iter()
+            .map(|id| {
+                let p = self.control_points(&id);
+                let hidden = self.hidden_mask(&id, &p);
+                (id, p, hidden)
+            })
+            .collect();
+        let picked: std::collections::HashSet<_> = self.sel_points.iter().copied().collect();
         for cam in &cams {
-            for id in &shown_points {
-                let p = self.control_points(id);
+            for (id, p, hidden) in &shown_points {
                 // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
                 // that lie on the curve are not drawn (all of a degree-1 curve's, those
                 // inside a polycurve's degree-1 segments), the rest in runs
                 // (pure_core split_polygon_runs).
                 let flat = self.flat_polygon_spans(id);
-                let culled = self.culled_points(cam, id, &p);
+                let culled = self.culled_points(cam, id, p);
                 for line in self.polygon_rows(id, p.len()) {
                     let runs = match &flat {
                         None => vec![[0, line.len() as u32]],
@@ -5080,13 +5215,13 @@ impl App {
                     }
                 }
                 for (k, q) in p.iter().enumerate() {
-                    if culled.contains(&k) || self.point_hidden(id, k) {
+                    if hidden[k] || culled.contains(&k) {
                         continue;
                     }
                     if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
                         // MEASURED ui.py: ControlPoint in CONTROL_POINT, a selected one
                         // ActivePoint in ACTIVE_CONTROL_POINT_COLOR.
-                        let (c, st) = if self.sel_points.contains(&(*id, k)) {
+                        let (c, st) = if picked.contains(&(*id, k)) {
                             (crate::ui::ACTIVE_CONTROL_POINT, pd::Style::ActivePoint)
                         } else {
                             (crate::ui::token("CONTROL_POINT"), pd::Style::ControlPoint)
@@ -6259,6 +6394,11 @@ impl App {
     }
 
     fn run_name_inner(&mut self, line: &str) -> Changed {
+        // `_Name` (the English-name marker) runs every command, not only the catalog
+        // ones: the host dispatchers compare the bare name. MEASURED `_TruncatedCone`
+        // was "Unknown command" while `TruncatedCone` ran.
+        let normal = normalize_command_prefix(line);
+        let line = normal.as_str();
         // A command ends a running Turntable or Shade (#1578, #1579).
         let _ = self.view_session_end();
         // A command starts: the view change before it is one UndoView entry.
@@ -6320,6 +6460,15 @@ impl App {
             self.history.set_label(&name);
             self.hud.cmd.message(help);
         }
+        // Delete with control points picked removes only those points (owner bug
+        // 2026-12-31: it deleted the whole curve). An object with its points on stays
+        // selected, so the picked points must win here, before the object Delete.
+        if first.eq_ignore_ascii_case("Delete")
+            && line.split_whitespace().count() == 1
+            && !self.sel_points.is_empty()
+        {
+            return self.delete_selected_points();
+        }
         if let Some(c) = self.repeat_info_command(line) {
             return c;
         }
@@ -6329,10 +6478,16 @@ impl App {
         if let Some(c) = self.view_tools_command(line) {
             return c;
         }
+        if let Some(c) = self.gradient_view_command(line) {
+            return c;
+        }
         if let Some(c) = self.view_session_command(line) {
             return c;
         }
         if let Some(c) = self.selection_filter_command(line) {
+            return c;
+        }
+        if let Some(c) = self.text_mask_command(line) {
             return c;
         }
         if let Some(c) = self.display_cmds_command(line) {
@@ -6576,6 +6731,12 @@ impl App {
         if let Some(c) = self.hidden_points_command(word) {
             return c;
         }
+        if let Some(c) = self.add_next_points_command(word) {
+            return c;
+        }
+        if let Some(c) = self.sel_uv_command(word) {
+            return c;
+        }
         if let Some(c) = self.structure_command(word) {
             return c;
         }
@@ -6647,6 +6808,9 @@ impl App {
         if let Some(c) = self.exc_command(word) {
             return c;
         }
+        if let Some(c) = self.soft_transform_command(line) {
+            return c;
+        }
         if let Some(c) = self.nzc_command(word) {
             return c;
         }
@@ -6676,6 +6840,13 @@ impl App {
             }
             None => {
                 let name = line.split_whitespace().next().unwrap_or(line);
+                // `-Name` of a command with no scripted form of its own (a host
+                // dispatcher) runs the command itself.
+                if let Some(bare) = line.trim_start().strip_prefix('-') {
+                    if !bare.is_empty() && !bare.starts_with(['-', ' ']) {
+                        return self.run_name_inner(bare);
+                    }
+                }
                 // MEASURED (today): "Unknown command: 'QA'  (type Help)".
                 self.hud.cmd.message(format!(
                     "Unknown command: {}  (type Help)",
@@ -7815,7 +7986,7 @@ impl App {
     fn undo(&mut self, redo: bool) -> Changed {
         // No history step may race a held Gumball or grip drag: the first Undo
         // abandons it (nothing applied), like Esc.
-        if self.gumball_drag_cancel() || self.grip_cancel() {
+        if self.gumball_drag_cancel() || self.grip_cancel() || self.clip_depth_cancel() {
             self.sync();
             return Changed {
                 redraw: true,
@@ -8207,6 +8378,9 @@ impl App {
             Action::Run(line) if self.prop_prompt == Some("SetObjectDisplayMode") => {
                 self.object_mode_input(&line)
             }
+            Action::Run(line) if self.prop_prompt == Some("TextMask") => {
+                self.text_mask_input(&line)
+            }
             Action::Run(line) if self.prop_prompt == Some("SelColor") => {
                 self.prop_prompt = None;
                 self.hud.cmd.clear();
@@ -8504,6 +8678,10 @@ impl App {
                 upload: true,
                 ..Default::default()
             },
+            Action::Cancel if self.clip_depth_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Action::Cancel if self.grip_cancel() => Changed {
                 redraw: true,
                 ..Default::default()
@@ -8773,6 +8951,9 @@ impl App {
         }
         if self.grip_drag.is_some() {
             self.grip_motion(x, y);
+        }
+        if self.clip_depth_drag.is_some() {
+            self.clip_depth_motion(x, y);
         }
         if self.gum_follow.is_some() {
             self.gumball_follow_motion(x, y);
@@ -9199,6 +9380,9 @@ impl App {
         if self.grip_drag.is_some() {
             return self.grip_release(x, y);
         }
+        if self.clip_depth_drag.is_some() {
+            return self.clip_depth_release(x, y);
+        }
         if let Some(c) = self.end_bulge_release(x, y) {
             return c;
         }
@@ -9330,6 +9514,11 @@ impl App {
         let groups = self.object_groups();
         let wireframe = self.mode == Mode::Wireframe;
         let mut sc = crate::mouse::scene_for(&self.scene, wireframe, &groups, gesture);
+        let click = match gesture {
+            crate::mouse::Gesture::Click(cam, at, true) => Some((cam, at)),
+            _ => None,
+        };
+        self.add_mesh_edge_parts(&mut sc, click);
         let on = self.part_kinds;
         for o in &mut sc.objects {
             o.parts.retain(|p| on[p.kind as usize]);
@@ -9962,6 +10151,11 @@ impl App {
                 }
             }
             Click::Viewport if self.gum_follow.is_some() => self.gumball_follow_commit(),
+            // The depth point is a smaller target than the Gumball's handles it may sit on.
+            Click::Viewport if self.clip_depth_press(x, y) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
                 redraw: true,
                 ..Default::default()
@@ -9970,6 +10164,7 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
+
             Click::Viewport => {
                 self.press = Some((
                     [x, y],
@@ -10075,28 +10270,12 @@ impl App {
 
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
         let mut p = self.document_control_points(id);
-        if self.grip_drag.is_some() {
-            for (k, q) in p.iter_mut().enumerate() {
-                if let Some(d) = self.grip_offset(id, k) {
-                    *q = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
-                }
-            }
-        }
-        if let Some(m) = self.gumball_live_transform(id) {
-            let apply = |q: &mut P3| {
-                *q = [0, 1, 2].map(|r| {
-                    m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3]
-                });
-            };
-            if self.sel_points.is_empty() {
+        if let Some(m) = self.live_points_transform() {
+            self.move_by_shares(id, &mut p, &m);
+        } else if self.sel_points.is_empty() {
+            if let Some(m) = self.gumball_live_transform(id) {
                 for q in p.iter_mut() {
-                    apply(q);
-                }
-            } else {
-                for (k, q) in p.iter_mut().enumerate() {
-                    if self.point_picked(id, k) {
-                        apply(q);
-                    }
+                    *q = geom::apply(&m, *q);
                 }
             }
         }
@@ -10156,16 +10335,22 @@ impl App {
                     .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
                     .collect()
             }
+            // A mesh: its vertices, in the stored order.
+            Some(Geometry::Mesh { vertices, .. }) => vertices.clone(),
             _ => Vec::new(),
         }
     }
 
     /// The control polygon as the numbers of its `n` control points: a curve's one
-    /// polyline; a surface's rows and columns.
+    /// polyline; a surface's rows and columns; a mesh's vertices have none (its edges are
+    /// drawn already).
     fn polygon_rows(&self, id: &[u8; 16], n: usize) -> Vec<Vec<usize>> {
         // SolidPtOn: the solid's edges between its vertex grips.
         if let Some(g) = self.solid_grips(id) {
             return g.edges.iter().map(|e| e.to_vec()).collect();
+        }
+        if self.shown_mesh(id) {
+            return Vec::new();
         }
         let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
             self.scene
@@ -10255,9 +10440,14 @@ impl App {
     }
 
     fn selected_point_positions(&self) -> Vec<P3> {
+        // Each object's points once: every vertex of a mesh can be picked.
+        let mut points: std::collections::HashMap<[u8; 16], Vec<P3>> = Default::default();
         self.sel_points
             .iter()
-            .filter_map(|(id, k)| self.control_points(id).get(*k).copied())
+            .filter_map(|(id, k)| {
+                let p = points.entry(*id).or_insert_with(|| self.control_points(id));
+                p.get(*k).copied()
+            })
             .collect()
     }
 
@@ -10286,6 +10476,8 @@ impl App {
                     }
                     // A trimmed single surface (one exact face): its surface's points.
                     Some(o) if self.trimmed_surface(&o.id).is_some() => ids.push(o.id),
+                    // A mesh: its vertices (#1874). Not the picture of another kind.
+                    Some(o) if self.stored_mesh(o) => ids.push(o.id),
                     // MEASURED (help: PointsOn): "polysurface control points cannot be
                     // turned on" -- Explode or ExtractSrf first. Solids are polysurfaces.
                     Some(o)
@@ -10305,8 +10497,8 @@ impl App {
             }
             if skipped > 0 {
                 self.hud.cmd.message(format!(
-                    "PointsOn: {skipped} object(s) skipped (mesh and other \
-                     control points are not implemented in the native host yet)"
+                    "PointsOn: {skipped} object(s) skipped (control points of \
+                     objects of this kind are not implemented in the native host yet)"
                 ));
             }
             for id in ids {
@@ -10371,8 +10563,9 @@ impl App {
         for id in &self.shown_points() {
             let points = self.control_points(id);
             let culled = self.culled_points(&cam, id, &points);
+            let hidden = self.hidden_mask(id, &points);
             for (k, p) in points.iter().enumerate() {
-                if culled.contains(&k) || self.point_hidden(id, k) {
+                if hidden[k] || culled.contains(&k) {
                     continue;
                 }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
@@ -10431,38 +10624,44 @@ impl App {
         if !geom::is_affine(m) {
             return Err("only affine transforms are supported".into());
         }
-        // A closed curve's wrap CVs move with their grip, so it stays closed (bug #1).
-        let picked = self.picked_with_twins();
-        if picked.iter().any(|(id, _)| self.solid_points.contains(id)) {
-            return self.move_solid_points(&picked, m);
+        if self
+            .sel_points
+            .iter()
+            .any(|(id, _)| self.solid_points.contains(id))
+        {
+            let n = self.move_solid_points(&self.picked_with_twins(), m)?;
+            self.soft_note();
+            return Ok(n);
         }
-        let trimmed: Vec<[u8; 16]> = {
-            let mut v: Vec<[u8; 16]> = picked
-                .iter()
-                .map(|(id, _)| *id)
-                .filter(|id| self.trimmed_surface(id).is_some())
-                .collect();
-            v.dedup();
-            v
-        };
+        // What moves, and how far: the picked points the whole way; a closed curve's wrap CVs
+        // with their grip, so it stays closed (bug #1); a mesh's other vertices at the same
+        // place; and with SoftTransform on the points around them.
+        let shares = self.point_shares();
+        let trimmed: Vec<[u8; 16]> = shares
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| self.trimmed_surface(id).is_some())
+            .collect();
         if !trimmed.is_empty() {
-            return self.move_trimmed_points(&picked, &trimmed, m);
+            return self.move_trimmed_points(&shares, &trimmed, m);
         }
+        let meshes = self.moved_meshes(&shares, m)?;
         // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
         // in the same Undo step.
         let cagecmds::Follow {
             geoms: follow,
-            edits,
+            mut edits,
             note,
             ..
-        } = self.cage_follow(&picked, m)?;
+        } = self.cage_follow(&shares, m)?;
+        edits.extend(meshes.iter().map(|(id, _, b)| (*id, b.clone())));
         let names: Vec<String> = self
             .scene
             .doc
             .objects
             .iter()
             .filter(|o| {
-                picked.iter().any(|(id, _)| id == &o.id) || follow.iter().any(|(id, _)| id == &o.id)
+                shares.iter().any(|(id, _)| id == &o.id) || follow.iter().any(|(id, _)| id == &o.id)
             })
             .map(|o| o.id_string())
             .collect();
@@ -10476,6 +10675,10 @@ impl App {
                     *g = f.clone();
                     return Ok(());
                 }
+                if let Some((_, f, _)) = meshes.iter().find(|(k, ..)| k == id) {
+                    g.clone_from(f);
+                    return Ok(());
+                }
                 let cvs = match g {
                     Geometry::Curve(c) => &mut c.cvs,
                     Geometry::Brep { faces, edges }
@@ -10485,19 +10688,11 @@ impl App {
                     }
                     _ => return Err("control points of this object cannot be moved yet".into()),
                 };
-                for (pid, k) in &picked {
-                    if pid != id {
-                        continue;
-                    }
-                    let h = cvs
-                        .get_mut(4 * k..4 * k + 4)
-                        .ok_or("no such control point")?;
-                    let w = h[3];
-                    let p = geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
-                    h[0] = p[0] * w;
-                    h[1] = p[1] * w;
-                    h[2] = p[2] * w;
+                let (_, shares) = shares.iter().find(|(k, _)| k == id).ok_or("lost")?;
+                if shares.len() != cvs.len() / 4 {
+                    return Err("no such control point".into());
                 }
+                soft_transform::move_cvs(cvs, shares, m);
                 Ok(())
             });
         if let Some(a) = self.history.authority.as_mut() {
@@ -10507,6 +10702,7 @@ impl App {
         if let Some(note) = note {
             self.hud.cmd.message(note);
         }
+        self.soft_note();
         self.scene.rebuild();
         Ok(n)
     }
@@ -10518,22 +10714,24 @@ impl App {
     /// its refusals pass through by name. Mixed with other objects' points: refused.
     fn move_trimmed_points(
         &mut self,
-        picked: &[([u8; 16], usize)],
+        shares: &soft_transform::Shares,
         trimmed: &[[u8; 16]],
         m: &[f64; 16],
     ) -> Result<usize, String> {
-        if picked.iter().any(|(id, _)| !trimmed.contains(id)) {
+        if shares.len() != trimmed.len() {
             return Err(
                 "move trimmed-surface points on their own (not with other objects' points)".into(),
             );
         }
         let mut edits = Vec::new();
-        for id in trimmed {
+        for (id, share) in shares {
             let (p, [_, nv]) = self.trimmed_surface(id).ok_or("no such surface")?;
             let mut moves = Vec::new();
-            for (_, k) in picked.iter().filter(|(i, _)| i == id) {
-                let q = *p.get(*k).ok_or("no such control point")?;
-                let r = geom::apply(m, q);
+            for (k, (q, s)) in p.iter().zip(share.iter()).enumerate() {
+                if *s == 0.0 {
+                    continue;
+                }
+                let r = narwhal_pure_core::soft_transform::follow(*q, geom::apply(m, *q), *s);
                 moves.push([
                     (k / nv) as f64,
                     (k % nv) as f64,
@@ -11754,6 +11952,59 @@ pub(crate) mod tests {
         assert_eq!(last(&a), "Zoomed to selection");
     }
 
+    /// Every registered command name (catalog entries and the host's own dispatchers)
+    /// runs with the `_` English-name marker exactly as bare, and `-Name` / `_-Name`
+    /// never turn a known command into "Unknown command" (MEASURED `_TruncatedCone`
+    /// was unknown while `TruncatedCone` ran).
+    #[test]
+    fn every_command_name_resolves_with_underscore_and_dash_prefixes() {
+        fn run(line: &str) -> (Vec<String>, Option<String>, usize) {
+            let mut a = app();
+            let n = a.hud.cmd.transcript().len();
+            a.type_text(&format!("{line}\n"));
+            let lines = a.hud.cmd.transcript()[n..]
+                .iter()
+                .filter(|l| !l.starts_with("> "))
+                .cloned()
+                .collect();
+            (
+                lines,
+                a.runner.active_name().map(str::to_string),
+                a.scene.doc.objects.len(),
+            )
+        }
+        let unknown = |o: &(Vec<String>, Option<String>, usize)| {
+            o.0.iter().any(|l| l.starts_with("Unknown command"))
+        };
+        let a = app();
+        let mut names: Vec<String> = a
+            .runner
+            .catalog()
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        names.extend(HOST_RUN_COMMANDS.iter().map(|s| s.to_string()));
+        names.push("TruncatedCone".into());
+        let mut bad = Vec::new();
+        for name in &names {
+            let bare = run(name);
+            if unknown(&bare) {
+                continue;
+            }
+            if run(&format!("_{name}")) != bare {
+                bad.push(format!("_{name}"));
+            }
+            for p in ["-", "_-", "-_"] {
+                if unknown(&run(&format!("{p}{name}"))) {
+                    bad.push(format!("{p}{name}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "prefixed names not resolving: {bad:?}");
+        assert!(!unknown(&run("_TruncatedCone")));
+    }
+
     /// A catalog command with no host path is refused by name and changes nothing
     /// (#1303). Every catalog command now has one (slices A-C), so the check runs over
     /// whatever `NATIVE_HOST_REFUSED` still lists -- none today.
@@ -12595,7 +12846,7 @@ pub(crate) mod tests {
         // OneView (#1755): the Perspective view maximized; Enabled=No brings the others
         // back with the views unchanged (the CPlane snapping is tested in `one_view`).
         let before: Vec<_> = a.scene.views.iter().map(|v| v.camera.rotation).collect();
-        typed(&mut a, "OneView\n");
+        typed(&mut a, "OneView\n\n");
         assert!(a.scene.maximized);
         assert_eq!(a.scene.visible_views(), vec![1], "the Perspective view");
         typed(&mut a, "OneView Enabled=No\n");
@@ -16910,6 +17161,7 @@ mod structures {
             lines,
             text,
             strokes,
+            ..
         } = g(&a, 7)
         else {
             panic!("{:?}", g(&a, 7))
@@ -17001,7 +17253,9 @@ mod structures {
             plane: AnnotationPlane::WORLD_XY,
             text_height: 0.5,
             arrow_size: 2.5,
+            model_scale: 1.0,
             points,
+            mask: Default::default(),
         };
         let draw = |i: AnnotationInfo| {
             let d = hd::display::Annotation {
@@ -17017,6 +17271,7 @@ mod structures {
                     lines,
                     text,
                     strokes,
+                    ..
                 } => (lines, text.unwrap().1, strokes),
                 _ => unreachable!(),
             }

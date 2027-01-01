@@ -16,10 +16,10 @@
 //! * SetSnap / SetOrtho / ProjectOsnap / SnapToLocked (`_NewValueMixin`): the prompt
 //!   shows the state, "<state>. New value ( On  Off  Toggle ):"; an option sets it,
 //!   Enter keeps it. CullControlPolygon (#1538, `cull_points`) asks the same way; Enter
-//!   toggles.
+//!   toggles. SoftTransform (#1874, `soft_transform`) has three values; Enter sets them.
 //! * OptionsImport / OptionsExport: the Alias scope only (the command catalog's alias
 //!   table), the same `alias=macro` text and atomic import as `alias_table.py`.
-use super::{iges_export, App, Changed};
+use super::{iges_export, soft_transform, App, Changed};
 use narwhal_command_core::layer_commands as lc;
 use narwhal_command_core::other_commands::mode_plan as mp;
 use narwhal_command_core::protocol::{
@@ -37,6 +37,7 @@ pub(super) enum Kind {
     ProjectOsnap,
     SnapToLocked,
     CullControlPolygon,
+    SoftTransform,
     Rename,
     SetUserText,
     SetDocumentUserText,
@@ -58,6 +59,7 @@ const KINDS: &[(&str, Kind)] = &[
     ("ProjectOsnap", Kind::ProjectOsnap),
     ("SnapToLocked", Kind::SnapToLocked),
     ("CullControlPolygon", Kind::CullControlPolygon),
+    (soft_transform::NAME, Kind::SoftTransform),
     ("Rename", Kind::Rename),
     ("SetUserText", Kind::SetUserText),
     ("SetDocumentUserText", Kind::SetDocumentUserText),
@@ -142,6 +144,9 @@ fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
         }
         Kind::ProjectOsnap | Kind::SnapToLocked | Kind::CullControlPolygon => {
             descriptor(name, &[], toggles("Enable", "Disable"), 0, false, false)
+        }
+        Kind::SoftTransform => {
+            descriptor(name, &[], soft_transform::option_specs(), 0, false, false)
         }
         Kind::Rename => descriptor(
             name,
@@ -337,6 +342,9 @@ impl App {
             selection: &selection,
             ..Default::default()
         };
+        if kind == Kind::SoftTransform {
+            self.soft.show_in(&mut proto);
+        }
         // ShowSelected / UnlockSelected decide at begin (`_SelectedStateCmd.begin`).
         if matches!(kind, Kind::ShowSelected | Kind::UnlockSelected) {
             let picked: Vec<hd::Id> = selection
@@ -390,6 +398,7 @@ impl App {
                 format!("Snap to locked objects {}", en(self.osnap.snap_to_locked))
             }
             Kind::CullControlPolygon => self.cull.state(),
+            Kind::SoftTransform => self.soft.state(),
             _ => return None,
         })
     }
@@ -399,6 +408,10 @@ impl App {
     pub(super) fn nzc_prompt(&self) -> Option<String> {
         let r = self.nzc.as_ref()?;
         let base = self.nzc_state(r.kind).map(|s| {
+            // OURS (#1874): several values, set together by Enter.
+            if r.kind == Kind::SoftTransform {
+                return format!("{s}. Press Enter to accept:");
+            }
             // OURS (#1538): Enter toggles here; the others keep their value.
             let enter = if r.kind == Kind::CullControlPolygon {
                 " <Toggle>"
@@ -430,6 +443,46 @@ impl App {
     pub(super) fn nzc_cancel(&mut self) -> Changed {
         let name = self.nzc.as_ref().map(|r| r.name).unwrap_or_default();
         self.nzc_end(Some(format!("{name} cancelled")), false)
+    }
+
+    /// SoftTransform with the option words that follow it on the line: all of them right, they
+    /// are set at once; else the prompt stays open.
+    pub(super) fn soft_transform_command(&mut self, line: &str) -> Option<Changed> {
+        let mut words = line.split_whitespace();
+        let word = words.next()?.trim_start_matches(['_', '-', '!', '\'']);
+        if !word.eq_ignore_ascii_case(soft_transform::NAME) {
+            return None;
+        }
+        let mut changed = self.nzc_command(soft_transform::NAME)?;
+        let taken: Vec<bool> = words
+            .map(|option| self.soft_transform_option(option).1)
+            .collect();
+        if !taken.is_empty() && taken.iter().all(|t| *t) {
+            changed = self.nzc_input("");
+        }
+        Some(changed)
+    }
+
+    /// One option typed at SoftTransform's prompt, and whether its value was taken.
+    fn soft_transform_option(&mut self, text: &str) -> (Changed, bool) {
+        let Some(r) = self.nzc.as_mut() else {
+            return (Changed::default(), false);
+        };
+        let before = r.proto.clone();
+        let (mut step, event) = r
+            .proto
+            .feed_text_with_option_event(text, &Context::default());
+        let mut taken = false;
+        if let Some(OptionEvent::Set(_, v)) = &event {
+            match soft_transform::refused(v) {
+                Some(e) => {
+                    r.proto = before;
+                    step.message = Some(e);
+                }
+                None => taken = true,
+            }
+        }
+        (self.nzc_step(step), taken)
     }
 
     pub(super) fn nzc_step_kind(&self) -> Option<StepKind> {
@@ -473,7 +526,15 @@ impl App {
                 if r.kind == Kind::CullControlPolygon {
                     return self.nzc_setting(Kind::CullControlPolygon, "Toggle");
                 }
+                if r.kind == Kind::SoftTransform {
+                    self.soft.take_from(&r.proto);
+                    let said = format!("{}.", self.soft.state());
+                    return self.nzc_end(Some(said), false);
+                }
                 return self.nzc_end(None, false);
+            }
+            if r.kind == Kind::SoftTransform {
+                return self.soft_transform_option(line).0;
             }
             let (step, event) = r.proto.feed_text_with_option_event(line, &ctx);
             if let Some(OptionEvent::Mode(option)) = event {
@@ -700,7 +761,8 @@ impl App {
             | Kind::SetPlanar
             | Kind::ProjectOsnap
             | Kind::SnapToLocked
-            | Kind::CullControlPolygon => Ok((String::new(), false)),
+            | Kind::CullControlPolygon
+            | Kind::SoftTransform => Ok((String::new(), false)),
         };
         match result {
             Ok((msg, changed)) => {

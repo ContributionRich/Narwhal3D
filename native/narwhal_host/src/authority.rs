@@ -15,7 +15,7 @@
 //! * The opened file is displayed from host_document's own decoder
 //!   ([`hd::Document::display`]), not from a second reader.
 
-use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
+use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object, TextMask};
 use narwhal_host_document as hd;
 
 mod import_3dm;
@@ -1356,6 +1356,11 @@ impl Authority {
         self.each(ids, |t, id| t.set_object_print_width(id, source, width))
     }
 
+    /// A clipping plane's Label (ON::SectionLabelStyle: 0 none, 1 dot, 2 text).
+    pub fn set_object_clip_label(&mut self, ids: &[hd::Id], style: u8) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_clip_label(id, style))
+    }
+
     /// The layer named by a full path ("A::B") or, if unique, a bare name.
     pub fn find_layer(&self, text: &str) -> Result<hd::Id, String> {
         let text = text.trim();
@@ -1560,6 +1565,14 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
             return Ok(Some(g));
         }
     }
+    // A clipping plane shows its name as its Label attribute says (None / Dot / Text).
+    if let (hd::display::DisplayGeometry::ClippingPlane(c), Some(o)) = (&d, doc.object(id)) {
+        return Ok(Some(crate::special::labelled_clipping_plane_widget(
+            c,
+            &o.attributes.name,
+            o.attributes.clip_label,
+        )));
+    }
     Ok(from_display(d))
 }
 
@@ -1576,7 +1589,10 @@ fn hatch_pattern_display(
     loops: &[(bool, hd::display::NurbsCurve)],
 ) -> Option<Geometry> {
     use narwhal_pure_core::hatch as ph;
-    let settings = doc.annotation_info(id).ok()?.hatch?;
+    let info = doc.annotation_info(id).ok()?;
+    let settings = info.hatch?;
+    // The pattern's base point (HatchBase), else the plane origin.
+    let base = info.points.first().copied().unwrap_or(plane[0]);
     let pattern = doc
         .hatch_patterns()
         .iter()
@@ -1602,6 +1618,7 @@ fn hatch_pattern_display(
         // the document's model space hatch scale when hatch scaling is enabled.
         settings.scale * doc.model_hatch_scale(),
         settings.rotation,
+        base,
     )
     .ok()?;
     // A pattern line that runs ALONG a boundary (a grid line on a square's edge) is
@@ -1640,14 +1657,15 @@ fn hatch_pattern_display(
     })
 }
 
-/// The pattern lines (`lines`, at `scale` and `rotation` radians about the plane's
-/// origin) clipped to the region the exact loops bound in `plane` (origin, x, y).
+/// The pattern lines (`lines`, at `scale` and `rotation` radians about the pattern base
+/// point `base`, world, on the plane) clipped to the region the exact loops bound in `plane` (origin, x, y).
 pub(crate) fn hatch_pattern_lines(
     plane: [[f64; 3]; 3],
     loops: &[NurbsCurve],
     lines: &[narwhal_pure_core::hatch::HatchLineDefinition],
     scale: f64,
     rotation: f64,
+    base: [f64; 3],
 ) -> Result<Vec<narwhal_pure_core::hatch::PatternLineSegment3d>, String> {
     use narwhal_pure_core::hatch as ph;
     let [o, x, y] = plane;
@@ -1694,7 +1712,7 @@ pub(crate) fn hatch_pattern_lines(
         fill_kind: ph::HatchFillKind::Pattern,
         pattern_scale: scale,
         pattern_rotation: rotation,
-        base_point: o,
+        base_point: base,
         show_boundary: false,
     };
     hatch
@@ -1744,7 +1762,7 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
     };
     let n = cross(a.plane[1], a.plane[2]);
     // OURS when the document gives no size: 1 unit.
-    let size = info.map_or(1.0, |i| i.arrow_size);
+    let size = info.map_or(1.0, |i| i.arrow_size * i.model_scale);
     // An open arrowhead at `tip` pointing away from `from`, in the annotation plane,
     // `size` long, 15 degrees each side. OURS: the open shape.
     let arrow = |tip: P3, from: P3| -> Vec<P3> {
@@ -1849,9 +1867,9 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
     };
     // The text in its plane at its height: a text or leader left/top at its anchor,
     // a dimension's centred on its text point along the dimension. OURS: the placement.
-    let strokes = match (info, at) {
+    let (strokes, mask) = match (info, at) {
         (Some(i), Some(q)) if !text.is_empty() && i.text_height > 0.0 => {
-            let h = i.text_height;
+            let h = i.text_height * i.model_scale;
             let mut x = unit(i.plane.x_axis).unwrap_or([1.0, 0.0, 0.0]);
             if a.kind == K::LinearDimension && p.len() >= 4 {
                 if let Some(d) = unit(sub(p[3], p[2])) {
@@ -1878,14 +1896,34 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
                 ),
             };
             let start = [0, 1, 2].map(|k| q[k] + x[k] * du + y[k] * dv);
-            crate::strokefont::strokes(&text, start, x, y, h)
+            let strokes = crate::strokefont::strokes(&text, start, x, y, h);
+            // The letters stand on their baselines: the text is `h` over the first one and
+            // ends at the last one.
+            let mask = (i.mask.on && !strokes.is_empty()).then(|| {
+                let m = i.mask.margin;
+                let (left, right) = (-m, w + m);
+                let bottom = -(rows - 1.0) * crate::strokefont::LINE_SPACING * h - m;
+                let top = h + m;
+                let corner = |u: f64, v: f64| [0, 1, 2].map(|k| start[k] + x[k] * u + y[k] * v);
+                Box::new(TextMask {
+                    corners: [
+                        corner(left, bottom),
+                        corner(right, bottom),
+                        corner(right, top),
+                        corner(left, top),
+                    ],
+                    color: i.mask.color,
+                })
+            });
+            (strokes, mask)
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), None),
     };
     Geometry::Annotation {
         lines: lines.into_iter().filter(|l| l.len() >= 2).collect(),
         text: at.filter(|_| !text.is_empty()).map(|q| (q, text)),
         strokes,
+        mask,
     }
 }
 

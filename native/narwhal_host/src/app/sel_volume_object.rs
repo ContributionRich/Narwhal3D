@@ -119,6 +119,7 @@ fn own_pieces(
                 lines,
                 text,
                 strokes,
+                mask,
             } = crate::authority::annotation(&a)
             else {
                 return Err(kind());
@@ -127,6 +128,9 @@ fn own_pieces(
             let mut parts: Vec<Part> = drawn
                 .map(|l| Part::Polyline(l.iter().map(|p| go(*p)).collect()))
                 .collect();
+            if let Some(m) = mask {
+                parts.push(Part::Polyline(m.corners.map(go).to_vec()));
+            }
             if let (Some((p, _)), true) = (text, strokes.is_empty()) {
                 parts.push(Part::Points(vec![go(p)]));
             }

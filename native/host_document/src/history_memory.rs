@@ -78,7 +78,7 @@ fn tables(t: &Tables) -> usize {
         + t.dim_styles.capacity() * size_of::<crate::DimStyle>()
         + t.dim_styles
             .iter()
-            .map(|v| v.name.capacity() + ALLOCATION)
+            .map(|v| v.name.capacity() + v.archive.as_ref().map_or(0, |a| a.len()) + 2 * ALLOCATION)
             .sum::<usize>()
         + t.blocks.capacity() * size_of::<crate::BlockDefinition>()
         + t.blocks

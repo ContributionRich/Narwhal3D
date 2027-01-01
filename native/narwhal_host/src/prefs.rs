@@ -187,6 +187,40 @@ pub fn layout_preset(path: &Path) -> (bool, bool) {
     )
 }
 
+/// OURS: the saved GradientView background (`gradient_view`, and its colours as "#rrggbb"
+/// in `gradient_view_top` / `gradient_view_bottom`): off when absent, a missing or
+/// invalid colour follows the theme.
+pub fn gradient_view(path: &Path) -> crate::render::Gradient {
+    use narwhal_command_core::selection::{parse_color, ColorQuery};
+    let data = read(path);
+    let color = |key: &str| match parse_color(data.get(key)?.as_str()?) {
+        Ok(ColorQuery::Rgb(c)) => Some(c),
+        _ => None,
+    };
+    crate::render::Gradient {
+        on: data
+            .get("gradient_view")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        top: color("gradient_view_top"),
+        bottom: color("gradient_view_bottom"),
+    }
+}
+
+/// Saves the GradientView background ([`gradient_view`]), keeping every other key.
+pub fn save_gradient_view(path: &Path, g: &crate::render::Gradient) -> Result<(), String> {
+    update(path, |data| {
+        data.insert("gradient_view".into(), g.on.into());
+        for (key, color) in [
+            ("gradient_view_top", g.top),
+            ("gradient_view_bottom", g.bottom),
+        ] {
+            let text = color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
+            data.insert(key.into(), text.map_or(Value::Null, Value::from));
+        }
+    })
+}
+
 /// Writes one shared View preference (`theme`, `interface_scale`, `show_unavailable`,
 /// the keys today's app writes) into `path`, keeping every other key.
 pub fn save_key(path: &Path, key: &str, value: Value) -> Result<(), String> {

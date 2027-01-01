@@ -3,8 +3,13 @@
 //! transactions (one Undo record), save, reopen.
 mod common;
 use common::{require_opennurbs, Scratch};
-use narwhal_host_document::testing::{records, write_structures_fixture};
-use narwhal_host_document::{Document, Id, MAX_PREVIEW_SIDE, SOURCE_OBJECT};
+use narwhal_host_document::testing::{
+    dim_style_in_words, records, write_linetype_fixture, write_structures_fixture,
+    write_styles_fixture,
+};
+use narwhal_host_document::{
+    Document, Id, MAX_PREVIEW_SIDE, SOURCE_OBJECT, UNITS_INCHES, UNITS_MILLIMETERS,
+};
 use std::path::PathBuf;
 
 fn tid(kind: u8, tag: u8) -> Id {
@@ -243,4 +248,164 @@ fn preview_is_written_on_save_and_read_from_the_opened_file() {
         "the host's image: {:?}",
         &px[mid..mid + 4]
     );
+}
+
+/// A linetype's pattern units come from openNURBS: millimetres unless the linetype says
+/// AlwaysModelDistances, so a 1 mm dash is 1/25.4 of an inch model's unit and a model
+/// distance dash is one unit. An old-style file (the structures fixture, written without
+/// the flag) reads as millimetres; the model space scale is read; both survive a save.
+#[test]
+fn linetype_pattern_units_and_model_scale_are_read() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-ltunits");
+    let old = Document::open_3dm(&fixture(&s)).unwrap();
+    assert!(!old.linetypes()[0].model_distances);
+    assert_eq!(
+        old.linetypes()[0].pattern_units(UNITS_INCHES),
+        UNITS_MILLIMETERS
+    );
+    assert_eq!(old.linetype_scale(), 1.0);
+    for (model, want) in [(false, 1.0 / 25.4), (true, 1.0)] {
+        let p = s.file(&format!("lt-{model}.3dm"));
+        write_linetype_fixture(&p, UNITS_INCHES, model, 2.5).unwrap();
+        let mut doc = Document::open_3dm(&p).unwrap();
+        let lt = doc.linetypes()[0].clone();
+        assert_eq!(lt.model_distances, model);
+        assert_eq!(
+            lt.pattern_units(UNITS_INCHES),
+            if model {
+                UNITS_INCHES
+            } else {
+                UNITS_MILLIMETERS
+            }
+        );
+        let f = doc.linetype_to_model(&lt).unwrap();
+        assert!((f - want).abs() < 1e-15, "{model}: {f}");
+        assert_eq!(doc.linetype_scale(), 2.5);
+        // A save keeps the file's flag and scale (a new linetype is millimetres).
+        let mut tx = doc.begin("lt");
+        tx.add_linetype("New", vec![(1.0, true), (1.0, false)])
+            .unwrap();
+        tx.commit();
+        let out = s.file(&format!("lt-{model}-saved.3dm"));
+        doc.save_3dm(&out).unwrap();
+        let back = Document::open_3dm(&out).unwrap();
+        let by = |n: &str| {
+            back.linetypes()
+                .iter()
+                .find(|l| l.name == n)
+                .unwrap()
+                .model_distances
+        };
+        assert_eq!((by("Dash1"), by("New")), (model, false));
+        assert_eq!(back.linetype_scale(), 2.5);
+    }
+}
+
+/// ImportAnnotationStyles (#1785): every setting of a file's style arrives, also those the
+/// document does not model, and reaches a saved file; lengths follow the units.
+#[test]
+fn imported_dimension_styles_keep_all_their_settings() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-styles");
+    let (mm, inch) = (s.file("mm.3dm"), s.file("inch.3dm"));
+    write_styles_fixture(&mm, false).unwrap();
+    write_styles_fixture(&inch, true).unwrap();
+    let same = "height 8 arrow 4 offset 0.75 digits 5 suffix ' pcs' arrowhead 3 unit 2";
+    assert_eq!(dim_style_in_words(&mm, "Mech").unwrap(), same);
+    let mut doc = Document::new().unwrap();
+    let file = Document::open_3dm(&mm).unwrap();
+    let mut tx = doc.begin("Styles");
+    let done = tx.import_dim_styles(&file, false).unwrap();
+    assert!(tx.commit());
+    assert_eq!(done.added, ["Mech", "Shop", "Default"]);
+    assert_eq!(done.block_arrows, ["Blocks"]);
+    let out = s.file("out.3dm");
+    doc.save_3dm(&out).unwrap();
+    assert_eq!(dim_style_in_words(&out, "Mech").unwrap(), same);
+    let again = Document::open_3dm(&out).unwrap();
+    let ids = |d: &Document| -> Vec<Id> { d.dim_styles().iter().map(|s| s.id).collect() };
+    assert_eq!(ids(&again), ids(&doc));
+
+    // From inches, over a style of this name; a later edit of its sizes is kept too.
+    let file = Document::open_3dm(&inch).unwrap();
+    let mut tx = doc.begin("Styles");
+    let done = tx.import_dim_styles(&file, true).unwrap();
+    assert!(tx.commit());
+    assert_eq!(done.replaced, ["Mech", "Shop", "Default"]);
+    assert_eq!(
+        ids(&again),
+        ids(&doc),
+        "a replaced style stays the same one"
+    );
+    doc.save_3dm(&out).unwrap();
+    assert_eq!(
+        dim_style_in_words(&out, "Mech").unwrap(),
+        "height 203.2 arrow 101.6 offset 19.05 digits 5 suffix ' pcs' arrowhead 3 unit 2"
+    );
+    let mech = doc.dim_styles()[0].id;
+    let mut tx = doc.begin("Edit");
+    tx.edit_dim_style(mech, 5.0, 3.0).unwrap();
+    assert!(tx.commit());
+    doc.save_3dm(&out).unwrap();
+    assert_eq!(
+        dim_style_in_words(&out, "Mech").unwrap(),
+        "height 5 arrow 3 offset 19.05 digits 5 suffix ' pcs' arrowhead 3 unit 2"
+    );
+}
+
+/// In an opened file: a taken name keeps or gives up its settings, ids of the two files that
+/// happen to be equal do not mix styles up, and Undo saves the file it was.
+#[test]
+fn a_dimension_style_with_a_taken_name_is_kept_or_replaced() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-taken");
+    let (src, mm) = (fixture(&s), s.file("mm.3dm"));
+    write_styles_fixture(&mm, false).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let before = doc.dim_styles().to_vec();
+    let mech = before.iter().find(|d| d.name == "Mech").unwrap().clone();
+    let arch = before.iter().find(|d| d.name == "Arch").unwrap().clone();
+    let file = Document::open_3dm(&mm).unwrap();
+    let mut tx = doc.begin("Styles");
+    let done = tx.import_dim_styles(&file, false).unwrap();
+    assert!(tx.commit());
+    assert_eq!(done.kept, ["Mech"]);
+    assert_eq!(doc.dim_styles()[..before.len()], before[..]);
+    let shop = doc.dim_styles().iter().find(|d| d.name == "Shop").unwrap();
+    assert_ne!(shop.id, arch.id, "Shop has Arch's id in its own file");
+
+    let mut tx = doc.begin("Styles");
+    let done = tx.import_dim_styles(&file, true).unwrap();
+    assert!(tx.commit());
+    assert_eq!(done.replaced, ["Mech"]);
+    assert!(done.added.is_empty() && done.same.contains(&"Shop".to_string()));
+    let out = s.file("out.3dm");
+    doc.save_3dm(&out).unwrap();
+    assert!(dim_style_in_words(&out, "Mech")
+        .unwrap()
+        .starts_with("height 8 arrow 4 offset 0.75 digits 5"));
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.current_dim_style(), mech.id);
+    let kept = again.dim_styles().iter().find(|d| d.id == arch.id).unwrap();
+    assert_eq!((kept.name.as_str(), kept.text_height), ("Arch", 2.0));
+
+    // The file's own styles, imported from the file itself, change nothing.
+    let mut own = Document::open_3dm(&src).unwrap();
+    let itself = Document::open_3dm(&src).unwrap();
+    let mut tx = own.begin("Styles");
+    let done = tx.import_dim_styles(&itself, true).unwrap();
+    assert!(!tx.commit(), "{done:?}");
+
+    doc.undo().unwrap();
+    doc.undo().unwrap();
+    let undone = s.file("undone.3dm");
+    doc.save_3dm(&undone).unwrap();
+    assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
 }

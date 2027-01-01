@@ -44,10 +44,32 @@ pub fn wire_styles(doc: &hd::Document, ids: &[[u8; 16]]) -> WireStyles {
                 0.0,
             );
             st.half_width_px = lt::print_half_width_px(w.unwrap_or(0.0), t.print_thickness);
+            if t.print_colors {
+                st.print_color = Some(print_rgb(doc, at));
+            }
         }
         out.per_owner.push(st);
     }
     out
+}
+
+/// The object's print colour: its own (source 1), its display colour (source 2), else
+/// its layer's print colour (source 0; OURS: By Parent, 3, as a top-level object's
+/// layer).
+fn print_rgb(doc: &hd::Document, at: &hd::Attributes) -> [u8; 3] {
+    let layer = doc.layer(at.layer);
+    let lc = layer.map_or([0, 0, 0, 255], |l| l.color);
+    let lp = layer.map_or(lc, |l| l.print_color());
+    let rgb = p2::resolve_rgb(
+        p2::COLOR_MODE_PRINT,
+        i32::from(at.color_source),
+        i32::from(at.print_color_source),
+        [at.color[0], at.color[1], at.color[2]],
+        [at.print_color[0], at.print_color[1], at.print_color[2]],
+        [lc[0], lc[1], lc[2]],
+        [lp[0], lp[1], lp[2]],
+    );
+    rgb.map(|v| (v * 255.0).round() as u8)
 }
 
 /// The toggle state a word gives (On, Off, Toggle; Yes/No as On/Off).
@@ -77,6 +99,7 @@ impl App {
             t.linetypes,
             t.print_widths,
             t.print_thickness.to_bits(),
+            t.print_colors,
         );
         if self.wire_styles_key == Some(key) {
             return;
@@ -144,12 +167,11 @@ impl App {
                     }
                     t.print_thickness = x;
                 } else if k.eq_ignore_ascii_case("Color") {
-                    // MEASURED Color=Print|Display: Display is how objects draw now.
-                    match v.to_ascii_lowercase().as_str() {
-                        "display" => {}
-                        "print" => return Err("Color=Print is not implemented yet".into()),
+                    t.print_colors = match v.to_ascii_lowercase().as_str() {
+                        "print" => true,
+                        "display" => false,
                         _ => return Err(format!("Color must be Print or Display, not \"{v}\"")),
-                    }
+                    };
                 } else if k.eq_ignore_ascii_case("Viewport") {
                     // MEASURED Viewport=Model|Layout: this app has model viewports only.
                     match v.to_ascii_lowercase().as_str() {
@@ -172,7 +194,7 @@ impl App {
                     );
                 } else {
                     return Err(format!(
-                        "unknown option '{w}' (State=On|Off|Toggle, Color=Display, Scale=<number>, Viewport=Model, Scope=Document)"
+                        "unknown option '{w}' (State=On|Off|Toggle, Color=Print|Display, Scale=<number>, Viewport=Model, Scope=Document)"
                     ));
                 }
             }
@@ -186,8 +208,9 @@ impl App {
             )
         } else {
             format!(
-                "Print display {} (Scale={})",
+                "Print display {} (Color={}, Scale={})",
                 if t.print_widths { "on" } else { "off" },
+                if t.print_colors { "Print" } else { "Display" },
                 t.print_thickness
             )
         })

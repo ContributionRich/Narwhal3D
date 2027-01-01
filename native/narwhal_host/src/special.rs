@@ -26,6 +26,9 @@ pub struct Clip {
     pub id: [u8; 16],
     pub equation: [f64; 4],
     pub viewports: Vec<[u8; 16]>,
+    /// The shown objects it does not clip (its Objects Clipped lists; MEASURED help:
+    /// commands/clippingplane "Controls clipping state by objects or layers").
+    pub spares: Vec<[u8; 16]>,
 }
 
 /// A light that is on, as Rendered uses it.
@@ -104,6 +107,7 @@ fn widget(lines: Vec<Vec<[f64; 3]>>) -> Geometry {
         lines,
         text: None,
         strokes: Vec::new(),
+        mask: None,
     }
 }
 
@@ -118,7 +122,78 @@ pub fn clipping_plane_widget(c: &ClippingPlane) -> Geometry {
     // The visible side is opposite the normal.
     let tip = add(centre, scale(n, -0.2 * size));
     lines.extend(arrow(centre, tip, 0.06 * size));
+    // MEASURED (help: commands/clippingplane): the depth point "Only visible when Custom
+    // Depth is enabled. The length of the dotted line is the depth distance". OURS: the
+    // line runs from the centre toward the visible side in dashes of a twentieth of the
+    // widget's size, and the point is a small cross.
+    if let Some(p) = depth_point(c) {
+        let dash = (0.05 * size).max(1e-9);
+        let steps = (c.depth / dash).floor() as usize;
+        for k in (0..steps.min(2000)).step_by(2) {
+            let a = add(centre, scale(n, -(k as f64) * dash));
+            let b = add(centre, scale(n, -((k + 1) as f64 * dash).min(c.depth)));
+            lines.push(vec![a, b]);
+        }
+        let (x, y) = frame(n);
+        let h = 0.03 * size;
+        lines.push(vec![add(p, scale(x, -h)), add(p, scale(x, h))]);
+        lines.push(vec![add(p, scale(y, -h)), add(p, scale(y, h))]);
+    }
     widget(lines)
+}
+
+/// ON::SectionLabelStyle values (openNURBS opennurbs_defines.h): a clipping plane's label.
+pub const LABEL_NONE: u8 = 0;
+pub const LABEL_DOT: u8 = 1;
+pub const LABEL_TEXT: u8 = 2;
+
+/// A clipping plane's widget with its name label. MEASURED (help: commands/clippingplane,
+/// Label): "Displays the name in viewports if the Clipping Plane was given a name" -- None,
+/// Dot ("There is no control over the font and size for the dot labels") or Text
+/// ("Displays the name as Text near the direction indicators"). OURS: the dot sits at the
+/// arrow's tip (drawn by the same screen label as a text dot); the text starts there, in
+/// the plane's own x/y axes, a twentieth of the widget's size high.
+pub fn labelled_clipping_plane_widget(c: &ClippingPlane, name: &str, style: u8) -> Geometry {
+    let mut g = clipping_plane_widget(c);
+    let name = name.trim();
+    if name.is_empty() || !matches!(style, LABEL_DOT | LABEL_TEXT) {
+        return g;
+    }
+    let k = c.corners();
+    let size = norm([k[2][0] - k[0][0], k[2][1] - k[0][1], k[2][2] - k[0][2]]);
+    let tip = add(clip_centre(c), scale(unit(c.plane[3]), -0.2 * size));
+    if let Geometry::Annotation { text, strokes, .. } = &mut g {
+        *text = Some((tip, name.to_string()));
+        if style == LABEL_TEXT {
+            let h = (0.05 * size).max(1e-6);
+            *strokes = crate::strokefont::strokes(name, tip, unit(c.plane[1]), unit(c.plane[2]), h);
+        }
+    }
+    g
+}
+
+/// The centre of a clipping plane's rectangle.
+pub fn clip_centre(c: &ClippingPlane) -> [f64; 3] {
+    let k = c.corners();
+    scale(add(add(k[0], k[1]), add(k[2], k[3])), 0.25)
+}
+
+/// A custom-depth clipping plane's depth point: `depth` from the centre toward the visible
+/// side (None without custom depth). OURS: measured from the rectangle's centre.
+pub fn depth_point(c: &ClippingPlane) -> Option<[f64; 3]> {
+    c.depth_enabled
+        .then(|| add(clip_centre(c), scale(unit(c.plane[3]), -c.depth.max(0.0))))
+}
+
+/// The depth a pointer ray `(o, d)` gives plane `c`: the distance from the centre toward
+/// the visible side of the ray's closest point on the normal line (at least 0; None when
+/// the ray runs along the normal).
+pub fn depth_from_ray(c: &ClippingPlane, o: [f64; 3], d: [f64; 3]) -> Option<f64> {
+    let centre = clip_centre(c);
+    let n = unit(c.plane[3]);
+    let p = crate::snap::ray_axis_point(o, d, centre, n)?;
+    let along = (0..3).map(|i| (p[i] - centre[i]) * -n[i]).sum::<f64>();
+    Some(along.max(0.0))
 }
 
 /// A light's widget (see the module notes).
@@ -192,12 +267,23 @@ pub fn collect(doc: &hd::Document, shown: &mut crate::document::Document) {
         let id = hd::Id(o.id);
         if let Some(c) = doc.clipping_plane(id) {
             if c.enabled {
+                let spares: Vec<[u8; 16]> = if c.participation.enabled {
+                    shown
+                        .objects
+                        .iter()
+                        .filter(|x| !doc.clip_applies(&c, hd::Id(x.id)))
+                        .map(|x| x.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 // Custom depth adds the far side of the visible slab as a second plane.
                 for equation in c.equations() {
                     shown.clips.push(Clip {
                         id: o.id,
                         equation,
                         viewports: c.viewports.iter().map(|v| v.0).collect(),
+                        spares: spares.clone(),
                     });
                 }
             }
@@ -238,13 +324,48 @@ pub fn view_id(k: usize) -> [u8; 16] {
     id
 }
 
-/// The plane equations clipping pane `k` (its host id, or the opened file's id for it).
-pub fn view_clips(doc: &crate::document::Document, k: usize) -> Vec<[f64; 4]> {
+/// Whether `c` clips pane `k` (its host id, or the opened file's id for it).
+fn clips_view(doc: &crate::document::Document, c: &Clip, k: usize) -> bool {
     let mine = view_id(k);
     let file = doc.view_ids.get(k).copied();
+    c.viewports.iter().any(|v| *v == mine || Some(*v) == file)
+}
+
+/// The plane equations clipping pane `k`.
+pub fn view_clips(doc: &crate::document::Document, k: usize) -> Vec<[f64; 4]> {
     doc.clips
         .iter()
-        .filter(|c| c.viewports.iter().any(|v| *v == mine || Some(*v) == file))
+        .filter(|c| clips_view(doc, c, k))
         .map(|c| c.equation)
         .collect()
+}
+
+/// The renderer's clipping slots: every shown plane equation in document order (the
+/// first [`crate::render::MAX_CLIPS`] are used; OURS), and the mask of those clipping
+/// pane `k` (bit s: slot s).
+pub fn clip_slots(doc: &crate::document::Document, k: usize) -> (Vec<[f64; 4]>, u32) {
+    let mut mask = 0u32;
+    for (s, c) in doc.clips.iter().take(crate::render::MAX_CLIPS).enumerate() {
+        if clips_view(doc, c, k) {
+            mask |= 1 << s;
+        }
+    }
+    (doc.clips.iter().map(|c| c.equation).collect(), mask)
+}
+
+/// Per shown object: the clipping slots that do not clip it (bit s: slot s of
+/// [`clip_slots`]), from the planes' Objects Clipped lists.
+pub fn exempt_masks(doc: &crate::document::Document) -> Vec<u32> {
+    let mut out = vec![0u32; doc.objects.len()];
+    for (s, c) in doc.clips.iter().take(crate::render::MAX_CLIPS).enumerate() {
+        if c.spares.is_empty() {
+            continue;
+        }
+        for (k, o) in doc.objects.iter().enumerate() {
+            if c.spares.contains(&o.id) {
+                out[k] |= 1 << s;
+            }
+        }
+    }
+    out
 }

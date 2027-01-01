@@ -220,7 +220,7 @@ impl App {
 
     /// Copy=Yes at each object's own station: every copy from its source's exact archive
     /// under its own map, as ONE Undo record.
-    pub(super) fn flow_copies(
+    pub(in crate::app) fn flow_copies(
         &mut self,
         what: &str,
         moves: &[(hd::Id, String, [f64; 16])],

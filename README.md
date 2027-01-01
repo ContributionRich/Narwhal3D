@@ -1,4 +1,4 @@
-<p align="center"><img src="artwork/Logo/narwhal_vector.svg" width="112" height="112" alt="Narwhal 3D logo"></p>
+<p align="center"><img src="artwork/Logo/narwhal_g2_logo.png" width="128" height="128" alt="Narwhal 3D logo"></p>
 
 <h1 align="center">Narwhal 3D</h1>
 

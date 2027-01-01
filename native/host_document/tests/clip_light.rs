@@ -4,7 +4,7 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::display::{
-    ClippingPlane, DisplayGeometry, Light, LIGHT_POINT, LIGHT_SPOT,
+    ClippingPlane, DisplayGeometry, Light, Participation, LIGHT_POINT, LIGHT_SPOT,
 };
 use narwhal_host_document::{Document, Id};
 
@@ -22,6 +22,13 @@ fn plane() -> ClippingPlane {
         // Custom depth is kept through save and reopen (ON_ClippingPlane Depth).
         depth_enabled: true,
         depth: 2.5,
+        // Objects Clipped lists are kept too (ON_ClippingPlane participation lists).
+        participation: Participation {
+            enabled: true,
+            exclusion: false,
+            objects: vec![Id([3; 16]), Id([4; 16])],
+            layers: vec![0, 2],
+        },
     }
 }
 
@@ -52,6 +59,7 @@ fn same_plane(a: &ClippingPlane, b: &ClippingPlane) {
     assert_eq!(a.enabled, b.enabled);
     assert_eq!(a.viewports, b.viewports);
     assert_eq!((a.depth_enabled, a.depth), (b.depth_enabled, b.depth));
+    assert_eq!(a.participation, b.participation);
 }
 
 fn same_light(a: &Light, b: &Light) {
@@ -228,4 +236,82 @@ fn custom_depth_clips_beyond_the_depth() {
         !clipped(&c, 40.0),
         "no custom depth: all of the far side stays"
     );
+}
+
+/// Objects Clipped (help: commands/clippingplane): All clips everything; Include Selected
+/// only the listed objects or layers; Exclude Selected all but them.
+#[test]
+fn objects_clipped_lists_choose_what_is_clipped() {
+    let mut p = Participation::default();
+    let (listed, other) = (Id([3; 16]), Id([5; 16]));
+    assert!(p.clips(other, 1), "All");
+    p.enabled = true;
+    p.objects = vec![listed];
+    p.layers = vec![2];
+    assert!(
+        p.clips(listed, 1) && p.clips(other, 2),
+        "include: listed id or layer"
+    );
+    assert!(!p.clips(other, 1), "include: the rest is not clipped");
+    p.exclusion = true;
+    assert!(
+        !p.clips(listed, 1) && !p.clips(other, 2),
+        "exclude: listed spared"
+    );
+    assert!(p.clips(other, 1), "exclude: the rest is clipped");
+}
+
+/// A clipping plane's Label (MEASURED help: commands/clippingplane, Label None / Dot /
+/// Text) is the openNURBS attribute ClippingPlaneLabelStyle: set, saved and reopened in
+/// .3dm and .narwhal, and saved again unchanged; an unknown style is refused.
+#[test]
+fn label_style_survives_save_and_reopen() {
+    if !require_opennurbs() {
+        return;
+    }
+    let (mut doc, c, _, _) = made();
+    assert_eq!(
+        doc.object(c).unwrap().attributes.clip_label,
+        0,
+        "None by default"
+    );
+    let mut t = doc.begin("Label");
+    t.set_object_name(c, "SEC").unwrap();
+    t.set_object_clip_label(c, 2).unwrap();
+    assert!(t.commit());
+    let mut t = doc.begin("Label");
+    assert!(t.set_object_clip_label(c, 3).is_err());
+    drop(t);
+    let dir = Scratch::new("cliplabel");
+    for style in [1u8, 2] {
+        let mut t = doc.begin("Label");
+        t.set_object_clip_label(c, style).unwrap();
+        assert!(t.commit());
+        for name in ["a.3dm", "a.narwhal"] {
+            let path = dir.file(&format!("{style}-{name}"));
+            let three = name.ends_with("3dm");
+            if three {
+                doc.save_3dm(&path).unwrap();
+            } else {
+                doc.save_narwhal(&path).unwrap();
+            }
+            let open = |p: &std::path::Path| {
+                if three {
+                    Document::open_3dm(p).unwrap()
+                } else {
+                    Document::open_narwhal(p).unwrap()
+                }
+            };
+            let mut back = open(&path);
+            let a = &back.object(c).expect(name).attributes;
+            assert_eq!((a.clip_label, a.name.as_str()), (style, "SEC"), "{name}");
+            let again = dir.file(&format!("again-{style}-{name}"));
+            if three {
+                back.save_3dm(&again).unwrap();
+            } else {
+                back.save_narwhal(&again).unwrap();
+            }
+            assert_eq!(open(&again).object(c).unwrap().attributes.clip_label, style);
+        }
+    }
 }

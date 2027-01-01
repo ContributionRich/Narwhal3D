@@ -81,6 +81,8 @@ const COMMANDS: &[(&str, u32, &[&str])] = &[
     ("SelDimLinear", sel::SELECT_LINEAR_DIMENSIONS, &[]),
     ("SelDimAngular", sel::SELECT_ANGULAR_DIMENSIONS, &[]),
     ("SelDimRadial", sel::SELECT_RADIAL_DIMENSIONS, &[]),
+    ("SelDimOrdinate", sel::SELECT_ORDINATE_DIMENSIONS, &[]),
+    ("SelDimCentermark", sel::SELECT_CENTERMARKS, &[]),
     ("SelSelfIntersectingCrv", sel::SELECT_SELF_INTERSECTING, &[]),
     ("SelCircle", sel::SELECT_CIRCLES, &[]),
     ("SelArc", sel::SELECT_ARCS, &[]),
@@ -389,6 +391,16 @@ fn drafting_class(command: u32, class: &str) -> bool {
         }
         "ON_TextDot" => command == sel::SELECT_TEXT_DOTS,
         "ON_Hatch" => command == sel::SELECT_HATCHES,
+        _ => false,
+    }
+}
+
+/// Whether SelDimOrdinate or SelDimCentermark selects an object of this openNURBS class
+/// (#1936, #1937). A centre cross made by CenterMark is plain line curves, not one.
+fn dim_family_class(command: u32, class: &str) -> bool {
+    match class {
+        "ON_DimOrdinate" => command == sel::SELECT_ORDINATE_DIMENSIONS,
+        "ON_Centermark" => command == sel::SELECT_CENTERMARKS,
         _ => false,
     }
 }
@@ -1181,6 +1193,9 @@ impl App {
                 (sel::SELECT_DIMENSIONS..=sel::SELECT_HATCHES, _) => {
                     class_of(id).is_some_and(|c| drafting_class(command, c))
                 }
+                (sel::SELECT_ORDINATE_DIMENSIONS | sel::SELECT_CENTERMARKS, _) => {
+                    class_of(id).is_some_and(|c| dim_family_class(command, c))
+                }
                 // SelCircle / SelArc (#1834, #1835): the exact circle recogniser (rational
                 // NURBS only; within its relative tolerance), closed = a whole circle.
                 (sel::SELECT_CIRCLES | sel::SELECT_ARCS, Geometry::Curve(c)) => {
@@ -1412,6 +1427,77 @@ mod tests {
         }
         a.scene.selected.clear();
         (a, ids)
+    }
+
+    /// #1936: SelDimOrdinate takes the ordinate dimension alone; no Undo step.
+    #[test]
+    fn ordinate_dimensions_are_selected_alone() {
+        let (mut a, ids) = drafted();
+        let ordinate = ids[0][2];
+        let before = undos(&a);
+        assert_eq!(
+            run(&mut a, "SelDimOrdinate\n"),
+            vec![ordinate],
+            "{}",
+            last(&a)
+        );
+        assert_eq!(last(&a), "1 object added to selection.");
+        assert_eq!(run(&mut a, "SelDimCentermark\n"), Vec::<u32>::new());
+        assert_eq!(undos(&a), before);
+    }
+
+    /// #1937: SelDimCentermark takes a centermark object read from a file, and neither the
+    /// line beside it nor the line crosses CenterMark makes.
+    #[test]
+    fn centermarks_are_selected_alone() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nw-centermark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mark.3dm");
+        narwhal_host_document::testing::write_centermark_fixture(&path).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", path.display()));
+        let n = a.scene.doc.objects.len() as u32;
+        assert_eq!(n, 2, "{:?}", a.hud.cmd.transcript());
+        let mark = (0..n)
+            .find(|&k| {
+                let id = narwhal_host_document::Id(a.scene.doc.objects[k as usize].id);
+                let doc = &a.history.authority.as_ref().unwrap().doc;
+                doc.object(id).unwrap().geometry.class == "ON_Centermark"
+            })
+            .expect("the centermark is in the scene");
+        typed(&mut a, "Circle\n20,0,0\n2\n");
+        a.scene.selected = vec![newest(&a)];
+        typed(&mut a, "CenterMark\n");
+        let t = a.hud.cmd.transcript();
+        assert!(a.scene.doc.objects.len() as u32 > n + 1, "{t:?}");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        a.scene.selected.clear();
+        assert_eq!(
+            run(&mut a, "SelDimCentermark\n"),
+            vec![mark],
+            "{}",
+            last(&a)
+        );
+        assert_eq!(run(&mut a, "SelDimOrdinate\n"), Vec::<u32>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ordinate_and_centermark_classes_are_their_own() {
+        assert!(dim_family_class(
+            sel::SELECT_ORDINATE_DIMENSIONS,
+            "ON_DimOrdinate"
+        ));
+        assert!(dim_family_class(sel::SELECT_CENTERMARKS, "ON_Centermark"));
+        for class in ["ON_DimLinear", "ON_DimRadial", "ON_LineCurve", "ON_Leader"] {
+            for c in [sel::SELECT_ORDINATE_DIMENSIONS, sel::SELECT_CENTERMARKS] {
+                assert!(!dim_family_class(c, class), "{class}");
+            }
+        }
+        assert!(!dim_family_class(sel::SELECT_CENTERMARKS, "ON_DimOrdinate"));
     }
 
     /// #1733, #1734, #1735: each command takes its own kind and leaves the curve, the point,

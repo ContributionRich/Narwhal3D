@@ -149,6 +149,7 @@ pub(crate) struct Export {
     pub viewport_views: Vec<NamedView>,
     pub linetypes: Vec<Linetype>,
     pub layer_linetypes: HashMap<Id, Id>,
+    pub linetype_scale: f64,
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
     pub hatch_patterns: Vec<HatchPattern>,
@@ -233,6 +234,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             display_modes: (0..r.u32()?)
                 .map(|_| Ok((r.id()?, r.id()?)))
                 .collect::<Result<_>>()?,
+            clip_label: r.u8()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -308,8 +310,15 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let segments = (0..r.u32()?)
             .map(|_| Ok((r.f64()?, r.u8()? == 1)))
             .collect::<Result<Vec<_>>>()?;
-        linetypes.push(Linetype { id, name, segments });
+        let model_distances = r.u8()? == 1;
+        linetypes.push(Linetype {
+            id,
+            name,
+            segments,
+            model_distances,
+        });
     }
+    let linetype_scale = r.f64()?;
     let mut layer_linetypes = HashMap::new();
     for _ in 0..r.u32()? {
         let layer = r.id()?;
@@ -322,6 +331,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
                 name: r.str()?,
                 text_height: r.f64()?,
                 arrow_size: r.f64()?,
+                archive: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -375,6 +385,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         viewport_views,
         linetypes,
         layer_linetypes,
+        linetype_scale,
         dim_styles,
         current_dim_style,
         hatch_patterns,
@@ -596,13 +607,21 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
                 .unwrap_or(Id::NIL));
         }
     }
+    // dimension styles: 0 keep, 1 edit (two sizes), 2 new or replaced (name, archive, sizes)
     w.u32(doc.dim_styles.len() as u32);
     for ds in &doc.dim_styles {
         w.id(ds.id);
         if doc.base.dim_styles.iter().any(|b| b == ds) {
             w.u8(0);
         } else {
-            w.u8(1);
+            match &ds.archive {
+                Some(archive) => {
+                    w.u8(2);
+                    w.str(&ds.name);
+                    w.blob(archive);
+                }
+                None => w.u8(1),
+            }
             w.f64(ds.text_height);
             w.f64(ds.arrow_size);
         }
@@ -689,6 +708,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
                 w.id(*view);
                 w.id(*mode);
             }
+            w.u8(a.clip_label);
         }
     }
     // the hatch scaling is saved in the annotation settings (below), never as document text

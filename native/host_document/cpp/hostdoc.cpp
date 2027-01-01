@@ -82,7 +82,9 @@ std::string log_string(const ON_wString& text) {
     // openNURBS' ON_String::Array() can be null for an empty ON_wString
     // (measured on macOS: an unreadable file with no log text segfaults in
     // std::string(const char*)), so do not hand a null pointer to strlen.
-    const char* c = ON_String(text).Array();
+    // The converted text has to outlive the pointer into it.
+    const ON_String utf8(text);
+    const char* c = utf8.Array();
     return c ? std::string(c) : std::string();
 }
 
@@ -291,6 +293,8 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
         o.id(a.m_dmref[i].m_viewport_id);
         o.id(a.m_dmref[i].m_display_material_id);
     }
+    // ON::SectionLabelStyle (0 none, 1 dot, 2 text): a clipping plane's name label.
+    o.u8(static_cast<uint8_t>(a.ClippingPlaneLabelStyle()));
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -356,6 +360,9 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
         r.m_display_material_id = in.id();
         a.m_dmref.Append(r);
     }
+    const uint8_t label = in.u8();
+    if (label > 2) throw std::runtime_error("unknown clipping plane label style");
+    a.SetClippingPlaneLabelStyle(static_cast<ON::SectionLabelStyle>(label));
 }
 
 void put_layer(Out& o, const ON_Layer& l) {
@@ -496,7 +503,8 @@ Bytes export_model(const ONX_Model& m) {
     for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
     o.u32(static_cast<uint32_t>(m.m_settings.m_views.Count()));
     for (int i = 0; i < m.m_settings.m_views.Count(); ++i) put_view(o, m.m_settings.m_views[i]);
-    // linetypes: id, name, segments [length, 1 line / 2 space]
+    // linetypes: id, name, segments [length, 1 line / 2 space], then AlwaysModelDistances
+    // (1: the pattern is model units; 0: millimetres, ON_Linetype's print lengths)
     Out lts; uint32_t nlt = 0;
     ONX_ModelComponentIterator lti(m, ON_ModelComponent::Type::LinePattern);
     for (const ON_ModelComponent* c = lti.FirstComponent(); c; c = lti.NextComponent())
@@ -507,9 +515,12 @@ Bytes export_model(const ONX_Model& m) {
                 const ON_LinetypeSegment seg = lt->Segment(i);
                 lts.f64(seg.m_length); lts.u8(static_cast<uint8_t>(seg.m_seg_type));
             }
+            lts.u8(lt->AlwaysModelDistances() ? 1 : 0);
             ++nlt;
         }
     o.u32(nlt); o.bytes(lts.b.data(), lts.b.size());
+    // the model space linetype scale (ON_3dmSettings::m_linetype_display_scale)
+    o.f64(m.m_settings.m_linetype_display_scale);
     // each layer's linetype (nil: continuous)
     Out llts; uint32_t nllt = 0;
     ONX_ModelComponentIterator llti(m, ON_ModelComponent::Type::Layer);
@@ -713,6 +724,38 @@ uint8_t* nhd_object_archive(const void* model, const uint8_t* id16, int attribut
         const auto* c = geometry_component(static_cast<const Model*>(model)->model, id);
         if (!c) throw std::runtime_error("no such object in the opened document");
         r = give(attributes ? archive_of(*c->Attributes(nullptr)) : archive_of(*c->Geometry(nullptr)), size);
+    });
+    return r;
+}
+
+// ImportAnnotationStyles (#1785): dimension style `id16` of the opened file with ALL its
+// settings, its lengths times `scale` (into length unit `unit`), as style `as16` named
+// `name` (UTF-8). u8 1: it draws its arrows
+// with blocks of the file; u8 0: f64 text height, f64 arrow size, archive.
+uint8_t* nhd_dim_style_v1(const void* model, const uint8_t* id16, double scale, uint32_t unit, const uint8_t* as16,
+                          const char* name, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_UUID id, as; std::memcpy(&id, id16, 16); std::memcpy(&as, as16, 16);
+        const auto& m = static_cast<const Model*>(model)->model;
+        const auto* found = ON_DimStyle::Cast(m.ComponentFromId(ON_ModelComponent::Type::DimStyle, id).ModelComponent());
+        if (!found) throw std::runtime_error("no such dimension style in the file");
+        const auto block = ON_Arrowhead::arrow_type::UserBlock;
+        Out o;
+        if (found->ArrowType1() == block || found->ArrowType2() == block || found->LeaderArrowType() == block) {
+            o.u8(1);
+        } else {
+            ON_DimStyle s(*found);
+            s.ClearIndex(); s.SetId(as); s.SetName(ON_wString(name));
+            if (scale != 1.0) {
+                s.Scale(scale);
+                if (s.UnitSystemIsSet()) s.SetUnitSystem(ON::LengthUnitSystemFromUnsigned(unit));
+            }
+            o.u8(0); o.f64(s.TextHeight()); o.f64(s.ArrowSize());
+            const Bytes a = archive_of(s);
+            o.bytes(a.data(), a.size());
+        }
+        r = give(o.b, size);
     });
     return r;
 }
@@ -2034,11 +2077,25 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
                 l->SetLinetypeIndex(index);
             }
         }
-        // dimension styles: [id, flag 0 keep / 1 edit, text height, arrow size]; current id
+        // dimension styles: [id, flag 0 keep / 1 edit / 2 new or replaced, (2) name, archive,
+        // text height, arrow size]; current id
         const uint32_t nds = in.u32();
         for (uint32_t i = 0; i < nds; ++i) {
             const ON_UUID id = in.id();
-            if (in.u8() == 0) continue;
+            const uint8_t flag = in.u8();
+            if (flag == 0) continue;
+            if (flag == 2) {
+                const ON_wString name = in.str();
+                auto style = typed_from<ON_DimStyle>(in.blob(), "dimension style");
+                style->ClearIndex(); style->SetId(id); style->SetName(name);
+                style->SetTextHeight(in.f64()); style->SetArrowSize(in.f64());
+                if (!fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, id).IsEmpty()
+                    && fresh.RemoveModelComponent(ON_ModelComponent::Type::DimStyle, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to replace a dimension style");
+                const ON_ModelComponent* c = fresh.AddModelComponent(*style, false).ModelComponent();
+                if (!c || c->Id() != id || c->Name() != name) throw std::runtime_error("openNURBS refused a new dimension style");
+                continue;
+            }
             const double text_height = in.f64(), arrow_size = in.f64();
             ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, id);
             ON_DimStyle* ds = const_cast<ON_DimStyle*>(ON_DimStyle::Cast(ref.ModelComponent()));
@@ -2289,6 +2346,58 @@ uint8_t* nhd_records(const char* path, size_t* size, char** error) {
             o.u32(static_cast<uint32_t>(t)); o.u32(count); o.bytes(table.b.data(), table.b.size());
         }
         r = give(o.b, size);
+    });
+    return r;
+}
+
+// Test fixture for ImportAnnotationStyles, a file in inches or millimetres: "Mech" (id AC 1,
+// unlike the structures fixture's), "Shop" (id AC 2, that fixture's "Arch"), "Default" and "Blocks"
+// (its arrow is a block).
+int nhd_testing_write_styles_fixture(const char* path, int inches, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        const auto unit = inches ? ON::LengthUnitSystem::Inches : ON::LengthUnitSystem::Millimeters;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(unit);
+        model.AddDefaultLayer(L"Default", ON_Color::Black);
+        const auto style = [&](uint8_t tag, const wchar_t* name, double height, auto&& more) {
+            ON_DimStyle s(ON_DimStyle::Default);
+            ON_UUID id = ON_nil_uuid; id.Data4[6] = 0xAC; id.Data4[7] = tag;
+            s.SetId(id); s.SetName(name); s.SetUnitSystem(unit);
+            s.SetTextHeight(height); s.SetArrowSize(height / 2);
+            s.SetSuffix(L" pcs"); s.SetLengthResolution(5); s.SetExtOffset(0.75);
+            s.SetArrowType1And2(ON_Arrowhead::arrow_type::Dot);
+            more(s);
+            if (model.AddModelComponent(s, false).IsEmpty()) throw std::runtime_error("style");
+        };
+        const auto plain = [](ON_DimStyle&) {};
+        style(1, L"Mech", 8.0, plain);
+        style(2, L"Shop", 6.0, plain);
+        style(3, L"Default", 4.0, plain);
+        style(4, L"Blocks", 4.0, [](ON_DimStyle& s) {
+            ON_UUID b = ON_nil_uuid; b.Data4[7] = 9;
+            s.SetArrowType1(ON_Arrowhead::arrow_type::UserBlock); s.SetArrowBlockId1(b);
+        });
+        ON_TextLog log;
+        if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
+    });
+}
+
+// Test support: style `name` of a .3dm file in words, settings host_document does not model included.
+uint8_t* nhd_testing_dim_style(const char* path, const char* name, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ONX_Model m;
+        if (!m.Read(ON_wString(path), nullptr)) throw std::runtime_error("read");
+        const auto* s = ON_DimStyle::Cast(m.ComponentFromName(ON_ModelComponent::Type::DimStyle, ON_nil_uuid, ON_wString(name)).ModelComponent());
+        if (!s) throw std::runtime_error("no such dimension style");
+        ON_wString t;
+        t.Format(L"height %.6g arrow %.6g offset %.6g digits %d suffix '%ls' arrowhead %d unit %u",
+                 s->TextHeight(), s->ArrowSize(), s->ExtOffset(), s->LengthResolution(),
+                 static_cast<const wchar_t*>(s->Suffix()), static_cast<int>(s->ArrowType1()),
+                 static_cast<unsigned>(s->UnitSystem()));
+        const ON_String u(t);
+        const auto* p = reinterpret_cast<const uint8_t*>(static_cast<const char*>(u));
+        r = give(Bytes(p, p + u.Length()), size);
     });
     return r;
 }
@@ -2547,6 +2656,38 @@ extern "C" int nhd_reference_resave(const char* src, const char* dst, char** err
     });
 }
 
+// A line from (0,0,0) to (10,0,0) whose object linetype "Dash1" is 1 line, 1 space, in a
+// model of `units` (ON::LengthUnitSystem); the linetype's AlwaysModelDistances and the model
+// space linetype scale as given. Tests of linetype unit conversion and segment extraction.
+extern "C" int nhd_write_linetype_fixture(const char* path, uint32_t units, int model_distances,
+                                          double scale, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystemFromUnsigned(units));
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        model.m_settings.m_linetype_display_scale = scale;
+        const int base = model.AddDefaultLayer(L"Default", ON_Color::Black);
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        ON_Linetype lt; ON_UUID ltid = ON_nil_uuid; ltid.Data4[6] = 0xAB; ltid.Data4[7] = 9;
+        lt.SetId(ltid); lt.SetName(L"Dash1");
+        lt.AppendSegment(ON_LinetypeSegment(1.0, ON_LinetypeSegment::eSegType::stLine));
+        lt.AppendSegment(ON_LinetypeSegment(1.0, ON_LinetypeSegment::eSegType::stSpace));
+        lt.SetAlwaysModelDistances(model_distances != 0);
+        const int lt_index = ON_Linetype::Cast(model.AddModelComponent(lt, false).ModelComponent())->Index();
+        ON_3dmObjectAttributes a;
+        a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = 1; a.m_layer_index = base;
+        a.SetLinetypeSource(ON::linetype_from_object); a.m_linetype_index = lt_index;
+        a.SetColorSource(ON::color_from_object); a.m_color = ON_Color(10, 20, 30);
+        a.SetName(L"Dashed line", true);
+        ON_LineCurve* line = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(10, 0, 0));
+        model.AddModelGeometryComponent(line, &a);
+        delete line;
+        ON_wString text;
+        ON_TextLog log(text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("linetype fixture write failed: " + log_string(text));
+    });
+}
+
 extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
     return guard(error, [&] {
         ONX_Model model;
@@ -2627,6 +2768,7 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
         model.AddModelComponent(mech, false);
         ON_DimStyle arch(ON_DimStyle::Default); ON_UUID asid = dsid; asid.Data4[7] = 2;
         arch.SetId(asid); arch.SetName(L"Arch"); arch.SetTextHeight(2.0); arch.SetArrowSize(1.5);
+        arch.SetDrawTextMask(true); arch.SetMaskBorder(0.25);
         model.AddModelComponent(arch, false);
         model.m_settings.SetCurrentDimensionStyleId(dsid);
         ON_HatchPattern grid; ON_UUID hpid = ON_nil_uuid; hpid.Data4[6] = 0xAD; hpid.Data4[7] = 1;
@@ -2655,6 +2797,28 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
         view.m_named_view_id = vid;
         view.m_display_mode_id = vid; view.m_display_mode_id.Data4[7] = 2;
         model.m_settings.m_named_views.Append(view);
+        ON_wString log_text; ON_TextLog log(log_text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(log_text));
+    });
+}
+
+// A fixture `.3dm` with one centermark (ON_Centermark) at (5, 5, 0), radius 2, and one
+// line: the native host makes no centermark objects, so SelDimCentermark reads one here.
+extern "C" int nhd_write_centermark_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        const int base = model.AddDefaultLayer(L"Default", ON_Color(0, 0, 0));
+        ON_3dmObjectAttributes a; a.m_layer_index = base;
+        ON_Centermark* mark = new ON_Centermark();
+        if (!mark->Create(ON_DimStyle::Default.Id(), ON_Plane::World_xy, ON_3dPoint(5, 5, 0), 2.0))
+            throw std::runtime_error("centermark");
+        a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = 1;
+        model.AddModelGeometryComponent(mark, &a); delete mark;
+        ON_LineCurve* line = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0));
+        a.m_uuid.Data4[7] = 2;
+        model.AddModelGeometryComponent(line, &a); delete line;
         ON_wString log_text; ON_TextLog log(log_text);
         if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(log_text));
     });

@@ -9304,8 +9304,11 @@ impl Session {
                 let message =
                     surface_cmds::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
-                // ExtrudeSrf shares ExtrudeCrv's remembered distance (the next Enter default).
-                if request.command == CommandId::ExtrudeSrf {
+                // ExtrudeSrf shares ExtrudeCrv's remembered distance (the next Enter default);
+                // ToBoundary has none.
+                if request.command == CommandId::ExtrudeSrf
+                    && !request.flag(surface_cmds::SURFACE_TO_BOUNDARY)
+                {
                     next.extrude.remember_distance(request.distance);
                 }
                 (Transition::Done, message)

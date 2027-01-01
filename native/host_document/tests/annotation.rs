@@ -4,7 +4,7 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::annotation::{
-    AnnotationKind, AnnotationPlane, DimensionKind, HatchSettings, ALIGN_LEFT, ALIGN_TOP,
+    AnnotationKind, AnnotationPlane, DimensionKind, HatchSettings, TextMask, ALIGN_LEFT, ALIGN_TOP,
     DEFAULT_DIM_STYLE, SOLID_PATTERN,
 };
 use narwhal_host_document::testing::write_structures_fixture;
@@ -669,4 +669,140 @@ fn annotations_describe_their_plane_sizes_and_definition_points() {
             .contains("not implemented"),
         "an ordinate dimension is refused by name"
     );
+}
+
+/// TextMask: the mask is the annotation's own style override. Text, leader and dimension
+/// keep it through .3dm and .narwhal, and it changes nothing else of them.
+#[test]
+fn a_text_mask_survives_saving_and_changes_nothing_else() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-mask");
+    let fixture = s.file("structures.3dm");
+    write_structures_fixture(&fixture).unwrap();
+    let mut doc = Document::open_3dm(&fixture).unwrap();
+    let p = AnnotationPlane::WORLD_XY;
+    let text = one(&mut doc, "Text", |t| t.add_text("T", None, &p).unwrap());
+    let tall = one(&mut doc, "Text", |t| {
+        t.add_text("Tall", Some(7.0), &p).unwrap()
+    });
+    let leader = one(&mut doc, "Leader", |t| {
+        t.add_leader(&[[0.0; 3], [5.0, 5.0, 0.0]], "L", &p).unwrap()
+    });
+    let dim = one(&mut doc, "Dim", |t| {
+        let points = [[0.0; 3], [10.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0; 3]];
+        t.add_dimension(DimensionKind::Aligned, &points, &p)
+            .unwrap()
+    });
+    let background = TextMask {
+        on: true,
+        color: None,
+        margin: 0.75,
+    };
+    let red = TextMask {
+        on: true,
+        color: Some([200, 10, 30]),
+        margin: 0.0,
+    };
+    let ids = [text, tall, leader, dim];
+    let plain = ids.map(|id| doc.annotation_info(id).unwrap());
+    assert!(plain.iter().all(|i| i.mask == TextMask::default()));
+    for (id, mask) in ids.into_iter().zip([background, red, background, red]) {
+        one(&mut doc, "TextMask", |t| {
+            assert!(t.set_text_mask(id, &mask).unwrap());
+            assert!(!t.set_text_mask(id, &mask).unwrap(), "already so");
+            id
+        });
+    }
+    let expect = |d: &Document, at: &str| {
+        for (was, mask) in plain.iter().zip([background, red, background, red]) {
+            let mut want = was.clone();
+            want.mask = mask;
+            assert_eq!(d.annotation_info(was.id).unwrap(), want, "{at}");
+        }
+    };
+    expect(&doc, "in the document");
+    let mut again = reopen(&mut doc, &s, "mask.3dm");
+    expect(&again, "after .3dm");
+    expect(&reopen(&mut again, &s, "mask2.3dm"), "saved twice");
+    let native = s.file("mask.narwhal");
+    doc.save_narwhal(&native).unwrap();
+    expect(&Document::open_narwhal(&native).unwrap(), "after .narwhal");
+
+    // Off keeps the fill and margin for the next time, and saves as off.
+    one(&mut doc, "TextMask", |t| {
+        let off = TextMask { on: false, ..red };
+        assert!(t.set_text_mask(tall, &off).unwrap());
+        assert!(!t.set_text_mask(tall, &TextMask::default()).unwrap());
+        tall
+    });
+    let off = reopen(&mut doc, &s, "off.3dm").annotation_info(tall);
+    let off = off.unwrap();
+    assert_eq!(off.mask, TextMask { on: false, ..red });
+    assert_eq!(off.text_height_override, Some(7.0));
+    doc.undo().unwrap();
+    assert_eq!(doc.annotation_info(tall).unwrap().mask, red);
+
+    // Refusals change nothing.
+    let mut t = doc.begin("TextMask");
+    for margin in [-1.0, f64::NAN, f64::INFINITY] {
+        let bad = TextMask { margin, ..red };
+        assert!(t.set_text_mask(text, &bad).is_err(), "{margin}");
+    }
+    let dot = t.add_text_dot([0.0; 3], "dot").unwrap();
+    assert!(t.set_text_mask(dot, &red).is_err(), "a dot has no mask");
+    t.cancel();
+    assert_eq!(doc.annotation_info(text).unwrap().mask, background);
+}
+
+/// A dimension style of the file can have a mask: its annotations have it, and one of them
+/// can go without or have another. Its own mask equal to the style's is no override.
+#[test]
+fn a_style_s_text_mask_is_its_annotations_mask() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-style-mask");
+    let fixture = s.file("structures.3dm");
+    write_structures_fixture(&fixture).unwrap();
+    let mut doc = Document::open_3dm(&fixture).unwrap();
+    let arch = doc.dim_styles().iter().find(|d| d.name == "Arch").unwrap();
+    let arch = arch.id;
+    let mut t = doc.begin("Style");
+    t.set_current_dim_style(arch).unwrap();
+    t.commit();
+    let p = AnnotationPlane::WORLD_XY;
+    let id = one(&mut doc, "Text", |t| t.add_text("T", None, &p).unwrap());
+    let plain = doc.annotation_info(id).unwrap();
+    let of_style = TextMask {
+        on: true,
+        color: None,
+        margin: 0.25,
+    };
+    assert_eq!((plain.dim_style, plain.mask), (arch, of_style));
+    let own = doc.geometry_archive(id).unwrap();
+    let off = TextMask {
+        on: false,
+        ..of_style
+    };
+    let blue = TextMask {
+        color: Some([0, 0, 250]),
+        ..of_style
+    };
+    for (name, mask) in [("off.3dm", off), ("blue.3dm", blue), ("same.3dm", of_style)] {
+        one(&mut doc, "TextMask", |t| {
+            assert!(t.set_text_mask(id, &mask).unwrap());
+            id
+        });
+        let mut want = plain.clone();
+        want.mask = mask;
+        assert_eq!(doc.annotation_info(id).unwrap(), want);
+        assert_eq!(
+            reopen(&mut doc, &s, name).annotation_info(id).unwrap(),
+            want
+        );
+    }
+    let now = doc.geometry_archive(id).unwrap();
+    assert!(now == own, "as if never changed");
 }

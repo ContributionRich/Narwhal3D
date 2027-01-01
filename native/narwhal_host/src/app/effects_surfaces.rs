@@ -43,6 +43,17 @@ fn curve_named<'a>(
     }
 }
 
+/// The exact shape of an object, with or without a recipe.
+fn exact_source<'a>(doc: &'a Document, name: &str) -> Result<&'a crate::exact::Source, String> {
+    match doc.objects.iter().find(|o| o.id_string() == name) {
+        Some(o) => match &o.geometry {
+            Geometry::Solid(source) => Ok(source),
+            _ => Err(format!("ExtrudeSrf: {name} is not an exact surface")),
+        },
+        None => Err(format!("ExtrudeSrf: {name} is no longer in the document")),
+    }
+}
+
 /// The exact recipe of a surface/polysurface/solid object (its operand `a`).
 fn recipe_named(doc: &Document, name: &str) -> Result<Value, String> {
     match doc.objects.iter().find(|o| o.id_string() == name) {
@@ -850,6 +861,24 @@ pub(super) fn surface_built(
         CommandId::ExtrudeSrf => {
             let mut out = Vec::new();
             for n in &r.names {
+                // ToBoundary (#51): the boundary's own exact shape ends the extrusion, along
+                // the picked Direction only or to the side where the boundary is.
+                if r.flag(sc::SURFACE_TO_BOUNDARY) {
+                    use super::srf_to_boundary::{extruded, Way};
+                    let to = (r.boundary.as_deref())
+                        .ok_or("ExtrudeSrf: no boundary surface selected")?;
+                    let way = match (r.flag(sc::SURFACE_DIRECTION), r.point) {
+                        (true, Some(axis)) => Way::Picked(axis),
+                        _ => Way::Nearest(r.cplane_z),
+                    };
+                    let (from, to) = (exact_source(doc, n)?, exact_source(doc, to)?);
+                    let solid = r.flag(sc::SURFACE_SOLID);
+                    out.push(
+                        extruded("ExtrudeSrf", from, to, way, solid)
+                            .map_err(|e| format!("ExtrudeSrf: {e}"))?,
+                    );
+                    continue;
+                }
                 // MEASURED `make_extrude_srf` / `ExtrudeSrfCmd.direction_for`: a planar
                 // surface extrudes along its plane normal, anything else along the
                 // CPlane Z -- always the exact OCCT `prism` of the face, never facets.

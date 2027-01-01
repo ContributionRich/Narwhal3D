@@ -89,6 +89,24 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_hatch_base_v1(
+            bytes: *const u8,
+            nb: usize,
+            x: f64,
+            y: f64,
+            z: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_set_model_scale_v1(
+            bytes: *const u8,
+            nb: usize,
+            text_height: f64,
+            arrow_size: f64,
+            scale: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_set_text_height_v1(
             bytes: *const u8,
             nb: usize,
@@ -119,6 +137,17 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_text_mask(
+            model: crate::read_only_model::ReadOnly,
+            bytes: *const u8,
+            nb: usize,
+            on: u32,
+            fill: u32,
+            rgb: *const u8,
+            margin: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_annotation_info(
             model: crate::read_only_model::ReadOnly,
             bytes: *const u8,
@@ -132,6 +161,27 @@ mod sys {
         pub fn nhd_close(model: *mut c_void);
         pub fn nhd_export(
             model: crate::read_only_model::ReadOnly,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_dim_style_v1(
+            model: crate::read_only_model::ReadOnly,
+            id16: *const u8,
+            scale: f64,
+            unit: u32,
+            as16: *const u8,
+            name: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_write_styles_fixture(
+            path: *const c_char,
+            inches: c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_testing_dim_style(
+            path: *const c_char,
+            name: *const c_char,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -487,6 +537,14 @@ mod sys {
         ) -> c_int;
         pub fn nhd_reads_nested_xml(levels: c_int) -> c_int;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_write_linetype_fixture(
+            path: *const c_char,
+            units: u32,
+            model_distances: c_int,
+            scale: f64,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_write_centermark_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_reference_resave(
             src: *const c_char,
             dst: *const c_char,
@@ -733,6 +791,24 @@ mod imp {
         pub fn export(&self) -> Result<Vec<u8>, Error> {
             call!(nhd_export(self.read()))
         }
+        /// Style `id` scaled into `unit`, as style `new_id` named `name` (hostdoc.cpp).
+        pub fn dim_style(
+            &self,
+            id: &[u8; 16],
+            (scale, unit): (f64, u32),
+            new_id: &[u8; 16],
+            name: &str,
+        ) -> Result<Vec<u8>, Error> {
+            let name = cstr(name)?;
+            call!(nhd_dim_style_v1(
+                self.read(),
+                id.as_ptr(),
+                scale,
+                unit,
+                new_id.as_ptr(),
+                name.as_ptr()
+            ))
+        }
         pub fn object_archive(&self, id: &[u8; 16], attributes: bool) -> Result<Vec<u8>, Error> {
             call!(nhd_object_archive(
                 self.read(),
@@ -772,6 +848,25 @@ mod imp {
                 pattern.as_ptr(),
                 rotation,
                 scale
+            ))
+        }
+        /// `color` None: the view's background.
+        pub fn text_mask(
+            &self,
+            bytes: &[u8],
+            on: bool,
+            color: Option<[u8; 3]>,
+            margin: f64,
+        ) -> Result<Vec<u8>, Error> {
+            let rgb = color.unwrap_or_default();
+            call!(nhd_text_mask(
+                self.read(),
+                bytes.as_ptr(),
+                bytes.len(),
+                on.into(),
+                color.is_some().into(),
+                rgb.as_ptr(),
+                margin
             ))
         }
         pub fn annotation_info(&self, bytes: &[u8], units: u32) -> Result<Vec<u8>, Error> {
@@ -903,6 +998,26 @@ mod imp {
     /// A dimension's text state: uses its default point, and the text point.
     pub fn dim_text_state(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_dim_text_state(bytes.as_ptr(), bytes.len()))
+    }
+    /// A hatch archive with its pattern base point at world point `p` (projected to the
+    /// hatch plane by openNURBS `ON_Hatch::SetBasePoint`).
+    pub fn hatch_base(bytes: &[u8], p: [f64; 3]) -> Result<Vec<u8>, Error> {
+        call!(nhd_hatch_base_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            p[0],
+            p[1],
+            p[2]
+        ))
+    }
+    pub fn set_model_scale(bytes: &[u8], style: (f64, f64), scale: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_set_model_scale_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            style.0,
+            style.1,
+            scale
+        ))
     }
     pub fn set_text_height(bytes: &[u8], style: (f64, f64), height: f64) -> Result<Vec<u8>, Error> {
         call!(nhd_set_text_height_v1(
@@ -1362,10 +1477,49 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_styles_fixture(path: &Path, inches: bool) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let inches = i32::from(inches);
+        match locked(|| unsafe {
+            sys::nhd_testing_write_styles_fixture(p.as_ptr(), inches, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn dim_style_in_words(path: &Path, name: &str) -> Result<Vec<u8>, Error> {
+        let (p, name) = (cpath(path)?, cstr(name)?);
+        call!(nhd_testing_dim_style(p.as_ptr(), name.as_ptr()))
+    }
     pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
         match locked(|| unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn write_linetype_fixture(
+        path: &Path,
+        units: u32,
+        model_distances: bool,
+        scale: f64,
+    ) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let md = std::ffi::c_int::from(model_distances);
+        match locked(|| unsafe {
+            sys::nhd_write_linetype_fixture(p.as_ptr(), units, md, scale, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn write_centermark_fixture(path: &Path) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe { sys::nhd_write_centermark_fixture(p.as_ptr(), &mut error) }) {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -1394,6 +1548,15 @@ mod imp {
         pub fn export(&self) -> Result<Vec<u8>, Error> {
             no()
         }
+        pub fn dim_style(
+            &self,
+            _: &[u8; 16],
+            _: (f64, u32),
+            _: &[u8; 16],
+            _: &str,
+        ) -> Result<Vec<u8>, Error> {
+            no()
+        }
         pub fn object_archive(&self, _: &[u8; 16], _: bool) -> Result<Vec<u8>, Error> {
             no()
         }
@@ -1414,6 +1577,15 @@ mod imp {
             no()
         }
         pub fn edit_hatch(&self, _: &[u8], _: &[u8; 16], _: f64, _: f64) -> Result<Vec<u8>, Error> {
+            no()
+        }
+        pub fn text_mask(
+            &self,
+            _: &[u8],
+            _: bool,
+            _: Option<[u8; 3]>,
+            _: f64,
+        ) -> Result<Vec<u8>, Error> {
             no()
         }
         pub fn annotation_info(&self, _: &[u8], _: u32) -> Result<Vec<u8>, Error> {
@@ -1472,6 +1644,12 @@ mod imp {
         no()
     }
     pub fn set_text_height(_: &[u8], _: (f64, f64), _: f64) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn hatch_base(_: &[u8], _: [f64; 3]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn set_model_scale(_: &[u8], _: (f64, f64), _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> {
@@ -1684,7 +1862,19 @@ mod imp {
         no()
     }
     pub fn testing_write_limit(_: usize) {}
+    pub fn write_styles_fixture(_: &Path, _: bool) -> Result<(), Error> {
+        no()
+    }
+    pub fn dim_style_in_words(_: &Path, _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_linetype_fixture(_: &Path, _: u32, _: bool, _: f64) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_centermark_fixture(_: &Path) -> Result<(), Error> {
         no()
     }
     pub fn reference_resave(_: &Path, _: &Path) -> Result<(), Error> {

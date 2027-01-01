@@ -13,7 +13,7 @@
 //! A hatch keeps its boundaries as exact curves in its plane (arcs stay arcs, NURBS stay
 //! NURBS); a boundary that is not closed and coplanar is refused.
 
-use crate::{ffi, Error, Id, Object, Result, Transaction};
+use crate::{ffi, DimStyle, Error, Id, Object, Result, Transaction};
 use std::sync::Arc;
 
 /// A plane: origin and two in-plane axes (x, y).
@@ -92,6 +92,18 @@ pub enum AnnotationKind {
     Hatch,
 }
 
+/// The background mask behind an annotation's text (openNURBS `ON_TextMask`): the
+/// annotation's own, else its dimension style's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextMask {
+    /// The mask is drawn. Its fill and margin are kept while it is not.
+    pub on: bool,
+    /// The fill's colour; None: the background of the view.
+    pub color: Option<[u8; 3]>,
+    /// How far the mask reaches beyond the text, in model units.
+    pub margin: f64,
+}
+
 /// What an annotation or hatch object is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationInfo {
@@ -119,13 +131,18 @@ pub struct AnnotationInfo {
     pub text_height: f64,
     /// The style's arrowhead size.
     pub arrow_size: f64,
-    /// Definition points in world coordinates (a hatch has none):
+    /// The model space scale (openNURBS DimScale): text and arrowheads are drawn at their
+    /// sizes times this (1 unless the annotation overrides it; ScaleTextHeight).
+    pub model_scale: f64,
+    /// Definition points in world coordinates (a hatch: its pattern base point):
     /// linear/aligned: extension 1, extension 2, arrow 1, arrow 2, dimension line, text;
     /// angular: centre, ray point 1, ray point 2, arrow 1, arrow 2, dimension line, text;
     /// radius/diameter: centre, radius point, dimension line, knee;
     /// ordinate: base, defining point, leader point, kink 1, kink 2;
     /// leader: its points; text: none.
     pub points: Vec<[f64; 3]>,
+    /// The mask behind its text (a hatch has none).
+    pub mask: TextMask,
 }
 
 /// openNURBS ON::TextHorizontalAlignment::Left / ON::TextVerticalAlignment::Top.
@@ -160,7 +177,82 @@ impl Reader<'_> {
     }
 }
 
+/// What [`Transaction::import_dim_styles`] did, by style name in the file's order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportedDimStyles {
+    pub added: Vec<String>,
+    /// Styles of this document that took over the file's settings.
+    pub replaced: Vec<String>,
+    /// The name is taken here and the settings differ: this document's style was kept.
+    pub kept: Vec<String>,
+    /// Here already with the same settings.
+    pub same: Vec<String>,
+    /// Not taken: the style draws its arrows with a block of the file.
+    pub block_arrows: Vec<String>,
+}
+
+/// A style as read from its document, or why it is not one to copy.
+enum StyleRead {
+    Style(DimStyle),
+    BlockArrow,
+}
+
 impl crate::Document {
+    /// Style `from` of this document's file with all its settings, its lengths times
+    /// `scale` into length unit `unit`, as the style `id` named `name`.
+    fn read_dim_style(
+        &self,
+        from: Id,
+        (scale, unit): (f64, u32),
+        id: Id,
+        name: &str,
+    ) -> Result<StyleRead> {
+        let raw = self.native.dim_style(&from.0, (scale, unit), &id.0, name)?;
+        let mut r = Reader(&raw, 0);
+        Ok(match r.u8()? {
+            1 => StyleRead::BlockArrow,
+            _ => StyleRead::Style(DimStyle {
+                id,
+                name: name.to_owned(),
+                text_height: r.f64()?,
+                arrow_size: r.f64()?,
+                archive: Some(raw[r.1..].into()),
+            }),
+        })
+    }
+
+    /// Is `now`, a style of this document, already what `new` would make it?
+    fn same_dim_style(&self, now: &DimStyle, new: &DimStyle) -> bool {
+        if (now.text_height, now.arrow_size) != (new.text_height, new.arrow_size) {
+            return false;
+        }
+        if now.archive.is_some() {
+            return now.archive == new.archive;
+        }
+        let own = self.read_dim_style(now.id, (1.0, self.units), now.id, &now.name);
+        matches!(own, Ok(StyleRead::Style(own)) if own.archive == new.archive)
+    }
+
+    /// Takes over a style table. Annotations draw at their style's sizes, so when a style
+    /// that is here changes, they (and the blocks that may hold them) count as changed.
+    pub(crate) fn set_dim_styles(&mut self, styles: &[DimStyle]) {
+        let restyled = self
+            .dim_styles
+            .iter()
+            .any(|d| !styles.iter().any(|s| s == d));
+        self.dim_styles = styles.to_vec();
+        if restyled {
+            let drawn = |o: &&Object| {
+                let class = o.geometry.class.as_str();
+                o.geometry.instance.is_some()
+                    || class.starts_with("ON_Dim")
+                    || matches!(class, "ON_Text" | "ON_Leader")
+            };
+            let ids = self.objects.values().filter(drawn).map(|o| o.id);
+            self.changed.extend(ids);
+        }
+    }
+
     /// The style a new annotation uses: (id, text height, arrow size); 0 sizes mean
     /// openNURBS' built-in default style.
     fn style_of(&self, id: Id) -> ([u8; 16], f64, f64) {
@@ -206,7 +298,8 @@ impl crate::Document {
         let text_height_override = (own_height > 0.0).then_some(own_height);
         let (mut hatch, mut loop_classes) = (None, Vec::new());
         let (mut plane, mut points) = (AnnotationPlane::WORLD_XY, Vec::new());
-        let (mut text_height, mut arrow_size) = (0.0, 0.0);
+        let (mut text_height, mut arrow_size, mut model_scale) = (0.0, 0.0, 1.0);
+        let mut mask = TextMask::default();
         let p3 = |r: &mut Reader| -> Result<[f64; 3]> { Ok([r.f64()?, r.f64()?, r.f64()?]) };
         if kind != AnnotationKind::Hatch {
             plane = AnnotationPlane {
@@ -218,9 +311,17 @@ impl crate::Document {
             for _ in 0..r.u32()? {
                 points.push(p3(&mut r)?);
             }
+            model_scale = r.f64()?;
             let (_, h, a) = self.style_of(dim_style);
             text_height = text_height_override.unwrap_or(if h > 0.0 { h } else { default_h });
             arrow_size = if a > 0.0 { a } else { default_a };
+            let (on, colored) = (r.u8()? != 0, r.u8()? != 0);
+            let color = [r.u8()?, r.u8()?, r.u8()?];
+            mask = TextMask {
+                on,
+                color: colored.then_some(color),
+                margin: r.f64()?,
+            };
         } else {
             hatch = Some(HatchSettings {
                 pattern: r.id()?,
@@ -229,6 +330,9 @@ impl crate::Document {
             });
             for _ in 0..r.u32()? {
                 loop_classes.push(r.str()?);
+            }
+            for _ in 0..r.u32()? {
+                points.push(p3(&mut r)?);
             }
         }
         Ok(AnnotationInfo {
@@ -245,7 +349,9 @@ impl crate::Document {
             plane,
             text_height,
             arrow_size,
+            model_scale,
             points,
+            mask,
         })
     }
 
@@ -278,6 +384,63 @@ fn kind_code(kind: DimensionKind) -> Result<u32> {
 }
 
 impl Transaction<'_> {
+    /// Copies the annotation styles of `file` with all their settings (lengths converted to
+    /// this document's units). A style whose name is taken here, in any case, stays as it
+    /// is, or with `overwrite` takes over the file's settings: it keeps its id, so what is
+    /// drawn in it follows. The current style stays the current one.
+    pub fn import_dim_styles(
+        &mut self,
+        file: &crate::Document,
+        overwrite: bool,
+    ) -> Result<ImportedDimStyles> {
+        if file.dim_styles.is_empty() {
+            return Err(Error::new("the file has no annotation styles"));
+        }
+        let doc = self.document();
+        let unit = doc.units;
+        let scale = if file.units == unit {
+            1.0
+        } else {
+            crate::Document::unit_scale(file.units, unit)?
+        };
+        let mut done = ImportedDimStyles::default();
+        let mut styles = doc.dim_styles.clone();
+        for from in &file.dim_styles {
+            let name = from.name.clone();
+            let taken = styles
+                .iter()
+                .position(|d| d.name.to_lowercase() == name.to_lowercase());
+            let (id, named) = match taken {
+                Some(k) => (styles[k].id, styles[k].name.clone()),
+                None => (Id::new_random(), name.clone()),
+            };
+            let new = match file.read_dim_style(from.id, (scale, unit), id, &named)? {
+                StyleRead::Style(s) => s,
+                StyleRead::BlockArrow => {
+                    done.block_arrows.push(name);
+                    continue;
+                }
+            };
+            match taken {
+                None => {
+                    styles.push(new);
+                    done.added.push(name);
+                }
+                Some(k) if doc.same_dim_style(&styles[k], &new) => done.same.push(named),
+                Some(_) if !overwrite => done.kept.push(named),
+                Some(k) => {
+                    styles[k] = new;
+                    done.replaced.push(named);
+                }
+            }
+        }
+        self.change_tables(|t| {
+            t.dim_styles = styles;
+            Ok(())
+        })?;
+        Ok(done)
+    }
+
     fn add_geometry(&mut self, geometry: Vec<u8>) -> Result<Id> {
         let doc = self.document();
         let object: Object = doc.new_object(Arc::from(geometry), doc.current_layer())?;
@@ -490,6 +653,38 @@ impl Transaction<'_> {
         self.replace_geometry(id, bytes)
     }
 
+    /// Give a text, leader or dimension its own model space scale (ScaleTextHeight,
+    /// #1226); its text height, plane, points and text stay.
+    pub fn set_model_scale(&mut self, id: Id, scale: f64) -> Result<()> {
+        let doc = self.document();
+        let info = doc.annotation_info(id)?;
+        if info.kind == AnnotationKind::Hatch {
+            return Err(Error::new("a hatch has no model space scale"));
+        }
+        let (_, h, a) = doc.style_of(info.dim_style);
+        let bytes = ffi::set_model_scale(&doc.geometry_archive(id)?, (h, a), scale)?;
+        self.replace_geometry(id, bytes)
+    }
+
+    /// Set the mask behind the text of a text, leader or dimension (TextMask). `false`: it
+    /// was so already and nothing changed. A mask turned off keeps its fill and margin.
+    pub fn set_text_mask(&mut self, id: Id, mask: &TextMask) -> Result<bool> {
+        let doc = self.document();
+        let now = doc.annotation_info(id)?;
+        if now.kind == AnnotationKind::Hatch {
+            return Err(Error::new("a hatch has no text"));
+        }
+        if now.mask == *mask || (!now.mask.on && !mask.on) {
+            return Ok(false);
+        }
+        let archive = doc.geometry_archive(id)?;
+        let bytes = doc
+            .native
+            .text_mask(&archive, mask.on, mask.color, mask.margin)?;
+        self.replace_geometry(id, bytes)?;
+        Ok(true)
+    }
+
     /// Change a hatch's pattern, rotation and scale (its boundaries stay as they are).
     pub fn set_hatch(&mut self, id: Id, settings: &HatchSettings) -> Result<()> {
         let doc = self.document();
@@ -503,6 +698,17 @@ impl Transaction<'_> {
             settings.rotation,
             settings.scale,
         )?;
+        self.replace_geometry(id, bytes)
+    }
+
+    /// HatchBase (#1902): move the hatch pattern's base point to world point `p`
+    /// (projected to the hatch plane); pattern, rotation, scale and boundaries stay.
+    pub fn set_hatch_base(&mut self, id: Id, p: [f64; 3]) -> Result<()> {
+        let doc = self.document();
+        if doc.annotation_info(id)?.kind != AnnotationKind::Hatch {
+            return Err(Error::new("not a hatch"));
+        }
+        let bytes = ffi::hatch_base(&doc.geometry_archive(id)?, p)?;
         self.replace_geometry(id, bytes)
     }
 }

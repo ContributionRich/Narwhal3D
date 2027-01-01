@@ -38,15 +38,18 @@ use narwhal_host_document as hd;
 
 pub(super) const NAMES: &[&str] = &[
     "ApplyCrv",
+    "FitCurveToSurface",
     "Crv2View",
     "Match",
     "OrientCrvToEdge",
     "RevolvedHole",
     "FilletSrfToRail",
     "FilletSrfCrv",
+    "ExtrudeSrfToBoundary",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
+    "ContinueInterpCrv",
     "MoveCrv",
     "CutPlane",
     "NetworkSrf",
@@ -863,6 +866,14 @@ impl App {
     pub(super) fn shapec_ask(&mut self) {
         let Some(r) = &self.shapec else { return };
         let text = match (r.name, &r.stage) {
+            (super::fit_crv_to_srf::CMD, stage) => {
+                let options = &self.shapec_sticky.step.to_surface;
+                super::fit_crv_to_srf::prompt(
+                    stage == &Stage::Objects,
+                    options,
+                    self.model_tolerance(),
+                )
+            }
             (n, Stage::Objects) if super::step_cmds::is_step(n) => {
                 super::step_cmds::objects_prompt(n, &self.shapec_sticky.step)
             }
@@ -1150,7 +1161,7 @@ impl App {
         let _ = self.step_begin(name, Vec::new());
     }
 
-    /// ArraySrf / Bounce / ApplyCrv (objects first, a preselection taken) or ContinueCurve /
+    /// ArraySrf / Bounce / ApplyCrv / FitCurveToSurface (objects first, a preselection taken) or ContinueCurve /
     /// MoveCrv / RevolvedHole / FilletSrfToRail (their curve step first) or FilletSrfCrv (`step_cmds`).
     fn step_begin(&mut self, name: &'static str, picked: Vec<String>) -> Changed {
         let takes_objects = super::step_cmds::takes_objects(name);
@@ -1426,6 +1437,10 @@ impl App {
                 if name == "DisableClippingPlane" {
                     let picked = r.picked.clone();
                     return self.disable_clipping_planes(picked);
+                }
+                if name == super::cliplight::CLIP_OBJECTS {
+                    let picked = r.picked.clone();
+                    return self.clip_objects_picked(picked);
                 }
                 if super::step_cmds::is_step(name) {
                     r.stage = Stage::Step;
@@ -2903,6 +2918,7 @@ impl App {
             "FilletSrf" => HostCmd::FilletSrf,
             "FilletSrfToRail" => HostCmd::FilletSrfToRail,
             "FilletSrfCrv" => HostCmd::FilletSrfCrv,
+            "ExtrudeSrfToBoundary" => HostCmd::ExtrudeSrfToBoundary,
             "ChamferSrf" => HostCmd::ChamferSrf,
             "VariableFilletSrf" => HostCmd::VariableFilletSrf,
             "VariableChamferSrf" => HostCmd::VariableChamferSrf,

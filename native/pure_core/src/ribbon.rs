@@ -166,6 +166,8 @@ struct Job<'a> {
     n: P3,
     touch: f64,
     r: &'a Request,
+    /// RibbonOffset: the curve is closed and the ribbon goes all the way round.
+    closed: bool,
 }
 
 impl Job<'_> {
@@ -184,7 +186,9 @@ impl Job<'_> {
         let o = curve_offset(c, d, self.n, &self.options(CORNER_SHARP))?;
         let deviation = (!o.exact).then_some(o.deviation);
         match &o.objects[..] {
-            [one] if one.len() == 1 && smooth(&one[0]) => Ok((one[0].clone(), deviation)),
+            [one] if one.len() == 1 && (smooth(&one[0]) || self.closed) => {
+                Ok((one[0].clone(), deviation))
+            }
             _ => Err("the offset folds over at this distance".into()),
         }
     }
@@ -247,6 +251,8 @@ impl Job<'_> {
                     Ok(i)
                 }
                 None if next > 0 && next < self.parts.len() => Err(next),
+                // Round a closed curve a corner may also open at its start (= its end).
+                None if self.closed => Err(next),
                 _ => return Err(GONE.into()),
             };
             if let Err(k) = base {
@@ -257,7 +263,7 @@ impl Job<'_> {
                             .into(),
                     );
                 }
-                let corner = self.parts[k].curve.start();
+                let corner = self.parts[k % self.parts.len()].curve.start();
                 let chord = direction(outer.start(), outer.end());
                 if outer.degree == 1 && chord.is_none_or(|u| flat(corner, &outer, u, self.touch)) {
                     return Err("the curve turns back on itself; use Corner=Round or Smooth".into());
@@ -347,22 +353,39 @@ impl Job<'_> {
         let mut s = Shell::default();
         s.vertices
             .extend(self.parts[from..to].iter().map(|p| p.curve.start()));
-        s.vertices.push(self.parts[to - 1].curve.end());
+        if !self.closed {
+            s.vertices.push(self.parts[to - 1].curve.end());
+        }
+        // Closed: the vertex after the last piece is the first one.
+        let n = to - from;
+        let wrap = |k: usize| if self.closed { k % n } else { k };
         for (k, p) in self.parts[from..to].iter().enumerate() {
             s.edges.push(Edge {
-                ends: [k, k + 1],
+                ends: [k, wrap(k + 1)],
                 curve: p.curve.clone(),
             });
         }
         for &(sign, rulings) in sides {
-            let mut rung = s.rung(0, rulings[0].outer.start());
-            for r in rulings {
+            if self.closed {
+                let (a, b) = (&rulings[rulings.len() - 1].outer, &rulings[0].outer);
+                if dist(a.end(), b.start()) > self.touch {
+                    return Err("the offset does not close up at the start of the curve".into());
+                }
+            }
+            let first = s.rung(0, rulings[0].outer.start());
+            let mut rung = first;
+            for (j, r) in rulings.iter().enumerate() {
                 let (base, end) = match r.base {
-                    Ok(i) => (Ok(i - from), i - from + 1),
-                    Err(i) => (Err(i - from), i - from),
+                    Ok(i) => (Ok(i - from), wrap(i - from + 1)),
+                    Err(i) => (Err(wrap(i - from)), wrap(i - from)),
                 };
                 let start = rung;
-                rung = s.rung(end, r.outer.end());
+                // Closed: the last part of the offset ends on the first rung.
+                rung = if self.closed && j + 1 == rulings.len() {
+                    first
+                } else {
+                    s.rung(end, r.outer.end())
+                };
                 s.edges.push(Edge {
                     ends: [s.edges[start].ends[1], s.edges[rung].ends[1]],
                     curve: r.outer.clone(),
@@ -625,6 +648,17 @@ fn blossom(p: usize, full: &[f64], cvs: &[[f64; 4]], k: usize, at: &[f64]) -> [f
 
 /// The ribbon between `c` and its offset on the side of `at`.
 pub fn ribbon(c: &Nc, at: P3, r: &Request) -> Result<Ribbon, String> {
+    ribbon_of(c, at, r, false)
+}
+
+/// RibbonOffset (#1910): the ribbon between a CLOSED curve and its closed offset on the side
+/// of `at`, all the way round. The first and last faces share one straight seam edge at the
+/// curve's start. ThroughPoint, BothSides and Loose are not offered and are refused.
+pub fn ribbon_closed(c: &Nc, at: P3, r: &Request) -> Result<Ribbon, String> {
+    ribbon_of(c, at, r, true)
+}
+
+fn ribbon_of(c: &Nc, at: P3, r: &Request, closed: bool) -> Result<Ribbon, String> {
     if !(r.distance > 0.0 && r.distance.is_finite() && at.iter().all(|x| x.is_finite())) {
         return Err("the distance must be above 0".into());
     }
@@ -633,8 +667,17 @@ pub fn ribbon(c: &Nc, at: P3, r: &Request) -> Result<Ribbon, String> {
         .flat_map(|p| [p[0] / p[3], p[1] / p[3], p[2] / p[3]])
         .fold(1.0f64, |m, x| m.max(x.abs()));
     let touch = TOUCH * size;
-    if c.closed() || dist(c.start(), c.end()) <= touch {
+    let is_closed = c.closed() || dist(c.start(), c.end()) <= touch;
+    if is_closed && !closed {
         return Err("the curve is closed; only open curves are implemented".into());
+    }
+    if closed && !is_closed {
+        return Err("the curve is open; RibbonOffset takes a closed curve".into());
+    }
+    if closed && (r.through_point || r.both_sides || r.loose) {
+        return Err(
+            "ThroughPoint, BothSides and Loose are not implemented for a closed curve".into(),
+        );
     }
     let job = Job {
         c,
@@ -642,6 +685,7 @@ pub fn ribbon(c: &Nc, at: P3, r: &Request) -> Result<Ribbon, String> {
         n: offset_normal(c, r.normal),
         touch,
         r,
+        closed,
     };
     let (sign, near, q) = job.pick(at)?;
     let distance = if r.through_point {
@@ -850,6 +894,101 @@ mod tests {
 
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9 * b.abs().max(1.0), "{a} is not {b}");
+    }
+
+    /// The full circle of radius `r` about the origin (openNURBS' 9-point form).
+    fn full_circle(r: f64) -> Nc {
+        let w = 0.5f64.sqrt();
+        let p = [
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, w],
+            [0.0, 1.0, 1.0],
+            [-1.0, 1.0, w],
+            [-1.0, 0.0, 1.0],
+            [-1.0, -1.0, w],
+            [0.0, -1.0, 1.0],
+            [1.0, -1.0, w],
+            [1.0, 0.0, 1.0],
+        ];
+        Nc {
+            kind: 0,
+            degree: 2,
+            rational: true,
+            knots: vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+            cvs: p
+                .iter()
+                .flat_map(|q| [q[0] * r * q[2], q[1] * r * q[2], 0.0, q[2]])
+                .collect(),
+        }
+    }
+
+    /// RibbonOffset (#1910) acceptance: a circle of radius 10 offset outward by 2 is ONE
+    /// exact flat rational face between the circles of radius 10 and 12, closed round by a
+    /// seam edge that the face uses twice; only the two circles are naked.
+    #[test]
+    fn ribbon_closed_of_a_circle_is_an_exact_annulus() {
+        let c = full_circle(10.0);
+        let r = Request {
+            distance: 2.0,
+            ..PLAIN
+        };
+        let b = ribbon_closed(&c, [20.0, 0.0, 0.0], &r).unwrap();
+        assert_eq!((b.shells.len(), b.deviation), (1, None));
+        let s = &b.shells[0];
+        // `check` cannot judge the facing of a face whose rows close on themselves.
+        assert_eq!((s.faces.len(), s.edges.len(), s.vertices.len()), (1, 3, 2));
+        let f = &s.faces[0];
+        assert!(f.rational);
+        // The seam (the start and end rungs) is one edge.
+        assert_eq!(f.others[0], f.others[2]);
+        for (k, radius) in [(0, 10.0), (1, 12.0)] {
+            let e = row(f, k);
+            for i in 0..=40 {
+                let (t0, t1) = e.domain();
+                let p = e.view().unwrap().point(t0 + (t1 - t0) * i as f64 / 40.0);
+                close(dot(p, p).sqrt(), radius);
+                assert_eq!(p[2], 0.0);
+            }
+        }
+        // The picked side inward gives radius 8.
+        let b = ribbon_closed(&c, [5.0, 0.0, 0.0], &r).unwrap();
+        let e = row(&b.shells[0].faces[0], 1);
+        let p = e.view().unwrap().point(0.5);
+        close(dot(p, p).sqrt(), 8.0);
+    }
+
+    /// A closed rectangle: four flat faces, each joined to the next, the last to the first;
+    /// the open-curve Ribbon still refuses it, and RibbonOffset refuses an open curve.
+    #[test]
+    fn ribbon_closed_of_a_rectangle_joins_all_the_way_round() {
+        let c = polyline(&[
+            [0.0; 3],
+            [10.0, 0.0, 0.0],
+            [10.0, 6.0, 0.0],
+            [0.0, 6.0, 0.0],
+            [0.0; 3],
+        ]);
+        let b = ribbon_closed(&c, [-5.0, 3.0, 0.0], &PLAIN).unwrap();
+        let s = &b.shells[0];
+        assert_eq!(s.faces.len(), 4);
+        check(s, 8);
+        let total: f64 = s.faces.iter().map(area).sum();
+        // (14 x 10) - (10 x 6).
+        close(total, 80.0);
+        assert!(ribbon(&c, [-5.0, 3.0, 0.0], &PLAIN)
+            .unwrap_err()
+            .contains("closed"));
+        let open = polyline(&[[0.0; 3], [10.0, 0.0, 0.0]]);
+        assert!(ribbon_closed(&open, [3.0, 7.0, 0.0], &PLAIN)
+            .unwrap_err()
+            .contains("open"));
+        let both = Request {
+            both_sides: true,
+            ..PLAIN
+        };
+        assert!(ribbon_closed(&c, [-5.0, 3.0, 0.0], &both)
+            .unwrap_err()
+            .contains("not implemented"));
     }
 
     #[test]

@@ -256,3 +256,77 @@ fn space_after_a_display_chord_repeats_the_command_name() {
     );
     assert!(last(&a).starts_with("SetDisplayMode: type"), "{t:?}");
 }
+
+/// Owner bug 2026-12-31: with a curve's control points on and ONE point click-picked,
+/// Delete or Backspace deleted the whole curve. MEASURED (vendor/rhino-help
+/// removecontrolpoint.htm: "You can also select an existing control points and press
+/// Delete"; pointson.htm: "they can be selected and deleted"): only the picked point
+/// goes, the curve stays with one control point fewer, and one Undo gives it back.
+#[test]
+fn delete_or_backspace_on_a_picked_control_point_removes_only_that_point() {
+    assert!(
+        narwhal_host_document::opennurbs_available(),
+        "this test must not skip"
+    );
+    let backspace = Press::new(WKey::Named(NamedKey::Backspace), KeyCode::Backspace);
+    let mut presses = delete_variants();
+    presses.push(("Backspace", backspace));
+    for (what, p) in presses {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polyline\n0,0,0\n2,2,0\n4,0,0\n6,2,0\n8,0,0\n\n");
+        let before = a.scene.doc.objects[0].geometry.clone();
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        a.sync();
+        let id = a.scene.doc.objects[0].id;
+        let cam = a.scene.views[0].camera;
+        let (x, y) = snap::project(&cam, [6.0, 2.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(
+            a.sel_points,
+            [(id, 3)],
+            "{what}: the grip is picked ({:?})",
+            last(&a)
+        );
+        // The owner's state: the curve itself is selected too (its automatic grips).
+        a.scene.selected = vec![0];
+        a.sync();
+        keys::press(&mut a, &p);
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "{what}: the curve was deleted"
+        );
+        let xs: Vec<f64> = match &a.scene.doc.objects[0].geometry {
+            Geometry::Curve(c) => c.cvs.chunks(4).map(|q| q[0]).collect(),
+            g => panic!("{what}: not a curve: {g:?}"),
+        };
+        assert_eq!(xs, [0., 2., 4., 8.], "{what}: only the picked point goes");
+        assert!(
+            a.sel_points.is_empty(),
+            "{what}: the old point numbers are dropped"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{what}");
+        assert_eq!(
+            a.scene.doc.objects[0].geometry, before,
+            "{what}: one Undo step"
+        );
+    }
+}
+
+/// With no control point picked, Delete on a curve whose points are on still deletes
+/// the curve (the object is selected).
+#[test]
+fn delete_with_points_on_but_none_picked_deletes_the_curve() {
+    let mut a = four_views();
+    typed(&mut a, "Polyline\n0,0,0\n2,2,0\n4,0,0\n\n");
+    a.scene.selected = vec![0];
+    typed(&mut a, "PointsOn\n");
+    assert!(a.sel_points.is_empty());
+    let p = Press::new(WKey::Named(NamedKey::Delete), KeyCode::Delete);
+    keys::press(&mut a, &p);
+    assert!(a.scene.doc.objects.is_empty(), "{:?}", last(&a));
+}

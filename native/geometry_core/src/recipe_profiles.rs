@@ -80,6 +80,12 @@ extern "C" {
         split_at_tangents: u32,
         reason: *mut u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_extrude_to_covering_boundary(
+        context: *mut c_void,
+        d: *const f64,
+        solid: u32,
+        reason: *mut u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_extrude_to_point(
         context: *mut c_void,
         apex: *const f64,
@@ -94,6 +100,20 @@ extern "C" {
     ) -> i32;
     fn narwhal_occt_adapter_replay_infinite_plane(context: *mut c_void) -> i32;
 }
+
+/// Why `extrude_to_boundary` with `covered` is refused, by the kernel's reason (from 1).
+/// ExtrudeSrfToBoundary shows these words.
+pub const COVERED_REFUSALS: [&str; 9] = [
+    "the surface to extrude must have exactly one face",
+    "the surface or the boundary has no finite bounds",
+    "the boundary is not reached in this direction",
+    "the surface cannot be extruded in this direction",
+    "the boundary cuts the surface itself",
+    "the boundary does not fully cover the extrusion",
+    "a part of the boundary ends inside the extrusion",
+    "the boundary folds back over the extrusion",
+    "the result is not an airtight solid",
+];
 
 const PLANAR_LOOP_VALID: u32 = 0;
 const PLANAR_LOOP_HOLE_CROSSES_OUTER: u32 = 1;
@@ -587,6 +607,31 @@ pub(crate) fn eval_profile_kind(
             }
             let source = need("source")?;
             let boundary = need("boundary")?;
+            if truthy(recipe.get("covered"), false) {
+                // ExtrudeSrfToBoundary: one face, and a boundary that covers its extrusion.
+                if source_kind != 1 || truthy(recipe.get("split_at_tangents"), false) {
+                    return Err(refuse(
+                        "'covered' needs a \"shape\" source without split_at_tangents",
+                    ));
+                }
+                operand(source)?;
+                operand(boundary)?;
+                let solid = u32::from(truthy(recipe.get("solid"), true));
+                let mut reason: u32 = 0;
+                let status = unsafe {
+                    narwhal_occt_adapter_replay_extrude_to_covering_boundary(
+                        replay.context(),
+                        d.as_ptr(),
+                        solid,
+                        &mut reason,
+                    )
+                };
+                if let Some(why) = COVERED_REFUSALS.get((reason as usize).wrapping_sub(1)) {
+                    return Err(refuse(format!("extrude_to_boundary: {why}")));
+                }
+                replay.check(status, kind)?;
+                return Ok(true);
+            }
             if source_kind == 1 {
                 operand(source)?;
             } else {
@@ -1515,6 +1560,197 @@ mod tests {
         let err = replay_recipe(coplanar_json.as_bytes(), 0).expect_err("coplanar apex refuses");
         assert_eq!(err.code, ERROR_RECIPE_REFUSED, "{}", err.detail);
         assert!(err.detail.contains("plane"), "{}", err.detail);
+    }
+}
+
+/// `extrude_to_boundary` with `covered`: ExtrudeSrfToBoundary's exact piece (#1842).
+#[cfg(test)]
+mod covering_boundary_tests {
+    use crate::recipe::replay_recipe;
+
+    /// The 2 x 2 square at z 0 from the origin.
+    const SQUARE: &str = "[[0,0,0],[2,0,0],[2,2,0],[0,2,0],[0,0,0]]";
+
+    fn face(points: &str) -> String {
+        format!(r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":{points}}}]]}}"#)
+    }
+
+    /// The plane z = 3 + x / 2 over x and y from `lo` to `hi`.
+    fn sloped(lo: f64, hi: f64) -> String {
+        let z = |x: f64| 3.0 + x / 2.0;
+        let (a, b) = (z(lo), z(hi));
+        face(&format!(
+            "[[{lo},{lo},{a}],[{hi},{lo},{b}],[{hi},{hi},{b}],[{lo},{hi},{a}],[{lo},{lo},{a}]]"
+        ))
+    }
+
+    fn run(
+        source: &str,
+        boundary: &str,
+        dir: &str,
+        rest: &str,
+    ) -> Result<crate::NarwhalBrepInspectionV1, String> {
+        let json = format!(
+            r#"{{"kind":"extrude_to_boundary","source_kind":"shape","covered":true,"source":{source},"boundary":{boundary},"dir":{dir}{rest}}}"#
+        );
+        let bytes = replay_recipe(json.as_bytes(), 0).map_err(|e| e.detail)?;
+        let mut report = crate::NarwhalBrepInspectionV1::default();
+        let status = unsafe {
+            crate::narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut report)
+        };
+        assert_eq!(status, 0);
+        Ok(report)
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+    }
+
+    #[test]
+    fn a_square_up_to_a_sloped_plane_is_an_airtight_solid_of_six_planes() {
+        // Above, below (the mean height is 3.5 + 3 then), and a boundary of the very same outline.
+        for (z, lo, hi, dir, volume) in [
+            (0, -5.0, 5.0, "[0,0,1]", 14.0),
+            (0, 0.0, 2.0, "[0,0,7]", 14.0),
+            (9, -5.0, 5.0, "[0,0,-1]", 22.0),
+        ] {
+            let source = face(&SQUARE.replace(",0]", &format!(",{z}]")));
+            let r = run(&source, &sloped(lo, hi), dir, "").unwrap();
+            assert_eq!(
+                (r.valid, r.airtight, r.face_count, r.plane_faces),
+                (1, 1, 6, 6),
+                "{r:?}"
+            );
+            assert!(close(r.volume, volume), "{} {volume}", r.volume);
+        }
+    }
+
+    #[test]
+    fn the_direction_need_not_be_the_normal() {
+        // Along (1, 0, 1) the height over x is h = 3 + (x + h) / 2, so h = 6 + x.
+        let r = run(&face(SQUARE), &sloped(-20.0, 20.0), "[1,0,1]", "").unwrap();
+        assert_eq!((r.airtight, r.plane_faces), (1, 6));
+        assert!(close(r.volume, 28.0), "{}", r.volume);
+    }
+
+    #[test]
+    fn without_solid_only_the_walls_stay() {
+        let r = run(
+            &face(SQUARE),
+            &sloped(-5.0, 5.0),
+            "[0,0,1]",
+            r#","solid":false"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (r.valid, r.airtight, r.face_count, r.plane_faces),
+            (1, 0, 4, 4),
+            "{r:?}"
+        );
+        let disc = r#"{"kind":"planar_face","loops":[[{"ctype":"circle","center":[1,1,0],"normal":[0,0,1],"radius":1}]]}"#;
+        let r = run(disc, &sloped(-5.0, 5.0), "[0,0,1]", r#","solid":false"#).unwrap();
+        assert_eq!(
+            (r.airtight, r.face_count, r.cylinder_faces),
+            (0, 1, 1),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_hole_and_a_curved_boundary_stay_exact() {
+        let holed = r#"{"kind":"planar_face","loops":[[{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":2}],[{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":1}]]}"#;
+        let ball = r#"{"kind":"sphere","radius":5,"xform":[1,0,0,0,0,1,0,0,0,0,1,9,0,0,0,1]}"#;
+        let r = run(holed, ball, "[0,0,1]", "").unwrap();
+        assert_eq!((r.valid, r.airtight, r.face_count), (1, 1, 4), "{r:?}");
+        assert_eq!((r.plane_faces, r.cylinder_faces, r.sphere_faces), (1, 2, 1));
+        // The height at radius s is 9 - sqrt(25 - s^2).
+        let part = |s: f64| (25.0 - s * s) * (25.0 - s * s).sqrt() / 3.0;
+        let pi = std::f64::consts::PI;
+        let volume = pi * 9.0 * 3.0 - 2.0 * pi * (part(1.0) - part(2.0));
+        assert!((r.volume - volume).abs() < 1e-7, "{} {volume}", r.volume);
+    }
+
+    #[test]
+    fn a_boundary_through_an_edge_gives_the_wedge() {
+        // z = x meets the square along x = 0.
+        let plane = face("[[-5,-5,-5],[5,-5,5],[5,5,5],[-5,5,-5],[-5,-5,-5]]");
+        let r = run(&face(SQUARE), &plane, "[0,0,1]", "").unwrap();
+        assert_eq!(
+            (r.valid, r.airtight, r.face_count, r.plane_faces),
+            (1, 1, 5, 5),
+            "{r:?}"
+        );
+        assert!(close(r.volume, 4.0), "{}", r.volume);
+    }
+
+    #[test]
+    fn what_does_not_cover_the_extrusion_is_refused_by_name() {
+        let square = face(SQUARE);
+        let box_at = |x: f64, z: f64, dx: f64, dz: f64| {
+            format!(
+                r#"{{"kind":"box","dx":{dx},"dy":9,"dz":{dz},"xform":[1,0,0,{x},0,1,0,-3,0,0,1,{z},0,0,0,1]}}"#
+            )
+        };
+        let small = r#"{"kind":"sphere","radius":0.5,"xform":[1,0,0,1,0,1,0,1,0,0,1,4,0,0,0,1]}"#;
+        let flat = face("[[-3,-3,2],[9,-3,2],[9,9,2],[-3,9,2],[-3,-3,2]]");
+        // A sheet that starts inside the extrusion at height 1, leaves it, and covers it above.
+        let hanging = r#"{"kind":"extrusion","solid":false,"dir":[0,12,0],"profile":{"ctype":"polyline","points":[[1,-3,1],[9,-3,1],[9,-3,2],[-3,-3,2]]}}"#;
+        // A profile that runs over the square, back, and over it again.
+        let fold = r#"{"kind":"extrusion","solid":false,"dir":[0,12,0],"profile":{"ctype":"polyline","points":[[-3,-3,4],[1.5,-3,4],[0.5,-3,3],[9,-3,3]]}}"#;
+        for (boundary, dir, why) in [
+            (
+                sloped(5.0, 9.0),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            (
+                sloped(1.0, 9.0),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            (
+                box_at(1.0, 3.0, 9.0, 1.0),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            (
+                small.into(),
+                "[0,0,1]",
+                "does not fully cover the extrusion",
+            ),
+            (
+                sloped(-5.0, 5.0),
+                "[0,0,-1]",
+                "is not reached in this direction",
+            ),
+            (
+                square.clone(),
+                "[0,0,1]",
+                "is not reached in this direction",
+            ),
+            (
+                box_at(1.0, -1.0, 9.0, 4.0),
+                "[0,0,1]",
+                "cuts the surface itself",
+            ),
+            (hanging.into(), "[0,0,1]", "ends inside the extrusion"),
+            (fold.into(), "[0,0,1]", "folds back over the extrusion"),
+            (
+                flat.clone(),
+                "[1,0,0]",
+                "cannot be extruded in this direction",
+            ),
+        ] {
+            for solid in ["", r#","solid":false"#] {
+                let e = run(&square, &boundary, dir, solid).unwrap_err();
+                assert!(e.contains(why), "{why}: {e}");
+            }
+        }
+        let cube = box_at(0.0, 0.0, 1.0, 1.0);
+        let e = run(&cube, &flat, "[0,0,1]", "").unwrap_err();
+        assert!(e.contains("must have exactly one face"), "{e}");
+        let e = run(&square, &flat, "[0,0,1]", r#","split_at_tangents":true"#).unwrap_err();
+        assert!(e.contains("without split_at_tangents"), "{e}");
     }
 }
 

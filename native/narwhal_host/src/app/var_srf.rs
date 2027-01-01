@@ -29,8 +29,19 @@
 //! chamfer's rails run straight between handles (OURS). A fillet of curved surfaces skips
 //! the handle step (its edge is OCCT's to find) and builds at once, evenly spaced (OURS).
 //!
-//! OURS (flagged) limits, refused by name and nothing changed: AddHandle / CopyHandle
-//! inside the surface for the offset (Corners=Yes only); VariableFilletSrf over more than one shared edge, and with Extend; RailType=
+//! B40 (MEASURED help variablefilletsrf.htm / variablechamfersrf.htm / variableoffsetsrf
+//! .htm): the value options are `Radius` and `ChamferDistance` (`Radii=` / `Distances=`
+//! stay accepted, OURS); "Type IP for InfinitePlane options" -- refused by name;
+//! VariableOffsetSrf's `Tolerance`, `AddHandle` ("by picking locations on the surface"),
+//! `SideTangency` (refused by name) and `Solid` ("Makes a closed solid from the input and
+//! offset surfaces by adding the side surfaces"). Solid is exact: the planar input, the
+//! offset NURBS and four side faces ruled between their straight and offset edges, sewn
+//! and checked airtight by OCCT (else refused). With handles inside the surface the
+//! offset is ONE tensor B-spline (degree <= 3) through every handle exactly
+//! ([`Field`], OURS: grid interpolation, see there); each handle's offset is measured on
+//! the built surface against `Tolerance`.
+//!
+//! OURS (flagged) limits, refused by name and nothing changed: VariableFilletSrf over more than one shared edge, and with Extend; RailType=
 //! DistanceFromEdge for the fillet and RollingBall for the chamfer; TrimAndJoin=Yes
 //! (joining) for the chamfer; a chamfer whose surfaces are of unequal length along the
 //! edge, or not convex, with Trim; a non-convex quadrilateral for the offset (its
@@ -111,6 +122,8 @@ pub(super) struct Sticky {
     pub chamfer_tj: TrimJoin,
     pub offsets: [f64; 4],
     pub tolerance: f64,
+    /// VariableOffsetSrf Solid (OURS default No).
+    pub solid: bool,
 }
 
 impl Default for Sticky {
@@ -122,6 +135,7 @@ impl Default for Sticky {
             chamfer_tj: TrimJoin::Trim,
             offsets: [1.0; 4],
             tolerance: crate::commands::DOCUMENT_TOLERANCE,
+            solid: false,
         }
     }
 }
@@ -164,6 +178,10 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
         }
     };
     match (what, k.as_str()) {
+        // MEASURED "Type IP for InfinitePlane options".
+        ("VariableFilletSrf" | "VariableChamferSrf", "ip" | "infiniteplane") => {
+            return Err(format!("{what}: InfinitePlane is not implemented yet"))
+        }
         ("VariableFilletSrf", "radii" | "radius") => {
             let v = numbers(val).filter(|v| !v.is_empty() && v.len() <= 64);
             let v = v.ok_or(format!(
@@ -182,7 +200,7 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
             Some("rollingball") => {}
             _ => return not_yet(),
         },
-        ("VariableChamferSrf", "distances" | "distance") => {
+        ("VariableChamferSrf", "chamferdistance" | "distances" | "distance") => {
             let v = numbers(val).ok_or(format!(
                 "{what}: Distances must be one or two numbers (d1,d2)"
             ))?;
@@ -228,6 +246,10 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
                 .filter(|t| t.is_finite() && *t > 0.0)
                 .ok_or(format!("{what}: Tolerance must be a positive number"))?;
         }
+        ("VariableOffsetSrf", "solid") => s.solid = yes_no(what, "Solid", val, s.solid)?,
+        ("VariableOffsetSrf", "sidetangency") => {
+            return Err(format!("{what}: SideTangency is not implemented yet"))
+        }
         ("VariableOffsetSrf", "corners") => match val.map(str::to_ascii_lowercase).as_deref() {
             Some("yes" | "y") => {}
             _ => return not_yet(),
@@ -237,27 +259,38 @@ pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), Strin
     Ok(())
 }
 
+/// A Yes/No option value; no value toggles.
+pub(super) fn yes_no(what: &str, name: &str, v: Option<&str>, now: bool) -> Result<bool, String> {
+    match v.map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(!now),
+        Some("yes" | "y") => Ok(true),
+        Some("no" | "n") => Ok(false),
+        Some(o) => Err(format!("{what}: {name}={o}: type Yes or No")),
+    }
+}
+
 /// The surface prompt.
 pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
     match what {
         "VariableFilletSrf" => format!(
-            "Select {} surface to fillet on the side to keep ( Radii={}  RailType=RollingBall  \
+            "Select {} surface to fillet on the side to keep ( Radius={}  RailType=RollingBall  \
              TrimAndJoin={} ):",
             if picks == 0 { "first" } else { "second" },
             list(&s.radii),
             s.fillet_tj.word()
         ),
         "VariableChamferSrf" => format!(
-            "Select {} surface to chamfer on the side to keep ( Distances={}  \
+            "Select {} surface to chamfer on the side to keep ( ChamferDistance={}  \
              RailType=DistanceFromEdge  TrimAndJoin={} ):",
             if picks == 0 { "first" } else { "second" },
             list(&s.distances),
             s.chamfer_tj.word()
         ),
         _ => format!(
-            "Select surface to offset ( Distances={}  Corners=Yes  Tolerance={} ):",
+            "Select surface to offset ( Distances={}  Corners=Yes  Tolerance={}  Solid={} ):",
             list(&s.offsets),
-            g(s.tolerance)
+            g(s.tolerance),
+            if s.solid { "Yes" } else { "No" }
         ),
     }
 }
@@ -569,8 +602,333 @@ fn quad(what: &str, f: &Face) -> Result<[P3; 4], String> {
 /// its normal by `dist` (corner order), and the offset corners.
 pub(super) fn offset(what: &str, f: &Face, dist: [f64; 4]) -> Result<(Value, [P3; 4]), String> {
     let q = quad(what, f)?;
-    let o: [P3; 4] = std::array::from_fn(|i| add(q[i], mul(f.n, dist[i])));
-    Ok((bilinear(o[0], o[1], o[2], o[3]), o))
+    offset_shape(what, q, f.n, dist, &[], false).map(|(v, o, _)| (v, o))
+}
+
+/// The point `(u, v)` of the bilinear map of the corners `q` (`q[0]` at (0,0), `q[1]`
+/// (1,0), `q[2]` (1,1), `q[3]` (0,1)).
+pub(super) fn bilerp(q: &[P3; 4], uv: [f64; 2]) -> P3 {
+    let [u, v] = uv;
+    let a = add(mul(q[0], (1.0 - u) * (1.0 - v)), mul(q[1], u * (1.0 - v)));
+    add(a, add(mul(q[2], u * v), mul(q[3], (1.0 - u) * v)))
+}
+
+/// `(u, v)` of `p` (projected on the plane of the planar convex quadrilateral `q`, normal
+/// `n`) under [`bilerp`] (Newton; None when it does not converge).
+pub(super) fn uv_of(q: &[P3; 4], n: P3, p: P3) -> Option<[f64; 2]> {
+    let p = sub(p, mul(n, dot(sub(p, q[0]), n) / dot(n, n)));
+    let (mut u, mut v) = (0.5, 0.5);
+    let size = norm(sub(q[2], q[0])).max(norm(sub(q[3], q[1])));
+    for _ in 0..50 {
+        let r = sub(bilerp(q, [u, v]), p);
+        let du = add(mul(sub(q[1], q[0]), 1.0 - v), mul(sub(q[2], q[3]), v));
+        let dv = add(mul(sub(q[3], q[0]), 1.0 - u), mul(sub(q[2], q[1]), u));
+        // Least squares on the plane: [du dv]^T [du dv] x = [du dv]^T r.
+        let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
+        let (e, f) = (dot(du, r), dot(dv, r));
+        let det = a * c - b * b;
+        if det.abs() <= 1e-300 {
+            return None;
+        }
+        let (su, sv) = ((c * e - b * f) / det, (a * f - b * e) / det);
+        u -= su;
+        v -= sv;
+        if norm(sub(bilerp(q, [u, v]), p)) <= 1e-13 * size.max(1.0) {
+            return Some([u, v]);
+        }
+    }
+    None
+}
+
+/// The offset distance over the surface: ONE tensor-product B-spline (degree <= 3 each
+/// way) that passes EXACTLY through every corner and added handle. OURS (flagged): the
+/// grid is every handle's u and v; the grid nodes that are no handle take the bilinear
+/// blend of the corner values, and the grid is interpolated (knots by averaging, Piegl &
+/// Tiller 9.8) -- so with no added handle the field is the bilinear one exactly.
+#[derive(Clone, Debug)]
+pub(super) struct Field {
+    pub pu: usize,
+    pub pv: usize,
+    /// Full clamped knot vectors.
+    pub ku: Vec<f64>,
+    pub kv: Vec<f64>,
+    /// Coefficients `c[i][j]`.
+    pub c: Vec<Vec<f64>>,
+}
+
+fn avg_knots(t: &[f64], p: usize) -> Vec<f64> {
+    let n = t.len();
+    let mut k = vec![t[0]; p + 1];
+    for j in 1..n - p {
+        k.push(t[j..j + p].iter().sum::<f64>() / p as f64);
+    }
+    k.extend(std::iter::repeat_n(t[n - 1], p + 1));
+    k
+}
+
+/// Every B-spline basis function of degree `p` on the full knot vector `k` at `t`.
+pub(super) fn basis(k: &[f64], p: usize, t: f64) -> Vec<f64> {
+    let m = k.len() - 1;
+    let n = m - p;
+    let mut b: Vec<f64> = (0..m)
+        .map(|i| f64::from(k[i] <= t && t < k[i + 1]))
+        .collect();
+    if t >= k[m] {
+        b.iter_mut().for_each(|x| *x = 0.0);
+        b[n - 1] = 1.0;
+    }
+    for d in 1..=p {
+        for i in 0..m - d {
+            let l = if k[i + d] > k[i] {
+                (t - k[i]) / (k[i + d] - k[i]) * b[i]
+            } else {
+                0.0
+            };
+            let r = if k[i + d + 1] > k[i + 1] {
+                (k[i + d + 1] - t) / (k[i + d + 1] - k[i + 1]) * b[i + 1]
+            } else {
+                0.0
+            };
+            b[i] = l + r;
+        }
+    }
+    b.truncate(n);
+    b
+}
+
+/// `a x = y` by Gaussian elimination with partial pivoting.
+fn solve(mut a: Vec<Vec<f64>>, mut y: Vec<f64>) -> Option<Vec<f64>> {
+    let n = y.len();
+    for c in 0..n {
+        let piv = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[piv][c].abs() <= 1e-14 {
+            return None;
+        }
+        a.swap(c, piv);
+        y.swap(c, piv);
+        for r in c + 1..n {
+            let f = a[r][c] / a[c][c];
+            let (above, below) = a.split_at_mut(r);
+            for (x, p) in below[0][c..n].iter_mut().zip(&above[c][c..n]) {
+                *x -= f * p;
+            }
+            y[r] -= f * y[c];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for r in (0..n).rev() {
+        let s: f64 = (r + 1..n).map(|k| a[r][k] * x[k]).sum();
+        x[r] = (y[r] - s) / a[r][r];
+    }
+    Some(x)
+}
+
+fn greville(k: &[f64], p: usize, i: usize) -> f64 {
+    if p == 0 {
+        return k[i];
+    }
+    k[i + 1..=i + p].iter().sum::<f64>() / p as f64
+}
+
+impl Field {
+    /// `corners`: the offsets at `q[0..4]`; `inner`: `((u, v), offset)` of each added handle.
+    pub fn new(corners: [f64; 4], inner: &[([f64; 2], f64)]) -> Option<Field> {
+        let blend = |u: f64, v: f64| {
+            corners[0] * (1.0 - u) * (1.0 - v)
+                + corners[1] * u * (1.0 - v)
+                + corners[2] * u * v
+                + corners[3] * (1.0 - u) * v
+        };
+        let grid = |k: usize| {
+            let mut g: Vec<f64> = [0.0, 1.0]
+                .into_iter()
+                .chain(inner.iter().map(|h| h.0[k]))
+                .collect();
+            g.sort_by(f64::total_cmp);
+            g.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+            g
+        };
+        let (gu, gv) = (grid(0), grid(1));
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+        let vals: Vec<Vec<f64>> = gu
+            .iter()
+            .map(|&u| {
+                gv.iter()
+                    .map(|&v| {
+                        inner
+                            .iter()
+                            .find(|h| same(h.0[0], u) && same(h.0[1], v))
+                            .map_or(blend(u, v), |h| h.1)
+                    })
+                    .collect()
+            })
+            .collect();
+        let (pu, pv) = ((gu.len() - 1).min(3), (gv.len() - 1).min(3));
+        let (ku, kv) = (avg_knots(&gu, pu), avg_knots(&gv, pv));
+        let mat = |g: &[f64], k: &[f64], p: usize| -> Vec<Vec<f64>> {
+            g.iter().map(|&t| basis(k, p, t)).collect()
+        };
+        let (mu, mv) = (mat(&gu, &ku, pu), mat(&gv, &kv, pv));
+        // Along u for every grid v, then along v for every u coefficient.
+        let mut r = vec![vec![0.0; gv.len()]; gu.len()];
+        for j in 0..gv.len() {
+            let col = solve(mu.clone(), vals.iter().map(|row| row[j]).collect())?;
+            for i in 0..gu.len() {
+                r[i][j] = col[i];
+            }
+        }
+        let c = r
+            .into_iter()
+            .map(|row| solve(mv.clone(), row))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Field { pu, pv, ku, kv, c })
+    }
+
+    pub fn at(&self, uv: [f64; 2]) -> f64 {
+        let (bu, bv) = (
+            basis(&self.ku, self.pu, uv[0]),
+            basis(&self.kv, self.pv, uv[1]),
+        );
+        let mut s = 0.0;
+        for (i, a) in bu.iter().enumerate() {
+            for (j, b) in bv.iter().enumerate() {
+                s += a * b * self.c[i][j];
+            }
+        }
+        s
+    }
+}
+
+/// A non-rational curve edge in rhino3dm's flat knots.
+fn curve_json(poles: Vec<P3>, full: &[f64], degree: usize) -> Value {
+    json!({"degree": degree, "weights": vec![1.0; poles.len()], "poles": poles,
+        "knots": full[1..full.len() - 1].to_vec(), "periodic": false})
+}
+
+/// A non-rational surface face whose outer loop is `trims` (edge index, reversed).
+fn face_json(
+    poles: Vec<Vec<P3>>,
+    (pu, ku): (usize, &[f64]),
+    (pv, kv): (usize, &[f64]),
+    trims: [(usize, bool); 4],
+) -> Value {
+    let w: Vec<Vec<f64>> = poles.iter().map(|r| vec![1.0; r.len()]).collect();
+    json!({
+        "surface": {"degree_u": pu, "degree_v": pv, "poles": poles, "weights": w,
+            "knots_u": ku[1..ku.len() - 1].to_vec(), "knots_v": kv[1..kv.len() - 1].to_vec()},
+        "reversed": false,
+        "loops": [{"outer": true, "trims": trims.map(|(e, r)| json!([e, r]))}]})
+}
+
+/// VariableOffsetSrf's exact shape over the convex planar quadrilateral `q` (normal `n`):
+/// the offset surface `bilerp(q, uv) + n * Field(uv)` as ONE B-spline face -- exact, the
+/// bilinear part lies in the spline space, so its poles are `bilerp` at the Greville
+/// points -- or, `solid`, with the input face and four ruled side faces sewn closed.
+/// Returns the recipe, the offset corners and each added handle's offset point.
+pub(super) fn offset_shape(
+    what: &str,
+    q: [P3; 4],
+    n: P3,
+    dist: [f64; 4],
+    inner: &[([f64; 2], f64)],
+    solid: bool,
+) -> Result<(Value, [P3; 4], Vec<P3>), String> {
+    let f = Field::new(dist, inner).ok_or(format!(
+        "{what}: the handles give no surface through all of them (two are too close). \
+         Nothing was changed."
+    ))?;
+    let (nu, nv) = (f.c.len(), f.c[0].len());
+    let gu: Vec<f64> = (0..nu).map(|i| greville(&f.ku, f.pu, i)).collect();
+    let gv: Vec<f64> = (0..nv).map(|j| greville(&f.kv, f.pv, j)).collect();
+    let base = |i: usize, j: usize| bilerp(&q, [gu[i], gv[j]]);
+    let top: Vec<Vec<P3>> = (0..nu)
+        .map(|i| {
+            (0..nv)
+                .map(|j| add(base(i, j), mul(n, f.c[i][j])))
+                .collect()
+        })
+        .collect();
+    let corners: [P3; 4] = std::array::from_fn(|i| add(q[i], mul(n, dist[i])));
+    let points: Vec<P3> = inner
+        .iter()
+        .map(|(uv, d)| add(bilerp(&q, *uv), mul(n, *d)))
+        .collect();
+    let (ku, kv) = (&f.ku[..], &f.kv[..]);
+    let row = |j: usize| (0..nu).map(|i| top[i][j]).collect::<Vec<P3>>();
+    let col = |i: usize| top[i].clone();
+    let mut edges = vec![
+        curve_json(row(0), ku, f.pu),
+        curve_json(col(nu - 1), kv, f.pv),
+        curve_json(row(nv - 1), ku, f.pu),
+        curve_json(col(0), kv, f.pv),
+    ];
+    let lin = [0.0, 0.0, 1.0, 1.0];
+    let mut faces = vec![face_json(
+        top.clone(),
+        (f.pu, ku),
+        (f.pv, kv),
+        [(0, false), (1, false), (2, true), (3, true)],
+    )];
+    if solid {
+        let all = f.c.iter().flatten().chain(dist.iter());
+        let (lo, hi) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| {
+            (l.min(*x), h.max(*x))
+        });
+        if !(lo > 0.0 || hi < 0.0) {
+            return Err(format!(
+                "{what}: Solid needs the offset on one side of the surface everywhere (it \
+                 touches or crosses it, so the solid would be self-intersecting). Nothing \
+                 was changed."
+            ));
+        }
+        // 4..8 the input's edges, 8..12 the corner stems.
+        edges.push(curve_json(vec![q[0], q[1]], &lin, 1));
+        edges.push(curve_json(vec![q[1], q[2]], &lin, 1));
+        edges.push(curve_json(vec![q[3], q[2]], &lin, 1));
+        edges.push(curve_json(vec![q[0], q[3]], &lin, 1));
+        for k in 0..4 {
+            edges.push(curve_json(vec![q[k], corners[k]], &lin, 1));
+        }
+        faces.push(face_json(
+            vec![vec![q[0], q[3]], vec![q[1], q[2]]],
+            (1, &lin),
+            (1, &lin),
+            [(4, false), (5, false), (6, true), (7, true)],
+        ));
+        // Each side ruled between the input's straight edge (in the same spline space)
+        // and the offset's edge above it.
+        let side = |bot: Vec<P3>, up: Vec<P3>| -> Vec<Vec<P3>> {
+            bot.into_iter().zip(up).map(|(a, b)| vec![a, b]).collect()
+        };
+        let b_row = |v: f64| (0..nu).map(|i| bilerp(&q, [gu[i], v])).collect::<Vec<P3>>();
+        let b_col = |u: f64| (0..nv).map(|j| bilerp(&q, [u, gv[j]])).collect::<Vec<P3>>();
+        faces.push(face_json(
+            side(b_row(0.0), row(0)),
+            (f.pu, ku),
+            (1, &lin),
+            [(4, false), (9, false), (0, true), (8, true)],
+        ));
+        faces.push(face_json(
+            side(b_col(1.0), col(nu - 1)),
+            (f.pv, kv),
+            (1, &lin),
+            [(5, false), (10, false), (1, true), (9, true)],
+        ));
+        faces.push(face_json(
+            side(b_row(1.0), row(nv - 1)),
+            (f.pu, ku),
+            (1, &lin),
+            [(6, false), (10, false), (2, true), (11, true)],
+        ));
+        faces.push(face_json(
+            side(b_col(0.0), col(0)),
+            (f.pv, kv),
+            (1, &lin),
+            [(7, false), (11, false), (3, true), (8, true)],
+        ));
+    }
+    let recipe = json!({"kind": "brep_data", "data": {"edges": edges, "faces": faces}});
+    Ok((recipe, corners, points))
 }
 
 /// Without the geometry kernel (no `exact` feature) nothing may declare or call it: the
@@ -661,14 +1019,18 @@ pub(super) fn built_chamfer(
     })
 }
 
-/// VariableOffsetSrf's exact build: the offsets are measured on the built surface.
+/// VariableOffsetSrf's exact build: the offsets are measured on the built surface (the
+/// corners as its vertices, each added handle as its nearest point on the shape).
+/// `inner`: the added handles `((u, v), offset)`, already flipped like `s.offsets`.
 pub(super) fn built_offset(
     face: Face,
     s: Sticky,
+    inner: Vec<([f64; 2], f64)>,
     color: [u8; 4],
 ) -> Result<super::boolean_bg::Built, String> {
     let what = "VariableOffsetSrf";
-    let (recipe, corners) = offset(what, &face, s.offsets)?;
+    let q = quad(what, &face)?;
+    let (recipe, corners, points) = offset_shape(what, q, face.n, s.offsets, &inner, s.solid)?;
     let made = super::exact_solid(what, recipe)?;
     let Geometry::Solid(src) = &made else {
         return Err(format!(
@@ -676,6 +1038,14 @@ pub(super) fn built_offset(
         ));
     };
     let bytes = crate::exact::brep_bytes(src).map_err(|e| format!("{what}: {e}"))?;
+    if s.solid {
+        let ins = crate::exact::inspect_brep(&bytes).map_err(|e| format!("{what}: {e}"))?;
+        if ins.airtight != 1 {
+            return Err(format!(
+                "{what}: Solid: the sewn faces are not an airtight solid. Nothing was changed."
+            ));
+        }
+    }
     let got = vertices(&bytes).map_err(|e| format!("{what}: {e}. Nothing was changed."))?;
     let base = face.pts[0];
     let mut worst = 0f64;
@@ -690,22 +1060,41 @@ pub(super) fn built_offset(
         let off = dot(sub(v, base), face.n);
         worst = worst.max((off - d).abs()).max(norm(sub(v, *c)));
     }
+    for p in &points {
+        let f = crate::exact::nearest_face_frame(&bytes, *p)
+            .map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+            .ok_or(format!(
+                "{what}: a handle's offset could not be measured. Nothing was changed."
+            ))?;
+        worst = worst.max(norm(sub(f[0], *p)));
+    }
     if worst > s.tolerance {
         return Err(format!(
-            "{what}: the offset misses a corner distance by {} (Tolerance {}). Nothing was \
+            "{what}: the offset misses a handle's distance by {} (Tolerance {}). Nothing was \
              changed.",
             g(worst),
             g(s.tolerance)
         ));
     }
+    let extra = if inner.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " and {} added handle{} {}",
+            inner.len(),
+            if inner.len() == 1 { "" } else { "s" },
+            list(&inner.iter().map(|h| h.1).collect::<Vec<_>>())
+        )
+    };
     Ok(super::boolean_bg::Built {
         made: vec![made],
         remove: Vec::new(),
         color,
         extra: None,
         suffix: Some(format!(
-            "{what}: 1 surface created; corner offsets {} (largest deviation {} within \
+            "{what}: 1 {} created; corner offsets {}{extra} (largest deviation {} within \
              Tolerance {})",
+            if s.solid { "closed solid" } else { "surface" },
             list(&s.offsets),
             g(worst),
             g(s.tolerance)
@@ -881,6 +1270,100 @@ mod pure_tests {
         assert!(option("VariableOffsetSrf", "Corners=No", &mut s).is_err());
         option("VariableOffsetSrf", "Distances=1,1,2,2", &mut s).unwrap();
         assert_eq!(s.offsets, [1., 1., 2., 2.]);
+    }
+
+    /// B40: the measured option names, the old ones still accepted; InfinitePlane and
+    /// SideTangency refused by name; Solid sticky.
+    #[test]
+    fn measured_option_names() {
+        let mut s = Sticky::default();
+        option("VariableChamferSrf", "ChamferDistance=1,3", &mut s).unwrap();
+        assert_eq!(s.distances, [1., 3.]);
+        option("VariableChamferSrf", "Distances=2,3", &mut s).unwrap();
+        assert_eq!(s.distances, [2., 3.]);
+        option("VariableFilletSrf", "Radius=4", &mut s).unwrap();
+        assert_eq!(s.radii, vec![4., 4.]);
+        assert!(prompt("VariableFilletSrf", 0, &s).contains("( Radius=4,4  "));
+        assert!(prompt("VariableChamferSrf", 0, &s).contains("( ChamferDistance=2,3  "));
+        for w in ["IP", "InfinitePlane"] {
+            for c in ["VariableFilletSrf", "VariableChamferSrf"] {
+                let e = option(c, w, &mut s).unwrap_err();
+                assert!(e.contains("InfinitePlane is not implemented yet"), "{e}");
+            }
+        }
+        let e = option("VariableOffsetSrf", "SideTangency", &mut s).unwrap_err();
+        assert!(e.contains("SideTangency is not implemented yet"), "{e}");
+        option("VariableOffsetSrf", "Solid=Yes", &mut s).unwrap();
+        assert!(s.solid);
+        assert!(prompt("VariableOffsetSrf", 0, &s).contains("Solid=Yes"));
+        option("VariableOffsetSrf", "Tolerance=0.01", &mut s).unwrap();
+        assert_eq!(s.tolerance, 0.01);
+    }
+
+    /// The offset field passes EXACTLY through every corner and added handle, is the
+    /// bilinear blend with none, and the offset surface's poles reproduce
+    /// `bilerp + n * field` (evaluated from the recipe's own poles and knots).
+    #[test]
+    fn offset_field_and_surface_through_every_handle() {
+        let c = [1., 1., 2., 2.];
+        let f = Field::new(c, &[]).unwrap();
+        assert_eq!((f.pu, f.pv), (1, 1));
+        let blend = |_u: f64, v: f64| 1. + v;
+        assert!((f.at([0.3, 0.7]) - blend(0.3, 0.7)).abs() < 1e-14);
+        let inner = [([0.5, 0.25], 4.0), ([0.2, 0.8], -1.0), ([0.7, 0.6], 2.5)];
+        let f = Field::new(c, &inner).unwrap();
+        assert_eq!((f.pu, f.pv), (3, 3));
+        for (uv, d) in inner {
+            assert!((f.at(uv) - d).abs() < 1e-12, "{uv:?} {}", f.at(uv));
+        }
+        for (uv, d) in [
+            ([0., 0.], 1.),
+            ([1., 0.], 1.),
+            ([1., 1.], 2.),
+            ([0., 1.], 2.),
+        ] {
+            assert!((f.at(uv) - d).abs() < 1e-12, "{uv:?} {}", f.at(uv));
+        }
+        let q = [[0., 0., 0.], [10., 0., 0.], [12., 9., 0.], [-1., 8., 0.]];
+        let (r, corners, pts) = offset_shape("O", q, [0., 0., 1.], c, &inner, false).unwrap();
+        let sf = &r["data"]["faces"][0]["surface"];
+        let full = |k: &Value, p: usize| {
+            let mut v: Vec<f64> = serde_json::from_value(k.clone()).unwrap();
+            v.insert(0, v[0]);
+            v.push(v[v.len() - 1]);
+            assert_eq!(p, 3);
+            v
+        };
+        let (ku, kv) = (full(&sf["knots_u"], 3), full(&sf["knots_v"], 3));
+        let poles: Vec<Vec<P3>> = serde_json::from_value(sf["poles"].clone()).unwrap();
+        let eval = |uv: [f64; 2]| {
+            let (bu, bv) = (basis(&ku, 3, uv[0]), basis(&kv, 3, uv[1]));
+            let mut s = [0.; 3];
+            for (i, a) in bu.iter().enumerate() {
+                for (j, b) in bv.iter().enumerate() {
+                    s = add(s, mul(poles[i][j], a * b));
+                }
+            }
+            s
+        };
+        for (k, (uv, _)) in inner.iter().enumerate() {
+            assert!(
+                norm(sub(eval(*uv), pts[k])) < 1e-11,
+                "{:?} {:?}",
+                eval(*uv),
+                pts[k]
+            );
+        }
+        for uv in [[0.1, 0.9], [0.33, 0.44], [0.9, 0.05]] {
+            let want = add(bilerp(&q, uv), [0., 0., f.at(uv)]);
+            assert!(norm(sub(eval(uv), want)) < 1e-11, "{uv:?}");
+        }
+        assert!(norm(sub(eval([1., 1.]), corners[2])) < 1e-12);
+        // Solid: refused where the offset crosses the surface (self-intersecting).
+        let e = offset_shape("O", q, [0., 0., 1.], c, &inner, true).unwrap_err();
+        assert!(e.contains("self-intersecting"), "{e}");
+        let (r, _, _) = offset_shape("O", q, [0., 0., 1.], c, &[], true).unwrap();
+        assert_eq!(r["data"]["faces"].as_array().unwrap().len(), 6);
     }
 
     #[test]
@@ -1222,6 +1705,89 @@ mod app_tests {
         for p in [[2., 0., 0.], [0., 0., 2.], [1., 10., 0.], [0., 10., 1.]] {
             assert!(v.iter().any(|q| norm(sub(*q, p)) < 1e-6), "{p:?} in {v:?}");
         }
+    }
+
+    /// B40 AddHandle on the surface: a handle in the middle typed 3 -- the ONE offset
+    /// surface passes through (5,5,3), measured on the built shape by OCCT; Solid closes
+    /// it airtight with the exact volume (corners 1,1,2,2 on 10x10: 150).
+    #[test]
+    fn variable_offset_added_handle_and_solid() {
+        let mut a = setup();
+        let n = undos(&a);
+        typed(
+            &mut a,
+            "VariableOffsetSrf\nDistances=1,1,1,1\n5,5,0\nAddHandle\n5,5,0\n5,5,1\n3\n\n",
+        );
+        assert!(
+            said(
+                &a,
+                "VariableOffsetSrf: 1 surface created; corner offsets 1,1,1,1 and 1 added handle 3"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let b = bytes(&a.scene.doc.objects[2].geometry);
+        let f = crate::exact::nearest_face_frame(&b, [5., 5., 3.])
+            .unwrap()
+            .unwrap();
+        assert!(norm(sub(f[0], [5., 5., 3.])) < 1e-9, "{:?}", f[0]);
+        let k = kinds(&a.scene.doc.objects[2].geometry);
+        assert_eq!(k.iter().sum::<u64>(), 1, "one face: {k:?}");
+        assert_eq!(k[0], 0, "not a plane: {k:?}");
+        typed(
+            &mut a,
+            "VariableOffsetSrf\nDistances=1,1,2,2\nSolid=Yes\n5,5,0\n\n",
+        );
+        assert!(
+            said(
+                &a,
+                "VariableOffsetSrf: 1 closed solid created; corner offsets 1,1,2,2"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let b = bytes(&a.scene.doc.objects[3].geometry);
+        let ins = crate::exact::inspect_brep(&b).unwrap();
+        assert_eq!(ins.airtight, 1);
+        assert_eq!(ins.face_count, 6);
+        assert!((ins.volume.abs() - 150.).abs() < 1e-6, "{}", ins.volume);
+    }
+
+    /// FromTwoPoints sets the chamfer handle to the two points' distance; FromCurve sets
+    /// the fillet handle to the picked circle's exact radius.
+    #[test]
+    fn variable_handles_from_two_points_and_from_curve() {
+        let mut a = setup();
+        typed(
+            &mut a,
+            "VariableChamferSrf\nChamferDistance=1,1\nTrimAndJoin=No\n5,1,0\n0,1,5\n\
+             1,0,0\nFromTwoPoints\n0,0,0\n0,0,2\n\n",
+        );
+        assert!(
+            said(
+                &a,
+                "VariableChamferSrf: 1 chamfer surface created (distances 2,1)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Circle\n0,0,20\n1.75\n");
+        let before = a.scene.doc.objects.len();
+        typed(
+            &mut a,
+            "VariableFilletSrf\nRadius=1\nTrimAndJoin=No\n5,1,0\n0,1,5\n1,0,0\nFromCurve\n\
+             1.75,0,20\n\n",
+        );
+        assert!(
+            said(
+                &a,
+                "VariableFilletSrf: 1 fillet surface (radii 1.75,1) created"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), before + 1);
     }
 
     /// LinkHandles scales every corner with the edited one; Flip offsets the other way.

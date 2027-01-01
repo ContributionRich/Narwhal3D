@@ -84,6 +84,9 @@ pub(in crate::app) mod bend;
 // OffsetMultiple (#1532): the same.
 #[path = "offset_multiple.rs"]
 mod offset_multiple;
+// Maelstrom (#1884): the same.
+#[path = "maelstrom.rs"]
+mod maelstrom;
 // Taper (#94): the same.
 #[path = "taper.rs"]
 mod taper;
@@ -116,6 +119,9 @@ mod show_ends;
 // RemoveMultiKnot (#91): a child module, so it shares this module's running-tool state.
 #[path = "remove_line.rs"]
 mod remove_line;
+// ExtractLineTypeSegments (#1888): a child module, so it shares this module's running-tool state.
+#[path = "ltseg.rs"]
+mod ltseg;
 
 #[path = "remove_multi_knot.rs"]
 mod remove_multi_knot;
@@ -161,6 +167,9 @@ pub(in crate::app) mod offset_mesh;
 // MergeFaces (#1790): a child module.
 #[path = "mesh_merge_faces.rs"]
 mod mesh_merge_faces;
+// RepairMesh (#1792): a child module, for the same reason.
+#[path = "repair_mesh.rs"]
+mod repair_mesh;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
@@ -173,6 +182,9 @@ mod text_object;
 // SelNakedMeshEdgePt and SelConnectedMeshFaces (#1686, #1687): the same.
 #[path = "sel_mesh.rs"]
 pub(super) mod sel_mesh;
+// SelMeshEdges (#1912) and SelEdgeLoop (#1911): the same.
+#[path = "sel_mesh_edges.rs"]
+pub(super) mod sel_mesh_edges;
 
 // ExtractConnectedMeshFaces and ExtractMeshFacesBy... (#1665-#1670): the same.
 #[path = "mesh_extract_cmds.rs"]
@@ -220,6 +232,9 @@ mod rev_cloud;
 // IntersectTwoSets (#91): a child module sharing the running-tool state.
 #[path = "intersect_two_sets.rs"]
 mod intersect_two_sets;
+// CSec (#1869): the same.
+#[path = "csec.rs"]
+mod csec;
 // PolylineOnMesh (#1648), MeshSplit (#1654): a child module sharing the running-tool state.
 #[path = "mesh_on_split.rs"]
 mod mesh_on_split;
@@ -249,6 +264,7 @@ pub(super) enum Kind {
     SplitKink,
     EqualizeKnots,
     ChamferCorners,
+    ExtractLineTypeSegments,
     RemoveControlPoint,
     ExtractSubCrv,
     DeleteSubCrv,
@@ -286,6 +302,7 @@ pub(super) enum Kind {
     SetPt,
     Fair,
     Bend,
+    Maelstrom,
     Taper,
     OffsetMultiple,
     OffsetMesh,
@@ -305,7 +322,9 @@ pub(super) enum Kind {
     AlignVertices,
     MatchMeshEdge,
     TextObject,
+    RepairMesh,
     TiltView,
+    OneView,
     LayerBook,
     ZoomTarget,
     ShowEnds,
@@ -365,6 +384,7 @@ pub(super) enum Kind {
     Heightfield,
     MergeFaces,
     UnweldEdge,
+    UnweldVertex,
     WeldEdge,
     CollapseMeshFacesByArea,
     CollapseMeshFacesByEdgeLength,
@@ -376,16 +396,28 @@ pub(super) enum Kind {
     PolylineOnMesh,
     MeshSplit,
     IntersectTwoSets,
+    CSec,
     MeshTrim,
     ExtractConnectedMeshFaces,
     SelConnectedMeshFaces,
+    // SelMeshPart (#1931): `sel_mesh`.
+    SelMeshPart,
+    // SelControlPointRegion (#1935): `sel_cp_region`; RibbonOffset (#1910): `ribbon`.
+    SelControlPointRegion,
+    RibbonOffset,
     SelNakedMeshEdgePt,
+    SelMeshEdges,
+    SelEdgeLoop,
     DeleteMeshFaces,
     ExtractDuplicateMeshFaces,
     ExtractMeshFacesByArea,
     ExtractMeshFacesByAspectRatio,
     ExtractMeshFacesByDraftAngle,
     ExtractMeshFacesByEdgeLength,
+    SelMeshFacesByArea,
+    SelMeshFacesByAspectRatio,
+    SelMeshFacesByDraftAngle,
+    SelMeshFacesByEdgeLength,
 }
 
 const NAMES: &[(&str, Kind)] = &[
@@ -403,6 +435,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SplitKink", Kind::SplitKink),
     ("EqualizeKnots", Kind::EqualizeKnots),
     ("ChamferCorners", Kind::ChamferCorners),
+    ("ExtractLineTypeSegments", Kind::ExtractLineTypeSegments),
     ("RemoveControlPoint", Kind::RemoveControlPoint),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
@@ -437,12 +470,14 @@ const NAMES: &[(&str, Kind)] = &[
     ("SetPt", Kind::SetPt),
     ("Fair", Kind::Fair),
     ("Bend", Kind::Bend),
+    ("Maelstrom", Kind::Maelstrom),
     ("Taper", Kind::Taper),
     ("OffsetMultiple", Kind::OffsetMultiple),
     ("OffsetMesh", Kind::OffsetMesh),
     ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
     ("Ribbon", Kind::Ribbon),
+    ("RibbonOffset", Kind::RibbonOffset),
     ("DevLoft", Kind::DevLoft),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
@@ -460,7 +495,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("AlignVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
     ("TextObject", Kind::TextObject),
+    ("RepairMesh", Kind::RepairMesh),
     ("TiltView", Kind::TiltView),
+    ("OneView", Kind::OneView),
     ("LayerBook", Kind::LayerBook),
     ("ZoomTarget", Kind::ZoomTarget),
     ("ShowEnds", Kind::ShowEnds),
@@ -520,6 +557,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Heightfield", Kind::Heightfield),
     ("MergeFaces", Kind::MergeFaces),
     ("UnweldEdge", Kind::UnweldEdge),
+    ("UnweldVertex", Kind::UnweldVertex),
     ("WeldEdge", Kind::WeldEdge),
     ("CollapseMeshFacesByArea", Kind::CollapseMeshFacesByArea),
     (
@@ -537,10 +575,15 @@ const NAMES: &[(&str, Kind)] = &[
     ("PolylineOnMesh", Kind::PolylineOnMesh),
     ("MeshSplit", Kind::MeshSplit),
     ("IntersectTwoSets", Kind::IntersectTwoSets),
+    ("CSec", Kind::CSec),
     ("MeshTrim", Kind::MeshTrim),
     ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
     ("SelConnectedMeshFaces", Kind::SelConnectedMeshFaces),
+    ("SelMeshPart", Kind::SelMeshPart),
+    ("SelControlPointRegion", Kind::SelControlPointRegion),
     ("SelNakedMeshEdgePt", Kind::SelNakedMeshEdgePt),
+    ("SelMeshEdges", Kind::SelMeshEdges),
+    ("SelEdgeLoop", Kind::SelEdgeLoop),
     ("DeleteMeshFaces", Kind::DeleteMeshFaces),
     ("ExtractDuplicateMeshFaces", Kind::ExtractDuplicateMeshFaces),
     ("ExtractMeshFacesByArea", Kind::ExtractMeshFacesByArea),
@@ -556,6 +599,10 @@ const NAMES: &[(&str, Kind)] = &[
         "ExtractMeshFacesByEdgeLength",
         Kind::ExtractMeshFacesByEdgeLength,
     ),
+    ("SelMeshFacesByArea", Kind::SelMeshFacesByArea),
+    ("SelMeshFacesByAspectRatio", Kind::SelMeshFacesByAspectRatio),
+    ("SelMeshFacesByDraftAngle", Kind::SelMeshFacesByDraftAngle),
+    ("SelMeshFacesByEdgeLength", Kind::SelMeshFacesByEdgeLength),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -644,6 +691,8 @@ pub(super) struct Running {
     end_bulge: end_bulge::Session,
     /// Bend's options.
     bend: bend::Session,
+    /// Maelstrom's options and radii.
+    maelstrom: maelstrom::Session,
     /// OffsetMultiple's option, distance and sides.
     offsets: offset_multiple::Session,
     /// Taper's options and distances.
@@ -689,6 +738,10 @@ pub(super) struct Running {
     extend_srf: super::extend_srf::Session,
     /// ExtractMeshEdges' options.
     mesh_edges: extract_mesh_edges::Session,
+    /// RepairMesh: the mesh and what is asked about it.
+    repair_mesh: Option<repair_mesh::Session>,
+    /// SelMeshEdges' options.
+    sel_mesh_edges: sel_mesh_edges::Session,
     /// AlignVertices' options.
     align_vertices: align_vertices::Session,
     /// MatchMeshEdge's options.
@@ -700,10 +753,14 @@ pub(super) struct Running {
     offset_mesh: offset_mesh::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
+    /// OneView's options being set (applied on Enter).
+    pub(super) one_view: Option<super::one_view::OneView>,
     /// ShowEnds' curves and what is shown of them.
     show_ends: show_ends::Session,
     /// CenterMark's options.
     cmark: center_mark_cmd::Options,
+    /// ExtractLineTypeSegments' options.
+    ltseg: ltseg::Options,
     /// MergeSrf: its options and the document's tolerance.
     merge_srf: super::merge_srf::Session,
     document_tolerance: f64,
@@ -727,6 +784,8 @@ pub(super) struct Running {
     mesh_trim: mesh_trim::Session,
     /// SetSurfaceTangent and Heightfield picks (B38.14, B38.15).
     pub(super) sdc: super::surface_dir_cmds::Pick,
+    /// CSec's profiles and sections.
+    csec: csec::Session,
     /// Points: each placed point is in the document at once, as the run's ONE Undo
     /// record (replaced on every pick); the names stay stable across replacements.
     point_attrs: Vec<crate::authority::NewAttrs>,
@@ -1112,6 +1171,25 @@ pub(super) fn try_get_arc(c: &NurbsCurve) -> Option<(f64, P3)> {
     None
 }
 
+/// FromCurve (Variable*Srf): `(distance, radius)` of curve `c` at its point nearest `p`
+/// (the radius exact there, infinite where straight); None for an unreadable curve.
+pub(super) fn radius_near(c: &NurbsCurve, p: P3) -> Option<(f64, f64)> {
+    let n = nurbs(c)?;
+    let hit = narwhal_pure_core::nearest::search(&n, p, is_closed(c));
+    Some((hit.distance, curvature_radius(c, hit.t).0))
+}
+
+/// `count + 1` points evenly spaced in parameter along `c` (for a screen pick).
+pub(super) fn curve_samples(c: &NurbsCurve, count: usize) -> Vec<P3> {
+    let Some(n) = nurbs(c) else {
+        return Vec::new();
+    };
+    let (t0, t1) = n.domain();
+    (0..=count)
+        .map(|i| n.point(t0 + (t1 - t0) * i as f64 / count as f64))
+        .collect()
+}
+
 /// `analysis.curvature_radius`: `(radius, centre)` of the osculating circle at `t`;
 /// infinite (no centre) where the curve is straight. An arc or circle answers its OWN
 /// radius (Python `TryGetArc`).
@@ -1207,6 +1285,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            Kind::ExtractLineTypeSegments => r.ltseg.shown(),
             Kind::SrfPtGrid | Kind::SrfControlPtGrid => srf_pt_grid::options(r),
             k if mesh_prims::is_mesh_prim(k) => mesh_prims::options(r),
             Kind::PointsFromUV => r.points_uv.options(),
@@ -1234,12 +1313,19 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
+            Kind::OneView => r.one_view.as_ref().map(|s| s.options()).unwrap_or_default(),
             Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
+            Kind::SelMeshEdges => r.sel_mesh_edges.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
             Kind::TextObject => r.text_object.options(),
+            Kind::RepairMesh => r
+                .repair_mesh
+                .as_ref()
+                .map(|s| s.options())
+                .unwrap_or_default(),
             k if k.is_face_filter() => r.mx.options(k),
             k if k.is_mesh_reduce() => r.mesh_collapse.options(k),
             Kind::ShowEnds => r.show_ends.options(),
@@ -1275,6 +1361,7 @@ impl Kind {
                 }
                 out
             }
+            Kind::Maelstrom if r.first.is_some() => r.maelstrom.options(),
             Kind::Taper if r.first.is_some() => r.taper.options(),
             Kind::OffsetMultiple => r.offsets.options(),
             // MEASURED (help): Length is the new overall length of the stretch axis.
@@ -1288,6 +1375,7 @@ impl Kind {
             Kind::InsertControlPoint => r.moved.options(),
             Kind::RemoveKnot => r.remove_line.options(),
             Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
+            Kind::RibbonOffset if r.first.is_some() => r.ribbon.offset_options(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -1340,6 +1428,8 @@ impl Kind {
             Kind::MeshSplit => "Select cutting objects. Press Enter when done:",
             // OURS prompts (#91).
             Kind::IntersectTwoSets => intersect_two_sets::prompt(r.set.is_empty()),
+            // OURS prompts (#1869).
+            Kind::CSec => r.csec.prompt(!r.points.is_empty()),
             Kind::Points if n == 1 => "Location of point object:",
             Kind::Points => "Location of point object. Press Enter when done:",
             Kind::Lines if n == 1 => "Start of line:",
@@ -1383,6 +1473,7 @@ impl Kind {
             Kind::SplitKink => "Select curves to split at kinks:",
             Kind::EqualizeKnots => "Select curves to equalize knots:",
             Kind::ChamferCorners => r.chamfer.prompt(!r.set.is_empty()),
+            Kind::ExtractLineTypeSegments => "Select curves to extract linetype segments from:",
             // NEW (OURS prompts, #1291).
             Kind::RemoveControlPoint if r.first.is_some() => {
                 "Control point to remove. Press Enter when done:"
@@ -1454,6 +1545,8 @@ impl Kind {
             Kind::ExtractMeshEdges => "Select meshes to extract edges from:",
             // OURS prompt (#1687).
             Kind::SelNakedMeshEdgePt => "Select meshes:",
+            // OURS prompt (#1912).
+            Kind::SelMeshEdges => "Select meshes to select edges of:",
             // OURS prompt (#1672).
             Kind::ExtractNonManifoldMeshEdges => {
                 "Select meshes to extract non-manifold edges from:"
@@ -1475,18 +1568,28 @@ impl Kind {
             Kind::MatchMeshEdge => "Select meshes to match the edges of:",
             // OURS prompts (#1751).
             Kind::TextObject => r.text_object.prompt(),
+            // OURS prompt (#1792).
+            Kind::RepairMesh => "Select mesh to repair:",
             // OURS prompts (#1666-#1670).
             Kind::ExtractDuplicateMeshFaces
             | Kind::ExtractMeshFacesByArea
             | Kind::ExtractMeshFacesByAspectRatio
             | Kind::ExtractMeshFacesByDraftAngle
-            | Kind::ExtractMeshFacesByEdgeLength => r.mx.prompt(r.kind, r.points.len()),
+            | Kind::ExtractMeshFacesByEdgeLength
+            | Kind::SelMeshFacesByArea
+            | Kind::SelMeshFacesByAspectRatio
+            | Kind::SelMeshFacesByDraftAngle
+            | Kind::SelMeshFacesByEdgeLength => r.mx.prompt(r.kind, r.points.len()),
             k @ (Kind::CollapseMeshFacesByArea
             | Kind::CollapseMeshFacesByEdgeLength
             | Kind::CollapseMeshFacesByAspectRatio
             | Kind::Unweld) => mesh_collapse::prompt(k, r.first.is_some()),
             // OURS prompts (#1464).
             Kind::TiltView => tilt_view::prompt(r),
+            Kind::OneView if r.one_view.is_some_and(|s| s.asking_angle) => {
+                super::one_view::ANGLE_PROMPT
+            }
+            Kind::OneView => super::one_view::PROMPT,
             // OURS prompt (#1546).
             Kind::LayerBook => layer_book::PROMPT,
             // OURS prompts (#1457).
@@ -1552,8 +1655,17 @@ impl Kind {
             // NEW (OURS prompts, #1437).
             Kind::Bend if r.first.is_some() => bend::prompt(r.points.len()),
             Kind::Bend => "Select objects to bend:",
+            // NEW (OURS prompts, #1884).
+            Kind::Maelstrom if r.first.is_some() => r.maelstrom.prompt(r.points.len()),
+            Kind::Maelstrom => "Select objects to twist around an axis:",
             // NEW (OURS prompts, #1459).
             Kind::Ribbon => ribbon::prompt(r),
+            Kind::RibbonOffset if r.first.is_none() => "Select a closed curve to offset:",
+            Kind::RibbonOffset => "Side to offset:",
+            // OURS prompts (#1935).
+            Kind::SelControlPointRegion if r.first.is_none() => "Select a curve or surface:",
+            Kind::SelControlPointRegion if r.points.is_empty() => "First corner of the region:",
+            Kind::SelControlPointRegion => "Second corner of the region:",
             // NEW (OURS prompts, #1720).
             Kind::DevLoft => r.dev_loft.prompt(r.first.is_some()),
             Kind::Taper if r.first.is_some() => r.taper.prompt(r.points.len()),
@@ -1587,12 +1699,15 @@ impl Kind {
             | Kind::DeleteMeshFaces
             | Kind::ExtractConnectedMeshFaces
             | Kind::SelConnectedMeshFaces
+            | Kind::SelEdgeLoop
+            | Kind::SelMeshPart
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge
             | Kind::CollapseMeshFace
             | Kind::ExtrudeMesh
             | Kind::MergeFaces
             | Kind::UnweldEdge
+            | Kind::UnweldVertex
             | Kind::WeldEdge => "",
             Kind::SetSurfaceTangent | Kind::Heightfield => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
@@ -1636,12 +1751,15 @@ impl Kind {
                 | Kind::DeleteMeshFaces
                 | Kind::ExtractConnectedMeshFaces
                 | Kind::SelConnectedMeshFaces
+                | Kind::SelEdgeLoop
+                | Kind::SelMeshPart
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
                 | Kind::CollapseMeshFace
                 | Kind::ExtrudeMesh
                 | Kind::MergeFaces
                 | Kind::UnweldEdge
+                | Kind::UnweldVertex
                 | Kind::WeldEdge
         )
     }
@@ -1664,7 +1782,21 @@ impl Kind {
                 | Kind::ExtractMeshFacesByAspectRatio
                 | Kind::ExtractMeshFacesByDraftAngle
                 | Kind::ExtractMeshFacesByEdgeLength
+                | Kind::SelMeshFacesByArea
+                | Kind::SelMeshFacesByAspectRatio
+                | Kind::SelMeshFacesByDraftAngle
+                | Kind::SelMeshFacesByEdgeLength
         )
+    }
+    /// SelMeshFacesBy* (#1920-#1922): the ExtractMeshFacesBy* filter each one selects by.
+    pub(super) fn face_filter_base(self) -> Kind {
+        match self {
+            Kind::SelMeshFacesByArea => Kind::ExtractMeshFacesByArea,
+            Kind::SelMeshFacesByAspectRatio => Kind::ExtractMeshFacesByAspectRatio,
+            Kind::SelMeshFacesByDraftAngle => Kind::ExtractMeshFacesByDraftAngle,
+            Kind::SelMeshFacesByEdgeLength => Kind::ExtractMeshFacesByEdgeLength,
+            k => k,
+        }
     }
     /// SrfPtGrid and SrfControlPtGrid (`srf_pt_grid`).
     fn is_region(self) -> bool {
@@ -1755,17 +1887,25 @@ impl Kind {
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
-            || (matches!(self, Kind::SetPt | Kind::Ribbon) && r.first.is_some())
+            || (matches!(
+                self,
+                Kind::SetPt | Kind::Ribbon | Kind::RibbonOffset | Kind::SelControlPointRegion
+            ) && r.first.is_some())
             || (self == Kind::OffsetMultiple && r.offsets.wants_side())
-            || (matches!(self, Kind::Bend | Kind::Taper | Kind::Stretch) && r.first.is_some())
+            || (matches!(
+                self,
+                Kind::Bend | Kind::Maelstrom | Kind::Taper | Kind::Stretch
+            ) && r.first.is_some())
             || (self.is_grid() && srf_pt_grid::wants_points(r))
-            || (self == Kind::ExtractMeshFacesByDraftAngle && !r.mx.ids.is_empty())
+            || (self.face_filter_base() == Kind::ExtractMeshFacesByDraftAngle
+                && !r.mx.ids.is_empty())
             || mesh_prims::is_mesh_prim(self)
             || (self == Kind::PointsFromUV && r.first.is_some() && r.points_uv.wants_face())
             || (self == Kind::InterpCrvOnSrf && !r.interp_srf.wants_object())
             || (self == Kind::PolylineOnMesh && r.on_mesh.chosen())
             || (self == Kind::PointCloud && r.point_cloud.wants_points())
             || (self == Kind::MeshTrim && r.mesh_trim.wants_part())
+            || (self == Kind::CSec && r.csec.wants_points())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
             || (self == Kind::CurvatureCircle && r.limit.is_some())
@@ -1782,7 +1922,7 @@ fn prompt(base: &str, options: &[String]) -> String {
 }
 
 /// The visible option `text` names (case-insensitive, a unique prefix), and its value.
-fn match_option(text: &str, options: &[String]) -> Option<(String, Option<String>)> {
+pub(super) fn match_option(text: &str, options: &[String]) -> Option<(String, Option<String>)> {
     let (name, value) = match text.split_once('=') {
         Some((n, v)) => (n.trim(), Some(v.trim().to_string())),
         None => (text.trim(), None),
@@ -1877,6 +2017,15 @@ impl App {
             mesh: kind.is_mesh_pick().then(|| {
                 let mut s = meshpick::Session::new(kind);
                 s.connected = self.mesh_extract.connected;
+                if kind == Kind::UnweldVertex {
+                    // Ctrl+Shift picked mesh vertices answer the prompt.
+                    s.vertices = self
+                        .sel_parts
+                        .iter()
+                        .filter(|p| p.1 == narwhal_host_select::PartKind::Vertex)
+                        .map(|p| (hd::Id(p.0.to_le_bytes()), p.2))
+                        .collect();
+                }
                 Box::new(s)
             }),
             mx: mesh_extract_cmds::Session::new(self.mesh_extract),
@@ -1889,6 +2038,7 @@ impl App {
             soft_move: Default::default(),
             end_bulge: Default::default(),
             bend: Default::default(),
+            maelstrom: Default::default(),
             taper: Default::default(),
             offsets: Default::default(),
             stretch_copy: false,
@@ -1910,11 +2060,15 @@ impl App {
             symmetry: Default::default(),
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
+            ltseg: Default::default(),
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
+            one_view: (kind == Kind::OneView).then(|| self.one_view_start()),
             mesh_edges: Default::default(),
+            sel_mesh_edges: Default::default(),
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
             text_object: Default::default(),
+            repair_mesh: None,
             mesh_collapse: self.mesh_collapse,
             offset_mesh: self.offset_mesh,
             show_ends: Default::default(),
@@ -1937,6 +2091,7 @@ impl App {
             on_mesh: Default::default(),
             mesh_trim: Default::default(),
             sdc: Default::default(),
+            csec: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -1963,6 +2118,10 @@ impl App {
                 }
                 self.ask_curve_tool();
                 return Some(quiet());
+            }
+            Kind::UnweldVertex if r.mesh.as_ref().is_some_and(|s| s.has_vertices()) => {
+                self.crv_tool = Some(r);
+                return Some(self.mesh_pick_input(""));
             }
             Kind::SetPt => return Some(self.set_pt_begin(r, ids)),
             Kind::HatchScale => return Some(self.hatch_scale_begin(r)),
@@ -1994,9 +2153,18 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.dev_loft_objects(&ids));
             }
-            Kind::Ribbon if ids.len() == 1 => {
+            Kind::Ribbon | Kind::RibbonOffset if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.ribbon_begin(&ids));
+            }
+            Kind::SelControlPointRegion => {
+                if let Some(c) = self.sel_cp_region_preselected() {
+                    return Some(c);
+                }
+                if ids.len() == 1 {
+                    self.crv_tool = Some(r);
+                    return Some(self.cp_region_begin(&ids));
+                }
             }
             Kind::CrvSeam if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2025,6 +2193,10 @@ impl App {
                     Kind::MeshTrim => self.mesh_trim_objects(&ids),
                     _ => self.mesh_split_objects(&ids),
                 });
+            }
+            Kind::CSec if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.csec_objects(&ids));
             }
             Kind::PointsFromUV if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2061,12 +2233,17 @@ impl App {
             Kind::ExtractMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_mesh_edges(&ids))
             }
+            Kind::SelMeshEdges if !ids.is_empty() => return Some(self.sel_mesh_edges(&ids)),
             Kind::ExtractNonManifoldMeshEdges if !ids.is_empty() => {
                 return Some(self.extract_non_manifold_edges(&ids))
             }
             Kind::OffsetMesh if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.offset_mesh_begin(&ids));
+            }
+            Kind::RepairMesh if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.repair_mesh_begin(&ids));
             }
             Kind::AlignVertices if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2131,6 +2308,9 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.chamfer_corners_objects(ids));
             }
+            Kind::ExtractLineTypeSegments if !ids.is_empty() => {
+                return Some(self.extract_linetype_segments(&ids, r.ltseg))
+            }
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
             }
@@ -2178,7 +2358,9 @@ impl App {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
-            Kind::Align | Kind::Bend | Kind::Taper | Kind::Stretch if !ids.is_empty() => {
+            Kind::Align | Kind::Bend | Kind::Maelstrom | Kind::Taper | Kind::Stretch
+                if !ids.is_empty() =>
+            {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
@@ -2253,6 +2435,7 @@ impl App {
             Some(r) if r.kind == Kind::InterpCrvOnSrf => self.interp_srf_wires(cursor),
             Some(r) if r.kind == Kind::PolylineOnMesh => r.on_mesh.wires(),
             Some(r) if r.kind == Kind::MeshTrim => r.mesh_trim.wires(),
+            Some(r) if r.kind == Kind::CSec => r.csec.wires(r.points.first().copied(), cursor),
             Some(r) if r.kind == Kind::ShowEnds => r.show_ends.wires(self.scene.camera()),
             Some(r) if r.kind == Kind::MeshTorus => {
                 r.mesh_torus.wires(cursor, self.mesh_torus_axes())
@@ -2269,7 +2452,9 @@ impl App {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
             Some(r) if r.kind == Kind::DevLoft => r.dev_loft.wires(),
-            Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
+            Some(r) if matches!(r.kind, Kind::Ribbon | Kind::RibbonOffset) => {
+                self.ribbon_wires(r, cursor)
+            }
             Some(r) if r.kind == Kind::OffsetMultiple => self.offsets_wires(r, cursor),
             _ => Vec::new(),
         }
@@ -2292,6 +2477,9 @@ impl App {
         }
         if let Some(s) = &r.mesh {
             return Some(s.prompt());
+        }
+        if let Some(s) = &r.repair_mesh {
+            return Some(prompt(&s.prompt(), &s.options()));
         }
         if r.kind == Kind::Weight {
             return Some(self.weight_prompt());
@@ -2493,6 +2681,7 @@ impl App {
                 | Kind::AlignVertices
                 | Kind::MatchMeshEdge
                 | Kind::OffsetMesh
+                | Kind::RepairMesh
                 | Kind::DivideAlongCreases
                 | Kind::ReducePointCloud
         ) && r.first.is_some()
@@ -2509,7 +2698,7 @@ impl App {
         if r.kind == Kind::DupMeshHoleBoundary {
             return self.mesh_boundary_click(x, y);
         }
-        if matches!(r.kind, Kind::TiltView | Kind::LayerBook) {
+        if matches!(r.kind, Kind::TiltView | Kind::LayerBook | Kind::OneView) {
             return quiet();
         }
         if r.kind == Kind::ShowEnds && !r.show_ends.picks() {
@@ -2601,8 +2790,11 @@ impl App {
             || r.kind == Kind::SrfSeam
             || r.kind == Kind::SelChain
             || r.kind == Kind::Ribbon
+            || r.kind == Kind::RibbonOffset
+            || (r.kind == Kind::SelControlPointRegion && r.first.is_none())
             || r.kind == Kind::OffsetMesh
             || r.kind == Kind::DevLoft
+            || r.kind == Kind::RepairMesh
             || r.kind == Kind::RailRevolve
             || r.kind == Kind::AlignProfiles
             || (r.kind == Kind::SoftEditCrv && r.first.is_none())
@@ -2634,6 +2826,7 @@ impl App {
             Kind::TextObject => self.text_object_point(q),
             Kind::PolylineOnMesh => self.polyline_on_mesh_point(q),
             Kind::MeshTrim => self.mesh_trim_point(q),
+            Kind::CSec => self.csec_point(q),
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::SoftMove => self.soft_move_point(q),
             Kind::EndBulge => self.end_bulge_point(q),
@@ -2819,11 +3012,15 @@ impl App {
             Kind::Align => self.align_run(Some(q)),
             Kind::SetPt => self.set_pt_run(q),
             Kind::Bend => self.bend_point(q),
-            Kind::Ribbon => self.ribbon_run(q),
+            Kind::Maelstrom => self.maelstrom_point(q),
+            Kind::Ribbon | Kind::RibbonOffset => self.ribbon_run(q),
+            Kind::SelControlPointRegion => self.cp_region_point(q),
             Kind::Taper => self.taper_point(q),
             Kind::OffsetMultiple => self.offsets_side(q),
             Kind::Stretch => self.stretch_point(q),
-            Kind::ExtractMeshFacesByDraftAngle => self.draft_point(q),
+            Kind::ExtractMeshFacesByDraftAngle | Kind::SelMeshFacesByDraftAngle => {
+                self.draft_point(q)
+            }
             _ => quiet(),
         }
     }
@@ -2859,10 +3056,12 @@ impl App {
             Kind::ScaleTextHeight => self.scale_text_height_objects(ids),
             Kind::ExtractMeshEdges => self.extract_mesh_edges(&ids),
             Kind::SelNakedMeshEdgePt => self.sel_naked_mesh_points(&ids),
+            Kind::SelMeshEdges => self.sel_mesh_edges(&ids),
             Kind::ExtractNonManifoldMeshEdges => self.extract_non_manifold_edges(&ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             Kind::MatchMeshEdge => self.match_mesh_edge(&ids),
             Kind::OffsetMesh => self.offset_mesh_begin(&ids),
+            Kind::RepairMesh => self.repair_mesh_begin(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
             k if k.is_mesh_reduce() => self.mesh_reduce(&ids),
             Kind::ShowEnds => self.show_ends_objects(&ids),
@@ -2893,6 +3092,10 @@ impl App {
             }
             Kind::EqualizeKnots => self.equalize_knots(&ids),
             Kind::ChamferCorners => self.chamfer_corners_objects(ids),
+            Kind::ExtractLineTypeSegments => {
+                let options = r.ltseg;
+                self.extract_linetype_segments(&ids, options)
+            }
             Kind::CenterMark => {
                 let options = r.cmark;
                 self.center_marks(&ids, options)
@@ -2909,6 +3112,7 @@ impl App {
             Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
             Kind::MeshSplit => self.mesh_split_objects(&ids),
             Kind::IntersectTwoSets => self.two_sets_objects(&ids),
+            Kind::CSec => self.csec_objects(&ids),
             Kind::MeshTrim => self.mesh_trim_objects(&ids),
             Kind::MergeSrf => {
                 let session = r.merge_srf;
@@ -2959,7 +3163,8 @@ impl App {
             Kind::SoftMove => self.soft_move_begin(ids),
             Kind::EndBulge => self.end_bulge_begin(ids),
             Kind::OffsetMultiple => self.offsets_begin(ids),
-            Kind::Ribbon => self.ribbon_begin(&ids),
+            Kind::Ribbon | Kind::RibbonOffset => self.ribbon_begin(&ids),
+            Kind::SelControlPointRegion => self.cp_region_begin(&ids),
             Kind::DevLoft => self.dev_loft_objects(&ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
@@ -2971,7 +3176,12 @@ impl App {
                 let s = r.planar_boolean;
                 self.planar_union(&ids, s)
             }
-            Kind::Align | Kind::SetPt | Kind::Bend | Kind::Taper | Kind::Stretch => {
+            Kind::Align
+            | Kind::SetPt
+            | Kind::Bend
+            | Kind::Maelstrom
+            | Kind::Taper
+            | Kind::Stretch => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -3020,6 +3230,9 @@ impl App {
         }
         if kind == Kind::TiltView {
             return self.tilt_view_input(&text);
+        }
+        if kind == Kind::OneView {
+            return self.one_view_input(&text);
         }
         if kind == Kind::LayerBook {
             return self.layer_book_input(&text);
@@ -3092,13 +3305,18 @@ impl App {
         if kind == Kind::OffsetMesh && r.first.is_some() {
             return self.offset_mesh_input(&text);
         }
+        if kind == Kind::RepairMesh && r.first.is_some() {
+            return self.repair_mesh_input(&text);
+        }
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
         }
         if kind == Kind::MatchMeshEdge && r.first.is_some() {
             return self.match_mesh_edge_input(&text);
         }
-        if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
+        if let (Kind::Ribbon | Kind::RibbonOffset, Some(_), Ok(width)) =
+            (kind, r.first, text.parse::<f64>())
+        {
             return self.ribbon_width(width);
         }
         if kind == Kind::DevLoft && r.dev_loft.ready() {
@@ -3166,6 +3384,9 @@ impl App {
             if let (Kind::Bend, 2, Ok(degrees)) = (kind, r.points.len(), text.parse::<f64>()) {
                 return self.bend_angle(degrees);
             }
+            if let (Kind::Maelstrom, 1, Ok(number)) = (kind, r.points.len(), text.parse::<f64>()) {
+                return self.maelstrom_number(number);
+            }
             if let (Kind::Taper, 2, Ok(distance)) = (kind, r.points.len(), text.parse::<f64>()) {
                 return self.taper_distance(distance);
             }
@@ -3198,6 +3419,7 @@ impl App {
                 Kind::Face3D => self.face3d_finish(),
                 Kind::PointCloud => self.point_cloud_remove_finish(),
                 Kind::PolylineOnMesh => self.polyline_on_mesh_finish(),
+                Kind::CSec => self.csec_finish(),
                 Kind::EndBulge => self.end_bulge_finish(),
                 // "Press Enter when done": after a report Enter finishes.
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter | Kind::CurvatureCircle
@@ -3215,7 +3437,9 @@ impl App {
                     let z = self.scene.camera().cplane[3];
                     self.curve_tool_point([o[0] + z[0], o[1] + z[1], o[2] + z[2]])
                 }
-                Kind::ExtractMeshFacesByDraftAngle => self.extract_filtered_faces(),
+                Kind::ExtractMeshFacesByDraftAngle | Kind::SelMeshFacesByDraftAngle => {
+                    self.extract_filtered_faces()
+                }
                 Kind::SrfPtGrid | Kind::SrfControlPtGrid => {
                     let missing =
                         format!("{}: the grid is not complete (Esc cancels)", kind.name());
@@ -3323,10 +3547,12 @@ impl App {
                 quiet()
             }
             (Kind::ExtractMeshEdges, _) => self.mesh_edges_option(opt, value),
+            (Kind::SelMeshEdges, _) => self.sel_mesh_edges_option(opt, value),
             (Kind::OffsetMesh, _) => self.offset_mesh_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
             (Kind::TextObject, _) => self.text_object_option(opt, value),
+            (Kind::RepairMesh, _) => self.repair_mesh_input(opt),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),
             (k, _) if k.is_mesh_reduce() => self.mesh_reduce_option(opt, value),
             (Kind::MeshTorus, _) => self.mesh_torus_option(opt, value),
@@ -3413,6 +3639,13 @@ impl App {
                     None => {
                         return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::ExtractLineTypeSegments, _) => {
+                if let Err(e) = r.ltseg.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -3611,6 +3844,13 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::RibbonOffset, _) => {
+                if let Err(e) = r.ribbon.set_offset(opt, value) {
+                    return self.curve_tool_say(format!("RibbonOffset: {e}"), false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::AlignProfiles, _) => {
                 self.curve_tool_say("AlignProfiles: SubCrv is not implemented yet".into(), false)
             }
@@ -3655,6 +3895,13 @@ impl App {
             },
             (Kind::Bend, _) => {
                 if let Err(e) = r.bend.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Maelstrom, _) => {
+                if let Err(e) = r.maelstrom.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
@@ -5273,6 +5520,42 @@ impl App {
     }
 }
 
+impl App {
+    /// SelControlPointRegion (#1935) with nothing preselected: the curve or surface.
+    fn cp_region_begin(&mut self, ids: &[hd::Id]) -> Changed {
+        self.scene.selected.clear();
+        let [id] = ids else {
+            return self.curve_tool_say(
+                "SelControlPointRegion: select one curve or surface".into(),
+                false,
+            );
+        };
+        if let Err(e) = self.cp_region_object(&id.0) {
+            let name = self.label_of(*id);
+            return self.curve_tool_say(format!("SelControlPointRegion: '{name}': {e}"), false);
+        }
+        self.crv_tool.as_mut().expect("running").first = Some(*id);
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// A corner of the region; the second one selects.
+    fn cp_region_point(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let Some(id) = r.first else {
+            return quiet();
+        };
+        r.points.push(q);
+        if r.points.len() < 2 {
+            self.ask_curve_tool();
+            return quiet();
+        }
+        let (a, b) = (r.points[0], r.points[1]);
+        let said = self.sel_cp_region_points(id.0, a, b);
+        self.curve_tool_end(said, false)
+    }
+}
+
 #[cfg(test)]
 impl Running {
     pub(super) fn sdc_edge_name(&self) -> Option<&'static str> {
@@ -6532,6 +6815,26 @@ mod tests {
         ));
         typed(&mut a, "\n");
         assert!(a.crv_tool.is_none(), "Enter after a report finishes");
+    }
+
+    /// MEASURED commands/curvature.htm: the help's command is `Curvature` (menu "Curvature
+    /// Circle"), and it takes curves AND surfaces. That command already exists in
+    /// command_core (curvature.rs, #978), so typing Curvature must start it, never this
+    /// curve-only tool (CurvatureCircle is OURS, a host alias).
+    #[test]
+    fn curvature_is_the_command_core_tool_not_curvature_circle() {
+        let mut a = app();
+        typed(&mut a, "Curvature\n");
+        assert!(
+            a.crv_tool.is_none(),
+            "Curvature is not the host CurvatureCircle tool"
+        );
+        assert!(
+            a.prompt()
+                .starts_with("Select curve or surface for curvature measurement"),
+            "{}",
+            a.prompt()
+        );
     }
 
     /// CurvatureCircle (#1849): a circle of radius 7 reports 7; MarkCurvature adds the
