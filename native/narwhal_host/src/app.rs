@@ -57,6 +57,9 @@ mod fit_crv_to_srf;
 mod gizmo_input;
 mod gradient_view;
 mod grips;
+mod gumball_face;
+#[cfg(all(test, feature = "exact"))]
+mod gumball_face_tests;
 mod gumball_follow;
 mod gumball_menu;
 mod gumball_object_frame;
@@ -681,6 +684,8 @@ pub struct App {
     one_shot_key: Option<(String, usize)>,
     /// A running Gumball drag.
     gum: Option<GumDrag>,
+    /// What the last look at the picked face said ([`App::gumball_face_available`]).
+    gum_face: std::cell::RefCell<gumball_face::Known>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
     divider: Option<input::DividerDrag>,
     /// The floating dock panel being moved: the grab point's offset from its corner.
@@ -781,6 +786,8 @@ struct GumDrag {
     stamps: Vec<[f64; 16]>,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
+    /// Extrude handles with a face picked: that face.
+    face: Option<gumball_face::FaceDrag>,
     /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
     label: String,
 }
@@ -3238,6 +3245,7 @@ impl App {
             fillet_two: None,
             one_shot_key: None,
             gum: None,
+            gum_face: Default::default(),
             gum_typed: None,
             gum_alt: None,
             #[cfg(test)]
@@ -11193,12 +11201,14 @@ impl App {
 
     /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves,
     /// one-face surfaces and open polysurfaces -- never for a closed solid, a point or a mesh,
-    /// nor for grips or sub-object picks (picked faces: not in the native host yet).
+    /// nor for grips or sub-object picks, except one planar face of a closed solid (#70).
     fn gumball_extrude_available(&self) -> bool {
+        if !self.sel_parts.is_empty() {
+            return self.gumball_face_available();
+        }
         let doc = &self.scene.doc;
         !self.scene.selected.is_empty()
             && self.sel_points.is_empty()
-            && self.sel_parts.is_empty()
             && self
                 .scene
                 .selected
@@ -11260,6 +11270,18 @@ impl App {
             self.hud.cmd.message(m);
             return true;
         }
+        let face = match &begun {
+            Ok((d, axis)) => match self.gumball_face_press(d.mode, *axis, view, &widget) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.hud
+                        .cmd
+                        .message(format!("Gumball: {e}. Nothing was changed."));
+                    return true;
+                }
+            },
+            Err(_) => None,
+        };
         match begun {
             Ok((drag, _))
                 if self.gum_menu.relocating
@@ -11289,6 +11311,7 @@ impl App {
                     copy: false,
                     stamps: Vec::new(),
                     extrude: None,
+                    face,
                     label,
                 });
             }
@@ -11380,10 +11403,23 @@ impl App {
         if let Some(u) = g.drag.update(&pointer, &settings) {
             g.total = u.total;
             if u.extrude.is_some() {
-                g.extrude = u.extrude;
+                g.extrude = match &g.face {
+                    Some(f) => {
+                        let strength = settings.strength_percent;
+                        f.vector(g.drag.mode, u.extrude, g.press, [x, y], strength)
+                    }
+                    None => u.extrude,
+                };
             }
         }
         let (moved, extrude, total) = (g.moved, g.extrude, g.total);
+        if let (true, Some(v), Some(f)) = (moved, extrude, &g.face) {
+            let of = |o: &crate::document::Object| o.id == f.id();
+            let owner = self.scene.doc.objects.iter().position(of);
+            let preview = f.preview(owner.unwrap_or(0) as u32, v);
+            self.scene.set_preview(preview);
+            return;
+        }
         // With control points selected, the drag moves only those points (committed
         // by `perform` -> `move_points`). Never hide or transform the whole curve/
         // object as the shaded preview; the live control-point display follows the
@@ -11492,6 +11528,9 @@ impl App {
                 g.drag.mode,
                 M::ExtrudeAxis | M::ExtrudeScale | M::ExtrudePlane | M::ExtrudeOpen
             ) {
+                if let Some(face) = g.face.clone() {
+                    return self.gumball_face_extrude(g, face);
+                }
                 let c = match g.extrude {
                     Some(v) => self.gumball_extrude(v, g.drag.mode == M::ExtrudeOpen),
                     None => {
