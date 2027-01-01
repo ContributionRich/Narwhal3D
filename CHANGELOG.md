@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **New commands:** SplitRefitSurface splits a surface along a curve into two untrimmed surfaces with matching edges -- exact along one of the surface's isocurves, with the measured deviation reported (other curves, which need an approximate refit, say they are not implemented yet); FixedLengthCrvEdit drags points on a curve while keeping its length, stored as one Undo step when you press Enter; Splop places objects at a point on a surface, turned to the surface there and sized by a reference sphere and a sphere on the surface (Copy, Flip; bending the objects along the surface is not implemented yet).
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

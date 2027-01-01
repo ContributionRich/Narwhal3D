@@ -86,12 +86,16 @@ mod curv_graph;
 mod cut_plane;
 mod display_cmds;
 mod draft_angle;
+// SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
 mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+mod fixed_length;
 mod show_knots;
+mod split_refit;
+mod splop;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
 mod face_colors;
@@ -1419,6 +1423,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "CopyCPlaneToAll",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
+    // SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
+    "SplitRefitSurface",
+    "FixedLengthCrvEdit",
+    "Splop",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -2104,6 +2112,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "copycplanetoall",
     "draftangleanalysis",
     "draftangleanalysisoff",
+    "splitrefitsurface",
+    "fixedlengthcrvedit",
+    "splop",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
