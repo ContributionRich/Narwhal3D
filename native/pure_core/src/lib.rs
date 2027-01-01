@@ -152,6 +152,7 @@ pub mod mesh_polyline;
 pub mod mesh_quadrics;
 pub mod mesh_quads;
 pub mod mesh_reduce;
+pub mod mesh_repair;
 pub mod mesh_self_intersect;
 pub mod mesh_sphere;
 pub mod mesh_split;

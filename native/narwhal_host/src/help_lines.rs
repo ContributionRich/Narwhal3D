@@ -415,6 +415,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MakeUniformUV", "Give untrimmed surfaces a uniform knot vector in U, V or both; control points are kept."),
     ("Reparameterize", "Give curves and untrimmed surfaces a new parameter domain; the shape stays exactly the same."),
     ("Rename", "Give one selected object a new name."),
+    ("RepairMesh", "Check a mesh step by step (degenerate and duplicate faces, unwelded, non-manifold and naked edges); each repair is made only if you accept it."),
     ("RevCloud", "Draw a revision cloud: pick points; each edge becomes exact arcs bulging outward."),
     ("Repeat", "Run a command again each time it finishes, until Esc."),
     ("Revert", "Discard the unsaved changes and reopen the saved file."),
