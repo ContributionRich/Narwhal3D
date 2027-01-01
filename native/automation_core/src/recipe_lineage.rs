@@ -43,6 +43,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "offset",
     "pipe",
     "planar_face",
+    "plane_section",
     "polyhedron",
     "prism",
     "reverse",

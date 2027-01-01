@@ -180,6 +180,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_kernel_cmds_fixture_v1(
 mod tests {
     use super::*;
     use crate::document_master::{narwhal_geometry_core_shape_summary_v1, SUMMARY_VALUES};
+    use narwhal_detmath::DetMath;
 
     fn fixture(kind: u32, size: f64) -> Vec<u8> {
         let call = |o: *mut u8, c: usize| unsafe {
@@ -276,7 +277,7 @@ mod tests {
     fn a_five_degree_cone_side_gives_a_point_on_the_side() {
         let cone = fixture(1, 0.0);
         let r = point(&cone, [3.2, 0.0, 1.0], [0., 0., 1.], 5.0).unwrap();
-        let radius = 3.0 - r[2] * (5.0f64).to_radians().tan();
+        let radius = 3.0 - r[2] * (5.0f64).to_radians().dtan();
         assert!(
             ((r[0] * r[0] + r[1] * r[1]).sqrt() - radius).abs() < 1e-9,
             "{r:?}"
@@ -292,7 +293,7 @@ mod tests {
         let sphere = fixture(2, 0.0);
         for angle in [5.0, 30.0, -40.0] {
             let r = point(&sphere, [2.0, 0.3, 0.9], [0., 0., 1.], angle).unwrap();
-            let want = 2.0 * f64::sin(angle.to_radians());
+            let want = 2.0 * angle.to_radians().dsin();
             assert!((r[2] - want).abs() < 1e-9, "{angle}: {r:?}");
             let len = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
             assert!((len - 2.0).abs() < 1e-9, "{angle}: on the sphere {r:?}");
@@ -333,7 +334,7 @@ mod tests {
         assert_eq!(after.len(), 4);
         let long: Vec<_> = before
             .into_iter()
-            .filter(|e| ((e[0] - e[3]).powi(2) + (e[1] - e[4]).powi(2)).sqrt() > 1e-3)
+            .filter(|e| ((e[0] - e[3]).dpowi(2) + (e[1] - e[4]).dpowi(2)).sqrt() > 1e-3)
             .collect();
         assert_eq!(long.len(), 4);
         for e in &long {
