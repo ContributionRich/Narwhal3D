@@ -109,3 +109,26 @@ impl App {
 #[cfg(test)]
 #[path = "sel_mesh_tests.rs"]
 mod tests;
+
+impl App {
+    /// SelMeshPart (#1931): the faces reached from the picked one across WELDED edges
+    /// (pure_core `mesh_edit::welded_part`, ExtractMeshPart's rule), up to naked and unwelded
+    /// edges. MEASURED (help: select mesh faces commands): "selects all mesh faces radiating
+    /// out from the selected face to naked or unwelded edges in the parent mesh object".
+    /// OURS: an edge that three or more faces share is crossed (the help lists no stop there).
+    pub(in crate::app) fn sel_mesh_part(&mut self, id: hd::Id, face: usize) -> Changed {
+        let Some((_, _, f)) = self.pickable_meshes().into_iter().find(|m| m.0 == id) else {
+            return quiet();
+        };
+        let take = mesh_edit::welded_part(&f, face, false);
+        let n = take.len();
+        let owner = u128::from_le_bytes(id.0);
+        self.set_mesh_parts(
+            take.into_iter()
+                .map(|k| (owner, PartKind::Face, k as u32))
+                .collect(),
+        );
+        let what = if n == 1 { "face" } else { "faces" };
+        self.curve_tool_end(format!("SelMeshPart: {n} mesh {what} selected"), false)
+    }
+}

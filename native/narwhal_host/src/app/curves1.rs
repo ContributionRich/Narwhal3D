@@ -400,6 +400,11 @@ pub(super) enum Kind {
     MeshTrim,
     ExtractConnectedMeshFaces,
     SelConnectedMeshFaces,
+    // SelMeshPart (#1931): `sel_mesh`.
+    SelMeshPart,
+    // SelControlPointRegion (#1935): `sel_cp_region`; RibbonOffset (#1910): `ribbon`.
+    SelControlPointRegion,
+    RibbonOffset,
     SelNakedMeshEdgePt,
     SelMeshEdges,
     SelEdgeLoop,
@@ -472,6 +477,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("Stretch", Kind::Stretch),
     ("PointsFromUV", Kind::PointsFromUV),
     ("Ribbon", Kind::Ribbon),
+    ("RibbonOffset", Kind::RibbonOffset),
     ("DevLoft", Kind::DevLoft),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
@@ -573,6 +579,8 @@ const NAMES: &[(&str, Kind)] = &[
     ("MeshTrim", Kind::MeshTrim),
     ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
     ("SelConnectedMeshFaces", Kind::SelConnectedMeshFaces),
+    ("SelMeshPart", Kind::SelMeshPart),
+    ("SelControlPointRegion", Kind::SelControlPointRegion),
     ("SelNakedMeshEdgePt", Kind::SelNakedMeshEdgePt),
     ("SelMeshEdges", Kind::SelMeshEdges),
     ("SelEdgeLoop", Kind::SelEdgeLoop),
@@ -1367,6 +1375,7 @@ impl Kind {
             Kind::InsertControlPoint => r.moved.options(),
             Kind::RemoveKnot => r.remove_line.options(),
             Kind::Ribbon if r.first.is_some() => r.ribbon.options(r.document_tolerance),
+            Kind::RibbonOffset if r.first.is_some() => r.ribbon.offset_options(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -1651,6 +1660,12 @@ impl Kind {
             Kind::Maelstrom => "Select objects to twist around an axis:",
             // NEW (OURS prompts, #1459).
             Kind::Ribbon => ribbon::prompt(r),
+            Kind::RibbonOffset if r.first.is_none() => "Select a closed curve to offset:",
+            Kind::RibbonOffset => "Side to offset:",
+            // OURS prompts (#1935).
+            Kind::SelControlPointRegion if r.first.is_none() => "Select a curve or surface:",
+            Kind::SelControlPointRegion if r.points.is_empty() => "First corner of the region:",
+            Kind::SelControlPointRegion => "Second corner of the region:",
             // NEW (OURS prompts, #1720).
             Kind::DevLoft => r.dev_loft.prompt(r.first.is_some()),
             Kind::Taper if r.first.is_some() => r.taper.prompt(r.points.len()),
@@ -1685,6 +1700,7 @@ impl Kind {
             | Kind::ExtractConnectedMeshFaces
             | Kind::SelConnectedMeshFaces
             | Kind::SelEdgeLoop
+            | Kind::SelMeshPart
             | Kind::CollapseMeshVertex
             | Kind::CollapseMeshEdge
             | Kind::CollapseMeshFace
@@ -1736,6 +1752,7 @@ impl Kind {
                 | Kind::ExtractConnectedMeshFaces
                 | Kind::SelConnectedMeshFaces
                 | Kind::SelEdgeLoop
+                | Kind::SelMeshPart
                 | Kind::CollapseMeshVertex
                 | Kind::CollapseMeshEdge
                 | Kind::CollapseMeshFace
@@ -1870,7 +1887,10 @@ impl Kind {
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
-            || (matches!(self, Kind::SetPt | Kind::Ribbon) && r.first.is_some())
+            || (matches!(
+                self,
+                Kind::SetPt | Kind::Ribbon | Kind::RibbonOffset | Kind::SelControlPointRegion
+            ) && r.first.is_some())
             || (self == Kind::OffsetMultiple && r.offsets.wants_side())
             || (matches!(
                 self,
@@ -2133,9 +2153,18 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.dev_loft_objects(&ids));
             }
-            Kind::Ribbon if ids.len() == 1 => {
+            Kind::Ribbon | Kind::RibbonOffset if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.ribbon_begin(&ids));
+            }
+            Kind::SelControlPointRegion => {
+                if let Some(c) = self.sel_cp_region_preselected() {
+                    return Some(c);
+                }
+                if ids.len() == 1 {
+                    self.crv_tool = Some(r);
+                    return Some(self.cp_region_begin(&ids));
+                }
             }
             Kind::CrvSeam if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -2423,7 +2452,9 @@ impl App {
                 self.extend_srf_wires(id, r.extend_srf, cursor)
             }),
             Some(r) if r.kind == Kind::DevLoft => r.dev_loft.wires(),
-            Some(r) if r.kind == Kind::Ribbon => self.ribbon_wires(r, cursor),
+            Some(r) if matches!(r.kind, Kind::Ribbon | Kind::RibbonOffset) => {
+                self.ribbon_wires(r, cursor)
+            }
             Some(r) if r.kind == Kind::OffsetMultiple => self.offsets_wires(r, cursor),
             _ => Vec::new(),
         }
@@ -2759,6 +2790,8 @@ impl App {
             || r.kind == Kind::SrfSeam
             || r.kind == Kind::SelChain
             || r.kind == Kind::Ribbon
+            || r.kind == Kind::RibbonOffset
+            || (r.kind == Kind::SelControlPointRegion && r.first.is_none())
             || r.kind == Kind::OffsetMesh
             || r.kind == Kind::DevLoft
             || r.kind == Kind::RepairMesh
@@ -2980,7 +3013,8 @@ impl App {
             Kind::SetPt => self.set_pt_run(q),
             Kind::Bend => self.bend_point(q),
             Kind::Maelstrom => self.maelstrom_point(q),
-            Kind::Ribbon => self.ribbon_run(q),
+            Kind::Ribbon | Kind::RibbonOffset => self.ribbon_run(q),
+            Kind::SelControlPointRegion => self.cp_region_point(q),
             Kind::Taper => self.taper_point(q),
             Kind::OffsetMultiple => self.offsets_side(q),
             Kind::Stretch => self.stretch_point(q),
@@ -3129,7 +3163,8 @@ impl App {
             Kind::SoftMove => self.soft_move_begin(ids),
             Kind::EndBulge => self.end_bulge_begin(ids),
             Kind::OffsetMultiple => self.offsets_begin(ids),
-            Kind::Ribbon => self.ribbon_begin(&ids),
+            Kind::Ribbon | Kind::RibbonOffset => self.ribbon_begin(&ids),
+            Kind::SelControlPointRegion => self.cp_region_begin(&ids),
             Kind::DevLoft => self.dev_loft_objects(&ids),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
@@ -3279,7 +3314,9 @@ impl App {
         if kind == Kind::MatchMeshEdge && r.first.is_some() {
             return self.match_mesh_edge_input(&text);
         }
-        if let (Kind::Ribbon, Some(_), Ok(width)) = (kind, r.first, text.parse::<f64>()) {
+        if let (Kind::Ribbon | Kind::RibbonOffset, Some(_), Ok(width)) =
+            (kind, r.first, text.parse::<f64>())
+        {
             return self.ribbon_width(width);
         }
         if kind == Kind::DevLoft && r.dev_loft.ready() {
@@ -3803,6 +3840,13 @@ impl App {
             (Kind::Ribbon, _) => {
                 if let Err(e) = r.ribbon.set(opt, value) {
                     return self.curve_tool_say(format!("Ribbon: {e}"), false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::RibbonOffset, _) => {
+                if let Err(e) = r.ribbon.set_offset(opt, value) {
+                    return self.curve_tool_say(format!("RibbonOffset: {e}"), false);
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -5473,6 +5517,42 @@ impl App {
         };
         let changed = msg.starts_with("Joined copies of");
         self.curve_tool_end(msg, changed)
+    }
+}
+
+impl App {
+    /// SelControlPointRegion (#1935) with nothing preselected: the curve or surface.
+    fn cp_region_begin(&mut self, ids: &[hd::Id]) -> Changed {
+        self.scene.selected.clear();
+        let [id] = ids else {
+            return self.curve_tool_say(
+                "SelControlPointRegion: select one curve or surface".into(),
+                false,
+            );
+        };
+        if let Err(e) = self.cp_region_object(&id.0) {
+            let name = self.label_of(*id);
+            return self.curve_tool_say(format!("SelControlPointRegion: '{name}': {e}"), false);
+        }
+        self.crv_tool.as_mut().expect("running").first = Some(*id);
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// A corner of the region; the second one selects.
+    fn cp_region_point(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let Some(id) = r.first else {
+            return quiet();
+        };
+        r.points.push(q);
+        if r.points.len() < 2 {
+            self.ask_curve_tool();
+            return quiet();
+        }
+        let (a, b) = (r.points[0], r.points[1]);
+        let said = self.sel_cp_region_points(id.0, a, b);
+        self.curve_tool_end(said, false)
     }
 }
 

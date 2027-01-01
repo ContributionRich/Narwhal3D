@@ -314,3 +314,40 @@ fn a_filter_with_no_match_selects_nothing() {
     assert_eq!(last(&a), "SelMeshFacesByArea: no faces match");
     assert!(a.sel_parts.is_empty());
 }
+
+/// SelMeshPart (#1931): the faces reached across welded edges only. Two boxes in one mesh
+/// give the picked box; a top unwelded from its sides is a part of its own; a fully welded
+/// box is one part. Nothing is recorded for Undo.
+#[test]
+fn sel_mesh_part_stops_at_naked_and_unwelded_edges() {
+    assert!(hd::opennurbs_available(), "needs the openNURBS document");
+    let run = |v: &[[f64; 3]], f: &[Face], at: [f64; 3]| {
+        let mut a = app();
+        add(&mut a, v, f);
+        let before = steps(&a);
+        a.scene.selected.clear();
+        typed(&mut a, "SelMeshPart\n");
+        assert_eq!(a.prompt(), "Select a mesh face of the part to select:");
+        click_at(&mut a, at);
+        assert_eq!(a.prompt(), "Command:", "{}", last(&a));
+        assert_eq!(steps(&a), before);
+        assert!(a.scene.selected.is_empty());
+        (picked(&a, PartKind::Face), last(&a))
+    };
+    // Two boxes as one object.
+    let (mut v, mut f) = quad_box(0.0);
+    let (w, g) = quad_box(3.0);
+    v.extend(w);
+    f.extend(g.iter().map(|t| t.map(|k| k + 8)));
+    let (got, said) = run(&v, &f, [0.7, 0.3, 1.0]);
+    assert_eq!(got, vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(said, "SelMeshPart: 6 mesh faces selected");
+    assert_eq!(run(&v, &f, [3.7, 0.3, 1.0]).0, vec![6, 7, 8, 9, 10, 11]);
+    // The top (face 1) on vertices of its own at the same places.
+    let (mut v, mut f) = quad_box(0.0);
+    let top: Vec<[f64; 3]> = (4..8).map(|k| v[k]).collect();
+    v.extend(top);
+    f[1] = [8, 9, 10, 11];
+    assert_eq!(run(&v, &f, [0.7, 0.3, 1.0]).0, vec![1]);
+    assert_eq!(run(&v, &f, [0.5, 0.0, 0.5]).0, vec![0, 2, 3, 4, 5]);
+}

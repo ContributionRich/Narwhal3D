@@ -110,6 +110,8 @@ impl Session {
             // OURS prompts (#1665, #1677).
             // OURS prompt (#1686).
             Kind::ExtractConnectedMeshFaces | Kind::SelConnectedMeshFaces => "Select a mesh face:",
+            // OURS prompt (#1931).
+            Kind::SelMeshPart => "Select a mesh face of the part to select:",
             Kind::DeleteMeshFaces => "Select mesh faces to delete. Press Enter when done:",
             // DERIVED (help steps: pick an edge; Enter accepts), OURS words (#1911).
             Kind::SelEdgeLoop => "Select mesh edges of loops. Press Enter when done:",
@@ -276,6 +278,15 @@ impl App {
                 ),
             };
         }
+        if kind == Kind::SelMeshPart {
+            return match self.mesh_face_at(x, y) {
+                Some((id, k)) => self.sel_mesh_part(id, k),
+                None => self.curve_tool_say(
+                    "SelMeshPart: there is no mesh face under the cursor".into(),
+                    false,
+                ),
+            };
+        }
         if kind == Kind::SelConnectedMeshFaces {
             return match self.mesh_face_at(x, y) {
                 Some((id, k)) => self.sel_connected_mesh_faces(id, k),
@@ -400,6 +411,7 @@ impl App {
             Kind::ExtractConnectedMeshFaces => "ExtractConnectedMeshFaces",
             Kind::SelConnectedMeshFaces => "SelConnectedMeshFaces",
             Kind::SelEdgeLoop => "SelEdgeLoop",
+            Kind::SelMeshPart => "SelMeshPart",
             Kind::FillMeshHole => "FillMeshHole",
             Kind::SplitMeshEdge => "SplitMeshEdge",
             Kind::CollapseMeshVertex => "CollapseMeshVertex",

@@ -97,6 +97,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SelMeshEdges:** sub-select mesh edges by break angle (`GreaterThan`, `LessThan`), unwelded seams or naked edges, under Edit > Select.
 - **SelEdgeLoop:** pick mesh edges to sub-select the loop each runs in, straight through vertices with four edges and stopping at naked or non-manifold edges; Enter accepts. No Undo step.
 
+## Unreleased
+
+- **New commands:** SelMeshPart selects the mesh faces connected to a picked face up to naked or unwelded edges; SelControlPointRegion selects every control point between the selected or picked limits; PointCloudContour makes planar contour polylines through points and point clouds; RibbonOffset offsets a closed curve and makes an exact ruled surface between the curve and its offset.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
