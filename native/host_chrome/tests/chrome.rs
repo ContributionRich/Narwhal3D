@@ -1742,3 +1742,155 @@ fn the_compact_layout_frees_viewport_height() {
     let r = f.regions;
     assert!(b[1] >= r.category[1] && b[3] <= r.category[3]);
 }
+
+/// The Properties panel scrolls: at 800 px a long object (many geometry rows and a
+/// details list) runs past the panel, the wheel brings the last row into reach with a
+/// scrollbar thumb, a scrolled row still clicks as its own field, and a new selection
+/// starts back at the top.
+#[test]
+fn properties_panel_scrolls_at_800px() {
+    const H8: u32 = 800;
+    let lay8 = |c: &mut Chrome, s: &ChromeState| {
+        let mut l = DrawList::new(W, H8, 1).unwrap();
+        c.layout(W, H8, s, &mut measure, &mut l).unwrap();
+        decode_v4(&l.finish().unwrap()).unwrap().ops
+    };
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Properties;
+    s.selection = vec![SelectedObject {
+        name: "Clip".into(),
+        type_name: "clipping plane".into(),
+        layer: "Layer 01".into(),
+        geometry: (0..30)
+            .map(|i| (format!("Row {i:02}"), format!("v{i}")))
+            .collect(),
+        ..Default::default()
+    }];
+    s.properties_details = (0..30)
+        .map(|i| (format!("Detail {i:02}"), "x".into()))
+        .collect();
+    let ops = lay8(&mut c, &s);
+    let t = texts(&ops);
+    assert!(t.contains(&"Name".to_string()), "the top shows first");
+    assert!(
+        !t.contains(&"Detail 29".to_string()),
+        "the last row is off the bottom"
+    );
+    let body = c
+        .frame()
+        .rect_of(&Target::Property(PropField::Name))
+        .unwrap();
+    let (x, y) = (body[0] + 20.0, H8 as f64 - (body[1] + body[3]) / 2.0);
+    let thumb_colour = |ops: &[PaintOp]| {
+        let (x0, x1) = ((body[2] - 10.0) as f32, body[2] as f32);
+        ops.iter()
+            .filter(|o| match o {
+                PaintOp::Tris { xy, .. } => {
+                    !xy.is_empty() && xy.chunks(2).all(|p| p[0] >= x0 && p[0] <= x1)
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let none_yet = {
+        let mut c2 = Chrome::new(&registry()).unwrap();
+        let mut s2 = s.clone();
+        s2.properties_details.clear();
+        s2.selection[0].geometry.clear();
+        thumb_colour(&lay8(&mut c2, &s2))
+    };
+    assert!(
+        thumb_colour(&ops) > none_yet,
+        "an overflowing panel shows its scrollbar: {none_yet}"
+    );
+    for _ in 0..40 {
+        assert!(c.wheel(x, y, -1.0, &mut s), "the panel takes the wheel");
+        lay8(&mut c, &s);
+    }
+    let ops = lay8(&mut c, &s);
+    let t = texts(&ops);
+    assert!(
+        t.contains(&"Detail 29".to_string()),
+        "the last row is reachable: {t:?}"
+    );
+    // Its text lies inside the window.
+    let last_y = ops
+        .iter()
+        .find_map(|o| match o {
+            PaintOp::Text { text, y, .. } if text == "Detail 29" => Some(*y as f64),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        last_y > c.frame().regions.status[3],
+        "above the status bar: {last_y}"
+    );
+    assert!(
+        c.frame()
+            .rect_of(&Target::Property(PropField::Name))
+            .is_none(),
+        "scrolled off"
+    );
+    // A row half scrolled past the top takes no click outside the panel.
+    for (r, t) in &c.frame().hits {
+        if matches!(t, Target::Property(_) | Target::PropertiesDetails) {
+            assert!(
+                r[3] <= c.panel_body().unwrap()[3],
+                "{t:?} {r:?} stays inside the panel"
+            );
+        }
+    }
+    // Whatever the overflow, no row scrolled past the top reaches above the panel.
+    for extra in 0..26 {
+        let mut s2 = s.clone();
+        s2.selection[0].name = format!("Clip {extra}");
+        s2.properties_details
+            .extend((0..extra).map(|i| (format!("More {i}"), "y".into())));
+        s2.scale = 1.0 + extra as f64 * 0.01;
+        lay8(&mut c, &s2);
+        let top = c.panel_body().expect("the panel is drawn")[3];
+        for _ in 0..60 {
+            c.wheel(x, y, -1.0, &mut s2);
+            lay8(&mut c, &s2);
+            for (r, t) in &c.frame().hits {
+                if matches!(t, Target::Property(_) | Target::PropertiesDetails) {
+                    assert!(r[3] <= top, "{extra}: {t:?} {r:?} stays in the panel");
+                }
+            }
+        }
+    }
+    // A new long selection starts back at the top.
+    s.selection[0].name = "Clip 2".into();
+    assert!(
+        texts(&lay8(&mut c, &s)).contains(&"Name".to_string()),
+        "reset on selection"
+    );
+    // A short selection shows no scrollbar, and a new selection resets to the top.
+    s.selection[0].name = "Other".into();
+    s.selection[0].geometry.clear();
+    s.properties_details.clear();
+    let ops = lay8(&mut c, &s);
+    assert!(
+        texts(&ops).contains(&"Name".to_string()),
+        "a new selection starts at the top"
+    );
+    assert_eq!(
+        thumb_colour(&ops),
+        none_yet,
+        "no scrollbar without overflow"
+    );
+    let r = c
+        .frame()
+        .rect_of(&Target::Property(PropField::Layer))
+        .unwrap();
+    let (cx, cy) = ((r[0] + r[2]) / 2.0, H8 as f64 - (r[1] + r[3]) / 2.0);
+    assert_eq!(
+        c.event(Input::PointerDown {
+            x: cx,
+            y: cy,
+            button: PointerButton::Left
+        }),
+        vec![Action::EditProperty(PropField::Layer)]
+    );
+}

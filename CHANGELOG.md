@@ -2,6 +2,10 @@
 
 All notable public changes are recorded here. Narwhal 3D is an early prerelease; compatibility may change between builds. 0.5 is a fresh start: the first release of the fully native app.
 
+## Unreleased
+
+- **Fix:** the Properties panel scrolls. When an object has more rows than fit (for example a clipping plane or a long details list), the mouse wheel over the panel scrolls it and a scrollbar appears. A new selection starts back at the top.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
