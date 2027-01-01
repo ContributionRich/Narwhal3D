@@ -43,6 +43,12 @@ pub(super) struct Sticky {
     /// None = Auto (OURS).
     pub spacing: Option<f64>,
     pub preserve: bool,
+    /// Method: 0 = Plate (OCCT plate fit), 1 = XNurbs (trimmed loop fill,
+    /// geometry_core `patch_xnurbs`), 2 = Square (four-sided untrimmed,
+    /// geometry_core `patch_square`).
+    pub method: u8,
+    /// Continuity for XNURBS surface sides: 0 = G0, 1 = G1, 2 = G2.
+    pub continuity: u8,
 }
 
 impl Default for Sticky {
@@ -57,6 +63,8 @@ impl Default for Sticky {
             delete: false,
             spacing: None,
             preserve: false,
+            method: 0,
+            continuity: 1,
         }
     }
 }
@@ -72,7 +80,8 @@ fn yes(b: bool) -> &'static str {
 fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
-         AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} )",
+         AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
+         Continuity={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
@@ -83,16 +92,26 @@ fn options(s: &Sticky) -> String {
         yes(s.trim),
         yes(s.start),
         yes(s.preserve),
-        yes(s.delete)
+        yes(s.delete),
+        ["Plate", "XNurbs", "Square"][s.method as usize],
+        ["G0", "G1", "G2"][s.continuity as usize]
     )
 }
 
 pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
     if empty {
-        format!(
-            "Select curves, points, meshes and surfaces to patch {}. Press Enter when done",
-            options(s)
-        )
+        if s.method >= 1 {
+            format!(
+                "Select curves and surface edges around the opening to patch {}. \
+                 Press Enter when done",
+                options(s)
+            )
+        } else {
+            format!(
+                "Select curves, points, meshes and surfaces to patch {}. Press Enter when done",
+                options(s)
+            )
+        }
     } else {
         format!("Press Enter to build the patch {}", options(s))
     }
@@ -139,6 +158,27 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
                     ))
                 }
             },
+        },
+        "method" => match v.as_deref() {
+            Some("xnurbs") | Some("x") => s.method = 1,
+            Some("square") => s.method = 2,
+            Some("plate") => s.method = 0,
+            None => s.method = if s.method == 0 { 1 } else { 0 },
+            Some(o) => {
+                return Err(format!(
+                    "Patch: {word}: Method must be Plate, XNurbs or Square, not {o}"
+                ))
+            }
+        },
+        "continuity" => match v.as_deref() {
+            Some("g0") => s.continuity = 0,
+            Some("g1") => s.continuity = 1,
+            Some("g2") => s.continuity = 2,
+            _ => {
+                return Err(format!(
+                    "Patch: {word}: Continuity must be G0, G1 or G2"
+                ))
+            }
         },
         "startingsurfacepull" => {
             return Err(format!(
@@ -238,6 +278,159 @@ pub(super) fn message(r: &[f64; 9], has_curves: bool, has_points: bool, has_edge
     msg
 }
 
+/// geometry_core `patch_xnurbs_v1`: the trimmed face (BinTools) and its report
+/// (loop deviation, guide deviation, max tangency angle, spans u/v, trimmed,
+/// degree, side count, samples).
+#[cfg(feature = "exact")]
+pub(super) fn fit_xnurbs(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    extern "C" {
+        fn narwhal_geometry_core_patch_xnurbs_v1(
+            input: *const u8,
+            input_length: usize,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let payload = input.to_string();
+    let mut capacity = 1 << 16;
+    loop {
+        let mut out = vec![0u8; capacity];
+        let mut report = [f64::NAN; 9];
+        let mut detail = vec![0u8; 1024];
+        let n = unsafe {
+            narwhal_geometry_core_patch_xnurbs_v1(
+                payload.as_ptr(),
+                payload.len(),
+                out.as_mut_ptr(),
+                capacity,
+                report.as_mut_ptr(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if n < 0 {
+            let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+            let d = String::from_utf8_lossy(&detail[..end]).into_owned();
+            return Err(if d.is_empty() {
+                format!("the XNURBS patch failed ({n})")
+            } else {
+                d
+            });
+        }
+        let n = n as usize;
+        if n <= capacity {
+            out.truncate(n);
+            return Ok((out, report));
+        }
+        capacity = n;
+    }
+}
+#[cfg(not(feature = "exact"))]
+pub(super) fn fit_xnurbs(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// The XNURBS result line: the loop fit and tangency achieved, reported.
+pub(super) fn message_xnurbs(r: &[f64; 9], has_surfaces: bool, continuity: u8) -> String {
+    let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
+    let mut msg = format!(
+        "Patch (XNURBS): 1 trimmed surface created ({} x {} CVs, degree {}); \
+         loop fit within {}",
+        r[3] as u64 + r[6] as u64,
+        r[4] as u64 + r[6] as u64,
+        r[6] as u64,
+        g(r[0])
+    );
+    if r[1].is_finite() && r[1] > 0.0 {
+        msg += &format!(", guides within {}", g(r[1]));
+    }
+    if has_surfaces {
+        msg += &format!(", {} degrees of the surfaces", g(r[2]));
+    }
+    let _ = continuity;
+    msg
+}
+
+/// geometry_core `patch_square_v1`: the untrimmed face (BinTools) and its
+/// report (boundary gap, tangency angle, curvature mismatch, spans u/v,
+/// folds, degrees, sides).
+#[cfg(feature = "exact")]
+pub(super) fn fit_square(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    extern "C" {
+        fn narwhal_geometry_core_patch_square_v1(
+            input: *const u8,
+            input_length: usize,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let payload = input.to_string();
+    let mut capacity = 1 << 16;
+    loop {
+        let mut out = vec![0u8; capacity];
+        let mut report = [f64::NAN; 9];
+        let mut detail = vec![0u8; 1024];
+        let n = unsafe {
+            narwhal_geometry_core_patch_square_v1(
+                payload.as_ptr(),
+                payload.len(),
+                out.as_mut_ptr(),
+                capacity,
+                report.as_mut_ptr(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if n < 0 {
+            let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+            let d = String::from_utf8_lossy(&detail[..end]).into_owned();
+            return Err(if d.is_empty() {
+                format!("the Square patch failed ({n})")
+            } else {
+                d
+            });
+        }
+        let n = n as usize;
+        if n <= capacity {
+            out.truncate(n);
+            return Ok((out, report));
+        }
+        capacity = n;
+    }
+}
+#[cfg(not(feature = "exact"))]
+pub(super) fn fit_square(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// The Square result line: achieved boundary fit, tangency and curvature.
+pub(super) fn message_square(r: &[f64; 9]) -> String {
+    let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
+    let mut msg = format!(
+        "Patch (Square): 1 surface created ({} x {} CVs, spans {} x {}, degree {} x {}); \
+         boundary fit within {}, tangency within {} degrees, curvature within {}%",
+        r[3] as u64 + r[6] as u64,
+        r[4] as u64 + r[7] as u64,
+        r[3] as u64,
+        r[4] as u64,
+        r[6] as u64,
+        r[7] as u64,
+        g(r[0]),
+        g(r[1]),
+        g(r[2] * 100.0)
+    );
+    if r[5] > 0.0 {
+        msg += &format!(" (net has {} folded quads)", r[5] as u64);
+    }
+    msg
+}
+
 /// The StartingSurface=Yes step's prompt.
 pub(super) const START_PROMPT: &str = "Select the starting surface";
 
@@ -264,7 +457,63 @@ impl App {
                 ..Default::default()
             };
         }
-        self.patch_run(picked, Some(word.to_string()))
+        let edges = self
+            .shapec
+            .as_ref()
+            .map(|r| r.edges.clone())
+            .unwrap_or_default();
+        self.patch_run(picked, Some(word.to_string()), edges)
+    }
+
+    /// A viewport click for Patch with Method=XNurbs/Square: if a surface
+    /// edge is under the cursor, pick it (highlighted) and report the count;
+    /// `None` lets the caller fall back to picking whole objects (curves).
+    pub(super) fn patch_edge_click(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let (name, line) = self.edge_at(x, y)?;
+        let k = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == name)?;
+        let oid = self.scene.doc.objects[k].id;
+        let edge = self
+            .scene
+            .exact
+            .get(&oid)?
+            .edge_ids
+            .get(line - 1)
+            .copied()?;
+        let shown = self.object_display_name(k);
+        let (already, count) = {
+            let r = self.shapec.as_mut()?;
+            let already = r.edges.contains(&(name.clone(), edge));
+            if !already {
+                r.edges.push((name.clone(), edge));
+            }
+            (already, r.edges.len())
+        };
+        if already {
+            self.hud.cmd.message(format!(
+                "Patch: that edge of {shown} is already picked ({count} edges)"
+            ));
+            return Some(super::exactcmds::quiet());
+        }
+        let part = (
+            u128::from_le_bytes(oid),
+            narwhal_host_select::PartKind::Edge,
+            edge,
+        );
+        if !self.sel_parts.contains(&part) {
+            self.sel_parts.push(part);
+        }
+        self.hud.cmd.message(format!(
+            "Patch: edge of {shown} picked ({count} edges)"
+        ));
+        Some(Changed {
+            upload: true,
+            ..super::exactcmds::quiet()
+        })
     }
 
     /// The exact (BinTools) shape of a surface object.
@@ -276,8 +525,14 @@ impl App {
     }
 
     /// Fits the patch through `names` (the plate fit runs on the exact worker), deformed
-    /// from `start` when given.
-    pub(super) fn patch_run(&mut self, names: Vec<String>, start: Option<String>) -> Changed {
+    /// from `start` when given. `edges` are picked surface edges (object id,
+    /// OCCT edge index) for Method=XNurbs/Square.
+    pub(super) fn patch_run(
+        &mut self,
+        names: Vec<String>,
+        start: Option<String>,
+        edges: Vec<(String, u32)>,
+    ) -> Changed {
         let what = "Patch";
         let s = self.shapec_sticky.patch.clone();
         let (mut curves, mut points, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
@@ -334,7 +589,7 @@ impl App {
                 }
             }
         };
-        if curves.is_empty() && surfaces.is_empty() && points.len() < 3 {
+        if curves.is_empty() && surfaces.is_empty() && points.len() < 3 && edges.is_empty() {
             return self.shapec_hole_end(format!(
                 "{what}: pick at least one curve or surface, or three points. Nothing was changed."
             ));
@@ -345,6 +600,115 @@ impl App {
             !points.is_empty(),
             !surfaces.is_empty(),
         );
+        if s.method == 1 || s.method == 2 {
+            // XNURBS-style trimmed loop fill (method 1) and Square (method 2,
+            // four-sided untrimmed): the picked curves/surfaces' edges are
+            // the boundary; curve sides are G0, surface sides take
+            // Continuity. Points, meshes, point clouds and a starting
+            // surface are refused by name.
+            let mname = if s.method == 2 { "Square" } else { "XNurbs" };
+            // Picked surface edges: each contributes its own sampled side.
+            let mut edge_inputs: Vec<Value> = Vec::new();
+            for (ename, eidx) in &edges {
+                let Some(o) = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id_string() == *ename)
+                else {
+                    return self.shapec_hole_end(format!(
+                        "{what}: {ename}: no longer in the document"
+                    ));
+                };
+                if !matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }) {
+                    return self.shapec_hole_end(format!(
+                        "{what}: {ename} is not a surface (picked edges come from surfaces)"
+                    ));
+                }
+                match self.patch_shape(o.id) {
+                    Ok(b) => edge_inputs.push(json!({
+                        "surface": super::intersect::native_master_recipe(&b),
+                        "edge": eidx,
+                    })),
+                    Err(e) => {
+                        return self.shapec_hole_end(format!("{what}: {ename}: {e}"));
+                    }
+                }
+            }
+            if !points.is_empty() {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method={mname} takes the boundary's curves and surfaces only \
+                     (points, meshes and point clouds are not supported yet). \
+                     Nothing was changed."
+                ));
+            }
+            if !start.is_null() {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method={mname} does not take a starting surface. \
+                     Nothing was changed."
+                ));
+            }
+            if curves.is_empty() && surfaces.is_empty() && edge_inputs.is_empty() {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method={mname} needs the boundary's curves, surfaces or \
+                     picked edges. Nothing was changed."
+                ));
+            }
+            if s.method == 1 && (s.u > 35 || s.v > 35) {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method=XNurbs CVs are USpans/VSpans + 5 (degree 5), \
+                     at most 40. Nothing was changed."
+                ));
+            }
+            let has_surfaces = !surfaces.is_empty();
+            let cont = ["G0", "G1", "G2"][s.continuity as usize];
+            let input = if s.method == 2 {
+                // Square: spans/degree auto from the continuity (USpans and
+                // VSpans do not apply).
+                json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
+                    "tol": tol, "continuity": cont})
+            } else {
+                json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
+                    "tol": tol, "cvs_u": s.u + 5, "cvs_v": s.v + 5, "degree": 5,
+                    "continuity": cont, "fair": 1.0})
+            };
+            let target = names
+                .first()
+                .cloned()
+                .or_else(|| edges.first().map(|e| e.0.clone()))
+                .expect("a boundary input was picked");
+            self.shapec_set_target(target);
+            let color = color.unwrap_or(crate::edit::DEFAULT_COLOR);
+            let continuity = s.continuity;
+            let square = s.method == 2;
+            let build: super::boolean_bg::Build = Box::new(move || {
+                let (bytes, report) = if square {
+                    fit_square(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+                } else {
+                    fit_xnurbs(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+                };
+                let face = super::intersect::native_master_recipe(&bytes);
+                Ok(super::boolean_bg::Built {
+                    made: vec![super::exact_solid(what, face)?],
+                    remove: Vec::new(),
+                    color,
+                    extra: None,
+                    suffix: Some(if square {
+                        message_square(&report)
+                    } else {
+                        message_xnurbs(&report, has_surfaces, continuity)
+                    }),
+                })
+            });
+            return self.shapec_spawn_or_publish(what, build);
+        }
+        if !edges.is_empty() {
+            self.hud.cmd.message(
+                "Patch: picked edges are used by Method=XNurbs/Square only (ignored by the plate fit)"
+                    .to_string(),
+            );
+        }
         let input = json!({"curves": curves, "points": points, "surfaces": surfaces,
             "start": start, "spans_u": s.u, "spans_v": s.v, "tangency": s.tangency,
             "trim": s.trim, "tol": tol, "stiffness": s.stiffness,
@@ -535,6 +899,143 @@ mod tests {
         let d =
             ((f[0][0] - 5.0).powi(2) + (f[0][1] - 5.0).powi(2) + (f[0][2] - 4.0).powi(2)).sqrt();
         assert!(d < 1e-2, "the cloud point is {d} from the patch");
+    }
+
+    #[test]
+    fn method_and_continuity_options() {
+        let mut s = Sticky::default();
+        option("Method=XNurbs", &mut s).unwrap();
+        assert_eq!(s.method, 1);
+        assert!(prompt(&s, true).contains("Method=XNurbs "));
+        option("Method=Square", &mut s).unwrap();
+        assert_eq!(s.method, 2);
+        assert!(prompt(&s, true).contains("Method=Square "));
+        assert!(prompt(&s, true).contains("Continuity=G1 "));
+        option("Continuity=G2", &mut s).unwrap();
+        assert_eq!(s.continuity, 2);
+        assert!(option("Continuity=G9", &mut s).is_err());
+        assert_eq!(s.continuity, 2, "a refusal changes nothing");
+        option("Method=Plate", &mut s).unwrap();
+        assert_eq!(s.method, 0);
+    }
+
+    /// Method=XNurbs over the saddle's four boundary lines: ONE trimmed face,
+    /// ONE Undo record, reported as the XNURBS fill.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_xnurbs_square_is_one_trimmed_face() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let z = |x: f64, y: f64| [x, y, x * y / 10.0];
+        let c = [z(0., 0.), z(10., 0.), z(10., 10.), z(0., 10.)];
+        for i in 0..4 {
+            line(&mut a, c[i], c[(i + 1) % 4]);
+        }
+        a.sync();
+        a.scene.selected = (0..4).collect();
+        typed(&mut a, "Patch\nMethod=XNurbs\n\n");
+        let t = a.hud.cmd.transcript();
+        let l = t
+            .iter()
+            .find(|l| l.starts_with("Patch (XNURBS): 1 trimmed surface created"))
+            .unwrap_or_else(|| panic!("{t:?}"));
+        assert!(l.contains("degree 5"), "{l}");
+        assert_eq!(a.scene.doc.objects.len(), 5);
+        let Geometry::Solid(s) = &a.scene.doc.objects[4].geometry else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        let i = crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap();
+        assert_eq!(i.kinds.iter().sum::<u64>(), 1, "one face: {:?}", i.kinds);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+    }
+
+    /// Method=Square over the saddle's four boundary lines: ONE untrimmed
+    /// face, ONE Undo record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_square_patch_is_one_untrimmed_face() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let z = |x: f64, y: f64| [x, y, x * y / 10.0];
+        let c = [z(0., 0.), z(10., 0.), z(10., 10.), z(0., 10.)];
+        for i in 0..4 {
+            line(&mut a, c[i], c[(i + 1) % 4]);
+        }
+        a.sync();
+        a.scene.selected = (0..4).collect();
+        typed(&mut a, "Patch\nMethod=Square\n\n");
+        let t = a.hud.cmd.transcript();
+        let l = t
+            .iter()
+            .find(|l| l.starts_with("Patch (Square): 1 surface created"))
+            .unwrap_or_else(|| panic!("{t:?}"));
+        assert!(l.contains("boundary fit within"), "{l}");
+        assert_eq!(a.scene.doc.objects.len(), 5);
+        let Geometry::Solid(s) = &a.scene.doc.objects[4].geometry else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        let i = crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap();
+        assert_eq!(i.kinds.iter().sum::<u64>(), 1, "one face: {:?}", i.kinds);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+    }
+
+    /// Surface edges selected before the command (sel_parts) seed the
+    /// XNURBS loop: the box's four top edges fill its top opening.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn preselected_surface_edges_seed_the_xnurbs_loop() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", a.hud.cmd.transcript().join(" | "));
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let perimeter = line
+                .iter()
+                .all(|p| (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9) && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9));
+            let spans = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9)
+                || line.iter().any(|p| p[1].abs() < 1e-9)
+                    && line.iter().any(|p| (p[1] - 10.0).abs() < 1e-9);
+            if top && perimeter && spans {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 4, "top edges seeded");
+        typed(&mut a, "Patch\nMethod=XNurbs\nContinuity=G0\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch (XNURBS): 1 trimmed surface created")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Method=XNurbs refuses picked points by name and changes nothing.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn xnurbs_refuses_points() {
+        let mut a = app();
+        saddle(&mut a);
+        typed(&mut a, "Patch\nMethod=XNurbs\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.contains("curves and surfaces only")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 5);
     }
 
     /// One trimmed NURBS face through the saddle's boundary and centre point, ONE Undo

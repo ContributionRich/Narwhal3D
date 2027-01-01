@@ -4814,6 +4814,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "iges_adapter.inc"
 #include "recipe_surfaces.inc"
 #include "patch_adapter.inc"
+#include "xnurbs_adapter.inc"
 #include "recipe_bevels.inc"
 #include "display_mesh.inc"
 

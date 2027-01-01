@@ -186,6 +186,9 @@ pub(super) struct Running {
     pub(super) name: &'static str,
     stage: Stage,
     pub(super) picked: Vec<String>,
+    /// Patch (Method=XNurbs/Square): picked surface edges as (object id,
+    /// OCCT edge index), clicked or preselected before the command.
+    pub(super) edges: Vec<(String, u32)>,
     /// ArraySrf / Bounce / ContinueCurve / MoveCrv: their step state.
     pub(super) step: super::step_cmds::State,
     /// RemapCPlane: the source CPlane (active when the command started).
@@ -854,10 +857,37 @@ impl App {
                 _ => Stage::Solid,
             }
         };
+        // Patch: edge parts selected before the command seed the picked
+        // edges (used by Method=XNurbs/Square; the method may be typed
+        // after the command starts).
+        let edges_seed: Vec<(String, u32)> = if name == "Patch" {
+            let mut v: Vec<(String, u32)> = Vec::new();
+            for p in &self.sel_parts {
+                if p.1 == narwhal_host_select::PartKind::Edge {
+                    let id = hd::Id(p.0.to_le_bytes());
+                    if let Some(o) = self
+                        .scene
+                        .doc
+                        .objects
+                        .iter()
+                        .find(|o| o.id == id.0)
+                    {
+                        let s = o.id_string();
+                        if !v.contains(&(s.clone(), p.2)) {
+                            v.push((s, p.2));
+                        }
+                    }
+                }
+            }
+            v
+        } else {
+            Vec::new()
+        };
         self.shapec = Some(Running {
             name,
             stage,
             picked,
+            edges: edges_seed,
             source: self.scene.camera().cplane,
             copy: false,
             solid,
@@ -930,9 +960,10 @@ impl App {
                 super::netsrf::PROMPT_PICK.to_string()
             }
             ("NetworkSrf", Stage::Objects) => super::netsrf::PROMPT_GO.to_string(),
-            ("Patch", Stage::Objects) => {
-                super::patch::prompt(&self.shapec_sticky.patch, r.picked.is_empty())
-            }
+            ("Patch", Stage::Objects) => super::patch::prompt(
+                &self.shapec_sticky.patch,
+                r.picked.is_empty() && r.edges.is_empty(),
+            ),
             // OURS: the prompt wording.
             ("ShowKnots", Stage::Objects) => {
                 "Select curves to show knots ( Off ). Press Enter when done".to_string()
@@ -1206,6 +1237,7 @@ impl App {
             name,
             stage,
             picked: if takes_objects { picked } else { Vec::new() },
+            edges: Vec::new(),
             source: self.scene.camera().cplane,
             copy: false,
             solid: None,
@@ -1530,7 +1562,8 @@ impl App {
                 }
                 if name == "Patch" {
                     let picked = r.picked.clone();
-                    return self.patch_run(picked, None);
+                    let edges = r.edges.clone();
+                    return self.patch_run(picked, None, edges);
                 }
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
@@ -1851,6 +1884,20 @@ impl App {
         };
         match stage {
             Stage::Objects | Stage::Solid => {
+                // Patch (Method=XNurbs/Square): a click on a surface edge
+                // picks that edge (the loop's boundary), not the whole
+                // surface; a click elsewhere picks objects as before.
+                if stage == Stage::Objects
+                    && self
+                        .shapec
+                        .as_ref()
+                        .is_some_and(|r| r.name == "Patch")
+                    && self.shapec_sticky.patch.method >= 1
+                {
+                    if let Some(changed) = self.patch_edge_click(x, y) {
+                        return changed;
+                    }
+                }
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
                 };
@@ -1875,7 +1922,8 @@ impl App {
                     }
                     if r.name == "Patch" {
                         let picked = r.picked.clone();
-                        return self.patch_run(picked, Some(id));
+                        let edges = r.edges.clone();
+                        return self.patch_run(picked, Some(id), edges);
                     }
                     if matches!(
                         r.name,

@@ -311,7 +311,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MeshFromPoints", "Make a triangle mesh through selected points (Delaunay in their best-fit plane or the CPlane); each vertex is one point."),
     ("MeshPolyline", "Make a mesh of triangles from each closed polyline."),
     ("MeshPatch", "Make a mesh from curves and points; closed inner curves picked next become holes."),
-    ("Patch", "Fit one exact NURBS surface through curves, points, mesh vertices and naked surface edges, optionally from a starting surface with a Stiffness (an approximate plate fit: the deviation to every input is reported)."),
+    ("Patch", "Fit one exact NURBS surface through curves, points, mesh vertices and naked surface edges, optionally from a starting surface with a Stiffness (an approximate plate fit: the deviation to every input is reported). With Method=XNurbs it fills the closed loop of the picked curves/surfaces with ONE trimmed surface (USpans/VSpans are its spans at degree 5; Continuity=G0/G1/G2 for surface sides; the loop fit and tangency achieved are reported). With Method=Square it makes ONE untrimmed four-sided surface through exactly 4 boundary curves/surfaces (or 3: one corner collapses), holding Continuity=G0/G1/G2 to each surface side (spans and degree auto from the continuity; boundary fit, tangency and curvature achieved are reported)."),
     ("PatchSingleFace", "Close one mesh hole with a single triangle or quad: pick a naked edge of the hole."),
     ("PlanarUnion", "Unite closed curves in one plane into the exact boundary curves of all they enclose."),
     ("PlanarMesh", "Make a flat mesh of the area closed planar curves enclose (inner curves are holes)."),
