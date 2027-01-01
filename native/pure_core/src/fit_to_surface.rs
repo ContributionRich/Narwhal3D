@@ -73,13 +73,15 @@ fn cross(a: P3, b: P3) -> P3 {
 
 /// The point of a surface nearest to another point.
 #[derive(Clone, Copy, Debug)]
-struct Foot {
-    point: P3,
-    distance: f64,
+pub(crate) struct Foot {
+    pub(crate) point: P3,
+    pub(crate) distance: f64,
+    /// Where it is in the surface's parameters, before the border loops count.
+    pub(crate) uv: [f64; 2],
     /// The unit normal there, zero where there is none.
-    normal: P3,
+    pub(crate) normal: P3,
     /// How far the other point lies past a border of the surface, along the surface.
-    past: f64,
+    pub(crate) past: f64,
 }
 
 /// One border curve of a trimmed surface in its parameters, with points along it.
@@ -91,15 +93,15 @@ struct Trim {
 
 /// A surface that can be asked for its nearest points.
 pub struct Surface {
-    srf: SurfaceRecord,
-    domain: [(f64, f64); 2],
+    pub(crate) srf: SurfaceRecord,
+    pub(crate) domain: [(f64, f64); 2],
     seeds: Vec<(f64, f64, P3)>,
     /// The closed border loops of a trimmed surface; none, and all of it counts.
     loops: Vec<Vec<Trim>>,
     /// Is the low, the high side of each direction a border? A seam and a pole are none.
     border: [[bool; 2]; 2],
     /// Are the two sides of a direction the same?
-    seam: [bool; 2],
+    pub(crate) seam: [bool; 2],
     /// Is that side one point?
     pole: [[bool; 2]; 2],
 }
@@ -203,8 +205,21 @@ impl Surface {
         Some(([u, v], point_at(&self.srf, u, v).ok()?))
     }
 
+    /// The parameters the border loops reach, or the whole domain.
+    pub(crate) fn reach(&self) -> [(f64, f64); 2] {
+        let all = || self.loops.iter().flatten().flat_map(|t| &t.points);
+        if self.loops.is_empty() {
+            return self.domain;
+        }
+        [0, 1].map(|d| {
+            all().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p.1[d]), b.max(p.1[d]))
+            })
+        })
+    }
+
     /// Is that place inside the loops? An odd number of them goes around it.
-    fn inside(&self, [u, v]: [f64; 2]) -> bool {
+    pub(crate) fn inside(&self, [u, v]: [f64; 2]) -> bool {
         let mut crossings = 0;
         for trim in self.loops.iter().flatten() {
             for w in trim.points.windows(2) {
@@ -344,7 +359,7 @@ impl Surface {
         (step > 0.0).then(|| at(t, if low { lo + far } else { hi - far }))
     }
 
-    fn foot(&self, q: P3) -> Option<Foot> {
+    pub(crate) fn foot(&self, q: P3) -> Option<Foot> {
         let mut near: Vec<(f64, usize)> = self
             .seeds
             .iter()
@@ -365,7 +380,35 @@ impl Surface {
                 best = Some(found);
             }
         }
-        let mut best = best?;
+        let mut foot = self.foot_from(q, best?)?;
+        if !self.inside(foot.uv) {
+            let on = foot.point;
+            foot.point = self.border_point(on)?;
+            foot.distance = apart(foot.point, q);
+            foot.past += apart(foot.point, on);
+        }
+        Some(foot)
+    }
+
+    /// The point nearest to `q`, inside the border loops, and its distance.
+    pub fn nearest(&self, q: P3) -> Option<(P3, f64)> {
+        self.foot(q).map(|f| (f.point, f.distance))
+    }
+
+    /// The nearest point close to the parameters `uv`. The border loops do not count.
+    pub(crate) fn foot_near(&self, q: P3, [u, v]: [f64; 2]) -> Option<Foot> {
+        self.foot_from(q, self.start(q, u, v)?)
+    }
+
+    /// How far outside the border loops a point of the surface is.
+    pub(crate) fn outside(&self, uv: [f64; 2], point: P3) -> Option<f64> {
+        if self.inside(uv) {
+            return Some(0.0);
+        }
+        Some(apart(self.border_point(point)?, point))
+    }
+
+    fn foot_from(&self, q: P3, mut best: ClosestSurface) -> Option<Foot> {
         // A search stops at a pole and at a seam: it goes on beside the one, and from the
         // other side of the other.
         for _ in 0..4 {
@@ -404,15 +447,10 @@ impl Surface {
         } else {
             0.0
         };
-        let (mut point, mut distance, mut past) = (best.point, best.distance, past);
-        if !self.inside([best.u, best.v]) {
-            point = self.border_point(best.point)?;
-            distance = apart(point, q);
-            past += apart(point, best.point);
-        }
         Some(Foot {
-            point,
-            distance,
+            point: best.point,
+            distance: best.distance,
+            uv: [best.u, best.v],
             normal,
             past,
         })

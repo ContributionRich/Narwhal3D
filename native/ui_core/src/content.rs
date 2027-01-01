@@ -743,6 +743,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Points and Basic Curves", "pointgrid", "Point Grid"),
     ("Curve", "Points and Basic Curves", "polylineonmesh", "Polyline on Mesh"),
     ("Curve", "Derive and Extract", "interpcrvonsrf", "Interpolate on Surface"),
+    ("Curve", "Derive and Extract", "shortpath", "Shortest Path on Surface"),
     ("Curve", "Derive and Extract", "contour", "Contour"),
     ("Curve", "Derive and Extract", "pointcloudcontour", "Contour Through Points"),
     ("Curve", "Derive and Extract", "section", "Section"),

@@ -84,6 +84,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("CutPlane", "Make exact planar surfaces through the selected objects along picked lines, perpendicular to the CPlane."),
     ("CurvatureGraph", "Show a persistent curvature comb on curves, evaluated on the exact curve (Scale, Density); CurvatureGraphOff hides it."),
     ("CurvatureCircle", "Report the radius of curvature at a point on a curve; MarkCurvature adds the point and the exact curvature circle."),
+    ("ShortPath", "Draw the shortest curve on a surface between two points (fitted within tolerance)."),
     ("ShowKnots", "Show markers at the knots of curves, evaluated on the exact curve; Off hides them."),
     ("CurvatureGraphOff", "Turn the curvature graph display off."),
     ("Cylinder", "Draw a cylinder. Center then radius then height."),
