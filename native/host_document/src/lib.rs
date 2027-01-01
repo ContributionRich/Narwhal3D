@@ -326,6 +326,38 @@ pub enum Payload {
 /// RGBA, alpha 255 = opaque.
 pub type Color = [u8; 4];
 
+/// openNURBS ON_SectionStyle, the fields the host reads and edits (the rest of a style an
+/// opened file holds -- hatch scale and rotation, print colours, boundary linetype -- is
+/// kept from the file's own record).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionStyle {
+    /// ON_SectionStyle::SectionBackgroundFillMode: 0 none, 1 viewport, 2 solid colour.
+    pub fill: u8,
+    /// BackgroundFillColor (None: unset).
+    pub fill_color: Option<Color>,
+    pub boundary_visible: bool,
+    /// BoundaryColor (None: unset).
+    pub boundary_color: Option<Color>,
+    pub boundary_width_scale: f64,
+    /// Whether a hatch pattern is set (HatchIndex); writing false clears it.
+    pub hatch: bool,
+}
+
+impl Default for SectionStyle {
+    /// MEASURED openNURBS ON_SectionStylePrivate defaults (opennurbs_sectionstyle.cpp):
+    /// Viewport fill, colours unset, boundary visible at width scale 3, no hatch.
+    fn default() -> Self {
+        SectionStyle {
+            fill: 1,
+            fill_color: None,
+            boundary_visible: true,
+            boundary_color: None,
+            boundary_width_scale: 3.0,
+            hatch: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attributes {
     pub layer: Id,
@@ -366,6 +398,12 @@ pub struct Attributes {
     /// ON_3dmObjectAttributes::ClippingPlaneLabelStyle (ON::SectionLabelStyle: 0 none,
     /// 1 dot, 2 text): how a clipping plane shows its name in viewports.
     pub clip_label: u8,
+    /// ON_3dmObjectAttributes::SectionAttributesSource (ON::SectionAttributesSource: 0 from
+    /// layer, 1 from object, 2 from parent, 3 from the cutting clipping plane): which section
+    /// style fills this object's clipping section (a clipping plane: whose style it offers).
+    pub section_source: u8,
+    /// ON_3dmObjectAttributes::CustomSectionStyle (None: the object has none).
+    pub section_style: Option<SectionStyle>,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1445,6 +1483,8 @@ impl Document {
                 linetype_scale: 1.0,
                 draw_order: 0,
                 clip_label: 0,
+                section_source: 0,
+                section_style: None,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {

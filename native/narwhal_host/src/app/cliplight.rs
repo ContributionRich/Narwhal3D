@@ -1565,7 +1565,7 @@ mod tests {
         let u0 = doc(&a).undo_count();
         set(&mut a, 2);
         assert_eq!(label(&a), crate::special::LABEL_TEXT);
-        assert_eq!(shown(&a).1, true, "text strokes in the plane");
+        assert!(shown(&a).1, "text strokes in the plane");
         assert!(rows(&a).contains(&("Label".into(), "Text".into())));
         assert_eq!(doc(&a).undo_count(), u0 + 1);
         assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
@@ -1573,7 +1573,194 @@ mod tests {
         assert_eq!(shown(&a), (None, false), "None");
         typed(&mut a, "Undo\n");
         assert_eq!(label(&a), crate::special::LABEL_TEXT, "one Undo step");
-        assert_eq!(shown(&a).1, true);
+        assert!(shown(&a).1);
+    }
+
+    /// Section Style (MEASURED help: commands/clippingplane, Section Style By Layer /
+    /// Custom; popup sectionstyle, Pattern None / solid / hatch): a cylinder (r 2, z -2..2)
+    /// cut by a plane at z = 0 that clips Perspective. The plane's Section Style row sets a
+    /// solid red fill as ONE Undo step; the fill is the EXACT OCCT section -- one planar
+    /// face, a circle 4 wide in z = 0 -- shown locked (never picked or selected) with the
+    /// plane exempt from clipping it; a hatch pattern is refused by name; By Layer and Undo
+    /// remove it.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn clipping_plane_section_style_fills_the_exact_cut() {
+        use narwhal_host_chrome::PropField as F;
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,-2\n2\n4\n");
+        typed(
+            &mut a,
+            "ClippingPlane\nViewports=Perspective\n-5,-5,0\n5,5,0\n",
+        );
+        typed(&mut a, "SelNone\nSelClippingPlane\n");
+        let id = a.selected_ids()[0];
+        let rows = |a: &App| super::super::props::special_rows_for_test(doc(a), id);
+        assert!(rows(&a).contains(&("Section Style".into(), "By Layer".into())));
+        assert!(a.scene.doc.sections.is_empty(), "By Layer: no fill (OURS)");
+        let set = |a: &mut App, k: usize| {
+            a.edit_property(F::ClipSection, None);
+            let words: Vec<String> = a
+                .hud
+                .prop_popup
+                .as_ref()
+                .expect("picker")
+                .1
+                .iter()
+                .map(|r| r.0.clone())
+                .collect();
+            assert_eq!(&words[..3], ["By Layer", "None", "Viewport"]);
+            assert_eq!(words.last().unwrap(), "Hatch pattern...");
+            a.pick_property(k);
+            a.hud.prop_popup = None;
+        };
+        let u0 = doc(&a).undo_count();
+        set(&mut a, 3 + 4); // PALETTE[4], red
+        assert_eq!(doc(&a).undo_count(), u0 + 1, "one Undo step");
+        assert!(rows(&a).contains(&("Section Style".into(), "#FF0000".into())));
+        assert_eq!(a.scene.selected.len(), 1, "the plane stays selected");
+        let s = &a.scene.doc.sections;
+        assert_eq!(s.len(), 1, "one fill");
+        let fill = s[0].id;
+        assert!(a.scene.doc.locked.contains(&fill), "never picked");
+        let o = a.scene.doc.objects.iter().find(|o| o.id == fill).unwrap();
+        assert_eq!(o.color, [255, 0, 0, 255]);
+        let crate::document::Geometry::Solid(crate::exact::Source::Recipe(r)) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        let m = hd::Master::measure(crate::exact::replay(r).unwrap().into()).unwrap();
+        let faces = m.summary.get("face_types").unwrap().to_string();
+        assert!(
+            faces.contains("PLANE") && !faces.contains("CYLINDER"),
+            "{faces}"
+        );
+        let b: Vec<f64> = m.summary["bounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert!(b[2].abs() < 1e-7 && b[5].abs() < 1e-7, "in z = 0: {b:?}");
+        assert!(
+            (b[3] - b[0] - 4.0).abs() < 1e-6,
+            "the exact circle, 4 wide: {b:?}"
+        );
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id == fill)
+            .unwrap();
+        let slot = s[0].slot;
+        assert_eq!(
+            crate::special::exempt_masks(&a.scene.doc)[k],
+            (1 << slot) | (1 << (8 + slot)),
+            "its own plane spares it; only its plane's views draw it"
+        );
+        typed(&mut a, "SelAll\n");
+        assert_eq!(
+            a.selected_ids().len(),
+            2,
+            "SelAll: the cylinder and the plane only"
+        );
+        typed(&mut a, "SelNone\nSelClippingPlane\n");
+        let u1 = doc(&a).undo_count();
+        a.edit_property(F::ClipSection, None);
+        let hatch = a.prop_choices.len() - 1;
+        a.pick_property(hatch);
+        a.hud.prop_popup = None;
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains("hatch pattern section fill is not implemented"),
+            "{said}"
+        );
+        assert_eq!(doc(&a).undo_count(), u1, "refused: nothing changed");
+        set(&mut a, 1);
+        assert!(a.scene.doc.sections.is_empty(), "None: no fill");
+        assert!(rows(&a).contains(&("Section Style".into(), "None".into())));
+        set(&mut a, 2);
+        assert_eq!(
+            a.scene.doc.sections.len(),
+            1,
+            "Viewport: the object's colour"
+        );
+        set(&mut a, 0);
+        assert!(a.scene.doc.sections.is_empty(), "By Layer");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.sections.len(), 1, "Undo brings the fill back");
+    }
+
+    /// The picture: a plane at z = 0 that clips Top. Top (shaded, looking down on the cut)
+    /// shows the red section fill at the centre, not the cylinder's grey inside; Perspective,
+    /// which the plane does not clip, draws no section boundary (wireframe: the ring at
+    /// z = 0 between the cylinder's isocurves stays empty).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn section_fill_is_drawn_only_where_its_plane_clips() {
+        use narwhal_host_chrome::PropField as F;
+        let Ok(gpu) = crate::render::Gpu::new(None, crate::render::Gpu::instance()) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,-2\n2\n4\n");
+        typed(&mut a, "ClippingPlane\nViewports=Top\n-5,-5,0\n5,5,0\n");
+        let t = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+        let p = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap();
+        a.scene.views[t].mode = crate::render::Mode::Shaded;
+        a.scene.views[p].mode = crate::render::Mode::Wireframe;
+        for k in [t, p] {
+            a.scene.views[k]
+                .camera
+                .zoom_extents([-3.0, -3.0, -3.0], [3.0, 3.0, 3.0]);
+        }
+        // The pixels in a 7 x 7 window about `q` in view `k`.
+        let window = |a: &App, k: usize, q: P3| {
+            let (w, h, px, _) = a.scene.render_readback(&gpu, k).unwrap();
+            let mut cam = a.scene.views[k].camera;
+            cam.x0 = 0.0;
+            cam.y0 = 0.0;
+            let (x, y) = crate::snap::project(&cam, q).unwrap();
+            let mut out = Vec::new();
+            for dy in -3i32..=3 {
+                for dx in -3i32..=3 {
+                    let (i, j) = (x as i32 + dx, y as i32 + dy);
+                    assert!(i >= 0 && j >= 0 && (i as u32) < w && (j as u32) < h);
+                    let n = ((j as u32 * w + i as u32) * 4) as usize;
+                    out.push([px[n] as i32, px[n + 1] as i32, px[n + 2] as i32]);
+                }
+            }
+            out
+        };
+        // Lit, so darker than pure red; the grey inside has r = g = b.
+        let red = |c: [i32; 3]| c[0] > 2 * c[1].max(c[2]) + 40;
+        let centre = |a: &App| window(a, t, [0.0, 0.0, 0.0])[24];
+        // Between the isocurves (at 0, 90, 180, 270 degrees) on the ring at z = 0.
+        let ring = [2.0 * 0.5f64.sqrt(), -2.0 * 0.5f64.sqrt(), 0.0];
+        assert!(
+            !red(centre(&a)),
+            "no style: the cylinder's inside {:?}",
+            centre(&a)
+        );
+        let before = window(&a, p, ring);
+        typed(&mut a, "SelNone\nSelClippingPlane\n");
+        a.edit_property(F::ClipSection, None);
+        a.pick_property(3 + 4);
+        a.hud.prop_popup = None;
+        typed(&mut a, "SelNone\n");
+        assert_eq!(a.scene.doc.sections.len(), 1);
+        assert!(red(centre(&a)), "the section fill: {:?}", centre(&a));
+        assert_eq!(
+            window(&a, p, ring),
+            before,
+            "Perspective is not clipped: no section boundary there"
+        );
     }
 
     /// The depth point (help: "The custom depth can be adjusted interactively by moving

@@ -1350,6 +1350,18 @@ impl Authority {
         self.each(ids, |t, id| t.set_object_print_width(id, source, width))
     }
 
+    /// Section Style: ON::SectionAttributesSource and the custom ON_SectionStyle.
+    pub fn set_object_section_style(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        style: Option<hd::SectionStyle>,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| {
+            t.set_object_section_style(id, source, style.clone())
+        })
+    }
+
     /// A clipping plane's Label (ON::SectionLabelStyle: 0 none, 1 dot, 2 text).
     pub fn set_object_clip_label(&mut self, ids: &[hd::Id], style: u8) -> Result<usize, String> {
         self.each(ids, |t, id| t.set_object_clip_label(id, style))

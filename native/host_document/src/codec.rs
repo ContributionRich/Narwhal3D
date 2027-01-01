@@ -92,6 +92,31 @@ impl<'a> Reader<'a> {
     fn color(&mut self) -> Result<[u8; 4]> {
         Ok(self.take(4)?.try_into().unwrap())
     }
+    /// hostdoc.cpp put_section_style: a presence byte, then the fields.
+    fn section_style(&mut self) -> Result<Option<crate::SectionStyle>> {
+        if self.u8()? == 0 {
+            return Ok(None);
+        }
+        let fill = self.u8()?;
+        let fill_color = self.opt_color()?;
+        let boundary_visible = self.u8()? != 0;
+        let boundary_color = self.opt_color()?;
+        let boundary_width_scale = self.f64()?;
+        let hatch = self.u8()? != 0;
+        Ok(Some(crate::SectionStyle {
+            fill,
+            fill_color,
+            boundary_visible,
+            boundary_color,
+            boundary_width_scale,
+            hatch,
+        }))
+    }
+    fn opt_color(&mut self) -> Result<Option<[u8; 4]>> {
+        let set = self.u8()? != 0;
+        let c = self.color()?;
+        Ok(set.then_some(c))
+    }
     fn strings(&mut self) -> Result<Vec<(String, String)>> {
         let n = self.u32()?;
         (0..n).map(|_| Ok((self.str()?, self.str()?))).collect()
@@ -101,6 +126,24 @@ impl<'a> Reader<'a> {
 #[derive(Default)]
 struct Writer(Vec<u8>);
 impl Writer {
+    /// As [`Reader::section_style`].
+    fn section_style(&mut self, s: Option<&crate::SectionStyle>) {
+        let Some(s) = s else {
+            self.u8(0);
+            return;
+        };
+        self.u8(1);
+        self.u8(s.fill);
+        self.opt_color(s.fill_color);
+        self.u8(s.boundary_visible as u8);
+        self.opt_color(s.boundary_color);
+        self.f64(s.boundary_width_scale);
+        self.u8(s.hatch as u8);
+    }
+    fn opt_color(&mut self, c: Option<[u8; 4]>) {
+        self.u8(c.is_some() as u8);
+        self.0.extend_from_slice(&c.unwrap_or([0; 4]));
+    }
     fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
@@ -229,6 +272,8 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             linetype_scale: r.f64()?,
             draw_order: r.i32()?,
             clip_label: r.u8()?,
+            section_source: r.u8()?,
+            section_style: r.section_style()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -679,6 +724,8 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             w.f64(a.linetype_scale);
             w.i32(a.draw_order);
             w.u8(a.clip_label);
+            w.u8(a.section_source);
+            w.section_style(a.section_style.as_ref());
         }
     }
     if doc.document_text == doc.base.document_text {

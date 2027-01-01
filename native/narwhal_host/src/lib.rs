@@ -1006,6 +1006,14 @@ impl Scene {
                 if selected.contains(k as u32) && !face {
                     return render::SELECTED;
                 }
+                // A section fill's edges are its section boundary (MEASURED help: popup
+                // sectionstyle, Boundary "Show: Draws the boundary curves"), in its
+                // boundary colour; hidden when Show is off.
+                if wires {
+                    if let Some(f) = self.doc.sections.iter().find(|f| f.id == o.id) {
+                        return f.boundary.map_or([0.0; 4], |c| c.map(|v| v as f32 / 255.0));
+                    }
+                }
                 // MEASURED narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR`: a wire on a
                 // black (0, 0, 0) layer draws in the theme's WIRE colour, any other in
                 // its own colour.

@@ -397,6 +397,9 @@ fn clip_dist(p: vec3<f32>, ex: u32) -> CD {
   for (var k = 0u; k < 8u; k++) {
     if (f32(k) < u.counts.x && ((on >> k) & 1u) == 1u) { d[k] = dot(u.clip[k].xyz, p) + u.clip[k].w; }
   }
+  // A section fill (special.rs exempt_masks, bits 8+): only in the views its plane clips.
+  let only = (ex >> 8u) & 0xffu;
+  if (only != 0u && (only & u32(u.counts.z)) != only) { d[0] = 1.0; }
   return CD(vec4<f32>(d[0], d[1], d[2], d[3]), vec4<f32>(d[4], d[5], d[6], d[7]));
 }
 fn clipped(a: vec4<f32>, b: vec4<f32>) -> bool { return any(a > vec4<f32>(0.0)) || any(b > vec4<f32>(0.0)); }
