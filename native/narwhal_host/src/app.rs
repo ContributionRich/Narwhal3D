@@ -1764,6 +1764,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SwapMeshEdge",
     "FillMeshHole",
     "SplitMeshEdge",
+    "InsertPoint",
+    "PatchSingleFace",
     "Symmetry",
     "ExtendSrf",
     "MergeSrf",
@@ -2034,6 +2036,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "swapmeshedge",
     "fillmeshhole",
     "splitmeshedge",
+    "insertpoint",
+    "patchsingleface",
     // ApplyMeshUVN (#1623): `apply_mesh_uvn`.
     "applymeshuvn",
     // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).

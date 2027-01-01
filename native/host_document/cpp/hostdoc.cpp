@@ -1626,54 +1626,79 @@ uint8_t* nhd_subd_is_solid_v1(const uint8_t* bytes, size_t n, size_t* size, char
     return r;
 }
 
-// SplitMeshEdge (#1592): the mesh with one vertex appended at (1 - t) a + t b of its vertices
-// `a` and `b`, 0 < t < 1, its normal, colour, texture coordinates, surface parameter,
-// curvature and hidden flag interpolated (or taken) from the two ends. Faces stay: the
-// caller cuts them with nhd_mesh_set_faces_v1. A mesh with n-gons is refused.
-uint8_t* nhd_mesh_add_edge_vertex_v1(const uint8_t* bytes, size_t n, uint32_t a, uint32_t b, double t,
-                                     size_t* size, char** error) {
+// SplitMeshEdge (#1592), InsertPoint (#1789): the mesh with one vertex appended at the sum of
+// weights[i] times its vertices corners[i] (two on an edge, three in a face; positive weights
+// with the sum 1), its normal, colour, texture coordinates, surface parameter and curvature
+// mixed the same way. Faces stay: the caller cuts them with nhd_mesh_set_faces_v1. A mesh with
+// n-gons is refused.
+uint8_t* nhd_mesh_add_vertex_v1(const uint8_t* bytes, size_t n, const uint32_t* corners,
+                                const double* weights, size_t count, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
         if (m->NgonCount() > 0) throw std::runtime_error("the mesh has n-gons");
         const int vc = m->VertexCount();
-        if (a == b || a >= static_cast<uint32_t>(vc) || b >= static_cast<uint32_t>(vc))
-            throw std::runtime_error("the edge names a missing vertex");
-        if (!(t > 0.0 && t < 1.0)) throw std::runtime_error("the split is not inside the edge");
-        const int i = static_cast<int>(a), j = static_cast<int>(b);
-        const double s = 1.0 - t;
-        const ON_3dPoint p = s * m->Vertex(i) + t * m->Vertex(j);
+        if (count != 2 && count != 3) throw std::runtime_error("the vertex lies on two or three others");
+        double sum = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            for (size_t j = 0; j < i; ++j)
+                if (corners[i] == corners[j]) throw std::runtime_error("the face repeats a vertex");
+            if (corners[i] >= static_cast<uint32_t>(vc))
+                throw std::runtime_error("the edge names a missing vertex");
+            if (!(weights[i] > 0.0 && weights[i] < 1.0))
+                throw std::runtime_error("the split is not inside the edge");
+            sum += weights[i];
+        }
+        if (!(std::abs(sum - 1.0) <= 1e-12)) throw std::runtime_error("the weights do not add up to 1");
+        // The mix of one number of each corner.
+        auto mix = [&](auto&& of) {
+            double x = 0.0;
+            for (size_t i = 0; i < count; ++i) x += weights[i] * of(static_cast<int>(corners[i]));
+            return x;
+        };
+        auto mix3 = [&](auto&& of) {
+            return ON_3dPoint(mix([&](int i) { return static_cast<double>(of(i).x); }),
+                              mix([&](int i) { return static_cast<double>(of(i).y); }),
+                              mix([&](int i) { return static_cast<double>(of(i).z); }));
+        };
+        const ON_3dPoint p = mix3([&](int i) { return m->Vertex(i); });
         if (m->m_dV.Count() == vc) m->m_dV.Append(p);
         else m->m_dV.Destroy();
         m->m_V.Append(ON_3fPoint(p));
         if (m->m_N.Count() == vc) {
-            ON_3fVector v(s * m->m_N[i].x + t * m->m_N[j].x, s * m->m_N[i].y + t * m->m_N[j].y,
-                          s * m->m_N[i].z + t * m->m_N[j].z);
-            if (!v.Unitize()) v = m->m_N[i];
+            ON_3fVector v(mix3([&](int i) { return m->m_N[i]; }));
+            if (!v.Unitize()) v = m->m_N[static_cast<int>(corners[0])];
             m->m_N.Append(v);
         }
         if (m->m_C.Count() == vc) {
-            const ON_Color c0 = m->m_C[i], c1 = m->m_C[j];
-            auto mix = [&](int x, int y) { return static_cast<int>(std::lround(s * x + t * y)); };
-            m->m_C.Append(ON_Color(mix(c0.Red(), c1.Red()), mix(c0.Green(), c1.Green()),
-                                   mix(c0.Blue(), c1.Blue()), mix(c0.Alpha(), c1.Alpha())));
+            auto part = [&](auto&& of) { return static_cast<int>(std::lround(mix(of))); };
+            const ON_Color c(part([&](int i) { return m->m_C[i].Red(); }),
+                             part([&](int i) { return m->m_C[i].Green(); }),
+                             part([&](int i) { return m->m_C[i].Blue(); }),
+                             part([&](int i) { return m->m_C[i].Alpha(); }));
+            m->m_C.Append(c);
         }
-        auto mix2f = [&](const ON_2fPoint& x, const ON_2fPoint& y) {
-            return ON_2fPoint(static_cast<float>(s * x.x + t * y.x), static_cast<float>(s * x.y + t * y.y));
-        };
-        if (m->m_T.Count() == vc) m->m_T.Append(mix2f(m->m_T[i], m->m_T[j]));
+        if (m->m_T.Count() == vc) {
+            const ON_2fPoint t(static_cast<float>(mix([&](int i) { return m->m_T[i].x; })),
+                               static_cast<float>(mix([&](int i) { return m->m_T[i].y; })));
+            m->m_T.Append(t);
+        }
         for (int k = 0; k < m->m_TC.Count(); ++k) {
             ON_SimpleArray<ON_3fPoint>& tc = m->m_TC[k].m_T;
             if (tc.Count() == vc) {
-                const ON_3dPoint q = s * ON_3dPoint(tc[i]) + t * ON_3dPoint(tc[j]);
-                tc.Append(ON_3fPoint(q));
+                const ON_3fPoint q(mix3([&](int i) { return tc[i]; }));
+                tc.Append(q);
             }
         }
-        if (m->m_S.Count() == vc) m->m_S.Append(s * m->m_S[i] + t * m->m_S[j]);
+        if (m->m_S.Count() == vc) {
+            const ON_2dPoint s(mix([&](int i) { return m->m_S[i].x; }),
+                               mix([&](int i) { return m->m_S[i].y; }));
+            m->m_S.Append(s);
+        }
         if (m->m_K.Count() == vc) {
             ON_SurfaceCurvature k;
-            k.k1 = s * m->m_K[i].k1 + t * m->m_K[j].k1;
-            k.k2 = s * m->m_K[i].k2 + t * m->m_K[j].k2;
+            k.k1 = mix([&](int i) { return m->m_K[i].k1; });
+            k.k2 = mix([&](int i) { return m->m_K[i].k2; });
             m->m_K.Append(k);
         }
         if (m->m_H.Count() == vc) m->m_H.Append(false);  // shown: m_hidden_count stays right

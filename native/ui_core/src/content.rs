@@ -890,6 +890,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "meshrepair", "Mesh Repair"),
     ("Mesh", "Mesh Edit", "repairmesh", "Repair Mesh"),
     ("Transform", "", "dragcopy", "Drag Copy"),
+    ("Mesh", "Mesh Edit", "insertpoint", "Insert Point"),
+    ("Mesh", "Mesh Edit", "patchsingleface", "Patch Single Face"),
     ("Transform", "Mirror and Array", "arraycrv", "Array Along Curve"),
     ("Transform", "Mirror and Array", "arraysrf", "Array on Surface"),
     ("Transform", "Mirror and Array", "arraycrvonsrf", "Array Along Curve on Surface"),

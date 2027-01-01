@@ -145,6 +145,7 @@ pub mod mesh_edit;
 pub mod mesh_extract;
 pub mod mesh_from_points;
 pub mod mesh_holes;
+pub mod mesh_insert;
 pub mod mesh_match;
 pub mod mesh_merge;
 pub mod mesh_offset;

@@ -339,12 +339,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
-        pub fn nhd_mesh_add_edge_vertex_v1(
+        pub fn nhd_mesh_add_vertex_v1(
             bytes: *const u8,
             n: usize,
-            a: u32,
-            b: u32,
-            t: f64,
+            corners: *const u32,
+            weights: *const f64,
+            count: usize,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -1157,13 +1157,15 @@ mod imp {
     pub fn mesh_rebuild(bytes: &[u8], keep: u32) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_rebuild_v1(bytes.as_ptr(), bytes.len(), keep))
     }
-    pub fn mesh_add_edge_vertex(bytes: &[u8], a: u32, b: u32, t: f64) -> Result<Vec<u8>, Error> {
-        call!(nhd_mesh_add_edge_vertex_v1(
+    /// `corners` with their weights: two or three.
+    pub fn mesh_add_vertex(bytes: &[u8], corners: &[(u32, f64)]) -> Result<Vec<u8>, Error> {
+        let (at, w): (Vec<u32>, Vec<f64>) = corners.iter().copied().unzip();
+        call!(nhd_mesh_add_vertex_v1(
             bytes.as_ptr(),
             bytes.len(),
-            a,
-            b,
-            t
+            at.as_ptr(),
+            w.as_ptr(),
+            at.len()
         ))
     }
     /// `corners`, `shares` and `points` hold one entry per new vertex.
@@ -1738,7 +1740,7 @@ mod imp {
     pub fn mesh_rebuild(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {
         no()
     }
-    pub fn mesh_add_edge_vertex(_: &[u8], _: u32, _: u32, _: f64) -> Result<Vec<u8>, Error> {
+    pub fn mesh_add_vertex(_: &[u8], _: &[(u32, f64)]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_mesh_set_normals(_: &[u8], _: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
