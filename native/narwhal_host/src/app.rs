@@ -1214,6 +1214,25 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 /// See [`App::thumbnail`].
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
+/// The typed line with the `_` English-name markers dropped from its command word,
+/// keeping a leading `'` (nested) and `-` (scripted): `_-Make2D` and `-_Make2D` are
+/// `-Make2D`, `'_Zoom` is `'Zoom`. The rest of the line is unchanged.
+fn normalize_command_prefix(line: &str) -> String {
+    let body = line.trim_start();
+    let word_len = body.find(char::is_whitespace).unwrap_or(body.len());
+    let (word, rest) = body.split_at(word_len);
+    let quote = word.starts_with('\'');
+    let word = word.trim_start_matches('\'');
+    let marks = word.len() - word.trim_start_matches(['_', '-']).len();
+    let (prefix, name) = word.split_at(marks);
+    if !prefix.contains('_') || name.is_empty() {
+        return line.to_string();
+    }
+    let dash = if prefix.contains('-') { "-" } else { "" };
+    let quote = if quote { "'" } else { "" };
+    format!("{quote}{dash}{name}{rest}")
+}
+
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
 pub const HOST_RUN_COMMANDS: &[&str] = &[
@@ -6262,6 +6281,11 @@ impl App {
     }
 
     fn run_name_inner(&mut self, line: &str) -> Changed {
+        // `_Name` (the English-name marker) runs every command, not only the catalog
+        // ones: the host dispatchers compare the bare name. MEASURED `_TruncatedCone`
+        // was "Unknown command" while `TruncatedCone` ran.
+        let normal = normalize_command_prefix(line);
+        let line = normal.as_str();
         // A command ends a running Turntable or Shade (#1578, #1579).
         let _ = self.view_session_end();
         // A command starts: the view change before it is one UndoView entry.
@@ -6688,6 +6712,13 @@ impl App {
             }
             None => {
                 let name = line.split_whitespace().next().unwrap_or(line);
+                // `-Name` of a command with no scripted form of its own (a host
+                // dispatcher) runs the command itself.
+                if let Some(bare) = line.trim_start().strip_prefix('-') {
+                    if !bare.is_empty() && !bare.starts_with(['-', ' ']) {
+                        return self.run_name_inner(bare);
+                    }
+                }
                 // MEASURED (today): "Unknown command: 'QA'  (type Help)".
                 self.hud.cmd.message(format!(
                     "Unknown command: {}  (type Help)",
@@ -11764,6 +11795,59 @@ pub(crate) mod tests {
         a.scene.selected = vec![0];
         typed(&mut a, "ZS\n");
         assert_eq!(last(&a), "Zoomed to selection");
+    }
+
+    /// Every registered command name (catalog entries and the host's own dispatchers)
+    /// runs with the `_` English-name marker exactly as bare, and `-Name` / `_-Name`
+    /// never turn a known command into "Unknown command" (MEASURED `_TruncatedCone`
+    /// was unknown while `TruncatedCone` ran).
+    #[test]
+    fn every_command_name_resolves_with_underscore_and_dash_prefixes() {
+        fn run(line: &str) -> (Vec<String>, Option<String>, usize) {
+            let mut a = app();
+            let n = a.hud.cmd.transcript().len();
+            a.type_text(&format!("{line}\n"));
+            let lines = a.hud.cmd.transcript()[n..]
+                .iter()
+                .filter(|l| !l.starts_with("> "))
+                .cloned()
+                .collect();
+            (
+                lines,
+                a.runner.active_name().map(str::to_string),
+                a.scene.doc.objects.len(),
+            )
+        }
+        let unknown = |o: &(Vec<String>, Option<String>, usize)| {
+            o.0.iter().any(|l| l.starts_with("Unknown command"))
+        };
+        let a = app();
+        let mut names: Vec<String> = a
+            .runner
+            .catalog()
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        names.extend(HOST_RUN_COMMANDS.iter().map(|s| s.to_string()));
+        names.push("TruncatedCone".into());
+        let mut bad = Vec::new();
+        for name in &names {
+            let bare = run(name);
+            if unknown(&bare) {
+                continue;
+            }
+            if run(&format!("_{name}")) != bare {
+                bad.push(format!("_{name}"));
+            }
+            for p in ["-", "_-", "-_"] {
+                if unknown(&run(&format!("{p}{name}"))) {
+                    bad.push(format!("{p}{name}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "prefixed names not resolving: {bad:?}");
+        assert!(!unknown(&run("_TruncatedCone")));
     }
 
     /// A catalog command with no host path is refused by name and changes nothing
