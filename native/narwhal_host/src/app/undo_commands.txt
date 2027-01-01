@@ -447,6 +447,8 @@ edit ClippingPlane;0,0,0;4,4,0 >> +*;DisableClippingPlane
 view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlane
 edit PointLight;1,2,3
 edit DirectionalLight;0,0,10;0,0,0
+edit LinearLight;0,0,0;4,0,0
+edit RectangularLight;0,0,0;4,0,0;4,2,0
 edit Spotlight;0,0,0;3;0,0,4
 view PointLight;1,2,3 >> SelLight
 view Spotlight;0,0,0;3;0,0,4 >> +*;SetViewToSpotlight

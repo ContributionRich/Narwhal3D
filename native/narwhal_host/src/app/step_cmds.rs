@@ -112,6 +112,8 @@ pub(super) struct State {
     /// ClippingPlane AroundCurve: the curve, then the tangent at the picked centre.
     pub(super) clip_curve: Option<crate::document::NurbsCurve>,
     pub(super) clip_tangent: P3,
+    /// RectangularLight: its `Target` (`cliplight`).
+    pub(super) light_target: Option<P3>,
     /// ContinueInterpCrv EndTangent: the direction's picked start (None: not asked).
     end_tan: Option<Vec<P3>>,
 }
@@ -137,6 +139,7 @@ impl Default for State {
             near: None,
             clip_curve: None,
             clip_tangent: [0.0; 3],
+            light_target: None,
             end_tan: None,
         }
     }

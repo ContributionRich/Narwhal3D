@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **LinearLight and RectangularLight (native host):** add a light along a line (its start and end) or over a rectangle (a corner, the length and the width, which can be typed). A rectangular light shines square to its rectangle, or with `Target` at a point you pick. In the Rendered display each lights the model as a point light at its middle. Each is one Undo step, saves and reopens, and shows its size in the Properties panel (#99).
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.

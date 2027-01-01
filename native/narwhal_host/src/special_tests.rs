@@ -398,3 +398,41 @@ fn display_cache_spares_by_the_objects_clipped_lists() {
         "their layer is listed"
     );
 }
+
+/// A rectangular light draws its rectangle and an arrow, a linear light its line with a
+/// ring at each end.
+#[test]
+fn lights_with_an_extent_draw_their_sides() {
+    use narwhal_host_document::display::{Light, LIGHT_LINEAR, LIGHT_RECTANGULAR};
+    let lines = |l: &Light| match special::light_widget(l) {
+        Geometry::Annotation { lines, .. } => lines,
+        _ => panic!("a widget"),
+    };
+    let mut l = Light {
+        style: LIGHT_RECTANGULAR,
+        on: true,
+        location: [1.0, 0.0, 0.0],
+        direction: [0.0, 0.0, -1.0],
+        length: [4.0, 0.0, 0.0],
+        width: [0.0, 2.0, 0.0],
+        spot_angle: 0.0,
+        color: [255; 4],
+        intensity: 1.0,
+        name: String::new(),
+    };
+    let r = lines(&l);
+    let corners = [[1.0, 0.0], [5.0, 0.0], [5.0, 2.0], [1.0, 2.0], [1.0, 0.0]];
+    assert_eq!(r[0], corners.map(|[x, y]| [x, y, 0.0]).to_vec());
+    assert_eq!(r[1], vec![[3.0, 1.0, 0.0], [3.0, 1.0, -2.0]]);
+    l.style = LIGHT_LINEAR;
+    l.width = [0.0; 3];
+    let t = lines(&l);
+    assert_eq!(t[0], vec![[1.0, 0.0, 0.0], [5.0, 0.0, 0.0]]);
+    assert_eq!(t.len(), 3);
+    for (ring, x) in [(&t[1], 1.0), (&t[2], 5.0)] {
+        for p in ring {
+            assert!((p[0] - x).abs() < 1e-12);
+            assert!((p[1].hypot(p[2]) - 0.2).abs() < 1e-12, "{p:?}");
+        }
+    }
+}

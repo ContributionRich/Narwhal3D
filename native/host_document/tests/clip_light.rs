@@ -4,7 +4,8 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::display::{
-    ClippingPlane, DisplayGeometry, Light, Participation, LIGHT_POINT, LIGHT_SPOT,
+    ClippingPlane, DisplayGeometry, Light, Participation, LIGHT_LINEAR, LIGHT_POINT,
+    LIGHT_RECTANGULAR, LIGHT_SPOT,
 };
 use narwhal_host_document::{Document, Id};
 
@@ -68,6 +69,8 @@ fn same_light(a: &Light, b: &Light) {
     assert!(close(&a.location, &b.location), "{a:?} vs {b:?}");
     assert!(close(&a.direction, &b.direction), "{a:?} vs {b:?}");
     assert!((a.spot_angle - b.spot_angle).abs() < 1e-9);
+    assert!(close(&a.length, &b.length), "{a:?} vs {b:?}");
+    assert!(close(&a.width, &b.width), "{a:?} vs {b:?}");
     assert_eq!(a.color, b.color);
     assert!((a.intensity - b.intensity).abs() < 1e-9);
 }
@@ -403,5 +406,42 @@ fn section_style_survives_save_and_reopen() {
         let gone = dir.file(&format!("gone-{name}"));
         save(&mut twice, &gone);
         assert_eq!(got(&open(&gone), c), (0, None), "{name}: removed");
+    }
+}
+
+/// Linear and rectangular lights keep their sides through both files.
+#[test]
+fn lights_with_an_extent_round_trip() {
+    if !require_opennurbs() {
+        return;
+    }
+    let linear = Light {
+        style: LIGHT_LINEAR,
+        length: [0.0, 4.0, 1.0],
+        ..spot()
+    };
+    let rectangular = Light {
+        style: LIGHT_RECTANGULAR,
+        length: [3.0, 0.0, 0.0],
+        width: [0.0, 2.0, 0.0],
+        direction: [1.0, 0.0, -2.0],
+        ..linear.clone()
+    };
+    let mut doc = Document::new().unwrap();
+    let layer = doc.current_layer();
+    let mut t = doc.begin("lights");
+    let ids = [&linear, &rectangular].map(|l| t.add_light(l, layer).unwrap());
+    assert!(t.commit());
+    let dir = Scratch::new("arealight");
+    let (a, b) = (dir.file("a.3dm"), dir.file("a.narwhal"));
+    doc.save_3dm(&a).unwrap();
+    doc.save_narwhal(&b).unwrap();
+    for back in [
+        Document::open_3dm(&a).unwrap(),
+        Document::open_narwhal(&b).unwrap(),
+    ] {
+        for (id, l) in ids.iter().zip([&linear, &rectangular]) {
+            same_light(&back.light(*id).unwrap(), l);
+        }
     }
 }

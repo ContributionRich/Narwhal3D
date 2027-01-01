@@ -106,6 +106,8 @@ pub(super) const NAMES: &[&str] = &[
     "SelLight",
     "PointLight",
     "DirectionalLight",
+    "LinearLight",
+    "RectangularLight",
     "Spotlight",
     "SetViewToSpotlight",
     "SetSpotlightToView",
