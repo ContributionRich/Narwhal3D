@@ -63,6 +63,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.
 
+## Unreleased
+
+- New app icon and logo: the final narwhal N icon with an icy blue edge, used for the app, window, desktop and Windows icons and the README.
+
 ## 0.5.2
 
 Released 2026-12-31. A 0.4 installation does not update itself to 0.5. Download 0.5 once by hand.
