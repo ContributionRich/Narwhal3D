@@ -140,6 +140,58 @@ pub fn rigid_part(m: &M4, centre: P3) -> M4 {
     t
 }
 
+/// The sine and cosine of an angle in degrees; a quarter turn is exact.
+fn sin_cos_degrees(angle: f64) -> (f64, f64) {
+    let a = angle.rem_euclid(360.0);
+    match a {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        _ => (a.to_radians().dsin(), a.to_radians().dcos()),
+    }
+}
+
+/// BoxEdit: the affine map that takes a box with its centre at `from` to one with its
+/// centre at `to`. `frame` is the origin and the orthonormal axes both are given in: the box
+/// is scaled by `factors` along the axes, then turned by `degrees` about x, y and z in that
+/// order, about its centre. `None` for a value that is not finite, a factor that is not
+/// positive or axes that are not orthonormal.
+pub fn box_edit(frame: &[P3; 4], from: P3, factors: P3, degrees: P3, to: P3) -> Option<M4> {
+    let [origin, x, y, z] = *frame;
+    let axes = [x, y, z];
+    if !factors.iter().all(|f| *f > 0.0)
+        || !from
+            .iter()
+            .chain(&to)
+            .chain(&degrees)
+            .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let world = |p: P3| [0, 1, 2].map(|r| origin[r] + p[0] * x[r] + p[1] * y[r] + p[2] * z[r]);
+    // Checks the axes, too. What the turns move are the columns.
+    let scaled = scale_nu([0.0; 3], axes, factors)?;
+    let mut columns = [0, 1, 2].map(|k| [scaled[k], scaled[4 + k], scaled[8 + k]]);
+    for (axis, angle) in axes.iter().zip(degrees) {
+        let (s, c) = sin_cos_degrees(angle);
+        if (s, c) == (0.0, 1.0) {
+            continue;
+        }
+        columns = columns.map(|v| {
+            let (w, along) = (cross(*axis, v), dot(*axis, v) * (1.0 - c));
+            [0, 1, 2].map(|r| v[r] * c + w[r] * s + axis[r] * along)
+        });
+    }
+    let a = [0, 1, 2].map(|r| columns.map(|v| v[r]));
+    let (p, q) = (world(from), world(to));
+    let mut m = about(p, a);
+    for r in 0..3 {
+        m[4 * r + 3] += q[r] - p[r];
+    }
+    m.iter().all(|v| v.is_finite()).then_some(m)
+}
+
 /// ScalePositions: how far each of `centres` moves when the distances to `base` are scaled
 /// by `factor`. Only translations, so nothing that moves by them changes size or turns.
 /// `None` unless the factor is positive and every value is finite.
@@ -663,5 +715,52 @@ mod tests {
         assert!((length_to(&curve, 0.3, true).unwrap() - 7.0).abs() < 1e-9);
         assert!((length_to(&curve, 1.0, false).unwrap() - 10.0).abs() < 1e-9);
         assert_eq!(length_to(&curve, 0.0, false), Some(0.0));
+    }
+
+    /// By hand: a 10 x 4 x 2 box about (5,2,1), twice as long in x, turned a quarter about
+    /// z and moved to (0,0,1): its corner (10,4,2) is 5,2,1 from the centre, so 10,2,1, so
+    /// -2,10,1 once turned.
+    #[test]
+    fn box_edit_scales_then_turns_about_the_centre_then_moves() {
+        let world = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let (c, to) = ([5., 2., 1.], [0., 0., 1.]);
+        let m = box_edit(&world, c, [2., 1., 1.], [0., 0., 90.], to).unwrap();
+        assert_eq!(apply(&m, c), to);
+        assert_eq!(apply(&m, [10., 4., 2.]), [-2., 10., 2.]);
+        assert_eq!(determinant(&m), 2.0);
+        // X first, then Z: y goes to z and stays there; the other way round it would not.
+        let m = box_edit(&world, [0.; 3], [1.; 3], [90., 0., 90.], [0.; 3]).unwrap();
+        assert_eq!(apply(&m, [0., 1., 0.]), [0., 0., 1.]);
+        assert_eq!(apply(&m, [1., 0., 0.]), [0., 1., 0.]);
+        // A turn that is no quarter: 30 degrees.
+        let m = box_edit(&world, [0.; 3], [2.; 3], [0., 0., 30.], [0.; 3]).unwrap();
+        let h = 3.0_f64.sqrt();
+        assert!(near(apply(&m, [1., 0., 5.]), [h, 1., 10.]));
+        // Untouched values are the identity to the last bit, a whole turn too.
+        let still = box_edit(&world, c, [1.; 3], [360., 0., -720.], c).unwrap();
+        assert_eq!(still, IDENTITY);
+    }
+
+    /// In a frame at (10,0,0) whose x is the world's z, y the world's x and z the world's y.
+    #[test]
+    fn box_edit_works_along_its_frame() {
+        let frame = [[10., 0., 0.], [0., 0., 1.], [1., 0., 0.], [0., 1., 0.]];
+        let m = box_edit(&frame, [1., 2., 3.], [3., 1., 1.], [0.; 3], [1., 2., 4.]).unwrap();
+        // The centre is (12,3,1) in the world and goes one along the world's y.
+        assert_eq!(apply(&m, [12., 3., 1.]), [12., 4., 1.]);
+        assert_eq!(apply(&m, [13., 3., 2.]), [13., 4., 4.]);
+    }
+
+    #[test]
+    fn box_edit_refuses_what_makes_no_box() {
+        let w = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let o = [0.0; 3];
+        for f in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(box_edit(&w, o, [1., f, 1.], o, o), None, "{f}");
+        }
+        assert_eq!(box_edit(&w, o, [1.; 3], [f64::NAN, 0., 0.], o), None);
+        assert_eq!(box_edit(&w, o, [1.; 3], o, [f64::INFINITY, 0., 0.]), None);
+        let skew = [w[0], w[1], [1., 1., 0.], w[3]];
+        assert_eq!(box_edit(&skew, o, [1.; 3], o, o), None);
     }
 }
