@@ -2254,7 +2254,7 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.soft_edit_begin(ids));
             }
-            Kind::SoftMove if ids.len() == 1 => {
+            Kind::SoftMove if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.soft_move_begin(ids));
             }
