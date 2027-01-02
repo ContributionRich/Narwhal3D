@@ -107,6 +107,9 @@ impl App {
     }
 
     fn points_removed(&mut self, cmd: &str) -> Changed {
+        if let Some(e) = self.edit_point_picked() {
+            return self.curve_tool_end(format!("{cmd}: {e}"), false);
+        }
         let mut picked: Vec<(hd::Id, Vec<usize>)> = Vec::new();
         for (id, k) in &self.sel_points {
             match picked.iter_mut().find(|(p, _)| p.0 == *id) {
@@ -135,6 +138,7 @@ impl App {
     /// The curve whose points are picked next: selected, so that its points are shown.
     pub(super) fn remove_point_begin(&mut self, id: hd::Id) -> Changed {
         self.crv_tool.as_mut().expect("running").first = Some(id);
+        self.control_points_again(&id.0);
         let at = self.scene.doc.objects.iter().position(|o| o.id == id.0);
         self.scene.selected = at.into_iter().map(|k| k as u32).collect();
         self.ask_curve_tool();
@@ -242,7 +246,7 @@ mod tests {
         typed(
             &mut a,
             &format!(
-                "InsertControlPoint\n{id}\n{},{},{}\n\n",
+                "InsertControlPoint\nChangeShape=No\n{id}\n{},{},{}\n\n",
                 at[0], at[1], at[2]
             ),
         );

@@ -17,8 +17,10 @@
 //! All OCCT work runs on the exact worker in a live session; an edit is ONE Undo record.
 //!
 //! OURS (reported): faces are picked in the viewport (typed faces are not implemented
-//! yet); SplitFace by a drawn polyline, `SelectCurves` and `Mode=Pull/Project` are not
-//! implemented yet and say so; a SplitFace point is taken where the pick ray meets the
+//! yet); SplitFace draws a polyline on the face by default (reference help), each segment
+//! exact on a planar face -- a curved face is refused by name, since pulling a segment onto
+//! it would approximate; `IsoCurves` splits at a point instead; `SelectCurves` and
+//! `Mode=Pull/Project` are not implemented yet and say so; a SplitFace point is taken where the pick ray meets the
 //! picked face's shown triangle and then put on the exact face (its nearest point);
 //! CutVolume's box is any closed object of six planar faces, `InfinitePlane` is not
 //! implemented yet; meshes are refused by name.
@@ -130,10 +132,18 @@ impl App {
     }
 
     pub(super) fn split_face_point_prompt(&self, r: &Running) -> String {
-        format!(
-            "Point on the face for the isocurves ( Direction={} Toggle SelectCurves ):",
-            direction_name(r.direction)
-        )
+        if r.split_iso {
+            return format!(
+                "Point on the face for the isocurves ( Direction={} Toggle SelectCurves ):",
+                direction_name(r.direction)
+            );
+        }
+        // Reference help: the default draws a polyline on the face.
+        match r.split_points.len() {
+            0 => "Start of splitting polyline ( IsoCurves SelectCurves ):".into(),
+            1 => "Next point of splitting polyline ( Undo ):".into(),
+            _ => "Next point of splitting polyline. Press Enter when done ( Undo ):".into(),
+        }
     }
 
     /// A SplitFace option (`Direction`, `Toggle`; the curve modes are not implemented yet).
@@ -147,7 +157,12 @@ impl App {
         let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
-        if is("Direction") {
+        if is("IsoCurves") {
+            r.split_iso = true;
+            r.split_points.clear();
+        } else if is("Undo") && !r.split_iso {
+            r.split_points.pop();
+        } else if is("Direction") {
             r.direction = match val {
                 Some("u") => 0,
                 Some("v") => 1,
@@ -176,6 +191,14 @@ impl App {
     /// Typed input at SplitFace's point prompt: a point, an option, or Enter (cancel).
     pub(super) fn split_face_input(&mut self, text: &str) -> Changed {
         if text.is_empty() {
+            let drawn = self
+                .exc
+                .as_ref()
+                .filter(|r| !r.split_iso && r.split_points.len() >= 2)
+                .map(|r| r.split_points.clone());
+            if let Some(points) = drawn {
+                return self.split_face_polyline_run(points);
+            }
             return self.exc_end("SplitFace cancelled".into(), false);
         }
         let v: Vec<f64> = text
@@ -183,7 +206,7 @@ impl App {
             .filter_map(|t| t.trim().parse().ok())
             .collect();
         if v.len() == 3 && text.split(',').count() == 3 {
-            return self.split_face_run([v[0], v[1], v[2]]);
+            return self.split_face_point([v[0], v[1], v[2]]);
         }
         let (opt, val) = match text.split_once('=') {
             Some((o, v)) => (o.trim().to_string(), Some(v.trim().to_lowercase())),
@@ -203,9 +226,76 @@ impl App {
             ray_plane(o, d, tri)
         });
         match hit {
-            Some(p) => self.split_face_run(p),
+            Some(p) => self.split_face_point(p),
             None => self.exc_say("SplitFace: pick a point on the face".into()),
         }
+    }
+
+    /// A SplitFace point: with IsoCurves it splits at once, else it is the next vertex of
+    /// the drawn polyline.
+    fn split_face_point(&mut self, p: P3) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        if r.split_iso {
+            return self.split_face_run(p);
+        }
+        r.split_points.push(p);
+        self.sync();
+        quiet()
+    }
+
+    /// The face's exact master bytes and its label, or the ended command's message.
+    fn split_face_source(
+        &mut self,
+        id: hd::Id,
+    ) -> Result<(std::sync::Arc<[u8]>, u32, String), Changed> {
+        let label = self.label_of(id);
+        let Some(a) = self.history.authority.as_ref() else {
+            return Err(self.exc_end(
+                "SplitFace: no document: edits need the native document".into(),
+                false,
+            ));
+        };
+        let source = match a.doc.object(id).and_then(|o| o.master.as_ref()) {
+            Some(_) => a.doc.master_source(id, "SplitFace"),
+            None => {
+                return Err(self.exc_end(
+                    format!(
+                        "SplitFace: {label} is not a surface or polysurface with an exact master"
+                    ),
+                    false,
+                ))
+            }
+        };
+        match source {
+            Ok((bytes, format)) => Ok((bytes, format, label)),
+            Err(e) => Err(self.exc_end(format!("SplitFace: {label}: {}", e.message()), false)),
+        }
+    }
+
+    /// Split the picked face by the drawn polyline (exact segments on a planar face).
+    fn split_face_polyline_run(&mut self, points: Vec<P3>) -> Changed {
+        let Some(Step::SplitPoint(id, face)) = self.exc.as_ref().map(|r| r.step) else {
+            return Changed::default();
+        };
+        let (bytes, format, label) = match self.split_face_source(id) {
+            Ok(s) => s,
+            Err(c) => return c,
+        };
+        self.face_edit_spawn(Kind::SplitFace, move || {
+            let split = hd::Document::face_split_polyline(&bytes, face, &points, format)
+                .map_err(|e| format!("{label}: {}", e.message()))?;
+            let (prepared, faces) = prepared(split)?;
+            Ok(FaceEditMade::replaced(
+                id,
+                prepared,
+                format!(
+                    "SplitFace: split face {} of {label} by the drawn polyline: {faces} faces",
+                    face + 1
+                ),
+            ))
+        })
     }
 
     fn split_face_run(&mut self, p: P3) -> Changed {
@@ -500,7 +590,7 @@ mod tests {
     /// four (Both); the solid stays closed, same volume; ONE Undo record each.
     #[test]
     fn split_face_by_isocurves_through_a_point() {
-        for (option, pieces) in [("", 2u64), ("Direction=Both\n", 4)] {
+        for (option, pieces) in [("IsoCurves\n", 2u64), ("IsoCurves\nDirection=Both\n", 4)] {
             let (mut a, id) = with_fixture(2, false);
             let top = face_where(&a, id, |s| at_z(s, 4.0));
             preselect(&mut a, id, &[top]);
@@ -528,6 +618,53 @@ mod tests {
         }
     }
 
+    /// Reference help: SplitFace's default draws a polyline across the face; Enter splits.
+    /// The drilled box's top becomes two planar pieces, still airtight, in ONE Undo; Undo
+    /// drops the last point; a curved face is refused by name with no Undo record.
+    #[test]
+    fn split_face_by_a_drawn_polyline() {
+        let (mut a, id) = with_fixture(2, false);
+        let top = face_where(&a, id, |s| at_z(s, 4.0));
+        preselect(&mut a, id, &[top]);
+        let undos = doc(&a).undo_count();
+        let volume = summary(&a, id)["volume"].as_f64().unwrap();
+        typed(&mut a, "SplitFace\n");
+        assert!(
+            a.prompt().starts_with("Start of splitting polyline"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "-1,0.5,4\n3,3,4\nUndo\n5,0.5,4\n");
+        assert!(
+            a.prompt().contains("Press Enter when done"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "\n");
+        assert!(
+            last(&a).starts_with("SplitFace: split face") && last(&a).contains("polyline"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        let s = summary(&a, id);
+        assert_eq!(s["face_types"], json!({"PLANE": 7, "CYLINDER": 1}));
+        assert_eq!(s["airtight"], Value::Bool(true));
+        assert!((s["volume"].as_f64().unwrap() - volume).abs() < 1e-9);
+
+        let (mut a, id) = with_fixture(10, false);
+        let side = face_where(&a, id, |s| s["face_types"] == json!({"CYLINDER": 1}));
+        let undos = doc(&a).undo_count();
+        preselect(&mut a, id, &[side]);
+        typed(&mut a, "SplitFace\n1,0,0.5\n1,0,2.5\n\n");
+        assert!(
+            last(&a).contains("curved face by a polyline is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), undos);
+    }
+
     /// A ruling of a closed cylinder side does not divide it: refused, no Undo record; the
     /// circle (Toggle back to U) does. The curve modes say "not implemented yet".
     #[test]
@@ -535,7 +672,7 @@ mod tests {
         let (mut a, id) = with_fixture(10, false);
         let side = face_where(&a, id, |s| s["face_types"] == json!({"CYLINDER": 1}));
         let undos = doc(&a).undo_count();
-        typed(&mut a, "SplitFace\nToggle\n");
+        typed(&mut a, "SplitFace\nIsoCurves\nToggle\n");
         assert!(a.prompt().contains("Direction=V"), "{}", a.prompt());
         a.exc_pick_face(id, side + 1);
         a.face_pick_advance().expect("asks for the point");
@@ -553,7 +690,7 @@ mod tests {
         );
         // The refused face stays picked: SplitFace again takes it at once.
         assert_eq!(doc(&a).undo_count(), undos);
-        typed(&mut a, "SplitFace\n");
+        typed(&mut a, "SplitFace\nIsoCurves\n");
         assert!(
             a.prompt().starts_with("Point on the face"),
             "{}",
@@ -575,9 +712,9 @@ mod tests {
             let (mut a, id) = with_fixture(2, background);
             let top = face_where(&a, id, |s| at_z(s, 4.0));
             preselect(&mut a, id, &[top]);
-            typed(&mut a, "SplitFace\n");
+            typed(&mut a, "SplitFace\n-1,0.5,4\n5,0.5,4\n");
             let before = counters();
-            typed(&mut a, "0.5,0.5,4\n");
+            typed(&mut a, "\n");
             if background {
                 assert!(a.exact_job_running());
                 assert_eq!(counters(), before, "no OCCT work on the UI thread");

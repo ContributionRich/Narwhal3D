@@ -293,3 +293,280 @@ fn zoom_window_esc_keeps_the_camera() {
     assert!(a.crv_tool.is_none());
     assert_eq!(a.scene.views[a.scene.active].camera, before);
 }
+
+/// The pixel where the active view draws `p`.
+fn pixel(a: &App, p: P3) -> (f64, f64) {
+    crate::snap::project(&a.scene.views[a.scene.active].camera, p).unwrap()
+}
+
+/// Presses at the first point, moves over the others and lets go at the last.
+fn drag(a: &mut App, path: &[P3]) {
+    let px: Vec<(f64, f64)> = path.iter().map(|&p| pixel(a, p)).collect();
+    a.cursor(px[0].0, px[0].1);
+    a.press_with(px[0].0, px[0].1, false, false);
+    for &(x, y) in &px[1..] {
+        a.cursor(x, y);
+    }
+    let &(x, y) = px.last().unwrap();
+    a.release(x, y);
+}
+
+/// #95: what the stroke touches is added when the button goes up; no Undo step.
+#[test]
+fn sel_brush_selects_what_the_drag_touches() {
+    let mut a = three_lines();
+    let undos = |a: &App| a.history.authority.as_ref().map(|x| x.doc.undo_count());
+    let before = undos(&a);
+    a.scene.selected = vec![2];
+    typed(&mut a, "SelBrush\n");
+    assert_eq!(a.prompt(), "Drag over the objects to select ( Width=20 ):");
+    let px = [[1.0, 5.0, 0.0], [3.0, 5.0, 0.0], [5.5, 6.0, 0.0]].map(|p| pixel(&a, p));
+    a.press_with(px[0].0, px[0].1, false, false);
+    a.cursor(px[1].0, px[1].1);
+    a.cursor(px[2].0, px[2].1);
+    assert_eq!(a.scene.selected, vec![2], "nothing before the release");
+    a.release(px[2].0, px[2].1);
+    assert!(a.crv_tool.is_none(), "{}", last(&a));
+    assert_eq!(a.scene.selected, vec![0, 1, 2]);
+    assert_eq!(last(&a), "2 objects added to selection.");
+    assert_eq!(undos(&a), before);
+    // Moving on afterwards selects nothing more.
+    a.scene.selected.clear();
+    a.cursor(px[0].0, px[0].1);
+    a.release(px[0].0, px[0].1);
+    assert!(a.scene.selected.is_empty());
+}
+
+/// The stroke is the path of the mouse, not its chord, and no object snap bends it.
+#[test]
+fn sel_brush_follows_the_path_without_snapping() {
+    let mut a = top(vec![
+        Geometry::Point([0.0, 0.0, 0.0]),
+        Geometry::Point([10.0, 0.0, 0.0]),
+        Geometry::Point([5.0, 0.0, 0.0]),
+        Geometry::Point([5.0, 10.0, 0.0]),
+    ]);
+    typed(&mut a, "SelBrush\nWidth=4\n");
+    drag(
+        &mut a,
+        &[
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+        ],
+    );
+    assert_eq!(a.scene.selected, vec![0, 1, 3], "{}", last(&a));
+    // A press 6 pixels beside a point: object snaps would reach it, the brush does not.
+    a.scene.selected.clear();
+    typed(&mut a, "SelBrush\nWidth=4\n");
+    let (x, y) = pixel(&a, [5.0, 0.0, 0.0]);
+    a.osnap.set(narwhal_host_snaps::Mode::Point, true);
+    if !a.hud.flag("osnap") {
+        a.hud.toggle("osnap");
+    }
+    let snap = a.snapped(x + 6.0, y).unwrap().point;
+    assert!(snap[0] == 5.0 && snap[1] == 0.0, "the snap is on: {snap:?}");
+    a.press_with(x + 6.0, y, false, false);
+    a.release(x + 6.0, y);
+    assert!(a.crv_tool.is_none());
+    assert!(a.scene.selected.is_empty(), "{}", last(&a));
+}
+
+/// A click takes what lies under the brush; `Width` decides how far it reaches.
+#[test]
+fn sel_brush_width_is_in_pixels() {
+    let mut a = three_lines();
+    let click = |a: &mut App, width: &str, off: f64| {
+        a.scene.selected.clear();
+        typed(a, &format!("SelBrush\n{width}"));
+        let (x, y) = pixel(a, [5.0, 5.0, 0.0]);
+        a.press_with(x + off, y, false, false);
+        a.release(x + off, y);
+        assert!(a.crv_tool.is_none(), "{}", last(a));
+        a.scene.selected.clone()
+    };
+    assert_eq!(click(&mut a, "", 9.0), vec![1]);
+    assert!(click(&mut a, "", 11.0).is_empty());
+    assert_eq!(click(&mut a, "Width=30\n", 14.0), vec![1]);
+    assert!(click(&mut a, "Width=30\n", 16.0).is_empty());
+    // Asked for, then typed.
+    assert!(click(&mut a, "Width\n6\n", 4.0).is_empty());
+    assert_eq!(click(&mut a, "Width\n6\n", 2.0), vec![1]);
+    // Enter keeps the width.
+    assert_eq!(click(&mut a, "Width\n\n", 9.0), vec![1]);
+    // Refused by name; the old width stays and the command goes on.
+    for bad in ["0", "-5", "1001", "nan", "wide"] {
+        typed(&mut a, &format!("SelBrush\nWidth={bad}\n"));
+        assert!(last(&a).contains("from 1 to 1000 pixels"), "{}", last(&a));
+        assert!(a.prompt().contains("Width=20"), "{}", a.prompt());
+        a.curve_tool_escape();
+    }
+    typed(&mut a, "SelBrush\nWidth\n");
+    assert_eq!(a.prompt(), "Brush width in pixels:");
+    // Pressing the mouse instead of answering keeps the width and draws.
+    let (x, y) = pixel(&a, [5.0, 5.0, 0.0]);
+    a.press_with(x, y, false, false);
+    assert!(a.prompt().contains("Width=20"), "{}", a.prompt());
+}
+
+/// Esc in the middle of a stroke, and the window losing the mouse, select nothing.
+#[test]
+fn sel_brush_esc_and_lost_focus_change_nothing() {
+    let mut a = three_lines();
+    a.scene.selected = vec![2];
+    let (p, q) = (pixel(&a, [1.0, 5.0, 0.0]), pixel(&a, [6.0, 5.0, 0.0]));
+    typed(&mut a, "SelBrush\n");
+    a.press_with(p.0, p.1, false, false);
+    a.cursor(q.0, q.1);
+    a.curve_tool_escape();
+    a.release(q.0, q.1);
+    assert!(a.crv_tool.is_none());
+    assert_eq!(a.scene.selected, vec![2]);
+    typed(&mut a, "SelBrush\n");
+    a.press_with(p.0, p.1, false, false);
+    a.cursor(q.0, q.1);
+    a.focus_lost();
+    a.release(q.0, q.1);
+    assert_eq!(a.scene.selected, vec![2]);
+    assert!(a.crv_tool.is_some(), "the command goes on");
+    assert!(a.prompt().starts_with("Drag over"), "{}", a.prompt());
+    // The next stroke starts afresh: only the middle line.
+    drag(&mut a, &[[4.5, 5.0, 0.0], [5.5, 5.0, 0.0]]);
+    assert_eq!(a.scene.selected, vec![1, 2]);
+}
+
+/// Typed points are a stroke too; Enter ends it, and Enter at once selects nothing.
+#[test]
+fn sel_brush_takes_typed_points() {
+    let mut a = three_lines();
+    assert_eq!(picks(&mut a, "SelBrush\n1,5\n5,5\n"), vec![0, 1]);
+    assert_eq!(picks(&mut a, "SelBrush\n8,5\n"), vec![2]);
+    assert!(picks(&mut a, "SelBrush\n").is_empty());
+    // A drag after a typed point is a stroke of its own.
+    a.scene.selected.clear();
+    typed(&mut a, "SelBrush\n1,5\n");
+    drag(&mut a, &[[4.5, 5.0, 0.0], [5.5, 5.0, 0.0]]);
+    assert_eq!(a.scene.selected, vec![1]);
+}
+
+/// Locked and hidden objects are left out, and a group comes whole.
+#[test]
+fn sel_brush_leaves_locked_and_hidden_out() {
+    let mut a = three_lines();
+    typed(&mut a, "SelNone\n");
+    a.scene.selected = vec![0];
+    typed(&mut a, "Lock\n");
+    a.scene.selected = vec![1, 2];
+    typed(&mut a, "Group\n");
+    assert_eq!(picks(&mut a, "SelBrush\n1,5\n5,5\n"), vec![1, 2]);
+    typed(&mut a, "Ungroup\n");
+    a.scene.selected = vec![1];
+    typed(&mut a, "Hide\n");
+    let left = picks(&mut a, "SelBrush\n1,5\n9,5\n");
+    assert_eq!(left.len(), 1, "{left:?}: {}", last(&a));
+}
+
+/// The stroke belongs to the viewport it starts in, which becomes the active one; past
+/// its edge it runs along the edge.
+#[test]
+fn sel_brush_works_in_the_viewport_under_the_mouse() {
+    let mut a = crate::app::tests::four_views();
+    let front = a
+        .scene
+        .views
+        .iter()
+        .position(|v| v.name == "Front")
+        .unwrap();
+    assert_ne!(a.scene.active, front);
+    // One object in Front's stroke, one that only lies there in Top.
+    put(&mut a, line([1.0, 0.0, 2.0], [1.0, 0.0, 6.0]));
+    put(&mut a, line([1.0, 4.0, -6.0], [1.0, 6.0, -6.0]));
+    a.scene.selected.clear();
+    typed(&mut a, "SelBrush\nWidth=4\n");
+    let cam = a.scene.views[front].camera;
+    let at = |p: P3| crate::snap::project(&cam, p).unwrap();
+    let (p, q) = (at([0.0, 0.0, 4.0]), at([2.0, 0.0, 4.0]));
+    a.press_with(p.0, p.1, false, false);
+    a.cursor(q.0, q.1);
+    a.release(q.0, q.1);
+    assert_eq!(a.scene.active, front);
+    assert_eq!(a.scene.selected, vec![0], "{}", last(&a));
+    // Leaving through the side the other views are on: clamped to Front's edge.
+    typed(&mut a, "SelBrush\n");
+    a.press_with(p.0, p.1, false, false);
+    a.cursor(cam.x0 - 500.0, p.1);
+    a.cursor(cam.x0 + cam.width + 500.0, p.1);
+    a.cursor(p.0, cam.y0 - 500.0);
+    a.cursor(p.0, cam.y0 + cam.height + 500.0);
+    let cam = a.scene.views[front].camera;
+    for &q in &a.crv_tool.as_ref().unwrap().select_region.points {
+        let (x, y) = crate::snap::project(&cam, q).unwrap();
+        assert!(x >= cam.x0 - 1e-6 && x <= cam.x0 + cam.width + 1e-6, "{x}");
+        assert!(y >= cam.y0 - 1e-6 && y <= cam.y0 + cam.height + 1e-6, "{y}");
+    }
+    a.curve_tool_escape();
+}
+
+/// The brush is drawn at its real size round the mouse, and the stroke with its sides.
+#[test]
+fn sel_brush_shows_the_brush_and_the_stroke() {
+    let mut a = three_lines();
+    typed(&mut a, "SelBrush\nWidth=40\n");
+    let (x, y) = pixel(&a, [3.0, 5.0, 0.0]);
+    a.cursor(x, y);
+    let cam = a.scene.views[a.scene.active].camera;
+    let away = |p: &P3, x: f64, y: f64| {
+        let (px, py) = crate::snap::project(&cam, *p).unwrap();
+        (px - x).hypot(py - y)
+    };
+    let w = a.curve_tool_wires(None);
+    assert_eq!(w.len(), 1);
+    assert!(w[0].iter().all(|p| (away(p, x, y) - 20.0).abs() < 1e-6));
+    a.press_with(x, y, false, false);
+    a.cursor(x + 60.0, y);
+    let w = a.curve_tool_wires(None);
+    assert_eq!(w.len(), 4, "the brush, two sides, the path");
+    assert!(w[0]
+        .iter()
+        .all(|p| (away(p, x + 60.0, y) - 20.0).abs() < 1e-6));
+    assert!((away(&w[1][0], x, y) - 20.0).abs() < 1e-6);
+    assert!((away(&w[2][0], x, y) - 20.0).abs() < 1e-6);
+    assert!(away(&w[1][0], x, y - 20.0).min(away(&w[2][0], x, y - 20.0)) < 1e-6);
+    assert!(away(&w[3][1], x + 60.0, y) < 1e-6);
+}
+
+/// Both #95 commands: an enabled menu row, a toolbar button that runs, a help line.
+#[test]
+fn the_brush_and_viewport_selections_are_offered() {
+    use narwhal_host_chrome::content::MenuRow;
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    for (name, label) in [
+        ("SelBrush", "Select with Brush"),
+        (
+            "SelClippingPlaneInViewport",
+            "Select Clipping Planes in Viewport",
+        ),
+    ] {
+        let key = name.to_ascii_lowercase();
+        // Edit > Select, not only the submenus made from the toolbars.
+        let menus = a.hud.chrome.as_ref().unwrap().menus();
+        let edit = &menus.iter().find(|m| m.0 == "Edit").unwrap().1;
+        let select = edit.iter().find_map(|r| match r {
+            MenuRow::Submenu { label, rows, .. } if label == "Select" => Some(rows),
+            _ => None,
+        });
+        assert!(
+            select.unwrap().iter().any(|r| matches!(r,
+                MenuRow::Item { label: l, command: Some(c), enabled: true, .. }
+                    if l == label && *c == key)),
+            "{name}: menu"
+        );
+        assert!(a.toolbar_label(&key).is_some(), "{name}: toolbar");
+        assert!(crate::help_lines::help_line(name).is_some(), "{name}: help");
+        assert!(crate::app::HOST_RUN_COMMANDS.contains(&name), "{name}");
+    }
+    a.run_chrome_command("selbrush");
+    assert!(a.prompt().starts_with("Drag over"), "{}", a.prompt());
+}

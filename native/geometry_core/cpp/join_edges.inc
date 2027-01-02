@@ -417,6 +417,7 @@ extern "C" std::int32_t narwhal_occt_adapter_join_edges(
 // kind 6: one cylinder wall r=2 h=3 slit open by `gap` (one face, two naked straight edges).
 // kind 7: ONE planar shell of three faces on one surface object, two of them with a slit
 //         between them that opens from 0 to `gap`.
+// kind 8: the half cylinder wall of kind 5 whose surface is a cut-out of the whole cylinder.
 extern "C" std::int32_t narwhal_occt_adapter_join_edges_fixture(
     std::uint32_t kind, double gap, std::uint8_t* output, std::size_t capacity,
     std::size_t* required) noexcept {
@@ -467,6 +468,14 @@ extern "C" std::int32_t narwhal_occt_adapter_join_edges_fixture(
             new Geom_RectangularTrimmedSurface(wall, 0.0, pi, -3.0 - gap, -gap));
         b.Add(root, BRepBuilderAPI_MakeFace(spline, 1e-7).Face());
       }
+    } else if (kind == 8) {
+      // A file may keep a face's surface as a cut-out of the whole one.
+      const double pi = std::acos(-1.0);
+      const Handle(Geom_Surface) wall = new Geom_CylindricalSurface(gp_Ax3(gp::XOY()), 2.0);
+      const TopoDS_Face face = BRepBuilderAPI_MakeFace(wall, 0.0, pi, 0.0, 3.0, 1e-7).Face();
+      b.UpdateFace(face, new Geom_RectangularTrimmedSurface(wall, 0.0, pi, 0.0, 3.0),
+                   TopLoc_Location(), 1e-7);
+      b.Add(root, face);
     } else if (kind == 7) {
       const Handle(Geom_Surface) plane = new Geom_Plane(floor);
       const auto outline = [&](std::initializer_list<gp_Pnt> points) {

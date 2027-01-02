@@ -204,9 +204,9 @@ impl App {
         redraw()
     }
 
-    /// ShadeSelected (#1796): a Wireframe active pane draws the selected objects shaded
-    /// and the rest as wires, or all as wires again. Display only. OURS: a per-pane
-    /// toggle, not saved; in a shaded mode it is kept and shows once the pane is Wireframe.
+    /// ShadeSelected (#1796): the active pane draws only the selected objects shaded and
+    /// the rest as wires (reference help: in any shaded kind of display mode, and OURS
+    /// in Wireframe too), or back to normal. Display only. OURS: per pane, not saved.
     fn shade_selected(&mut self) -> Changed {
         let k = self.scene.active;
         let v = &mut self.scene.views[k];
@@ -780,6 +780,60 @@ mod flat_shade_tests {
         assert!(
             shaded > 0.9 && unselected.max(off) < 0.5,
             "colours: selected+on {shaded}, unselected+on {unselected}, selected+off {off}"
+        );
+    }
+
+    /// Reference help: in any shaded kind of mode only selected objects are shaded. In a
+    /// Shaded pane the unselected dome shows wires only; selected, or the mode off, it is
+    /// filled.
+    #[test]
+    fn shade_selected_in_a_shaded_pane_shades_only_the_selection() {
+        let Ok(dev) = Gpu::new(None, Gpu::instance()) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let mut a = app();
+        a.history.add(&mut a.scene.doc, dome()).unwrap();
+        a.scene.rebuild();
+        let k = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap();
+        a.scene.active = k;
+        typed(&mut a, "Zoom\n");
+        a.scene.views[k].mode = Mode::Shaded;
+        let colours = |a: &super::App| {
+            let (w, h, px) = a.scene.capture(&dev, k).unwrap();
+            let (w, h) = (w as usize, h as usize);
+            let at = |x: usize, y: usize| &px[4 * (y * w + x)..4 * (y * w + x) + 4];
+            let bg = at(2, 2).to_vec();
+            let (mut unlike, mut all) = (0usize, 0usize);
+            for y in h * 40 / 100..h * 60 / 100 {
+                for x in w * 42 / 100..w * 58 / 100 {
+                    let p = at(x, y);
+                    let far = (0..3).any(|i| (i32::from(p[i]) - i32::from(bg[i])).abs() > 24);
+                    unlike += usize::from(far);
+                    all += 1;
+                }
+            }
+            unlike as f64 / all as f64
+        };
+        typed(&mut a, "ShadeSelected\n");
+        a.scene.selected.clear();
+        a.scene.upload_dirty = true;
+        let unselected = colours(&a);
+        a.scene.selected = vec![0];
+        a.scene.upload_dirty = true;
+        let shaded = colours(&a);
+        typed(&mut a, "ShadeSelected\n");
+        a.scene.selected.clear();
+        a.scene.upload_dirty = true;
+        let off = colours(&a);
+        assert!(
+            shaded > 0.9 && off > 0.9 && unselected < 0.5,
+            "colours: unselected+on {unselected}, selected+on {shaded}, unselected+off {off}"
         );
     }
 }

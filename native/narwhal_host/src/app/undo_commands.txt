@@ -35,6 +35,7 @@ exact Cylinder;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Cone;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Torus;0,0,0;3;1
 exact Ellipsoid;0,0,0;3,0,0;0,2,0;0,0,1
+exact Ellipsoid;FromFoci;MarkFoci=Yes;-4,0,0;4,0,0;0,3,0;2
 exact TruncatedCone;0,0,0;2;3;1
 exact TruncatedCone;2Point;-2,0,0;2,0,0;3;1
 exact Torus;0,0,0;Diameter;6;2
@@ -144,6 +145,8 @@ edit -Layer;L2;+Point1;ChangeLayer;L2 >> OneLayerOn;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;SetLayerToObject
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> DupLayer;L2;L3
 edit CPlane;1,1,0
+edit CPlane;All=Yes;Elevation=2;
+edit CPlane;All=Yes;Rotate;0,0,0;0,0,1;30
 edit NamedCPlane;SaveAs;Base
 edit ImportAnnotationStyles;$DIR/styles.3dm
 edit LayerStateManager;Save;One
@@ -201,7 +204,7 @@ edit Balloon;0,0,0;2,1,0
 edit Dim;0,0,0;3,0,0;1,1,0
 edit DimAligned;0,0,0;3,1,0;1,2,0
 edit DimRotated;30;0,0,0;3,0,0;1,1,0
-edit DimOrdinate;1,1,0;2,3,0
+edit DimOrdinate;1,1,0;2,3,0;
 edit DimAngle;@-7,-9,0;@-5,-7,0;-6,-8,0
 edit DimRadius;@-5.5,-3,0;-4,-2,0
 edit DimDiameter;@-5.5,-3,0;-4,-2,0
@@ -218,6 +221,8 @@ view Zoom
 view Plan
 view +Curve1;PointsOn
 view PointsOff
+view +Curve1;EditPtOn
+view +Curve1;PtOffSelected
 view LinetypeDisplay
 view PrintDisplay State=On Thickness=2
 view SelAll
@@ -314,6 +319,7 @@ view ZoomWindow;-1,-1,0;1,1,0
 view SelCircular;0,0,0;1,0,0
 view SelFence;-1,0,0;1,0,0;
 view Lasso;-1,-1,0;1,-1,0;0,1,0;
+view SelBrush;-1,0,0;1,0,0;
 view SelVisible;-1,-1,0;1,1,0
 view SelColor;0,0,0
 view SelChain;@-7,-9,0
@@ -366,6 +372,15 @@ view EMapOff
 exact-view Box;0,0,0;10,10,0;2 >> +*;ThicknessAnalysis
 view ThicknessAnalysisOff
 edit CopyCPlaneToAll
+edit +Box1;MPlane;1,1,0;2,1,0;1,1,3
+edit +Box1;MPlane;1,1,0;2,1,0;1,1,3 >> MPlane Remove
+edit +Box1;MPlane; >> +Box1;Move;0,0,0;5,0,0
+exact +Box1;MPlane UseObjectPlane
+edit +Circle1;MPlane UseObjectPlane
+edit +Box1;MPlane;Automatic=No;;+Box1;Move;0,0,0;5,0,0 >> MPlane Automatic=Yes;
+edit +Box1;MPlane;Automatic=No;;+Box1;Move;0,0,0;5,0,0 >> MPlane Refresh
+edit +Box1;MPlane;1,1,0;2,1,0;1,1,3 >> MPlane Detach
+view MPlane Remove
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;
 view +Curve1;Domain
@@ -381,6 +396,7 @@ view HidePt
 view ShowPt
 view InvertPt
 view AddNextU
+view SelConnected
 view AddNextV
 view AddPrevU
 view AddPrevV
@@ -468,6 +484,7 @@ exact Line;0.5,9,0;2.5,14,0;+Sheet1;Split;#Line3; >> RefitTrim;@1.5,11.5,0
 edit ClippingPlane;0,0,0;4,4,0
 edit ClippingPlane;0,0,0;4,4,0 >> +*;DisableClippingPlane
 view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlane
+view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlaneInViewport
 edit PointLight;1,2,3
 edit DirectionalLight;0,0,10;0,0,0
 edit Spotlight;0,0,0;3;0,0,4
@@ -479,7 +496,7 @@ exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1
 edit +Point1 Point2 Point3;PointCloudContour;0,0,0;0,0,1;1
 edit +Point1 Point2 Point3;PointCloudSection;Output=Both;MaxDistanceToPlane=100;0,0,0;1,0,0;0,0,0;0,1,0;
-exact SplitFace;@0,-2,3;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> Untrim;@8,-6.5,0
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
 exact +Circle1;PlanarSrf >> UntrimBorder;@-5.5,-3,0
@@ -490,7 +507,7 @@ edit ModelBasePoint;1,2,3
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimHoles
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> MergeEdge;@6,-9,0;@8,-9,0
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> +*;MergeAllEdges
-exact SplitFace;@0,-2,3;0.5,-1.5,3 >> RemoveEdge;@0.5,-1.5,3
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3 >> RemoveEdge;@0.5,-1.5,3
 exact UnjoinEdge;@0.5,-3,3
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;4,-9,1;4,-4,1;4,-4,4;4,-9,4;C;+*;PlanarSrf >> ConnectSrf;@5,-7,0;@4,-7,1
 exact +Line1;Pipe;0.5;0.5; >> +*;ExtractPipedCurve
@@ -577,6 +594,8 @@ edit Line;1,11,0;2,11,0 >> +*;ExtendCrvOnSrf;Sheet1
 view +MeshBox1;PolygonCount
 view TiltView;Angle;10
 view ZoomTarget;3,-2,1;4,-1,1
+view AddGuide;0,0,0;1,2,0;
+view AddGuide;0,0,0;1,2,0; >> RemoveGuide;All
 exact Circle;0.5,-1.5,5;0.5 >> +Circle2;Boss;@0,-2,3
 edit Point;1,1,0.5 >> +*;ApplyMeshUVN;@1.5,11.5,0
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-7,0;8,-7,0 >> +Line3;OffsetCrvOnSrf;@8,-5,0;1
@@ -589,6 +608,9 @@ edit MeshTorus;0,0,0;3;1
 edit MeshEllipsoid;0,0,0;3,0,0;0,2,0;0,0,1;8;8
 edit MeshTruncatedCone;0,0,0;2;0,0,3;1;4;8
 edit +Rectangle1;MeshPolyline
+edit +Rectangle1 Point1;MeshPatch;
+exact Box;50,0,0;51,1,0;1 >> MoveUntrimmedFace;#*;50.5,0.5,1;0,0,0;0,0,1
+exact Box;50,0,0;51,1,0;1 >> MoveUntrimmedEdge;#*;50.5,0,1;0,0,0;0,0.5,0
 edit +Point1 Point2 Point3;MeshFromPoints
 edit +Point1 Point2 Point3;PointCloud
 edit +Point1 Point2 Point3;PointCloud >> +PointCloud1;ExtractPt
@@ -603,7 +625,7 @@ edit 3DFace;0,0,0;2,0,0;2,2,0;0,2,0;
 edit +Circle1;Convert;
 exact-view CutVolume;@3,0,2;@-0.5,-2.5,3
 edit ExtendDynamic;#Line1;2
-exact SplitFace;@0,-2,3;0.5,-1.5,3 >> MergeCoplanarFace;@-0.8,-2.8,3;@1.8,-0.2,3
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3 >> MergeCoplanarFace;@-0.8,-2.8,3;@1.8,-0.2,3
 edit Line;-9,-9,0;-5,-6,0 >> +Line1 Line2 Line3;MeshFromLines
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MirrorHole;0,-2,3;;0.5,0,3;0.5,1,3
 view PerspectiveAngle 20
@@ -618,7 +640,8 @@ exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3
 view SetActiveViewport Top
 view NextViewport
 view SetMaximizedViewport Right
-exact SplitFace;@0,-2,3;0.5,-1.5,3
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3
+exact SplitFace;@0,-2,3;-5,-1.5,3;5,-1.5,3;
 view 4View >> SwapView;Top
 view OneView;
 edit +MeshBox1;ExtractMeshEdges

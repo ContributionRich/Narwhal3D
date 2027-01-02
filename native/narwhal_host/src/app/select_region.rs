@@ -1,6 +1,6 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
-//! SelRectangular, SelCircular, SelFence and Lasso (#1729-#1732): select by a region
-//! drawn in the active viewport (`narwhal_host_select::Region`).
+//! SelRectangular, SelCircular, SelFence and Lasso (#1729-#1732), SelBrush (#95): select
+//! by a region drawn in the active viewport (`narwhal_host_select::Region`).
 //!
 //! The region is tested against the same projected display the drag window tests, so a
 //! command gives what the mouse gesture gives. `SelectionMode=Window` takes what lies
@@ -8,6 +8,10 @@
 //!
 //! OURS: what is found is added to the selection, as SelWindow does, and a group comes
 //! whole; the wording; a typed circle radius is in model units at the centre's depth.
+//!
+//! SelBrush follows the pressed mouse without object snaps and selects at the release.
+//! OURS: its `Width` is in pixels; things behind others count, as for Lasso; a stroke
+//! that leaves its viewport runs along the edge; points can also be typed.
 use super::*;
 use narwhal_host_select as hs;
 
@@ -30,12 +34,57 @@ pub(super) struct Session {
     /// "whether the objects or sub-objects occluded (not visible) behind others can be
     /// selected"). OURS: Yes first, as the drag window selects.
     not_through: bool,
+    /// SelBrush.
+    brush: Brush,
+}
+
+/// OURS: the brush's width in pixels at first, and the widths it takes.
+const BRUSH_WIDTH: f64 = 20.0;
+const BRUSH_WIDTHS: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
+
+#[derive(Clone, Debug)]
+struct Brush {
+    width: f64,
+    /// The next typed answer is the width.
+    asking: bool,
+    /// The mouse is down and draws the stroke in this viewport; the last pixel it put
+    /// into the stroke.
+    stroke: Option<(usize, [f64; 2])>,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Brush {
+            width: BRUSH_WIDTH,
+            asking: false,
+            stroke: None,
+        }
+    }
+}
+
+/// The point drawn at window pixel `(x, y)` on the plane through the view's target.
+fn at_pixel(cam: &crate::camera::Camera, [x, y]: [f64; 2]) -> Option<P3> {
+    let (o, d) = cam.ray(x, y);
+    let n = cam.forward();
+    let along: f64 = (0..3).map(|i| d[i] * n[i]).sum();
+    if !along.is_finite() || along.abs() < 1e-12 {
+        return None;
+    }
+    let t: f64 = (0..3).map(|i| (cam.target[i] - o[i]) * n[i]).sum::<f64>() / along;
+    Some([0, 1, 2].map(|i| o[i] + d[i] * t))
 }
 
 impl Session {
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         if kind == Kind::ZoomWindow {
             return Vec::new();
+        }
+        if kind == Kind::SelBrush {
+            return if self.brush.asking {
+                Vec::new()
+            } else {
+                vec![format!("Width={}", self.brush.width)]
+            };
         }
         if kind == Kind::SelFence {
             // MEASURED (selection_commands.htm#SelFence): Curve.
@@ -68,6 +117,9 @@ impl Session {
             (Kind::SelFence, 0) if self.curve => "Select a curve as the fence:",
             (Kind::SelFence, 0) => "First fence point:",
             (Kind::SelFence, _) => "Next fence point. Press Enter when done:",
+            (Kind::SelBrush, _) if self.brush.asking => "Brush width in pixels:",
+            (Kind::SelBrush, 0) => "Drag over the objects to select:",
+            (Kind::SelBrush, _) => "Next brush point. Press Enter when done:",
             (_, 0) => "First lasso point:",
             _ => "Next lasso point. Press Enter when done:",
         }
@@ -97,9 +149,19 @@ impl App {
     pub(super) fn select_region_input(&mut self, text: &str) -> Changed {
         let (kind, s) = self.region_session();
         let n = s.points.len();
+        if kind == Kind::SelBrush && s.brush.asking {
+            if text.is_empty() {
+                s.brush.asking = false;
+                self.sync();
+                return quiet();
+            }
+            return self.sel_brush_width(text);
+        }
         if text.is_empty() {
             return match kind {
-                Kind::SelFence | Kind::Lasso if n > 0 => self.select_region_run(None),
+                Kind::SelFence | Kind::Lasso | Kind::SelBrush if n > 0 => {
+                    self.select_region_run(None)
+                }
                 _ => self.curve_tool_cancel(),
             };
         }
@@ -145,6 +207,14 @@ impl App {
                     return self.curve_tool_say(m, false);
                 }
             }
+            self.sync();
+            return quiet();
+        }
+        if kind == Kind::SelBrush {
+            if let Some(v) = value {
+                return self.sel_brush_width(&v);
+            }
+            s.brush.asking = true;
             self.sync();
             return quiet();
         }
@@ -237,6 +307,10 @@ impl App {
                 }
                 scene.region(&view, &hs::Region::Fence(px.clone()), false)
             }
+            Kind::SelBrush => {
+                let r = self.region_session().1.brush.width / 2.0;
+                scene.region(&view, &hs::Region::Brush(px.clone(), r), false)
+            }
             _ => {
                 if px.len() < 3 {
                     return self.curve_tool_end(
@@ -315,6 +389,128 @@ impl App {
             upload: true,
             ..Default::default()
         }
+    }
+}
+
+impl App {
+    /// SelBrush `Width`.
+    fn sel_brush_width(&mut self, text: &str) -> Changed {
+        match text.trim().parse::<f64>() {
+            Ok(w) if BRUSH_WIDTHS.contains(&w) => {
+                let (_, s) = self.region_session();
+                s.brush.width = w;
+                s.brush.asking = false;
+                self.sync();
+                quiet()
+            }
+            _ => {
+                let (lo, hi) = (BRUSH_WIDTHS.start(), BRUSH_WIDTHS.end());
+                let m = format!("SelBrush: Width must be from {lo} to {hi} pixels");
+                self.curve_tool_say(m, false)
+            }
+        }
+    }
+
+    /// The mouse went down in a viewport: a new stroke begins there.
+    pub(super) fn sel_brush_press(&mut self, x: f64, y: f64) -> Changed {
+        let Some(pane) = self.scene.view_at(x, y) else {
+            return Changed::default();
+        };
+        let at = at_pixel(&self.scene.views[pane].camera, [x, y]);
+        let (_, s) = self.region_session();
+        s.points = at.into_iter().collect();
+        s.brush.asking = false;
+        s.brush.stroke = Some((pane, [x, y]));
+        quiet()
+    }
+
+    /// The mouse moved with the button down: the stroke follows, in steps of an eighth of
+    /// the brush (`last`: the release, which always counts).
+    pub(crate) fn sel_brush_move(&mut self, x: f64, y: f64, last: bool) {
+        let Some(s) = self.crv_tool.as_ref().map(|r| &r.select_region) else {
+            return;
+        };
+        let Some((pane, [px, py])) = s.brush.stroke else {
+            return;
+        };
+        let cam = self.scene.views[pane].camera;
+        let q = [
+            x.clamp(cam.x0, cam.x0 + cam.width),
+            y.clamp(cam.y0, cam.y0 + cam.height),
+        ];
+        let moved = (q[0] - px).hypot(q[1] - py);
+        if moved == 0.0 || (!last && moved < s.brush.width / 8.0) {
+            return;
+        }
+        if let Some(p) = at_pixel(&cam, q) {
+            let (_, s) = self.region_session();
+            s.points.push(p);
+            s.brush.stroke = Some((pane, q));
+        }
+    }
+
+    /// The button went up: what the stroke touches is selected. None: no stroke.
+    pub(crate) fn sel_brush_release(&mut self, x: f64, y: f64) -> Option<Changed> {
+        self.crv_tool.as_ref()?.select_region.brush.stroke?;
+        self.sel_brush_move(x, y, true);
+        let (_, s) = self.region_session();
+        s.brush.stroke = None;
+        let c = self.select_region_run(None);
+        self.sync();
+        Some(c)
+    }
+
+    /// The pointer is no longer ours: the stroke is dropped, the command goes on.
+    pub(crate) fn sel_brush_drop(&mut self) {
+        if let Some(r) = self.crv_tool.as_mut() {
+            if r.select_region.brush.stroke.take().is_some() {
+                r.select_region.points.clear();
+            }
+        }
+    }
+
+    /// The brush at the mouse, and the stroke so far with its two sides.
+    pub(super) fn sel_brush_wires(&self) -> Vec<Vec<P3>> {
+        let Some(r) = self.crv_tool.as_ref() else {
+            return Vec::new();
+        };
+        let s = &r.select_region;
+        let half = s.brush.width / 2.0;
+        let pane = s.brush.stroke.map(|(k, _)| k);
+        let here = self.cursor.and_then(|(x, y)| {
+            let k = pane.or_else(|| self.scene.view_at(x, y))?;
+            Some((k, [x, y]))
+        });
+        let k = here.map_or(self.scene.active, |(k, _)| k);
+        let cam = &self.scene.views[k].camera;
+        let world = |px: Vec<[f64; 2]>| -> Vec<P3> {
+            px.into_iter().filter_map(|p| at_pixel(cam, p)).collect()
+        };
+        let mut wires = Vec::new();
+        if let Some((_, [x, y])) = here {
+            let ring = (0..=32).map(|i| {
+                let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
+                [x + half * cos, y + half * sin]
+            });
+            wires.push(world(ring.collect()));
+        }
+        let px: Vec<[f64; 2]> = s
+            .points
+            .iter()
+            .filter_map(|&p| crate::snap::project(cam, p).map(|(x, y)| [x, y]))
+            .collect();
+        for side in [-half, half] {
+            let edge = px.windows(2).flat_map(|w| {
+                let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let l = d[0].hypot(d[1]).max(1e-12);
+                let n = [-d[1] / l * side, d[0] / l * side];
+                [w[0], w[1]].map(|p| [p[0] + n[0], p[1] + n[1]])
+            });
+            wires.push(world(edge.collect()));
+        }
+        wires.push(s.points.clone());
+        wires.retain(|w| w.len() > 1);
+        wires
     }
 }
 

@@ -198,10 +198,14 @@ impl App {
                 Ok(_) => {
                     let n = self.sel_points.len();
                     let s = if n == 1 { "" } else { "s" };
-                    self.hud.cmd.message(format!("Moved {n} control point{s}"));
+                    let what = self.picked_point_word();
+                    self.hud.cmd.message(format!("Moved {n} {what}{s}"));
                     changed.upload = true;
                 }
-                Err(e) => self.hud.cmd.message(format!("Drag control point: {e}")),
+                Err(e) => {
+                    let what = self.picked_point_word();
+                    self.hud.cmd.message(format!("Drag {what}: {e}"))
+                }
             }
         }
         self.sync();
@@ -213,7 +217,8 @@ impl App {
         if self.grip_drag.take().is_none() {
             return false;
         }
-        self.hud.cmd.message("Drag control point cancelled");
+        let what = self.picked_point_word();
+        self.hud.cmd.message(format!("Drag {what} cancelled"));
         true
     }
 
@@ -258,8 +263,10 @@ impl App {
             let Some(shares) = shares(&o.id) else {
                 continue;
             };
-            let mut c = c.clone();
-            super::soft_transform::move_cvs(&mut c.cvs, shares, &m);
+            let Ok(cvs) = self.curve_moved(&o.id, c, shares, &m) else {
+                continue;
+            };
+            let c = crate::document::NurbsCurve { cvs, ..c.clone() };
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
         // A one-face surface: its moved surface's boundary and mid isocurves (OURS:
@@ -527,26 +534,33 @@ impl App {
     /// Starts AddNextU, AddNextV, AddPrevU or AddPrevV by name; `None` for any other word.
     pub(super) fn add_next_points_command(&mut self, word: &str) -> Option<Changed> {
         let word = word.trim_start_matches(['_', '-']);
-        let (name, dir, step) = [
-            ("AddNextU", 0, 1),
-            ("AddNextV", 1, 1),
-            ("AddPrevU", 0, -1),
-            ("AddPrevV", 1, -1),
+        // SelConnected (reference help: "selects adjacent control points"): the u and v
+        // neighbours on both sides. OURS: a mesh's and a solid's vertex grips have no u/v
+        // grid, so nothing is added for them (the message counts what was added).
+        const ALL: [(usize, isize); 4] = [(0, 1), (0, -1), (1, 1), (1, -1)];
+        let (name, steps): (&str, &[(usize, isize)]) = [
+            ("AddNextU", &[(0, 1)][..]),
+            ("AddNextV", &[(1, 1)][..]),
+            ("AddPrevU", &[(0, -1)][..]),
+            ("AddPrevV", &[(1, -1)][..]),
+            ("SelConnected", &ALL[..]),
         ]
         .into_iter()
-        .find(|(n, ..)| n.eq_ignore_ascii_case(word))?;
+        .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
         let line = if self.sel_points.is_empty() {
             format!("{name}: no control points are selected; select control points first")
         } else {
             let mut added = 0usize;
             for (id, k) in self.sel_points.clone() {
-                let Some(q) = self.point_neighbour(&id, k, dir, step) else {
-                    continue;
-                };
-                if !self.point_hidden(&id, q) && !self.sel_points.contains(&(id, q)) {
-                    self.sel_points.push((id, q));
-                    added += 1;
+                for &(dir, step) in steps {
+                    let Some(q) = self.point_neighbour(&id, k, dir, step) else {
+                        continue;
+                    };
+                    if !self.point_hidden(&id, q) && !self.sel_points.contains(&(id, q)) {
+                        self.sel_points.push((id, q));
+                        added += 1;
+                    }
                 }
             }
             let plural = if added == 1 { "" } else { "s" };
@@ -1332,7 +1346,7 @@ mod tests {
 
     #[test]
     fn points_label_names_the_control_points() {
-        let l = |s: &str, n| super::super::points_label(s.to_string(), n);
+        let l = |s: &str, n| super::super::points_label(s.to_string(), n, "control point");
         assert_eq!(
             l("Gumball: moved 2 along z", 1),
             "Gumball: moved 1 control point 2 along z"
@@ -1516,6 +1530,49 @@ mod tests {
         assert_eq!(undo_depth(&a), undo_before, "display state only");
     }
 
+    /// Reference help: SelConnected selects the adjacent control points -- on a curve the
+    /// two beside the picked one (one at an open end), skipping hidden ones; no Undo.
+    #[test]
+    fn selconnected_adds_the_adjacent_points() {
+        let (mut a, id) = six_point_curve();
+        let undo_before = undo_depth(&a);
+        a.sel_points = vec![(id, 2)];
+        typed(&mut a, "SelConnected\n");
+        assert_eq!(a.sel_points, vec![(id, 2), (id, 3), (id, 1)]);
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("2 control points added"));
+        a.sel_points = vec![(id, 0)];
+        typed(&mut a, "SelConnected\n");
+        assert_eq!(a.sel_points, vec![(id, 0), (id, 1)], "an open end");
+        a.sel_points = vec![(id, 4)];
+        typed(&mut a, "HidePt\n");
+        a.sel_points = vec![(id, 5)];
+        typed(&mut a, "SelConnected\n");
+        assert_eq!(a.sel_points, vec![(id, 5)], "a hidden point is not added");
+        assert_eq!(undo_depth(&a), undo_before);
+    }
+
+    /// SelConnected on a surface: a corner's u and v neighbours, not the diagonal one.
+    #[test]
+    fn selconnected_on_a_surface_adds_the_grid_neighbours() {
+        let mut a = top_surface();
+        let k = a.scene.doc.objects.len() - 1;
+        let id = a.scene.doc.objects[k].id;
+        let [nu, nv] = a.point_grid(&id).expect("a surface grid");
+        assert!(nu >= 2 && nv >= 2, "{nu}x{nv}");
+        a.scene.selected = vec![k as u32];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        a.sel_points = vec![(id, 0)];
+        typed(&mut a, "SelConnected\n");
+        assert_eq!(a.sel_points, vec![(id, 0), (id, nv), (id, 1)]);
+    }
+
     /// #1895-#1898 on a surface: u steps the row index, v the column (u-major grid).
     #[test]
     fn addnext_addprev_step_a_surface_grid() {
@@ -1577,6 +1634,7 @@ mod tests {
             "AddNextV",
             "AddPrevU",
             "AddPrevV",
+            "SelConnected",
         ] {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
             assert!(

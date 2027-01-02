@@ -126,24 +126,29 @@ fn a_pane_that_changes_projection_gains_or_loses_its_gizmo() {
     a.scene.views[0].camera.parallel = false;
     a.sync();
     assert_eq!(shown(&a), [0, PERSP]);
-    // The perspective pane becomes parallel: it loses its own.
+    // The Perspective pane in its ORTHO look keeps its own (the PERSP/ORTHO toggle:
+    // orbit and gizmo stay in the parallel look).
     a.scene.views[PERSP].camera.parallel = true;
     a.sync();
-    assert_eq!(shown(&a), [0]);
+    assert_eq!(shown(&a), [0, PERSP]);
+    // Top becomes parallel again: it loses its own.
+    a.scene.views[0].camera.parallel = true;
+    a.sync();
+    assert_eq!(shown(&a), [PERSP]);
     // A click where its gizmo was is an ordinary viewport click now.
     let (x, y) = (
-        a.scene.views[PERSP].camera.x0 + a.scene.views[PERSP].camera.width - 50.0,
-        a.scene.views[PERSP].camera.y0 + 60.0,
+        a.scene.views[0].camera.x0 + a.scene.views[0].camera.width - 50.0,
+        a.scene.views[0].camera.y0 + 60.0,
     );
-    let before = a.scene.views[PERSP].camera;
+    let before = a.scene.views[0].camera;
     click(&mut a, (x, y));
-    assert_eq!(a.scene.views[PERSP].camera.rotation, before.rotation);
-    // A typed SetView Perspective brings it back.
+    assert_eq!(a.scene.views[0].camera.rotation, before.rotation);
+    // A typed SetView Perspective brings the perspective look back.
     a.scene.active = PERSP;
     a.type_text("SetView World Perspective\n");
     encode(&mut a);
     assert!(!a.scene.views[PERSP].camera.parallel);
-    assert_eq!(shown(&a), [0, PERSP]);
+    assert_eq!(shown(&a), [PERSP]);
 }
 
 #[test]

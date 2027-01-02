@@ -75,6 +75,10 @@ mod paraboloid;
 mod planar_bool;
 mod sel_cp_region;
 mod sel_uv;
+// EditPtOn and PtOffSelected (#91).
+mod edit_points;
+#[cfg(test)]
+mod edit_points_tests;
 mod soft_transform;
 mod sweep_chain;
 mod sweep_ends;
@@ -108,7 +112,12 @@ mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
 mod fixed_length;
+#[cfg(test)]
+mod guides_tests;
 mod place_hole;
+// MeshPatch (#1903), MoveUntrimmedFace (#1872), MoveUntrimmedEdge (#1871): `step_cmds`.
+mod mesh_patch;
+mod move_untrimmed;
 mod show_knots;
 mod split_refit;
 mod splop;
@@ -139,6 +148,7 @@ mod interaction_kernel_tests;
 mod intersect;
 mod intersect_self;
 mod join_edge;
+mod join_meshes;
 mod keymap;
 #[cfg(test)]
 mod keymap_tests;
@@ -483,6 +493,8 @@ pub struct App {
     curv_graph: curv_graph::CurvGraph,
     /// ShowKnots' persistent knot markers (#1850).
     show_knots: show_knots::ShowKnots,
+    /// AddGuide's construction guides (#91).
+    guides: curves1::guides::Guides,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -621,6 +633,8 @@ pub struct App {
     /// SolidPtOn: the solids in `points_on` whose grips are their vertices, and their
     /// grips cached by the source's fingerprint (`poly_edits`).
     solid_points: Vec<[u8; 16]>,
+    /// EditPtOn: the curves in `points_on` whose points are their edit points.
+    edit_points: Vec<[u8; 16]>,
     solid_grip_cache: std::sync::Mutex<Vec<([u8; 16], u64, poly_edits::SolidGrips)>>,
     /// FoldFace: the last angle (degrees).
     fold_angle: f64,
@@ -661,6 +675,10 @@ pub struct App {
     gum_last_click: Option<(std::time::Instant, (u32, i32))>,
     /// A running SelWindow / SelCrossing / SelVisible: its first corner once given.
     sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
+    /// The pixel of the clicked first corner of a SelWindow / SelCrossing / SelVisible
+    /// rectangle: the rubber band is drawn from it, and a release away from it is the
+    /// opposite corner (reference help: drag a selection rectangle).
+    sel_rect_anchor: Option<[f64; 2]>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
     /// The object ids present when `note_created` last looked (SelLast: whatever
@@ -751,10 +769,6 @@ pub struct App {
     view_menu: Option<usize>,
     /// The title menu shows a submenu ("Pan, Zoom, and Rotate" or "Set View").
     view_menu_sub: Option<viewmenu::Sub>,
-    /// The pane whose little top-right menu is open (OURS #1617; it uses the
-    /// choose popup), and its rows in order.
-    pane_menu: Option<usize>,
-    pane_menu_rows: Vec<pane_controls::Row>,
     /// The open choose popup is the "+" tab's Add Viewport menu.
     tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
@@ -1509,6 +1523,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ZoomNaked",
     "ZoomNonManifold",
     "CopyCPlaneToAll",
+    "MPlane",
     "DraftAngleAnalysis",
     "DraftAngleAnalysisOff",
     // EMap / EMapOff (#1820): `shape_cmds`, `emap`.
@@ -1611,6 +1626,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ClippingPlane",
     "DisableClippingPlane",
     "SelClippingPlane",
+    "SelClippingPlaneInViewport",
     "SelLight",
     "PointLight",
     "DirectionalLight",
@@ -1622,6 +1638,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Explode",
     "PointsOn",
     "PointsOff",
+    "EditPtOn",
+    "PtOffSelected",
     "HidePt",
     "ShowPt",
     "InvertPt",
@@ -1635,6 +1653,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AddNextV",
     "AddPrevU",
     "AddPrevV",
+    "SelConnected",
     // SelDim, SelDot, SelHatch (#1733-#1735): `selcmds`.
     "SelDim",
     "SelDot",
@@ -1657,6 +1676,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelCircular",
     "SelFence",
     "Lasso",
+    "SelBrush",
     // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "DrapePt",
     "Drape",
@@ -1709,8 +1729,15 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "LayerBook",
     // ZoomTarget (#1822, `curves1::zoom_target`).
     "ZoomTarget",
+    // AddGuide, RemoveGuide (#91): `curves1`, `guides`.
+    "AddGuide",
+    "RemoveGuide",
     "ShowEnds",
     "MeshPolyline",
+    // MeshPatch (#1903), MoveUntrimmedFace (#1872), MoveUntrimmedEdge (#1871): `step_cmds`.
+    "MeshPatch",
+    "MoveUntrimmedFace",
+    "MoveUntrimmedEdge",
     "PlanarMesh",
     "DivideAlongCreases",
     "MeshOutline",
@@ -2109,6 +2136,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "addnextv",
     "addprevu",
     "addprevv",
+    "selconnected",
     "seldim",
     "seldot",
     "selhatch",
@@ -2126,6 +2154,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selcircular",
     "selfence",
     "lasso",
+    "selbrush",
     "zoomwindow",
     // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "drapept",
@@ -2247,6 +2276,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "zoomnaked",
     "zoomnonmanifold",
     "copycplanetoall",
+    "mplane",
     "draftangleanalysis",
     "draftangleanalysisoff",
     "emap",
@@ -2260,6 +2290,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
+    // AddGuide, RemoveGuide (#91): `guides`.
+    "addguide",
+    "removeguide",
     "matchannotation",
     "fitcrv",
     // RebuildCrvNonUniform (#1633): `rebuild_nonuniform`.
@@ -2394,6 +2427,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "zoomtarget",
     "showends",
     "meshpolyline",
+    "meshpatch",
+    "moveuntrimmedface",
+    "moveuntrimmededge",
     // MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509).
     "meshfromlines",
     "revcloud",
@@ -2489,6 +2525,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selectionfilter",
     "shade",
     "pointsoff",
+    "editpton",
+    "ptoffselected",
     "pointson",
     "project",
     "radius",
@@ -2630,6 +2668,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "clippingplane",
     "disableclippingplane",
     "selclippingplane",
+    "selclippingplaneinviewport",
     "sellight",
     "pointlight",
     "directionallight",
@@ -3151,6 +3190,7 @@ impl App {
             noecho: Default::default(),
             curv_graph: Default::default(),
             show_knots: Default::default(),
+            guides: Default::default(),
             selc: None,
             setc: None,
             ortho_angle: 90.0,
@@ -3217,8 +3257,6 @@ impl App {
             choosing: None,
             view_menu: None,
             view_menu_sub: None,
-            pane_menu: None,
-            pane_menu_rows: Vec::new(),
             tab_add_menu: false,
             last_title: None,
             nav_refused: None,
@@ -3230,6 +3268,7 @@ impl App {
             view_hist: Default::default(),
             points_on: Vec::new(),
             solid_points: Vec::new(),
+            edit_points: Vec::new(),
             solid_grip_cache: Default::default(),
             // OURS: FoldFace's first angle.
             fold_angle: 10.0,
@@ -3244,6 +3283,7 @@ impl App {
             gum_follow: None,
             gum_last_click: None,
             sel_rect_cmd: None,
+            sel_rect_anchor: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
             sel_type_filter: None,
@@ -4815,6 +4855,9 @@ impl App {
         if let Some(b) = self.ref_base() {
             return Some(b);
         }
+        if let Some(p) = self.guide_base() {
+            return Some(p);
+        }
         self.runner.preview_points().last().copied()
     }
 
@@ -4858,7 +4901,11 @@ impl App {
         #[cfg(test)]
         self.snap_searches.set(self.snap_searches.get() + 1);
         let mut planar_camera = *self.view_camera(x, y)?;
-        let from = self.runner.active_name().and(self.from());
+        let from = match self.guide_base() {
+            Some(_) => self.from(),
+            None => self.runner.active_name().and(self.from()),
+        };
+        self.snap_cache.borrow_mut().set_guides(&self.guides.lines);
         if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
             let [origin, _, _, normal] = planar_camera.cplane;
             let height: f64 = (0..3).map(|i| (base[i] - origin[i]) * normal[i]).sum();
@@ -5179,6 +5226,7 @@ impl App {
         self.draft_angle_refresh();
         self.curv_graph_refresh();
         self.show_knots_refresh();
+        self.guides_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
             (None, Some(_)) => self.popup_still = None,
@@ -5316,6 +5364,12 @@ impl App {
             .visible_views()
             .into_iter()
             .map(|k| &self.scene.views[k].camera)
+            .collect();
+        marks.perspective_pane = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| self.scene.views[k].is_perspective_pane())
             .collect();
         // A projected mark belongs to a view only inside that view's rect.
         let inside = |cam: &crate::camera::Camera, s: (f64, f64)| cam.contains(s.0, s.1);
@@ -5477,7 +5531,7 @@ impl App {
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
             // The title follows the camera (see `Camera::label`).
             let v = &self.scene.views[k];
-            slot.1 = v.camera.label().to_string();
+            slot.1 = v.label().to_string();
             // WalkAbout (#1889): MEASURED (help) the title changes to "WalkAbout".
             if self.walking(k) {
                 slot.1 = walkabout::NAME.to_string();
@@ -5706,12 +5760,15 @@ impl App {
                 }
             }
         }
+        self.guide_marks(&mut marks, &cams, snapped.map(|s| s.point));
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);
         // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
         marks.popup_row = self.popup_key_row();
         self.hud.marks = marks;
+        // The gizmos sit under each pane's button row, placed from these marks.
+        self.sync_view_gizmos();
         // MEASURED `ui._draw_transform_ghost` (parity transform/*_mouse): a command
         // transform ghosts only the selection's WIRES; no shaded copy is drawn.
     }
@@ -6218,7 +6275,20 @@ impl App {
                     "pyramid" => "Pyramid",
                     _ => "TruncatedPyramid",
                 };
-                label(made, h, doc, shown)
+                let Some(foci) = r.foci else {
+                    return label(made, h, doc, shown);
+                };
+                // MarkFoci: the ellipsoid and its two points, one Undo step.
+                let mut attrs = h.named(shown, [None]);
+                let name = attrs[0].name.clone().unwrap_or_default();
+                // Foci in the same place are one point.
+                let foci = &foci[..if foci[0] == foci[1] { 1 } else { 2 }];
+                attrs.extend(h.named("Point", foci.iter().map(|_| None)));
+                h.set_new_attrs(attrs, Vec::new());
+                let points = foci.iter().map(|f| Geometry::Point(*f));
+                let all = std::iter::once(made).chain(points);
+                h.add_all(doc, all.collect(), crate::edit::DEFAULT_COLOR)?;
+                Ok((name, true))
             }
             Effect::Cylinder(c, r, height, [x, y]) => {
                 if !cfg!(feature = "exact") {
@@ -7038,6 +7108,9 @@ impl App {
         if let Some(c) = self.solid_pt_command(word) {
             return c;
         }
+        if let Some(c) = self.edit_points_command(word) {
+            return c;
+        }
         if let Some(c) = self.hidden_points_command(word) {
             return c;
         }
@@ -7820,6 +7893,7 @@ impl App {
                 .cmd
                 .message("First corner of the selection rectangle:".to_string());
             self.sel_rect_cmd = Some((what, None));
+            self.sel_rect_anchor = None;
             return Some(redraw);
         }
         let command = if is("SelLast") {
@@ -8111,6 +8185,40 @@ impl App {
             upload: true,
             ..Default::default()
         }
+    }
+
+    /// The rubber band of a SelWindow / SelCrossing / SelVisible rectangle from its
+    /// clicked first corner to the pointer, ordered so the overlay colours it as the
+    /// command's mode (left to right: Window; right to left: Crossing).
+    fn sel_rect_band(&self, x: f64, y: f64) -> Option<[f64; 4]> {
+        let (what, Some(_)) = self.sel_rect_cmd? else {
+            return None;
+        };
+        let [ax, ay] = self.sel_rect_anchor?;
+        let (lo, hi) = (ax.min(x), ax.max(x));
+        Some(if what == RectSelect::Window {
+            [lo, ay, hi, y]
+        } else {
+            [hi, ay, lo, y]
+        })
+    }
+
+    /// A press-drag-release: the release away from the pressed first corner is the
+    /// opposite corner.
+    fn sel_rect_drag_release(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let [ax, ay] = self.sel_rect_anchor?;
+        if !matches!(self.sel_rect_cmd, Some((_, Some(_)))) {
+            return None;
+        }
+        if (x - ax).hypot(y - ay) <= 3.0 {
+            // A click: the opposite corner is the next click.
+            return None;
+        }
+        let cam = self.scene.views[self.scene.active].camera;
+        let p = snap::plane_point(&cam, x, y)?;
+        self.sel_rect_anchor = None;
+        self.hud.sel_rect = None;
+        Some(self.sel_rect_point(p))
     }
 
     fn select_command(&mut self, line: &str) -> Option<Changed> {
@@ -9301,6 +9409,7 @@ impl App {
         if self.gum_follow.is_some() {
             self.gumball_follow_motion(x, y);
         }
+        self.sel_brush_move(x, y, false);
         self.parab_live();
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
@@ -9308,6 +9417,9 @@ impl App {
             (!narwhal_host_select::press_is_pick(at, [x, y], on, m.alt))
                 .then_some([at[0], at[1], x, y])
         });
+        if let Some(r) = self.sel_rect_band(x, y) {
+            self.hud.sel_rect = Some(r);
+        }
         self.sync();
         Changed {
             redraw: true,
@@ -9650,6 +9762,9 @@ impl App {
         if let Some(c) = self.gizmo_release(x, y) {
             return c;
         }
+        if let Some(c) = self.sel_rect_drag_release(x, y) {
+            return c;
+        }
         // A VariableFilletSrf / ChamferSrf / OffsetSrf handle dragged (B38.36).
         if let Some(c) = self.var_handles_release(x, y) {
             self.sync();
@@ -9727,6 +9842,9 @@ impl App {
             return self.clip_depth_release(x, y);
         }
         if let Some(c) = self.hbar_release(x, y) {
+            return c;
+        }
+        if let Some(c) = self.sel_brush_release(x, y) {
             return c;
         }
         if let Some(c) = self.end_bulge_release(x, y) {
@@ -10112,15 +10230,6 @@ impl App {
             if let Some(view) = self.view_menu.take() {
                 return match hit {
                     Click::Choose(row) => self.view_menu_pick(view, row, at),
-                    _ => Changed {
-                        redraw: true,
-                        ..Default::default()
-                    },
-                };
-            }
-            if let Some(pane) = self.pane_menu.take() {
-                return match hit {
-                    Click::Choose(row) => self.pane_menu_pick(pane, row),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()
@@ -10526,8 +10635,17 @@ impl App {
             }
             Click::Viewport if self.sel_rect_cmd.is_some() => {
                 let cam = self.scene.views[self.scene.active].camera;
+                let first = self.sel_rect_cmd.is_some_and(|(_, f)| f.is_none());
                 match snap::plane_point(&cam, x, y) {
-                    Some(p) => self.sel_rect_point(p),
+                    Some(p) => {
+                        let c = self.sel_rect_point(p);
+                        self.sel_rect_anchor =
+                            (first && self.sel_rect_cmd.is_some()).then_some([x, y]);
+                        if !first {
+                            self.hud.sel_rect = None;
+                        }
+                        c
+                    }
                     None => Changed::default(),
                 }
             }
@@ -10692,6 +10810,10 @@ impl App {
         if let Some(g) = self.solid_grips(id) {
             return g.points;
         }
+        // EditPtOn: a curve's edit points, one for each control point.
+        if let Some(p) = self.edit_grips(id) {
+            return p;
+        }
         match self
             .scene
             .doc
@@ -10730,7 +10852,8 @@ impl App {
         if let Some(g) = self.solid_grips(id) {
             return g.edges.iter().map(|e| e.to_vec()).collect();
         }
-        if self.shown_mesh(id) {
+        // Edit points lie on the curve, which is drawn already.
+        if self.shown_mesh(id) || self.shows_edit_points(id) {
             return Vec::new();
         }
         let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
@@ -10883,6 +11006,7 @@ impl App {
                 ));
             }
             for id in ids {
+                self.control_points_again(&id);
                 if !self.points_on.contains(&id) {
                     self.points_on.push(id);
                 }
@@ -10900,11 +11024,7 @@ impl App {
                 .iter()
                 .filter_map(|&k| self.scene.doc.objects.get(k as usize).map(|o| o.id))
                 .collect();
-            self.points_on.retain(|id| !ids.contains(id));
-            self.solid_points_follow();
-            self.sel_points.retain(|(id, _)| !ids.contains(id));
-            self.hidden_points.retain(|(id, _, _)| !ids.contains(id));
-            self.suppress_auto_points();
+            self.points_off(&ids);
         } else {
             self.points_on.clear();
             self.solid_points_follow();
@@ -11026,6 +11146,8 @@ impl App {
         if !trimmed.is_empty() {
             return self.move_trimmed_points(&shares, &trimmed, m);
         }
+        // Edit points: the control points that put the curves through the new places.
+        let edited = self.edited_curves(&shares, m)?;
         let meshes = self.moved_meshes(&shares, m)?;
         // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
         // in the same Undo step.
@@ -11058,6 +11180,12 @@ impl App {
                 }
                 if let Some((_, f, _)) = meshes.iter().find(|(k, ..)| k == id) {
                     g.clone_from(f);
+                    return Ok(());
+                }
+                if let Some((_, cvs)) = edited.iter().find(|(k, _)| k == id) {
+                    if let Geometry::Curve(c) = g {
+                        c.cvs.clone_from(cvs);
+                    }
                     return Ok(());
                 }
                 let cvs = match g {
@@ -11625,7 +11753,9 @@ impl App {
             if let Some(kind) = kind {
                 let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
                 let label = narwhal_ui_core::gumball_policy::drag_label(kind, axis, g.drag.total);
-                self.hud.cmd.message(points_label(label, points));
+                self.hud
+                    .cmd
+                    .message(points_label(label, points, self.picked_point_word()));
             }
         }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
@@ -12073,7 +12203,7 @@ impl App {
 /// A Gumball readout for a drag of `points` picked control points names them, so it
 /// never reads as if the object moved (a reported defect): "Gumball: moved 1 control point
 /// 8.2 along z". OURS wording; `points == 0` keeps the object readout.
-pub(crate) fn points_label(label: String, points: usize) -> String {
+pub(crate) fn points_label(label: String, points: usize, what: &str) -> String {
     if points == 0 {
         return label;
     }
@@ -12084,7 +12214,7 @@ pub(crate) fn points_label(label: String, points: usize) -> String {
         return label;
     };
     let s = if points == 1 { "" } else { "s" };
-    format!("Gumball: {verb} {points} control point{s} {rest}")
+    format!("Gumball: {verb} {points} {what}{s} {rest}")
 }
 
 /// MEASURED (reference): the BooleanUnion result is selected after the command; the
@@ -15328,6 +15458,58 @@ mod command_breadth {
         assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
     }
 
+    /// Ellipsoid FromFoci with MarkFoci (#59): the solid and two points, one Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn ellipsoid_marks_its_foci_in_the_same_step() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "Ellipsoid\nFromFoci\nMarkFoci=Yes\n-4,0,0\n4,0,0\n0,3,0\n3\n",
+        );
+        assert_eq!(last(&a), "Created Ellipsoid1");
+        let points: Vec<_> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(points, [[-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let d = a.history.authority.as_ref().unwrap();
+        let names: Vec<_> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| {
+                d.doc
+                    .object(narwhal_host_document::Id(o.id))
+                    .unwrap()
+                    .attributes
+                    .name
+                    .clone()
+            })
+            .collect();
+        assert_eq!(names, ["Ellipsoid1", "Point1", "Point2"]);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0, "one Undo");
+        typed(&mut a, "Redo\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "one Redo");
+        // Foci in the same place give one point.
+        let mut a = app();
+        typed(
+            &mut a,
+            "Ellipsoid\nFromFoci\nMarkFoci=Yes\n1,0,0\n1,0,0\n4,0,0\n2\n",
+        );
+        assert_eq!(last(&a), "Created Ellipsoid1");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
     /// AroundCurve and FitPoints (MEASURED `_PrimitiveModesMixin`): the host answers the
     /// session's document queries; Cylinder's modes now run natively too.
     #[cfg(feature = "exact")]
@@ -15438,6 +15620,18 @@ mod command_breadth {
                 15.0 * PI,
                 [0.0, -2.0, 0.0],
                 "Created Tube1",
+            ),
+            (
+                "Ellipsoid\nAroundCurve\n{L}\n3,1,0\n3,2,0\n1\n4\n",
+                32.0 * PI / 3.0,
+                [-1.0, -2.0, -1.0],
+                "Created Ellipsoid1",
+            ),
+            (
+                "Ellipsoid\nFromFoci\nMarkFoci=No\n-4,0,0\n4,0,0\n0,3,0\n2\n",
+                40.0 * PI,
+                [-5.0, -3.0, -2.0],
+                "Created Ellipsoid1",
             ),
             (
                 "TruncatedCone\nVertical\n0,0,0\n2\n5,0,0\n3\n1\n",
@@ -16380,6 +16574,40 @@ mod mouse_selection {
     /// #1031: a press ON an object is a pick however the hand jitters (5 px here,
     /// beyond the 3 px click tolerance, would otherwise be a tiny rectangle that
     /// selects nothing); Alt forces the rectangle.
+    /// SelWindow / SelCrossing: press, drag (the rectangle is drawn), release (reference
+    /// help: drag a selection rectangle); clicking two corners still works.
+    #[test]
+    fn sel_window_and_crossing_drag_a_rectangle() {
+        let mut a = two_lines();
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 6.0, 0.0]));
+        typed(&mut a, "SelWindow\n");
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert_eq!(a.hud.sel_rect, Some([p.0, p.1, q.0, q.1]), "band shown");
+        a.release(q.0, q.1);
+        assert_eq!(a.hud.sel_rect, None);
+        assert!(a.sel_rect_cmd.is_none());
+        assert_eq!(a.scene.selected, vec![0]);
+        // Crossing, dragged left to right: drawn right to left (green) and catches both.
+        a.scene.selected.clear();
+        typed(&mut a, "SelCrossing\n");
+        let r = at(&a, [3.0, 6.0, 0.0]);
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(r.0, r.1);
+        assert_eq!(a.hud.sel_rect, Some([r.0, p.1, p.0, r.1]));
+        a.release(r.0, r.1);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        // Two clicks: the band follows the pointer between them.
+        a.scene.selected.clear();
+        typed(&mut a, "SelWindow\n");
+        a.click(p.0, p.1);
+        assert!(a.sel_rect_cmd.is_some());
+        a.cursor(q.0, q.1);
+        assert!(a.hud.sel_rect.is_some());
+        a.click(q.0, q.1);
+        assert_eq!((a.hud.sel_rect, a.scene.selected.clone()), (None, vec![0]));
+    }
+
     #[test]
     fn a_press_on_an_object_is_a_pick_despite_5px_jitter_and_alt_forces_a_window() {
         let mut a = two_lines();

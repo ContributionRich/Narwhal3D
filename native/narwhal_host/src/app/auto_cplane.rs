@@ -223,31 +223,40 @@ impl App {
         (self.sel_parts.clone(), self.scene.selected_ids())
     }
 
-    /// The plane of the one selected planar curve, surface or face.
-    fn auto_object_plane(&self) -> Result<[P3; 4], String> {
-        let geometry = |id: [u8; 16]| {
-            let mut all = self.scene.doc.objects.iter();
-            let found = all.find(|o| o.id == id).map(|o| &o.geometry);
-            found.ok_or_else(|| "the selected object is gone".to_string())
-        };
-        let face = |id: [u8; 16], face: u32| match geometry(id)? {
+    fn geometry_for_plane(&self, id: [u8; 16]) -> Result<&Geometry, String> {
+        let mut all = self.scene.doc.objects.iter();
+        let found = all.find(|o| o.id == id).map(|o| &o.geometry);
+        found.ok_or_else(|| "the selected object is gone".to_string())
+    }
+
+    fn solid_face_plane(&self, id: [u8; 16], face: u32) -> Result<[P3; 4], String> {
+        match self.geometry_for_plane(id)? {
             Geometry::Solid(s) => crate::exact::face_plane(s, face)?
                 .ok_or_else(|| "the selected face is not planar".to_string()),
             _ => Err("pick a face of an exact solid".into()),
-        };
+        }
+    }
+
+    /// The object's own plane: of a planar curve or surface, or of a solid with one face.
+    pub(super) fn object_plane(&self, id: [u8; 16]) -> Result<[P3; 4], String> {
+        match self.geometry_for_plane(id)? {
+            Geometry::Curve(c) => curve_plane(c),
+            Geometry::Solid(_) => match self.scene.exact.get(&id).map(|d| d.faces.len()) {
+                Some(1) => self.solid_face_plane(id, 0),
+                _ => Err("select one of its planar faces".into()),
+            },
+            g => super::gumball_object_frame::object_frame(g)
+                .map(|(o, [x, y, z])| [o, x, y, z])
+                .map_err(|kind| format!("{kind} has no plane of its own")),
+        }
+    }
+
+    /// The plane of the one selected planar curve, surface or face.
+    fn auto_object_plane(&self) -> Result<[P3; 4], String> {
         let ids = self.scene.selected_ids();
         match (self.sel_parts.as_slice(), ids.as_slice()) {
-            ([], [id]) => match geometry(*id)? {
-                Geometry::Curve(c) => curve_plane(c),
-                Geometry::Solid(_) => match self.scene.exact.get(id).map(|d| d.faces.len()) {
-                    Some(1) => face(*id, 0),
-                    _ => Err("select one of its planar faces".into()),
-                },
-                g => super::gumball_object_frame::object_frame(g)
-                    .map(|(o, [x, y, z])| [o, x, y, z])
-                    .map_err(|kind| format!("{kind} has no plane of its own")),
-            },
-            ([(id, PartKind::Face, index)], []) => face(id.to_le_bytes(), *index),
+            ([], [id]) => self.object_plane(*id),
+            ([(id, PartKind::Face, index)], []) => self.solid_face_plane(id.to_le_bytes(), *index),
             _ => Err("select one planar curve, surface or face".into()),
         }
     }

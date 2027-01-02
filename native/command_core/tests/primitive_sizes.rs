@@ -748,3 +748,36 @@ fn what_is_still_missing_says_so() {
         assert!(r.last.message.contains(&want), "{}", r.last.message);
     }
 }
+
+#[test]
+fn tube_wall_thickness_follows_the_first_wall_however_it_was_given() {
+    let walls = |lines: &[&str]| match run(CommandId::Tube, lines).made().shape {
+        Shape::Tube { outer, inner, .. } => (outer, inner),
+        s => panic!("{s:?}"),
+    };
+    let t = "WallThickness=0.5";
+    // A base from points: the second wall is another step than usual.
+    assert_eq!(walls(&["2Point", "-2,0,0", "2,0,0", t, "5"]), (2.0, 1.5));
+    let three = ["3Point", "2,0,0", "0,2,0", "-2,0,0", t, "5"];
+    let (outer, inner) = walls(&three);
+    assert!(near(outer, 2.0) && near(inner, 1.5), "{outer} {inner}");
+    // Diameters: the thickness stays a length.
+    assert_eq!(walls(&["0,0,0", "Diameter", "4", t, "5"]), (2.0, 1.5));
+    // `Diameter` after the first wall leaves that wall a radius.
+    assert_eq!(walls(&["0,0,0", "4", "Diameter", t, "5"]), (4.0, 3.5));
+    assert_eq!(walls(&["0,0,0", "4", "Diameter", "2", "5"]), (4.0, 1.0));
+    // Before the second wall it only sets the value: the first size is still asked for.
+    let r = run(CommandId::Tube, &["2Point", "-2,0,0", t]);
+    r.prompt("End of diameter");
+    // At the second wall of a 3Point base, and not at its third point.
+    let r = run(CommandId::Tube, &["3Point", "2,0,0", "0,2,0", t]);
+    r.prompt("Third point");
+}
+
+#[test]
+fn another_option_at_the_second_wall_does_not_answer_it() {
+    let mut r = run(CommandId::Tube, &["0,0,0", "4", "DirectionConstraint"]);
+    r.text("None");
+    r.prompt("Radius");
+    assert_eq!(r.last.transition, Transition::Prompt, "{}", r.last.message);
+}

@@ -161,6 +161,9 @@ mod reduce_point_cloud;
 // ZoomTarget (#1822): a child module, so it shares this module's running-tool state.
 #[path = "zoom_target.rs"]
 mod zoom_target;
+// AddGuide, RemoveGuide (#91): the same.
+#[path = "guides.rs"]
+pub(super) mod guides;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
@@ -351,6 +354,8 @@ pub(super) enum Kind {
     OneView,
     LayerBook,
     ZoomTarget,
+    AddGuide,
+    RemoveGuide,
     ShowEnds,
     MeshPolyline,
     MeshFromPoints,
@@ -368,6 +373,7 @@ pub(super) enum Kind {
     SelCircular,
     SelFence,
     Lasso,
+    SelBrush,
     ZoomWindow,
     DrapePt,
     Drape,
@@ -534,6 +540,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("OneView", Kind::OneView),
     ("LayerBook", Kind::LayerBook),
     ("ZoomTarget", Kind::ZoomTarget),
+    // AddGuide, RemoveGuide (#91): `guides`.
+    ("AddGuide", Kind::AddGuide),
+    ("RemoveGuide", Kind::RemoveGuide),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshFromPoints", Kind::MeshFromPoints),
@@ -551,6 +560,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SelCircular", Kind::SelCircular),
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
+    ("SelBrush", Kind::SelBrush),
     ("ZoomWindow", Kind::ZoomWindow),
     ("DrapePt", Kind::DrapePt),
     ("Drape", Kind::Drape),
@@ -708,6 +718,8 @@ pub(super) struct Running {
     evaluate: EvaluateOptions,
     /// FillMeshHoles `KeepOriginal`.
     keep_original: bool,
+    /// JoinCopy `JoinDisjointMeshes` (reference help; default No).
+    join_disjoint: bool,
     /// MergeCrv `DeleteInput`.
     delete_input: bool,
     /// MergeCrv `Roundness` (0~1; its `Tolerance` is `tolerance`).
@@ -787,7 +799,7 @@ pub(super) struct Running {
     select_volume: select_volume::Session,
     /// PointGrid's counts and rectangle.
     point_grid: point_grid::Session,
-    /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
+    /// The points and mode of SelRectangular, SelCircular, SelFence, Lasso and SelBrush.
     select_region: select_region::Session,
     /// The first corner and the spacing of DrapePt.
     drape_pt: drape_pt::Session,
@@ -819,6 +831,8 @@ pub(super) struct Running {
     offset_mesh: offset_mesh::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
+    /// The guides picked for RemoveGuide.
+    guides: Vec<usize>,
     /// OneView's options being set (applied on Enter).
     pub(super) one_view: Option<super::one_view::OneView>,
     /// ShowEnds' curves and what is shown of them.
@@ -1349,6 +1363,7 @@ impl Kind {
             ],
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
+            Kind::JoinCopy => vec![format!("JoinDisjointMeshes={}", yn(r.join_disjoint))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::ExtractLineTypeSegments => r.ltseg.shown(),
             // MEASURED commands/mergecrv.htm: Tolerance, Roundness (0~1), DeleteInput.
@@ -1398,6 +1413,7 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
+            Kind::RemoveGuide => vec!["All".into()],
             Kind::OneView => r.one_view.as_ref().map(|s| s.options()).unwrap_or_default(),
             Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
@@ -1614,10 +1630,12 @@ impl Kind {
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
             Kind::PointGrid => r.point_grid.prompt(),
             Kind::ZoomTarget => zoom_target::prompt(r),
+            Kind::AddGuide | Kind::RemoveGuide => guides::prompt(r),
             Kind::SelRectangular
             | Kind::SelCircular
             | Kind::SelFence
             | Kind::Lasso
+            | Kind::SelBrush
             | Kind::ZoomWindow => r.select_region.prompt(self),
             Kind::DrapePt => r.drape_pt.prompt(),
             Kind::ScaleTextHeight if r.set.is_empty() => "Select text to scale:",
@@ -1908,6 +1926,7 @@ impl Kind {
                 | Kind::SelCircular
                 | Kind::SelFence
                 | Kind::Lasso
+                | Kind::SelBrush
                 | Kind::ZoomWindow
         )
     }
@@ -1967,6 +1986,7 @@ impl Kind {
                 | Kind::PointGrid
                 | Kind::SelVolumeSphere
                 | Kind::ZoomTarget
+                | Kind::AddGuide
                 | Kind::DrapePt
                 | Kind::Drape
         ) || self.is_region()
@@ -2075,6 +2095,12 @@ impl App {
         let word = word.trim_start_matches(['_', '-']);
         let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
+        if kind == Kind::RemoveGuide && self.guides.lines.is_empty() {
+            self.hud
+                .cmd
+                .message(format!("{name}: there are no guides to remove"));
+            return Some(quiet());
+        }
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
@@ -2112,6 +2138,7 @@ impl App {
             dir_pick: false,
             evaluate: self.evaluate_options,
             keep_original: false,
+            join_disjoint: false,
             delete_input: true,
             hatch_scaling: false,
             split_kink: Default::default(),
@@ -2177,6 +2204,7 @@ impl App {
             cmark: self.center_mark_options,
             ltseg: Default::default(),
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
+            guides: Vec::new(),
             one_view: (kind == Kind::OneView).then(|| self.one_view_start()),
             mesh_edges: Default::default(),
             sel_mesh_edges: Default::default(),
@@ -2213,7 +2241,7 @@ impl App {
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
-            Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
+            Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids, false)),
             Kind::Weight => return Some(self.weight_begin(r)),
             Kind::MoveUVN => return Some(self.move_uvn_begin(r)),
             Kind::LayerBook => {
@@ -2254,7 +2282,7 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.soft_edit_begin(ids));
             }
-            Kind::SoftMove if ids.len() == 1 => {
+            Kind::SoftMove if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.soft_move_begin(ids));
             }
@@ -2580,6 +2608,7 @@ impl App {
             Some(r) if matches!(r.kind, Kind::SelBox | Kind::SelVolumeSphere) => {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
+            Some(r) if r.kind == Kind::SelBrush => self.sel_brush_wires(),
             Some(r) if r.kind.is_region() => r.select_region.wires(r.kind, cursor),
             Some(r) if r.kind == Kind::DrapePt => r.drape_pt.wires(self.scene.camera(), cursor),
             Some(r) if r.kind == Kind::Drape => r.drape.wires(self.scene.camera(), cursor),
@@ -2744,6 +2773,14 @@ impl App {
         {
             return self.points_finish();
         }
+        // AddGuide keeps the guides placed, as Points does.
+        if self
+            .crv_tool
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::AddGuide && r.reported > 0)
+        {
+            return self.add_guide_end();
+        }
         self.offsets_restore();
         let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
         let changed = self
@@ -2759,6 +2796,9 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if r.mesh.is_some() {
             return self.mesh_pick_click(x, y);
+        }
+        if r.kind == Kind::RemoveGuide {
+            return self.remove_guide_click(x, y);
         }
         if r.kind.is_face_filter() && r.mx.picking.is_some() {
             return self.mesh_filter_face_click(x, y);
@@ -2887,6 +2927,9 @@ impl App {
                     .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
             });
         }
+        if r.kind == Kind::SelBrush {
+            return self.sel_brush_press(x, y);
+        }
         if r.kind == Kind::EndBulge && r.first.is_some() && !r.end_bulge.picked() {
             // The press that picks the place may be held and dragged: the release
             // gives the new location (end_bulge_release).
@@ -3008,6 +3051,7 @@ impl App {
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
             Kind::PointGrid => self.point_grid_point(q),
             Kind::ZoomTarget => self.zoom_target_point(q),
+            Kind::AddGuide => self.add_guide_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::DrapePt => self.drape_pt_point(q),
             Kind::Drape => self.drape_point(q),
@@ -3205,8 +3249,9 @@ impl App {
                 self.close_curves(&r, &ids)
             }
             Kind::JoinCopy => {
+                let disjoint = r.join_disjoint;
                 self.crv_tool = None;
-                self.join_copy(&ids)
+                self.join_copy(&ids, disjoint)
             }
             Kind::FillMeshHoles => {
                 let keep = r.keep_original;
@@ -3427,6 +3472,9 @@ impl App {
         if kind == Kind::OneView {
             return self.one_view_input(&text);
         }
+        if kind == Kind::RemoveGuide {
+            return self.remove_guide_input(&text);
+        }
         if kind == Kind::LayerBook {
             return self.layer_book_input(&text);
         }
@@ -3544,6 +3592,9 @@ impl App {
         }
         if kind == Kind::ZoomTarget {
             return self.zoom_target_input(&text);
+        }
+        if kind == Kind::AddGuide {
+            return self.add_guide_input(&text);
         }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);
@@ -3838,6 +3889,17 @@ impl App {
             (Kind::ChamferCorners, _) => {
                 if let Err(e) = r.chamfer.set(opt, value) {
                     return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::JoinCopy, "JoinDisjointMeshes") => {
+                match yes(value, r.join_disjoint) {
+                    Some(b) => r.join_disjoint = b,
+                    None => {
+                        return self
+                            .curve_tool_say("JoinDisjointMeshes must be Yes or No".into(), false)
+                    }
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -4191,7 +4253,7 @@ impl App {
                 quiet()
             }
             (Kind::OffsetMultiple, _) => {
-                if let Err(e) = r.offsets.set(value) {
+                if let Err(e) = r.offsets.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
@@ -5898,7 +5960,12 @@ impl App {
     }
 
     /// JoinCopy (Python JoinCopyCmd): Join, keeping the inputs.
-    fn join_copy(&mut self, ids: &[hd::Id]) -> Changed {
+    fn join_copy(&mut self, ids: &[hd::Id], disjoint: bool) -> Changed {
+        if ids.len() >= 2 {
+            if let Some((msg, changed)) = self.join_copy_meshes(ids, disjoint) {
+                return self.curve_tool_end(msg, changed);
+            }
+        }
         let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
         let msg = if names.len() < 2 {
             "JoinCopy: select at least two objects to join".to_string()
@@ -6315,7 +6382,7 @@ mod tests {
         let before = curve(&a, 0);
         assert_eq!((before.order, before.cvs.len() / 4), (4, 4));
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, "InsertControlPoint\n");
+        typed(&mut a, "InsertControlPoint\nChangeShape=No\n");
         assert!(said(
             &a,
             "Select curve for control point insertion ( ChangeShape=No ):"
@@ -6367,7 +6434,10 @@ mod tests {
         typed(&mut a, "Polyline\n0,0,0\n6,0,0\n6,6,0\n\n");
         let before = curve(&a, 0);
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n"),
+        );
         for (point, message) in [
             ("3,0.1,0", "InsertControlPoint: that point is not on '"),
             ("-1,0,0", "InsertControlPoint: that point is not on '"),
@@ -6391,7 +6461,10 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Point\n1,2,0\n");
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n1,2,0\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n1,2,0\n"),
+        );
         let t = a.hud.cmd.transcript().join("\n");
         assert!(t.contains("is not a curve; nothing changed"), "{t}");
         assert!(a.crv_tool.is_none());
@@ -6405,7 +6478,10 @@ mod tests {
         typed(&mut a, "Line\n0,0,3\n8,2,5\n");
         let before = curve(&a, 0);
         let id = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n"),
+        );
         // 0.3 along: between the samples of the first search.
         let at = [2.4, 0.6, 3.6];
         let (x, y) = crate::snap::project(a.scene.camera(), at).unwrap();

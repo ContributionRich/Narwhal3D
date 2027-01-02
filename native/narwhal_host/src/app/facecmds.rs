@@ -613,14 +613,15 @@ const OP_OUTER_EDGES: u32 = 12;
 ///   rectangle) with the holes kept. The surface is the source's own, never refit.
 ///   `KeepTrimObjects=Yes` also keeps the removed loop as one exact curve.
 /// * Silhouette: the exact outline curves of surfaces and polysurfaces for the active
-///   PARALLEL view (geometry_core `silhouette_v1`: cylinder rulings, cone generators,
-///   sphere great circles, an on-axis torus's two circles, cut to each face, and the edges
+///   view, parallel or perspective (geometry_core `silhouette_v1` / `silhouette_from_v1`:
+///   cylinder rulings, cone generators, sphere circles (in perspective the circle where the
+///   eye's cone touches), an on-axis torus's two circles, cut to each face, and the edges
 ///   where a face toward the camera meets one that is not), on the current layer.
 ///
 /// OURS (reported): Untrim on a polysurface face only takes a loop no other face shares;
 /// Untrim `AllSimilar=Yes` on a polysurface face, Silhouette
-/// `InternalEdges=Yes`, perspective views and outlines that are no analytic curve (a torus
-/// seen off its axis, freeform faces) say "not implemented yet"; meshes are refused.
+/// `InternalEdges=Yes` and outlines that are no analytic curve (a torus seen off its axis or
+/// in perspective, freeform faces) say "not implemented yet"; meshes are refused.
 impl App {
     pub(super) fn untrim_input(&mut self, text: &str) -> Changed {
         let Some(r) = self.exc.as_mut() else {
@@ -738,17 +739,17 @@ impl App {
         self.exc_say(format!("Silhouette: unknown option {text}"))
     }
 
-    /// The view direction (camera to target) of the active view; perspective is refused.
-    fn silhouette_direction(&self) -> Result<[f64; 3], String> {
+    /// The active view: a parallel view's direction (camera to target), or a perspective
+    /// view's eye point (reference help: the outline is based on the current view).
+    fn silhouette_direction(&self) -> Result<SilhouetteView, String> {
         let v = (self.scene.views.get(self.scene.active)).ok_or("there is no active view")?;
         if !v.camera.parallel {
-            return Err(
-                "a perspective view is not implemented yet -- use a parallel view \
-                        (Top, Front, Right or a parallel projection)"
-                    .into(),
-            );
+            return Ok(SilhouetteView::Eye(v.camera.eye()));
         }
-        Ok(crate::camera::rotate(v.camera.rotation, [0.0, 0.0, -1.0]))
+        Ok(SilhouetteView::Along(crate::camera::rotate(
+            v.camera.rotation,
+            [0.0, 0.0, -1.0],
+        )))
     }
 
     fn silhouette_run(&mut self) -> Changed {
@@ -879,14 +880,27 @@ fn untrim_similar_made(
 
 type SilhouetteIn = (hd::Id, String, Arc<[u8]>, u32);
 
+/// How Silhouette looks at the objects.
+#[derive(Clone, Copy)]
+enum SilhouetteView {
+    /// A parallel view along this direction (camera to target).
+    Along([f64; 3]),
+    /// A perspective view from this eye point.
+    Eye([f64; 3]),
+}
+
 fn silhouette_made(
     inputs: Vec<SilhouetteIn>,
-    direction: [f64; 3],
+    direction: SilhouetteView,
     mut notes: Vec<String>,
 ) -> Result<FaceEditMade, String> {
     let mut curves = Vec::new();
     for (id, label, bytes, format) in inputs {
-        match hd::Document::silhouette_of(&bytes, direction, format)
+        let outline = match direction {
+            SilhouetteView::Along(d) => hd::Document::silhouette_of(&bytes, d, format),
+            SilhouetteView::Eye(e) => hd::Document::silhouette_from(&bytes, e, format),
+        };
+        match outline
             .map_err(|e| e.message().to_string())
             .and_then(|c| joined_curves(&c))
         {
@@ -1709,8 +1723,67 @@ pub(super) mod tests {
         assert!(curves(&a).is_empty());
     }
 
+    /// Reference help: the outline comes from the current view, a perspective one too. A
+    /// sphere gives ONE exact circle where the cone from the eye touches it: in the plane
+    /// square to the eye line at r^2/D from the centre, radius r*sqrt(D^2-r^2)/D.
     #[test]
-    fn silhouette_refuses_perspective_and_non_analytic_outlines_by_name() {
+    fn silhouette_in_perspective_is_the_exact_circle_of_the_eye_cone() {
+        let (mut a, id) = with_fixture(8, false);
+        view(&mut a, "Perspective");
+        select(&mut a, id);
+        let eye = a.scene.views[a.scene.active].camera.eye();
+        typed(&mut a, "Silhouette\n");
+        assert_eq!(last(&a), "Silhouette: created 1 curve(s)");
+        let c = curves(&a);
+        assert_eq!(c.len(), 1);
+        assert!(c[0].rational && c[0].order == 3 && closed(&c[0]));
+        let d = eye.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let (r, u) = (2.0, eye.map(|v| v / d));
+        let centre = u.map(|v| v * r * r / d);
+        let radius = r * (d * d - r * r).sqrt() / d;
+        for t in [0.0, 0.2, 0.45, 0.8] {
+            let p = eval(&c[0], t);
+            let q = [0, 1, 2].map(|i| p[i] - centre[i]);
+            let along: f64 = (0..3).map(|i| q[i] * u[i]).sum();
+            let len = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+            assert!(along.abs() < 1e-9, "in the tangent plane: {p:?}");
+            assert!((len - radius).abs() < 1e-9, "{len} not {radius}");
+            // And on the sphere itself.
+            let on = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+            assert!((on - r).abs() < 1e-9, "{on}");
+        }
+    }
+
+    /// A cylinder in perspective: the two rulings whose tangent planes hold the eye.
+    #[test]
+    fn silhouette_of_a_cylinder_in_perspective_is_two_tangent_rulings() {
+        let (mut a, id) = with_fixture(10, false);
+        view(&mut a, "Perspective");
+        select(&mut a, id);
+        let eye = a.scene.views[a.scene.active].camera.eye();
+        typed(&mut a, "Silhouette\n");
+        let c = curves(&a);
+        let rulings: Vec<_> = c
+            .iter()
+            .filter(|c| {
+                let (p, q) = (eval(c, 0.0), eval(c, 1.0));
+                c.order == 2 && (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9
+            })
+            .collect();
+        assert_eq!(rulings.len(), 2, "{}", last(&a));
+        for l in rulings {
+            let p = eval(l, 0.0);
+            // The radius at p is square to the line from the eye to p (tangency).
+            let dot = p[0] * (eye[0] - p[0]) + p[1] * (eye[1] - p[1]);
+            assert!(
+                (p[0].hypot(p[1]) - 1.0).abs() < 1e-9 && dot.abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn silhouette_refuses_non_analytic_outlines_by_name() {
         let (mut a, id) = with_fixture(9, false);
         view(&mut a, "Top");
         select(&mut a, id);
@@ -1738,14 +1811,12 @@ pub(super) mod tests {
         typed(&mut a, "Silhouette\n");
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
         assert_eq!(doc(&a).undo_count(), undos, "nothing recorded");
+        // A torus from an eye point has no analytic outline.
         view(&mut a, "Perspective");
         select(&mut a, id);
         typed(&mut a, "Silhouette\n");
-        assert!(
-            last(&a).starts_with("Silhouette: a perspective view is not implemented yet"),
-            "{}",
-            last(&a)
-        );
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), undos, "nothing recorded");
         a.scene.selected.clear();
         typed(&mut a, "Silhouette\nInternalEdges=Yes\n");
         assert!(

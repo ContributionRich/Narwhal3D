@@ -365,8 +365,15 @@ pub(super) struct Running {
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
     /// SelectCurve, 1 ReplaceWithLine, 2 ExtendSideEdges). RefitTrim: Degree (0 Default).
     pub(super) direction: u32,
+    /// SplitFace: the drawn polyline's points so far (reference help: the default), and
+    /// whether the IsoCurves option took over (a point then splits by isocurves).
+    pub(super) split_points: Vec<P3>,
+    pub(super) split_iso: bool,
     /// PushPull: DeleteInput.
     pub(super) delete_input: bool,
+    /// PushPull: run as `-PushPull`, where a typed distance is along the outward normal
+    /// whatever side the cursor is on (reference help).
+    pub(super) dashed: bool,
     /// Contour: Range -- only the planes from the base point to the direction point.
     pub(super) range: bool,
     /// PointCloudSection: Output.
@@ -502,6 +509,7 @@ fn plane_recipe(o: P3, n: P3, r: f64) -> Value {
 
 impl App {
     pub(super) fn exc_command(&mut self, word: &str) -> Option<Changed> {
+        let dashed = word.trim_start_matches('_').starts_with('-');
         let word = word.trim_start_matches(['_', '-']);
         let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
@@ -535,7 +543,10 @@ impl App {
             carry: Vec::new(),
             all_coplanar: false,
             direction: 0,
+            split_points: Vec::new(),
+            split_iso: false,
             delete_input: true,
+            dashed,
             range: false,
             // OURS defaults (the help gives none).
             pc_output: super::pc_section::Output::default(),

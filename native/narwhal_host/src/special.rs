@@ -332,6 +332,15 @@ fn clips_view(doc: &crate::document::Document, c: &Clip, k: usize) -> bool {
     c.viewports.iter().any(|v| *v == mine || Some(*v) == file)
 }
 
+/// The clipping planes that are on and clip pane `k`.
+pub fn planes_clipping(doc: &crate::document::Document, k: usize) -> Vec<[u8; 16]> {
+    doc.clips
+        .iter()
+        .filter(|c| clips_view(doc, c, k))
+        .map(|c| c.id)
+        .collect()
+}
+
 /// The plane equations clipping pane `k`.
 pub fn view_clips(doc: &crate::document::Document, k: usize) -> Vec<[f64; 4]> {
     doc.clips

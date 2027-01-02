@@ -39,13 +39,13 @@ fn located_cylinder() -> Vec<u8> {
     bytes
 }
 
-fn frame(bytes: &[u8], p: [f64; 3]) -> [f64; NEAREST_FACE_VALUES] {
+fn frame(bytes: &[u8], mode: u32, p: [f64; 3]) -> [f64; NEAREST_FACE_VALUES] {
     let mut out = [0f64; NEAREST_FACE_VALUES];
     let found = unsafe {
         narwhal_geometry_core_nearest_face_v1(
             bytes.as_ptr(),
             bytes.len(),
-            1,
+            mode,
             p.as_ptr(),
             out.as_mut_ptr(),
         )
@@ -66,7 +66,7 @@ fn located_cylinder_frame_applies_its_placement_once() {
     let centre = [23. + 3. * axis[0], -7. + 3. * axis[1], 12. + 3. * axis[2]];
     let pick = [0, 1, 2].map(|i| centre[i] + 5. * radial[i]);
     let foot = [0, 1, 2].map(|i| centre[i] + 2. * radial[i]);
-    let f = frame(&bytes, pick);
+    let f = frame(&bytes, 1, pick);
     for i in 0..3 {
         assert!(
             (f[i] - foot[i]).abs() < 1e-7,
@@ -89,4 +89,33 @@ fn located_cylinder_frame_applies_its_placement_once() {
             "derivative {start} leaves the tangent plane ({t})"
         );
     }
+}
+
+/// Surface IgnoreTrims (mode 3) past the end of the same moved cylinder.
+#[test]
+fn located_cylinder_s_whole_surface_applies_its_placement_once() {
+    let bytes = located_cylinder();
+    let n = 14f64.sqrt();
+    let axis = [1. / n, 2. / n, 3. / n];
+    let m = 5f64.sqrt();
+    let radial = [2. / m, -1. / m, 0.];
+    // 25 along the moved axis, where the cylinder is 6 high.
+    let centre = [
+        23. + 25. * axis[0],
+        -7. + 25. * axis[1],
+        12. + 25. * axis[2],
+    ];
+    let pick = [0, 1, 2].map(|i| centre[i] + 5. * radial[i]);
+    let foot = [0, 1, 2].map(|i| centre[i] + 2. * radial[i]);
+    let f = frame(&bytes, 3, pick);
+    for i in 0..3 {
+        assert!(
+            (f[i] - foot[i]).abs() < 1e-7,
+            "foot {:?} != {foot:?}",
+            &f[..3]
+        );
+    }
+    let length = (f[9] * f[9] + f[10] * f[10] + f[11] * f[11]).sqrt();
+    let dot = (0..3).map(|i| f[9 + i] / length * radial[i]).sum::<f64>();
+    assert!((dot - 1.).abs() < 1e-9, "normal {:?}", &f[9..12]);
 }

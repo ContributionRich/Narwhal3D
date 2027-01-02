@@ -328,14 +328,26 @@ impl App {
     }
 
     /// The points of `id` change exact solids, so nothing follows them: a solid's corners, and
-    /// a cage, which can hold solids.
+    /// a cage, which can hold solids. Nor do a curve's other edit points: each
+    /// move keeps them in place (OURS).
     fn soft_leaves(&self, id: &[u8; 16]) -> bool {
-        self.solid_points.contains(id) || self.cage_binding_of(*id).is_some()
+        self.solid_points.contains(id)
+            || self.shows_edit_points(id)
+            || self.cage_binding_of(*id).is_some()
     }
 
     /// Points that nothing follows were moved while the setting is on: says so.
     pub(super) fn soft_note(&mut self) {
-        if self.soft.on && self.sel_points.iter().any(|(id, _)| self.soft_leaves(id)) {
+        if !self.soft.on {
+            return;
+        }
+        let edit = |id: &[u8; 16]| self.shows_edit_points(id);
+        let picked = |f: &dyn Fn(&[u8; 16]) -> bool| self.sel_points.iter().any(|(id, _)| f(id));
+        if picked(&edit) {
+            self.hud.cmd.message(format!(
+                "{NAME}: not applied to edit points; only the picked ones moved"
+            ));
+        } else if picked(&|id| self.soft_leaves(id)) {
             self.hud.cmd.message(format!(
                 "{NAME}: not applied to the corners of solids and the points of cages; only \
                  the picked ones moved"
