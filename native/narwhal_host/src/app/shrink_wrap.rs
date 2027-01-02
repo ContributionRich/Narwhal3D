@@ -14,14 +14,39 @@
 //! DeleteInput at No; TargetQuadCount starts at 2000 and gives the edge length
 //! `sqrt(area / count)`. Surfaces are wrapped through their render mesh. Not implemented
 //! yet: PolygonOptimization, FillHoles, ComputeVertexColors and Preview (ShrinkWrap);
-//! AdaptiveSize, UseSurfaceEdges, Symmetry, GuideCurves and DetectHardEdges (QuadRemesh),
-//! and remeshing an open object.
+//! AdaptiveSize, UseSurfaceEdges, Symmetry, GuideCurves, DetectHardEdges, ConvertToSubD
+//! and Preview (QuadRemesh) -- each is offered and says so -- and remeshing an open object.
 use super::*;
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::shrink_wrap::{self as sw, Input, Options};
 
 pub(super) const WRAP: &str = "ShrinkWrap";
 pub(super) const REMESH: &str = "QuadRemesh";
+
+/// Options offered that only answer "not implemented yet".
+const WRAP_NOT_YET: [&str; 4] = [
+    "PolygonOptimization",
+    "FillHoles",
+    "ComputeVertexColors",
+    "Preview",
+];
+const REMESH_NOT_YET: [&str; 7] = [
+    "AdaptiveSize",
+    "UseSurfaceEdges",
+    "Symmetry",
+    "GuideCurves",
+    "DetectHardEdges",
+    "ConvertToSubD",
+    "Preview",
+];
+
+fn not_yet(remesh: bool) -> &'static [&'static str] {
+    if remesh {
+        &REMESH_NOT_YET
+    } else {
+        &WRAP_NOT_YET
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Session {
@@ -54,9 +79,13 @@ impl Session {
         let edge = self.edge.map_or("Auto".into(), py_format_g);
         let mut v = Vec::new();
         if remesh {
+            // The one in force shows its value; the other is offered by name.
             match self.edge {
-                Some(_) => v.push(format!("TargetEdgeLength={edge}")),
-                None => v.push(format!("TargetQuadCount={}", self.quad_count)),
+                Some(_) => v.extend(["TargetQuadCount".into(), format!("TargetEdgeLength={edge}")]),
+                None => v.extend([
+                    format!("TargetQuadCount={}", self.quad_count),
+                    "TargetEdgeLength".into(),
+                ]),
             }
         } else {
             v.push(format!("TargetEdgeLength={edge}"));
@@ -66,6 +95,7 @@ impl Session {
             v.push(format!("InflateVerticesAndPoints={inflate}"));
         }
         v.push(format!("DeleteInput={}", yn(self.delete_input)));
+        v.extend(not_yet(remesh).iter().map(|o| o.to_string()));
         v
     }
 
@@ -79,6 +109,9 @@ impl Session {
                 .filter(|x| x.is_finite())
                 .ok_or_else(|| format!("{name}: type {what}=<number>"))
         };
+        if let Some(o) = not_yet(remesh).iter().find(|o| is(o)) {
+            return Err(format!("{name}: {o} is not implemented yet"));
+        }
         if is("DeleteInput") {
             self.delete_input = yes(value.clone(), self.delete_input)
                 .ok_or(format!("{name}: DeleteInput must be Yes or No"))?;
@@ -511,6 +544,70 @@ mod tests {
             said(&a)
         );
         assert_eq!((a.scene.doc.objects.len(), steps(&a)), (2, n + 1));
+    }
+
+    /// Every option that is offered but not built says so by name, typed bare or with a
+    /// value, and changes neither the options, the document nor the Undo list.
+    #[test]
+    fn unbuilt_options_are_offered_and_say_not_implemented_yet() {
+        for (command, remesh) in [("ShrinkWrap", false), ("QuadRemesh", true)] {
+            let listed: &[&str] = if remesh {
+                &[
+                    "AdaptiveSize",
+                    "UseSurfaceEdges",
+                    "Symmetry",
+                    "GuideCurves",
+                    "DetectHardEdges",
+                    "ConvertToSubD",
+                    "Preview",
+                ]
+            } else {
+                &[
+                    "PolygonOptimization",
+                    "FillHoles",
+                    "ComputeVertexColors",
+                    "Preview",
+                ]
+            };
+            let mut a = app();
+            cube(&mut a);
+            let (n, before) = (steps(&a), a.scene.doc.objects.clone());
+            let offered = Session::default().options(remesh);
+            typed(&mut a, &format!("{command}\n"));
+            for o in listed {
+                assert!(offered.iter().any(|x| x == o), "{command}: {o} not offered");
+                for line in [o.to_string(), format!("{o}=Yes")] {
+                    typed(&mut a, &format!("{line}\n"));
+                    let last = a.hud.cmd.transcript().last().unwrap().clone();
+                    assert!(
+                        last.contains(&format!("{command}: {o} is not implemented yet")),
+                        "{line}: {last}"
+                    );
+                }
+            }
+            let mut s = Session::default();
+            for o in listed {
+                assert!(s.set(remesh, o, Some("Yes".into())).is_err());
+            }
+            assert_eq!(s, Session::default());
+            assert_eq!((steps(&a), &a.scene.doc.objects), (n, &before));
+        }
+    }
+
+    /// QuadRemesh offers both targets, so either can be typed whichever is in force.
+    #[test]
+    fn quad_remesh_switches_between_edge_length_and_quad_count() {
+        let mut a = app();
+        let id = cube(&mut a);
+        typed(&mut a, &format!("QuadRemesh\nTargetEdgeLength=0.5\n{id}\n"));
+        let coarse = last_faces(&a).1.len();
+        assert!(!said(&a).contains("unknown"), "{}", said(&a));
+        typed(
+            &mut a,
+            &format!("QuadRemesh\nTargetEdgeLength=0.5\nTargetQuadCount=600\n{id}\n"),
+        );
+        let fine = last_faces(&a).1.len();
+        assert!(coarse < 200 && fine >= 300, "{coarse} {fine}");
     }
 
     /// QuadRemesh: the cube becomes about TargetQuadCount quads, all on its surface,
