@@ -1354,7 +1354,7 @@ pub const NEAREST_FACE_VALUES: usize = 13;
 
 /// The face of caller-owned BinTools bytes nearest `point` (exact per-face BRepExtrema), as
 /// `occt_backend` reads it: `mode` 0 `nearest_face_radius`, 1 `nearest_face_frame`,
-/// 2 `closest_point_and_normal_on_shape` (layouts in `exact_conversion.inc`). Returns 1 with
+/// 2 `closest_point_and_normal_on_shape`, 3 mode 1 on the face's whole surface (layouts in `exact_conversion.inc`). Returns 1 with
 /// `out` written, 0 when no face query completes, or a negative error.
 /// # Safety
 /// `data` readable for `length` bytes, `point` for 3 f64s, `out` writable for
@@ -1370,7 +1370,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_nearest_face_v1(
     if length == 0 || length > MAX_BUFFER_BYTES {
         return ERROR_LIMIT_EXCEEDED;
     }
-    if mode > 2
+    if mode > 3
         || !span_metadata_is_valid(data, length)
         || !points_are_valid(point, 1)
         || !span_metadata_is_valid(out.cast_const(), NEAREST_FACE_VALUES)
@@ -3008,6 +3008,87 @@ mod tests {
         got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9)
     }
 
+    /// Mode 3 (CPlane Surface IgnoreTrims): the closest point of the nearest face's whole
+    /// surface, where mode 1 stops at the trims. Expected values by hand.
+    #[test]
+    fn nearest_surface_frame_goes_past_the_trims() {
+        use crate::join_edges::narwhal_geometry_core_join_edges_fixture_v1 as fixture;
+        let whole = |bytes: &[u8], p: [f64; 3], foot: [f64; 3], normal: [f64; 3]| {
+            let (found, f) = nearest(bytes, 3, p);
+            assert_eq!(found, 1, "{p:?}");
+            let length = (f[9] * f[9] + f[10] * f[10] + f[11] * f[11]).sqrt();
+            let n = [f[9] / length, f[10] / length, f[11] / length];
+            let near = |a: &[f64], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-7);
+            assert!(near(&f[..3], foot), "{p:?}: {f:?}");
+            assert!(near(&n, normal), "{p:?}: {n:?}");
+            let (_, t) = nearest(bytes, 1, p);
+            assert!(!near(&t[..3], foot), "{p:?}: the trims do not matter here");
+        };
+        // A plane under a hole, and far outside its border.
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5, 0,1,0,5, 0,0,1,-3, 0,0,0,1]}}"#,
+        );
+        whole(&drilled, [5.5, 5., 4.5], [5.5, 5., 4.], [0., 0., 1.]);
+        whole(&drilled, [900., 5., 5.], [900., 5., 4.], [0., 0., 1.]);
+        // The top and the hole's wall share the rim: the wall is nearer. It is a reversed
+        // face, its normal points into the hole.
+        whole(&drilled, [6., 5., 9.], [7., 5., 9.], [-1., 0., 0.]);
+        // The wall of a cylinder above and below its ends.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        whole(&cylinder, [0., 9., 20.], [0., 3., 20.], [0., 1., 0.]);
+        whole(&cylinder, [-4., 0., -70.], [-3., 0., -70.], [-1., 0., 0.]);
+        // A cone (radius 2 at z = 0, apex at z = 3) below its base.
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        let r = 13f64.sqrt();
+        whole(
+            &cone,
+            [3., 0., -1.],
+            [2. + 10. / 13., 0., -15. / 13.],
+            [3. / r, 0., 2. / r],
+        );
+        // Half a sphere, below its flat side.
+        let half = replayed(
+            r#"{"kind":"boolean","op":"INTERSECT","a":{"kind":"sphere","radius":5},"b":{"kind":"box","dx":20,"dy":20,"dz":20,"xform":[1,0,0,-10, 0,1,0,-10, 0,0,1,0, 0,0,0,1]}}"#,
+        );
+        let d = (5.5f64 * 5.5 + 9.).sqrt();
+        let n = [5.5 / d, 0., -3. / d];
+        whole(&half, [5.5, 0., -3.], n.map(|x| 5. * x), n);
+        // A quarter of a cylinder as an extruded NURBS arc: endless along z, but the arc ends.
+        let arc = replayed(
+            r#"{"kind":"extrusion","profile":{"ctype":"nurbs","degree":2,"poles":[[2,0,0],[2,2,0],[0,2,0]],"weights":[1,0.7071067811865476,1],"knots":[0,0,1,1]},"dir":[0,0,4],"solid":false}"#,
+        );
+        // This face looks to the axis, as mode 1 says inside the trims.
+        let h = 0.5f64.sqrt();
+        let (_, inside) = nearest(&arc, 1, [3., 3., 2.]);
+        assert!(inside[9] < 0. && inside[10] < 0., "{inside:?}");
+        whole(&arc, [3., 3., 50.], [2. * h, 2. * h, 50.], [-h, -h, 0.]);
+        whole(&arc, [2.5, -6., -9.], [2., 0., -9.], [-1., 0., 0.]);
+        // A face that keeps its surface as a cut-out: the whole cylinder counts.
+        let n = unsafe { fixture(8, 0., ptr::null_mut(), 0) };
+        let mut cut = vec![0u8; n as usize];
+        assert_eq!(unsafe { fixture(8, 0., cut.as_mut_ptr(), cut.len()) }, n);
+        whole(&cut, [0., 5., 20.], [0., 2., 20.], [0., 1., 0.]);
+    }
+
+    /// Where the trims do not matter, and at a cone's apex: no second cone begins there.
+    #[test]
+    fn nearest_surface_frame_inside_the_trims_and_at_an_apex() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        for p in [[5., 0., 2.5], [0.5, 0., 9.], [0., -2.5, 1.]] {
+            let (found, f) = nearest(&cylinder, 3, p);
+            assert_eq!(found, 1);
+            assert!(
+                near_eq(&f[..12], &nearest(&cylinder, 1, p).1[..12]),
+                "{f:?}"
+            );
+        }
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        let (found, f) = nearest(&cone, 3, [0., 0.5, 7.]);
+        assert_eq!(found, 1);
+        let apex = [0., 0., 3.];
+        assert!((0..3).all(|i| (f[i] - apex[i]).abs() < 1e-6), "{f:?}");
+    }
+
     #[test]
     fn nearest_face_reads_exact_radius_frame_and_normal() {
         let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
@@ -3058,7 +3139,7 @@ mod tests {
             near_eq(&below[..7], &[4., 0.5, 0.5, 0., 0., 0., -1.]),
             "{below:?}"
         );
-        let (bad, _) = nearest(&cylinder, 3, [0., 0., 0.]);
+        let (bad, _) = nearest(&cylinder, 4, [0., 0., 0.]);
         assert_eq!(bad, ERROR_INVALID_ARGUMENT);
         let (nan, _) = nearest(&cylinder, 0, [f64::NAN, 0., 0.]);
         assert_eq!(nan, ERROR_INVALID_ARGUMENT);
