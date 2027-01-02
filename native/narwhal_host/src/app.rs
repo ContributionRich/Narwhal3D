@@ -1611,6 +1611,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ClippingPlane",
     "DisableClippingPlane",
     "SelClippingPlane",
+    "SelClippingPlaneInViewport",
     "SelLight",
     "PointLight",
     "DirectionalLight",
@@ -1658,6 +1659,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelCircular",
     "SelFence",
     "Lasso",
+    "SelBrush",
     // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "DrapePt",
     "Drape",
@@ -2132,6 +2134,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "selcircular",
     "selfence",
     "lasso",
+    "selbrush",
     "zoomwindow",
     // DrapePt (#1771): `drape_pt`. Drape (#1770): `drape`.
     "drapept",
@@ -2638,6 +2641,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "clippingplane",
     "disableclippingplane",
     "selclippingplane",
+    "selclippingplaneinviewport",
     "sellight",
     "pointlight",
     "directionallight",
@@ -9351,6 +9355,7 @@ impl App {
         if self.gum_follow.is_some() {
             self.gumball_follow_motion(x, y);
         }
+        self.sel_brush_move(x, y, false);
         self.parab_live();
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
@@ -9783,6 +9788,9 @@ impl App {
             return self.clip_depth_release(x, y);
         }
         if let Some(c) = self.hbar_release(x, y) {
+            return c;
+        }
+        if let Some(c) = self.sel_brush_release(x, y) {
             return c;
         }
         if let Some(c) = self.end_bulge_release(x, y) {

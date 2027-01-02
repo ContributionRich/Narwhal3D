@@ -186,6 +186,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Purge:** takes a type, so only that is purged: `Purge Groups`, `Annotation Styles`, `Bitmaps`, `Block Definitions`, `Hatch Patterns`, `Layers`, `Linetypes` or `Materials`, each as one Undo step that says how many went. Anything in use stays. `Textures` and `Environments` are refused by name, because the document has no such table. `Purge` alone works as before (#67).
 - **SetUserText and GetUserText:** text set with `AttachTo=Object` is now saved with the geometry in `.narwhal` and `.3dm` files (it was lost on reopening), and stays on the object when it is moved, copied or edited. GetUserText takes `AttachTo=Object` too, to read it (#68, #199).
 - **CPlane, more options:** `Surface` has `IgnoreTrims=Yes`, which takes the closest point on the whole surface, also outside its trims. `All=Yes` now works with every option and changes all viewports in one Undo step: Elevation moves each plane along its own normal, Rotate turns them about the same axis, View makes each parallel to its own view, the other options give every viewport the same plane, and Undo and Redo walk the last construction plane change of any viewport.
+- **SelBrush, SelClippingPlaneInViewport:** SelBrush selects what a brush touches while you drag it over objects (`Width` in pixels; a click takes what lies under the brush). SelClippingPlaneInViewport selects the clipping planes that are on and clip the active viewport.
 
 ## Unreleased
 

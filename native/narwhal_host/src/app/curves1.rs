@@ -368,6 +368,7 @@ pub(super) enum Kind {
     SelCircular,
     SelFence,
     Lasso,
+    SelBrush,
     ZoomWindow,
     DrapePt,
     Drape,
@@ -551,6 +552,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("SelCircular", Kind::SelCircular),
     ("SelFence", Kind::SelFence),
     ("Lasso", Kind::Lasso),
+    ("SelBrush", Kind::SelBrush),
     ("ZoomWindow", Kind::ZoomWindow),
     ("DrapePt", Kind::DrapePt),
     ("Drape", Kind::Drape),
@@ -789,7 +791,7 @@ pub(super) struct Running {
     select_volume: select_volume::Session,
     /// PointGrid's counts and rectangle.
     point_grid: point_grid::Session,
-    /// The points and mode of SelRectangular, SelCircular, SelFence and Lasso.
+    /// The points and mode of SelRectangular, SelCircular, SelFence, Lasso and SelBrush.
     select_region: select_region::Session,
     /// The first corner and the spacing of DrapePt.
     drape_pt: drape_pt::Session,
@@ -1621,6 +1623,7 @@ impl Kind {
             | Kind::SelCircular
             | Kind::SelFence
             | Kind::Lasso
+            | Kind::SelBrush
             | Kind::ZoomWindow => r.select_region.prompt(self),
             Kind::DrapePt => r.drape_pt.prompt(),
             Kind::ScaleTextHeight if r.set.is_empty() => "Select text to scale:",
@@ -1911,6 +1914,7 @@ impl Kind {
                 | Kind::SelCircular
                 | Kind::SelFence
                 | Kind::Lasso
+                | Kind::SelBrush
                 | Kind::ZoomWindow
         )
     }
@@ -2584,6 +2588,7 @@ impl App {
             Some(r) if matches!(r.kind, Kind::SelBox | Kind::SelVolumeSphere) => {
                 r.select_volume.wires(cursor, self.select_volume_axes())
             }
+            Some(r) if r.kind == Kind::SelBrush => self.sel_brush_wires(),
             Some(r) if r.kind.is_region() => r.select_region.wires(r.kind, cursor),
             Some(r) if r.kind == Kind::DrapePt => r.drape_pt.wires(self.scene.camera(), cursor),
             Some(r) if r.kind == Kind::Drape => r.drape.wires(self.scene.camera(), cursor),
@@ -2890,6 +2895,9 @@ impl App {
                 crate::snap::project(&cam, p)
                     .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
             });
+        }
+        if r.kind == Kind::SelBrush {
+            return self.sel_brush_press(x, y);
         }
         if r.kind == Kind::EndBulge && r.first.is_some() && !r.end_bulge.picked() {
             // The press that picks the place may be held and dragged: the release

@@ -316,6 +316,7 @@ view ZoomWindow;-1,-1,0;1,1,0
 view SelCircular;0,0,0;1,0,0
 view SelFence;-1,0,0;1,0,0;
 view Lasso;-1,-1,0;1,-1,0;0,1,0;
+view SelBrush;-1,0,0;1,0,0;
 view SelVisible;-1,-1,0;1,1,0
 view SelColor;0,0,0
 view SelChain;@-7,-9,0
@@ -471,6 +472,7 @@ exact Line;0.5,9,0;2.5,14,0;+Sheet1;Split;#Line3; >> RefitTrim;@1.5,11.5,0
 edit ClippingPlane;0,0,0;4,4,0
 edit ClippingPlane;0,0,0;4,4,0 >> +*;DisableClippingPlane
 view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlane
+view ClippingPlane;0,0,0;4,4,0 >> SelClippingPlaneInViewport
 edit PointLight;1,2,3
 edit DirectionalLight;0,0,10;0,0,0
 edit Spotlight;0,0,0;3;0,0,4
